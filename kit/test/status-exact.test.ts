@@ -14,13 +14,15 @@ const kindFields = [...testFields, "status"];
 
 type FieldSource = { from: string } | { fixed: unknown } | { template: string };
 
-const words = (listed: readonly (readonly [string, string])[]): StatusField["words"] =>
+type Word = readonly [string, StatusField["words"][number]["group"]];
+
+const words = (listed: readonly Word[]): StatusField["words"] =>
   listed.map(([value, group]) => ({ value, group }));
 
 function statusType(
   id: string,
   label: string,
-  listed: readonly (readonly [string, string])[],
+  listed: readonly Word[],
   extra: Record<string, { type: string }> = {},
   link = true,
 ): TypeDefinition {

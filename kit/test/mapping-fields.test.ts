@@ -626,7 +626,7 @@ describe("a rewrite back onto the kind's own type", () => {
 });
 
 describe("status words carried back", () => {
-  it("maps a target word back to the kind's word of its group", async () => {
+  it("keeps the target's group fallback local when carrying a note edit", async () => {
     mapFields(standard);
     const given = held();
     expect(await harness.twoWay(given)).toBe(0);
@@ -641,7 +641,7 @@ describe("status words carried back", () => {
     expect(harness.server.row("a:1").properties["status"]).toBe("backlog");
   });
 
-  it("maps a word an override lands on back to the word overridden", async () => {
+  it("keeps an overridden status local when carrying a note edit", async () => {
     mapFields(standard, { overrides: { waiting: "blocked" } });
     const given = held([
       { ...one, properties: { ...one.properties, status: "doing" } },
