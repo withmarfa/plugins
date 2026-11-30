@@ -446,6 +446,7 @@ async function place(
       current = await updateDiscussion(octokit, made.node, patch);
     }
     if (
+      change.changed.has("status") &&
       text(item, "status") === "closed" &&
       (current.open || current.reason?.toUpperCase() !== closing(item))
     ) {

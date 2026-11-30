@@ -13,6 +13,7 @@ import {
   type Merged,
 } from "./agreement.js";
 import { namedField, type FieldMap } from "./mapping.js";
+import { settleInbound, statusTypeKey, statusVendorKey } from "./status.js";
 import { retryDeadline } from "./outbound.js";
 import type { UpsertAttempt } from "./inbound-retry.js";
 import type { Archiving, Entry, Item, Target } from "./define.js";
@@ -452,6 +453,20 @@ export class Rows {
       for (const [key, message] of shaped.faults)
         this.hooks.condition(key, message);
       entry = shaped.entry;
+      const field = mapped.statusField();
+      // A full fresh entry that omits the field is a vendor clear. A shaped
+      // journal is not, and `cleaned` would drop a null marker on its own.
+      if (
+        field !== undefined &&
+        !Object.keys(given.properties).some((key) => key.startsWith("@")) &&
+        !Object.hasOwn(entry.properties, statusVendorKey) &&
+        !Object.hasOwn(given.properties, field)
+      ) {
+        entry = {
+          ...entry,
+          properties: { ...entry.properties, [statusVendorKey]: null },
+        };
+      }
     }
     const unfit = this.kind.unfit ?? new Set<string>();
     const fields = Object.keys(entry.properties).some((f) =>
@@ -511,7 +526,9 @@ export class Rows {
       const stray = [
         ...Object.keys(properties).filter(
           (field) =>
-            field !== unwrittenKey && !this.kind.fields.includes(field),
+            field !== unwrittenKey &&
+            !field.startsWith("@") &&
+            !this.kind.fields.includes(field),
         ),
         ...Object.keys(entry.connections ?? {}).filter(
           (type) => !this.kind.connections.has(type),
@@ -892,7 +909,44 @@ export class Rows {
       },
       entry,
     });
-    return merged;
+    return this.withStatus(
+      entry,
+      row.properties,
+      agreement,
+      merged,
+      kind.observed,
+    );
+  }
+
+  /** The paired status literals on top of `merge`. */
+  private withStatus(
+    entry: Entry,
+    rowProperties: Readonly<Record<string, unknown>>,
+    agreement: Agreement | undefined,
+    merged: Merged,
+    observed?: ReadonlySet<string>,
+  ): Merged {
+    const map = this.kind.fieldMap;
+    if (map?.statusField() === undefined) return merged;
+    const field = map.statusField();
+    const settled = settleInbound({
+      map,
+      entry,
+      rowProperties,
+      agreement,
+      merged,
+      ownType: map.own,
+      targetType: map.target,
+      preserveLocal: field !== undefined && observed?.has(field) === true,
+    });
+    for (const [key, message] of settled.faults)
+      this.hooks.condition(key, message);
+    return {
+      ...merged,
+      properties: settled.properties,
+      agreement: settled.agreement,
+      write: settled.write,
+    };
   }
 
   private report(id: string, merged: Merged): void {
@@ -1648,17 +1702,27 @@ export class Rows {
         updated_at: now,
         occurred_at: created.occurred_at ?? now,
       } as Item);
-      const merged = merge({
-        fields: this.kind.fields,
-        readOnly: () => true,
-        agreement: undefined,
-        row: {
-          properties: created.properties,
-          occurred_at: created.occurred_at,
-          updated_at: undefined,
-        },
+      const merged = this.withStatus(
         entry,
-      });
+        {
+          ...created.properties,
+          ...(this.kind.fieldMap !== undefined && {
+            [statusTypeKey]: this.kind.fieldMap.target,
+          }),
+        },
+        undefined,
+        merge({
+          fields: this.kind.fields,
+          readOnly: () => true,
+          agreement: undefined,
+          row: {
+            properties: created.properties,
+            occurred_at: created.occurred_at,
+            updated_at: undefined,
+          },
+          entry,
+        }),
+      );
       this.agree(result.id, merged.agreement, entry);
       this.count(result.id, "created");
       return;

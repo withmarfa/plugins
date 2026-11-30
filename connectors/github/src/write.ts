@@ -880,6 +880,8 @@ async function carryIssue(
     if (named !== undefined) patch["assignees"] = named;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
+  // A restore is its own transition. It may reopen from the row's status
+  // even when that status did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
   if (change.changed.has("status") || fromBin) {
     const closed = !issue.open;
@@ -1034,9 +1036,11 @@ async function placeIssue(
       patch["assignees"] = assignees;
     }
   }
-  const state = wanted(item.properties["status"]);
-  if (state.state === "closed" || (found && made.state !== "open")) {
-    Object.assign(patch, state);
+  if (change.changed.has("status")) {
+    const state = wanted(item.properties["status"]);
+    if (state.state === "closed" || (found && made.state !== "open")) {
+      Object.assign(patch, state);
+    }
   }
   if (Object.keys(patch).length > 0) {
     try {

@@ -1,0 +1,689 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Entry, TypeDefinition } from "../src/define.js";
+import type { PairedStatus } from "../src/agreement.js";
+import { FieldMap, type StatusField } from "../src/mapping.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+const kindFields = [...testFields, "status"];
+
+type FieldSource = { from: string } | { fixed: unknown } | { template: string };
+
+const words = (listed: readonly (readonly [string, string])[]): StatusField["words"] =>
+  listed.map(([value, group]) => ({ value, group }));
+
+function statusType(
+  id: string,
+  label: string,
+  listed: readonly (readonly [string, string])[],
+  extra: Record<string, { type: string }> = {},
+  link = true,
+): TypeDefinition {
+  const type: TypeDefinition = {
+    ...linkedType,
+    id,
+    label,
+    fields: {
+      ...linkedType.fields,
+      ...extra,
+      status: { type: "status", status_values: [...words(listed)] },
+    },
+  };
+  // A target that names the kind's link as its own makes the kit drop the
+  // link from the entry. The kind still holds it, so the target must not.
+  if (!link) delete type.link_field;
+  return type;
+}
+
+/** Same words on both sides: every declared word is an exact pair. */
+const identityOwn = statusType("test.entry", "Entry", [
+  ["open", "not_started"],
+  ["doing", "in_progress"],
+  ["done", "completed"],
+]);
+/** `later` shares `done`'s group, so `done` is not an exact pair. `open` and `doing` are. */
+const mixedTarget = statusType(
+  "common.ticket.task",
+  "Task",
+  [
+    ["open", "not_started"],
+    ["doing", "in_progress"],
+    ["done", "completed"],
+    ["later", "completed"],
+  ],
+  {},
+  false,
+);
+const identityTarget = statusType(
+  "common.ticket.task",
+  "Task",
+  [
+    ["open", "not_started"],
+    ["doing", "in_progress"],
+    ["done", "completed"],
+  ],
+  {},
+  false,
+);
+/** `waiting` and `doing` both land on `in_progress`. */
+const collapseOwn = statusType("test.entry", "Entry", [
+  ["open", "not_started"],
+  ["doing", "in_progress"],
+  ["waiting", "in_progress"],
+  ["done", "completed"],
+]);
+const collapseTarget = statusType(
+  "common.ticket.task",
+  "Task",
+  [
+    ["not_started", "not_started"],
+    ["backlog", "not_started"],
+    ["in_progress", "in_progress"],
+    ["blocked", "in_progress"],
+    ["canceled", "canceled"],
+  ],
+  {},
+  false,
+);
+const namedTarget = statusType(
+  "common.ticket.task",
+  "Task",
+  [
+    ["open", "not_started"],
+    ["doing", "in_progress"],
+    ["done", "completed"],
+  ],
+  { state: { type: "string" } },
+  false,
+);
+const overrideOwn = statusType("test.entry", "Entry", [
+  ["waiting", "in_progress"],
+  ["doing", "in_progress"],
+]);
+const overrideTarget = statusType(
+  "common.ticket.task",
+  "Task",
+  [
+    ["doing", "in_progress"],
+    ["later", "completed"],
+  ],
+  {},
+  false,
+);
+
+const target = "common.ticket.task";
+const plain: Record<string, FieldSource> = {
+  title: { from: "title" },
+  note: { from: "note" },
+  status: { from: "status" },
+};
+
+const base = {
+  title: "One",
+  note: "first",
+  link: "https://vendor.test/1",
+  vendor_id: "v1",
+};
+
+function entry(status: string | undefined, title = "One"): Entry {
+  const properties: Record<string, unknown> = { ...base, title };
+  if (status !== undefined) properties["status"] = status;
+  return { source_id: "a:1", properties };
+}
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+function use(own: TypeDefinition, there: TypeDefinition): void {
+  harness.server.types.set(own.id, { ...own });
+  harness.server.types.set(there.id, { ...there });
+}
+
+function mapFields(
+  fields: Record<string, FieldSource>,
+  options: { overrides?: Record<string, string>; type?: string; version?: number } = {},
+): void {
+  harness.server.mapping.version = options.version ?? 1;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: options.type ?? target,
+    tier: "feed",
+    status_overrides: options.overrides ?? {},
+    fields,
+  };
+}
+
+function held(own: TypeDefinition, entries: Entry[]): Vendor {
+  return { ...vendor(entries), kindType: own, kindFields };
+}
+
+async function quiet(given: Vendor): Promise<number> {
+  given.changes.length = 0;
+  return harness.twoWay(given);
+}
+
+function paired(id: string): PairedStatus | undefined {
+  return (harness.agreement(id) as { paired?: PairedStatus } | undefined)?.paired;
+}
+
+function sent(given: Vendor): string[][] {
+  return given.changes.map((change) => [...change.changed]);
+}
+
+function rewrite(number: number, version: number, at: string): void {
+  harness.server.mapping.rewrites = [
+    { number, version, kinds: ["entry"], requested_at: at },
+  ];
+}
+
+function mapBack(version: number): void {
+  harness.server.mapping.version = version;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: linkedType.id,
+  };
+  rewrite(version, version, "2026-11-22T01:00:00.000Z");
+}
+
+describe("exact pairs", () => {
+  const ownStatus: StatusField = {
+    field: "status",
+    words: words([
+      ["open", "not_started"],
+      ["doing", "in_progress"],
+      ["done", "completed"],
+    ]),
+  };
+  const targetStatus: StatusField = {
+    field: "status",
+    words: words([
+      ["open", "not_started"],
+      ["soon", "not_started"],
+      ["doing", "in_progress"],
+      ["done", "completed"],
+      ["later", "completed"],
+    ]),
+  };
+
+  function mapped(overrides: Record<string, string> = {}): FieldMap {
+    return new FieldMap({
+      label: "entry",
+      own: "test.entry",
+      target,
+      kindFields,
+      fields: { status: { from: "status" }, title: { from: "title" } },
+      overrides,
+      ownStatus,
+      targetStatus,
+      heldLink: "vendor_id",
+    });
+  }
+
+  it("treats only a collision-free same word as exact, and does not pass an unknown word through", () => {
+    const map = mapped();
+    expect(map.word("nope")).toBeUndefined();
+    expect(map.word("done")).toBe("done");
+    expect(map.wordBack("later")).toBe("done");
+    expect(map.exactPair("open", "open")).toBe(false);
+    expect(map.exactPair("doing", "doing")).toBe(true);
+    expect(map.exactPair("done", "done")).toBe(false);
+    expect(map.statusIdentity()).toBe(false);
+
+    const renamed = mapped({ waiting: "later" });
+    expect(renamed.word("waiting")).toBe("later");
+    expect(renamed.exactPair("waiting", "later")).toBe(false);
+    expect(renamed.exactPair("waiting", "waiting")).toBe(false);
+    expect(renamed.statusIdentity()).toBe(false);
+
+    const same = new FieldMap({
+      label: "entry",
+      own: "test.entry",
+      target,
+      kindFields,
+      fields: { status: { from: "status" } },
+      overrides: {},
+      ownStatus,
+      targetStatus: ownStatus,
+      heldLink: undefined,
+    });
+    expect(same.statusIdentity()).toBe(true);
+    expect(same.exactLiteral("done")).toBe(true);
+  });
+});
+
+describe("an exact status", () => {
+  beforeEach(() => {
+    use(identityOwn, identityTarget);
+  });
+
+  it("sends an exact word both ways, including a clear", async () => {
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.type).toBe(target);
+    expect(row.properties["status"]).toBe("open");
+    expect(given.changes).toEqual([]);
+    expect(paired(row.id)?.choice).toBeUndefined();
+    expect(paired(row.id)?.vendor).toBe("open");
+
+    harness.server.edit(row.id, { status: "doing" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+    expect(paired(row.id)?.choice).toBeUndefined();
+
+    given.entries = [entry(undefined)];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties).not.toHaveProperty("status");
+    expect(given.changes).toEqual([]);
+
+    given.entries = [];
+    harness.server.edit(row.id, { status: "done" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("done");
+
+    const cleared = { ...harness.server.row("a:1").properties };
+    Reflect.deleteProperty(cleared, "status");
+    harness.server.rewrite("a:1", cleared);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes[0]?.changed.has("status")).toBe(true);
+    expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
+  });
+
+  it("carries a pre-pull edit of an exact word when the first agreement preserves it", async () => {
+    mapFields(plain);
+    harness.server.insert(
+      "a:1",
+      { ...base, status: "doing" },
+      target,
+      "test",
+    );
+    const given = held(identityOwn, [entry("open")]);
+    given.policy = () => ({ firstAgreement: "preserve" });
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["status"]).toBe("doing");
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+    // The send settles the exact word. The vendor's own word stays until a
+    // later observation says something else.
+    expect(paired(row.id)?.choice).toBeUndefined();
+    expect(paired(row.id)?.vendor).toBe("open");
+    expect(paired(row.id)?.base).toBe("doing");
+  });
+
+  it("does not send a read-only exact word", async () => {
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.readOnly = ["status"];
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    harness.server.edit(row.id, { status: "doing", title: "Renamed" });
+    given.entries = [];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["title"]]);
+    expect(given.changes[0]?.changed.has("status")).toBe(false);
+  });
+
+  it("does not send an observed exact word, and still takes the vendor's", async () => {
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.policy = () => ({ fields: { status: "observe" } });
+    expect(await harness.twoWay(given)).toBe(0);
+    given.entries = [entry("doing")];
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+    expect(given.changes).toEqual([]);
+    harness.server.edit(harness.server.row("a:1").id, { status: "done" });
+    given.entries = [entry("open")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("done");
+  });
+
+  it("does not send an unreadable exact word, and still sends one it can read", async () => {
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.unreadable = (field, value) => field === "status" && value === "done";
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    harness.server.edit(row.id, { status: "done" });
+    given.entries = [];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    harness.server.edit(harness.server.row("a:1").id, { status: "doing" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+  });
+
+  it("does not take a text edit of another field filled from status as a status choice", async () => {
+    use(identityOwn, namedTarget);
+    mapFields({
+      state: { from: "status" },
+      status: { from: "status" },
+      title: { from: "title" },
+      note: { from: "note" },
+    });
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["status"]).toBe("doing");
+    expect(row.properties["state"]).toBe("doing");
+    harness.server.edit(row.id, { state: "a note" });
+    given.entries = [];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes.every((change) => !change.changed.has("status"))).toBe(
+      true,
+    );
+    expect(paired(row.id)?.choice).toBeUndefined();
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+
+    harness.server.edit(row.id, { status: "open" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("open");
+  });
+});
+
+describe("a one-way status", () => {
+  beforeEach(() => {
+    use(collapseOwn, collapseTarget);
+  });
+
+  it("keeps a local word when the same vendor word returns, and writes a different vendor word that lands on the same target word", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["status"]).toBe("in_progress");
+    expect(paired(row.id)).toMatchObject({ vendor: "waiting", base: "in_progress" });
+    expect(paired(row.id)?.choice).toBeUndefined();
+
+    harness.server.edit(row.id, { status: "blocked" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("blocked");
+    expect(paired(row.id)?.choice).toBe("blocked");
+    expect(paired(row.id)?.vendor).toBe("waiting");
+
+    given.entries = [entry("waiting", "Renamed")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("blocked");
+    expect(harness.server.row("a:1").properties["title"]).toBe("Renamed");
+    expect(given.changes.every((change) => !change.changed.has("status"))).toBe(
+      true,
+    );
+    const written = harness.server
+      .requestsTo("PATCH", `/items/${row.id}`)
+      .map((request) => request.body as { properties?: Record<string, unknown> });
+    expect(written.at(-1)?.properties?.["status"]).toBe("blocked");
+
+    given.entries = [entry("doing", "Renamed")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("in_progress");
+    expect(given.changes.every((change) => !change.changed.has("status"))).toBe(
+      true,
+    );
+    expect(paired(row.id)?.vendor).toBe("doing");
+    expect(paired(row.id)?.choice).toBeUndefined();
+  });
+
+  it("keeps a populated one-way word on the first observation and sends nothing", async () => {
+    mapFields(plain);
+    const inserted = harness.server.insert(
+      "a:1",
+      { ...base, status: "blocked" },
+      target,
+      "test",
+    );
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(inserted.id).properties["status"]).toBe("blocked");
+    expect(given.changes).toEqual([]);
+    expect(paired(inserted.id)).toMatchObject({
+      vendor: "waiting",
+      row: "blocked",
+      base: "blocked",
+    });
+    expect(paired(inserted.id)?.choice).toBeUndefined();
+  });
+
+  it("does not treat an old projected mark as a baseline", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    const record = harness.agreement(row.id);
+    expect(record).toBeDefined();
+    Reflect.deleteProperty(record ?? {}, "paired");
+    harness.server.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record: record ?? {},
+    });
+    harness.server.edit(row.id, { status: "blocked" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("blocked");
+    expect(given.changes).toEqual([]);
+    expect(paired(row.id)?.vendor).toBe("waiting");
+    expect(paired(row.id)?.choice).toBeUndefined();
+  });
+
+  it("does not send an extra target word, or a word a collision disqualifies", async () => {
+    use(identityOwn, mixedTarget);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    harness.server.edit(row.id, { status: "later", note: "edited" });
+    given.entries = [];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["note"]]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("later");
+    expect(paired(row.id)?.choice).toBe("later");
+
+    harness.server.edit(row.id, { status: "done" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("done");
+
+    harness.server.edit(row.id, { status: "doing" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+  });
+
+  it("does not set a choice when a mapping change makes the current word exact", async () => {
+    const crowded = statusType(
+      target,
+      "Task",
+      [
+        ["open", "not_started"],
+        ["soon", "not_started"],
+        ["doing", "in_progress"],
+        ["done", "completed"],
+      ],
+      {},
+      false,
+    );
+    use(identityOwn, crowded);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["status"]).toBe("open");
+    expect(paired(row.id)?.choice).toBeUndefined();
+
+    harness.server.types.set(target, { ...identityTarget });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(paired(row.id)?.choice).toBeUndefined();
+    expect(harness.server.row("a:1").properties["status"]).toBe("open");
+
+    harness.server.edit(row.id, { status: "doing" });
+    given.entries = [];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+  });
+
+  it("lands a renaming override, including across groups, and does not send it back", async () => {
+    use(overrideOwn, overrideTarget);
+    mapFields(plain, { overrides: { waiting: "later" } });
+    const given = held(overrideOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["status"]).toBe("later");
+    harness.server.edit(row.id, { note: "edited", status: "later" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["note"]]);
+    expect(given.changes[0]?.changed.has("status")).toBe(false);
+    expect(harness.server.row("a:1").properties["status"]).toBe("later");
+  });
+
+  it("does not write an unknown word or a word whose group the target lacks, and raises the condition", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("not_started");
+
+    given.entries = [entry("nope", "Still")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("not_started");
+    expect(harness.server.row("a:1").properties["title"]).toBe("Still");
+    expect(harness.problems()["mapping-status:entry:nope"]).toContain(
+      "holds no word in its group",
+    );
+
+    given.entries = [entry("done", "Kept")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("not_started");
+    expect(harness.problems()["mapping-status:entry:done"]).toContain(
+      "holds no word in its group",
+    );
+  });
+
+  it("keeps a word on the kind's own type, and writes a different declared kind word there", async () => {
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("waiting");
+    mapFields(plain);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").type).toBe(linkedType.id);
+    expect(harness.server.row("a:1").properties["status"]).toBe("waiting");
+    expect(given.changes).toEqual([]);
+
+    given.entries = [entry("doing")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").type).toBe(linkedType.id);
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+    expect(given.changes).toEqual([]);
+  });
+
+  it("sends nothing for a move that lands an exact word nobody chose", async () => {
+    use(identityOwn, mixedTarget);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rewritesDone).toEqual([1]);
+    expect(harness.server.byId(id).type).toBe(target);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(given.changes).toEqual([]);
+    expect(paired(id)?.choice).toBeUndefined();
+    expect(await quiet(given)).toBe(0);
+    expect(given.changes).toEqual([]);
+  });
+
+  it("keeps an exact edit made while a refused move was still open, and sends it", async () => {
+    use(identityOwn, identityTarget);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(given.changes).toEqual([]);
+
+    mapBack(2);
+    harness.server.refuseNext("PATCH /items/" + id, 409, "version_conflict");
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).type).toBe(target);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.rewritesDone).toEqual([1]);
+    expect(paired(id)?.choice).toBeUndefined();
+    expect(given.changes).toEqual([]);
+
+    harness.server.edit(id, { status: "open" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rewritesDone).toEqual([1, 2]);
+    const after = harness.server.byId(id);
+    expect(after.type).toBe(linkedType.id);
+    expect(after.properties["status"]).toBe("open");
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("open");
+  });
+
+  it("leaves a move pending when it would erase a choice the destination cannot hold", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("in_progress");
+    harness.server.edit(id, { status: "blocked" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(given.changes).toEqual([]);
+    expect(paired(id)?.choice).toBe("blocked");
+
+    mapBack(2);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).type).toBe(target);
+    expect(harness.server.byId(id).properties["status"]).toBe("blocked");
+    expect(harness.server.rewritesDone).not.toContain(2);
+    expect(harness.problems()["rewrite:2"]).toContain(`${id} was not moved`);
+    expect(paired(id)?.choice).toBe("blocked");
+    expect(given.changes).toEqual([]);
+  });
+
+  it("does not invent a clear, and does not wipe a choice, when the vendor clears a mixed mapping", async () => {
+    mapFields(plain);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    harness.server.edit(row.id, { status: "blocked" });
+    expect(await quiet(given)).toBe(0);
+    expect(paired(row.id)?.choice).toBe("blocked");
+
+    given.entries = [entry(undefined, "One")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("blocked");
+    expect(paired(row.id)?.choice).toBe("blocked");
+    expect(
+      Object.values(harness.problems()).some((message) =>
+        message.includes("holds no word in its group"),
+      ),
+    ).toBe(true);
+    expect(given.changes.every((change) => !change.changed.has("status"))).toBe(
+      true,
+    );
+  });
+});

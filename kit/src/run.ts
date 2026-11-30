@@ -67,6 +67,12 @@ import {
   type Spec,
 } from "./rows.js";
 import { instant } from "./values.js";
+import {
+  narrowStatus,
+  rememberMove,
+  statusLiteralKey,
+  statusMove,
+} from "./status.js";
 import type { Narrowed } from "./own-types.js";
 import {
   defaultMapping,
@@ -534,11 +540,38 @@ function movedProperties(
       faults: new Map(),
     };
   }
+  const statusField = fields.statusField();
+  const targetField = fields.targetStatusField();
+  let source: Readonly<Record<string, unknown>> = own;
+  let literal: string | undefined;
+  // A row already on a target keeps the literal that was read. Passing it
+  // through `word` would replace it with the group's fallback.
+  if (
+    own === row.properties &&
+    row.type !== planned.own &&
+    statusField !== undefined
+  ) {
+    const named =
+      row.type === planned.target && targetField !== undefined
+        ? targetField
+        : statusField;
+    const raw = row.properties[named];
+    if (typeof raw === "string") {
+      literal = raw;
+      const reading = fields.wordBack(raw);
+      const copy: Record<string, unknown> = { ...own };
+      if (reading !== undefined) copy[statusField] = reading;
+      else Reflect.deleteProperty(copy, statusField);
+      source = copy;
+    }
+  }
   const shaped = fields.entry(
-    { source_id: row.source_id ?? row.id, properties: own },
+    { source_id: row.source_id ?? row.id, properties: source },
     row.id,
   );
-  const properties = fields.write(shaped.entry.properties);
+  const viewed: Record<string, unknown> = { ...shaped.entry.properties };
+  if (literal !== undefined) viewed[statusLiteralKey] = literal;
+  const properties = fields.write(viewed);
   return {
     properties,
     clear: Object.keys(row.properties).filter(
@@ -546,6 +579,25 @@ function movedProperties(
     ),
     faults: shaped.faults,
   };
+}
+
+/** Drops a status the current mapping does not allow the vendor to be sent.
+ *  Exactness only narrows a field that was already going to be sent. */
+function authorisedStatus(
+  kind: Spec,
+  item: Item,
+  agreement: Agreement,
+  changed: readonly string[],
+): { changed: string[]; agreement: Agreement } {
+  return narrowStatus({
+    map: kind.fieldMap,
+    properties: item.properties,
+    agreement,
+    changed,
+    carriable: (field) =>
+      !mirrors(kind, field, item.properties) &&
+      kind.observed?.has(field) !== true,
+  });
 }
 
 /** The row's versions on the kind's own type, newest first, or none
@@ -941,11 +993,62 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           ? await formerReading(setup, kept, kind, former)
           : undefined;
         if (back) await store.fetch(rows.map((row) => row.id));
-        const moves: { row: Item; landing: Landing }[] = [];
+        const destination = await marfa.resolvedType(planned.target);
+        const destinationStatus = destination?.status;
+        const declaresStatus = (word: string): boolean =>
+          destinationStatus?.words.some((one) => one.value === word) === true;
+        if (!back && destinationStatus !== undefined)
+          await store.fetch(rows.map((row) => row.id));
+        const moves: {
+          row: Item;
+          landing: Landing;
+          decision: "choice" | "fallback";
+          choice: string | null | undefined;
+          /** An edit of the paired status made while this move was open. */
+          statusEdited: boolean;
+        }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
+          const choice = store.get(row.id)?.paired?.choice;
+          const decision = statusMove({
+            choice,
+            declares: declaresStatus,
+            hasStatus: destinationStatus !== undefined,
+          });
+          if (decision === "pending") {
+            left = true;
+            unfinished.push(
+              `${row.id} was not moved: its status ${choice ?? ""} is not one ${planned.target} holds, so the move would erase it`,
+            );
+            continue;
+          }
+          const holdChoice = (landing: Landing): Landing => {
+            if (
+              decision !== "choice" ||
+              choice == null ||
+              choice === "" ||
+              destinationStatus === undefined
+            )
+              return landing;
+            return {
+              ...landing,
+              properties: {
+                ...landing.properties,
+                [destinationStatus.field]: choice,
+              },
+              clear: landing.clear.filter(
+                (field) => field !== destinationStatus.field,
+              ),
+            };
+          };
           if (!back) {
-            moves.push({ row, landing: movedProperties(planned, row) });
+            moves.push({
+              row,
+              landing: holdChoice(movedProperties(planned, row)),
+              decision,
+              choice,
+              statusEdited: false,
+            });
             continue;
           }
           try {
@@ -964,7 +1067,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               reading,
               kind.fields,
             );
-            const landing = movedProperties(planned, row, returned.own);
+            const landing = holdChoice(
+              movedProperties(planned, row, returned.own),
+            );
             if (returned.agreement !== undefined) {
               const view = plan.map.item({
                 ...row,
@@ -981,7 +1086,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             for (const field of returned.older)
               older.set(field, (older.get(field) ?? 0) + 1);
-            moves.push({ row, landing });
+            const statusName =
+              planned.fields?.statusField() ?? destinationStatus?.field;
+            moves.push({
+              row,
+              landing,
+              decision,
+              choice,
+              statusEdited:
+                statusName !== undefined && returned.edited.has(statusName),
+            });
           } catch (error) {
             leave(row, error);
           }
@@ -989,7 +1103,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         // Agreed first: a move that then fails leaves the row where it was,
         // and the next run moves it on what this one agreed.
         if (back) await store.flush();
-        for (const { row, landing } of moves) {
+        const remembered: string[] = [];
+        for (const { row, landing, decision, choice, statusEdited } of moves) {
           if (setup.signal.aborted) throw new Stopped();
           try {
             for (const [field, message] of landing.faults)
@@ -1002,10 +1117,39 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               landing.clear,
             );
             moved += 1;
+            const agreedMove = store.get(row.id);
+            const statusField =
+              planned.fields?.statusField() ?? destinationStatus?.field;
+            if (
+              agreedMove !== undefined &&
+              statusField !== undefined &&
+              destinationStatus !== undefined
+            ) {
+              const written = landing.properties[destinationStatus.field];
+              const literal = typeof written === "string" ? written : null;
+              const view =
+                literal === null
+                  ? undefined
+                  : (planned.fields?.wordBack(literal) ?? literal);
+              store.set(
+                row.id,
+                rememberMove(
+                  agreedMove,
+                  statusField,
+                  literal,
+                  view,
+                  planned.target,
+                  decision === "choice" && literal === choice,
+                  statusEdited,
+                ),
+              );
+              remembered.push(row.id);
+            }
           } catch (error) {
             leave(row, error);
           }
         }
+        if (remembered.length > 0) await store.flush(remembered);
         if (!left && former !== planned.own) {
           const held = emptied.get(planned.own) ?? new Set<string>();
           held.add(former);
@@ -3246,10 +3390,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     const carriable = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, current.properties),
     );
-    const changed =
+    let changed =
       changeKind === "trashed"
         ? []
         : changedInMarfa(agreement, carriable, current.properties);
+    if (changeKind !== "trashed") {
+      const status = authorisedStatus(kind, current, agreement, changed);
+      changed = status.changed;
+      if (status.agreement !== agreement) {
+        agreement = status.agreement;
+        store.set(current.id, agreement);
+      }
+    }
     const moved =
       changeKind !== "trashed" &&
       kind.connections.size > 0 &&
@@ -3433,6 +3585,34 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed,
       answered,
     });
+    if (base?.paired !== undefined) next.paired = { ...base.paired };
+    const statusField = kind.fieldMap?.statusField();
+    if (
+      statusField !== undefined &&
+      answered !== undefined &&
+      typeof answered.properties[statusField] !== "string" &&
+      base?.vendor[statusField] !== undefined &&
+      base.vendor[statusField] !== ""
+    ) {
+      // An onChange answer that omits the field is not an observation.
+      next.vendor[statusField] = base.vendor[statusField];
+    }
+    if (
+      statusField !== undefined &&
+      changed.includes(statusField) &&
+      next.paired !== undefined
+    ) {
+      const stashed = item.properties[statusLiteralKey];
+      const literal =
+        typeof stashed === "string"
+          ? stashed
+          : typeof item.properties[statusField] === "string"
+            ? item.properties[statusField]
+            : null;
+      const paired = { ...next.paired, row: literal, base: literal };
+      Reflect.deleteProperty(paired, "choice");
+      next.paired = paired;
+    }
     // Until the row is linked, the vendor may still hold what a create made.
     if (
       base?.attempted !== undefined &&
@@ -4021,10 +4201,25 @@ export async function runOnce<E extends SettingsDeclaration>(
           } else if (record.operation === "remake") {
             await invoke(change, "remake", () => callRemake(change));
           } else {
+            let sending = change;
+            if (change.kind !== "trashed" && change.kind !== "purged") {
+              const spec = lane(change.item.type).spec;
+              const item = live ?? change.item;
+              const kind = forRow(spec, item);
+              const heldAgreement = store.get(id);
+              if (heldAgreement !== undefined) {
+                const status = authorisedStatus(kind, item, heldAgreement, [
+                  ...change.changed,
+                ]);
+                if (status.agreement !== heldAgreement)
+                  store.set(id, status.agreement);
+                sending = { ...change, changed: new Set(status.changed) };
+              }
+            }
             await invoke(
-              change,
+              sending,
               "change",
-              () => callChange(change),
+              () => callChange(sending),
               record.moved,
             );
           }
@@ -4068,7 +4263,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const unplaced: string[] = [];
       for (const id of order) {
         if (recovered.has(id)) continue;
-        const agreement = store.get(id);
+        let agreement = store.get(id);
         const found = await find(id);
         if (agreement === undefined || found === undefined) continue;
         const { spec: kind } = found;
@@ -4121,18 +4316,26 @@ export async function runOnce<E extends SettingsDeclaration>(
               placing.has(type),
             ),
           );
+          const restoring = authorisedStatus(
+            kind,
+            item,
+            agreement,
+            changedInMarfa(
+              agreement,
+              watchedFields(kind).filter(
+                (field) => !mirrors(kind, field, item.properties),
+              ),
+              item.properties,
+            ),
+          );
+          if (restoring.agreement !== agreement) {
+            agreement = restoring.agreement;
+            store.set(id, agreement);
+          }
           const change: Change = {
             kind: "restored",
             item,
-            changed: new Set(
-              changedInMarfa(
-                agreement,
-                watchedFields(kind).filter(
-                  (field) => !mirrors(kind, field, item.properties),
-                ),
-                item.properties,
-              ),
-            ),
+            changed: new Set(restoring.changed),
             ...(Object.keys(handed).length > 0 && { connections: handed }),
             ...(agreement.state !== "active" && { was: agreement.state }),
             ...(agreement.attempted !== undefined && {

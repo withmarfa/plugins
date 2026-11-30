@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
 import {
@@ -524,6 +525,52 @@ describe("a row Todoist knows", () => {
     ]);
     expect(todoist.tasks.get("a")?.checked).toBe(false);
     expect(todoist.commands("item_update")).toEqual([]);
+  });
+
+  it("does not close or reopen a task when a title edit is the only change", async () => {
+    const row = await synced("a");
+    const record = marfa.agreements.get(row.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const completed = mark("completed");
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: completed },
+        marfa: { ...record.marfa, status: completed },
+      },
+    });
+    marfa.edit(row.id, { status: "completed", title: "Task a, renamed" });
+    await landed();
+    expect(todoist.commands("item_close")).toEqual([]);
+    expect(todoist.commands("item_uncomplete")).toEqual([]);
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
+    expect(todoist.tasks.get("a")?.content).toBe("Task a, renamed");
+
+    const pending = mark("pending");
+    const held = marfa.agreements.get(row.id);
+    const again = held?.record as typeof record;
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: held?.updated_at ?? row.updated_at,
+      record: {
+        ...again,
+        vendor: { ...again.vendor, status: pending },
+        marfa: { ...again.marfa, status: pending },
+      },
+    });
+    todoist.tasks.get("a")!.checked = true;
+    marfa.edit(row.id, { status: "pending", title: "Task a, reopened in name only" });
+    await landed();
+    expect(todoist.commands("item_uncomplete")).toEqual([]);
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    expect(todoist.commands("item_update").at(-1)?.args).toMatchObject({
+      id: "a",
+      content: "Task a, reopened in name only",
+    });
   });
 
   it("deletes the task when the row is trashed, and carries nothing when it is archived", async () => {

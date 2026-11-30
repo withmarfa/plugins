@@ -6,6 +6,7 @@ import {
   type ConnectionDefinition,
   type Entry,
   type Inbound,
+  type Item,
   type Log,
   type RunContext,
   type SettingsDeclaration,
@@ -191,6 +192,15 @@ export interface Vendor {
   kindFields?: string[];
   /** The rows of a second two-way kind, `note`, of `noteType`. */
   notes?: Entry[];
+  /** Per-row field policy, including first-agreement and observe. */
+  policy?: (
+    item: Item | undefined,
+    entry: Entry | undefined,
+  ) => {
+    owned?: boolean;
+    fields?: Readonly<Record<string, "mirror" | "sync" | "observe">>;
+    firstAgreement?: "preserve" | "hold";
+  };
 }
 
 export function vendor(entries: Entry[] = []): Vendor {
@@ -250,6 +260,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.readOnly !== undefined && { readOnly: held.readOnly }),
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
+        ...(held.policy !== undefined && { policy: held.policy }),
       },
       ...(held.notes === undefined
         ? []

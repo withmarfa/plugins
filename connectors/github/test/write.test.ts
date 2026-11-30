@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { markedFor, markOf, unmarked } from "../src/entries.js";
 import {
@@ -353,6 +354,30 @@ describe("an issue changed in Marfa", () => {
         .writes()
         .filter((one) => JSON.stringify(one.body).includes('"assignees"')),
     ).toEqual([]);
+  });
+
+  it("does not close an issue when a title edit is the only change", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    const record = marfa.agreements.get(held.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const completed = mark("completed");
+    marfa.agreements.set(held.id, {
+      waiting: false,
+      updated_at: held.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: completed },
+        marfa: { ...record.marfa, status: completed },
+      },
+    });
+    marfa.edit(held.id, { status: "completed", title: "Renamed" });
+    await ok();
+    expect(issue.state).toBe("open");
+    expect(issue.title).toBe("Renamed");
   });
 
   it("closes as a duplicate when its status says duplicate", async () => {

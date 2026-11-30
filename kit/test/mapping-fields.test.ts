@@ -420,13 +420,14 @@ describe("a rewrite back onto the kind's own type", () => {
     ]);
   }
 
-  /** Lands the row on the target and carries an edit of its title and
-   *  status to the vendor, which then sends nothing it did not change. */
+  /** Lands the row on the target and carries an edit of its title. The
+   *  status word on the target is not an exact pair, so it is not sent. */
   async function carriedOnTarget(given: Vendor): Promise<string> {
     const id = await landed(given);
-    harness.server.edit(id, { title: "One, edited", status: "backlog" });
+    harness.server.edit(id, { title: "One, edited" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(carried(given)).toEqual([["One, edited", "open"]]);
+    expect(carried(given)).toEqual([["One, edited", "doing"]]);
+    expect(given.changes[0]?.changed.has("status")).toBe(false);
     given.entries = [];
     return id;
   }
@@ -442,7 +443,7 @@ describe("a rewrite back onto the kind's own type", () => {
     expect(after.properties).toEqual({
       ...one.properties,
       title: "One, edited",
-      status: "open",
+      status: "waiting",
     });
     expect(harness.problems()).not.toHaveProperty("rewrite:2:older");
     expect(given.changes).toEqual([]);
@@ -507,8 +508,8 @@ describe("a rewrite back onto the kind's own type", () => {
     const after = harness.server.byId(id);
     expect(after.type).toBe(ownType.id);
     expect(after.properties["title"]).toBe("One, edited twice");
-    expect(after.properties["status"]).toBe("open");
-    expect(carried(given)).toEqual([["One, edited twice", "open"]]);
+    expect(after.properties["status"]).toBe("waiting");
+    expect(carried(given)).toEqual([["One, edited twice", "waiting"]]);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
   });
@@ -528,7 +529,7 @@ describe("a rewrite back onto the kind's own type", () => {
     const after = harness.server.byId(id);
     expect(after.type).toBe(ownType.id);
     expect(after.properties["title"]).toBe("One, edited twice");
-    expect(carried(given)).toEqual([["One, edited twice", "open"]]);
+    expect(carried(given)).toEqual([["One, edited twice", "waiting"]]);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
   });
@@ -551,7 +552,7 @@ describe("a rewrite back onto the kind's own type", () => {
     const after = harness.server.byId(id);
     expect(after.type).toBe(ownType.id);
     expect(after.properties["title"]).toBe("One, edited twice");
-    expect(carried(given)).toEqual([["One, edited twice", "open"]]);
+    expect(carried(given)).toEqual([["One, edited twice", "waiting"]]);
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
   });
@@ -630,12 +631,14 @@ describe("status words carried back", () => {
     const given = held();
     expect(await harness.twoWay(given)).toBe(0);
     expect(await quiet(given)).toBe(0);
-    harness.server.edit(harness.server.row("a:1").id, { status: "backlog" });
+    const id = harness.server.row("a:1").id;
+    harness.server.edit(id, { summary: "Edited in Marfa", status: "backlog" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes.map((change) => [...change.changed])).toEqual([
-      ["status"],
+      ["note"],
     ]);
-    expect(given.changes[0]?.item.properties["status"]).toBe("open");
+    expect(given.changes[0]?.item.properties["note"]).toBe("Edited in Marfa");
+    expect(harness.server.row("a:1").properties["status"]).toBe("backlog");
   });
 
   it("maps a word an override lands on back to the word overridden", async () => {
@@ -645,9 +648,13 @@ describe("status words carried back", () => {
     ]);
     expect(await harness.twoWay(given)).toBe(0);
     expect(harness.server.row("a:1").properties["status"]).toBe("in_progress");
-    harness.server.edit(harness.server.row("a:1").id, { status: "blocked" });
+    const id = harness.server.row("a:1").id;
+    harness.server.edit(id, { summary: "Edited in Marfa", status: "blocked" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
-    expect(given.changes[0]?.item.properties["status"]).toBe("waiting");
+    expect(given.changes.map((change) => [...change.changed])).toEqual([
+      ["note"],
+    ]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("blocked");
   });
 
   it("writes nothing for a word whose group the target lacks, with a condition, and the rest of the row", async () => {
@@ -698,12 +705,15 @@ describe("status words carried back", () => {
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
 
-    // The witness: a word of a group the kind holds is carried on that path.
-    harness.server.edit(harness.server.row("a:1").id, { status: "backlog" });
+    // The witness: a field filled from the kind is carried on that path.
+    harness.server.edit(harness.server.row("a:1").id, {
+      summary: "Edited in Marfa",
+    });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes.map((change) => [...change.changed])).toEqual([
-      ["status"],
+      ["note"],
     ]);
+    expect(harness.server.row("a:1").properties["status"]).toBe("canceled");
   });
 });
 

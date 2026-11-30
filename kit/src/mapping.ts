@@ -1,5 +1,6 @@
 import type { components } from "@withmarfa/client";
 import { unreadKey, unwrittenKey } from "./agreement.js";
+import { statusLiteralKey, statusTypeKey, statusVendorKey } from "./status.js";
 import type {
   ConnectionDefinition,
   Connector,
@@ -146,6 +147,7 @@ interface FieldMapInput {
  */
 export class FieldMap {
   readonly label: string;
+  readonly own: string;
   readonly target: string;
   /** The kind's fields written to the target, in the kind's order. */
   readonly carried: readonly string[];
@@ -170,6 +172,7 @@ export class FieldMap {
   constructor(input: FieldMapInput) {
     this.mark = `@mapping:${fingerprint([input.target, input.fields, input.overrides]).slice(0, 16)}`;
     this.label = input.label;
+    this.own = input.own;
     this.target = input.target;
     this.kindFields = input.kindFields;
     this.overrides = input.overrides;
@@ -220,13 +223,13 @@ export class FieldMap {
   /** The target's word for a word of the kind's own type: an override, the
    *  same word where the target holds it in the same group, or the
    *  target's first word of that group. `undefined` where the target holds
-   *  no word of that group. */
+   *  no word of that group, or the word is not one the kind declares. */
   word(own: string): string | undefined {
     const overridden = this.overrides[own];
     if (overridden !== undefined) return overridden;
     const words = this.targetStatus?.words ?? [];
     const group = this.ownStatus?.words.find((one) => one.value === own)?.group;
-    if (group === undefined) return own;
+    if (group === undefined) return undefined;
     if (words.some((one) => one.value === own && one.group === group))
       return own;
     return words.find((one) => one.group === group)?.value;
@@ -234,7 +237,8 @@ export class FieldMap {
 
   /** The kind's word for a target word: the first of the kind's words that
    *  lands on it, else the kind's first word of its group. `undefined`
-   *  where the kind holds no word of that group. */
+   *  where the kind holds no word of that group, or the target does not
+   *  declare the word. */
   wordBack(target: string): string | undefined {
     const own = this.ownStatus?.words ?? [];
     const landing = own.find((one) => this.word(one.value) === target);
@@ -242,8 +246,77 @@ export class FieldMap {
     const group = this.targetStatus?.words.find(
       (one) => one.value === target,
     )?.group;
-    if (group === undefined) return target;
+    if (group === undefined) return undefined;
     return own.find((one) => one.group === group)?.value;
+  }
+
+  /** The kind's status field, where the two status fields are paired. */
+  statusField(): string | undefined {
+    return this.ownStatus?.field;
+  }
+
+  /** The target's status field, where the two status fields are paired. */
+  targetStatusField(): string | undefined {
+    return this.targetStatus?.field;
+  }
+
+  declaresOwn(word: string): boolean {
+    return this.ownStatus?.words.some((one) => one.value === word) === true;
+  }
+
+  declaresTarget(word: string): boolean {
+    return this.targetStatus?.words.some((one) => one.value === word) === true;
+  }
+
+  /** Whether `kindWord` and `targetWord` are one exact pair. An override or
+   *  a group fallback is not one, and a collision drops only the words it
+   *  touches. */
+  exactPair(kindWord: string, targetWord: string): boolean {
+    if (this.ownStatus === undefined || this.targetStatus === undefined) {
+      return false;
+    }
+    if (Object.hasOwn(this.overrides, kindWord)) return false;
+    if (kindWord !== targetWord) return false;
+    if (this.word(kindWord) !== targetWord) return false;
+    if (this.wordBack(targetWord) !== kindWord) return false;
+    const ownGroup = this.ownStatus.words.find(
+      (one) => one.value === kindWord,
+    )?.group;
+    const targetGroup = this.targetStatus.words.find(
+      (one) => one.value === targetWord,
+    )?.group;
+    if (ownGroup === undefined || ownGroup !== targetGroup) return false;
+    if (
+      this.ownStatus.words.some(
+        (one) => one.value !== kindWord && this.word(one.value) === targetWord,
+      )
+    ) {
+      return false;
+    }
+    return !this.targetStatus.words.some(
+      (one) =>
+        one.value !== targetWord && this.wordBack(one.value) === kindWord,
+    );
+  }
+
+  exactLiteral(literal: string): boolean {
+    return this.exactPair(literal, literal);
+  }
+
+  /** Every declared word is an exact pair with itself, and the two sides
+   *  declare the same words. A clear is then the one both sides share. */
+  statusIdentity(): boolean {
+    if (this.ownStatus === undefined || this.targetStatus === undefined) {
+      return false;
+    }
+    if (Object.keys(this.overrides).length > 0) return false;
+    const own = this.ownStatus.words;
+    const target = this.targetStatus.words;
+    if (own.length !== target.length) return false;
+    return (
+      own.every((one) => this.exactPair(one.value, one.value)) &&
+      target.every((one) => this.exactPair(one.value, one.value))
+    );
   }
 
   /**
@@ -256,27 +329,57 @@ export class FieldMap {
    */
   entry(entry: Entry, id?: string): { entry: Entry; faults: FieldFaults } {
     const given = cleaned(entry.properties);
+    const raw = entry.properties;
     const properties: Record<string, unknown> = {};
     const unwritten: string[] = [];
     const faults: FieldFaults = new Map();
     const where = id ?? entry.source_id;
+    // A journal already shaped by this map carries `@` keys. One that holds
+    // no original vendor word is a landing, not an observation.
+    const shaped = Object.keys(raw).some((key) => key.startsWith("@"));
     for (const field of this.carried) {
-      if (!Object.hasOwn(given, field)) continue;
-      const value = given[field];
-      if (!this.isStatus(field) || typeof value !== "string") {
-        properties[field] = value;
+      if (!this.isStatus(field)) {
+        if (!Object.hasOwn(given, field)) continue;
+        properties[field] = given[field];
         continue;
       }
-      const word = this.word(value);
+      if (Object.hasOwn(raw, statusVendorKey)) {
+        const marked = raw[statusVendorKey];
+        if (marked === null || typeof marked === "string")
+          properties[statusVendorKey] = marked;
+        if (typeof raw[statusLiteralKey] === "string")
+          properties[statusLiteralKey] = raw[statusLiteralKey];
+        if (typeof raw[field] === "string") properties[field] = raw[field];
+        else if (Object.hasOwn(given, field)) properties[field] = given[field];
+        continue;
+      }
+      if (shaped) {
+        unwritten.push(field);
+        continue;
+      }
+      const rawHas = Object.hasOwn(raw, field);
+      const rawValue = rawHas ? raw[field] : undefined;
+      if (rawValue === null) {
+        properties[statusVendorKey] = null;
+        continue;
+      }
+      if (!rawHas) continue;
+      if (typeof rawValue !== "string") {
+        properties[field] = rawValue;
+        continue;
+      }
+      const word = this.word(rawValue);
       if (word === undefined) {
         unwritten.push(field);
         faults.set(
-          `mapping-status:${this.label}:${value}`,
-          `the status word ${value} of ${where} is not written, since ${this.target} holds no word in its group`,
+          `mapping-status:${this.label}:${rawValue}`,
+          `the status word ${rawValue} of ${where} is not written, since ${this.target} holds no word in its group`,
         );
         continue;
       }
-      properties[field] = this.wordBack(word) ?? value;
+      properties[statusVendorKey] = rawValue;
+      properties[statusLiteralKey] = word;
+      properties[field] = this.wordBack(word) ?? rawValue;
     }
     if (this.heldLink !== undefined && Object.hasOwn(given, this.heldLink))
       properties[this.heldLink] = given[this.heldLink];
@@ -316,21 +419,33 @@ export class FieldMap {
     const unread: string[] = [];
     const used = new Set<string>();
     for (const [own, field] of this.back) {
+      // Status is read from the target's status field, not from whichever
+      // other field was filled from it first.
+      if (this.isStatus(own)) continue;
       if (!Object.hasOwn(properties, field)) continue;
-      const value = properties[field];
-      if (this.isStatus(own) && typeof value === "string") {
+      view[own] = properties[field];
+      used.add(field);
+    }
+    const ownStatus = this.ownStatus?.field;
+    const statusField = this.targetStatus?.field;
+    if (
+      ownStatus !== undefined &&
+      statusField !== undefined &&
+      Object.hasOwn(properties, statusField)
+    ) {
+      const value = properties[statusField];
+      used.add(statusField);
+      if (typeof value === "string") {
+        view[statusLiteralKey] = value;
         const word = this.wordBack(value);
         if (word === undefined) {
-          unread.push(own);
+          unread.push(ownStatus);
           raise?.(
             `mapping-status-back:${this.label}:${value}`,
             `the status word ${value}${id === undefined ? "" : ` of ${id}`} is not carried back, since ${this.label}'s own type holds no word in its group`,
           );
-          continue;
-        }
-        view[own] = word;
-      } else view[own] = value;
-      used.add(field);
+        } else view[ownStatus] = word;
+      } else view[ownStatus] = value;
     }
     if (
       this.heldLink !== undefined &&
@@ -367,7 +482,20 @@ export class FieldMap {
     const unread = new Set(
       Array.isArray(view[unreadKey]) ? (view[unreadKey] as string[]) : [],
     );
+    const stashed = Object.hasOwn(view, statusLiteralKey)
+      ? view[statusLiteralKey]
+      : undefined;
     for (const [field, own] of this.from) {
+      // The physical literal, never the lossy round trip. A null stash is
+      // not a delete: an empty row still takes the landing of its view word.
+      if (
+        this.isStatus(own) &&
+        field === this.targetStatus?.field &&
+        typeof stashed === "string"
+      ) {
+        out[field] = stashed;
+        continue;
+      }
       const value = view[own];
       if (value === undefined || value === null) {
         if (!unread.has(own)) Reflect.deleteProperty(out, field);
@@ -463,12 +591,21 @@ export class TypeMap {
       onTarget === undefined ? this.onOwn.get(item.type) : undefined;
     if (type === undefined && onTarget === undefined && onOwn === undefined)
       return item;
-    const properties =
+    let properties =
       onTarget !== undefined
         ? onTarget.read(item.properties, this.raise, item.id)
         : onOwn !== undefined
           ? onOwn.readUnmoved(item.properties)
           : item.properties;
+    const map = onTarget ?? onOwn;
+    if (map !== undefined) {
+      properties = { ...properties, [statusTypeKey]: item.type };
+      if (onOwn !== undefined && !Object.hasOwn(properties, statusLiteralKey)) {
+        const field = map.statusField();
+        const raw = field === undefined ? undefined : item.properties[field];
+        if (typeof raw === "string") properties[statusLiteralKey] = raw;
+      }
+    }
     return { ...item, type: type ?? item.type, properties };
   }
 
