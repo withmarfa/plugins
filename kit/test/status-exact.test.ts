@@ -854,6 +854,48 @@ describe("a one-way status", () => {
     expect(given.changes[0]?.item.properties["status"]).toBe("doing");
   });
 
+  it("restores a renamed vendor word when its display word is not on the own type", async () => {
+    const there = statusType(
+      target,
+      "Task",
+      [
+        ["backlog", "not_started"],
+        ["in_progress", "in_progress"],
+        ["done", "completed"],
+      ],
+      {},
+      false,
+    );
+    use(identityOwn, there);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const id = harness.server.row("a:1").id;
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    mapFields(plain, { overrides: { open: "backlog" } });
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).type).toBe(target);
+    expect(harness.server.byId(id).properties["status"]).toBe("in_progress");
+    given.entries = [entry("open")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("backlog");
+    expect(paired(id)?.vendor).toBe("open");
+    expect(paired(id)?.row).toBe("backlog");
+    given.entries = [];
+    mapBack(2);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rewritesDone).toEqual([1, 2]);
+    expect(harness.server.byId(id).type).toBe(linkedType.id);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+    expect(paired(id)?.vendor).toBe("open");
+    expect(paired(id)?.choice).toBeUndefined();
+    expect(sent(given)).toEqual([]);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+    expect(paired(id)?.vendor).toBe("open");
+    expect(sent(given)).toEqual([]);
+  });
+
   it("restores the recorded vendor word, not an older sibling, when a rewrite returns", async () => {
     const given = held(collapseOwn, [entry("waiting")]);
     expect(await harness.twoWay(given)).toBe(0);

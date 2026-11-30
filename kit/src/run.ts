@@ -1253,7 +1253,14 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                     ? planned.fields.word(raw)
                     : raw
                   : null;
-              const word = fallback && trace.origin === "move" ? fromOwn : live;
+              const liveDeclared = live === null || declaresStatus(live);
+              // A connector landing can display a target-only word. The
+              // receipt has to name a word the own type declares; restore
+              // then puts the recorded vendor word back.
+              const word =
+                fallback && (trace.origin === "move" || !liveDeclared)
+                  ? fromOwn
+                  : live;
               const base =
                 trace.base !== undefined
                   ? trace.base
