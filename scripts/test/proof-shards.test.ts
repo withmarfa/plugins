@@ -120,11 +120,14 @@ describe("the list of groups and the proof that runs it", () => {
 
 describe("the proof as one shard runs it", () => {
   const main = join(root, "scripts", "dist", "proof", "main.js");
-  // No PATH: the boot cannot start git or pnpm, which is a server that fails
-  // to start.
+  // Fail the actual server executable, including when a pinned copy is cached.
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [main, ...args], {
-      env: { PATH: "" },
+      env: {
+        PATH: "",
+        MARFA_SERVER_BIN: "/usr/bin/false",
+        MARFA_HOOKS_SERVER_BIN: "/usr/bin/false",
+      },
       encoding: "utf8",
       timeout: 25_000,
     });

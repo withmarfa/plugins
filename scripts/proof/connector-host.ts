@@ -1,16 +1,25 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { MarfaClient } from "@withmarfa/client";
+import {
+  sandboxKey,
+  sandboxWarning,
+} from "@withmarfa/connector-host/sandbox-problems";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleConnector } from "../bundle-connectors.ts";
-import { fetchNode, readPin } from "../node-pin.ts";
+import { platformOf, readPin } from "../node-pin.ts";
+import {
+  archiveDirectory,
+  hostArchiveName,
+  writeHostRelease,
+} from "../release/host-archive.ts";
 import { runMarfa } from "../release/plugins.ts";
 import { check } from "./check.js";
 import { rowsOf } from "./connector.js";
@@ -21,7 +30,6 @@ import { serveFeeds } from "./rss.js";
 const run = promisify(execFile);
 // Compiled into scripts/dist/proof/, three folders below the repository.
 const root = resolve(import.meta.dirname, "../../..");
-const hostMain = join(root, "host", "dist", "main.js");
 const pinFile = join(root, "host", "node.json");
 
 /** Waits for `done`, polling each second; the host asks Marfa every minute,
@@ -38,17 +46,33 @@ async function until(
   throw new Error(said());
 }
 
-/** Node at the pinned version, as a host is installed with: this one when it
- *  is the pin, else the pin's own archive, checked as a release checks it. */
-async function pinnedNode(work: string): Promise<string> {
-  const pin = await readPin(pinFile);
-  if (process.version === `v${pin.version}`) return process.execPath;
-  const fetched = await fetchNode(
-    `${process.platform}-${process.arch}`,
-    join(work, "node"),
-    pin,
-  );
-  return fetched.node;
+/** Stage and activate this platform's release archive in the proof's own home. */
+async function archiveHost(work: string, home: string): Promise<string> {
+  const version = "0.0.1";
+  const platform = platformOf(`${process.platform}-${process.arch}`);
+  const launcher = process.env["MARFA_SANDBOX_BIN"];
+  const parts =
+    platform.startsWith("linux") && launcher
+      ? { launcher: await readFile(launcher) }
+      : {};
+  await writeHostRelease(version, work, "withmarfa/plugins", parts, [platform]);
+  const stage = join(home, "versions", `.stage-${String(process.pid)}-proof`);
+  await mkdir(stage, { recursive: true });
+  await run("tar", [
+    "-xzf",
+    join(work, hostArchiveName(version, platform)),
+    "--strip-components=1",
+    "-C",
+    stage,
+  ]);
+  await run(join(stage, "bin", archiveDirectory), ["activate", version], {
+    env: {
+      PATH: process.env["PATH"],
+      HOME: work,
+      MARFA_CONNECTOR_HOST_HOME: home,
+    },
+  });
+  return join(home, "current", "bin", archiveDirectory);
 }
 
 /** A certificate for 127.0.0.1 that the host trusts through
@@ -119,14 +143,14 @@ class Host {
   private exited: Promise<number | null> | undefined;
 
   constructor(
-    private readonly node: string,
+    private readonly program: string,
     private readonly env: Record<string, string>,
   ) {}
 
   command(
     args: string[],
   ): Promise<{ code: number; stdout: string; stderr: string }> {
-    return run(this.node, [hostMain, ...args], { env: this.env }).then(
+    return run(this.program, args, { env: this.env }).then(
       ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
       (error: unknown) => {
         const failed = error as {
@@ -144,9 +168,9 @@ class Host {
   }
 
   /** What the service runs. */
-  start(): void {
-    const child = spawn(this.node, ["--disable-sigusr1", hostMain, "run"], {
-      env: this.env,
+  start(extra: Record<string, string> = {}): void {
+    const child = spawn(this.program, ["run"], {
+      env: { ...this.env, ...extra },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const keep = (chunk: Buffer): void => {
@@ -212,7 +236,6 @@ export async function proveConnectorHost(
   let code: Awaited<ReturnType<typeof serveCode>> | undefined;
   let host: Host | undefined;
   try {
-    const node = await pinnedNode(work);
     const bundled = await bundleConnector(
       "rss",
       "0.0.1",
@@ -248,17 +271,11 @@ export async function proveConnectorHost(
     const link = made.data.link;
     const hostId = made.data.host.id;
     const home = join(work, "home");
-    host = new Host(node, {
+    host = new Host(await archiveHost(work, home), {
       PATH: process.env["PATH"] ?? "",
       HOME: work,
       MARFA_CONNECTOR_HOST_HOME: home,
       NODE_EXTRA_CA_CERTS: tls.cert,
-      ...(process.env["MARFA_SANDBOX_BIN"] !== undefined && {
-        MARFA_SANDBOX_BIN: process.env["MARFA_SANDBOX_BIN"],
-      }),
-      ...(process.env["MARFA_FALLBACK_PRELUDE"] !== undefined && {
-        MARFA_FALLBACK_PRELUDE: process.env["MARFA_FALLBACK_PRELUDE"],
-      }),
     });
     const running = host;
 
@@ -311,6 +328,48 @@ export async function proveConnectorHost(
       const { data } = await manager.GET("/connectors");
       return data?.data.find((one) => one.id === id)?.last_run ?? undefined;
     };
+    const updates = await running.command(["updates", "off"]);
+    if (updates.code !== 0) throw new Error(updates.stderr);
+    await check(
+      "connector-host: when the probe cannot start, the archived host runs RSS and both status and the registration show the warning",
+      async () => {
+        running.start({ TMPDIR: join(work, "absent") });
+        try {
+          await until(
+            async () => (await lastRun())?.outcome === "succeeded",
+            () => running.log,
+          );
+          await until(
+            async () => {
+              const status = await running.command(["status"]);
+              return (
+                status.stdout.includes("rss 0.0.1: running as process ") &&
+                status.stdout.includes(sandboxWarning)
+              );
+            },
+            () => running.log,
+          );
+          const id = (await control()).registration;
+          if (!id) throw new Error("RSS has no registration");
+          const result = await runMarfa(["connectors", "get", id], {
+            env: owner,
+          });
+          if (
+            result.code !== 0 ||
+            !result.stdout.includes(sandboxKey) ||
+            !result.stdout.includes(sandboxWarning)
+          ) {
+            throw new Error(
+              `registration did not show the warning: ${result.stderr || result.stdout}`,
+            );
+          }
+          return "RSS reported a successful run; host status and marfa connectors get show the same warning";
+        } finally {
+          await running.stop();
+        }
+      },
+    );
+    const fallbackRun = (await lastRun())?.id;
     running.start();
     let pid: number | undefined;
 
@@ -318,7 +377,10 @@ export async function proveConnectorHost(
       "connector-host: run fetches the plugin's code over https, keeps it only once its SHA-256 matches, mints the connector's key and starts it under the permission model with the key in its environment only, and the connector's run is reported",
       async () => {
         await until(
-          async () => (await lastRun())?.outcome === "succeeded",
+          async () => {
+            const latest = await lastRun();
+            return latest?.outcome === "succeeded" && latest.id !== fallbackRun;
+          },
           () => `no run was reported:\n${running.log}`,
         );
         // The host writes its status once a second, so it can trail the run.
@@ -337,7 +399,23 @@ export async function proveConnectorHost(
         const cached = join(home, "connectors", "rss", "code", `${sha256}.mjs`);
         const key = join(home, "connectors", "rss", "key");
         const rows = await rowsOf(marfa, "rss.entry", "rss");
-        const flags = permissionFlags(cached);
+        const status = JSON.parse(
+          await readFile(join(home, "status.json"), "utf8"),
+        ) as {
+          connectors: { plugin: string; launch?: string }[];
+        };
+        const launch = status.connectors.find(
+          (one) => one.plugin === "rss",
+        )?.launch;
+        const expected =
+          process.platform === "darwin"
+            ? "/usr/bin/sandbox-exec"
+            : realpathSync(join(home, "current/lib/sandbox"));
+        if (launch !== expected)
+          throw new Error(
+            `the installed host used ${String(launch)}, expected ${expected}\n${running.log}`,
+          );
+        const flags = permissionFlags(realpathSync(cached));
         const missing = flags.filter((flag) => !args.includes(flag));
         if (
           missing.length > 0 ||
@@ -351,7 +429,7 @@ export async function proveConnectorHost(
           throw new Error(
             `missing ${missing.join(", ")}; fetched ${String(code?.asked())} times; ${String(rows.size)} rows; ${args}`,
           );
-        return `fetched once and kept as ${sha256.slice(0, 12)}….mjs; process ${String(pid)} started with ${flags.join(" ").replace(cached, "<code>")}; ${String(rows.size)} rows written`;
+        return `launched with ${launch}; fetched once and kept as ${sha256.slice(0, 12)}….mjs; process ${String(pid)} started with ${flags.join(" ").replace(cached, "<code>")}; ${String(rows.size)} rows written`;
       },
     );
 

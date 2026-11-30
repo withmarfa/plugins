@@ -6,11 +6,13 @@
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { root } from "./plugins.ts";
+
 const run = promisify(execFile);
-const manifest = resolve(import.meta.dirname, "../../host/sandbox/Cargo.toml");
+const manifest = join(root, "host/sandbox/Cargo.toml");
 
 const rustTarget = {
   "linux-x64": "x86_64-unknown-linux-gnu",
@@ -27,11 +29,14 @@ function nativePlatform(): LinuxPlatform | undefined {
 }
 
 /** The compiled `sandbox` binary for one Linux platform. */
-export async function compileLauncher(platform: LinuxPlatform): Promise<Buffer> {
+export async function compileLauncher(
+  platform: LinuxPlatform,
+): Promise<Buffer> {
   const target = rustTarget[platform];
   const native = nativePlatform() === platform;
-  const dir = process.env["CARGO_TARGET_DIR"] ?? join(tmpdir(), "marfa-sandbox-cargo");
-  const args = ["build", "--release", "--manifest-path", manifest];
+  const dir =
+    process.env["CARGO_TARGET_DIR"] ?? join(tmpdir(), "marfa-sandbox-cargo");
+  const args = ["build", "--locked", "--release", "--manifest-path", manifest];
   if (!native) args.push("--target", target);
   await run("cargo", args, {
     env: { ...process.env, CARGO_TARGET_DIR: dir },

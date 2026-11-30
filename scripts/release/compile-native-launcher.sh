@@ -10,4 +10,4 @@ if [ -z "${CARGO_TARGET_DIR:-}" ]; then
   echo "CARGO_TARGET_DIR is not set" >&2
   exit 1
 fi
-cargo build --release --manifest-path "$root/host/sandbox/Cargo.toml"
+cargo build --locked --release --manifest-path "$root/host/sandbox/Cargo.toml"

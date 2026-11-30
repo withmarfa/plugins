@@ -1,7 +1,10 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { createClient } from "@withmarfa/client";
+import { bundleProof } from "./bundle-proof.js";
 import { check } from "./check.js";
 import { ConnectorUnderProof, registration } from "./connector.js";
 import { connectorKey, managerKeyAt, setSettings } from "./host.js";
@@ -10,7 +13,10 @@ import type { ProofServer } from "./server.js";
 import { runMarfa } from "../release/plugins.ts";
 
 const plugin = "google-calendar";
-const entry = resolve(import.meta.dirname, "google-calendar-connector.js");
+const source = resolve(
+  import.meta.dirname,
+  "../../proof/google-calendar-connector.ts",
+);
 const clientId = "proof-client.apps.googleusercontent.com";
 const clientSecret = "GOCSPX-proof-client-secret";
 const calendarScopes = [
@@ -110,6 +116,7 @@ export async function proveGoogleSignIn(
   armFault: ProofServer["armFault"],
 ): Promise<void> {
   const google = await new Google().start();
+  const directory = await mkdtemp(join(tmpdir(), "proof-google-"));
   const owner = createClient({ baseUrl: url, credential: managerKeyAt(url) });
   const asOwner = { MARFA_API_URL: url, MARFA_API_KEY: managerKeyAt(url) };
   try {
@@ -142,6 +149,8 @@ export async function proveGoogleSignIn(
         return `sign_in ${declared}`;
       },
     );
+    const entry = join(directory, "google-calendar.connector.mjs");
+    await bundleProof(source, entry);
     const key = await connectorKey(url, plugin);
     const connector = new ConnectorUnderProof(
       plugin,
@@ -270,5 +279,6 @@ export async function proveGoogleSignIn(
     );
   } finally {
     await google.stop();
+    await rm(directory, { recursive: true, force: true });
   }
 }

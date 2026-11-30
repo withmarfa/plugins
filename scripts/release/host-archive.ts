@@ -20,7 +20,8 @@ import {
   type Platform,
 } from "../node-pin.ts";
 import { root } from "./plugins.ts";
-import { compileLauncher, type LinuxPlatform } from "./compile-launcher.ts";
+import { bundlePrelude } from "./bundle-prelude.ts";
+import { compileLauncher } from "./compile-launcher.ts";
 import { tarGz, type TarFile } from "./tar.ts";
 
 export const installHostName = "install-host.sh";
@@ -155,26 +156,6 @@ export interface ReleaseParts {
   prelude?: Buffer;
 }
 
-async function preludeBytes(standIn: Buffer | undefined): Promise<Buffer> {
-  if (standIn !== undefined) return standIn;
-  const file = join(root, "host/dist/fallback-prelude.mjs");
-  if (!existsSync(file)) await import("./bundle-prelude.ts");
-  return readFile(file);
-}
-
-async function launcherBytes(
-  platform: LinuxPlatform,
-  standIn: Buffer | undefined,
-  cache: Map<LinuxPlatform, Buffer>,
-): Promise<Buffer> {
-  if (standIn !== undefined) return standIn;
-  const compiled = cache.get(platform);
-  if (compiled !== undefined) return compiled;
-  const bytes = await compileLauncher(platform);
-  cache.set(platform, bytes);
-  return bytes;
-}
-
 /**
  * Writes one archive per platform, and `install-host.sh`, into `out`.
  */
@@ -183,6 +164,7 @@ export async function writeHostRelease(
   out: string,
   repo: string,
   parts: ReleaseParts = {},
+  targets: readonly Platform[] = platforms,
 ): Promise<void> {
   const scratch = await mkdtemp(join(tmpdir(), "host-bundle-"));
   try {
@@ -191,10 +173,11 @@ export async function writeHostRelease(
     const hostBytes = await readFile(bundled);
     const license = await readFile(join(root, "LICENSE"));
     const wrapper = Buffer.from(wrapperScript);
-    const prelude = await preludeBytes(parts.prelude);
-    const launchers = new Map<LinuxPlatform, Buffer>();
+    const preludeFile = join(scratch, "fallback-prelude.mjs");
+    if (!parts.prelude) await bundlePrelude(preludeFile);
+    const prelude = parts.prelude ?? (await readFile(preludeFile));
     const nodeOf = parts.node ?? ((platform: Platform) => nodeFor(platform));
-    for (const platform of platforms) {
+    for (const platform of targets) {
       const fetched = await nodeOf(platform);
       const files: TarFile[] = [
         {
@@ -221,7 +204,7 @@ export async function writeHostRelease(
       if (platform === "linux-x64" || platform === "linux-arm64") {
         files.push({
           path: `${archiveDirectory}/lib/sandbox`,
-          bytes: await launcherBytes(platform, parts.launcher, launchers),
+          bytes: parts.launcher ?? (await compileLauncher(platform)),
           mode: 0o755,
         });
       }

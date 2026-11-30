@@ -32,6 +32,8 @@ const root = resolve(import.meta.dirname, "../../..");
  * connector of the proof's own always runs as built.
  */
 export function startOf(entry: string, args: readonly string[]): string[] {
+  if (entry.endsWith(".connector.mjs"))
+    return [...permissionFlags(entry), entry, ...args];
   const bundles = process.env["PROOF_BUNDLES"];
   const own = /^([a-z0-9-]+)\/dist\/main\.js$/.exec(
     relative(join(root, "connectors"), entry),

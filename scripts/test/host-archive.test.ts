@@ -167,6 +167,18 @@ describe("the host archives", () => {
     await writeHostRelease(version, second, defaultRepository, parts);
     const names = (await readdir(first)).sort();
     expect(names).toEqual((await readdir(second)).sort());
+    for (const platform of platforms) {
+      const file = join(first, hostArchiveName(version, platform));
+      const members = execFileSync("tar", ["-tzf", file], { encoding: "utf8" })
+        .trim()
+        .split("\n");
+      expect(members).toContain(
+        "marfa-connector-host/lib/fallback-prelude.mjs",
+      );
+      expect(members.includes("marfa-connector-host/lib/sandbox")).toBe(
+        platform.startsWith("linux-"),
+      );
+    }
     for (const name of names) {
       expect(await readFile(join(first, name))).toEqual(
         await readFile(join(second, name)),
