@@ -718,7 +718,12 @@ async function replace(
   const before = isJson(held.baseline) ? held.baseline : {};
   const fields: Record<string, JsonValue> = {};
   let overruled = false;
-  for (const [key, value] of Object.entries(replacing.fields)) {
+  const requested = { ...replacing.fields };
+  if (held.change.changed.has("status")) requested["status"] = statusOf(item);
+  else if (instance["status"] === "cancelled")
+    requested["status"] = "confirmed";
+  else delete requested["status"];
+  for (const [key, value] of Object.entries(requested)) {
     if (first !== undefined || holds(instance, key, before[key] ?? null)) {
       fields[key] = value;
     } else if (!holds(instance, key, value)) {
@@ -893,7 +898,7 @@ async function settle(
   const { item } = held.change;
   const session = await sessionFor(context, writing);
   const calendar = await calendarIn(session, making.calendarId, item);
-  const made = await insertOnce(item, calendar, making, session);
+  const made = await insertOnce(held.change, calendar, making, session);
   await context.setLink(item, linkOf(calendar.id, making.eventId));
   const entry = entryOf(session, calendar, made);
   await context.outbound.acknowledge(item.id, held.token, entry);
@@ -903,40 +908,45 @@ async function settle(
 /**
  * Makes the event under the row's own id. Google already holding that id
  * means an earlier try landed and its answer was lost, so that event is
- * the row's and is not changed, or the event was deleted since, and comes
- * back with the row's values.
+ * the row's. A later authorised status edit can still apply to the value
+ * that first create set. A deleted event comes back with the row's values.
  */
 async function insertOnce(
-  item: Item,
+  change: Change,
   calendar: CalendarInfo,
   making: Making,
   session: Session,
 ): Promise<Json> {
+  const { item, changed } = change;
+  const status = sentStatus(item, changed);
+  const body = { ...making.body, status };
   try {
     return await session.api.insert(calendar.id, {
       id: making.eventId,
-      ...making.body,
+      ...body,
     });
   } catch (error) {
     if (!(error instanceof GoogleError) || error.status !== 409) throw error;
   }
   const found = await session.api.event(calendar.id, making.eventId);
   if (found === "gone") {
-    return session.api.patch(
-      calendar.id,
-      making.eventId,
-      making.body,
-      undefined,
-    );
+    return session.api.patch(calendar.id, making.eventId, body, undefined);
   }
-  if (found["status"] !== "cancelled") return found;
+  const cancelled = found["status"] === "cancelled";
+  if (
+    !cancelled &&
+    (!changed.has("status") ||
+      status === making.body["status"] ||
+      heldValue(found, "status") !== making.body["status"])
+  )
+    return found;
   const event = eventOf(found);
   const reason = event === undefined ? undefined : uneditable(event, calendar);
   if (reason !== undefined) throw decline(item, reason);
   return session.api.patch(
     calendar.id,
     making.eventId,
-    making.body,
+    cancelled ? body : { status },
     text(found, "etag"),
   );
 }

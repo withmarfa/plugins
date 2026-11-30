@@ -1167,6 +1167,245 @@ describe("a one-way status", () => {
   });
 });
 
+describe("status observations across writes and mapping changes", () => {
+  it("an owner withdrawing status during replay journal persistence prevents the stale send", async () => {
+    use(identityOwn, identityTarget);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    given.journaled = true;
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    harness.server.edit(id, { status: "doing" });
+    given.entries = [];
+    given.pushFail = { id, error: new Error("lost") };
+    expect(await quiet(given)).toBe(1);
+    harness.server.edit(id, { status: "done" });
+    let intervened = false;
+    harness.server.beforeAnswer = (req) => {
+      if (
+        !intervened &&
+        req.method === "PUT" &&
+        req.path.endsWith("/state") &&
+        JSON.stringify(req.body).includes('"status":"done"')
+      ) {
+        intervened = true;
+        harness.server.edit(id, { status: "open" });
+      }
+    };
+    expect(await quiet(given)).toBe(0);
+    expect(intervened).toBe(true);
+    expect(
+      given.changes
+        .filter((c) => c.changed.has("status"))
+        .map((c) => c.item.properties["status"]),
+    ).not.toContain("done");
+  });
+  it.each(["default", "mapped"])(
+    "keeps an undeclared title-answer status out of the %s row",
+    async (mapping) => {
+      use(identityOwn, identityTarget);
+      if (mapping === "mapped") mapFields(plain);
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      harness.server.edit(id, { title: "Renamed" });
+      given.entries = [];
+      given.answer = () => entry("bogus", "Renamed");
+      expect(await quiet(given)).toBe(0);
+      expect(
+        harness.server
+          .requestsTo("PATCH", "/items/" + id)
+          .map(
+            (r) =>
+              (r.body as { properties?: Record<string, unknown> }).properties?.[
+                "status"
+              ],
+          ),
+      ).not.toContain("bogus");
+    },
+  );
+  it("restore on the default map never offers an observed status", async () => {
+    use(identityOwn, identityTarget);
+    const given = held(identityOwn, [entry("done")]);
+    given.policy = () => ({ fields: { status: "observe" } });
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    given.entries = [];
+    harness.server.trash(id);
+    expect(await quiet(given)).toBe(0);
+    harness.server.restore(id);
+    given.gone = new Map([[id, "again"]]);
+    expect(await quiet(given)).toBe(0);
+    expect(given.remakes?.at(-1)?.change.changed.has("status")).toBe(false);
+  });
+  it("returning from a collapse restores the latest vendor word when the old version was the canonical reading", async () => {
+    use(collapseOwn, collapseTarget);
+    const given = held(collapseOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    given.entries = [entry("waiting")];
+    expect(await quiet(given)).toBe(0);
+    expect(paired(id)?.vendor).toBe("waiting");
+    given.entries = [];
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("waiting");
+  });
+  it.each(["default", "mapped"])(
+    "records a title answer's status so the old word can return on the %s row",
+    async (mapping) => {
+      use(identityOwn, identityTarget);
+      if (mapping === "mapped") mapFields(plain);
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      harness.server.edit(id, { title: "Renamed" });
+      given.entries = [];
+      given.answer = () => entry("done", "Renamed");
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("done");
+      given.answer = undefined;
+      given.entries = [entry("open", "Renamed")];
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("open");
+    },
+  );
+  it("an inbound retry can land a vendor word the original target lacked", () => {
+    const mapped = (completed: boolean) =>
+      new FieldMap({
+        label: "entry",
+        own: "test.entry",
+        target,
+        kindFields,
+        fields: plain,
+        overrides: {},
+        ownStatus: { field: "status", words: words([["done", "completed"]]) },
+        targetStatus: {
+          field: "status",
+          words: words(
+            completed ? [["done", "completed"]] : [["open", "not_started"]],
+          ),
+        },
+        heldLink: undefined,
+      });
+    const saved = intentOf(
+      "test.entry",
+      mapped(false).entry(entry("done")).entry,
+    );
+    expect(mapped(true).entry(saved.entry).entry.properties["status"]).toBe(
+      "done",
+    );
+  });
+  it("the owner's edit to a differently named source status survives return", async () => {
+    const there = structuredClone(collapseTarget);
+    const status = there.fields["status"];
+    if (status === undefined) throw new Error("fixture lacks status");
+    there.fields["stage"] = status;
+    delete there.fields["status"];
+    use(collapseOwn, there);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields({
+      title: { from: "title" },
+      note: { from: "note" },
+      stage: { from: "status" },
+    });
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["stage"]).toBe("in_progress");
+    harness.server.edit(id, { stage: "blocked" });
+    given.entries = [];
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect([
+      harness.server.byId(id).type,
+      harness.server.byId(id).properties["stage"],
+    ]).toEqual([target, "blocked"]);
+  });
+  it("first agreement with default policy adopts an exact vendor word", async () => {
+    use(identityOwn, identityTarget);
+    mapFields(plain);
+    const id = harness.server.insert(
+      "a:1",
+      { ...base, status: "doing" },
+      target,
+      "test",
+    ).id;
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+  });
+  it("first hold preserves a populated exact status against a vendor clear", async () => {
+    use(identityOwn, identityTarget);
+    mapFields(plain);
+    const id = harness.server.insert(
+      "a:1",
+      { ...base, status: "doing" },
+      target,
+      "test",
+    ).id;
+    const given = held(identityOwn, [entry(undefined)]);
+    given.policy = () => ({ firstAgreement: "hold" });
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+  });
+  it("forward rewrite holds an intervening own-type choice the destination lacks", async () => {
+    use(collapseOwn, collapseTarget);
+    const given = held(collapseOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    harness.server.edit(id, { status: "done" });
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    given.entries = [];
+    expect(await quiet(given)).toBe(0);
+    expect([
+      harness.server.byId(id).type,
+      harness.server.byId(id).properties["status"],
+      harness.server.rewritesDone,
+    ]).toEqual([collapseOwn.id, "done", []]);
+  });
+  it("a status clear the person makes just before an identity rewrite remains to send", async () => {
+    use(identityOwn, identityTarget);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    const cleared = { ...harness.server.byId(id).properties };
+    delete cleared["status"];
+    harness.server.rewrite("a:1", cleared);
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    given.entries = [];
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+  });
+  it("a confirmed outbound clear is the last vendor observation", async () => {
+    use(identityOwn, identityTarget);
+    mapFields(plain);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    const cleared = { ...harness.server.byId(id).properties };
+    delete cleared["status"];
+    harness.server.rewrite("a:1", cleared);
+    given.entries = [];
+    given.answer = () => ({
+      source_id: "a:1",
+      properties: { ...base, status: null },
+    });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    given.entries = [entry("open")];
+    given.answer = undefined;
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("open");
+  });
+});
+
 describe("the cost of an exact status", () => {
   it("does not walk the vocabulary for a title-only edit", () => {
     const listed: StatusField["words"][number][] = [];
@@ -1177,6 +1416,14 @@ describe("the cost of an exact status", () => {
           index < 40 ? "not_started" : index < 80 ? "in_progress" : "completed",
       });
     }
+    listed.push({ value: "constructor", group: "completed" });
+    let reads = 0;
+    const counted = new Proxy(listed, {
+      get(words, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+        return Reflect.get(words, key, receiver) as unknown;
+      },
+    });
     const map = new FieldMap({
       label: "entry",
       own: "test.entry",
@@ -1184,8 +1431,8 @@ describe("the cost of an exact status", () => {
       kindFields,
       fields: { status: { from: "status" }, title: { from: "title" } },
       overrides: {},
-      ownStatus: { field: "status", words: listed },
-      targetStatus: { field: "status", words: listed },
+      ownStatus: { field: "status", words: counted },
+      targetStatus: { field: "status", words: counted },
       heldLink: undefined,
     });
     const agreement = {
@@ -1193,7 +1440,11 @@ describe("the cost of an exact status", () => {
       marfa: { title: mark("Two") },
       state: "active" as const,
     };
-    const started = performance.now();
+    expect(map.exactLiteral("word-0")).toBe(true);
+    expect(map.exactLiteral("constructor")).toBe(true);
+    const initialReads = reads;
+    expect(initialReads).toBeGreaterThan(0);
+    expect(initialReads).toBeLessThanOrEqual(2 * listed.length);
     for (let index = 0; index < 50; index += 1) {
       const narrowed = narrowStatus({
         map,
@@ -1204,6 +1455,6 @@ describe("the cost of an exact status", () => {
       });
       expect(narrowed.changed).toEqual(["title"]);
     }
-    expect(performance.now() - started).toBeLessThan(100);
+    expect(reads).toBe(initialReads);
   });
 });

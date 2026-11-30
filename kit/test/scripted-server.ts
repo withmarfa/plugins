@@ -651,6 +651,18 @@ export class ScriptedServer {
   /** What installing a plugin registers: a type, as `POST /plugins` writes
    *  it, which an install never overwrites here. */
   installType(type: Record<string, unknown>): void {
+    if (type["parent"] === "core.task" && !this.types.has("core.task")) {
+      const groups = ["not_started", "in_progress", "completed", "canceled"];
+      this.store({
+        id: "core.task",
+        fields: {
+          status: {
+            type: "status",
+            status_values: groups.map((value) => ({ value, group: value })),
+          },
+        },
+      });
+    }
     if (!this.types.has(String(type["id"]))) this.store(type);
   }
 
@@ -3129,9 +3141,24 @@ export class ScriptedServer {
         ...(own["display_hints"] as object | undefined),
       };
       const tables = { ...tablesOf(parent), ...tablesOf(own) };
+      const inheritedFields = fieldsOf(parent);
+      const fields = { ...inheritedFields, ...fieldsOf(own) };
+      for (const [name, raw] of Object.entries(fieldsOf(own))) {
+        const field = raw as Record<string, unknown>;
+        const inherited = inheritedFields[name] as
+          Record<string, unknown> | undefined;
+        if (field["type"] === "status" && inherited?.["type"] === "status")
+          fields[name] = {
+            ...field,
+            status_values: [
+              ...((inherited["status_values"] ?? []) as unknown[]),
+              ...((field["status_values"] ?? []) as unknown[]),
+            ],
+          };
+      }
       served = {
         ...own,
-        fields: { ...fieldsOf(parent), ...fieldsOf(own) },
+        fields,
         ...(Object.keys(tables).length > 0 && { tables }),
         ...(Object.keys(hints).length > 0 && { display_hints: hints }),
         ...(roles.length > 0 && { roles }),

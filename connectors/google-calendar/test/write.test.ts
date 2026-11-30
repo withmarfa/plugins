@@ -181,6 +181,58 @@ const planning = {
 };
 
 describe("an event made in Marfa", () => {
+  it("defers an event create when its status changes while the request is being saved", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    let edited = false;
+    server.beforeAnswer = (request) => {
+      if (
+        !edited &&
+        request.method === "PUT" &&
+        request.path.endsWith("/state") &&
+        JSON.stringify(request.body).includes('"status":"tentative"')
+      ) {
+        edited = true;
+        server.edit(one.id, { status: "confirmed" });
+      }
+    };
+    await once();
+    expect(edited).toBe(true);
+    expect(writes("POST")).toHaveLength(0);
+    await landed();
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
+
+  it("carries a later status when the first create landed but its answer was lost", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+    server.edit(one.id, { status: "confirmed" });
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    expect(writes("PATCH").at(-1)?.body).toEqual({ status: "confirmed" });
+  });
+
+  it("a retried create sends the live event status", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    calendar.failNext((call) => call.method === "POST", 503, {
+      error: { code: 503, message: "try again" },
+    });
+    await once();
+    expect(writes("POST").at(-1)?.body?.["status"]).toBe("tentative");
+    expect(calendar.event(me, eventIdFor(one.id))).toBeUndefined();
+    server.edit(one.id, { status: "confirmed" });
+    await landed();
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
   it("is made on the primary calendar under the row's own id, and the row is linked to it", async () => {
     await landed();
     const one = made(planning);

@@ -67,6 +67,7 @@ export interface KindPlan {
   /** How the kind's fields land on the target's, where they do not land
    *  one for one by name. */
   readonly fields?: FieldMap | undefined;
+  readonly ownStatus?: StatusField | undefined;
 }
 
 /** The mapping a run applies, with what each kind does by it. */
@@ -161,16 +162,19 @@ export class FieldMap {
    *  the first that is filled from it. */
   private readonly back: ReadonlyMap<string, string>;
   private readonly values: ReadonlyMap<string, MadeValue>;
-  private readonly overrides: Readonly<Record<string, string>>;
+  private readonly overrides: ReadonlyMap<string, string>;
   private readonly ownStatus: StatusField | undefined;
   private readonly targetStatus: StatusField | undefined;
   private readonly heldLink: string | undefined;
   readonly templated: boolean;
   /** A mark of how the fields land, which changes with the mapping. */
   readonly mark: string;
-  /** Exact status words, filled once. A title-only edit never asks. */
-  private exactWords: ReadonlySet<string> | undefined;
-  private identity: boolean | undefined;
+  private readonly landings = new Map<string, string>();
+  private readonly readings = new Map<string, string>();
+  private readonly exactWords = new Set<string>();
+  private readonly ownWords = new Set<string>();
+  private readonly targetWords = new Set<string>();
+  private readonly identity: boolean;
 
   constructor(input: FieldMapInput) {
     this.mark = `@mapping:${fingerprint([input.target, input.fields, input.overrides]).slice(0, 16)}`;
@@ -178,7 +182,7 @@ export class FieldMap {
     this.own = input.own;
     this.target = input.target;
     this.kindFields = input.kindFields;
-    this.overrides = input.overrides;
+    this.overrides = new Map(Object.entries(input.overrides));
     this.heldLink = input.heldLink;
     const from = new Map<string, string>();
     const values = new Map<string, MadeValue>();
@@ -205,6 +209,51 @@ export class FieldMap {
       from.get(input.targetStatus.field) === input.ownStatus.field;
     this.ownStatus = paired ? input.ownStatus : undefined;
     this.targetStatus = paired ? input.targetStatus : undefined;
+    const own = this.ownStatus?.words ?? [];
+    const target = this.targetStatus?.words ?? [];
+    const ownGroups = new Map(own.map(({ value, group }) => [value, group]));
+    const targetGroups = new Map(
+      target.map(({ value, group }) => [value, group]),
+    );
+    const firstOwn = new Map<string, string>();
+    const firstTarget = new Map<string, string>();
+    const forwardCount = new Map<string, number>();
+    const reverseCount = new Map<string, number>();
+    for (const [value, group] of targetGroups) {
+      this.targetWords.add(value);
+      if (!firstTarget.has(group)) firstTarget.set(group, value);
+    }
+    for (const [value, group] of ownGroups) {
+      this.ownWords.add(value);
+      if (!firstOwn.has(group)) firstOwn.set(group, value);
+      const landing =
+        this.overrides.get(value) ??
+        (targetGroups.get(value) === group ? value : firstTarget.get(group));
+      if (landing === undefined || !targetGroups.has(landing)) continue;
+      this.landings.set(value, landing);
+      forwardCount.set(landing, (forwardCount.get(landing) ?? 0) + 1);
+      if (!this.readings.has(landing)) this.readings.set(landing, value);
+    }
+    for (const [value, group] of targetGroups) {
+      const reading = this.readings.get(value) ?? firstOwn.get(group);
+      if (reading === undefined) continue;
+      this.readings.set(value, reading);
+      reverseCount.set(reading, (reverseCount.get(reading) ?? 0) + 1);
+    }
+    for (const [value, group] of ownGroups) {
+      if (
+        this.landings.get(value) === value &&
+        this.readings.get(value) === value &&
+        group === targetGroups.get(value) &&
+        forwardCount.get(value) === 1 &&
+        reverseCount.get(value) === 1
+      )
+        this.exactWords.add(value);
+    }
+    this.identity =
+      paired &&
+      this.exactWords.size === ownGroups.size &&
+      ownGroups.size === targetGroups.size;
   }
 
   /** The fields the connector's view of a row holds: those carried, the
@@ -228,14 +277,10 @@ export class FieldMap {
    *  target's first word of that group. `undefined` where the target holds
    *  no word of that group, or the word is not one the kind declares. */
   word(own: string): string | undefined {
-    const overridden = this.overrides[own];
-    if (overridden !== undefined) return overridden;
-    const words = this.targetStatus?.words ?? [];
-    const group = this.ownStatus?.words.find((one) => one.value === own)?.group;
-    if (group === undefined) return undefined;
-    if (words.some((one) => one.value === own && one.group === group))
-      return own;
-    return words.find((one) => one.group === group)?.value;
+    const override = this.overrides.get(own);
+    return override !== undefined && this.targetWords.has(override)
+      ? override
+      : this.landings.get(own);
   }
 
   /** The kind's word for a target word: the first of the kind's words that
@@ -243,14 +288,7 @@ export class FieldMap {
    *  where the kind holds no word of that group, or the target does not
    *  declare the word. */
   wordBack(target: string): string | undefined {
-    const own = this.ownStatus?.words ?? [];
-    const landing = own.find((one) => this.word(one.value) === target);
-    if (landing !== undefined) return landing.value;
-    const group = this.targetStatus?.words.find(
-      (one) => one.value === target,
-    )?.group;
-    if (group === undefined) return undefined;
-    return own.find((one) => one.group === group)?.value;
+    return this.readings.get(target);
   }
 
   /** The kind's status field, where the two status fields are paired. */
@@ -264,11 +302,11 @@ export class FieldMap {
   }
 
   declaresOwn(word: string): boolean {
-    return this.ownStatus?.words.some((one) => one.value === word) === true;
+    return this.ownWords.has(word);
   }
 
   declaresTarget(word: string): boolean {
-    return this.targetStatus?.words.some((one) => one.value === word) === true;
+    return this.targetWords.has(word);
   }
 
   /** Whether `kindWord` and `targetWord` are one exact pair. A rename or
@@ -276,65 +314,17 @@ export class FieldMap {
    *  touches. The answer is computed once for the map. */
   exactPair(kindWord: string, targetWord: string): boolean {
     if (kindWord !== targetWord) return false;
-    return this.exactWordsOf().has(kindWord);
+    return this.exactWords.has(kindWord);
   }
 
   exactLiteral(literal: string): boolean {
-    return this.exactWordsOf().has(literal);
+    return this.exactWords.has(literal);
   }
 
   /** Every declared word is an exact pair with itself, and the two sides
    *  declare the same words. A clear is then the one both sides share. */
   statusIdentity(): boolean {
-    this.exactWordsOf();
-    return this.identity === true;
-  }
-
-  /** Exact words and the identity answer, once per map. */
-  private exactWordsOf(): ReadonlySet<string> {
-    if (this.exactWords !== undefined) return this.exactWords;
-    const exact = new Set<string>();
-    const own = this.ownStatus?.words ?? [];
-    const target = this.targetStatus?.words ?? [];
-    for (const { value } of own) {
-      if (this.exactPairUncached(value, value)) exact.add(value);
-    }
-    this.exactWords = exact;
-    this.identity =
-      this.ownStatus !== undefined &&
-      this.targetStatus !== undefined &&
-      own.length === target.length &&
-      own.every((one) => exact.has(one.value)) &&
-      target.every((one) => exact.has(one.value));
-    return exact;
-  }
-
-  /** Whether `kindWord` and `targetWord` are one exact pair. */
-  private exactPairUncached(kindWord: string, targetWord: string): boolean {
-    if (this.ownStatus === undefined || this.targetStatus === undefined) {
-      return false;
-    }
-    if (kindWord !== targetWord) return false;
-    if (this.word(kindWord) !== targetWord) return false;
-    if (this.wordBack(targetWord) !== kindWord) return false;
-    const ownGroup = this.ownStatus.words.find(
-      (one) => one.value === kindWord,
-    )?.group;
-    const targetGroup = this.targetStatus.words.find(
-      (one) => one.value === targetWord,
-    )?.group;
-    if (ownGroup === undefined || ownGroup !== targetGroup) return false;
-    if (
-      this.ownStatus.words.some(
-        (one) => one.value !== kindWord && this.word(one.value) === targetWord,
-      )
-    ) {
-      return false;
-    }
-    return !this.targetStatus.words.some(
-      (one) =>
-        one.value !== targetWord && this.wordBack(one.value) === kindWord,
-    );
+    return this.identity;
   }
 
   /**
@@ -361,40 +351,17 @@ export class FieldMap {
         properties[field] = given[field];
         continue;
       }
-      if (Object.hasOwn(raw, statusVendorKey)) {
-        // Land again under the map as it stands. A saved literal belongs to
-        // the mapping that wrote it, so a later override must not keep it.
-        const marked = raw[statusVendorKey];
-        if (marked === null) {
-          properties[statusVendorKey] = null;
-          continue;
-        }
-        if (typeof marked !== "string") continue;
-        const word = this.word(marked);
-        if (word === undefined) {
-          unwritten.push(field);
-          faults.set(
-            `mapping-status:${this.label}:${marked}`,
-            `the status word ${marked} of ${where} is not written, since ${this.target} holds no word in its group`,
-          );
-          continue;
-        }
-        properties[statusVendorKey] = marked;
-        properties[statusLiteralKey] = word;
-        properties[field] = this.wordBack(word) ?? marked;
-        continue;
-      }
-      if (shaped) {
+      const original = Object.hasOwn(raw, statusVendorKey);
+      if (shaped && !original) {
         unwritten.push(field);
         continue;
       }
-      const rawHas = Object.hasOwn(raw, field);
-      const rawValue = rawHas ? raw[field] : undefined;
-      if (rawValue === null) {
-        properties[statusVendorKey] = null;
-        continue;
-      }
-      if (!rawHas) continue;
+      const key = original ? statusVendorKey : field;
+      if (!Object.hasOwn(raw, key)) continue;
+      const rawValue = raw[key];
+      if (rawValue === null || typeof rawValue === "string")
+        properties[statusVendorKey] = rawValue;
+      if (rawValue === null) continue;
       if (typeof rawValue !== "string") {
         properties[field] = rawValue;
         continue;
@@ -408,7 +375,6 @@ export class FieldMap {
         );
         continue;
       }
-      properties[statusVendorKey] = rawValue;
       properties[statusLiteralKey] = word;
       properties[field] = this.wordBack(word) ?? rawValue;
     }
@@ -925,9 +891,20 @@ export async function planKinds<E extends SettingsDeclaration>(
           `mapping-fields:${label}`,
           `the kind ${label} lands on ${target} without ${unread.join(", ")}, since its mapping fills no field from them`,
         );
+      const needsVocabulary =
+        shaped.fields === undefined &&
+        kind.fields.some(
+          (name) =>
+            kind.type.fields[name]?.type === "status" ||
+            (kind.type.parent != null && kind.type.fields[name] === undefined),
+        );
+      const ownStatus = needsVocabulary
+        ? (await resolve(own))?.status
+        : undefined;
       plans.set(own, {
         ...base,
         off: undefined,
+        ownStatus,
         omitted: shaped.omitted,
         fields: shaped.fields,
       });

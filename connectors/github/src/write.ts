@@ -886,7 +886,12 @@ async function carryIssue(
   const state = wanted(item.properties["status"]);
   // A close reason is copied only when status itself is still to send.
   // Coming back from the bin still reopens a row whose status is open.
-  if (change.changed.has("status") || (fromBin && state.state === "open")) {
+  if (
+    change.changed.has("status") ||
+    (fromBin &&
+      typeof item.properties["status"] === "string" &&
+      state.state === "open")
+  ) {
     const closed = !issue.open;
     const reason = issue.reason;
     const moving =

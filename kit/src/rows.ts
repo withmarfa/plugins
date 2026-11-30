@@ -14,6 +14,7 @@ import {
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
+  literalOf,
   settleInbound,
   statusLiteralKey,
   statusTypeKey,
@@ -158,6 +159,9 @@ export interface Spec {
   /** How the kind's fields land on its target's, where they do not land one
    *  for one by name. */
   readonly fieldMap?: FieldMap;
+  /** The status field on the kind's own type. */
+  readonly statusField?: string;
+  readonly statusWords?: ReadonlySet<string>;
 }
 
 export function suspended(
@@ -471,6 +475,40 @@ export class Rows {
           ...entry,
           properties: { ...entry.properties, [statusVendorKey]: null },
         };
+      }
+    }
+    const identity = this.kind.statusField;
+    if (
+      mapped === undefined &&
+      identity !== undefined &&
+      (Object.hasOwn(entry.properties, statusVendorKey) ||
+        (typeof entry.properties[identity] === "string" &&
+          this.kind.statusWords?.has(entry.properties[identity]) === false))
+    ) {
+      const properties = { ...entry.properties };
+      const original = Object.hasOwn(properties, statusVendorKey)
+        ? properties[statusVendorKey]
+        : (properties[identity] ?? null);
+      if (original === null || typeof original === "string") {
+        properties[statusVendorKey] = original;
+        Reflect.deleteProperty(properties, statusLiteralKey);
+        const unwritten = Array.isArray(properties[unwrittenKey])
+          ? properties[unwrittenKey].filter(
+              (field: unknown) => field !== identity,
+            )
+          : [];
+        if (original === null) Reflect.deleteProperty(properties, identity);
+        else if (this.kind.statusWords?.has(original) === false) {
+          Reflect.deleteProperty(properties, identity);
+          unwritten.push(identity);
+          this.hooks.condition(
+            `mapping-status:${this.kind.type}:${original}`,
+            `the status word ${original} of ${entry.source_id} is not written, since ${this.kind.type} does not declare it`,
+          );
+        } else properties[identity] = original;
+        if (unwritten.length > 0) properties[unwrittenKey] = unwritten;
+        else Reflect.deleteProperty(properties, unwrittenKey);
+        entry = { ...entry, properties };
       }
     }
     const unfit = this.kind.unfit ?? new Set<string>();
@@ -835,7 +873,8 @@ export class Rows {
           merged.properties,
           merged.occurredAt,
           rekey,
-          this.kind.policy !== undefined,
+          this.kind.policy !== undefined ||
+            this.kind.fieldMap?.statusField() !== undefined,
         );
         this.index(written.item);
         this.agree(row.id, merged.agreement, entry);
@@ -894,10 +933,11 @@ export class Rows {
     entry: Entry,
     row: Item,
     agreement: Agreement | undefined,
+    fields = this.kind.fields,
   ): Merged {
     const kind = forRow(this.kind, row, entry);
     const merged = merge({
-      fields: kind.fields,
+      fields,
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
@@ -914,13 +954,7 @@ export class Rows {
       },
       entry,
     });
-    return this.withStatus(
-      entry,
-      row.properties,
-      agreement,
-      merged,
-      kind.observed,
-    );
+    return this.withStatus(entry, row.properties, agreement, merged, kind);
   }
 
   /** The paired status literals on top of `merge`. */
@@ -929,10 +963,33 @@ export class Rows {
     rowProperties: Readonly<Record<string, unknown>>,
     agreement: Agreement | undefined,
     merged: Merged,
-    observed?: ReadonlySet<string>,
+    kind: Spec = this.kind,
   ): Merged {
     const map = this.kind.fieldMap;
-    if (map?.statusField() === undefined) return merged;
+    if (map?.statusField() === undefined) {
+      const field = this.kind.statusField;
+      if (map !== undefined || field === undefined) return merged;
+      const observation = Object.hasOwn(entry.properties, statusVendorKey)
+        ? entry.properties[statusVendorKey]
+        : entry.properties[field];
+      const written = merged.properties[field];
+      const literal = typeof written === "string" ? written : null;
+      const vendor = typeof observation === "string" ? observation : null;
+      const pending = merged.agreement.waiting?.[field] !== undefined;
+      return {
+        ...merged,
+        agreement: {
+          ...merged.agreement,
+          paired: {
+            vendor,
+            row: literal,
+            type: this.kind.type,
+            base: pending ? vendor : literal,
+            ...(pending && { choice: literal }),
+          },
+        },
+      };
+    }
     const field = map.statusField();
     const settled = settleInbound({
       map,
@@ -942,7 +999,10 @@ export class Rows {
       merged,
       ownType: map.own,
       targetType: map.target,
-      preserveLocal: field !== undefined && observed?.has(field) === true,
+      preserveLocal:
+        field !== undefined &&
+        (kind.observed?.has(field) === true ||
+          (kind.adopt === true && !mirrors(kind, field, rowProperties))),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
@@ -1331,6 +1391,9 @@ export class Rows {
     const agreement = this.store.get(id);
     if (agreement === undefined) return [];
     const versions = [...(await this.marfa.versions(id))].reverse();
+    const checkVersion =
+      this.kind.policy !== undefined ||
+      fields.some((field) => field === this.kind.fieldMap?.statusField());
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const row =
         attempt === 0 && this.kind.policy === undefined
@@ -1350,6 +1413,22 @@ export class Rows {
           (mirroredOnly && !mirrors(kind, field, row.properties))
         )
           continue;
+        const paired = agreement.paired;
+        if (
+          field === kind.fieldMap?.statusField() &&
+          paired?.type === (row.properties[statusTypeKey] ?? row.type)
+        ) {
+          if (literalOf(row.properties, field) === paired.base) continue;
+          stampStatus(
+            kind.fieldMap,
+            properties,
+            field,
+            paired.base,
+            paired.base,
+          );
+          found.push(field);
+          continue;
+        }
         const wanted = agreement.marfa[field] ?? "";
         if (mark(held(row.properties, field)) === wanted) continue;
         const holding = versions.find(
@@ -1376,13 +1455,13 @@ export class Rows {
           properties,
           undefined,
           undefined,
-          this.kind.policy !== undefined,
+          checkVersion,
         );
         this.index(written.item);
       } catch (error) {
         if (
           attempt === 0 &&
-          this.kind.policy !== undefined &&
+          checkVersion &&
           error instanceof Refusal &&
           error.code === "version_conflict"
         )
@@ -1421,13 +1500,38 @@ export class Rows {
     id: string,
     answered: Entry,
     sent: ReadonlySet<string>,
-    captured?: Item,
+    captured: Item,
+    recovering = false,
   ): Promise<void> {
+    const map = this.kind.fieldMap;
+    const status =
+      map === undefined ? this.kind.statusField : map.statusField();
+    const pairedAnswer =
+      status !== undefined &&
+      !sent.has(status) &&
+      Object.hasOwn(answered.properties, status);
+    const raw = status === undefined ? undefined : answered.properties[status];
+    const unknown =
+      map === undefined &&
+      typeof raw === "string" &&
+      this.kind.statusWords?.has(raw) === false;
+    if (unknown)
+      this.hooks.condition(
+        `mapping-status:${this.kind.type}:${raw}`,
+        `the status word ${raw} of ${id} is not written, since ${this.kind.type} does not declare it`,
+      );
+    const shaped =
+      pairedAnswer && !unknown
+        ? (map?.entry(answered) ?? { entry: answered, faults: [] })
+        : undefined;
+    for (const [key, message] of shaped?.faults ?? [])
+      this.hooks.condition(key, message);
     const said = cleaned(answered.properties);
     const agreed = this.store.get(id)?.marfa ?? {};
     const fields = this.kind.fields.filter(
       (field) =>
         field !== this.kind.link &&
+        field !== status &&
         !sent.has(field) &&
         Object.hasOwn(answered.properties, field),
     );
@@ -1438,13 +1542,13 @@ export class Rows {
       if (kind.owned === false) return;
       const eligible = fields.filter(
         (field) =>
-          captured === undefined ||
+          !recovering ||
           mark(held(row.properties, field)) ===
             mark(held(captured.properties, field)) ||
           mark(held(row.properties, field)) === mark(held(said, field)),
       );
       // Recovery may see an answer already applied before an agreement ACK was lost.
-      if (captured !== undefined) {
+      if (recovering) {
         const agreement = this.store.get(id);
         if (agreement !== undefined) {
           const marfa = { ...agreement.marfa };
@@ -1462,16 +1566,71 @@ export class Rows {
           (mirrors(kind, field, row.properties) ||
             mark(held(row.properties, field)) === (agreed[field] ?? "")),
       );
-      if (differing.length === 0) return;
+      const previous = this.store.get(id);
+      let paired = previous?.paired;
+      let vendorMark =
+        status === undefined ? undefined : previous?.vendor[status];
       const properties: Record<string, unknown> = { ...row.properties };
+      if (
+        status !== undefined &&
+        shaped !== undefined &&
+        previous !== undefined
+      ) {
+        const original =
+          shaped.entry.properties[map === undefined ? status : statusVendorKey];
+        if (
+          literalOf(captured.properties, status) !==
+          literalOf(row.properties, status)
+        ) {
+          // The answer describes the version sent. A later edit remains on the row.
+          if (
+            paired !== undefined &&
+            (original === null || typeof original === "string")
+          )
+            paired = { ...paired, vendor: original };
+        } else {
+          const settled = this.merged(shaped.entry, row, previous, [status]);
+          paired = settled.agreement.paired;
+          vendorMark = settled.agreement.vendor[status];
+          for (const key of [status, statusLiteralKey]) {
+            if (Object.hasOwn(settled.properties, key))
+              properties[key] = settled.properties[key];
+            else Reflect.deleteProperty(properties, key);
+          }
+        }
+      }
+      const rememberStatus = (): void => {
+        const current = this.store.get(id);
+        if (
+          current === undefined ||
+          paired === undefined ||
+          status === undefined ||
+          paired === previous?.paired
+        )
+          return;
+        const marfa = { ...current.marfa };
+        if (
+          paired.choice === undefined &&
+          paired.row === literalOf(properties, status)
+        )
+          marfa[status] = mark(held(properties, status));
+        const vendor = { ...current.vendor };
+        if (vendorMark === undefined) Reflect.deleteProperty(vendor, status);
+        else vendor[status] = vendorMark;
+        this.store.set(id, { ...current, marfa, vendor, paired });
+      };
+      if (
+        differing.length === 0 &&
+        (status === undefined ||
+          literalOf(properties, status) === literalOf(row.properties, status))
+      ) {
+        rememberStatus();
+        return;
+      }
       for (const field of differing) {
-        stampStatus(
-          this.kind.fieldMap,
-          properties,
-          field,
-          held(said, field),
-          answered.properties[statusLiteralKey],
-        );
+        const value = held(said, field);
+        if (value === undefined) Reflect.deleteProperty(properties, field);
+        else properties[field] = value;
       }
       this.checkStopped();
       try {
@@ -1481,9 +1640,10 @@ export class Rows {
           properties,
           undefined,
           undefined,
-          this.kind.policy !== undefined,
+          this.kind.policy !== undefined || status !== undefined,
         );
         this.index(written.item);
+        rememberStatus();
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
       } catch (error) {
         if (

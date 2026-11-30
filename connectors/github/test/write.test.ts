@@ -431,6 +431,45 @@ describe("an issue changed in Marfa", () => {
 });
 
 describe("a trash", () => {
+  it("a closed issue stays closed across restore after an inbound-only open edit", async () => {
+    const issue = github.addIssue(repository, {
+      title: "Settled",
+      state: "closed",
+      state_reason: "completed",
+      closed_at: github.ago(1),
+      updated_at: github.ago(1),
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["issue"] = {
+      enabled: true,
+      target_type: "github.issue",
+      status_overrides: { open: "in_progress" },
+      fields: Object.fromEntries(
+        [
+          "title",
+          "body",
+          "status",
+          "github_id",
+          "state_reason",
+          "github_updated_at",
+          "number",
+          "url",
+        ].map((f) => [f, { from: f }]),
+      ),
+    };
+    await ok();
+    const id = row(issue.node).id;
+    marfa.edit(id, { status: "open" });
+    await ok();
+    expect(issue.state).toBe("closed");
+    expect(row(issue.node).properties["status"]).toBe("open");
+    marfa.trash(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+    marfa.restore(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+  });
   it("leaves an issue closed as a duplicate a duplicate through a trash and a restore", async () => {
     const issue = github.addIssue(repository, {
       title: "Twice",

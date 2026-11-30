@@ -671,24 +671,15 @@ export class Marfa {
       for (const table of Object.keys(data.tables ?? {})) tables.add(table);
       link ??= data.link_field ?? undefined;
       titleField ??= data.display_hints?.title_field ?? undefined;
-      if (next === id) {
-        // A type read answers every word its chain gives the field.
-        for (const [field, definition] of Object.entries(data.fields)) {
-          if (definition.type !== "status") continue;
-          status = {
-            field,
-            words: (definition.status_values ?? []).map(({ value, group }) => ({
-              value,
-              group,
-            })),
-          };
-        }
-      } else if (status === undefined) {
-        const inherited = Object.entries(data.fields).find(
+      if (status === undefined) {
+        const declared = Object.entries(data.fields).find(
           ([, definition]) => definition.type === "status",
         );
-        if (inherited !== undefined)
-          status = { field: inherited[0], words: [] };
+        if (declared !== undefined)
+          status = {
+            field: declared[0],
+            words: declared[1].status_values ?? [],
+          };
       }
       if (next !== id) above.push(next);
       next = data.parent ?? undefined;
