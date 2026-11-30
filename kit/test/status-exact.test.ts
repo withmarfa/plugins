@@ -1407,16 +1407,79 @@ describe("status observations across writes and mapping changes", () => {
 });
 
 describe("rewrites of agreements that hold only marks", () => {
-  function keepOnlyMarks(row: ReturnType<typeof harness.server.row>): void {
+  function keepOnlyMarks(
+    row: ReturnType<typeof harness.server.row>,
+    vendorStatus?: string,
+  ): void {
     const record = harness.agreement(row.id);
     if (record === undefined) throw new Error("expected an existing agreement");
     Reflect.deleteProperty(record, "paired");
+    if (vendorStatus !== undefined) {
+      record["vendor"] = {
+        ...(record["vendor"] as Record<string, string>),
+        status: mark(vendorStatus),
+      };
+    }
     harness.server.agreements.set(row.id, {
       waiting: false,
       updated_at: row.updated_at,
       record,
     });
   }
+
+  it.each(["done", null])(
+    "carries the owner's mapped edit to %s once when moving back",
+    async (status) => {
+      use(identityOwn, identityTarget);
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      given.entries = [];
+      mapFields(plain);
+      rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+      expect(await quiet(given)).toBe(0);
+      const row = harness.server.byId(id);
+      keepOnlyMarks(row);
+      if (status === null) {
+        const properties = { ...row.properties };
+        delete properties["status"];
+        harness.server.rewrite("a:1", properties);
+      } else harness.server.edit(id, { status });
+      mapBack(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe(
+        status ?? undefined,
+      );
+      expect(sent(given)).toEqual([["status"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBe(
+        status ?? undefined,
+      );
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([]);
+    },
+  );
+
+  it.each(["open", "done"])(
+    "recognises an edit from its local mark when the vendor mark is %s",
+    async (vendorStatus) => {
+      use(identityOwn, mixedTarget);
+      const given = held(identityOwn, [entry("doing")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      given.entries = [];
+      mapFields(plain);
+      rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+      expect(await quiet(given)).toBe(0);
+      keepOnlyMarks(harness.server.byId(id), vendorStatus);
+      harness.server.edit(id, { status: "open" });
+      mapBack(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("open");
+      expect(sent(given)).toEqual([["status"]]);
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([]);
+    },
+  );
 
   it("carries an own-type clear across an exact rewrite once", async () => {
     use(identityOwn, identityTarget);
@@ -1437,6 +1500,23 @@ describe("rewrites of agreements that hold only marks", () => {
     mapBack(2);
     expect(await quiet(given)).toBe(0);
     expect(harness.server.byId(row.id).properties["status"]).toBeUndefined();
+    expect(sent(given)).toEqual([]);
+  });
+
+  it("keeps a settled exact row word when the two older marks differ", async () => {
+    use(identityOwn, mixedTarget);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    given.entries = [];
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    keepOnlyMarks(harness.server.byId(id), "open");
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(paired(id)?.vendor).toBe("open");
     expect(sent(given)).toEqual([]);
   });
 

@@ -293,23 +293,32 @@ export function narrowStatus(input: {
   return { changed, agreement };
 }
 
-/** Only an unprojected own-type agreement can identify words by their marks. */
-export function ownStatusBeforeMove(
+/** Only an unambiguous mark identifies a word. A change in the local
+ *  projection still proves the owner edited the physical literal. */
+export function statusBeforeMove(
   agreement: Agreement,
   field: string,
   type: string,
   live: string | null,
   words: ReadonlyMap<string, string>,
+  map: StatusMap | undefined,
 ): PairedStatus {
   const local = agreement.marfa[field];
   const vendor = agreement.vendor[field];
-  const word = (hash: string | undefined) =>
-    hash === undefined
-      ? undefined
-      : hash === mark(live)
-        ? live
-        : words.get(hash);
-  const changed = local !== undefined && mark(live) !== local;
+  const word = (hash: string | undefined) => {
+    if (hash === undefined) return undefined;
+    if (hash === "")
+      return map === undefined || map.statusIdentity() ? null : undefined;
+    const value = hash === mark(live) ? live : words.get(hash);
+    if (value == null) return undefined;
+    return map === undefined || map.exactLiteral(value) ? value : undefined;
+  };
+  const projection =
+    live === null || map === undefined ? live : map.wordBack(live);
+  const changed =
+    local !== undefined &&
+    projection !== undefined &&
+    mark(projection) !== local;
   return pairedOf(
     word(vendor),
     live,

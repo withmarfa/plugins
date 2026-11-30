@@ -69,7 +69,7 @@ import {
 import { instant } from "./values.js";
 import {
   narrowStatus,
-  ownStatusBeforeMove,
+  statusBeforeMove,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -82,6 +82,7 @@ import {
   narrowedBy,
   planKinds,
   readOnlyTargets,
+  type FieldMap,
   type KindMapping,
   type KindPlan,
   type Mapping,
@@ -709,8 +710,7 @@ interface Former {
     own: Readonly<Record<string, unknown>>,
   ) => Record<string, unknown>;
   readonly carried: ReadonlySet<string>;
-  readonly statusField?: string | undefined;
-  readonly declaresOwnStatus?: (word: string) => boolean;
+  readonly fields?: FieldMap;
 }
 
 /** How the kit read the kind's rows on a type it landed them on before, by
@@ -752,8 +752,7 @@ async function formerReading<E extends SettingsDeclaration>(
       ),
     };
   return {
-    statusField: fields.targetStatusField(),
-    declaresOwnStatus: (word) => fields.declaresOwn(word),
+    fields,
     read: (properties) => fields.read(properties),
     landed: (own) =>
       fields.read(
@@ -824,6 +823,7 @@ function returning(
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};
+  const marfa: Record<string, string> = {};
   const fields = new Set(
     Object.keys(agreement.vendor).filter((field) => !field.startsWith("@")),
   );
@@ -835,16 +835,26 @@ function returning(
       const paired = agreement.paired;
       const original =
         paired?.sent !== undefined ? paired.sent : paired?.vendor;
+      if (paired?.choice !== undefined) edited.add(field);
+      let word: string | null | undefined;
       if (
-        original === undefined ||
-        (original !== null && former.declaresOwnStatus?.(original) === false)
+        original !== undefined &&
+        (original === null || former.fields?.declaresOwn(original) !== false)
       ) {
-        older.push(field);
-        continue;
-      }
-      if (original === null) Reflect.deleteProperty(own, field);
-      else own[field] = original;
-      restored[field] = mark(original);
+        word = original;
+        restored[field] = mark(original);
+      } else older.push(field);
+      // An exact local baseline can differ from the vendor's, for example
+      // when the row policy kept it. The move preserves both sides.
+      const local = paired?.type === row.type ? paired.base : undefined;
+      if (
+        local === null
+          ? former.fields?.statusIdentity()
+          : local !== undefined && former.fields?.exactLiteral(local)
+      )
+        word = local;
+      if (word === null) Reflect.deleteProperty(own, field);
+      else if (word !== undefined) own[field] = word;
       continue;
     }
     const wanted = agreement.vendor[field] ?? "";
@@ -876,6 +886,7 @@ function returning(
       const rawMark = mark(raw);
       own[field] = raw;
       restored[field] = rawMark;
+      marfa[field] = rawMark;
     } else if (readable && mark(value) === wanted) own[field] = value;
     else older.push(field);
   }
@@ -886,24 +897,15 @@ function returning(
       !older.includes(field)
     )
       vendor[field] = restored[field] ?? mark;
+  for (const field of edited) {
+    const previous = agreement.marfa[field];
+    if (previous !== undefined) marfa[field] = previous;
+  }
   return {
     own,
     older,
     edited,
-    agreement: {
-      ...agreement,
-      vendor,
-      marfa: {
-        ...Object.fromEntries(
-          [...edited].flatMap((field) =>
-            Object.hasOwn(agreement.marfa, field)
-              ? [[field, agreement.marfa[field] ?? ""]]
-              : [],
-          ),
-        ),
-        ...restored,
-      },
-    },
+    agreement: { ...agreement, vendor, marfa },
   };
 }
 
@@ -1121,7 +1123,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const sourceField = back
           ? reading === undefined
             ? (await marfa.resolvedType(former))?.status?.field
-            : reading.statusField
+            : reading.fields?.targetStatusField()
           : statusName;
         const prior = kept?.mapping?.kinds[name];
         const priorField =
@@ -1162,7 +1164,8 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           if (
             stored !== undefined &&
             stored.paired === undefined &&
-            unprojected &&
+            (unprojected ||
+              reading?.fields?.targetStatusField() !== undefined) &&
             live !== undefined &&
             statusName !== undefined
           ) {
@@ -1171,12 +1174,13 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             );
             stored = {
               ...stored,
-              paired: ownStatusBeforeMove(
+              paired: statusBeforeMove(
                 stored,
                 statusName,
                 row.type,
                 live,
                 ownWords,
+                reading?.fields,
               ),
             };
             store.set(row.id, stored);
