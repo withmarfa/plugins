@@ -1,7 +1,8 @@
 /**
  * The connector host a release carries: one archive per platform, and the
  * script that installs it. An archive holds a small shell program, the Node
- * `host/node.json` pins, the host bundled into one file, and the licences.
+ * `host/node.json` pins, the host bundled into one file, the fallback prelude,
+ * the Linux launcher on Linux, and the licences.
  * The shell program is what a service runs, so an update moves `current` and
  * leaves the service file alone.
  */
@@ -19,7 +20,8 @@ import {
   type Platform,
 } from "../node-pin.ts";
 import { root } from "./plugins.ts";
-import { tarGz } from "./tar.ts";
+import { compileLauncher, type LinuxPlatform } from "./compile-launcher.ts";
+import { tarGz, type TarFile } from "./tar.ts";
 
 export const installHostName = "install-host.sh";
 
@@ -147,6 +149,30 @@ export async function renderInstallHost(
 export interface ReleaseParts {
   node?: (platform: Platform) => Promise<{ node: string; license: string }>;
   bundleHost?: (file: string, repo: string) => Promise<void>;
+  /** Stand-in bytes for `lib/sandbox`. Omitted, the release compiles it. */
+  launcher?: Buffer;
+  /** Stand-in bytes for the fallback prelude. Omitted, the build's file is packed. */
+  prelude?: Buffer;
+}
+
+async function preludeBytes(standIn: Buffer | undefined): Promise<Buffer> {
+  if (standIn !== undefined) return standIn;
+  const file = join(root, "host/dist/fallback-prelude.mjs");
+  if (!existsSync(file)) await import("./bundle-prelude.ts");
+  return readFile(file);
+}
+
+async function launcherBytes(
+  platform: LinuxPlatform,
+  standIn: Buffer | undefined,
+  cache: Map<LinuxPlatform, Buffer>,
+): Promise<Buffer> {
+  if (standIn !== undefined) return standIn;
+  const compiled = cache.get(platform);
+  if (compiled !== undefined) return compiled;
+  const bytes = await compileLauncher(platform);
+  cache.set(platform, bytes);
+  return bytes;
 }
 
 /**
@@ -165,10 +191,12 @@ export async function writeHostRelease(
     const hostBytes = await readFile(bundled);
     const license = await readFile(join(root, "LICENSE"));
     const wrapper = Buffer.from(wrapperScript);
+    const prelude = await preludeBytes(parts.prelude);
+    const launchers = new Map<LinuxPlatform, Buffer>();
     const nodeOf = parts.node ?? ((platform: Platform) => nodeFor(platform));
     for (const platform of platforms) {
       const fetched = await nodeOf(platform);
-      const archive = tarGz([
+      const files: TarFile[] = [
         {
           path: `${archiveDirectory}/bin/${archiveDirectory}`,
           bytes: wrapper,
@@ -185,6 +213,20 @@ export async function writeHostRelease(
           mode: 0o644,
         },
         {
+          path: `${archiveDirectory}/lib/fallback-prelude.mjs`,
+          bytes: prelude,
+          mode: 0o644,
+        },
+      ];
+      if (platform === "linux-x64" || platform === "linux-arm64") {
+        files.push({
+          path: `${archiveDirectory}/lib/sandbox`,
+          bytes: await launcherBytes(platform, parts.launcher, launchers),
+          mode: 0o755,
+        });
+      }
+      files.push(
+        {
           path: `${archiveDirectory}/LICENSE`,
           bytes: license,
           mode: 0o644,
@@ -194,7 +236,8 @@ export async function writeHostRelease(
           bytes: await readFile(fetched.license),
           mode: 0o644,
         },
-      ]);
+      );
+      const archive = tarGz(files);
       await writeFile(join(out, hostArchiveName(version, platform)), archive);
     }
     await writeFile(

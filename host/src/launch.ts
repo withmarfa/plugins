@@ -1,0 +1,100 @@
+import { spawn, type StdioOptions } from "node:child_process";
+import { realpathSync } from "node:fs";
+import type { Readable } from "node:stream";
+import { sandboxMode } from "./probe.js";
+import { planConnector, type SandboxMode } from "./sandbox-plan.js";
+import { launcherFor, preludeFor, profileFor } from "./sandbox-paths.js";
+
+export interface Exit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}
+
+export interface Launched {
+  readonly pid: number | undefined;
+  /** The executable `spawn` was given. */
+  readonly launch: string;
+  readonly stdout: Readable | null;
+  readonly stderr: Readable | null;
+  kill(signal?: NodeJS.Signals): boolean;
+  readonly exited: Promise<Exit>;
+}
+
+export interface LaunchInput {
+  node: string;
+  /** The code file. A path through a symlink is made real before the start. */
+  file: string;
+  /** Node's arguments, the script included. */
+  args: readonly string[];
+  env: Record<string, string>;
+  cwd?: string;
+  stdio?: StdioOptions;
+  /** Skips the probe and starts with the fallback. */
+  mode?: "off";
+}
+
+/**
+ * Starts one connector. Resolves once the process is spawned. An explicit
+ * `off` does not probe. Without `--permission` the call is not sandboxed.
+ */
+export async function launchConnector(input: LaunchInput): Promise<Launched> {
+  const node = realpathSync(input.node);
+  const file = realpathSync(input.file);
+  const args = realArguments(input.args, file);
+  let mode: SandboxMode;
+  if (input.mode === "off") mode = "off";
+  else if (args.includes("--permission")) mode = await sandboxMode(node);
+  else mode = "plain";
+  const profile = profileFor();
+  const launcher = launcherFor(node);
+  const prelude = mode === "off" ? preludeFor(node) : undefined;
+  const plan = planConnector({
+    mode,
+    platform: process.platform,
+    node,
+    file,
+    args,
+    env: input.env,
+    ...(input.cwd !== undefined && { cwd: input.cwd }),
+    ...(profile !== undefined && { profile }),
+    ...(launcher !== undefined && { launcher }),
+    ...(prelude !== undefined && { prelude }),
+  });
+  const child = spawn(plan.executable, plan.args, {
+    env: plan.env,
+    stdio: input.stdio ?? ["ignore", "pipe", "pipe"],
+    ...(plan.cwd !== undefined && { cwd: plan.cwd }),
+  });
+  const exited = new Promise<Exit>((resolve) => {
+    child.once("error", () => {
+      resolve({ code: null, signal: null });
+    });
+    child.once("close", (code, signal) => {
+      resolve({ code, signal });
+    });
+  });
+  return {
+    pid: child.pid,
+    launch: plan.executable,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    kill: (signal = "SIGTERM") => child.kill(signal),
+    exited,
+  };
+}
+
+/** The script and any read of it name the real path, never a symlink. */
+function realArguments(args: readonly string[], file: string): string[] {
+  const next = [...args];
+  const script = next.findIndex((arg) => !arg.startsWith("-"));
+  if (script >= 0) next[script] = file;
+  return next.map((arg) => {
+    if (!arg.startsWith("--allow-fs-read=")) return arg;
+    const named = arg.slice("--allow-fs-read=".length);
+    try {
+      return realpathSync(named) === file ? `--allow-fs-read=${file}` : arg;
+    } catch {
+      return arg;
+    }
+  });
+}

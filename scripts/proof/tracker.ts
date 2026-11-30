@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
@@ -10,6 +9,7 @@ import {
   edit,
   item,
   lastRun,
+  launchProof,
   moved,
   purge,
   registration,
@@ -578,24 +578,18 @@ export async function proveTracker(
         });
         if (made.data === undefined) throw new Error("no endpoint was made");
         const path = made.data.path;
-        const child = spawn(
-          "node",
-          [entry, "--every", "1h", "--look-every", "1s"],
-          {
-            env: {
-              PATH: process.env["PATH"],
-              MARFA_API_URL: url,
-              MARFA_API_KEY: key.key,
-              ...env,
-            },
-            stdio: "ignore",
+        const launched = await launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1s"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: url,
+            MARFA_API_KEY: key.key,
+            ...env,
           },
-        );
-        const exited = new Promise<void>((done) =>
-          child.once("exit", () => {
-            done();
-          }),
-        );
+          stdio: "ignore",
+        });
+        const exited = launched.exited.then(() => undefined);
         try {
           const before = (await lastRun(manager, key.id)).reported_at;
           await until(
@@ -638,7 +632,7 @@ export async function proveTracker(
           }
           return `the delivery's run fetched ${[...new Set(fetched)].join(", ")}; the edit reached the tracker as ${writesSince(written).join(", ")}`;
         } finally {
-          child.kill("SIGTERM");
+          launched.kill("SIGTERM");
           await exited;
         }
       },
@@ -651,25 +645,21 @@ export async function proveTracker(
           attachment.id,
         );
         const said: string[] = [];
-        const child = spawn(
-          "node",
-          [entry, "--every", "1h", "--look-every", "1s"],
-          {
-            env: {
-              PATH: process.env["PATH"],
-              MARFA_API_URL: url,
-              MARFA_API_KEY: key.key,
-              ...env,
-            },
-            stdio: ["ignore", "ignore", "pipe"],
+        const launched = await launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1s"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: url,
+            MARFA_API_KEY: key.key,
+            ...env,
           },
-        );
-        child.stderr.on("data", (chunk) => said.push(String(chunk)));
-        const exited = new Promise<void>((done) =>
-          child.once("exit", () => {
-            done();
-          }),
-        );
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+        launched.stderr?.on("data", (chunk: Buffer) => {
+          said.push(String(chunk));
+        });
+        const exited = launched.exited.then(() => undefined);
         try {
           const before = (await lastRun(manager, key.id)).reported_at;
           await until(
@@ -732,7 +722,7 @@ export async function proveTracker(
           }
           return `${failed.slice(failed.indexOf("run failed"))}; the connector stopped naming the plugin to install, registered nothing, and once it was installed again the run found the attachment row kept as ${again.id} and carried the edit to the tracker`;
         } finally {
-          child.kill("SIGTERM");
+          launched.kill("SIGTERM");
           await exited;
         }
       },

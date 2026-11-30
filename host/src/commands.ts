@@ -3,12 +3,15 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmdirSync,
   rmSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawnConnector } from "./child.js";
+import { ConnectorSandbox } from "./sandbox.js";
+import { sandboxWarning } from "./sandbox-problems.js";
 import { CodeStore, type Transport } from "./code.js";
 import { readIfThere, writeSecret, writeWhole } from "./files.js";
 import type { Home } from "./home.js";
@@ -236,18 +239,28 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
+  const sandbox = new ConnectorSandbox({
+    node: options.execPath,
+    origin: host.origin,
+    ...(options.send !== undefined && { send: options.send }),
+  });
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),
     home,
-    spawn: spawnConnector(options.execPath, (plugin) => {
-      let file = logs.get(plugin);
-      if (file === undefined) {
-        file = new CappedLog(home.pluginLog(plugin));
-        logs.set(plugin, file);
-      }
-      return file;
-    }),
+    sandbox,
+    spawn: spawnConnector(
+      options.execPath,
+      (plugin) => {
+        let file = logs.get(plugin);
+        if (file === undefined) {
+          file = new CappedLog(home.pluginLog(plugin));
+          logs.set(plugin, file);
+        }
+        return file;
+      },
+      sandbox,
+    ),
     log,
     origin: host.origin,
     env: options.env,
@@ -371,11 +384,23 @@ export function setUpdates(home: Home, on: boolean, io: Io): void {
   );
 }
 
+function fellBack(launch: string | undefined): boolean {
+  if (launch === undefined) return false;
+  try {
+    return realpathSync(launch) === realpathSync(process.execPath);
+  } catch {
+    return false;
+  }
+}
+
 function connectorLines(status: HostStatus): string[] {
   if (status.connectors.length === 0)
     return ["No connector is assigned to this host."];
   return status.connectors.flatMap((one) => [
     `${one.plugin} ${one.version}: ${one.state === "running" ? `running${one.pid === undefined ? "" : ` as process ${String(one.pid)}`} since ${one.since ?? "now"}` : one.detail}`,
+    ...(one.state === "running" && fellBack(one.launch)
+      ? [sandboxWarning]
+      : []),
     ...(one.lastExit === undefined ? [] : [`  last exit: ${one.lastExit}`]),
     ...(one.nextStart === undefined ? [] : [`  next start: ${one.nextStart}`]),
   ]);

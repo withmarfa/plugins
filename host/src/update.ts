@@ -373,7 +373,13 @@ async function placeRelease(placing: Placing): Promise<string> {
 }
 
 /** The parts of a release a staged copy must hold. */
-const releaseFiles = ["bin/marfa-connector-host", "lib/node", "lib/host.mjs"];
+const releaseFiles = [
+  "bin/marfa-connector-host",
+  "lib/node",
+  "lib/host.mjs",
+  "lib/fallback-prelude.mjs",
+  ...(process.platform === "linux" ? ["lib/sandbox"] : []),
+];
 
 function assertWhole(stage: string, what: string): void {
   for (const relative of releaseFiles)

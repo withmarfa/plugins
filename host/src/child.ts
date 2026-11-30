@@ -2,6 +2,9 @@ import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
+import { planConnector } from "./sandbox-plan.js";
+import { launcherFor, preludeFor, profileFor } from "./sandbox-paths.js";
+import type { SandboxChoice } from "./sandbox.js";
 
 /** The arguments a connector's process starts with. */
 export function childArguments(file: string): string[] {
@@ -51,6 +54,8 @@ export interface Exit {
 /** A connector's running process. */
 export interface Child {
   readonly pid: number | undefined;
+  /** The executable `spawn` was given. Absent when the host did not record one. */
+  readonly launch?: string;
   signal(signal: NodeJS.Signals): void;
   readonly exited: Promise<Exit>;
   /** The last line it wrote to standard error. */
@@ -63,15 +68,39 @@ export type Spawn = (
   env: Record<string, string>,
 ) => Child;
 
-/** Starts the connector with Node itself, writing what it says to `log`. */
+/** Starts the connector, writing what it says to `log`. */
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
+  sandbox?: SandboxChoice,
 ): Spawn {
   return (plugin, file, env) => {
     // The permission model compares real paths, so a link in the folder's
     // path would refuse the file it names.
     const real = realpathSync(file);
+    const args = childArguments(real);
+    const node = realpathSync(execPath);
+    const mode = sandbox?.decided();
+    if (sandbox !== undefined && mode === undefined) {
+      throw new Error("the sandbox was not decided before the start");
+    }
+    const profile = profileFor();
+    const launcher = mode === "on" ? launcherFor(node) : undefined;
+    const prelude = mode === "off" ? preludeFor(node) : undefined;
+    const plan =
+      mode === undefined
+        ? undefined
+        : planConnector({
+            mode,
+            platform: process.platform,
+            node,
+            file: real,
+            args,
+            env,
+            ...(profile !== undefined && { profile }),
+            ...(launcher !== undefined && { launcher }),
+            ...(prelude !== undefined && { prelude }),
+          });
     const log = logOf(plugin);
     const write = (chunk: Buffer): void => {
       try {
@@ -80,9 +109,10 @@ export function spawnConnector(
         // A log that cannot be written stops nothing.
       }
     };
-    const child = spawn(execPath, childArguments(real), {
-      env,
+    const child = spawn(plan?.executable ?? execPath, plan?.args ?? args, {
+      env: plan?.env ?? env,
       stdio: ["ignore", "pipe", "pipe"],
+      ...(plan?.cwd !== undefined && { cwd: plan.cwd }),
     });
     let pending = "";
     let last: string | undefined;
@@ -106,6 +136,7 @@ export function spawnConnector(
     });
     return {
       pid: child.pid,
+      ...(plan !== undefined && { launch: plan.executable }),
       signal: (name) => {
         if (child.exitCode === null && child.signalCode === null)
           child.kill(name);

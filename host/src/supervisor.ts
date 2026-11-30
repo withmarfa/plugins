@@ -12,6 +12,7 @@ import { readIfThere, writeSecret, writeWhole } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
 import type { Assigned, Code, HostApi } from "./marfa.js";
+import type { ConnectorSandbox } from "./sandbox.js";
 
 const second = 1000;
 const minute = 60 * second;
@@ -167,6 +168,8 @@ export interface ConnectorStatus {
   /** Why it is not running, or what it is doing. */
   detail: string;
   pid?: number;
+  /** The executable the host spawned. `ps` shows the program it became. */
+  launch?: string;
   since?: string;
   lastExit?: string;
   nextStart?: string;
@@ -184,6 +187,8 @@ export interface SupervisorOptions {
   code: CodeStore;
   home: Home;
   spawn: Spawn;
+  /** Set by `run`. Unit tests that inject their own `spawn` leave it unset. */
+  sandbox?: ConnectorSandbox;
   log: Log;
   origin: string;
   /** The host's own environment, which a connector's is drawn from. */
@@ -641,6 +646,20 @@ export class Supervisor {
       this.log(`${plugin}: minted its key, since ${cause}`);
     }
     if (this.stopping || slot.removed || key === undefined) return;
+    if (this.options.sandbox !== undefined) {
+      await this.options.sandbox.mode();
+      const published = await this.options.sandbox.publish({
+        plugin,
+        key,
+        readOnlyTypes: readOnlyTypes(entry),
+        registrationId: entry.registration_id,
+      });
+      if (!published.wrote) {
+        this.log(
+          `${plugin}: could not record the sandbox (${published.reason ?? "refused"}); it starts anyway`,
+        );
+      }
+    }
     const child = this.options.spawn(
       plugin,
       file,
@@ -838,6 +857,9 @@ export class Supervisor {
                 ? "paused by the owner; finishing the run under way"
                 : "running",
             ...(running.child.pid !== undefined && { pid: running.child.pid }),
+            ...(running.child.launch !== undefined && {
+              launch: running.child.launch,
+            }),
             since: iso(running.startedOn),
           };
         const stopped = (detail: string, next?: number): ConnectorStatus => ({

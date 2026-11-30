@@ -140,10 +140,18 @@ workers, or load native add-ons. It gets only `MARFA_API_URL`, `MARFA_API_KEY`,
 `PATH`, `HOME`, the locale and time zone, and the `OTEL_*` and `MARFA_OTEL_*`
 settings when the host has `OTEL_EXPORTER_OTLP_ENDPOINT` set.
 
-Node doesn't treat its permission model as a boundary against code written to
-escape it. Today it doesn't stop a connector from signaling other processes of
-the same user, opening the inspector of another Node process of the same user,
-or connecting to Unix sockets on the machine. The permission model guards
-against a faulty connector, not a hostile one. An operating-system sandbox is
-planned. Until then, install only plugins you trust. That's why installing a
-plugin with a connector needs the `connectors.manage` permission.
+Node doesn't treat its permission model as a boundary. On macOS the host
+starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
+The connector keeps the same Node flags. It can read its own code and the
+public files Node needs to start, and it can use the network. It cannot
+signal another process, connect to a Unix socket outside that sandbox, or
+read the rest of the disk. When the sandbox cannot start, the connector
+still runs under those Node flags. The host records one problem,
+`host.sandbox`, with this sentence: "This connector is running without the
+operating-system sandbox, because it could not be started on this machine.
+It still has the host's usual limits." `marfa-connector-host status` prints
+that sentence and still says the connector is running. A full problem
+snapshot, by count or by bytes, gives up problems from the end of the map
+so this warning can be kept. Install only plugins you trust. That's why
+installing a plugin with a connector needs the `connectors.manage`
+permission.

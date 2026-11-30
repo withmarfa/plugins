@@ -132,6 +132,16 @@ function archiveFor(
       bytes: Buffer.from("export {}\n"),
       mode: 0o644,
     },
+    {
+      path: "marfa-connector-host/lib/fallback-prelude.mjs",
+      bytes: Buffer.from("export {}\n"),
+      mode: 0o644,
+    },
+    {
+      path: "marfa-connector-host/lib/sandbox",
+      bytes: Buffer.from("#!/bin/sh\n"),
+      mode: 0o755,
+    },
   ]);
   return {
     name,
@@ -550,6 +560,8 @@ function stageRelease(root: string, name: string, marker: string): string {
   writeFileSync(join(stage, "bin", "marfa-connector-host"), "#!/bin/sh\n");
   writeFileSync(join(stage, "lib", "node"), "node\n");
   writeFileSync(join(stage, "lib", "host.mjs"), marker);
+  writeFileSync(join(stage, "lib", "fallback-prelude.mjs"), "export {}\n");
+  writeFileSync(join(stage, "lib", "sandbox"), "#!/bin/sh\n");
   return stage;
 }
 

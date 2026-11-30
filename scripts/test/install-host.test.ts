@@ -135,6 +135,16 @@ async function standIn(
       bytes: host,
       mode: 0o644,
     },
+    {
+      path: "marfa-connector-host/lib/fallback-prelude.mjs",
+      bytes: Buffer.from("export {}\n"),
+      mode: 0o644,
+    },
+    {
+      path: "marfa-connector-host/lib/sandbox",
+      bytes: Buffer.from("#!/bin/sh\n"),
+      mode: 0o755,
+    },
   ]);
   await writeFile(join(base, name), archive);
   await writeFile(join(base, "checksums.txt"), `${sha256(archive)}  ${name}\n`);

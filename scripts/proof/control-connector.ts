@@ -1,25 +1,18 @@
-import { readFileSync } from "node:fs";
 import {
   defineConnector,
-  main,
   type Entry,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
-import { isProgram } from "./program.js";
 
 const source = "proof-control";
 const type = "proof.control.note";
 
-/** The notes the vendor holds, read again at the start of every run from the
- *  file the proof writes, as `[id, title, body]` triples. */
-function entries(): Entry[] {
-  const file = process.env["PROOF_ENTRIES_FILE"];
-  if (file === undefined) return [];
-  const held = JSON.parse(readFileSync(file, "utf8")) as [
-    string,
-    string,
-    string,
-  ][];
+/** The notes the vendor holds, read again at the start of every run from
+ *  `PROOF_ENTRIES_URL` on 127.0.0.1, as `[id, title, body]` triples. */
+async function entries(): Promise<Entry[]> {
+  const url = process.env["PROOF_ENTRIES_URL"];
+  if (url === undefined) return [];
+  const held = (await (await fetch(url)).json()) as [string, string, string][];
   return held.map(([id, title, body]) => ({
     source_id: id,
     properties: { title, body },
@@ -56,8 +49,7 @@ export const connector = defineConnector({
   ],
   settings,
   async run(context) {
-    await context.upsert(type, entries().slice(0, context.env.note_limit));
+    const held = await entries();
+    await context.upsert(type, held.slice(0, context.env.note_limit));
   },
 });
-
-if (isProgram(import.meta.url)) await main(connector);

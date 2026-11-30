@@ -84,11 +84,14 @@ stage=$(mktemp -d "$root/versions/.stage-$$-XXXXXX")
 if ! tar -xzf "$work/$archive" -C "$stage" --strip-components=1; then
   fail "Could not unpack ${archive}. Nothing was installed."
 fi
-for part in bin/marfa-connector-host lib/node lib/host.mjs; do
+for part in bin/marfa-connector-host lib/node lib/host.mjs lib/fallback-prelude.mjs; do
   if [ ! -f "$stage/$part" ]; then
     fail "${archive} has no ${part}. Nothing was installed."
   fi
 done
+if [ "$(uname -s)" = Linux ] && [ ! -f "$stage/lib/sandbox" ]; then
+  fail "${archive} has no lib/sandbox. Nothing was installed."
+fi
 if ! "$stage/bin/marfa-connector-host" activate "$VERSION"; then
   fail "Could not put ${VERSION} in place."
 fi

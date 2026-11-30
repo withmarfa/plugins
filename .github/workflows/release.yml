@@ -30,7 +30,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
     steps:
@@ -57,11 +57,20 @@ jobs:
       - run: scripts/monorepo.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install Rust and the arm64 linker
+        run: |
+          sh scripts/release/rust-toolchain.sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          "$HOME/.cargo/bin/rustup" target add aarch64-unknown-linux-gnu
       - name: Build the bundles, the index and the checksums
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
           REQUESTED: ${{ inputs.version }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: |
           if [ "${EVENT}" = push ]; then version="${TAG#v}"; else version="${REQUESTED}"; fi
           node --experimental-strip-types scripts/release/release.ts build --version "${version}" --out release-assets

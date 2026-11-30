@@ -1,0 +1,20 @@
+[package]
+name = "sandbox"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The connector host's Linux launcher."
+
+[[bin]]
+name = "sandbox"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2.177"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "z"
+strip = true
+panic = "abort"

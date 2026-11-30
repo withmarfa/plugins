@@ -1,8 +1,14 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
+import {
+  launchConnector,
+  type Launched,
+} from "@withmarfa/connector-host/launch";
+import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
+import { bundleProof } from "./bundle-proof.js";
 import { check } from "./check.js";
 import { hostMintedKey, registration, rowsOf } from "./connector.js";
 import { installerKeyAt } from "./install.js";
@@ -10,33 +16,20 @@ import { runMarfa } from "../release/plugins.ts";
 
 const plugin = "proof-control";
 const type = "proof.control.note";
-const entry = resolve(import.meta.dirname, "control-connector.js");
+const definition = resolve(import.meta.dirname, "control-connector.js");
+const program = resolve(import.meta.dirname, "control-connector-main.js");
 
 /** The connector as its host runs it: a long-lived process on a key the host
  *  minted, which the host wakes with `SIGUSR2`. */
 class Running {
   private output = "";
   private readonly exited: Promise<number | null>;
-  private readonly child: ChildProcess;
 
-  constructor(url: string, key: string, file: string) {
-    this.child = spawn("node", [entry, "--every", "1h"], {
-      env: {
-        PATH: process.env["PATH"],
-        MARFA_API_URL: url,
-        MARFA_API_KEY: key,
-        PROOF_ENTRIES_FILE: file,
-      },
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    this.child.stderr?.on("data", (chunk: Buffer) => {
+  constructor(private readonly launched: Launched) {
+    this.launched.stderr?.on("data", (chunk: Buffer) => {
       this.output += chunk.toString();
     });
-    this.exited = new Promise((done) => {
-      this.child.once("close", (code) => {
-        done(code);
-      });
-    });
+    this.exited = this.launched.exited.then((exit) => exit.code);
   }
 
   /** How many times the log has said `text`. */
@@ -73,13 +66,39 @@ class Running {
 
   /** What the host sends a sleeping connector for run now. */
   wake(): void {
-    this.child.kill("SIGUSR2");
+    this.launched.kill("SIGUSR2");
   }
 
   async stop(): Promise<number | null> {
-    this.child.kill("SIGTERM");
+    this.launched.kill("SIGTERM");
     return this.exited;
   }
+}
+
+async function startRunning(
+  url: string,
+  key: string,
+  bundle: string,
+  notes: string,
+): Promise<Running> {
+  const major = Number(process.versions.node.split(".")[0] ?? "");
+  const args =
+    major >= 25
+      ? [...permissionFlags(bundle), bundle, "--every", "1h"]
+      : [bundle, "--every", "1h"];
+  const launched = await launchConnector({
+    node: process.execPath,
+    file: bundle,
+    args,
+    env: {
+      ...(process.env["PATH"] !== undefined && { PATH: process.env["PATH"] }),
+      MARFA_API_URL: url,
+      MARFA_API_KEY: key,
+      PROOF_ENTRIES_URL: notes,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  return new Running(launched);
 }
 
 async function until(
@@ -107,12 +126,28 @@ export async function proveControl(url: string): Promise<void> {
   const owner = createClient({ baseUrl: url, credential: installerKeyAt(url) });
   const marfa = (args: string[]) => runMarfa(args, { env: asOwner });
   const directory = await mkdtemp(join(tmpdir(), "proof-control-"));
-  const file = join(directory, "entries.json");
-  const notes = async (held: [string, string, string][]): Promise<void> => {
-    await writeFile(file, JSON.stringify(held));
+  const bundle = join(directory, "control.connector.mjs");
+  await bundleProof(program, bundle);
+  const held: [string, string, string][] = [["n1", "First", "one"]];
+  const notesServer = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(held));
+  });
+  await new Promise<void>((done) => {
+    notesServer.listen(0, "127.0.0.1", done);
+  });
+  const address = notesServer.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("the notes server has no port");
+  }
+  const notesUrl = `http://127.0.0.1:${String(address.port)}/notes`;
+  const notes = (next: [string, string, string][]): void => {
+    held.splice(0, held.length, ...next);
   };
-  await notes([["n1", "First", "one"]]);
-  const key = await hostMintedKey(url, plugin, { entry, types: [type] });
+  const key = await hostMintedKey(url, plugin, {
+    entry: definition,
+    types: [type],
+  });
   const rows = (client: MarfaClient) => rowsOf(client, type, plugin);
   const reader = createClient({ baseUrl: url, credential: key.key });
   const status = async () => {
@@ -123,14 +158,14 @@ export async function proveControl(url: string): Promise<void> {
       throw new Error(`the control door refused: ${JSON.stringify(error)}`);
     return data;
   };
-  let running = new Running(url, key.key, file);
+  let running = await startRunning(url, key.key, bundle, notesUrl);
   try {
     await running.said("run succeeded");
     await check(
       "control: a paused connector skips its run, reports nothing, leaves its rows and exits 0, and the owner cannot ask a paused connector to run",
       async () => {
         const before = (await registration(owner, key.id)).last_run;
-        await notes([
+        notes([
           ["n1", "First", "one"],
           ["n2", "Second", "two"],
         ]);
@@ -168,7 +203,7 @@ export async function proveControl(url: string): Promise<void> {
             `resume ${String(resumed.code)}, run ${String(asked.code)}, request ${String(waiting)}`,
           );
         // What the host does on the look that shows it resumed.
-        running = new Running(url, key.key, file);
+        running = await startRunning(url, key.key, bundle, notesUrl);
         await until(
           async () => (await status()).run_requested_at === null,
           () => `the request was never cleared:\n${running.log}`,
@@ -255,6 +290,12 @@ export async function proveControl(url: string): Promise<void> {
     );
   } finally {
     await running.stop();
+    notesServer.closeAllConnections();
+    await new Promise<void>((done) => {
+      notesServer.close(() => {
+        done();
+      });
+    });
     await rm(directory, { recursive: true, force: true });
   }
 }

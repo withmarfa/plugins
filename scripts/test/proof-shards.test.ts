@@ -8,6 +8,7 @@ import {
   setupStatements,
   shardOf,
   unmeasuredSeconds,
+  type Group,
 } from "../proof/shards.js";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -15,9 +16,8 @@ const proof = join(root, "scripts", "proof");
 
 const names = (groups: readonly { name: string }[]) =>
   groups.map((group) => group.name);
-const weight = (group: { seconds?: number }) =>
-  group.seconds ?? unmeasuredSeconds;
-const load = (groups: readonly { seconds?: number }[]) =>
+const weight = (group: Group) => group.seconds ?? unmeasuredSeconds;
+const load = (groups: readonly Group[]) =>
   groups.reduce((sum, group) => sum + weight(group), 0);
 
 describe("the split of the proof into shards", () => {

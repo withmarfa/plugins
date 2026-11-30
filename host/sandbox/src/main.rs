@@ -1,0 +1,666 @@
+//! Starts one connector under Landlock and a default-deny seccomp filter.
+//!
+//! The process that reaches `exec` has both restrictions. A failure before
+//! that exits without them, so a connector is never left partly sandboxed.
+
+#![cfg_attr(not(target_os = "linux"), allow(unused))]
+
+use std::env;
+use std::ffi::{CString, OsString};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(io::stderr(), "sandbox: {error}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::run()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = env::args_os();
+        Err("this launcher runs on Linux".to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::mem::zeroed;
+    use std::ptr;
+
+    const EXECUTE: u64 = 1 << 0;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const RESOLVE_UNIX: u64 = 1 << 16;
+    const PATH_BENEATH: u32 = 1;
+    const RULESET_VERSION: usize = 1;
+    const SECCOMP_SET_MODE_FILTER: i64 = 1;
+    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+    const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+    const EPERM: u32 = 1;
+    const BPF_LD_W_ABS: u16 = 0x20;
+    const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_RET_K: u16 = 0x06;
+    const AF_UNIX: u32 = 1;
+    const PRIO_PROCESS: u32 = 0;
+
+    #[cfg(target_arch = "x86_64")]
+    const AUDIT_ARCH: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    const AUDIT_ARCH: u32 = 0xC000_00B7;
+
+    const DATA_FILES: &[&str] = &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/ssl/cert.pem",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/resolv.conf",
+        "/etc/hosts",
+        "/etc/nsswitch.conf",
+        "/etc/ld.so.cache",
+    ];
+    const ZONEINFO: &str = "/usr/share/zoneinfo";
+
+    #[repr(C)]
+    struct PathBeneath {
+        allowed_access: u64,
+        parent_fd: i32,
+        _pad: u32,
+    }
+
+    pub fn run() -> Result<(), String> {
+        let mut args = env::args_os().skip(1);
+        let first = args.next().ok_or_else(usage)?;
+        if first == "--abi" && args.next().is_none() {
+            println!("{}", landlock_abi()?);
+            return Ok(());
+        }
+        let node = PathBuf::from(&first);
+        let code = PathBuf::from(args.next().ok_or_else(usage)?);
+        let dash = args.next().ok_or_else(usage)?;
+        if dash != "--" {
+            return Err(usage());
+        }
+        let argv: Vec<OsString> = args.collect();
+        if argv.is_empty() {
+            return Err(usage());
+        }
+
+        let abi = landlock_abi()?;
+        if abi < 1 {
+            return Err("landlock is not available".to_string());
+        }
+        // Fork before any `Command`: that can start a thread, and a later
+        // fork would copy one thread holding a lock. Pathname sockets need
+        // ABI 9. Below that, deny every Unix socket only when localhost
+        // still resolves.
+        let deny_unix = abi < 9;
+        if deny_unix && !dns_without_unix_sockets()? {
+            return Err(
+                "a hostname lookup needs a Unix socket, and this kernel cannot restrict both kinds"
+                    .to_string(),
+            );
+        }
+
+        let mut libraries = shared_objects(&node)?;
+        libraries.insert(0, node.clone());
+        let mut ruleset = Ruleset::create(abi)?;
+        for library in &libraries {
+            ruleset.allow(library, EXECUTE | READ_FILE)?;
+        }
+        ruleset.allow(&code, READ_FILE)?;
+        for path in DATA_FILES {
+            let file = Path::new(path);
+            if file.exists() {
+                ruleset.allow(file, READ_FILE)?;
+            }
+        }
+        let zoneinfo = Path::new(ZONEINFO);
+        if zoneinfo.is_dir() {
+            ruleset.allow(zoneinfo, READ_FILE | READ_DIR)?;
+        }
+        ruleset.restrict()?;
+        let pid = unsafe { libc::getpid() };
+        if pid <= 0 {
+            return Err("this process has no pid".to_string());
+        }
+        install_filter(pid as u32, deny_unix, false)?;
+        exec_argv(&argv)
+    }
+
+    fn usage() -> String {
+        "usage: sandbox <node> <code> -- <argv>...".to_string()
+    }
+
+    fn landlock_abi() -> Result<i32, String> {
+        let abi = unsafe {
+            libc::syscall(
+                libc::SYS_landlock_create_ruleset,
+                ptr::null::<u8>(),
+                0,
+                RULESET_VERSION,
+            )
+        };
+        if abi < 0 {
+            return Err("landlock is not available".to_string());
+        }
+        Ok(abi as i32)
+    }
+
+    /// Forks a child that denies `AF_UNIX` and resolves `localhost`. The
+    /// parent stays unrestricted either way.
+    fn dns_without_unix_sockets() -> Result<bool, String> {
+        let pid = unsafe { libc::fork() };
+        if pid < 0 {
+            return Err("could not check the hostname lookup".to_string());
+        }
+        if pid == 0 {
+            let ok = install_filter(0, true, true).is_ok() && localhost_resolves();
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
+        if waited < 0 {
+            return Err("could not check the hostname lookup".to_string());
+        }
+        Ok(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
+    }
+
+    fn localhost_resolves() -> bool {
+        let mut hints: libc::addrinfo = unsafe { zeroed() };
+        hints.ai_family = libc::AF_UNSPEC;
+        hints.ai_socktype = libc::SOCK_STREAM;
+        let name = CString::new("localhost").unwrap();
+        let mut result: *mut libc::addrinfo = ptr::null_mut();
+        let rc = unsafe { libc::getaddrinfo(name.as_ptr(), ptr::null(), &hints, &mut result) };
+        if !result.is_null() {
+            unsafe { libc::freeaddrinfo(result) };
+        }
+        rc == 0
+    }
+
+    fn shared_objects(node: &Path) -> Result<Vec<PathBuf>, String> {
+        let output = std::process::Command::new(node)
+            .env("LD_TRACE_LOADED_OBJECTS", "1")
+            .output()
+            .map_err(|_| format!("could not trace {}", node.display()))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut paths = Vec::new();
+        for line in text.lines() {
+            if line.contains("linux-vdso") {
+                continue;
+            }
+            let chosen = match line.split_once("=>") {
+                Some((_, rest)) => rest.split_whitespace().next(),
+                None => line.split_whitespace().next(),
+            };
+            if let Some(path) = chosen {
+                if let Some(stripped) = path.strip_prefix('/') {
+                    let _ = stripped;
+                    paths.push(PathBuf::from(path));
+                }
+            }
+        }
+        if paths.is_empty() {
+            return Err(format!("traced no libraries for {}", node.display()));
+        }
+        Ok(paths)
+    }
+
+    struct Ruleset {
+        fd: i32,
+        handled: u64,
+        opened: Vec<i32>,
+    }
+
+    impl Ruleset {
+        fn create(abi: i32) -> Result<Self, String> {
+            let mut handled: u64 = (1 << 13) - 1;
+            if abi >= 2 {
+                handled |= 1 << 13;
+            }
+            if abi >= 3 {
+                handled |= 1 << 14;
+            }
+            if abi >= 5 {
+                handled |= 1 << 15;
+            }
+            if abi >= 9 {
+                handled |= RESOLVE_UNIX;
+            }
+            let mut bytes = handled.to_ne_bytes().to_vec();
+            if abi >= 4 {
+                bytes.extend_from_slice(&0u64.to_ne_bytes());
+            }
+            if abi >= 6 {
+                // Set, and never granted: abstract sockets and signals that
+                // name another process stay outside the domain.
+                let scoped: u64 = (1 << 0) | (1 << 1);
+                bytes.extend_from_slice(&scoped.to_ne_bytes());
+            }
+            let fd = unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                    0,
+                )
+            };
+            if fd < 0 {
+                return Err("could not create the landlock ruleset".to_string());
+            }
+            Ok(Self {
+                fd: fd as i32,
+                handled,
+                opened: Vec::new(),
+            })
+        }
+
+        fn allow(&mut self, path: &Path, access: u64) -> Result<(), String> {
+            let c_path = c_path(path)?;
+            let file = unsafe { libc::open(c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+            if file < 0 {
+                return Err(format!("could not open {}", path.display()));
+            }
+            self.opened.push(file);
+            let allowed = access & self.handled & !RESOLVE_UNIX;
+            let rule = PathBeneath {
+                allowed_access: allowed,
+                parent_fd: file,
+                _pad: 0,
+            };
+            let added = unsafe {
+                libc::syscall(
+                    libc::SYS_landlock_add_rule,
+                    self.fd,
+                    PATH_BENEATH,
+                    &rule as *const PathBeneath,
+                    0,
+                )
+            };
+            if added < 0 {
+                return Err(format!("could not allow {}", path.display()));
+            }
+            Ok(())
+        }
+
+        fn restrict(self) -> Result<(), String> {
+            // Landlock rejects a thread that can still gain privileges.
+            let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+            let refused = if set != 0 {
+                Some(io::Error::last_os_error())
+            } else {
+                None
+            };
+            let restricted = if refused.is_none() {
+                unsafe { libc::syscall(libc::SYS_landlock_restrict_self, self.fd, 0) }
+            } else {
+                0
+            };
+            let restrict_error = if restricted < 0 {
+                Some(io::Error::last_os_error())
+            } else {
+                None
+            };
+            for fd in self.opened {
+                unsafe { libc::close(fd) };
+            }
+            unsafe { libc::close(self.fd) };
+            if let Some(error) = refused {
+                return Err(format!("could not refuse new privileges: {error}"));
+            }
+            if let Some(error) = restrict_error {
+                return Err(format!(
+                    "could not restrict this process with landlock: {error}"
+                ));
+            }
+            Ok(())
+        }
+    }
+
+    fn c_path(path: &Path) -> Result<CString, String> {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| format!("{} holds a NUL byte", path.display()))
+    }
+
+    fn exec_argv(argv: &[OsString]) -> Result<(), String> {
+        let mut strings = Vec::with_capacity(argv.len());
+        for arg in argv {
+            strings.push(
+                CString::new(arg.as_bytes()).map_err(|_| "an argument holds a NUL byte".to_string())?,
+            );
+        }
+        let mut pointers: Vec<*const libc::c_char> =
+            strings.iter().map(|arg| arg.as_ptr()).collect();
+        pointers.push(ptr::null());
+        unsafe { libc::execvp(pointers[0], pointers.as_ptr()) };
+        Err("could not start the connector".to_string())
+    }
+
+    /// `preflight` allows every other syscall. The production filter does not.
+    fn install_filter(pid: u32, deny_unix: bool, preflight: bool) -> Result<(), String> {
+        let mut program = Vec::new();
+        program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
+        // A matching architecture skips the kill. Any other one stops.
+        program.push(insn(BPF_JMP_JEQ_K, 1, 0, AUDIT_ARCH));
+        program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS));
+        program.push(insn(BPF_LD_W_ABS, 0, 0, 0));
+        if preflight {
+            if deny_unix {
+                program.extend(unix_block(libc::SYS_socket));
+                program.extend(unix_block(libc::SYS_socketpair));
+            }
+            program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+        } else {
+            for number in allowed() {
+                program.push(insn(BPF_JMP_JEQ_K, 0, 1, number));
+                program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+            }
+            program.extend(self_pid_block(libc::SYS_kill, pid, false));
+            program.extend(self_pid_block(libc::SYS_tgkill, pid, false));
+            for number in sched_calls() {
+                program.extend(self_pid_block(number as i64, pid, true));
+            }
+            program.extend(priority_block(libc::SYS_setpriority, pid));
+            program.extend(priority_block(libc::SYS_getpriority, pid));
+            if deny_unix {
+                program.extend(unix_block(libc::SYS_socket));
+                program.extend(unix_block(libc::SYS_socketpair));
+            } else {
+                for number in [libc::SYS_socket, libc::SYS_socketpair] {
+                    program.push(insn(BPF_JMP_JEQ_K, 0, 1, number as u32));
+                    program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+                }
+            }
+            program.push(insn(
+                BPF_RET_K,
+                0,
+                0,
+                SECCOMP_RET_ERRNO | EPERM,
+            ));
+        }
+        if program.len() > 4096 {
+            return Err("the seccomp filter is too long".to_string());
+        }
+        apply(program.as_mut_slice())
+    }
+
+    fn apply(program: &mut [libc::sock_filter]) -> Result<(), String> {
+        let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+        if set != 0 {
+            return Err("could not refuse new privileges".to_string());
+        }
+        let mut filter = libc::sock_fprog {
+            len: program.len() as u16,
+            filter: program.as_mut_ptr(),
+        };
+        let installed = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                SECCOMP_SET_MODE_FILTER,
+                0,
+                &mut filter as *mut libc::sock_fprog,
+            )
+        };
+        if installed != 0 {
+            return Err("could not install the seccomp filter".to_string());
+        }
+        Ok(())
+    }
+
+    fn insn(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code, jt, jf, k }
+    }
+
+    /// `kill` and `tgkill` name this process. Scheduler calls also allow `0`,
+    /// which names the calling process. Any other argument is `EPERM`.
+    fn self_pid_block(number: i64, pid: u32, allow_zero: bool) -> Vec<libc::sock_filter> {
+        let mut block = vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
+            insn(BPF_LD_W_ABS, 0, 0, 16),
+        ];
+        if allow_zero {
+            // A zero pid falls through to the high-half check two instructions on.
+            block.push(insn(BPF_JMP_JEQ_K, 1, 0, 0));
+        }
+        block.extend([
+            insn(BPF_JMP_JEQ_K, 0, 3, pid),
+            insn(BPF_LD_W_ABS, 0, 0, 20),
+            insn(BPF_JMP_JEQ_K, 0, 1, 0),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
+        ]);
+        finish(block)
+    }
+
+    /// `which` is `PRIO_PROCESS` and `who` is `0` or this pid.
+    fn priority_block(number: i64, pid: u32) -> Vec<libc::sock_filter> {
+        let block = vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
+            insn(BPF_LD_W_ABS, 0, 0, 16),
+            insn(BPF_JMP_JEQ_K, 0, 8, PRIO_PROCESS),
+            insn(BPF_LD_W_ABS, 0, 0, 20),
+            insn(BPF_JMP_JEQ_K, 0, 6, 0),
+            insn(BPF_LD_W_ABS, 0, 0, 24),
+            insn(BPF_JMP_JEQ_K, 1, 0, 0),
+            insn(BPF_JMP_JEQ_K, 0, 3, pid),
+            insn(BPF_LD_W_ABS, 0, 0, 28),
+            insn(BPF_JMP_JEQ_K, 0, 1, 0),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
+        ];
+        finish(block)
+    }
+
+    fn unix_block(number: i64) -> Vec<libc::sock_filter> {
+        let block = vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
+            insn(BPF_LD_W_ABS, 0, 0, 16),
+            insn(BPF_JMP_JEQ_K, 3, 0, AF_UNIX),
+            insn(BPF_LD_W_ABS, 0, 0, 20),
+            insn(BPF_JMP_JEQ_K, 0, 1, 0),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
+        ];
+        finish(block)
+    }
+
+    fn finish(mut block: Vec<libc::sock_filter>) -> Vec<libc::sock_filter> {
+        block[0].jf = u8::try_from(block.len() - 1).expect("a seccomp block fits");
+        block
+    }
+
+    fn sched_calls() -> [i64; 9] {
+        [
+            libc::SYS_sched_setaffinity,
+            libc::SYS_sched_getaffinity,
+            libc::SYS_sched_setscheduler,
+            libc::SYS_sched_getscheduler,
+            libc::SYS_sched_setparam,
+            libc::SYS_sched_getparam,
+            libc::SYS_sched_setattr,
+            libc::SYS_sched_getattr,
+            libc::SYS_sched_rr_get_interval,
+        ]
+    }
+
+    fn allowed() -> Vec<u32> {
+        let mut numbers: Vec<i64> = vec![
+            libc::SYS_read,
+            libc::SYS_write,
+            libc::SYS_close,
+            libc::SYS_fstat,
+            libc::SYS_lseek,
+            libc::SYS_mmap,
+            libc::SYS_mprotect,
+            libc::SYS_munmap,
+            libc::SYS_brk,
+            libc::SYS_mremap,
+            libc::SYS_madvise,
+            libc::SYS_msync,
+            libc::SYS_pread64,
+            libc::SYS_pwrite64,
+            libc::SYS_readv,
+            libc::SYS_writev,
+            libc::SYS_preadv,
+            libc::SYS_pwritev,
+            libc::SYS_pipe2,
+            libc::SYS_dup,
+            libc::SYS_dup3,
+            libc::SYS_fcntl,
+            libc::SYS_ioctl,
+            libc::SYS_flock,
+            libc::SYS_fsync,
+            libc::SYS_fdatasync,
+            libc::SYS_ftruncate,
+            libc::SYS_fallocate,
+            libc::SYS_copy_file_range,
+            libc::SYS_splice,
+            libc::SYS_tee,
+            libc::SYS_vmsplice,
+            libc::SYS_getdents64,
+            libc::SYS_getcwd,
+            libc::SYS_readlinkat,
+            libc::SYS_faccessat,
+            libc::SYS_openat,
+            libc::SYS_newfstatat,
+            libc::SYS_statx,
+            libc::SYS_connect,
+            libc::SYS_accept4,
+            libc::SYS_bind,
+            libc::SYS_listen,
+            libc::SYS_getsockname,
+            libc::SYS_getpeername,
+            libc::SYS_sendto,
+            libc::SYS_recvfrom,
+            libc::SYS_sendmsg,
+            libc::SYS_recvmsg,
+            libc::SYS_sendmmsg,
+            libc::SYS_recvmmsg,
+            libc::SYS_shutdown,
+            libc::SYS_setsockopt,
+            libc::SYS_getsockopt,
+            libc::SYS_clone,
+            libc::SYS_execve,
+            libc::SYS_exit,
+            libc::SYS_exit_group,
+            libc::SYS_wait4,
+            libc::SYS_waitid,
+            libc::SYS_futex,
+            libc::SYS_set_robust_list,
+            libc::SYS_set_tid_address,
+            libc::SYS_getrandom,
+            libc::SYS_rt_sigaction,
+            libc::SYS_rt_sigprocmask,
+            libc::SYS_rt_sigreturn,
+            libc::SYS_rt_sigtimedwait,
+            libc::SYS_sigaltstack,
+            libc::SYS_restart_syscall,
+            libc::SYS_clock_gettime,
+            libc::SYS_clock_getres,
+            libc::SYS_clock_nanosleep,
+            libc::SYS_nanosleep,
+            libc::SYS_gettimeofday,
+            libc::SYS_epoll_create1,
+            libc::SYS_epoll_ctl,
+            libc::SYS_epoll_pwait,
+            libc::SYS_ppoll,
+            libc::SYS_pselect6,
+            libc::SYS_getpid,
+            libc::SYS_getppid,
+            libc::SYS_gettid,
+            libc::SYS_getuid,
+            libc::SYS_geteuid,
+            libc::SYS_getgid,
+            libc::SYS_getegid,
+            libc::SYS_getresuid,
+            libc::SYS_getresgid,
+            libc::SYS_getgroups,
+            libc::SYS_uname,
+            libc::SYS_sysinfo,
+            libc::SYS_getrlimit,
+            libc::SYS_prlimit64,
+            libc::SYS_getrusage,
+            libc::SYS_sched_yield,
+            libc::SYS_sched_get_priority_min,
+            libc::SYS_sched_get_priority_max,
+            libc::SYS_capget,
+            libc::SYS_prctl,
+            libc::SYS_statfs,
+            libc::SYS_fstatfs,
+            libc::SYS_personality,
+            libc::SYS_umask,
+            libc::SYS_getcwd,
+        ];
+        push_if(&mut numbers, optional(libc::SYS_preadv2));
+        push_if(&mut numbers, optional(libc::SYS_pwritev2));
+        push_if(&mut numbers, optional(libc::SYS_faccessat2));
+        push_if(&mut numbers, optional(libc::SYS_openat2));
+        push_if(&mut numbers, optional(libc::SYS_clone3));
+        push_if(&mut numbers, optional(libc::SYS_rseq));
+        push_if(&mut numbers, optional(libc::SYS_close_range));
+        push_if(&mut numbers, optional(libc::SYS_memfd_create));
+        push_if(&mut numbers, optional(libc::SYS_membarrier));
+        push_if(&mut numbers, optional(libc::SYS_getcpu));
+        push_if(&mut numbers, optional(libc::SYS_io_uring_setup));
+        push_if(&mut numbers, optional(libc::SYS_io_uring_enter));
+        push_if(&mut numbers, optional(libc::SYS_io_uring_register));
+        push_if(&mut numbers, optional(libc::SYS_epoll_pwait2));
+        push_if(&mut numbers, optional(libc::SYS_futex_waitv));
+        push_if(&mut numbers, optional(libc::SYS_eventfd2));
+        push_if(&mut numbers, optional(libc::SYS_timerfd_create));
+        push_if(&mut numbers, optional(libc::SYS_timerfd_settime));
+        push_if(&mut numbers, optional(libc::SYS_timerfd_gettime));
+        push_if(&mut numbers, optional(libc::SYS_landlock_create_ruleset));
+        push_if(&mut numbers, optional(libc::SYS_landlock_add_rule));
+        push_if(&mut numbers, optional(libc::SYS_landlock_restrict_self));
+        push_if(&mut numbers, optional(libc::SYS_seccomp));
+        #[cfg(target_arch = "x86_64")]
+        {
+            numbers.extend([
+                libc::SYS_arch_prctl,
+                libc::SYS_open,
+                libc::SYS_stat,
+                libc::SYS_lstat,
+                libc::SYS_access,
+                libc::SYS_readlink,
+                libc::SYS_poll,
+                libc::SYS_select,
+                libc::SYS_dup2,
+                libc::SYS_fork,
+                libc::SYS_vfork,
+                libc::SYS_pipe,
+                libc::SYS_epoll_wait,
+                libc::SYS_epoll_create,
+                libc::SYS_mkdir,
+                libc::SYS_unlink,
+                libc::SYS_getdents,
+            ]);
+        }
+        numbers.into_iter().map(|number| number as u32).collect()
+    }
+
+    fn optional(number: i64) -> u32 {
+        number as u32
+    }
+
+    fn push_if(numbers: &mut Vec<i64>, number: u32) {
+        numbers.push(number as i64);
+    }
+}

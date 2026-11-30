@@ -43,11 +43,16 @@ async function standInNode(
   return { node, license };
 }
 
+const standInPrelude = Buffer.from("/* prelude */\n");
+const standInLauncher = Buffer.from("#!/bin/sh\nexit 0\n");
+
 const parts = {
   node: standInNode,
   async bundleHost(file: string): Promise<void> {
     await writeFile(file, "console.log('host')\n");
   },
+  launcher: standInLauncher,
+  prelude: standInPrelude,
 };
 
 function thisPlatform(): Platform {
@@ -178,6 +183,8 @@ describe("the host archives", () => {
     await writeHostRelease("0.0.0", out, defaultRepository, {
       node: (asked) =>
         asked === platform ? Promise.resolve(real) : standInNode(asked),
+      launcher: standInLauncher,
+      prelude: standInPrelude,
     });
     const archive = hostArchiveName("0.0.0", platform);
     const unpacked = join(out, "unpacked");

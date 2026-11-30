@@ -28,6 +28,7 @@ export default defineConfig({
         ? []
         : [
             "host/test/supervisor.test.ts",
+            "host/test/sandbox-os.test.ts",
             "scripts/test/bundle-connectors.test.ts",
           ]),
     ],

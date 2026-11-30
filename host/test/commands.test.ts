@@ -28,6 +28,7 @@ import {
   type Io,
 } from "../src/commands.js";
 import { writeSecret } from "../src/files.js";
+import { sandboxWarning } from "../src/sandbox-problems.js";
 import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";
@@ -645,6 +646,48 @@ describe("the connector host's status, logs and uninstall", () => {
       "  next start: 2026-11-23T09:00:10.000Z",
     ]);
     expect(io.lines.join("\n")).not.toContain("marfa_k1");
+  });
+
+  it("prints the sandbox warning when the running connector was started as Node, and still says it is running", async () => {
+    const home = await linked();
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [
+          {
+            plugin: "rss",
+            version: "0.0.1",
+            state: "running",
+            detail: "running",
+            pid: 4242,
+            since: "2026-11-23T08:59:00.000Z",
+            launch: process.execPath,
+          },
+          {
+            plugin: "github",
+            version: "0.0.3",
+            state: "running",
+            detail: "running",
+            pid: 4243,
+            since: "2026-11-23T08:59:00.000Z",
+            launch: "/usr/bin/sandbox-exec",
+          },
+        ],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, undefined);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines.slice(3)).toEqual([
+      `Running as process ${String(process.pid)}.`,
+      "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
+      "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
+      sandboxWarning,
+      "github 0.0.3: running as process 4243 since 2026-11-23T08:59:00.000Z",
+    ]);
   });
 
   it("prints the host's log or one connector's", async () => {

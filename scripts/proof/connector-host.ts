@@ -253,6 +253,12 @@ export async function proveConnectorHost(
       HOME: work,
       MARFA_CONNECTOR_HOST_HOME: home,
       NODE_EXTRA_CA_CERTS: tls.cert,
+      ...(process.env["MARFA_SANDBOX_BIN"] !== undefined && {
+        MARFA_SANDBOX_BIN: process.env["MARFA_SANDBOX_BIN"],
+      }),
+      ...(process.env["MARFA_FALLBACK_PRELUDE"] !== undefined && {
+        MARFA_FALLBACK_PRELUDE: process.env["MARFA_FALLBACK_PRELUDE"],
+      }),
     });
     const running = host;
 
