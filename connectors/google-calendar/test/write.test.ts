@@ -3228,3 +3228,85 @@ describe("the safety stop", () => {
     expect(calendar.event(me, "e0")?.["status"]).toBe("confirmed");
   });
 });
+
+it("reads other events while Google refuses a deferred event", async () => {
+  await landed();
+  const one = made(planning);
+  const id = eventIdFor(one.id);
+  calendar.loseAnswer((call) => call.method === "POST");
+  await landed();
+  calendar.put(
+    me,
+    timed(
+      "neighbour",
+      "Unrelated meeting",
+      "2026-11-03T09:00:00Z",
+      "2026-11-03T10:00:00Z",
+    ),
+  );
+
+  // The replay can GET the created event and link its row. Only the
+  // separate per-event GET after the successful calendar listing is refused.
+  const afterLink = (call: Call) =>
+    call.method === "GET" &&
+    call.path === eventPath(me, id) &&
+    server.byId(one.id).properties["google_id"] !== undefined;
+  const progress = () => {
+    const state = harness.kept()["state"] as {
+      calendars: Record<string, { token: string; deferred?: string[] }>;
+    };
+    return state.calendars[me];
+  };
+  const previous = progress()?.token;
+  for (let run = 0; run < 2; run += 1) {
+    let refused = 0;
+    calendar.failNext((call) => {
+      if (!afterLink(call)) return false;
+      refused++;
+      return true;
+    }, 403);
+    await landed();
+    expect(refused).toBe(1);
+    const listIndex = calendar.calls.findLastIndex(
+      (call) => call.path === eventPath(me),
+    );
+    expect(calendar.calls.slice(listIndex + 1).filter(afterLink)).toHaveLength(
+      1,
+    );
+    expect(progress()?.token).not.toBe(previous);
+    expect(progress()?.deferred).toEqual([id]);
+    expect(conditions()[`events-deferred:${me}`]).toContain(id);
+    expect(conditions()[`calendar-refused:${me}`]).toBeUndefined();
+    expect(server.byId(one.id).state).toBe("active");
+    expect(row(`${me}/neighbour`).properties["title"]).toBe(
+      "Unrelated meeting",
+    );
+  }
+  expect(server.byId(one.id).properties["google_id"]).toBe(`${me}/${id}`);
+  calendar.calls.length = 0;
+  server.edit(one.id, { title: "Revised planning" });
+  calendar.failNext((call) => call.method === "PATCH", 503);
+  await landed();
+  const listIndex = calendar.calls.findIndex(
+    (call) => call.path === eventPath(me),
+  );
+  expect(listIndex).toBeGreaterThanOrEqual(0);
+  expect(calendar.calls.slice(listIndex + 1).some(afterLink)).toBe(true);
+  expect(progress()?.deferred).toBeUndefined();
+  expect(conditions()[`events-deferred:${me}`]).toBeUndefined();
+  expect(server.byId(one.id).properties["title"]).toBe("Revised planning");
+  expect(calendar.event(me, id)?.["summary"]).toBe("Planning");
+  expect(writes("PATCH").map((call) => call.body)).toEqual([
+    { summary: "Revised planning" },
+  ]);
+  calendar.calls.length = 0;
+  await landed();
+  expect(calendar.event(me, id)?.["summary"]).toBe("Revised planning");
+  expect(writes("PATCH").map((call) => call.body)).toEqual([
+    { summary: "Revised planning" },
+  ]);
+  calendar.calls.length = 0;
+  await landed();
+  expect(calendar.calls.filter(afterLink)).toEqual([]);
+  expect(writes()).toEqual([]);
+});
