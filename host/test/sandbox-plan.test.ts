@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { macosProfile } from "../src/macos-profile.js";
+import { pathToFileURL } from "node:url";
 import { planConnector } from "../src/sandbox-plan.js";
 import { sandboxWarning } from "../src/sandbox-problems.js";
 
@@ -26,14 +28,13 @@ describe("planning a connector start", () => {
       file,
       args: flags,
       env: { MARFA_API_URL: "https://marfa.example", MARFA_SANDBOX: "off" },
-      profile: "/tmp/profile.sb",
       cwd: "/opt/owner",
     });
     expect(plan.executable).toBe("/usr/bin/sandbox-exec");
     expect(plan.cwd).toBe("/private/var/empty");
     expect(plan.args).toEqual([
-      "-f",
-      "/tmp/profile.sb",
+      "-p",
+      macosProfile(),
       "-D",
       `NODE=${node}`,
       "-D",
@@ -76,12 +77,14 @@ describe("planning a connector start", () => {
     expect(plan.executable).toBe(node);
     expect(plan.cwd).toBe("/tmp/empty");
     expect(plan.env["MARFA_SANDBOX"]).toBe("off");
-    const read = plan.args.findIndex((arg) => arg.startsWith("--allow-fs-read="));
+    const read = plan.args.findIndex((arg) =>
+      arg.startsWith("--allow-fs-read="),
+    );
     expect(plan.args[read + 1]).toBe(`--allow-fs-read=${prelude}`);
     const script = plan.args.indexOf(file);
     expect(plan.args.slice(script - 2, script + 1)).toEqual([
       "--import",
-      prelude,
+      pathToFileURL(prelude).href,
       file,
     ]);
   });
@@ -96,7 +99,13 @@ describe("planning a connector start", () => {
       env: {},
       prelude,
     });
-    expect(plan.args).toEqual(["--import", prelude, file, "--every", "1h"]);
+    expect(plan.args).toEqual([
+      "--import",
+      pathToFileURL(prelude).href,
+      file,
+      "--every",
+      "1h",
+    ]);
     expect(plan.args.some((arg) => arg.startsWith("--allow-fs-read="))).toBe(
       false,
     );

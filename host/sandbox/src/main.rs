@@ -48,7 +48,6 @@ mod linux {
     const RULESET_VERSION: usize = 1;
     const SECCOMP_SET_MODE_FILTER: i64 = 1;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-    const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const EPERM: u32 = 1;
     const BPF_LD_W_ABS: u16 = 0x20;
@@ -63,6 +62,7 @@ mod linux {
     const AUDIT_ARCH: u32 = 0xC000_00B7;
 
     const DATA_FILES: &[&str] = &[
+        "/etc/ssl/openssl.cnf",
         "/etc/ssl/certs/ca-certificates.crt",
         "/etc/ssl/cert.pem",
         "/etc/pki/tls/certs/ca-bundle.crt",
@@ -99,8 +99,8 @@ mod linux {
         }
 
         let abi = landlock_abi()?;
-        if abi < 1 {
-            return Err("landlock is not available".to_string());
+        if abi < 3 {
+            return Err("Landlock cannot restrict file truncation on this kernel".to_string());
         }
         // Fork before any `Command`: that can start a thread, and a later
         // fork would copy one thread holding a lock. Pathname sockets need
@@ -196,6 +196,9 @@ mod linux {
             .env("LD_TRACE_LOADED_OBJECTS", "1")
             .output()
             .map_err(|_| format!("could not trace {}", node.display()))?;
+        if !output.status.success() {
+            return Err(format!("could not trace libraries for {}", node.display()));
+        }
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -210,11 +213,8 @@ mod linux {
                 Some((_, rest)) => rest.split_whitespace().next(),
                 None => line.split_whitespace().next(),
             };
-            if let Some(path) = chosen {
-                if let Some(stripped) = path.strip_prefix('/') {
-                    let _ = stripped;
-                    paths.push(PathBuf::from(path));
-                }
+            if let Some(path) = chosen.filter(|path| path.starts_with('/')) {
+                paths.push(PathBuf::from(path));
             }
         }
         if paths.is_empty() {
@@ -343,7 +343,8 @@ mod linux {
         let mut strings = Vec::with_capacity(argv.len());
         for arg in argv {
             strings.push(
-                CString::new(arg.as_bytes()).map_err(|_| "an argument holds a NUL byte".to_string())?,
+                CString::new(arg.as_bytes())
+                    .map_err(|_| "an argument holds a NUL byte".to_string())?,
             );
         }
         let mut pointers: Vec<*const libc::c_char> =
@@ -357,15 +358,14 @@ mod linux {
     fn install_filter(pid: u32, deny_unix: bool, preflight: bool) -> Result<(), String> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
-        // A matching architecture skips the kill. Any other one stops.
+        // Use the same refusal for an unsupported architecture as for an unknown syscall.
         program.push(insn(BPF_JMP_JEQ_K, 1, 0, AUDIT_ARCH));
-        program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS));
+        program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         program.push(insn(BPF_LD_W_ABS, 0, 0, 0));
+        for number in [libc::SYS_socket, libc::SYS_socketpair] {
+            program.extend(socket_family(number, deny_unix));
+        }
         if preflight {
-            if deny_unix {
-                program.extend(unix_block(libc::SYS_socket));
-                program.extend(unix_block(libc::SYS_socketpair));
-            }
             program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
         } else {
             for number in allowed() {
@@ -374,26 +374,13 @@ mod linux {
             }
             program.extend(self_pid_block(libc::SYS_kill, pid, false));
             program.extend(self_pid_block(libc::SYS_tgkill, pid, false));
+            program.extend(self_pid_block(libc::SYS_prlimit64, pid, true));
             for number in sched_calls() {
                 program.extend(self_pid_block(number as i64, pid, true));
             }
             program.extend(priority_block(libc::SYS_setpriority, pid));
             program.extend(priority_block(libc::SYS_getpriority, pid));
-            if deny_unix {
-                program.extend(unix_block(libc::SYS_socket));
-                program.extend(unix_block(libc::SYS_socketpair));
-            } else {
-                for number in [libc::SYS_socket, libc::SYS_socketpair] {
-                    program.push(insn(BPF_JMP_JEQ_K, 0, 1, number as u32));
-                    program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
-                }
-            }
-            program.push(insn(
-                BPF_RET_K,
-                0,
-                0,
-                SECCOMP_RET_ERRNO | EPERM,
-            ));
+            program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         }
         if program.len() > 4096 {
             return Err("the seccomp filter is too long".to_string());
@@ -468,16 +455,19 @@ mod linux {
         finish(block)
     }
 
-    fn unix_block(number: i64) -> Vec<libc::sock_filter> {
-        let block = vec![
+    /// Only Internet sockets and, when Landlock covers both address types, Unix sockets.
+    fn socket_family(number: i64, deny_unix: bool) -> Vec<libc::sock_filter> {
+        let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
             insn(BPF_LD_W_ABS, 0, 0, 16),
-            insn(BPF_JMP_JEQ_K, 3, 0, AF_UNIX),
-            insn(BPF_LD_W_ABS, 0, 0, 20),
-            insn(BPF_JMP_JEQ_K, 0, 1, 0),
-            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
-            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
         ];
+        for family in [libc::AF_INET as u32, libc::AF_INET6 as u32, AF_UNIX] {
+            if family != AF_UNIX || !deny_unix {
+                block.push(insn(BPF_JMP_JEQ_K, 0, 1, family));
+                block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+            }
+        }
+        block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         finish(block)
     }
 
@@ -501,7 +491,7 @@ mod linux {
     }
 
     fn allowed() -> Vec<u32> {
-        let mut numbers: Vec<i64> = vec![
+        let numbers = [
             libc::SYS_read,
             libc::SYS_write,
             libc::SYS_close,
@@ -595,7 +585,6 @@ mod linux {
             libc::SYS_uname,
             libc::SYS_sysinfo,
             libc::SYS_getrlimit,
-            libc::SYS_prlimit64,
             libc::SYS_getrusage,
             libc::SYS_sched_yield,
             libc::SYS_sched_get_priority_min,
@@ -606,61 +595,85 @@ mod linux {
             libc::SYS_fstatfs,
             libc::SYS_personality,
             libc::SYS_umask,
-            libc::SYS_getcwd,
+            libc::SYS_preadv2,
+            libc::SYS_pwritev2,
+            libc::SYS_faccessat2,
+            libc::SYS_openat2,
+            libc::SYS_clone3,
+            libc::SYS_rseq,
+            libc::SYS_close_range,
+            libc::SYS_memfd_create,
+            libc::SYS_membarrier,
+            libc::SYS_getcpu,
+            libc::SYS_epoll_pwait2,
+            libc::SYS_futex_waitv,
+            libc::SYS_eventfd2,
+            libc::SYS_timerfd_create,
+            libc::SYS_timerfd_settime,
+            libc::SYS_timerfd_gettime,
+            libc::SYS_landlock_create_ruleset,
+            libc::SYS_landlock_add_rule,
+            libc::SYS_landlock_restrict_self,
+            libc::SYS_seccomp,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_arch_prctl,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_open,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_stat,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_lstat,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_access,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_readlink,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_poll,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_select,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_dup2,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_fork,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_vfork,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_pipe,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_epoll_wait,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_epoll_create,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_mkdir,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_unlink,
+            #[cfg(target_arch = "x86_64")]
+            libc::SYS_getdents,
         ];
-        push_if(&mut numbers, optional(libc::SYS_preadv2));
-        push_if(&mut numbers, optional(libc::SYS_pwritev2));
-        push_if(&mut numbers, optional(libc::SYS_faccessat2));
-        push_if(&mut numbers, optional(libc::SYS_openat2));
-        push_if(&mut numbers, optional(libc::SYS_clone3));
-        push_if(&mut numbers, optional(libc::SYS_rseq));
-        push_if(&mut numbers, optional(libc::SYS_close_range));
-        push_if(&mut numbers, optional(libc::SYS_memfd_create));
-        push_if(&mut numbers, optional(libc::SYS_membarrier));
-        push_if(&mut numbers, optional(libc::SYS_getcpu));
-        push_if(&mut numbers, optional(libc::SYS_io_uring_setup));
-        push_if(&mut numbers, optional(libc::SYS_io_uring_enter));
-        push_if(&mut numbers, optional(libc::SYS_io_uring_register));
-        push_if(&mut numbers, optional(libc::SYS_epoll_pwait2));
-        push_if(&mut numbers, optional(libc::SYS_futex_waitv));
-        push_if(&mut numbers, optional(libc::SYS_eventfd2));
-        push_if(&mut numbers, optional(libc::SYS_timerfd_create));
-        push_if(&mut numbers, optional(libc::SYS_timerfd_settime));
-        push_if(&mut numbers, optional(libc::SYS_timerfd_gettime));
-        push_if(&mut numbers, optional(libc::SYS_landlock_create_ruleset));
-        push_if(&mut numbers, optional(libc::SYS_landlock_add_rule));
-        push_if(&mut numbers, optional(libc::SYS_landlock_restrict_self));
-        push_if(&mut numbers, optional(libc::SYS_seccomp));
-        #[cfg(target_arch = "x86_64")]
-        {
-            numbers.extend([
-                libc::SYS_arch_prctl,
-                libc::SYS_open,
-                libc::SYS_stat,
-                libc::SYS_lstat,
-                libc::SYS_access,
-                libc::SYS_readlink,
-                libc::SYS_poll,
-                libc::SYS_select,
-                libc::SYS_dup2,
-                libc::SYS_fork,
-                libc::SYS_vfork,
-                libc::SYS_pipe,
-                libc::SYS_epoll_wait,
-                libc::SYS_epoll_create,
-                libc::SYS_mkdir,
-                libc::SYS_unlink,
-                libc::SYS_getdents,
-            ]);
-        }
         numbers.into_iter().map(|number| number as u32).collect()
     }
 
-    fn optional(number: i64) -> u32 {
-        number as u32
-    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
 
-    fn push_if(numbers: &mut Vec<i64>, number: u32) {
-        numbers.push(number as i64);
+        #[test]
+        fn older_abi_socket_policy_still_resolves_localhost() {
+            // Restrict a disposable process as on an ABI without pathname socket rules.
+            let child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                let pid = unsafe { libc::getpid() };
+                let ok = install_filter(pid as u32, true, false).is_ok()
+                    && unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+                    && localhost_resolves();
+                unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            assert!(libc::WIFEXITED(status));
+            assert_eq!(libc::WEXITSTATUS(status), 0);
+        }
     }
 }

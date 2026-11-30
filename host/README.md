@@ -144,8 +144,8 @@ Node doesn't treat its permission model as a boundary. On macOS the host
 starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
 The connector keeps the same Node flags. It can read its own code and the
 public files Node needs to start, and it can use the network. It cannot
-signal another process, connect to a Unix socket outside that sandbox, or
-read the rest of the disk. When the sandbox cannot start, the connector
+signal another process or read the owner's other files. The sandbox blocks
+outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the connector
 still runs under those Node flags. The host records one problem,
 `host.sandbox`, with this sentence: "This connector is running without the
 operating-system sandbox, because it could not be started on this machine.

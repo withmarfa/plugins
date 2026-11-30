@@ -1,9 +1,7 @@
-import { spawn } from "node:child_process";
+import { startConnector } from "./launch.js";
 import { realpathSync } from "node:fs";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
-import { planConnector } from "./sandbox-plan.js";
-import { launcherFor, preludeFor, profileFor } from "./sandbox-paths.js";
 import type { SandboxChoice } from "./sandbox.js";
 
 /** The arguments a connector's process starts with. */
@@ -84,23 +82,6 @@ export function spawnConnector(
     if (sandbox !== undefined && mode === undefined) {
       throw new Error("the sandbox was not decided before the start");
     }
-    const profile = profileFor();
-    const launcher = mode === "on" ? launcherFor(node) : undefined;
-    const prelude = mode === "off" ? preludeFor(node) : undefined;
-    const plan =
-      mode === undefined
-        ? undefined
-        : planConnector({
-            mode,
-            platform: process.platform,
-            node,
-            file: real,
-            args,
-            env,
-            ...(profile !== undefined && { profile }),
-            ...(launcher !== undefined && { launcher }),
-            ...(prelude !== undefined && { prelude }),
-          });
     const log = logOf(plugin);
     const write = (chunk: Buffer): void => {
       try {
@@ -109,15 +90,14 @@ export function spawnConnector(
         // A log that cannot be written stops nothing.
       }
     };
-    const child = spawn(plan?.executable ?? execPath, plan?.args ?? args, {
-      env: plan?.env ?? env,
-      stdio: ["ignore", "pipe", "pipe"],
-      ...(plan?.cwd !== undefined && { cwd: plan.cwd }),
-    });
+    const { child, launch } = startConnector(
+      { node, file: real, args, env },
+      mode ?? "plain",
+    );
     let pending = "";
     let last: string | undefined;
-    child.stdout.on("data", write);
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", write);
+    child.stderr?.on("data", (chunk: Buffer) => {
       write(chunk);
       const lines = (pending + chunk.toString("utf8")).split("\n");
       pending = lines.pop() ?? "";
@@ -136,7 +116,7 @@ export function spawnConnector(
     });
     return {
       pid: child.pid,
-      ...(plan !== undefined && { launch: plan.executable }),
+      ...(mode !== undefined && { launch }),
       signal: (name) => {
         if (child.exitCode === null && child.signalCode === null)
           child.kill(name);

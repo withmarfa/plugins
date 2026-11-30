@@ -1,6 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { macosProfileFile } from "./macos-profile.js";
 
 /** `sandbox-exec` on macOS, or the shipped launcher on Linux. */
 export function launcherFor(node: string): string | undefined {
@@ -32,10 +31,4 @@ export function preludeFor(node: string): string | undefined {
     if (existsSync(file)) return realpathSync(file);
   }
   return undefined;
-}
-
-/** The profile file, on macOS. Elsewhere there is none. */
-export function profileFor(): string | undefined {
-  if (process.platform !== "darwin") return undefined;
-  return macosProfileFile();
 }

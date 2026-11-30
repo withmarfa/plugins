@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { sandboxMode } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
-import { launcherFor, preludeFor, profileFor } from "./sandbox-paths.js";
+import { launcherFor, preludeFor } from "./sandbox-paths.js";
 
 export interface Exit {
   code: number | null;
@@ -38,33 +38,16 @@ export interface LaunchInput {
  * `off` does not probe. Without `--permission` the call is not sandboxed.
  */
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
-  const node = realpathSync(input.node);
-  const file = realpathSync(input.file);
-  const args = realArguments(input.args, file);
   let mode: SandboxMode;
   if (input.mode === "off") mode = "off";
-  else if (args.includes("--permission")) mode = await sandboxMode(node);
+  else if (input.args.includes("--permission"))
+    mode = await sandboxMode(input.node);
   else mode = "plain";
-  const profile = profileFor();
-  const launcher = launcherFor(node);
-  const prelude = mode === "off" ? preludeFor(node) : undefined;
-  const plan = planConnector({
-    mode,
-    platform: process.platform,
-    node,
-    file,
-    args,
-    env: input.env,
-    ...(input.cwd !== undefined && { cwd: input.cwd }),
-    ...(profile !== undefined && { profile }),
-    ...(launcher !== undefined && { launcher }),
-    ...(prelude !== undefined && { prelude }),
-  });
-  const child = spawn(plan.executable, plan.args, {
-    env: plan.env,
-    stdio: input.stdio ?? ["ignore", "pipe", "pipe"],
-    ...(plan.cwd !== undefined && { cwd: plan.cwd }),
-  });
+  if (input.mode !== "off" && mode === "off")
+    throw new Error(
+      "The operating-system sandbox was unavailable for this proof",
+    );
+  const { child, launch } = startConnector(input, mode);
   const exited = new Promise<Exit>((resolve) => {
     child.once("error", () => {
       resolve({ code: null, signal: null });
@@ -75,12 +58,38 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
   });
   return {
     pid: child.pid,
-    launch: plan.executable,
+    launch,
     stdout: child.stdout,
     stderr: child.stderr,
     kill: (signal = "SIGTERM") => child.kill(signal),
     exited,
   };
+}
+
+/** The host and the proof both spawn the executable recorded on status. */
+export function startConnector(input: LaunchInput, mode: SandboxMode) {
+  const node = realpathSync(input.node);
+  const file = realpathSync(input.file);
+  const args = realArguments(input.args, file);
+  const launcher = mode === "on" ? launcherFor(node) : undefined;
+  const prelude = mode === "off" ? preludeFor(node) : undefined;
+  const plan = planConnector({
+    mode,
+    platform: process.platform,
+    node,
+    file,
+    args,
+    env: input.env,
+    ...(input.cwd !== undefined && { cwd: input.cwd }),
+    ...(launcher !== undefined && { launcher }),
+    ...(prelude !== undefined && { prelude }),
+  });
+  const child = spawn(plan.executable, plan.args, {
+    env: plan.env,
+    stdio: input.stdio ?? ["ignore", "pipe", "pipe"],
+    ...(plan.cwd !== undefined && { cwd: plan.cwd }),
+  });
+  return { child, launch: plan.executable };
 }
 
 /** The script and any read of it name the real path, never a symlink. */

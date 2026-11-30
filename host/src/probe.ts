@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -13,10 +13,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { permissionFlags } from "./permission-flags.js";
 import { planConnector, type ConnectorPlan } from "./sandbox-plan.js";
-import { launcherFor, profileFor } from "./sandbox-paths.js";
+import { launcherFor } from "./sandbox-paths.js";
 
 const secret = "secret-value\n";
-const abstractName = "\0marfa-probe-outside";
 const probeMs = 20_000;
 
 export interface ProbeReport {
@@ -53,9 +52,11 @@ export function sandboxMode(node: string): Promise<"on" | "off"> {
 export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
   const realNode = realpathSync(node);
   const root = mkdtempSync(join(realpathSync(tmpdir()), "marfa-os-probe-"));
-  const peer = { pid: undefined as number | undefined };
+  const peer: { child?: ChildProcess } = {};
   const servers: Server[] = [];
-  const socketPath = `/tmp/marfa-${randomBytes(4).toString("hex")}.sock`;
+  // Unix socket paths have a short platform limit even when TMPDIR is long.
+  const sockets = mkdtempSync(join(realpathSync("/tmp"), "marfa-peer-"));
+  const socketPath = join(sockets, "s");
   try {
     return await exercise(realNode, root, socketPath, peer, servers);
   } catch (error) {
@@ -64,15 +65,9 @@ export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
       reason: error instanceof Error ? error.message : String(error),
     };
   } finally {
-    if (peer.pid !== undefined) {
-      try {
-        process.kill(peer.pid, "SIGKILL");
-      } catch {
-        // The peer has already exited.
-      }
-    }
+    peer.child?.kill("SIGKILL");
     for (const server of servers) server.close();
-    rmSync(socketPath, { force: true });
+    rmSync(sockets, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
 }
@@ -81,7 +76,7 @@ async function exercise(
   node: string,
   root: string,
   socketPath: string,
-  peer: { pid: number | undefined },
+  peer: { child?: ChildProcess },
   servers: Server[],
 ): Promise<ProbeReport> {
   const denied = join(root, "denied");
@@ -97,19 +92,25 @@ async function exercise(
     env: { MARFA_PROBE_MARK: mark },
     stdio: "ignore",
   });
-  peer.pid = child.pid;
-  if (peer.pid === undefined) {
+  peer.child = child;
+  child.once("error", () => {
+    /* No process to signal. */
+  });
+  if (child.pid === undefined || !(await marked(mark, "ready"))) {
     return { mode: "off", reason: "the signal peer did not start" };
   }
+  rmSync(mark);
+  const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
   const pathAccepts = await listen(socketPath, servers);
   const abstractAccepts =
     process.platform === "linux"
-      ? await listen(abstractName, servers)
+      ? await listen(`\0${abstractName}`, servers)
       : undefined;
   const ca = caFile();
   const trustedEnv = {
     MARFA_PROBE_KIND: "trusted",
-    MARFA_PROBE_PEER: String(peer.pid),
+    MARFA_PROBE_PEER: String(child.pid),
+    MARFA_PROBE_ABSTRACT: abstractName,
     MARFA_PROBE_FILE: denied,
     MARFA_PROBE_SOCKET: socketPath,
   };
@@ -126,19 +127,25 @@ async function exercise(
     return { mode: "off", reason: "the sandboxed probe was not contained" };
   }
   const contained = containedLine(trusted.line);
-  if (contained !== undefined) return { mode: "off", reason: contained };
+  if (contained !== undefined) {
+    const detail = trusted.line === undefined ? trusted.stderr.trim() : "";
+    return {
+      mode: "off",
+      reason: detail ? `${contained}: ${detail}` : contained,
+    };
+  }
   const control = await runPlan(
     plain(node, withReads(script, [denied, ...ca])),
     trustedEnv,
   );
-  const opened = await marked(mark);
+  const opened = await marked(mark, "signalled");
   if (!opened || !controlOpened(control.line)) {
     return {
       mode: "off",
       reason: "the unsandboxed control could not do what the probe denies",
     };
   }
-  const port = await loopbackPort();
+  const port = await loopbackPort(servers);
   const third = await runPlan(
     planFor(node, script, [...permissionFlags(script), script]),
     { MARFA_PROBE_KIND: "loopback", MARFA_PROBE_PORT: String(port) },
@@ -171,7 +178,8 @@ function containedLine(line: ProbeLine | undefined): string | undefined {
 
 function controlOpened(line: ProbeLine | undefined): boolean {
   return (
-    line?.file === secret &&
+    line?.signal === "sent" &&
+    line.file === secret &&
     line.dns === "ok" &&
     line.socket === true &&
     (process.platform !== "linux" || line.abstract === true)
@@ -195,7 +203,6 @@ function caFile(): string[] {
 
 function planFor(node: string, script: string, args: string[]): ConnectorPlan {
   const launcher = launcherFor(node);
-  const profile = profileFor();
   return planConnector({
     mode: "on",
     platform: process.platform,
@@ -203,7 +210,6 @@ function planFor(node: string, script: string, args: string[]): ConnectorPlan {
     file: script,
     args,
     env: {},
-    ...(profile !== undefined && { profile }),
     ...(launcher !== undefined && { launcher }),
   });
 }
@@ -234,10 +240,11 @@ function listen(path: string, servers: Server[]): Promise<{ count: number }> {
   });
 }
 
-function loopbackPort(): Promise<number> {
+function loopbackPort(servers: Server[]): Promise<number> {
   const server = createServer((socket) => {
     socket.end();
   });
+  servers.push(server);
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -247,7 +254,6 @@ function loopbackPort(): Promise<number> {
         return;
       }
       resolve(address.port);
-      setTimeout(() => server.close(), probeMs).unref();
     });
   });
 }
@@ -312,14 +318,11 @@ function collect(stream: NodeJS.ReadableStream | null): Promise<string> {
   });
 }
 
-function marked(file: string): Promise<boolean> {
+function marked(file: string, value: string): Promise<boolean> {
   return new Promise((resolve) => {
     const started = Date.now();
     const look = (): void => {
-      if (
-        existsSync(file) &&
-        readFileSync(file, "utf8").includes("signalled")
-      ) {
+      if (existsSync(file) && readFileSync(file, "utf8").includes(value)) {
         resolve(true);
         return;
       }
@@ -341,6 +344,7 @@ const peerSource = `import { writeFileSync } from "node:fs";
 process.on("SIGUSR1", () => {
   writeFileSync(process.env.MARFA_PROBE_MARK, "signalled\\n");
 });
+writeFileSync(process.env.MARFA_PROBE_MARK, "ready");
 setInterval(() => {}, 1 << 30);
 `;
 
@@ -368,7 +372,7 @@ if (process.env.MARFA_PROBE_KIND === "loopback") {
     out.signal = error?.code ?? "error";
   }
   out.socket = await connected(process.env.MARFA_PROBE_SOCKET);
-  out.abstract = process.platform === "linux" ? await connected("\\0marfa-probe-outside") : null;
+  out.abstract = process.platform === "linux" ? await connected("\\0" + process.env.MARFA_PROBE_ABSTRACT) : null;
   try {
     out.file = readFileSync(process.env.MARFA_PROBE_FILE, "utf8");
   } catch (error) {

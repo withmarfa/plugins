@@ -1,4 +1,5 @@
-import { macosEmpty } from "./macos-profile.js";
+import { pathToFileURL } from "node:url";
+import { macosEmpty, macosProfile } from "./macos-profile.js";
 
 /** `on` is the operating-system sandbox, `off` the fallback, `plain` neither. */
 export type SandboxMode = "on" | "off" | "plain";
@@ -22,8 +23,6 @@ export interface PlanInput {
   args: readonly string[];
   env: Record<string, string>;
   cwd?: string;
-  /** Real path of the `sandbox-exec` profile. Required when macOS is on. */
-  profile?: string;
   /** The Linux launcher. Required when Linux is on. */
   launcher?: string;
   /** Real path of the fallback prelude. Required when the mode is off. */
@@ -47,14 +46,11 @@ export function planConnector(input: PlanInput): ConnectorPlan {
   if (input.mode === "on") {
     const env = withoutSandbox(input.env);
     if (input.platform === "darwin") {
-      if (input.profile === undefined) {
-        throw new Error("the macOS sandbox has no profile");
-      }
       return {
         executable: "/usr/bin/sandbox-exec",
         args: [
-          "-f",
-          input.profile,
+          "-p",
+          macosProfile(),
           "-D",
           `NODE=${input.node}`,
           "-D",
@@ -113,6 +109,6 @@ function fallbackArgs(args: readonly string[], prelude: string): string[] {
     next.splice(read + 1, 0, `--allow-fs-read=${prelude}`);
   }
   const at = permitted ? script + 1 : script;
-  next.splice(at, 0, "--import", prelude);
+  next.splice(at, 0, "--import", pathToFileURL(prelude).href);
   return next;
 }
