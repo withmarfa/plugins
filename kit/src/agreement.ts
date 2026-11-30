@@ -32,14 +32,16 @@ export type AgreedState = "active" | "archived" | "trashed";
 
 /** The paired status field's three literals. Marks are not a baseline. */
 export interface PairedStatus {
-  /** The last original vendor word, or null for an explicit clear. */
-  vendor: string | null;
+  /** Omitted until the original vendor word is known; null is an observed clear. */
+  vendor?: string | null;
+  /** Exact word carried since the last confirming observation, including a clear. */
+  sent?: string | null;
   /** The literal on the physical row. */
   row: string | null;
   /** The type that row was on when `row` was recorded. */
   type: string;
   /** The literal last agreed, distinct from an outstanding choice. */
-  base: string | null;
+  base?: string | null;
   /** A literal a person chose and that has not been sent. Omitted when none is proven. */
   choice?: string | null;
 }

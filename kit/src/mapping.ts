@@ -740,18 +740,32 @@ function oneForOne(
  * that leaves fields out drops them; any other mapping, or a target type
  * whose status words may differ, translates.
  */
-async function shapeFields(input: {
+function shapeFields(input: {
   label: string;
   own: string;
   target: string;
   kindFields: readonly string[];
   entry: KindMapping | undefined;
   heldLink: string | undefined;
-  resolve: (type: string) => Promise<ResolvedType | undefined>;
+  ownType: ResolvedType | undefined;
   resolved: ResolvedType | undefined;
-}): Promise<{ fields: FieldMap | undefined; omitted: string[] }> {
+}): { fields: FieldMap | undefined; omitted: string[] } {
   const { entry, kindFields, heldLink } = input;
-  const fields = entry?.fields;
+  const target = input.resolved ?? input.ownType;
+  const implicit =
+    input.ownType?.status !== undefined &&
+    target !== undefined &&
+    (input.target !== input.own ||
+      Object.keys(entry?.status_overrides ?? {}).length > 0);
+  const fields: Readonly<Record<string, FieldSource>> | undefined =
+    entry?.fields ??
+    (implicit
+      ? Object.fromEntries(
+          kindFields
+            .filter((name) => target.fields.has(name))
+            .map((name) => [name, { from: name }]),
+        )
+      : undefined);
   if (fields === undefined) return { fields: undefined, omitted: [] };
   const overrides = entry?.status_overrides ?? {};
   const named = new Set(
@@ -767,7 +781,7 @@ async function shapeFields(input: {
     if (unnamed.length === 0) return { fields: undefined, omitted: [] };
     // A field the type does not declare, which the mapping cannot name,
     // was never written; only a declared one the owner left out is.
-    const own = await input.resolve(input.own);
+    const own = input.ownType;
     return {
       fields: undefined,
       omitted:
@@ -776,15 +790,9 @@ async function shapeFields(input: {
           : unnamed.filter((field) => own.fields.has(field)),
     };
   }
-  const own = await input.resolve(input.own);
-  const target = input.resolved ?? own;
-  const status = target?.status;
-  const paired =
-    status !== undefined &&
-    own?.status !== undefined &&
-    fields[status.field] !== undefined &&
-    "from" in (fields[status.field] ?? {});
-  if (simple && !paired) return { fields: undefined, omitted: unnamed };
+  const own = input.ownType;
+  if (simple && (own?.status === undefined || !named.has(own.status.field)))
+    return { fields: undefined, omitted: unnamed };
   const map = new FieldMap({
     label: input.label,
     own: input.own,
@@ -793,7 +801,7 @@ async function shapeFields(input: {
     fields,
     overrides,
     ownStatus: own?.status,
-    targetStatus: status,
+    targetStatus: target?.status,
     heldLink,
   });
   return { fields: map, omitted: [...map.omitted] };
@@ -873,15 +881,24 @@ export async function planKinds<E extends SettingsDeclaration>(
     }
     const entry =
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
+    const needsVocabulary = kind.fields.some(
+      (name) =>
+        kind.type.fields[name]?.type === "status" ||
+        (kind.type.parent != null && kind.type.fields[name] === undefined),
+    );
+    const ownType =
+      needsVocabulary || entry?.fields !== undefined
+        ? await resolve(own)
+        : undefined;
     if (target === own) {
-      const shaped = await shapeFields({
+      const shaped = shapeFields({
         label,
         own,
         target,
         kindFields: kind.fields,
         entry,
         heldLink: undefined,
-        resolve,
+        ownType,
         resolved: undefined,
       });
       const read = await readByTemplates(entry);
@@ -891,16 +908,7 @@ export async function planKinds<E extends SettingsDeclaration>(
           `mapping-fields:${label}`,
           `the kind ${label} lands on ${target} without ${unread.join(", ")}, since its mapping fills no field from them`,
         );
-      const needsVocabulary =
-        shaped.fields === undefined &&
-        kind.fields.some(
-          (name) =>
-            kind.type.fields[name]?.type === "status" ||
-            (kind.type.parent != null && kind.type.fields[name] === undefined),
-        );
-      const ownStatus = needsVocabulary
-        ? (await resolve(own))?.status
-        : undefined;
+      const ownStatus = ownType?.status;
       plans.set(own, {
         ...base,
         off: undefined,
@@ -939,14 +947,14 @@ export async function planKinds<E extends SettingsDeclaration>(
     const link = kind.type.link_field;
     const heldLink =
       link !== undefined && resolved.link !== link ? link : undefined;
-    const shaped = await shapeFields({
+    const shaped = shapeFields({
       label,
       own,
       target,
       kindFields: kind.fields,
       entry,
       heldLink,
-      resolve,
+      ownType,
       resolved,
     });
     const omitted =
@@ -976,6 +984,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       omittedTables,
       heldLink,
       fields: shaped.fields,
+      ownStatus: ownType?.status,
     });
     placed.set(own, { target, above: resolved.above });
   }

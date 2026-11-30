@@ -86,17 +86,17 @@ function dropWaiting(agreement: Agreement, field: string): Agreement {
 }
 
 function pairedOf(
-  vendor: string | null,
+  vendor: string | null | undefined,
   row: string | null,
   type: string,
-  base: string | null,
+  base: string | null | undefined,
   choice?: string | null,
 ): PairedStatus {
   return {
-    vendor,
+    ...(vendor !== undefined && { vendor }),
     row,
     type,
-    base,
+    ...(base !== undefined && { base }),
     ...(choice !== undefined ? { choice } : {}),
   };
 }
@@ -194,6 +194,13 @@ export function settleInbound(input: {
         : physical;
   const choice = literal === baseline ? undefined : literal;
   const next = pairedOf(vendorWord, literal, physicalType, baseline, choice);
+  if (
+    !take &&
+    repeat &&
+    previous?.sent !== undefined &&
+    previous.sent !== vendorWord
+  )
+    next.sent = previous.sent;
   const quiet = choice === undefined || !exact || input.preserveLocal === true;
   properties[statusLiteralKey] = literal;
   const view =
@@ -248,17 +255,12 @@ export function narrowStatus(input: {
   let paired = agreement.paired;
   if (paired?.base === literal) {
     if (paired.choice !== undefined) {
-      paired = pairedOf(paired.vendor, literal, paired.type, paired.base);
+      paired = { ...paired, row: literal };
+      delete paired.choice;
       agreement = { ...agreement, paired };
     }
   } else if (paired !== undefined && literal !== paired.choice) {
-    paired = pairedOf(
-      paired.vendor,
-      literal,
-      paired.type,
-      paired.base,
-      literal,
-    );
+    paired = { ...paired, row: literal, choice: literal };
     agreement = { ...agreement, paired };
   }
   // A title-only edit never asks whether the vocabulary is exact.
@@ -291,6 +293,32 @@ export function narrowStatus(input: {
   return { changed, agreement };
 }
 
+/** Only an unprojected own-type agreement can identify words by their marks. */
+export function ownStatusBeforeMove(
+  agreement: Agreement,
+  field: string,
+  type: string,
+  live: string | null,
+  words: ReadonlyMap<string, string>,
+): PairedStatus {
+  const local = agreement.marfa[field];
+  const vendor = agreement.vendor[field];
+  const word = (hash: string | undefined) =>
+    hash === undefined
+      ? undefined
+      : hash === mark(live)
+        ? live
+        : words.get(hash);
+  const changed = local !== undefined && mark(live) !== local;
+  return pairedOf(
+    word(vendor),
+    live,
+    type,
+    changed ? word(local) : live,
+    changed ? live : undefined,
+  );
+}
+
 /** Whether a move would erase a proven choice the destination cannot hold. */
 export function statusMove(input: {
   readonly choice: string | null | undefined;
@@ -316,26 +344,16 @@ export function rememberMove(
   edited = false,
 ): Agreement {
   const previous = agreement.paired;
-  if (edited && written !== null && !keepChoice) {
-    return {
-      ...agreement,
-      paired: pairedOf(
-        previous?.vendor ?? null,
-        written,
-        type,
-        previous?.base ?? null,
-        written,
-      ),
-    };
-  }
+  const pending = edited || keepChoice;
   const paired = pairedOf(
-    previous?.vendor ?? null,
+    previous?.vendor,
     written,
     type,
-    keepChoice && previous !== undefined ? previous.base : written,
-    keepChoice ? previous?.choice : undefined,
+    pending ? previous?.base : written,
+    pending ? written : undefined,
   );
-  if (keepChoice) return { ...agreement, paired };
+  if (previous?.sent !== undefined) paired.sent = previous.sent;
+  if (pending) return { ...agreement, paired };
   const marfa = { ...agreement.marfa };
   const marked = mark(view);
   if (marked === "") Reflect.deleteProperty(marfa, field);

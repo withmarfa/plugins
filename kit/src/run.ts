@@ -69,6 +69,7 @@ import {
 import { instant } from "./values.js";
 import {
   narrowStatus,
+  ownStatusBeforeMove,
   rememberMove,
   statusLiteralKey,
   literalOf,
@@ -366,6 +367,13 @@ export function specsOf<E extends SettingsDeclaration>(
           ...(mapped !== undefined && { fieldMap: mapped }),
           ...(statusField !== undefined &&
             fields.includes(statusField) && { statusField }),
+          ...(statusField !== undefined
+            ? { outboundStatusField: statusField }
+            : kind.fields.includes("status") &&
+              (kind.type.fields["status"]?.type === "enum" ||
+                kind.type.fields["status"] === undefined) && {
+                outboundStatusField: "status",
+              }),
           ...(planned?.ownStatus !== undefined && {
             statusWords: new Set(
               planned.ownStatus.words.map(({ value }) => value),
@@ -594,16 +602,6 @@ function movedProperties(
   };
 }
 
-function outboundStatusField(kind: Spec): string | undefined {
-  return (
-    kind.fieldMap?.statusField() ??
-    kind.statusField ??
-    (kind.fields.includes("status") || kind.omitted.has("status")
-      ? "status"
-      : undefined)
-  );
-}
-
 function permitsStatus(kind: Spec, item: Item, field: string): boolean {
   if (
     !kind.twoWay ||
@@ -613,10 +611,11 @@ function permitsStatus(kind: Spec, item: Item, field: string): boolean {
   )
     return false;
   const map = kind.fieldMap;
-  if (map?.statusField() === undefined) {
+  if (map === undefined) {
     const literal = literalOf(item.properties, field);
     return literal === null || (kind.statusWords?.has(literal) ?? true);
   }
+  if (map.statusField() !== field) return false;
   const literal = literalOf(item.properties, field);
   return literal === null ? map.statusIdentity() : map.exactLiteral(literal);
 }
@@ -629,7 +628,7 @@ function authorisedStatus(
   agreement: Agreement,
   changed: readonly string[],
 ): { changed: string[]; agreement: Agreement } {
-  const name = outboundStatusField(kind);
+  const name = kind.outboundStatusField;
   if (
     kind.fieldMap?.statusField() === undefined &&
     name !== undefined &&
@@ -656,7 +655,7 @@ function replayedStatus(
   agreement: Agreement,
   remake: boolean,
 ): Change {
-  const field = outboundStatusField(kind);
+  const field = kind.outboundStatusField;
   if (field === undefined) return change;
   const literal = literalOf(live.properties, field);
   const changed = new Set(change.changed);
@@ -831,14 +830,15 @@ function returning(
   for (const field of kindFields)
     if (former?.carried.has(field) === true) fields.add(field);
   for (const field of fields) {
-    if (
-      field === statusField &&
-      former !== undefined &&
-      agreement.paired !== undefined
-    ) {
+    if (field === statusField && former !== undefined) {
       // Projected marks and former own versions cannot identify a collapsed word.
-      const original = agreement.paired.vendor;
-      if (original !== null && former.declaresOwnStatus?.(original) === false) {
+      const paired = agreement.paired;
+      const original =
+        paired?.sent !== undefined ? paired.sent : paired?.vendor;
+      if (
+        original === undefined ||
+        (original !== null && former.declaresOwnStatus?.(original) === false)
+      ) {
         older.push(field);
         continue;
       }
@@ -1103,20 +1103,43 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           : undefined;
         await store.fetch(rows.map((row) => row.id));
         const destination = await marfa.resolvedType(planned.target);
-        const destinationStatus = destination?.status;
+        const pairedTarget =
+          planned.fields === undefined
+            ? planned.target === planned.own
+            : planned.fields.targetStatusField() !== undefined;
+        const destinationStatus = pairedTarget
+          ? destination?.status
+          : undefined;
         const declaresStatus = (word: string): boolean =>
           destinationStatus?.words.some((one) => one.value === word) === true;
         const statusName =
+          planned.ownStatus?.field ??
           planned.fields?.statusField() ??
           Object.entries(kind.type.fields).find(
             ([, field]) => field.type === "status",
-          )?.[0] ??
-          destinationStatus?.field;
-        const sourceField =
-          reading?.statusField ??
-          (back
+          )?.[0];
+        const sourceField = back
+          ? reading === undefined
             ? (await marfa.resolvedType(former))?.status?.field
-            : statusName);
+            : reading.statusField
+          : statusName;
+        const prior = kept?.mapping?.kinds[name];
+        const priorField =
+          statusName === undefined ? undefined : prior?.fields?.[statusName];
+        const unprojected =
+          !back &&
+          (prior?.target_type ?? former) === former &&
+          (prior?.fields === undefined ||
+            (priorField !== undefined &&
+              "from" in priorField &&
+              priorField.from === statusName &&
+              Object.values(prior.fields).filter(
+                (source) => "from" in source && source.from === statusName,
+              ).length === 1)) &&
+          Object.entries(prior?.status_overrides ?? {}).every(
+            ([from, to]) => from === to,
+          );
+        let ownWords: Map<string, string> | undefined;
         const moves: {
           row: Item;
           landing: Landing;
@@ -1127,7 +1150,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
-          const stored = store.get(row.id);
+          let stored = store.get(row.id);
           const liveStatus =
             sourceField === undefined ? undefined : row.properties[sourceField];
           const live =
@@ -1136,6 +1159,28 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               : liveStatus == null
                 ? null
                 : undefined;
+          if (
+            stored !== undefined &&
+            stored.paired === undefined &&
+            unprojected &&
+            live !== undefined &&
+            statusName !== undefined
+          ) {
+            ownWords ??= new Map(
+              planned.ownStatus?.words.map(({ value }) => [mark(value), value]),
+            );
+            stored = {
+              ...stored,
+              paired: ownStatusBeforeMove(
+                stored,
+                statusName,
+                row.type,
+                live,
+                ownWords,
+              ),
+            };
+            store.set(row.id, stored);
+          }
           if (
             stored?.paired?.type === row.type &&
             live !== undefined &&
@@ -1154,17 +1199,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
           }
           const agreed = store.get(row.id);
-          // An earlier own-type agreement can predate literal status records.
-          // Its unprojected Marfa mark can still prove the literal changed.
-          const priorMark =
-            statusName === undefined ? undefined : agreed?.marfa[statusName];
-          const choice =
-            agreed?.paired === undefined &&
-            !back &&
-            priorMark !== undefined &&
-            mark(live) !== priorMark
-              ? live
-              : agreed?.paired?.choice;
+          const choice = agreed?.paired?.choice;
           const decision = statusMove({
             choice,
             declares: declaresStatus,
@@ -1196,19 +1231,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           };
           if (!back) {
             const baseline = agreed?.paired?.base;
-            const agreedVendor =
-              statusName === undefined ? undefined : agreed?.vendor[statusName];
-            const liveMark = typeof live === "string" ? mark(live) : "";
             moves.push({
               row,
               landing: holdChoice(movedProperties(planned, row)),
               decision,
               choice,
-              statusEdited:
-                typeof live === "string" &&
-                (baseline !== undefined
-                  ? live !== baseline
-                  : agreedVendor !== undefined && liveMark !== agreedVendor),
+              statusEdited: baseline !== undefined && live !== baseline,
             });
             continue;
           }
@@ -1227,7 +1255,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               store.get(row.id),
               reading,
               kind.fields,
-              planned.fields?.statusField() ?? destinationStatus?.field,
+              statusName,
             );
             const landing = holdChoice(
               movedProperties(planned, row, returned.own),
@@ -1262,7 +1290,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }
         // Agreed first: a move that then fails leaves the row where it was,
         // and the next run moves it on what this one agreed.
-        if (back) await store.flush();
+        await store.flush();
         const remembered: string[] = [];
         for (const { row, landing, decision, choice, statusEdited } of moves) {
           if (setup.signal.aborted) throw new Stopped();
@@ -1278,8 +1306,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             );
             moved += 1;
             const agreedMove = store.get(row.id);
-            const statusField =
-              planned.fields?.statusField() ?? destinationStatus?.field;
+            const statusField = statusName;
             if (
               agreedMove !== undefined &&
               statusField !== undefined &&
@@ -2427,7 +2454,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // Persistence can yield to a new choice or to a change of row policy.
   const verifyStatus = async (change: Change): Promise<void> => {
     const spec = lane(change.item.type).spec;
-    const field = outboundStatusField(spec);
+    const field = spec.outboundStatusField;
     if (
       field === undefined ||
       !(
@@ -2589,7 +2616,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           answer === undefined
             ? undefined
             : checkedEntry(held.change.item.type, answer).entry;
-        const field = outboundStatusField(lane(held.change.item.type).spec);
+        const field = lane(held.change.item.type).spec.outboundStatusField;
         if (
           entry !== undefined &&
           field !== undefined &&
@@ -3398,7 +3425,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (unagreed !== undefined) Object.assign(change, { unagreed });
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
-    if (change.kind === "restored")
+    if (
+      change.kind === "restored" ||
+      (kind.fieldMap !== undefined &&
+        kind.fieldMap.statusField() === undefined &&
+        kind.outboundStatusField !== undefined)
+    )
       return replayedStatus(kind, change, current, agreement, false);
     return change;
   };
@@ -3835,7 +3867,13 @@ export async function runOnce<E extends SettingsDeclaration>(
               true))
             ? observation
             : previous.vendor;
-        next.paired = { type: previous.type, row: sent, base: sent, vendor };
+        next.paired = {
+          type: previous.type,
+          row: sent,
+          base: sent,
+          ...(observation === undefined && { sent }),
+          ...(vendor !== undefined && { vendor }),
+        };
       }
       if (
         answered !== undefined &&
@@ -3945,7 +3983,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? new Set(
                 watchedFields(kind).filter(
                   (field) =>
-                    field !== outboundStatusField(kind) ||
+                    field !== kind.outboundStatusField ||
                     change.changed.has(field),
                 ),
               )
@@ -4661,7 +4699,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               ...(kind.link !== undefined &&
                 linked !== undefined && { [kind.link]: linked }),
             });
-            const status = outboundStatusField(kind);
+            const status = kind.outboundStatusField;
             const vendor = { ...side };
             let paired = agreement.paired;
             if (status !== undefined && paired !== undefined) {

@@ -161,6 +161,8 @@ export interface Spec {
   readonly fieldMap?: FieldMap;
   /** The status field on the kind's own type. */
   readonly statusField?: string;
+  /** The vendor can also use an enum, such as an event's status. */
+  readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
 }
 
@@ -1418,7 +1420,11 @@ export class Rows {
           field === kind.fieldMap?.statusField() &&
           paired?.type === (row.properties[statusTypeKey] ?? row.type)
         ) {
-          if (literalOf(row.properties, field) === paired.base) continue;
+          if (
+            paired.base === undefined ||
+            literalOf(row.properties, field) === paired.base
+          )
+            continue;
           stampStatus(
             kind.fieldMap,
             properties,

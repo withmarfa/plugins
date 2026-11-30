@@ -1406,6 +1406,262 @@ describe("status observations across writes and mapping changes", () => {
   });
 });
 
+describe("rewrites of agreements that hold only marks", () => {
+  function keepOnlyMarks(row: ReturnType<typeof harness.server.row>): void {
+    const record = harness.agreement(row.id);
+    if (record === undefined) throw new Error("expected an existing agreement");
+    Reflect.deleteProperty(record, "paired");
+    harness.server.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record,
+    });
+  }
+
+  it("carries an own-type clear across an exact rewrite once", async () => {
+    use(identityOwn, identityTarget);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    keepOnlyMarks(row);
+    const cleared = { ...row.properties };
+    delete cleared["status"];
+    harness.server.rewrite("a:1", cleared);
+    given.entries = [];
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBeUndefined();
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBeUndefined();
+    expect(sent(given)).toEqual([]);
+  });
+
+  it("carries a proven clear when the new vocabulary no longer names the previous word", async () => {
+    use(identityOwn, identityTarget);
+    const given = held(identityOwn, [entry("open")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    keepOnlyMarks(row);
+    const cleared = { ...row.properties };
+    delete cleared["status"];
+    harness.server.rewrite("a:1", cleared);
+    const own = statusType(identityOwn.id, "Entry", [["done", "completed"]]);
+    use(own, statusType(target, "Task", [["done", "completed"]], {}, false));
+    given.kindType = own;
+    given.entries = [];
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBeUndefined();
+    expect(paired(row.id)?.vendor).toBeUndefined();
+    expect(sent(given)).toEqual([["status"]]);
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([]);
+  });
+
+  it("restores the original own-type word after a silent round trip through a collapsed target", async () => {
+    use(collapseOwn, collapseTarget);
+    const given = held(collapseOwn, [entry("waiting")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    keepOnlyMarks(row);
+    given.entries = [];
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBe(
+      "in_progress",
+    );
+    expect(sent(given)).toEqual([]);
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBe("waiting");
+    expect(sent(given)).toEqual([]);
+  });
+
+  it("keeps the last own-row value pending a vendor observation when a projected mark is ambiguous", async () => {
+    use(collapseOwn, collapseTarget);
+    const given = held(collapseOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    mapFields(plain);
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    given.entries = [entry("waiting")];
+    expect(await quiet(given)).toBe(0);
+    keepOnlyMarks(harness.server.byId(row.id));
+    given.entries = [];
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).type).toBe(collapseOwn.id);
+    expect(harness.server.byId(row.id).properties["status"]).toBe("doing");
+    expect(paired(row.id)?.vendor).toBeUndefined();
+    expect(harness.problems()["rewrite:2:older"]).toContain("status");
+    expect(sent(given)).toEqual([]);
+    given.entries = [entry("waiting")];
+    expect(await quiet(given)).toBe(0);
+    given.entries = [];
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(row.id).properties["status"]).toBe("waiting");
+    expect(sent(given)).toEqual([]);
+  });
+});
+
+describe("a source status mapped only to text", () => {
+  const textOnly = {
+    state: { from: "status" },
+    title: { from: "title" },
+    note: { from: "note" },
+  };
+
+  it("keeps an edited text field local and still carries a note", async () => {
+    use(identityOwn, namedTarget);
+    mapFields(textOnly);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const row = harness.server.row("a:1");
+    expect(row.properties["state"]).toBe("doing");
+    harness.server.edit(row.id, { state: "done" });
+    given.entries = [];
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([]);
+    harness.server.edit(row.id, { note: "changed" });
+    expect(await quiet(given)).toBe(0);
+    expect(sent(given)).toEqual([["note"]]);
+    expect(given.changes[0]?.item.properties["note"]).toBe("changed");
+    expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
+    expect(harness.server.byId(row.id).properties["state"]).toBe("done");
+  });
+
+  it.each(["implicit", "explicit"])(
+    "refuses a same-name text field under an %s mapping",
+    async (mode) => {
+      const there = {
+        ...namedTarget,
+        fields: { ...namedTarget.fields, status: { type: "string" as const } },
+      };
+      use(identityOwn, there);
+      mapFields(plain);
+      if (mode === "implicit")
+        Reflect.deleteProperty(
+          harness.server.mapping.kinds["entry"] ?? {},
+          "fields",
+        );
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const row = harness.server.row("a:1");
+      expect(row.properties["status"]).toBe("open");
+      harness.server.edit(row.id, { status: "done", note: "other edit" });
+      given.entries = [];
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([["note"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBeUndefined();
+    },
+  );
+
+  it("returns to the prior own status without making an edit to mapped text a status choice", async () => {
+    use(identityOwn, namedTarget);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given)).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields(textOnly);
+    given.entries = [];
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["state"]).toBe("doing");
+    harness.server.edit(id, { state: "done", note: "keep me" });
+    mapBack(2);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(sent(given)).toEqual([["note"]]);
+  });
+
+  it("uses the declared source field on first pull and carries an ordinary field named status", async () => {
+    const own = {
+      ...identityOwn,
+      fields: {
+        ...identityOwn.fields,
+        phase: {
+          type: "status" as const,
+          status_values: [
+            ...words([
+              ["open", "not_started"],
+              ["done", "completed"],
+            ]),
+          ],
+        },
+        status: { type: "string" as const },
+      },
+    };
+    const there = {
+      ...namedTarget,
+      fields: { ...namedTarget.fields, status: { type: "string" as const } },
+    };
+    use(own, there);
+    mapFields({
+      ...textOnly,
+      state: { from: "phase" },
+      status: { from: "status" },
+    });
+    const row = harness.server.insert(
+      "a:1",
+      { ...base, state: "done", status: "owner's text" },
+      target,
+      "test",
+    );
+    const given = held(own, [
+      {
+        source_id: "a:1",
+        properties: { ...base, phase: "open", status: "vendor text" },
+      },
+    ]);
+    given.kindFields = [...kindFields, "phase"];
+    given.policy = () => ({ firstAgreement: "preserve" });
+    expect(await harness.twoWay(given)).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("owner's text");
+    expect(given.changes[0]?.item.properties["phase"]).toBeUndefined();
+    expect(harness.server.byId(row.id).properties["state"]).toBe("done");
+  });
+
+  it.each(["update", "remake"])(
+    "removes the former pair from a journalled %s",
+    async (operation) => {
+      use(identityOwn, namedTarget);
+      mapFields({ ...textOnly, status: { from: "status" } });
+      const given = held(identityOwn, [entry("open")]);
+      given.journaled = true;
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      given.entries = [];
+      if (operation === "remake") {
+        harness.server.trash(id);
+        expect(await quiet(given)).toBe(0);
+        harness.server.restore(id);
+        given.gone = new Map([[id, "v1-again"]]);
+        given.remakeFail = { id, error: new Error("lost answer") };
+      } else {
+        given.pushFail = { id, error: new Error("lost answer") };
+      }
+      harness.server.edit(id, { status: "done", note: "changed" });
+      expect(await quiet(given)).toBe(1);
+      mapFields(textOnly, { version: 2 });
+      expect(await quiet(given)).toBe(0);
+      const change =
+        operation === "remake"
+          ? given.remakes?.at(-1)?.change
+          : given.changes[0];
+      expect(change).toBeDefined();
+      expect(change?.changed.has("status")).toBe(false);
+      expect(change?.item.properties["status"]).toBeUndefined();
+      expect(change?.item.properties["note"]).toBe("changed");
+    },
+  );
+});
+
 describe("the cost of an exact status", () => {
   it("does not walk the vocabulary for a title-only edit", () => {
     const listed: StatusField["words"][number][] = [];
