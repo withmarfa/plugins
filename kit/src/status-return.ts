@@ -243,5 +243,8 @@ export async function finishStatusReturn(
   store.set(row.id, agreement);
   await store.flush();
   await clear();
+  // A word the own type does not declare is not written on the next send
+  // either, so it is not an older value waiting for that send.
+  if (raw !== undefined && landing(raw) === undefined) return undefined;
   return intent.restore && restored === undefined ? field : undefined;
 }
