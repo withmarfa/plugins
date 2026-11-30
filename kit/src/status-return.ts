@@ -70,7 +70,7 @@ export async function finishStatusReturn(
   };
   // The destination is the kind's own type, granted to the connector.
   // Nothing there, the bin included, needs this return settled.
-  if (!row || row.type !== intent.to) {
+  if (row?.type !== intent.to) {
     await clear();
     return;
   }

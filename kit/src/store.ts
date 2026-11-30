@@ -347,13 +347,20 @@ export class Store {
         : (await raw.versions(id)).find(
             (snapshot) => snapshot.version === intended.version + 1,
           );
-    if (
-      successor?.type !== intended.paired.type ||
-      successor.writer?.kind !== "key" ||
-      successor.writer.id !== intended.key ||
-      (successor.properties[intended.physical] ?? null) !== intended.paired.row
-    )
-      return agreement;
+    const landed =
+      successor?.type === intended.paired.type &&
+      successor.writer?.kind === "key" &&
+      successor.writer.id === intended.key &&
+      (successor.properties[intended.physical] ?? null) === intended.paired.row;
+    // Even if retention removed that version, the observed vendor word and
+    // its landing already agree with the live row. That needs no echo,
+    // whoever wrote it. This establishes only the status field.
+    const agrees =
+      current.type === intended.paired.type &&
+      intended.paired.choice === undefined &&
+      intended.paired.vendor !== undefined &&
+      (current.properties[intended.physical] ?? null) === intended.paired.row;
+    if (!landed && !agrees) return agreement;
     const next = {
       ...agreement,
       vendor: { ...agreement.vendor },

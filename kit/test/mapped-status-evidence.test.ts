@@ -157,6 +157,47 @@ it("does not confirm a connector write that lost its exact-version race", async 
   expect(sent()).toEqual([["status"]]);
 });
 
+it("rechecks an owner's newer status when the inbound write gets a version conflict", async () => {
+  const { given, id, run, sent } = await mapped();
+  given.entries = [entry("done")];
+  let raced = false;
+  harness.server.beforeAnswer = (request) => {
+    if (raced || request.method !== "PATCH" || request.path !== `/items/${id}`)
+      return;
+    raced = true;
+    harness.server.edit(id, { status: "open" });
+  };
+  expect(await run()).toBe(0);
+  expect(raced).toBe(true);
+  expect(harness.server.byId(id).properties["status"]).toBe("open");
+  expect(sent()).toEqual([["status"]]);
+  given.entries = [];
+  expect(await run()).toBe(0);
+  expect(sent()).toEqual([]);
+});
+
+it("does not echo a confirmed vendor observation when its successor version is no longer retained", async () => {
+  const { given, id, run, sent } = await mapped();
+  given.entries = [entry("done")];
+  harness.server.refuseWhere(
+    "POST /connectors/connector-1/agreements",
+    () => harness.server.byId(id).properties["status"] === "done",
+    503,
+    "unavailable",
+  );
+  expect(await run()).not.toBe(0);
+  harness.server.stopRefusing();
+  given.entries = [];
+  harness.server.edit(id, { title: "An edit" });
+  harness.server.edit(id, { title: "One" });
+  const history = harness.server.snapshots.get(id);
+  if (!history) throw new Error("expected retained versions");
+  history.splice(1, 2);
+  expect(await run()).toBe(0);
+  expect(sent()).toEqual([]);
+  expect(harness.server.byId(id).properties["status"]).toBe("done");
+});
+
 it("finishes a landed return after an agreement refusal and keeps a later edit", async () => {
   const { id, run, sent, back } = await mapped();
   harness.server.edit(id, { status: "done" });

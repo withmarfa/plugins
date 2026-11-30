@@ -918,6 +918,15 @@ export class Rows {
         ) {
           const current = await this.marfa.item(row.id);
           if (current !== undefined) {
+            if (writesStatus && agreement && !agreement.paired) {
+              // The refused exact write cannot have changed this version.
+              // Keep its before-image when merging the intervening edit.
+              const before = literalOf(row.properties, field);
+              agreement = {
+                ...agreement,
+                paired: { type: paired.type, row: before, base: before },
+              };
+            }
             this.index(current);
             row = current;
             continue;
