@@ -444,7 +444,7 @@ export class Marfa {
   private unmapped: Marfa | undefined;
 
   /** This connection, naming types as they are given. */
-  private get raw(): Marfa {
+  get raw(): Marfa {
     return (this.unmapped ??= new Marfa(
       this.clientFor,
       this.signal,
@@ -1292,10 +1292,14 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  /** One row as it stands, or `undefined` once purged or in the bin. */
-  async item(id: string): Promise<Item | undefined> {
+  /** One readable row, including its current writer and the bin when
+   * verifying a recorded write. */
+  async item(id: string, includeWriter = false): Promise<Item | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
-      params: { path: { id } },
+      params: {
+        path: { id },
+        ...(includeWriter && { query: { include: "writer", state: "any" } }),
+      },
     });
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);

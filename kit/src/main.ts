@@ -358,6 +358,8 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   const problems = keyProblems(connector, key);
   const stopped = (problem: string, keyRefused = false): Started => ({
     id,
+    keyId: key.id,
+    keyCreatedAt: key.created_at,
     held,
     narrowed: undefined,
     problem,
@@ -379,6 +381,8 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   await nameSource(connector, marfa, logger);
   return {
     id,
+    keyId: key.id,
+    keyCreatedAt: key.created_at,
     held,
     narrowed: step.narrowed,
     problem: undefined,
@@ -394,6 +398,8 @@ interface Unregistered {
 
 interface Started {
   readonly id: string;
+  readonly keyId: string;
+  readonly keyCreatedAt: string;
   /** The settings as read on registering, which the first run uses. */
   readonly held: HeldSettings | undefined;
   readonly narrowed: Narrowed | undefined;
@@ -996,6 +1002,8 @@ async function serve<E extends SettingsDeclaration>(
     values: {} as SettingValues<E>,
     marfa,
     connectorId,
+    keyId: started.keyId,
+    keyCreatedAt: started.keyCreatedAt,
     process: hold.process,
     logger,
     clock,

@@ -729,7 +729,9 @@ describe("a one-way status", () => {
     expect(after.properties["status"]).toBe("blocked");
     expect(harness.server.rewritesDone).not.toContain(2);
     expect(given.changes).toEqual([]);
-    expect(paired(id)?.choice).toBe("blocked");
+    // Former-target reach keeps the row readable but hides its agreement.
+    // The pending choice stays on the row until a mapping can hold it.
+    expect(harness.problems()["rewrite:2"]).toContain(id);
     const written = harness.server
       .requestsTo("PATCH", `/items/${id}`)
       .slice(beforeEdit)

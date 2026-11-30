@@ -74,6 +74,17 @@ export interface Agreement {
   /** The paired status field, once a run has observed it. An agreement
    *  without one holds only projected marks and is not a status baseline. */
   paired?: PairedStatus;
+  /** The status part of an inbound update sent against an exact row
+   * version. Apply it only if that connector key wrote the successor. */
+  statusWrite?: {
+    version: number;
+    key: string;
+    field: string;
+    physical: string;
+    paired: PairedStatus;
+    vendorMark: string;
+    localMark: string;
+  };
 }
 
 export function mark(value: unknown): string {

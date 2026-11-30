@@ -68,6 +68,8 @@ import {
   type Spec,
 } from "./rows.js";
 import { instant } from "./values.js";
+import { statusHistory } from "./status-history.js";
+import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
   narrowStatus,
   statusBeforeMove,
@@ -128,6 +130,8 @@ export interface RunSetup<E extends SettingsDeclaration> {
   values: SettingValues<E>;
   marfa: Marfa;
   connectorId: string;
+  keyId: string;
+  keyCreatedAt: string;
   process: string;
   logger: Logger;
   clock: Clock;
@@ -687,32 +691,6 @@ function replayedStatus(
   return { ...change, item: { ...change.item, properties }, changed };
 }
 
-/** A snapshot records when that version was left. Consecutive versions
- * bracket the saved agreement even when older history has been thinned. */
-function statusAtAgreement(
-  versions: readonly Version[],
-  row: Item,
-  field: string,
-  savedAt: string | undefined,
-): string | null | undefined {
-  if (savedAt === undefined) return undefined;
-  const at = Date.parse(savedAt);
-  const index = versions.findIndex((one) => Date.parse(one.created_at) > at);
-  const snapshot = versions[index];
-  if (snapshot?.type !== row.type) return undefined;
-  const previous = versions[index - 1];
-  if (snapshot.version !== 1 && previous?.version !== snapshot.version - 1)
-    return undefined;
-  if (snapshot.version === 1 && Date.parse(row.created_at) > at)
-    return undefined;
-  const literal = snapshot.properties[field];
-  return typeof literal === "string"
-    ? literal
-    : literal == null
-      ? null
-      : undefined;
-}
-
 /** How the kit read a kind's rows on a type it mapped them onto before: the
  *  view of a row there, the kind's fields the view holds, and the view of
  *  the kind's own fields as that mapping lands them. */
@@ -815,12 +793,19 @@ function returning(
   statusField?: string,
 ): Return {
   const own: Record<string, unknown> = { ...(versions[0] ?? {}) };
-  if (agreement === undefined)
-    return { own, agreement, older: [], edited: new Set() };
   const before = former?.read(row.properties);
   const unread = new Set(
     Array.isArray(before?.[unreadKey]) ? (before[unreadKey] as string[]) : [],
   );
+  if (agreement === undefined) {
+    if (former && before)
+      for (const field of former.carried) {
+        if (field === statusField || unread.has(field)) continue;
+        if (Object.hasOwn(before, field)) own[field] = before[field];
+        else Reflect.deleteProperty(own, field);
+      }
+    return { own, agreement, older: [], edited: new Set() };
+  }
   const landings = new Map<object, Record<string, unknown>>();
   const landed = (
     properties: Readonly<Record<string, unknown>>,
@@ -1167,10 +1152,18 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           choice: string | null | undefined;
           /** An edit of the paired status made while this move was open. */
           statusEdited: boolean;
+          receipt?: StatusReturn;
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
           const stored = store.get(row.id);
+          if (back && !stored && !reading && statusName !== undefined) {
+            left = true;
+            unfinished.push(
+              `${row.id} was not moved: the former mapping and its agreement are unavailable. Restore the former mapping and sync the row to recover its field values`,
+            );
+            continue;
+          }
           const liveStatus =
             sourceField === undefined ? undefined : row.properties[sourceField];
           const live =
@@ -1180,11 +1173,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 ? null
                 : undefined;
           let current = stored?.paired;
+          let receipt: StatusReturn | undefined;
           let history: Version[] = [];
           if (
             back ||
             (stored !== undefined &&
-              current === undefined &&
+              (current === undefined || current.row !== live) &&
               unprojected &&
               sourceField !== undefined)
           ) {
@@ -1196,8 +1190,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
           }
           if (
-            stored !== undefined &&
-            current === undefined &&
+            (current === undefined || current.row !== live) &&
             (unprojected ||
               reading?.fields?.targetStatusField() !== undefined) &&
             live !== undefined &&
@@ -1207,15 +1200,116 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             ownWords ??= new Map(
               planned.ownStatus?.words.map(({ value }) => [mark(value), value]),
             );
-            current = statusBeforeMove(
-              stored,
-              statusName,
-              row.type,
-              live,
-              ownWords,
-              reading?.fields,
-              statusAtAgreement(history, row, sourceField, savedAt.get(row.id)),
+            let stamped: Item | undefined;
+            try {
+              stamped = await marfa.item(row.id, true);
+            } catch (error) {
+              leave(row, error);
+              continue;
+            }
+            if (stamped?.version !== row.version) {
+              left = true;
+              unfinished.push(
+                `${row.id} changed while its status was read; the next run retries the move`,
+              );
+              continue;
+            }
+            const trace = statusHistory(
+              history,
+              stamped,
+              sourceField,
+              setup.keyId,
+              setup.keyCreatedAt,
+              savedAt.get(row.id),
             );
+            if (!stored && back) {
+              // A former target can be readable only for this rewrite. Its
+              // agreement is then hidden until the retype commits. Only a
+              // lossless landing can precede that read.
+              const fallback =
+                trace.origin === "move" &&
+                live === trace.base &&
+                (live === null
+                  ? !reading?.fields?.statusIdentity()
+                  : !reading?.fields?.exactLiteral(live));
+              const own = history.findLast((v) => v.type === planned.own);
+              const raw = own?.properties[statusName];
+              const word = fallback
+                ? typeof raw === "string"
+                  ? raw
+                  : null
+                : live;
+              if (
+                trace.base === undefined ||
+                (word === null ? !destinationStatus : !declaresStatus(word)) ||
+                planned.target !== planned.own ||
+                !destinationStatus ||
+                !kept
+              ) {
+                left = true;
+                unfinished.push(
+                  `${row.id} was not moved: its agreement is unavailable on ${row.type} and the return cannot safely preserve its status. Restore the former mapping to sync the row, or choose a status both types hold`,
+                );
+                continue;
+              }
+              receipt = {
+                id: row.id,
+                version: row.version,
+                from: row.type,
+                to: planned.target,
+                field: destinationStatus.field,
+                key: setup.keyId,
+                word,
+                base: trace.base,
+                exactWords: [...ownWords.values()].filter((word) =>
+                  reading?.fields?.exactLiteral(word),
+                ),
+                restoredFields: kind.fields.filter(
+                  (field) =>
+                    field !== statusName && !reading?.carried.has(field),
+                ),
+                ...(fallback && { restore: true }),
+                ...(!fallback &&
+                  trace.editAt !== undefined && { editAt: trace.editAt }),
+                ...(trace.writtenAt && { writtenAt: trace.writtenAt }),
+                ...(trace.origin === "connector" && { connectorWrite: true }),
+              };
+            }
+            if (trace.origin === "gap" && !trace.edited) {
+              left = true;
+              unfinished.push(
+                `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
+              );
+              continue;
+            }
+            if (stored)
+              current ??= statusBeforeMove(
+                stored,
+                statusName,
+                row.type,
+                live,
+                ownWords,
+                reading?.fields,
+                trace.base,
+              );
+            if (trace.origin === "connector") {
+              current = {
+                type: row.type,
+                row: live,
+                base: trace.base,
+                ...(stored?.paired?.base === trace.base &&
+                  stored.paired.vendor !== undefined && {
+                    vendor: stored.paired.vendor,
+                  }),
+              };
+            } else if (
+              trace.edited &&
+              current?.base === live &&
+              trace.origin === "gap" &&
+              trace.base !== undefined
+            ) {
+              current = { ...current, base: trace.base };
+            }
           }
           if (
             stored !== undefined &&
@@ -1236,7 +1330,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
           }
           const agreed = store.get(row.id);
-          const choice = agreed?.paired?.choice;
+          const choice = receipt ? receipt.word : agreed?.paired?.choice;
           const decision = statusMove({
             choice,
             declares: declaresStatus,
@@ -1285,7 +1379,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             if (versions.length === 0) {
               left = true;
               unfinished.push(
-                `${row.id} is left on ${former}, since it was never on ${planned.own} to hold the kind ${name}'s own fields, which it would be moved with`,
+                `${row.id} is left on ${former}, since ${history.length === row.version - 1 ? `it was never on ${planned.own}` : `no readable retained version holds its fields on ${planned.own}`}`,
               );
               continue;
             }
@@ -1323,6 +1417,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               choice,
               statusEdited:
                 statusName !== undefined && returned.edited.has(statusName),
+              ...(receipt && { receipt }),
             });
           } catch (error) {
             leave(row, error);
@@ -1332,11 +1427,22 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         // and the next run moves it on what this one agreed.
         await store.flush();
         const remembered: string[] = [];
-        for (const { row, landing, decision, choice, statusEdited } of moves) {
+        for (const {
+          row,
+          landing,
+          decision,
+          choice,
+          statusEdited,
+          receipt,
+        } of moves) {
           if (setup.signal.aborted) throw new Stopped();
           try {
             for (const [field, message] of landing.faults)
               conditions.set(field, message);
+            if (receipt && kept) {
+              kept.statusReturn = receipt;
+              await store.save(kept);
+            }
             await marfa.retype(
               row.id,
               row.version,
@@ -1345,6 +1451,15 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               landing.clear,
             );
             moved += 1;
+            if (receipt && kept) {
+              const missing = await finishStatusReturn(
+                marfa,
+                setup.connectorId,
+                setup.process,
+                kept,
+              );
+              if (missing) older.set(missing, (older.get(missing) ?? 0) + 1);
+            }
             const agreedMove = store.get(row.id);
             const statusField = statusName;
             if (
@@ -1373,6 +1488,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               remembered.push(row.id);
             }
           } catch (error) {
+            if (receipt && kept?.statusReturn) {
+              if (!(error instanceof Refusal && error.status === 409))
+                throw error;
+              await finishStatusReturn(
+                marfa,
+                setup.connectorId,
+                setup.process,
+                kept,
+              );
+            }
             leave(row, error);
           }
         }
@@ -1536,6 +1661,7 @@ async function applyMapping<E extends SettingsDeclaration>(
         setup.connectorId,
         setup.process,
       ).load();
+      await finishStatusReturn(marfa, setup.connectorId, setup.process, kept);
       const rewritten = await carryOutRewrites(
         setup,
         plugin,
@@ -1750,6 +1876,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   if (failure === undefined) {
     try {
       loaded = await store.load();
+      await finishStatusReturn(
+        given.marfa,
+        setup.connectorId,
+        setup.process,
+        loaded,
+      );
     } catch (error) {
       failure = error;
       loaded = undefined;
@@ -2067,7 +2199,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       spec.type,
       {
         spec,
-        rows: new Rows(setup.marfa, spec, store, setup.signal, hooks),
+        rows: new Rows(
+          setup.marfa,
+          spec,
+          store,
+          setup.signal,
+          hooks,
+          setup.keyId,
+        ),
       },
     ]),
   );

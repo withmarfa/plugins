@@ -422,6 +422,7 @@ export class Rows {
     private readonly store: Store,
     private readonly signal: AbortSignal,
     private readonly hooks: Hooks,
+    private readonly keyId: string,
   ) {}
 
   private count(id: string, state: Counted): void {
@@ -868,6 +869,31 @@ export class Rows {
       }
       this.checkStopped();
       if (attempt === 0) this.batch.tried += 1;
+      const map = this.kind.fieldMap;
+      const field = map?.statusField() ?? this.kind.statusField;
+      const paired = merged.agreement.paired;
+      const writesStatus =
+        field !== undefined &&
+        paired !== undefined &&
+        paired.row !== literalOf(row.properties, field);
+      if (writesStatus && agreement !== undefined) {
+        this.store.set(row.id, {
+          ...agreement,
+          statusWrite: {
+            version: row.version,
+            key: this.keyId,
+            field,
+            physical:
+              paired.type === map?.target
+                ? (map.targetStatusField() ?? field)
+                : field,
+            paired,
+            vendorMark: merged.agreement.vendor[field] ?? "",
+            localMark: merged.agreement.marfa[field] ?? "",
+          },
+        });
+        await this.store.flush([row.id]);
+      }
       try {
         const written = await this.marfa.update(
           row.id,
@@ -875,7 +901,8 @@ export class Rows {
           merged.properties,
           merged.occurredAt,
           rekey,
-          this.kind.policy !== undefined ||
+          writesStatus ||
+            this.kind.policy !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
         );
         this.index(written.item);

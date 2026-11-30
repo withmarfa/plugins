@@ -609,6 +609,12 @@ describe("a rewrite back onto the kind's own type", () => {
     Reflect.deleteProperty(kept, "landedUnder");
     Reflect.deleteProperty(kept, "mapping");
     mapBack();
+    // This case recovers from the agreement. Another enabled kind still
+    // targets the former type, which makes that agreement readable.
+    harness.server.mapping.kinds["other"] = {
+      enabled: true,
+      target_type: target,
+    };
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(harness.server.rewritesDone).toEqual([1, 2]);
     const after = harness.server.byId(id);
