@@ -885,7 +885,7 @@ describe("a one-way status", () => {
     expect(harness.server.row("a:1").properties["status"]).toBe("doing");
     expect(given.changes).toEqual([]);
 
-    given.policy = undefined;
+    delete given.policy;
     given.entries = [];
     harness.server.edit(harness.server.row("a:1").id, { status: "open" });
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
