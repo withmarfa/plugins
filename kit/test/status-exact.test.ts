@@ -896,6 +896,46 @@ describe("a one-way status", () => {
     expect(sent(given)).toEqual([]);
   });
 
+  it("does not write an undeclared vendor word when a hidden agreement returns", async () => {
+    const there = statusType(
+      target,
+      "Task",
+      [
+        ["backlog", "not_started"],
+        ["in_progress", "in_progress"],
+        ["done", "completed"],
+      ],
+      {},
+      false,
+    );
+    use(identityOwn, there);
+    const given = held(identityOwn, [entry("doing")]);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const id = harness.server.row("a:1").id;
+    mapFields(plain, { overrides: { open: "backlog" } });
+    rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    given.entries = [entry("open")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("backlog");
+    given.entries = [entry("nope", "Renamed")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("backlog");
+    expect(harness.server.byId(id).properties["title"]).toBe("Renamed");
+    expect(paired(id)?.vendor).toBe("nope");
+    given.entries = [];
+    mapBack(2);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rewritesDone).toEqual([1, 2]);
+    expect(harness.server.byId(id).type).toBe(linkedType.id);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(harness.server.byId(id).properties["title"]).toBe("Renamed");
+    expect(sent(given)).toEqual([]);
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.byId(id).properties["status"]).toBe("doing");
+    expect(sent(given)).toEqual([]);
+  });
+
   it("restores the recorded vendor word, not an older sibling, when a rewrite returns", async () => {
     const given = held(collapseOwn, [entry("waiting")]);
     expect(await harness.twoWay(given)).toBe(0);

@@ -154,8 +154,18 @@ export async function finishStatusReturn(
       ? paired.vendor
       : intent.exactWords.find((word) => mark(word) === record.vendor[field]);
   const raw = paired?.sent !== undefined ? paired.sent : vendor;
-  const landing = (raw: string | null) =>
-    raw === null || !map ? raw : map.word(raw);
+  const ownWords = intent.own
+    ? plan?.kinds.get(intent.own)?.ownStatus?.words
+    : undefined;
+  // A return to the kind's own type often has no field map. The recorded
+  // vendor word is written only when that type declares it.
+  const landing = (raw: string | null): string | null | undefined => {
+    if (raw === null) return null;
+    if (map) return map.word(raw);
+    return ownWords?.some((word) => word.value === raw) === true
+      ? raw
+      : undefined;
+  };
   const view = (word: string | null) =>
     word === null || !map ? word : map.wordBack(word);
   const restored =
