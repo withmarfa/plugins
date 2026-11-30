@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { macosProfile } from "../src/macos-profile.js";
-import { pathToFileURL } from "node:url";
 import { planConnector } from "../src/sandbox-plan.js";
-import { sandboxWarning } from "../src/sandbox-problems.js";
+import { sandboxWarning } from "../src/sandbox.js";
 
 const node = "/usr/local/lib/node";
 const file = "/opt/host/bundle.mjs";
-const prelude = "/opt/host/fallback-prelude.mjs";
 const flags = [
   "--permission",
   `--allow-fs-read=${file}`,
@@ -43,7 +41,6 @@ describe("planning a connector start", () => {
       ...flags,
     ]);
     expect(plan.env["MARFA_SANDBOX"]).toBeUndefined();
-    expect(plan.args.join(" ")).not.toContain(prelude);
   });
 
   it("starts Linux under the shipped launcher", () => {
@@ -63,53 +60,20 @@ describe("planning a connector start", () => {
     });
   });
 
-  it("adds the prelude and the warning variable when the sandbox is off", () => {
-    const plan = planConnector({
-      mode: "off",
-      platform: "darwin",
-      node,
-      file,
-      args: flags,
-      env: { PATH: "/usr/bin" },
-      prelude,
-      cwd: "/tmp/empty",
-    });
-    expect(plan.executable).toBe(node);
-    expect(plan.cwd).toBe("/tmp/empty");
-    expect(plan.env["MARFA_SANDBOX"]).toBe("off");
-    const read = plan.args.findIndex((arg) =>
-      arg.startsWith("--allow-fs-read="),
-    );
-    expect(plan.args[read + 1]).toBe(`--allow-fs-read=${prelude}`);
-    const script = plan.args.indexOf(file);
-    expect(plan.args.slice(script - 2, script + 1)).toEqual([
-      "--import",
-      pathToFileURL(prelude).href,
-      file,
-    ]);
-  });
-
-  it("does not add a read permission when Node was given none", () => {
+  it("runs the fallback with the same Node permissions and its mode in the environment", () => {
     const plan = planConnector({
       mode: "off",
       platform: "linux",
       node,
       file,
-      args: [file, "--every", "1h"],
+      args: flags,
       env: {},
-      prelude,
     });
-    expect(plan.args).toEqual([
-      "--import",
-      pathToFileURL(prelude).href,
-      file,
-      "--every",
-      "1h",
-    ]);
-    expect(plan.args.some((arg) => arg.startsWith("--allow-fs-read="))).toBe(
-      false,
-    );
-    expect(plan.env["MARFA_SANDBOX"]).toBe("off");
+    expect(plan).toEqual({
+      executable: node,
+      args: flags,
+      env: { MARFA_SANDBOX: "off" },
+    });
   });
 
   it("leaves a plain start unchanged", () => {
@@ -128,19 +92,6 @@ describe("planning a connector start", () => {
       env: { PATH: "/usr/bin" },
       cwd: "/work",
     });
-  });
-
-  it("refuses a fallback that has no prelude", () => {
-    expect(() =>
-      planConnector({
-        mode: "off",
-        platform: "darwin",
-        node,
-        file,
-        args: flags,
-        env: {},
-      }),
-    ).toThrow("fallback prelude");
   });
 
   it("keeps the warning sentence the owner is shown", () => {

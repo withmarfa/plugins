@@ -1,7 +1,7 @@
 /**
  * The connector host a release carries: one archive per platform, and the
  * script that installs it. An archive holds a small shell program, the Node
- * `host/node.json` pins, the host bundled into one file, the fallback prelude,
+ * `host/node.json` pins, the host bundled into one file,
  * the Linux launcher on Linux, and the licences.
  * The shell program is what a service runs, so an update moves `current` and
  * leaves the service file alone.
@@ -20,7 +20,6 @@ import {
   type Platform,
 } from "../node-pin.ts";
 import { root } from "./plugins.ts";
-import { bundlePrelude } from "./bundle-prelude.ts";
 import { compileLauncher } from "./compile-launcher.ts";
 import { tarGz, type TarFile } from "./tar.ts";
 
@@ -152,8 +151,6 @@ export interface ReleaseParts {
   bundleHost?: (file: string, repo: string) => Promise<void>;
   /** Stand-in bytes for `lib/sandbox`. Omitted, the release compiles it. */
   launcher?: Buffer;
-  /** Stand-in bytes for the fallback prelude. Omitted, the build's file is packed. */
-  prelude?: Buffer;
 }
 
 /**
@@ -173,9 +170,6 @@ export async function writeHostRelease(
     const hostBytes = await readFile(bundled);
     const license = await readFile(join(root, "LICENSE"));
     const wrapper = Buffer.from(wrapperScript);
-    const preludeFile = join(scratch, "fallback-prelude.mjs");
-    if (!parts.prelude) await bundlePrelude(preludeFile);
-    const prelude = parts.prelude ?? (await readFile(preludeFile));
     const nodeOf = parts.node ?? ((platform: Platform) => nodeFor(platform));
     for (const platform of targets) {
       const fetched = await nodeOf(platform);
@@ -193,11 +187,6 @@ export async function writeHostRelease(
         {
           path: `${archiveDirectory}/lib/host.mjs`,
           bytes: hostBytes,
-          mode: 0o644,
-        },
-        {
-          path: `${archiveDirectory}/lib/fallback-prelude.mjs`,
-          bytes: prelude,
           mode: 0o644,
         },
       ];

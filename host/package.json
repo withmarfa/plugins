@@ -14,13 +14,13 @@
       "types": "./dist/launch.d.ts",
       "import": "./dist/launch.js"
     },
-    "./prepare-state": {
-      "types": "./dist/prepare-state.d.ts",
-      "import": "./dist/prepare-state.js"
+    "./sandbox": {
+      "types": "./dist/sandbox.d.ts",
+      "import": "./dist/sandbox.js"
     },
-    "./sandbox-problems": {
-      "types": "./dist/sandbox-problems.d.ts",
-      "import": "./dist/sandbox-problems.js"
+    "./marfa": {
+      "types": "./dist/marfa.d.ts",
+      "import": "./dist/marfa.js"
     }
   },
   "files": [

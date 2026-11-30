@@ -377,7 +377,6 @@ const releaseFiles = [
   "bin/marfa-connector-host",
   "lib/node",
   "lib/host.mjs",
-  "lib/fallback-prelude.mjs",
   ...(process.platform === "linux" ? ["lib/sandbox"] : []),
 ];
 

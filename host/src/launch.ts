@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import type { Readable } from "node:stream";
 import { sandboxMode } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
-import { launcherFor, preludeFor } from "./sandbox-paths.js";
+import { launcherFor } from "./sandbox-paths.js";
 
 export interface Exit {
   code: number | null;
@@ -72,7 +72,6 @@ export function startConnector(input: LaunchInput, mode: SandboxMode) {
   const file = realpathSync(input.file);
   const args = realArguments(input.args, file);
   const launcher = mode === "on" ? launcherFor(node) : undefined;
-  const prelude = mode === "off" ? preludeFor(node) : undefined;
   const plan = planConnector({
     mode,
     platform: process.platform,
@@ -82,7 +81,6 @@ export function startConnector(input: LaunchInput, mode: SandboxMode) {
     env: input.env,
     ...(input.cwd !== undefined && { cwd: input.cwd }),
     ...(launcher !== undefined && { launcher }),
-    ...(prelude !== undefined && { prelude }),
   });
   const child = spawn(plan.executable, plan.args, {
     env: plan.env,

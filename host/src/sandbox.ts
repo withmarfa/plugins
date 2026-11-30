@@ -1,58 +1,30 @@
-import { publishProblems, type Published } from "./prepare-state.js";
 import { sandboxMode } from "./probe.js";
-import { sandboxWarning } from "./sandbox-problems.js";
+
+export const sandboxWarning =
+  "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits.";
+
+export type Mode = "on" | "off";
 
 /** What a start reads once the probe has finished. */
 export interface SandboxChoice {
-  decided(): "on" | "off" | undefined;
+  decided(): Mode | undefined;
 }
 
-export interface PublishRequest {
-  plugin: string;
-  key: string;
-  readOnlyTypes: readonly string[];
-  registrationId: string | null;
-}
-
-/**
- * Probes once, then publishes `host.sandbox` before a start. The decision
- * stays for every later start: a connector that fails is tried again the
- * same way.
- */
 export class ConnectorSandbox implements SandboxChoice {
-  private decision: "on" | "off" | undefined;
+  private decision?: Mode;
 
-  constructor(
-    private readonly options: {
-      node: string;
-      origin: string;
-      send?: typeof fetch;
-    },
-  ) {}
+  constructor(private readonly node: string) {}
 
-  async mode(): Promise<"on" | "off"> {
-    if (this.decision !== undefined) return this.decision;
+  async mode(): Promise<Mode> {
     try {
-      this.decision = await sandboxMode(this.options.node);
+      this.decision ??= await sandboxMode(this.node);
     } catch {
       this.decision = "off";
     }
     return this.decision;
   }
 
-  decided(): "on" | "off" | undefined {
+  decided(): Mode | undefined {
     return this.decision;
-  }
-
-  publish(input: PublishRequest): Promise<Published> {
-    return publishProblems({
-      origin: this.options.origin,
-      key: input.key,
-      plugin: input.plugin,
-      readOnlyTypes: input.readOnlyTypes,
-      registrationId: input.registrationId,
-      warning: this.decision === "off" ? sandboxWarning : undefined,
-      ...(this.options.send !== undefined && { send: this.options.send }),
-    });
   }
 }

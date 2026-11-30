@@ -28,7 +28,7 @@ import {
   type Io,
 } from "../src/commands.js";
 import { writeSecret } from "../src/files.js";
-import { sandboxWarning } from "../src/sandbox-problems.js";
+import { sandboxWarning } from "../src/sandbox.js";
 import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";

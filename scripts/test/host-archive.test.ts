@@ -43,7 +43,6 @@ async function standInNode(
   return { node, license };
 }
 
-const standInPrelude = Buffer.from("/* prelude */\n");
 const standInLauncher = Buffer.from("#!/bin/sh\nexit 0\n");
 
 const parts = {
@@ -52,7 +51,6 @@ const parts = {
     await writeFile(file, "console.log('host')\n");
   },
   launcher: standInLauncher,
-  prelude: standInPrelude,
 };
 
 function thisPlatform(): Platform {
@@ -172,9 +170,6 @@ describe("the host archives", () => {
       const members = execFileSync("tar", ["-tzf", file], { encoding: "utf8" })
         .trim()
         .split("\n");
-      expect(members).toContain(
-        "marfa-connector-host/lib/fallback-prelude.mjs",
-      );
       expect(members.includes("marfa-connector-host/lib/sandbox")).toBe(
         platform.startsWith("linux-"),
       );
@@ -196,7 +191,6 @@ describe("the host archives", () => {
       node: (asked) =>
         asked === platform ? Promise.resolve(real) : standInNode(asked),
       launcher: standInLauncher,
-      prelude: standInPrelude,
     });
     const archive = hostArchiveName("0.0.0", platform);
     const unpacked = join(out, "unpacked");

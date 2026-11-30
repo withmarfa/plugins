@@ -12,7 +12,7 @@ import { readIfThere, writeSecret, writeWhole } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
 import type { Assigned, Code, HostApi } from "./marfa.js";
-import type { ConnectorSandbox } from "./sandbox.js";
+import type { ConnectorSandbox, Mode } from "./sandbox.js";
 
 const second = 1000;
 const minute = 60 * second;
@@ -127,6 +127,15 @@ interface Running {
 interface Slot {
   plugin: string;
   entry: Assigned;
+  sandboxReport?: {
+    keyId: string | null;
+    mode: Mode;
+    credential: string;
+    verified: boolean;
+    acknowledged: boolean;
+    pending?: AbortController;
+    attemptedAt?: number;
+  };
   /** When the poll that gave `entry` was answered. */
   seenAt: number;
   removed: boolean;
@@ -189,7 +198,7 @@ export interface SupervisorOptions {
   home: Home;
   spawn: Spawn;
   /** Set by `run`. Unit tests that inject their own `spawn` leave it unset. */
-  sandbox?: ConnectorSandbox;
+  sandbox?: Pick<ConnectorSandbox, "mode">;
   log: Log;
   origin: string;
   /** The host's own environment, which a connector's is drawn from. */
@@ -326,13 +335,19 @@ export class Supervisor {
           work: Promise.resolve(),
         });
       } else {
+        const report = slot.sandboxReport;
+        if (report && !report.keyId) report.keyId = entry.key_id;
+        if (report?.keyId !== entry.key_id) report?.pending?.abort();
         slot.entry = entry;
         slot.seenAt = now;
         slot.removed = false;
       }
     }
     for (const slot of this.slots.values())
-      if (!seen.has(slot.plugin)) slot.removed = true;
+      if (!seen.has(slot.plugin)) {
+        slot.removed = true;
+        slot.sandboxReport?.pending?.abort();
+      }
     if (this.firstPoll) {
       this.firstPoll = false;
       await this.forgetUnassigned(seen);
@@ -407,6 +422,51 @@ export class Supervisor {
     })();
   }
 
+  private async reportSandbox(slot: Slot): Promise<void> {
+    const report = slot.sandboxReport;
+    if (
+      !report?.keyId ||
+      report.acknowledged ||
+      report.pending ||
+      report.attemptedAt === slot.seenAt
+    )
+      return;
+    const first = report.attemptedAt === undefined;
+    report.attemptedAt = slot.seenAt;
+    report.pending = new AbortController();
+    const signal = AbortSignal.any([report.pending.signal, this.halt.signal]);
+    try {
+      // A poll identifies the server's live key. The key file contains only
+      // the secret, so use that credential to confirm its ID.
+      if (!report.verified) {
+        const ownId = await this.options.api.connectorKeyId(
+          report.credential,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (ownId !== report.keyId) {
+          delete slot.sandboxReport;
+          return;
+        }
+        report.verified = true;
+      }
+      await this.options.api.reportSandbox(
+        slot.plugin,
+        report.keyId,
+        report.mode,
+        signal,
+      );
+      if (!signal.aborted) report.acknowledged = true;
+    } catch (error) {
+      if (first && !signal.aborted)
+        this.log(
+          `${slot.plugin}: could not report its sandbox mode (${error instanceof Error ? error.message : String(error)}); trying again after the next poll`,
+        );
+    } finally {
+      delete report.pending;
+    }
+  }
+
   /** Moves one connector towards what Marfa says it should be. */
   private async drive(slot: Slot): Promise<void> {
     if (this.stopping) return;
@@ -424,6 +484,9 @@ export class Supervisor {
       return;
     }
     await this.reportPending(slot);
+    if (slot.sandboxReport?.keyId === slot.entry.key_id) {
+      void this.reportSandbox(slot);
+    }
     const entry = slot.entry;
     const now = this.now();
     const code = entry.connector.code;
@@ -610,6 +673,7 @@ export class Supervisor {
   ): Promise<void> {
     const { plugin, entry } = slot;
     const home = this.options.home;
+    let keyId = entry.key_id;
     let key = readIfThere(home.key(plugin));
     const mintedFor = readIfThere(home.minted(plugin));
     const cause =
@@ -640,6 +704,7 @@ export class Supervisor {
         return;
       }
       key = minted.key;
+      keyId = minted.keyId;
       writeSecret(home.key(plugin), key);
       writeWhole(home.minted(plugin), entry.version);
       slot.mintedFor3 = slot.mintFor3;
@@ -648,20 +713,7 @@ export class Supervisor {
     }
     const cancelled = (): boolean => this.stopping || slot.removed;
     if (cancelled() || key === undefined) return;
-    if (this.options.sandbox !== undefined) {
-      await this.options.sandbox.mode();
-      const published = await this.options.sandbox.publish({
-        plugin,
-        key,
-        readOnlyTypes: readOnlyTypes(entry),
-        registrationId: entry.registration_id,
-      });
-      if (!published.wrote) {
-        this.log(
-          `${plugin}: could not record the sandbox (${published.reason ?? "refused"}); it starts anyway`,
-        );
-      }
-    }
+    const mode = await this.options.sandbox?.mode();
     if (cancelled()) return;
     const child = this.options.spawn(
       plugin,
@@ -686,6 +738,25 @@ export class Supervisor {
     void child.exited.then((exit) => {
       this.exited(slot, running, exit);
     });
+    if (mode) {
+      const previous = slot.sandboxReport;
+      if (
+        previous?.keyId !== keyId ||
+        previous.mode !== mode ||
+        previous.credential !== key
+      ) {
+        previous?.pending?.abort();
+        slot.sandboxReport = {
+          keyId,
+          mode,
+          credential: key,
+          verified: cause !== undefined,
+          acknowledged: false,
+        };
+      }
+      if (slot.entry === entry || slot.entry.key_id === keyId)
+        void this.reportSandbox(slot);
+    }
     await this.options.code.prune(plugin, code.sha256);
   }
 

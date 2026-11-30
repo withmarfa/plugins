@@ -136,11 +136,6 @@ async function standIn(
       mode: 0o644,
     },
     {
-      path: "marfa-connector-host/lib/fallback-prelude.mjs",
-      bytes: Buffer.from("export {}\n"),
-      mode: 0o644,
-    },
-    {
       path: "marfa-connector-host/lib/sandbox",
       bytes: Buffer.from("#!/bin/sh\n"),
       mode: 0o755,

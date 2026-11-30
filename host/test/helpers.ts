@@ -154,6 +154,7 @@ export function assigned(
     },
     registration_id: null,
     key_minted: false,
+    key_id: null,
     paused: false,
     run_requested_at: null,
     ...over,
@@ -168,6 +169,12 @@ export class ScriptedApi implements HostApi {
   mintAnswer: Minted | undefined;
   readonly keys: string[] = [];
   readonly reports: StartFailure[] = [];
+  readonly sandboxReports: {
+    plugin: string;
+    keyId: string;
+    mode: "on" | "off";
+  }[] = [];
+  sandboxRefused = false;
   polls = 0;
 
   self(): Promise<SelfAnswer> {
@@ -184,7 +191,28 @@ export class ScriptedApi implements HostApi {
     if (this.mintAnswer !== undefined) return Promise.resolve(this.mintAnswer);
     const key = `marfa_k1_${plugin}_${String(this.keys.length + 1)}_${sha256(String(Math.random())).slice(0, 24)}`;
     this.keys.push(key);
-    return Promise.resolve({ kind: "ok", key });
+    return Promise.resolve({
+      kind: "ok",
+      key,
+      keyId: `id-${String(this.keys.length)}`,
+    });
+  }
+
+  connectorKeyId(key: string): Promise<string> {
+    return Promise.resolve(`id-${String(this.keys.indexOf(key) + 1)}`);
+  }
+
+  reportSandbox(
+    plugin: string,
+    keyId: string,
+    mode: "on" | "off",
+    signal?: AbortSignal,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    this.sandboxReports.push({ plugin, keyId, mode });
+    return this.sandboxRefused
+      ? Promise.reject(new Error("503 unavailable"))
+      : Promise.resolve();
   }
 
   reportStartFailure(failure: StartFailure): Promise<void> {
@@ -213,6 +241,7 @@ export class FakeClock {
 /** A supervisor over a fresh folder, running real processes. */
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
+  mode?: "off",
 ) {
   const home = new Home(scratch());
   const api = new ScriptedApi();
@@ -223,9 +252,13 @@ export function supervised(
     api,
     code: new CodeStore(home, server.transport),
     home,
+    ...(mode !== undefined && {
+      sandbox: { mode: () => Promise.resolve(mode) },
+    }),
     spawn: spawnConnector(
       process.execPath,
       (plugin) => new CappedLog(home.pluginLog(plugin)),
+      mode && { decided: () => mode },
     ),
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",

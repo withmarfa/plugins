@@ -15,20 +15,3 @@ export function launcherFor(node: string): string | undefined {
   if (named !== undefined && named !== "" && existsSync(named)) return named;
   return undefined;
 }
-
-/** The fallback prelude beside Node, or the one this build wrote. */
-export function preludeFor(node: string): string | undefined {
-  const beside = join(dirname(realpathSync(node)), "fallback-prelude.mjs");
-  if (existsSync(beside)) return realpathSync(beside);
-  const named = process.env["MARFA_FALLBACK_PRELUDE"];
-  if (named !== undefined && named !== "" && existsSync(named)) {
-    return realpathSync(named);
-  }
-  for (const file of [
-    join(import.meta.dirname, "fallback-prelude.mjs"),
-    join(import.meta.dirname, "../dist/fallback-prelude.mjs"),
-  ]) {
-    if (existsSync(file)) return realpathSync(file);
-  }
-  return undefined;
-}

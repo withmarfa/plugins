@@ -9,8 +9,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawnConnector } from "./child.js";
-import { ConnectorSandbox } from "./sandbox.js";
-import { sandboxWarning } from "./sandbox-problems.js";
+import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
 import { readIfThere, writeSecret, writeWhole } from "./files.js";
 import type { Home } from "./home.js";
@@ -238,11 +237,7 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
-  const sandbox = new ConnectorSandbox({
-    node: options.execPath,
-    origin: host.origin,
-    ...(options.send !== undefined && { send: options.send }),
-  });
+  const sandbox = new ConnectorSandbox(options.execPath);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),

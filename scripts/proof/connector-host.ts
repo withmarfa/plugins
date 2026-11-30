@@ -8,10 +8,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { MarfaClient } from "@withmarfa/client";
-import {
-  sandboxKey,
-  sandboxWarning,
-} from "@withmarfa/connector-host/sandbox-problems";
+import { sandboxWarning } from "@withmarfa/connector-host/sandbox";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleConnector } from "../bundle-connectors.ts";
 import { platformOf, readPin } from "../node-pin.ts";
@@ -354,11 +351,7 @@ export async function proveConnectorHost(
           const result = await runMarfa(["connectors", "get", id], {
             env: owner,
           });
-          if (
-            result.code !== 0 ||
-            !result.stdout.includes(sandboxKey) ||
-            !result.stdout.includes(sandboxWarning)
-          ) {
+          if (result.code !== 0 || !result.stdout.includes(sandboxWarning)) {
             throw new Error(
               `registration did not show the warning: ${result.stderr || result.stdout}`,
             );
@@ -379,7 +372,10 @@ export async function proveConnectorHost(
         await until(
           async () => {
             const latest = await lastRun();
-            return latest?.outcome === "succeeded" && latest.id !== fallbackRun;
+            if (latest?.outcome !== "succeeded" || latest.id === fallbackRun)
+              return false;
+            const reported = (await control()).host_sandbox;
+            return reported?.mode === "on" && reported.warning === null;
           },
           () => `no run was reported:\n${running.log}`,
         );

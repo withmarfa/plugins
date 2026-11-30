@@ -119,6 +119,7 @@ No key is printed, logged or passed on a command line.
   key: which connectors to run, and how.
 - `POST /connector-hosts/self/connectors/<plugin>/key`, to mint a connector's
   key when it has none, after Marfa refused it, or for a new version.
+- `PUT /connector-hosts/self/connectors/<plugin>/sandbox`, to report the launch mode with the host's key. For a cached connector key, the host first confirms its ID with `GET /keys/current` using that credential.
 - Each connector's code, from the `https` address its plugin names. The host
   stops a download that passes the plugin's stated size and keeps the file
   only when its SHA-256 matches.
@@ -146,16 +147,12 @@ The connector keeps the same Node flags. It can read its own code and the
 public files Node needs to start. Outbound TCP and UDP can reach any
 address, including services on the same machine. The connector cannot
 signal another process or read the owner's other files. The sandbox blocks
-outside Unix sockets except those the macOS system resolver needs. When
-the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and loads its
-fallback prelude, `lib/fallback-prelude.mjs`. The connector continues
-under the same Node limits, with read access to that additional file.
-The host records one problem,
-`host.sandbox`, with this sentence: "This connector is running without the
-operating-system sandbox, because it could not be started on this machine.
-It still has the host's usual limits." `marfa-connector-host status` prints
-that sentence and still says the connector is running. A full problem
-snapshot, by count or by bytes, gives up problems from the end of the map
-so this warning can be kept. Install only plugins you trust. That's why
+outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and the connector continues under the same Node limits.
+
+The assigned host reports its sandbox mode to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration to see the report. A later sandboxed start clears the warning. When the connector runs in fallback, `marfa-connector-host status` shows it running and prints the same warning.
+
+"This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits."
+
+Install only plugins you trust. That's why
 installing a plugin with a connector needs the `connectors.manage`
 permission.

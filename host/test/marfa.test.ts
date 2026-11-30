@@ -123,12 +123,47 @@ describe("the connector host's calls to Marfa", () => {
     await expect(api.mint("rss")).resolves.toEqual({
       kind: "ok",
       key: "marfa_k1_rss",
+      keyId: "key-2",
     });
     await expect(api.mint("rss")).resolves.toEqual({ kind: "unassigned" });
     expect(sent[0]).toMatchObject({
       method: "POST",
       url: "https://marfa.example.com/connector-hosts/self/connectors/rss/key",
       auth: "Bearer marfa_k1_host",
+    });
+  });
+
+  it("reports the observed mode with the host key and checks the acknowledgement", async () => {
+    const { send, sent } = recorder(
+      marfaAnswer(200, { mode: "on", warning: null }),
+      marfaAnswer(200, { mode: "off", warning: "fallback" }),
+      marfaAnswer(409, { code: "key_changed" }),
+    );
+    const api = hostApi("https://marfa.example.com", "host-token", send);
+    await api.reportSandbox("rss", "key-2", "on");
+    await expect(api.reportSandbox("rss", "key-2", "on")).rejects.toThrow();
+    await expect(api.reportSandbox("rss", "old-key", "off")).rejects.toThrow(
+      "409",
+    );
+    expect(sent[0]).toEqual({
+      method: "PUT",
+      url: "https://marfa.example.com/connector-hosts/self/connectors/rss/sandbox",
+      auth: "Bearer host-token",
+      body: { key_id: "key-2", mode: "on" },
+    });
+  });
+
+  it("confirms a cached key's identity using that credential", async () => {
+    const { send, sent } = recorder(marfaAnswer(200, { id: "held-id" }));
+    const api = hostApi("https://marfa.example.com", "host-token", send);
+    await expect(
+      api.connectorKeyId("cached-token", new AbortController().signal),
+    ).resolves.toBe("held-id");
+    expect(sent[0]).toEqual({
+      method: "GET",
+      url: "https://marfa.example.com/keys/current",
+      auth: "Bearer cached-token",
+      body: undefined,
     });
   });
 

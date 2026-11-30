@@ -1,4 +1,3 @@
-import { pathToFileURL } from "node:url";
 import { macosEmpty, macosProfile } from "./macos-profile.js";
 
 /** `on` is the operating-system sandbox, `off` the fallback, `plain` neither. */
@@ -25,90 +24,55 @@ export interface PlanInput {
   cwd?: string;
   /** The Linux launcher. Required when Linux is on. */
   launcher?: string;
-  /** Real path of the fallback prelude. Required when the mode is off. */
-  prelude?: string;
 }
 
-/**
- * The process a connector start spawns. A fallback identifies the script
- * before it inserts the prelude path, which does not start with `-`.
- */
 export function planConnector(input: PlanInput): ConnectorPlan {
   const cwd = input.cwd === undefined ? {} : { cwd: input.cwd };
-  if (input.mode === "plain") {
+  if (input.mode !== "on") {
     return {
       executable: input.node,
       args: [...input.args],
-      env: input.env,
+      env:
+        input.mode === "off"
+          ? { ...input.env, MARFA_SANDBOX: "off" }
+          : input.env,
       ...cwd,
     };
   }
-  if (input.mode === "on") {
-    const env = withoutSandbox(input.env);
-    if (input.platform === "darwin") {
-      return {
-        executable: "/usr/bin/sandbox-exec",
-        args: [
-          "-p",
-          macosProfile(),
-          "-D",
-          `NODE=${input.node}`,
-          "-D",
-          `CODE=${input.file}`,
-          input.node,
-          ...input.args,
-        ],
-        env,
-        cwd: macosEmpty,
-      };
-    }
-    if (input.platform === "linux") {
-      if (input.launcher === undefined) {
-        throw new Error("the Linux sandbox has no launcher");
-      }
-      return {
-        executable: input.launcher,
-        args: [input.node, input.file, "--", input.node, ...input.args],
-        env,
-        ...cwd,
-      };
-    }
-    throw new Error(`no operating-system sandbox on ${input.platform}`);
+  const env = withoutSandbox(input.env);
+  if (input.platform === "darwin") {
+    return {
+      executable: "/usr/bin/sandbox-exec",
+      args: [
+        "-p",
+        macosProfile(),
+        "-D",
+        `NODE=${input.node}`,
+        "-D",
+        `CODE=${input.file}`,
+        input.node,
+        ...input.args,
+      ],
+      env,
+      cwd: macosEmpty,
+    };
   }
-  if (input.prelude === undefined) {
-    throw new Error("the fallback prelude is not in this installation");
+  if (input.platform === "linux") {
+    if (input.launcher === undefined) {
+      throw new Error("the Linux sandbox has no launcher");
+    }
+    return {
+      executable: input.launcher,
+      args: [input.node, input.file, "--", input.node, ...input.args],
+      env,
+      ...cwd,
+    };
   }
-  return {
-    executable: input.node,
-    args: fallbackArgs(input.args, input.prelude),
-    env: { ...input.env, MARFA_SANDBOX: "off" },
-    ...cwd,
-  };
+  throw new Error(`no operating-system sandbox on ${input.platform}`);
 }
 
 function withoutSandbox(env: Record<string, string>): Record<string, string> {
   const next = { ...env };
   delete next["MARFA_SANDBOX"];
-  return next;
-}
-
-/** The first argument that is not a flag: the script Node will run. */
-function scriptIndex(args: readonly string[]): number {
-  const index = args.findIndex((arg) => !arg.startsWith("-"));
-  if (index < 0) throw new Error("the connector command names no script");
-  return index;
-}
-
-function fallbackArgs(args: readonly string[], prelude: string): string[] {
-  const script = scriptIndex(args);
-  const next = [...args];
-  const permitted = next.includes("--permission");
-  if (permitted) {
-    const read = next.findIndex((arg) => arg.startsWith("--allow-fs-read="));
-    if (read < 0) throw new Error("the permission flags name no file");
-    next.splice(read + 1, 0, `--allow-fs-read=${prelude}`);
-  }
-  const at = permitted ? script + 1 : script;
-  next.splice(at, 0, "--import", pathToFileURL(prelude).href);
   return next;
 }
