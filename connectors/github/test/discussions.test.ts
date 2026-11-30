@@ -389,6 +389,19 @@ describe("a discussion changed in Marfa", () => {
     expect(discussion.state_reason).toBe("resolved");
   });
 
+  it("does not close again when only the reason changes and status is excluded", async () => {
+    const closed = github.addDiscussion(repository, {
+      title: "Settled",
+      state: "closed",
+      state_reason: "resolved",
+    });
+    await ok();
+    marfa.edit(row(closed.node).id, { state_reason: "duplicate" });
+    await settled();
+    expect(written()).not.toContain("CloseDiscussion");
+    expect(closed.state_reason).toBe("resolved");
+  });
+
   it("puts back the category, answer and lock, and sends nothing", async () => {
     await ok();
     marfa.edit(row(discussion.node).id, {

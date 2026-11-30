@@ -30,6 +30,22 @@ function named(
 
 export type AgreedState = "active" | "archived" | "trashed";
 
+/** The paired status field's three literals. Marks are not a baseline. */
+export interface PairedStatus {
+  /** Omitted until the original vendor word is known; null is an observed clear. */
+  vendor?: string | null;
+  /** Exact word carried since the last confirming observation, including a clear. */
+  sent?: string | null;
+  /** The literal on the physical row. */
+  row: string | null;
+  /** The type that row was on when `row` was recorded. */
+  type: string;
+  /** The literal last agreed, distinct from an outstanding choice. */
+  base?: string | null;
+  /** A literal a person chose and that has not been sent. Omitted when none is proven. */
+  choice?: string | null;
+}
+
 /** What the two sides last held for one row, apart since they can rightly
  *  differ: a read-only field edited, or a value the vendor normalizes. */
 export interface Agreement {
@@ -55,6 +71,20 @@ export interface Agreement {
   /** The change the vendor refused, as a mark of what it sent, and why,
    *  where the reason fits. */
   refused?: { change: string; reason?: string };
+  /** The paired status field, once a run has observed it. An agreement
+   *  without one holds only projected marks and is not a status baseline. */
+  paired?: PairedStatus;
+  /** The status part of an inbound update sent against an exact row
+   * version. Apply it only if that connector key wrote the successor. */
+  statusWrite?: {
+    version: number;
+    key: string;
+    field: string;
+    physical: string;
+    paired: PairedStatus;
+    vendorMark: string;
+    localMark: string;
+  };
 }
 
 export function mark(value: unknown): string {

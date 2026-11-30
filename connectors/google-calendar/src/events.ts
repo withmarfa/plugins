@@ -125,6 +125,13 @@ export interface Making {
   readonly calendarId: string;
   readonly eventId: string;
   readonly body: Readonly<Record<string, JsonValue>>;
+  /** The conditional update to an event found under this create's id. */
+  readonly patch?: {
+    readonly fields: Readonly<Record<string, JsonValue>>;
+    readonly etag: string | null;
+    /** The status read before a patch Google explicitly refused with 412. */
+    readonly refusedAtStatus?: string;
+  };
 }
 
 export function makingOf(request: JsonValue): Making | undefined {

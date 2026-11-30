@@ -410,6 +410,10 @@ async function carried(
   // field changed, so only what differs from the task is sent, and a project
   // or section Todoist no longer has is where the create already fell back.
   let changed = change.changed;
+  // Read before a create clears `changed`. A close on an update needs the
+  // same permission as any other field. A task just made is a new one, so
+  // its completion is part of that create, not a status riding on a later edit.
+  const statusChanged = change.changed.has("status");
   let made = false;
   if (taskId === undefined) {
     if (kind === "trashed" || kind === "purged") return;
@@ -446,6 +450,7 @@ async function carried(
     lang,
     todoist,
     unfinished,
+    statusChanged,
   );
   await readBack(
     item,
@@ -497,7 +502,18 @@ async function remade(
   );
   const task = await held(made, change.kind, todoist);
   if (task === undefined) return true;
-  await sync(item, change.kind, new Set(), made, task, timeZone, lang, todoist);
+  await sync(
+    item,
+    change.kind,
+    new Set(),
+    made,
+    task,
+    timeZone,
+    lang,
+    todoist,
+    false,
+    change.changed.has("status"),
+  );
   await readBack(item, undefined, made, task.due, timeZone, todoist);
   return true;
 }
@@ -584,6 +600,7 @@ async function sync(
   lang: Lang,
   todoist: Door,
   unfinished = false,
+  authoriseStatus = false,
 ): Promise<void> {
   const wanted = argsOf(item, timeZone);
   const changes = onlyChanged(differing(wanted, task, timeZone), changed);
@@ -618,7 +635,7 @@ async function sync(
   // The close or reopen goes first, so a move Todoist refuses never holds
   // the completion back.
   const completed = isCompleted(item);
-  if (completed !== (task.checked === true)) {
+  if (authoriseStatus && completed !== (task.checked === true)) {
     const type = completed ? "item_close" : "item_uncomplete";
     const answer = await todoist.one(type, commandId(item, type), {
       id: taskId,

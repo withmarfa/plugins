@@ -25,7 +25,7 @@ export type InboundDeliveryRow = Omit<
 > & { headers: string[][] };
 export type InboundEndpoint = components["schemas"]["InboundEndpoint"];
 export type InboundOutcome = NonNullable<InboundDeliveryRow["outcome"]>;
-type Version = components["schemas"]["Version"];
+export type Version = components["schemas"]["Version"];
 export type Key = components["schemas"]["ApiKey"];
 export type Control = components["schemas"]["PluginConnectorControl"];
 export type Preview = components["schemas"]["ConnectorPreview"];
@@ -444,7 +444,7 @@ export class Marfa {
   private unmapped: Marfa | undefined;
 
   /** This connection, naming types as they are given. */
-  private get raw(): Marfa {
+  get raw(): Marfa {
     return (this.unmapped ??= new Marfa(
       this.clientFor,
       this.signal,
@@ -671,24 +671,15 @@ export class Marfa {
       for (const table of Object.keys(data.tables ?? {})) tables.add(table);
       link ??= data.link_field ?? undefined;
       titleField ??= data.display_hints?.title_field ?? undefined;
-      if (next === id) {
-        // A type read answers every word its chain gives the field.
-        for (const [field, definition] of Object.entries(data.fields)) {
-          if (definition.type !== "status") continue;
-          status = {
-            field,
-            words: (definition.status_values ?? []).map(({ value, group }) => ({
-              value,
-              group,
-            })),
-          };
-        }
-      } else if (status === undefined) {
-        const inherited = Object.entries(data.fields).find(
+      if (status === undefined) {
+        const declared = Object.entries(data.fields).find(
           ([, definition]) => definition.type === "status",
         );
-        if (inherited !== undefined)
-          status = { field: inherited[0], words: [] };
+        if (declared !== undefined)
+          status = {
+            field: declared[0],
+            words: declared[1].status_values ?? [],
+          };
       }
       if (next !== id) above.push(next);
       next = data.parent ?? undefined;
@@ -1301,10 +1292,14 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  /** One row as it stands, or `undefined` once purged or in the bin. */
-  async item(id: string): Promise<Item | undefined> {
+  /** One readable row, including its current writer and the bin when
+   * verifying a recorded write. */
+  async item(id: string, includeWriter = false): Promise<Item | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
-      params: { path: { id } },
+      params: {
+        path: { id },
+        ...(includeWriter && { query: { include: "writer", state: "any" } }),
+      },
     });
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);
@@ -1322,17 +1317,31 @@ export class Marfa {
   }
 
   async versions(id: string): Promise<Version[]> {
-    const { data, error, response } = await this.client.GET(
-      "/items/{id}/versions",
-      { params: { path: { id } } },
-    );
-    if (data === undefined) throw refusal(response, error);
+    const walk = pages(async (cursor) => {
+      const { data, error, response } = await this.client.GET(
+        "/items/{id}/versions",
+        {
+          params: {
+            path: { id },
+            query: { limit: 200, ...(cursor !== undefined && { cursor }) },
+          },
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      return data;
+    });
     const types = this.types;
-    if (types === undefined) return data.data;
-    return data.data.map((version) => ({
-      ...version,
-      properties: types.view(id, version.properties),
-    }));
+    const versions: Version[] = [];
+    for await (const version of walk)
+      versions.push(
+        types === undefined
+          ? version
+          : {
+              ...version,
+              properties: types.view(id, version.properties),
+            },
+      );
+    return versions;
   }
 
   async merge(
@@ -1605,7 +1614,7 @@ export class Marfa {
   async lookupAgreements(
     id: string,
     itemIds: readonly string[],
-  ): Promise<{ item_id: string; record: unknown }[]> {
+  ): Promise<{ item_id: string; record: unknown; updated_at: string }[]> {
     const { data, error, response } = await this.client.POST(
       "/connectors/{id}/agreements/lookup",
       { params: { path: { id } }, body: { item_ids: [...itemIds] } },

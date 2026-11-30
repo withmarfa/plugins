@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
+import { mark } from "../../../kit/src/agreement.js";
 import { start } from "../../../kit/dist/main.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
@@ -180,6 +181,255 @@ const planning = {
 };
 
 describe("an event made in Marfa", () => {
+  it.each([
+    {
+      googleStatus: "tentative",
+      withdraw: false,
+      expected: "confirmed",
+      retry: true,
+    },
+    {
+      googleStatus: "tentative",
+      withdraw: true,
+      expected: "tentative",
+      retry: false,
+    },
+    {
+      googleStatus: "confirmed",
+      withdraw: true,
+      expected: "confirmed",
+      retry: false,
+    },
+  ])(
+    "settles a rejected patch when Google holds $googleStatus and the owner withdraws is $withdraw",
+    async ({ googleStatus, withdraw, expected, retry }) => {
+      await landed();
+      const one = made({ ...planning, status: "tentative" });
+      const id = eventIdFor(one.id);
+      calendar.loseAnswer((call) => call.method === "POST");
+      await landed();
+      server.edit(one.id, { status: "confirmed" });
+      const firstEtag = calendar.event(me, id)?.["etag"];
+      calendar.failNext((call) => {
+        if (call.method === "PATCH" && call.ifMatch === firstEtag) {
+          calendar.put(me, {
+            ...calendar.event(me, id),
+            id,
+            summary: "Vendor title",
+            status: googleStatus,
+          });
+        }
+        return false;
+      }, 500);
+      await once();
+      const changed = calendar.event(me, id);
+      expect(changed).toMatchObject({
+        status: googleStatus,
+        summary: "Vendor title",
+      });
+      expect(writes("PATCH")[0]?.ifMatch).toBe(firstEtag);
+      expect(changed?.["etag"]).not.toBe(firstEtag);
+      expect(server.connectorState?.["outbound"]).toMatchObject([
+        {
+          acknowledged: false,
+          request: {
+            body: { status: "tentative" },
+            patch: {
+              fields: { status: "confirmed" },
+              etag: firstEtag,
+              refusedAtStatus: "tentative",
+            },
+          },
+        },
+      ]);
+      if (withdraw) server.edit(one.id, { status: "tentative" });
+      await landed();
+      await landed();
+      expect(calendar.event(me, id)).toMatchObject({
+        status: expected,
+        summary: "Vendor title",
+      });
+      expect(server.byId(one.id).properties).toMatchObject({
+        status: expected,
+        title: "Vendor title",
+      });
+      expect(writes("PATCH").map((call) => [call.ifMatch, call.body])).toEqual([
+        [firstEtag, { status: "confirmed" }],
+        ...(retry ? [[changed?.["etag"], { status: "confirmed" }]] : []),
+      ]);
+      const count = writes().length;
+      await landed();
+      expect(writes()).toHaveLength(count);
+    },
+  );
+
+  it("keeps Google's later status after a conditional patch landed without an answer", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    server.edit(one.id, { status: "confirmed" });
+    calendar.loseAnswer((call) => call.method === "PATCH");
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    calendar.put(me, {
+      ...calendar.event(me, id),
+      id,
+      status: "tentative",
+      summary: "Vendor title",
+    });
+    await landed();
+    await landed();
+    expect(server.byId(one.id).properties).toMatchObject({
+      status: "tentative",
+      title: "Vendor title",
+    });
+    expect(writes("PATCH").map((call) => call.body)).toEqual([
+      { status: "confirmed" },
+    ]);
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+  });
+
+  it("carries the latest edit after a revised create landed and its answer was lost", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.failNext((call) => call.method === "POST", 503, {
+      error: { code: 503, message: "try again" },
+    });
+    await once();
+    expect(calendar.event(me, id)).toBeUndefined();
+    server.edit(one.id, { status: "confirmed" });
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    expect(
+      writes("POST").map((call) => [call.body?.["id"], call.body?.["status"]]),
+    ).toEqual([
+      [id, "tentative"],
+      [id, "confirmed"],
+    ]);
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    expect(server.connectorState?.["outbound"]).toMatchObject([
+      {
+        request: { calendarId: me, eventId: id, body: { status: "confirmed" } },
+        acknowledged: false,
+      },
+    ]);
+    server.edit(one.id, { status: "tentative" });
+    await landed();
+    expect(writes("PATCH").map((call) => call.body)).toEqual([
+      { status: "tentative" },
+    ]);
+    expect(writes("PATCH")[0]?.ifMatch).toBeDefined();
+    const count = writes().length;
+    await landed();
+    expect(writes()).toHaveLength(count);
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+    expect(server.byId(one.id).properties["status"]).toBe("tentative");
+    expect(eventRows()).toEqual([one.id]);
+  });
+
+  it("keeps a Google edit after a revised create landed without an answer", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.failNext((call) => call.method === "POST", 503);
+    await once();
+    server.edit(one.id, { status: "confirmed" });
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    const event = calendar.event(me, id);
+    expect(event?.["status"]).toBe("confirmed");
+    calendar.put(me, {
+      ...event,
+      id,
+      status: "tentative",
+      summary: "Google title",
+    });
+    await landed();
+    await landed();
+    expect(writes("PATCH")).toEqual([]);
+    expect(server.byId(one.id).properties).toMatchObject({
+      status: "tentative",
+      title: "Google title",
+    });
+    expect(eventRows()).toEqual([one.id]);
+  });
+
+  it("recovers a lost answer to the conditional status update after a create", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    server.edit(one.id, { status: "confirmed" });
+    calendar.loseAnswer((call) => call.method === "PATCH");
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    server.edit(one.id, { status: "tentative" });
+    await landed();
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+    expect(server.byId(one.id).properties["status"]).toBe("tentative");
+    expect(writes("POST")).toHaveLength(1);
+    expect(writes("PATCH").map((call) => call.body)).toEqual([
+      { status: "confirmed" },
+      { status: "tentative" },
+    ]);
+  });
+  it("defers an event create when its status changes while the request is being saved", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    let edited = false;
+    server.beforeAnswer = (request) => {
+      if (
+        !edited &&
+        request.method === "PUT" &&
+        request.path.endsWith("/state") &&
+        JSON.stringify(request.body).includes('"status":"tentative"')
+      ) {
+        edited = true;
+        server.edit(one.id, { status: "confirmed" });
+      }
+    };
+    await once();
+    expect(edited).toBe(true);
+    expect(writes("POST")).toHaveLength(0);
+    await landed();
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
+
+  it("carries a later status when the first create landed but its answer was lost", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    calendar.loseAnswer((call) => call.method === "POST");
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("tentative");
+    server.edit(one.id, { status: "confirmed" });
+    await landed();
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
+    expect(writes("PATCH").at(-1)?.body).toEqual({ status: "confirmed" });
+  });
+
+  it("a retried create sends the live event status", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    calendar.failNext((call) => call.method === "POST", 503, {
+      error: { code: 503, message: "try again" },
+    });
+    await once();
+    expect(writes("POST").at(-1)?.body?.["status"]).toBe("tentative");
+    expect(calendar.event(me, eventIdFor(one.id))).toBeUndefined();
+    server.edit(one.id, { status: "confirmed" });
+    await landed();
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
   it("is made on the primary calendar under the row's own id, and the row is linked to it", async () => {
     await landed();
     const one = made(planning);
@@ -296,6 +546,61 @@ describe("an event made in Marfa", () => {
       start: { dateTime: "2026-11-02T09:00:00Z", timeZone: london },
     });
     expect(server.byId(one.id).properties["google_id"]).toBe(`${me}/${id}`);
+  });
+
+  it("sends tentative when that status is still to send", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    await landed();
+    expect(writes("POST")[0]?.body).toMatchObject({ status: "tentative" });
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "tentative",
+    );
+  });
+
+  it("sends confirmed, not a row literal, when status is excluded", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const agreed = mark("tentative");
+    server.agreements.set(one.id, {
+      waiting: false,
+      updated_at: one.updated_at,
+      record: {
+        vendor: { status: agreed },
+        marfa: { status: agreed },
+        state: "active",
+      },
+    });
+    await landed();
+    expect(writes("POST")[0]?.body).toMatchObject({ status: "confirmed" });
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
+
+  it("brings a cancelled event back as confirmed when status is excluded", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    const agreed = mark("tentative");
+    server.agreements.set(one.id, {
+      waiting: false,
+      updated_at: one.updated_at,
+      record: {
+        vendor: { status: agreed },
+        marfa: { status: agreed },
+        state: "active",
+      },
+    });
+    calendar.cancel(me, id, {
+      summary: "Old",
+      start: { dateTime: "2026-10-01T09:00:00Z" },
+      end: { dateTime: "2026-10-01T10:00:00Z" },
+    });
+    await landed();
+    const patch = writes("PATCH").find((call) => call.path.endsWith(`/${id}`));
+    expect(patch?.body).toMatchObject({ status: "confirmed" });
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
   });
 
   it("writes an all-day event as its dates in its own zone, across a clock change", async () => {
@@ -2922,4 +3227,86 @@ describe("the safety stop", () => {
     );
     expect(calendar.event(me, "e0")?.["status"]).toBe("confirmed");
   });
+});
+
+it("reads other events while Google refuses a deferred event", async () => {
+  await landed();
+  const one = made(planning);
+  const id = eventIdFor(one.id);
+  calendar.loseAnswer((call) => call.method === "POST");
+  await landed();
+  calendar.put(
+    me,
+    timed(
+      "neighbour",
+      "Unrelated meeting",
+      "2026-11-03T09:00:00Z",
+      "2026-11-03T10:00:00Z",
+    ),
+  );
+
+  // The replay can GET the created event and link its row. Only the
+  // separate per-event GET after the successful calendar listing is refused.
+  const afterLink = (call: Call) =>
+    call.method === "GET" &&
+    call.path === eventPath(me, id) &&
+    server.byId(one.id).properties["google_id"] !== undefined;
+  const progress = () => {
+    const state = harness.kept()["state"] as {
+      calendars: Record<string, { token: string; deferred?: string[] }>;
+    };
+    return state.calendars[me];
+  };
+  const previous = progress()?.token;
+  for (let run = 0; run < 2; run += 1) {
+    let refused = 0;
+    calendar.failNext((call) => {
+      if (!afterLink(call)) return false;
+      refused++;
+      return true;
+    }, 403);
+    await landed();
+    expect(refused).toBe(1);
+    const listIndex = calendar.calls.findLastIndex(
+      (call) => call.path === eventPath(me),
+    );
+    expect(calendar.calls.slice(listIndex + 1).filter(afterLink)).toHaveLength(
+      1,
+    );
+    expect(progress()?.token).not.toBe(previous);
+    expect(progress()?.deferred).toEqual([id]);
+    expect(conditions()[`events-deferred:${me}`]).toContain(id);
+    expect(conditions()[`calendar-refused:${me}`]).toBeUndefined();
+    expect(server.byId(one.id).state).toBe("active");
+    expect(row(`${me}/neighbour`).properties["title"]).toBe(
+      "Unrelated meeting",
+    );
+  }
+  expect(server.byId(one.id).properties["google_id"]).toBe(`${me}/${id}`);
+  calendar.calls.length = 0;
+  server.edit(one.id, { title: "Revised planning" });
+  calendar.failNext((call) => call.method === "PATCH", 503);
+  await landed();
+  const listIndex = calendar.calls.findIndex(
+    (call) => call.path === eventPath(me),
+  );
+  expect(listIndex).toBeGreaterThanOrEqual(0);
+  expect(calendar.calls.slice(listIndex + 1).some(afterLink)).toBe(true);
+  expect(progress()?.deferred).toBeUndefined();
+  expect(conditions()[`events-deferred:${me}`]).toBeUndefined();
+  expect(server.byId(one.id).properties["title"]).toBe("Revised planning");
+  expect(calendar.event(me, id)?.["summary"]).toBe("Planning");
+  expect(writes("PATCH").map((call) => call.body)).toEqual([
+    { summary: "Revised planning" },
+  ]);
+  calendar.calls.length = 0;
+  await landed();
+  expect(calendar.event(me, id)?.["summary"]).toBe("Revised planning");
+  expect(writes("PATCH").map((call) => call.body)).toEqual([
+    { summary: "Revised planning" },
+  ]);
+  calendar.calls.length = 0;
+  await landed();
+  expect(calendar.calls.filter(afterLink)).toEqual([]);
+  expect(writes()).toEqual([]);
 });

@@ -118,12 +118,21 @@ interface Refusal {
  * version and writes none (`versions/state-keeps-history`).
  */
 interface Snapshot {
+  writer: Writer | null;
   version: number;
   type: string;
   properties: Record<string, unknown>;
   occurred_at: string;
   created_at: string;
 }
+
+interface Writer {
+  kind: "key" | "app";
+  id: string;
+  name: string;
+}
+const ownerWriter: Writer = { kind: "app", id: "owner-app", name: "Owner app" };
+const connectorWriter: Writer = { kind: "key", id: "key-1", name: "scripted" };
 
 type Send = (status: number, payload: unknown) => void;
 type Refuse = (
@@ -557,7 +566,8 @@ export class ScriptedServer {
     match: (request: Request) => boolean;
     refusal: Refusal;
   }[] = [];
-  private readonly snapshots = new Map<string, Snapshot[]>();
+  readonly snapshots = new Map<string, Snapshot[]>();
+  private readonly writers = new Map<string, Writer>();
   private readonly http = createServer((req, res) => {
     void this.answer(req, res);
   });
@@ -651,6 +661,18 @@ export class ScriptedServer {
   /** What installing a plugin registers: a type, as `POST /plugins` writes
    *  it, which an install never overwrites here. */
   installType(type: Record<string, unknown>): void {
+    if (type["parent"] === "core.task" && !this.types.has("core.task")) {
+      const groups = ["not_started", "in_progress", "completed", "canceled"];
+      this.store({
+        id: "core.task",
+        fields: {
+          status: {
+            type: "status",
+            status_values: groups.map((value) => ({ value, group: value })),
+          },
+        },
+      });
+    }
     if (!this.types.has(String(type["id"]))) this.store(type);
   }
 
@@ -1371,6 +1393,7 @@ export class ScriptedServer {
 
   private snapshot(row: Row): void {
     this.snapshots.get(row.id)?.push({
+      writer: this.writers.get(row.id) ?? null,
       version: row.version,
       type: row.type,
       properties: row.properties,
@@ -1384,8 +1407,10 @@ export class ScriptedServer {
     properties: Record<string, unknown>,
     occurredAt?: string,
     type?: string,
+    writer = ownerWriter,
   ): void {
     this.snapshot(row);
+    this.writers.set(row.id, writer);
     if (type !== undefined) row.type = type;
     row.properties = properties;
     if (occurredAt !== undefined) row.occurred_at = occurredAt;
@@ -1401,6 +1426,7 @@ export class ScriptedServer {
     properties: Record<string, unknown>,
     occurredAt: string | undefined,
     tier: "feed" | "library",
+    writer = ownerWriter,
   ): Row {
     const at = this.now();
     this.sequence += 1;
@@ -1418,6 +1444,7 @@ export class ScriptedServer {
       updated_at: at,
     };
     this.snapshots.set(row.id, []);
+    this.writers.set(row.id, writer);
     return row;
   }
 
@@ -2025,7 +2052,7 @@ export class ScriptedServer {
       send(200, {
         data: ids.flatMap((id) => {
           const held = this.agreements.get(id);
-          return held === undefined
+          return held === undefined || !this.agreementVisible(id)
             ? []
             : [{ item_id: id, ...structuredClone(held) }];
         }),
@@ -2062,7 +2089,7 @@ export class ScriptedServer {
       }
       const skipped: string[] = [];
       for (const entry of set) {
-        if (!this.rows.some((row) => row.id === entry.item_id)) {
+        if (!this.agreementVisible(entry.item_id)) {
           skipped.push(entry.item_id);
           continue;
         }
@@ -2073,7 +2100,10 @@ export class ScriptedServer {
         });
       }
       let cleared = 0;
-      for (const id of clear) if (this.agreements.delete(id)) cleared += 1;
+      for (const id of clear) {
+        if (!this.agreementVisible(id)) skipped.push(id);
+        else if (this.agreements.delete(id)) cleared += 1;
+      }
       send(200, {
         written: set.length - skipped.length,
         cleared,
@@ -2091,8 +2121,9 @@ export class ScriptedServer {
       const waiting = url.searchParams.get("waiting");
       const listed = [...this.agreements]
         .filter(
-          ([, held]) =>
-            waiting === null || held.waiting === (waiting === "true"),
+          ([id, held]) =>
+            this.agreementVisible(id) &&
+            (waiting === null || held.waiting === (waiting === "true")),
         )
         .map(([id, held]) => ({ item_id: id, ...structuredClone(held) }));
       send(200, {
@@ -2159,6 +2190,7 @@ export class ScriptedServer {
         (input["properties"] ?? {}) as Record<string, unknown>,
         input["occurred_at"] as string | undefined,
         input["tier"] === "feed" ? "feed" : "library",
+        connectorWriter,
       );
       this.rows.push(row);
       this.announce("item.created", row);
@@ -2341,12 +2373,24 @@ export class ScriptedServer {
     if (parts[0] === "items" && id !== undefined) {
       const row = this.rows.find((candidate) => candidate.id === id);
       if (method === "GET" && parts.length === 2) {
-        if (row === undefined || row.state === "trashed") {
+        if (
+          row === undefined ||
+          (row.state === "trashed" && url.searchParams.get("state") !== "any")
+        ) {
           refuse(404, "item_not_found");
           return;
         }
         send(200, {
-          item: { ...this.wire(row), edges: this.hydrated(row.id) },
+          item: {
+            ...this.wire(row),
+            edges: this.hydrated(row.id),
+            ...(url.searchParams
+              .get("include")
+              ?.split(",")
+              .includes("writer") && {
+              writer: this.writers.get(row.id) ?? null,
+            }),
+          },
           metadata: this.metadata(row),
         });
         return;
@@ -2362,9 +2406,15 @@ export class ScriptedServer {
           version: snapshot.version,
           type: snapshot.type,
           properties: snapshot.properties,
+          writer: snapshot.writer,
           created_at: snapshot.created_at,
         }));
-        send(200, { data, next_cursor: null });
+        const from = Number(url.searchParams.get("cursor") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        send(200, {
+          data: data.slice(from, from + limit),
+          next_cursor: from + limit < data.length ? String(from + limit) : null,
+        });
         return;
       }
       if (method === "PATCH" && parts.length === 2) {
@@ -3129,9 +3179,24 @@ export class ScriptedServer {
         ...(own["display_hints"] as object | undefined),
       };
       const tables = { ...tablesOf(parent), ...tablesOf(own) };
+      const inheritedFields = fieldsOf(parent);
+      const fields = { ...inheritedFields, ...fieldsOf(own) };
+      for (const [name, raw] of Object.entries(fieldsOf(own))) {
+        const field = raw as Record<string, unknown>;
+        const inherited = inheritedFields[name] as
+          Record<string, unknown> | undefined;
+        if (field["type"] === "status" && inherited?.["type"] === "status")
+          fields[name] = {
+            ...field,
+            status_values: [
+              ...((inherited["status_values"] ?? []) as unknown[]),
+              ...((field["status_values"] ?? []) as unknown[]),
+            ],
+          };
+      }
       served = {
         ...own,
-        fields: { ...fieldsOf(parent), ...fieldsOf(own) },
+        fields,
         ...(Object.keys(tables).length > 0 && { tables }),
         ...(Object.keys(hints).length > 0 && { display_hints: hints }),
         ...(roles.length > 0 && { roles }),
@@ -3193,6 +3258,23 @@ export class ScriptedServer {
       type,
     );
     return level === "read" || level === "write" ? level : "none";
+  }
+
+  private agreementVisible(id: string): boolean {
+    const row = this.rows.find((one) => one.id === id);
+    if (!row) return false;
+    const grant = resolve(
+      this.grants.type_permissions ?? this.minted.type_permissions,
+      row.type,
+    );
+    return (
+      grant === "read" ||
+      grant === "write" ||
+      (row.source === this.source &&
+        Object.values(this.mapping.kinds).some(
+          (kind) => kind.enabled !== false && kind.target_type === row.type,
+        ))
+    );
   }
 
   private reachesNoType(): boolean {
@@ -3274,10 +3356,16 @@ export class ScriptedServer {
             },
           };
         }
-        this.write(existing, {
-          ...existing.properties,
-          ...(entry["properties"] as Record<string, unknown>),
-        });
+        this.write(
+          existing,
+          {
+            ...existing.properties,
+            ...(entry["properties"] as Record<string, unknown>),
+          },
+          undefined,
+          undefined,
+          connectorWriter,
+        );
         return { index, outcome: "updated", id: existing.id };
       }
       if (!this.types.has(String(entry["type"]))) {
@@ -3320,6 +3408,7 @@ export class ScriptedServer {
                 kind.enabled !== false &&
                 kind.target_type === String(entry["type"]),
             )?.tier ?? "feed"),
+        connectorWriter,
       );
       this.reclaim(row);
       this.rows.push(row);
@@ -3387,7 +3476,7 @@ export class ScriptedServer {
       for (const name of (input["clear_properties"] ?? []) as string[]) {
         Reflect.deleteProperty(left, name);
       }
-      this.write(row, left, undefined, input["type"]);
+      this.write(row, left, undefined, input["type"], connectorWriter);
       send(200, {
         item: { ...this.wire(row), edges: this.hydrated(row.id) },
         metadata: this.metadata(row),
@@ -3420,7 +3509,7 @@ export class ScriptedServer {
       )
         return true;
       if (typeof sourceId === "string") row.source_id = sourceId;
-      this.write(row, left, at);
+      this.write(row, left, at, undefined, connectorWriter);
       return false;
     };
     let unchanged: boolean;
