@@ -366,6 +366,14 @@ export function twoWayConnector(held: Vendor) {
     },
     async remake(change, context) {
       (held.remakes ??= []).push({ change, runsBefore: held.runs });
+      const intent =
+        held.journaled === true
+          ? (context.outbound.get(change.item.id) ??
+            (await context.outbound.save(change, {
+              request: { id: change.item.id },
+              baseline: null,
+            })))
+          : undefined;
       if (held.unreachable?.has(change.item.id) === true) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
@@ -380,10 +388,16 @@ export function twoWayConnector(held: Vendor) {
         throw error;
       }
       const id = held.gone?.get(change.item.id);
-      if (id === undefined) return false;
+      if (id === undefined) {
+        if (intent !== undefined)
+          await context.outbound.acknowledge(change.item.id, intent.token);
+        return false;
+      }
       held.gone?.delete(change.item.id);
       held.duringRemake?.();
       await context.setLink(change.item, id);
+      if (intent !== undefined)
+        await context.outbound.acknowledge(change.item.id, intent.token);
       return true;
     },
   });

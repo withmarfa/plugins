@@ -450,7 +450,7 @@ async function carried(
     lang,
     todoist,
     unfinished,
-    statusChanged || made,
+    statusChanged,
   );
   await readBack(
     item,
@@ -512,7 +512,7 @@ async function remade(
     lang,
     todoist,
     false,
-    true,
+    change.changed.has("status"),
   );
   await readBack(item, undefined, made, task.due, timeZone, todoist);
   return true;

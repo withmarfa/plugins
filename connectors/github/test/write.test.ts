@@ -482,6 +482,58 @@ describe("a trash", () => {
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
   });
 
+  it("does not copy an excluded close reason when a trashed issue is restored", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    const record = marfa.agreements.get(held.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const duplicate = mark("duplicate");
+    marfa.agreements.set(held.id, {
+      waiting: false,
+      updated_at: held.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: duplicate },
+        marfa: { ...record.marfa, status: duplicate },
+      },
+    });
+    marfa.edit(held.id, { status: "duplicate" });
+    marfa.trash(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+    marfa.restore(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+  });
+
+  it("applies a close reason on restore when that status is still to send", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    marfa.trash(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+    marfa.edit(held.id, { status: "duplicate" });
+    marfa.restore(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "duplicate",
+    });
+  });
+
   it("of a comment the App wrote deletes it on GitHub, and a restore makes it again in its issue's thread", async () => {
     const issue = github.addIssue(repository);
     const comment = ours(issue, "Keep this");

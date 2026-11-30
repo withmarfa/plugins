@@ -79,7 +79,8 @@ function dropWaiting(agreement: Agreement, field: string): Agreement {
   const waiting = { ...agreement.waiting };
   Reflect.deleteProperty(waiting, field);
   const next: Agreement = { ...agreement };
-  if (Object.keys(waiting).length === 0) Reflect.deleteProperty(next, "waiting");
+  if (Object.keys(waiting).length === 0)
+    Reflect.deleteProperty(next, "waiting");
   else next.waiting = waiting;
   return next;
 }
@@ -105,6 +106,13 @@ function pairedOf(
  * `merge`. The view keeps the lossy reading so marks stay still. `@status`
  * keeps the literal a later replace must write back.
  */
+function keeping(
+  agreement: Agreement,
+  paired: PairedStatus | undefined,
+): Agreement {
+  return paired === undefined ? agreement : { ...agreement, paired };
+}
+
 export function settleInbound(input: {
   readonly map: StatusMap;
   readonly entry: Entry;
@@ -120,11 +128,12 @@ export function settleInbound(input: {
   const field = input.map.statusField();
   const untouched = {
     properties: input.merged.properties,
-    agreement: input.merged.agreement,
+    agreement: keeping(input.merged.agreement, input.agreement?.paired),
     write: input.merged.write,
     faults: new Map<string, string>(),
   };
   if (field === undefined) return untouched;
+  // A partial entry that omits the vendor word is not an observation.
   if (!Object.hasOwn(input.entry.properties, statusVendorKey)) return untouched;
   const raw = input.entry.properties[statusVendorKey];
   if (raw !== null && typeof raw !== "string") return untouched;
@@ -142,42 +151,69 @@ export function settleInbound(input: {
   const landing =
     typeof vendorWord === "string" ? input.map.word(vendorWord) : undefined;
   const paired = input.agreement?.paired;
-  let next = pairedOf(
-    vendorWord,
-    physical,
-    physicalType,
-    paired?.base ?? physical,
-    paired?.choice,
-  );
+  const recordedVendor = paired?.vendor;
+  let next: PairedStatus;
   let quiet = false;
+  const unchangedVendor = paired !== undefined && recordedVendor === vendorWord;
+  const exactEdit = (literal: string | null, base: string | null): boolean =>
+    typeof literal === "string" &&
+    literal !== base &&
+    input.map.exactLiteral(literal);
 
   const keep = (literal: string | null): void => {
     properties[statusLiteralKey] = literal;
     if (literal === null) Reflect.deleteProperty(properties, field);
-    else if (onOwn || input.map.declaresOwn(literal)) properties[field] = literal;
+    else if (onOwn || input.map.declaresOwn(literal))
+      properties[field] = literal;
     else {
       const reading = input.map.wordBack(literal);
       if (reading !== undefined) properties[field] = reading;
     }
   };
+  const land = (literal: string): void => {
+    properties[statusLiteralKey] = literal;
+    const reading = input.map.wordBack(literal);
+    if (reading !== undefined) properties[field] = reading;
+  };
+  const fault = (): void => {
+    faults.set(
+      `mapping-status:${input.map.label}:`,
+      `the status word of ${input.entry.source_id} is not written, since ${input.map.target} holds no word in its group`,
+    );
+  };
 
   if (onOwn) {
     const declared = vendorWord !== null && input.map.declaresOwn(vendorWord);
-    const same = paired !== undefined && paired.vendor === vendorWord;
-    if (declared && !same && physical !== vendorWord) {
+    const agreedVendor = input.agreement?.vendor[field];
+    const sameVendor =
+      unchangedVendor ||
+      (paired === undefined &&
+        agreedVendor !== undefined &&
+        agreedVendor === mark(vendorWord));
+    if (declared && !sameVendor && physical !== vendorWord) {
       properties[field] = vendorWord;
       properties[statusLiteralKey] = vendorWord;
       next = pairedOf(vendorWord, vendorWord, physicalType, vendorWord);
     } else {
+      // An unchanged vendor word does not drop an exact edit made here.
       keep(physical);
-      next = pairedOf(
-        vendorWord,
-        physical,
-        physicalType,
-        paired?.base ?? physical,
-        paired?.choice,
-      );
-      quiet = true;
+      const base =
+        paired?.base ??
+        (typeof vendorWord === "string" && physical !== vendorWord
+          ? vendorWord
+          : physical);
+      if (exactEdit(physical, base)) {
+        next = pairedOf(vendorWord, physical, physicalType, base, physical);
+      } else {
+        next = pairedOf(
+          vendorWord,
+          physical,
+          physicalType,
+          base,
+          physical === base ? undefined : paired?.choice,
+        );
+        quiet = true;
+      }
     }
   } else if (vendorWord === null) {
     const choice = paired?.choice;
@@ -188,59 +224,85 @@ export function settleInbound(input: {
       choice !== ""
     ) {
       // A mixed mapping does not invent a clear, and it does not wipe a choice.
-      // The clear still cannot land, so the run raises the same condition.
       keep(physical);
       next = paired;
-      faults.set(
-        `mapping-status:${input.map.label}:`,
-        `the status word of ${input.entry.source_id} is not written, since ${input.map.target} holds no word in its group`,
-      );
+      fault();
+    } else if (
+      input.map.statusIdentity() &&
+      paired?.vendor === null &&
+      physical !== null
+    ) {
+      // An unchanged empty entry is not a new clear.
+      keep(physical);
+      const base = paired.base;
+      if (exactEdit(physical, base)) {
+        next = pairedOf(null, physical, physicalType, base, physical);
+      } else {
+        next = pairedOf(
+          null,
+          physical,
+          physicalType,
+          base,
+          physical === base ? undefined : paired.choice,
+        );
+        quiet = true;
+      }
     } else if (input.map.statusIdentity()) {
       Reflect.deleteProperty(properties, field);
       properties[statusLiteralKey] = null;
       next = pairedOf(null, null, physicalType, null);
     } else {
       keep(physical);
-      faults.set(
-        `mapping-status:${input.map.label}:`,
-        `the status word of ${input.entry.source_id} is not written, since ${input.map.target} holds no word in its group`,
-      );
+      fault();
       next = pairedOf(null, physical, physicalType, paired?.base ?? physical);
       quiet = true;
     }
   } else if (landing === undefined) {
+    // An unknown word is not a vendor literal, and it does not erase a choice.
     keep(physical);
-    quiet = true;
-  } else if (
-    input.agreement !== undefined &&
-    paired === undefined &&
-    physical !== null
-  ) {
-    // An old projection is not a baseline: keep the literal and re-observe.
-    keep(physical);
-    next = pairedOf(vendorWord, physical, physicalType, physical);
-    quiet = true;
+    next = paired ?? pairedOf(vendorWord, physical, physicalType, physical);
+    if (paired?.choice == null) quiet = true;
   } else if (
     paired === undefined &&
-    physical !== null &&
-    physical !== landing &&
-    !input.map.exactPair(vendorWord, landing)
-  ) {
-    keep(physical);
-    next = pairedOf(vendorWord, physical, physicalType, physical);
-    quiet = true;
-  } else if (
-    paired !== undefined &&
-    paired.vendor === vendorWord &&
     physical !== null &&
     physical !== landing
   ) {
+    // Exactness is not permission to replace a populated local literal.
+    // Preserve still carries it. Hold and a one-way word keep it quietly.
+    const pending = input.merged.agreement.waiting?.[field] !== undefined;
     keep(physical);
-    // The person moved the literal off the baseline. An exact word is still
-    // sent. A one-way word is remembered and not sent.
-    const chosen = physical !== paired.base ? physical : paired.choice;
-    next = pairedOf(vendorWord, physical, physicalType, paired.base, chosen);
-    if (typeof physical !== "string" || !input.map.exactLiteral(physical)) {
+    if (pending) {
+      next = pairedOf(vendorWord, physical, physicalType, landing, physical);
+    } else {
+      next = pairedOf(vendorWord, physical, physicalType, physical);
+      quiet = true;
+    }
+  } else if (
+    unchangedVendor &&
+    physical === null &&
+    input.map.statusIdentity()
+  ) {
+    // A local clear against an unchanged word stays cleared, still to send.
+    keep(null);
+    next = pairedOf(vendorWord, null, physicalType, paired.base ?? null);
+  } else if (unchangedVendor && physical !== landing) {
+    keep(physical);
+    const base = paired.base ?? physical;
+    if (
+      physical === paired.row &&
+      (paired.choice == null || paired.choice === "")
+    ) {
+      // A mapping change moves the projection, not the literal. No choice.
+      next = pairedOf(vendorWord, physical, physicalType, base);
+      quiet = true;
+    } else if (physical === base) {
+      next = pairedOf(vendorWord, physical, physicalType, base);
+      quiet = true;
+    } else if (exactEdit(physical, base)) {
+      next = pairedOf(vendorWord, physical, physicalType, base, physical);
+    } else {
+      const chosen = physical !== base ? physical : undefined;
+      next = pairedOf(vendorWord, physical, physicalType, base, chosen);
       quiet = true;
     }
   } else if (
@@ -260,33 +322,46 @@ export function settleInbound(input: {
       paired.base,
       paired.choice,
     );
-  } else if (paired !== undefined && paired.vendor !== vendorWord) {
-    properties[statusLiteralKey] = landing;
-    const reading = input.map.wordBack(landing);
-    if (reading !== undefined) properties[field] = reading;
-    next = pairedOf(vendorWord, landing, input.targetType, landing);
-    quiet = true;
+  } else if (paired !== undefined && recordedVendor !== vendorWord) {
+    if (input.merged.kept.includes(field) && physical !== null) {
+      // Merge already kept a newer local edit. An older vendor word waits.
+      keep(physical);
+      const base = paired.base;
+      next = pairedOf(
+        paired.vendor,
+        physical,
+        physicalType,
+        base,
+        exactEdit(physical, base)
+          ? physical
+          : physical === base
+            ? undefined
+            : paired.choice,
+      );
+      if (!exactEdit(physical, base)) quiet = true;
+    } else {
+      land(landing);
+      next = pairedOf(vendorWord, landing, input.targetType, landing);
+      quiet = true;
+    }
   } else if (paired === undefined && physical !== landing) {
-    // An exact word on the first agreement follows merge, including preserve.
     const pending = input.merged.agreement.waiting?.[field] !== undefined;
     if (pending && physical !== null) {
       properties[statusLiteralKey] = physical;
       next = pairedOf(vendorWord, physical, physicalType, landing, physical);
     } else {
-      properties[statusLiteralKey] = landing;
-      const reading = input.map.wordBack(landing);
-      if (reading !== undefined) properties[field] = reading;
+      land(landing);
       next = pairedOf(vendorWord, landing, input.targetType, landing);
     }
   } else {
     properties[statusLiteralKey] = landing;
-    next = pairedOf(
-      vendorWord,
-      landing,
-      input.targetType,
-      paired?.base ?? landing,
-      paired?.choice,
-    );
+    const base = paired?.base ?? landing;
+    const choice = physical === base ? undefined : paired?.choice;
+    next = pairedOf(vendorWord, landing, input.targetType, base, choice);
+  }
+
+  if (physical === next.base) {
+    next = pairedOf(next.vendor, next.row, next.type, next.base);
   }
 
   let agreement: Agreement = { ...input.merged.agreement, paired: next };
@@ -326,30 +401,60 @@ export function narrowStatus(input: {
   if (field === undefined || input.map === undefined) {
     return { changed: [...input.changed], agreement: input.agreement };
   }
-  // An identity keeps today's clear, and every declared word, both ways.
-  if (input.map.statusIdentity()) {
-    return { changed: [...input.changed], agreement: input.agreement };
-  }
   const literal = literalOf(input.properties, field);
   let agreement = input.agreement;
   let paired = agreement.paired;
-  if (
-    paired !== undefined &&
+  if (paired?.base === literal) {
+    if (paired.choice != null) {
+      paired = pairedOf(paired.vendor, literal, paired.type, paired.base);
+      agreement = { ...agreement, paired };
+    }
+  } else if (
     typeof literal === "string" &&
-    literal !== paired.base &&
+    paired !== undefined &&
     literal !== paired.choice
   ) {
-    paired = pairedOf(paired.vendor, literal, paired.type, paired.base, literal);
+    paired = pairedOf(
+      paired.vendor,
+      literal,
+      paired.type,
+      paired.base,
+      literal,
+    );
     agreement = { ...agreement, paired };
   }
+  // A title-only edit never asks whether the vocabulary is exact.
+  if (!input.changed.includes(field)) {
+    return { changed: [...input.changed], agreement };
+  }
   const choice = paired?.choice;
-  const allowed =
-    input.changed.includes(field) &&
+  const projection =
+    paired?.row === literal &&
+    paired.base === literal &&
+    (choice == null || choice === "");
+  const map = input.map;
+  const sendable = input.carriable(field);
+  const exact =
+    typeof literal === "string" && map.exactLiteral(literal) && sendable;
+  if (projection) {
+    // A difference between projections is not a choice, even on an identity.
+  } else if (paired === undefined && exact) {
+    return { changed: [...input.changed], agreement };
+  } else if (
+    paired === undefined &&
+    literal === null &&
+    map.statusIdentity() &&
+    sendable
+  ) {
+    return { changed: [...input.changed], agreement };
+  } else if (map.statusIdentity() && sendable && paired !== undefined) {
+    return { changed: [...input.changed], agreement };
+  } else if (
     typeof choice === "string" &&
     choice === literal &&
-    input.map.exactLiteral(choice) &&
-    input.carriable(field);
-  if (!input.changed.includes(field) || allowed) {
+    map.exactLiteral(choice) &&
+    sendable
+  ) {
     return { changed: [...input.changed], agreement };
   }
   const changed = input.changed.filter((one) => one !== field);

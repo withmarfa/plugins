@@ -168,6 +168,9 @@ export class FieldMap {
   readonly templated: boolean;
   /** A mark of how the fields land, which changes with the mapping. */
   readonly mark: string;
+  /** Exact status words, filled once. A title-only edit never asks. */
+  private exactWords: ReadonlySet<string> | undefined;
+  private identity: boolean | undefined;
 
   constructor(input: FieldMapInput) {
     this.mark = `@mapping:${fingerprint([input.target, input.fields, input.overrides]).slice(0, 16)}`;
@@ -268,14 +271,49 @@ export class FieldMap {
     return this.targetStatus?.words.some((one) => one.value === word) === true;
   }
 
-  /** Whether `kindWord` and `targetWord` are one exact pair. An override or
+  /** Whether `kindWord` and `targetWord` are one exact pair. A rename or
    *  a group fallback is not one, and a collision drops only the words it
-   *  touches. */
+   *  touches. The answer is computed once for the map. */
   exactPair(kindWord: string, targetWord: string): boolean {
+    if (kindWord !== targetWord) return false;
+    return this.exactWordsOf().has(kindWord);
+  }
+
+  exactLiteral(literal: string): boolean {
+    return this.exactWordsOf().has(literal);
+  }
+
+  /** Every declared word is an exact pair with itself, and the two sides
+   *  declare the same words. A clear is then the one both sides share. */
+  statusIdentity(): boolean {
+    this.exactWordsOf();
+    return this.identity === true;
+  }
+
+  /** Exact words and the identity answer, once per map. */
+  private exactWordsOf(): ReadonlySet<string> {
+    if (this.exactWords !== undefined) return this.exactWords;
+    const exact = new Set<string>();
+    const own = this.ownStatus?.words ?? [];
+    const target = this.targetStatus?.words ?? [];
+    for (const { value } of own) {
+      if (this.exactPairUncached(value, value)) exact.add(value);
+    }
+    this.exactWords = exact;
+    this.identity =
+      this.ownStatus !== undefined &&
+      this.targetStatus !== undefined &&
+      own.length === target.length &&
+      own.every((one) => exact.has(one.value)) &&
+      target.every((one) => exact.has(one.value));
+    return exact;
+  }
+
+  /** Whether `kindWord` and `targetWord` are one exact pair. */
+  private exactPairUncached(kindWord: string, targetWord: string): boolean {
     if (this.ownStatus === undefined || this.targetStatus === undefined) {
       return false;
     }
-    if (Object.hasOwn(this.overrides, kindWord)) return false;
     if (kindWord !== targetWord) return false;
     if (this.word(kindWord) !== targetWord) return false;
     if (this.wordBack(targetWord) !== kindWord) return false;
@@ -296,26 +334,6 @@ export class FieldMap {
     return !this.targetStatus.words.some(
       (one) =>
         one.value !== targetWord && this.wordBack(one.value) === kindWord,
-    );
-  }
-
-  exactLiteral(literal: string): boolean {
-    return this.exactPair(literal, literal);
-  }
-
-  /** Every declared word is an exact pair with itself, and the two sides
-   *  declare the same words. A clear is then the one both sides share. */
-  statusIdentity(): boolean {
-    if (this.ownStatus === undefined || this.targetStatus === undefined) {
-      return false;
-    }
-    if (Object.keys(this.overrides).length > 0) return false;
-    const own = this.ownStatus.words;
-    const target = this.targetStatus.words;
-    if (own.length !== target.length) return false;
-    return (
-      own.every((one) => this.exactPair(one.value, one.value)) &&
-      target.every((one) => this.exactPair(one.value, one.value))
     );
   }
 
@@ -344,13 +362,26 @@ export class FieldMap {
         continue;
       }
       if (Object.hasOwn(raw, statusVendorKey)) {
+        // Land again under the map as it stands. A saved literal belongs to
+        // the mapping that wrote it, so a later override must not keep it.
         const marked = raw[statusVendorKey];
-        if (marked === null || typeof marked === "string")
-          properties[statusVendorKey] = marked;
-        if (typeof raw[statusLiteralKey] === "string")
-          properties[statusLiteralKey] = raw[statusLiteralKey];
-        if (typeof raw[field] === "string") properties[field] = raw[field];
-        else if (Object.hasOwn(given, field)) properties[field] = given[field];
+        if (marked === null) {
+          properties[statusVendorKey] = null;
+          continue;
+        }
+        if (typeof marked !== "string") continue;
+        const word = this.word(marked);
+        if (word === undefined) {
+          unwritten.push(field);
+          faults.set(
+            `mapping-status:${this.label}:${marked}`,
+            `the status word ${marked} of ${where} is not written, since ${this.target} holds no word in its group`,
+          );
+          continue;
+        }
+        properties[statusVendorKey] = marked;
+        properties[statusLiteralKey] = word;
+        properties[field] = this.wordBack(word) ?? marked;
         continue;
       }
       if (shaped) {
@@ -514,6 +545,35 @@ export class FieldMap {
     }
     return out;
   }
+}
+
+/** Sets the visible status and `@status` to the same resolved literal.
+ *  A version's physical `@status` wins over a lossy view word. A partial
+ *  write that never calls this leaves both as they are. */
+export function stampStatus(
+  map: FieldMap | undefined,
+  properties: Record<string, unknown>,
+  field: string,
+  value: unknown,
+  physical?: unknown,
+): void {
+  if (map?.statusField() !== field) {
+    if (value === undefined || value === null)
+      Reflect.deleteProperty(properties, field);
+    else properties[field] = value;
+    return;
+  }
+  if (typeof value !== "string") {
+    Reflect.deleteProperty(properties, field);
+    properties[statusLiteralKey] = null;
+    return;
+  }
+  const resolved =
+    typeof physical === "string" ? physical : (map.word(value) ?? value);
+  properties[statusLiteralKey] = resolved;
+  properties[field] = map.declaresOwn(resolved)
+    ? resolved
+    : (map.wordBack(resolved) ?? value);
 }
 
 /** The properties as sent: the connector's view holds names no write may

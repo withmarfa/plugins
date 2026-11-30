@@ -562,8 +562,13 @@ describe("a row Todoist knows", () => {
         marfa: { ...again.marfa, status: pending },
       },
     });
-    todoist.tasks.get("a")!.checked = true;
-    marfa.edit(row.id, { status: "pending", title: "Task a, reopened in name only" });
+    const reopened = todoist.tasks.get("a");
+    if (reopened === undefined) throw new Error("missing task a");
+    reopened.checked = true;
+    marfa.edit(row.id, {
+      status: "pending",
+      title: "Task a, reopened in name only",
+    });
     await landed();
     expect(todoist.commands("item_uncomplete")).toEqual([]);
     expect(todoist.tasks.get("a")?.checked).toBe(true);
@@ -571,6 +576,30 @@ describe("a row Todoist knows", () => {
       id: "a",
       content: "Task a, reopened in name only",
     });
+  });
+
+  it("does not close a task it makes when the completed status is already agreed", async () => {
+    todoist.put(todoist.task("seed"));
+    const row = personsRow({
+      title: "Already agreed",
+      status: "completed",
+      completed_at: "2026-09-25T09:00:00.000Z",
+    });
+    const completed = mark("completed");
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record: {
+        vendor: { status: completed },
+        marfa: { status: completed },
+        state: "active",
+      },
+    });
+    await landed();
+    expect(todoist.commands("item_add")).toHaveLength(1);
+    expect(todoist.commands("item_close")).toEqual([]);
+    const madeId = String(marfa.byId(row.id).properties["todoist_id"]);
+    expect(todoist.tasks.get(madeId)?.checked).toBe(false);
   });
 
   it("deletes the task when the row is trashed, and carries nothing when it is archived", async () => {

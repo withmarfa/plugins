@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
+import { mark } from "../../../kit/src/agreement.js";
 import { start } from "../../../kit/dist/main.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
@@ -296,6 +297,61 @@ describe("an event made in Marfa", () => {
       start: { dateTime: "2026-11-02T09:00:00Z", timeZone: london },
     });
     expect(server.byId(one.id).properties["google_id"]).toBe(`${me}/${id}`);
+  });
+
+  it("sends tentative when that status is still to send", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    await landed();
+    expect(writes("POST")[0]?.body).toMatchObject({ status: "tentative" });
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "tentative",
+    );
+  });
+
+  it("sends confirmed, not a row literal, when status is excluded", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const agreed = mark("tentative");
+    server.agreements.set(one.id, {
+      waiting: false,
+      updated_at: one.updated_at,
+      record: {
+        vendor: { status: agreed },
+        marfa: { status: agreed },
+        state: "active",
+      },
+    });
+    await landed();
+    expect(writes("POST")[0]?.body).toMatchObject({ status: "confirmed" });
+    expect(calendar.event(me, eventIdFor(one.id))?.["status"]).toBe(
+      "confirmed",
+    );
+  });
+
+  it("brings a cancelled event back as confirmed when status is excluded", async () => {
+    await landed();
+    const one = made({ ...planning, status: "tentative" });
+    const id = eventIdFor(one.id);
+    const agreed = mark("tentative");
+    server.agreements.set(one.id, {
+      waiting: false,
+      updated_at: one.updated_at,
+      record: {
+        vendor: { status: agreed },
+        marfa: { status: agreed },
+        state: "active",
+      },
+    });
+    calendar.cancel(me, id, {
+      summary: "Old",
+      start: { dateTime: "2026-10-01T09:00:00Z" },
+      end: { dateTime: "2026-10-01T10:00:00Z" },
+    });
+    await landed();
+    const patch = writes("PATCH").find((call) => call.path.endsWith(`/${id}`));
+    expect(patch?.body).toMatchObject({ status: "confirmed" });
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
   });
 
   it("writes an all-day event as its dates in its own zone, across a clock change", async () => {

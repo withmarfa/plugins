@@ -12,8 +12,13 @@ import {
   type Agreement,
   type Merged,
 } from "./agreement.js";
-import { namedField, type FieldMap } from "./mapping.js";
-import { settleInbound, statusTypeKey, statusVendorKey } from "./status.js";
+import { namedField, stampStatus, type FieldMap } from "./mapping.js";
+import {
+  settleInbound,
+  statusLiteralKey,
+  statusTypeKey,
+  statusVendorKey,
+} from "./status.js";
 import { retryDeadline } from "./outbound.js";
 import type { UpsertAttempt } from "./inbound-retry.js";
 import type { Archiving, Entry, Item, Target } from "./define.js";
@@ -1352,9 +1357,13 @@ export class Rows {
         );
         if (holding === undefined) continue;
         const value = held(holding.properties, field);
-        if (value === undefined || value === null)
-          Reflect.deleteProperty(properties, field);
-        else properties[field] = value;
+        stampStatus(
+          this.kind.fieldMap,
+          properties,
+          field,
+          value,
+          holding.properties[statusLiteralKey],
+        );
         found.push(field);
       }
       if (found.length === 0) return [];
@@ -1456,9 +1465,13 @@ export class Rows {
       if (differing.length === 0) return;
       const properties: Record<string, unknown> = { ...row.properties };
       for (const field of differing) {
-        const value = held(said, field);
-        if (value === undefined) Reflect.deleteProperty(properties, field);
-        else properties[field] = value;
+        stampStatus(
+          this.kind.fieldMap,
+          properties,
+          field,
+          held(said, field),
+          answered.properties[statusLiteralKey],
+        );
       }
       this.checkStopped();
       try {

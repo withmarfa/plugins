@@ -883,10 +883,12 @@ async function carryIssue(
   // A restore is its own transition. It may reopen from the row's status
   // even when that status did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
-  if (change.changed.has("status") || fromBin) {
+  const state = wanted(item.properties["status"]);
+  // A close reason is copied only when status itself is still to send.
+  // Coming back from the bin still reopens a row whose status is open.
+  if (change.changed.has("status") || (fromBin && state.state === "open")) {
     const closed = !issue.open;
     const reason = issue.reason;
-    const state = wanted(item.properties["status"]);
     const moving =
       (state.state === "closed") !== closed ||
       (state.state === "closed" && reason !== state.state_reason);

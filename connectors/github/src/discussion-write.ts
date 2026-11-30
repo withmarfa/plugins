@@ -294,8 +294,7 @@ async function carryDiscussion(
   for (const field of ["title", "body"] as const) {
     if (change.changed.has(field)) patch[field] = text(item, field) ?? "";
   }
-  const stated =
-    change.changed.has("status") || change.changed.has("state_reason");
+  const stated = change.changed.has("status");
   if (Object.keys(patch).length === 0 && !stated) return undefined;
   if (patch.title === "") {
     throw new Refused(`${item.id} has no title, which GitHub requires`);

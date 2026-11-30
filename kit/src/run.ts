@@ -600,6 +600,76 @@ function authorisedStatus(
   });
 }
 
+/** The word a replay judges: the visible field when it moved since the
+ *  capture, otherwise the stashed literal. */
+function replayWord(
+  properties: Readonly<Record<string, unknown>>,
+  field: string,
+  captured: unknown,
+): string | null {
+  const visible = properties[field];
+  if (typeof visible === "string" && visible !== captured) return visible;
+  const stashed = Object.hasOwn(properties, statusLiteralKey)
+    ? properties[statusLiteralKey]
+    : undefined;
+  if (typeof stashed === "string") return stashed;
+  if (stashed === null) return null;
+  return typeof visible === "string" ? visible : null;
+}
+
+/** The captured row with the live status word, and only that word when it
+ *  is still one the vendor may be sent. An unchanged word is not added to
+ *  a remake. The check and the write are one step: the agreement is not
+ *  narrowed before the handler runs. */
+function replayedStatus(
+  kind: Spec,
+  captured: Item,
+  live: Item | undefined,
+  agreement: Agreement,
+  changed: readonly string[],
+): { item: Item; changed: string[] } {
+  const field = kind.fieldMap?.statusField();
+  const source = live ?? captured;
+  const properties: Record<string, unknown> = { ...captured.properties };
+  const originally = field !== undefined && changed.includes(field);
+  let differs = false;
+  const sendable = (name: string): boolean =>
+    !mirrors(kind, name, source.properties) &&
+    kind.observed?.has(name) !== true;
+  if (field !== undefined) {
+    const capturedVisible = captured.properties[field];
+    const liveWord = replayWord(source.properties, field, capturedVisible);
+    differs = liveWord !== replayWord(captured.properties, field, undefined);
+    if (differs || originally || !sendable(field)) {
+      if (liveWord === null) {
+        Reflect.deleteProperty(properties, field);
+        properties[statusLiteralKey] = null;
+      } else {
+        properties[field] = liveWord;
+        properties[statusLiteralKey] = liveWord;
+      }
+    }
+  }
+  const item = { ...captured, properties };
+  const candidate =
+    field !== undefined && (originally || differs || !sendable(field));
+  const asked = [...changed];
+  if (field !== undefined && candidate && !asked.includes(field)) {
+    asked.push(field);
+  }
+  const status = authorisedStatus(kind, item, agreement, asked);
+  const kept = field !== undefined && status.changed.includes(field);
+  if (field !== undefined && candidate && !kept) {
+    Reflect.deleteProperty(properties, field);
+    Reflect.deleteProperty(properties, statusLiteralKey);
+  }
+  const reported =
+    kept && !originally && !differs
+      ? status.changed.filter((one) => one !== field)
+      : status.changed;
+  return { item: { ...item, properties }, changed: reported };
+}
+
 /** The row's versions on the kind's own type, newest first, or none
  *  where it was never there. */
 async function ownVersions(
@@ -710,6 +780,7 @@ function returning(
   agreement: Agreement | undefined,
   former: Former | undefined,
   kindFields: readonly string[],
+  statusField?: string,
 ): Return {
   const own: Record<string, unknown> = { ...(versions[0] ?? {}) };
   if (agreement === undefined)
@@ -765,8 +836,23 @@ function returning(
     }
     if (wanted === "") continue;
     if (found !== undefined) {
-      own[field] = held(found, field);
-      restored[field] = mark(own[field]);
+      const raw = held(found, field);
+      const rawMark = mark(raw);
+      const recorded = agreement.paired?.vendor;
+      // A sibling that only matches by its landing must not replace the
+      // recorded vendor word with an older one.
+      if (
+        field === statusField &&
+        typeof recorded === "string" &&
+        raw !== recorded &&
+        rawMark !== wanted
+      ) {
+        own[field] = recorded;
+        restored[field] = mark(recorded);
+      } else {
+        own[field] = raw;
+        restored[field] = rawMark;
+      }
     } else if (readable && mark(value) === wanted) own[field] = value;
     else older.push(field);
   }
@@ -1009,7 +1095,31 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
-          const choice = store.get(row.id)?.paired?.choice;
+          const statusName =
+            planned.fields?.statusField() ?? destinationStatus?.field;
+          const stored = store.get(row.id);
+          const liveStatus = row.properties[statusName ?? ""];
+          const live =
+            typeof liveStatus === "string"
+              ? liveStatus
+              : liveStatus == null
+                ? null
+                : undefined;
+          if (stored?.paired !== undefined && live !== undefined) {
+            const current = stored.paired;
+            if (live === current.base && current.choice != null) {
+              const cleared = { ...current };
+              Reflect.deleteProperty(cleared, "choice");
+              store.set(row.id, { ...stored, paired: cleared });
+            } else if (typeof live === "string" && live !== current.base) {
+              store.set(row.id, {
+                ...stored,
+                paired: { ...current, row: live, choice: live },
+              });
+            }
+          }
+          const agreed = store.get(row.id);
+          const choice = agreed?.paired?.choice;
           const decision = statusMove({
             choice,
             declares: declaresStatus,
@@ -1042,12 +1152,20 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             };
           };
           if (!back) {
+            const baseline = agreed?.paired?.base;
+            const agreedVendor =
+              statusName === undefined ? undefined : agreed?.vendor[statusName];
+            const liveMark = typeof live === "string" ? mark(live) : "";
             moves.push({
               row,
               landing: holdChoice(movedProperties(planned, row)),
               decision,
               choice,
-              statusEdited: false,
+              statusEdited:
+                typeof live === "string" &&
+                (baseline !== undefined
+                  ? live !== baseline
+                  : agreedVendor !== undefined && liveMark !== agreedVendor),
             });
             continue;
           }
@@ -1066,6 +1184,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               store.get(row.id),
               reading,
               kind.fields,
+              planned.fields?.statusField() ?? destinationStatus?.field,
             );
             const landing = holdChoice(
               movedProperties(planned, row, returned.own),
@@ -2617,6 +2736,38 @@ export async function runOnce<E extends SettingsDeclaration>(
       activeOutbound = undefined;
     }
   };
+  /** The journalled change becomes the live word before the handler runs,
+   *  so the settlement records that word and not the one first captured. */
+  const commitReplay = async (sending: Change): Promise<void> => {
+    const current = outbound.get(sending.item.id);
+    if (current === undefined || current.acknowledged) return;
+    const change = captureChange(sending);
+    if (digest(change) === digest(current.change)) return;
+    const content = checkedJson({
+      change,
+      request: current.request,
+      baseline: current.baseline,
+      operation: current.operation,
+      ...(current.agreement !== undefined && { agreement: current.agreement }),
+      ...(current.moved !== undefined && { moved: current.moved }),
+    }) as Omit<
+      OutboundRecord,
+      | "token"
+      | "acknowledged"
+      | "answer"
+      | "confirmationAgreement"
+      | "rejected"
+      | "requestNotApplied"
+      | "superseding"
+      | "original"
+    >;
+    outbound.set(sending.item.id, {
+      ...current,
+      ...content,
+      token: outboundToken(content),
+    });
+    await saveOutbound();
+  };
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
     check();
@@ -3610,6 +3761,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             ? item.properties[statusField]
             : null;
       const paired = { ...next.paired, row: literal, base: literal };
+      const confirmed = answered?.properties[statusField];
+      if (typeof confirmed === "string") paired.vendor = confirmed;
       Reflect.deleteProperty(paired, "choice");
       next.paired = paired;
     }
@@ -4199,23 +4352,50 @@ export async function runOnce<E extends SettingsDeclaration>(
               continue;
             }
           } else if (record.operation === "remake") {
-            await invoke(change, "remake", () => callRemake(change));
+            let sending = change;
+            if (change.kind !== "trashed" && change.kind !== "purged") {
+              const spec = lane(change.item.type).spec;
+              const kind = forRow(spec, live ?? change.item);
+              const heldAgreement = store.get(id);
+              if (heldAgreement !== undefined) {
+                const status = replayedStatus(
+                  kind,
+                  change.item,
+                  live,
+                  heldAgreement,
+                  [...change.changed],
+                );
+                sending = {
+                  ...change,
+                  item: status.item,
+                  changed: new Set(status.changed),
+                };
+              }
+            }
+            await commitReplay(sending);
+            await invoke(sending, "remake", () => callRemake(sending));
           } else {
             let sending = change;
             if (change.kind !== "trashed" && change.kind !== "purged") {
               const spec = lane(change.item.type).spec;
-              const item = live ?? change.item;
-              const kind = forRow(spec, item);
+              const kind = forRow(spec, live ?? change.item);
               const heldAgreement = store.get(id);
               if (heldAgreement !== undefined) {
-                const status = authorisedStatus(kind, item, heldAgreement, [
-                  ...change.changed,
-                ]);
-                if (status.agreement !== heldAgreement)
-                  store.set(id, status.agreement);
-                sending = { ...change, changed: new Set(status.changed) };
+                const status = replayedStatus(
+                  kind,
+                  change.item,
+                  live,
+                  heldAgreement,
+                  [...change.changed],
+                );
+                sending = {
+                  ...change,
+                  item: status.item,
+                  changed: new Set(status.changed),
+                };
               }
             }
+            await commitReplay(sending);
             await invoke(
               sending,
               "change",
@@ -4316,18 +4496,23 @@ export async function runOnce<E extends SettingsDeclaration>(
               placing.has(type),
             ),
           );
-          const restoring = authorisedStatus(
-            kind,
-            item,
+          const edited = changedInMarfa(
             agreement,
-            changedInMarfa(
-              agreement,
-              watchedFields(kind).filter(
-                (field) => !mirrors(kind, field, item.properties),
-              ),
-              item.properties,
+            watchedFields(kind).filter(
+              (field) => !mirrors(kind, field, item.properties),
             ),
+            item.properties,
           );
+          // A new vendor row does not hold the completion the row already
+          // agreed. Offer that word, and let the status check drop it when
+          // the mapping does not authorise sending it.
+          const statusName = kind.fieldMap?.statusField() ?? "status";
+          const candidate =
+            !edited.includes(statusName) &&
+            typeof item.properties[statusName] === "string"
+              ? [...edited, statusName]
+              : edited;
+          const restoring = authorisedStatus(kind, item, agreement, candidate);
           if (restoring.agreement !== agreement) {
             agreement = restoring.agreement;
             store.set(id, agreement);
