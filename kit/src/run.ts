@@ -48,6 +48,7 @@ import {
   type Cause,
   type Edge,
   type Marfa,
+  type Version,
 } from "./marfa.js";
 import {
   carriable,
@@ -686,17 +687,30 @@ function replayedStatus(
   return { ...change, item: { ...change.item, properties }, changed };
 }
 
-/** The row's versions on the kind's own type, newest first, or none
- *  where it was never there. */
-async function ownVersions(
-  marfa: Marfa,
-  id: string,
-  own: string,
-): Promise<Record<string, unknown>[]> {
-  return [...(await marfa.versions(id))]
-    .filter((version) => version.type === own)
-    .sort((a, b) => b.version - a.version)
-    .map((version) => version.properties);
+/** A snapshot records when that version was left. Consecutive versions
+ * bracket the saved agreement even when older history has been thinned. */
+function statusAtAgreement(
+  versions: readonly Version[],
+  row: Item,
+  field: string,
+  savedAt: string | undefined,
+): string | null | undefined {
+  if (savedAt === undefined) return undefined;
+  const at = Date.parse(savedAt);
+  const index = versions.findIndex((one) => Date.parse(one.created_at) > at);
+  const snapshot = versions[index];
+  if (snapshot?.type !== row.type) return undefined;
+  const previous = versions[index - 1];
+  if (snapshot.version !== 1 && previous?.version !== snapshot.version - 1)
+    return undefined;
+  if (snapshot.version === 1 && Date.parse(row.created_at) > at)
+    return undefined;
+  const literal = snapshot.properties[field];
+  return typeof literal === "string"
+    ? literal
+    : literal == null
+      ? null
+      : undefined;
 }
 
 /** How the kit read a kind's rows on a type it mapped them onto before: the
@@ -1103,7 +1117,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const reading = back
           ? await formerReading(setup, kept, kind, former)
           : undefined;
-        await store.fetch(rows.map((row) => row.id));
+        const savedAt = new Map<string, string>();
+        await store.fetch(
+          rows.map((row) => row.id),
+          savedAt,
+        );
         const destination = await marfa.resolvedType(planned.target);
         const pairedTarget =
           planned.fields === undefined
@@ -1152,7 +1170,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
-          let stored = store.get(row.id);
+          const stored = store.get(row.id);
           const liveStatus =
             sourceField === undefined ? undefined : row.properties[sourceField];
           const live =
@@ -1161,45 +1179,60 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               : liveStatus == null
                 ? null
                 : undefined;
+          let current = stored?.paired;
+          let history: Version[] = [];
+          if (
+            back ||
+            (stored !== undefined &&
+              current === undefined &&
+              unprojected &&
+              sourceField !== undefined)
+          ) {
+            try {
+              history = await marfa.versions(row.id);
+            } catch (error) {
+              leave(row, error);
+              continue;
+            }
+          }
           if (
             stored !== undefined &&
-            stored.paired === undefined &&
+            current === undefined &&
             (unprojected ||
               reading?.fields?.targetStatusField() !== undefined) &&
             live !== undefined &&
-            statusName !== undefined
+            statusName !== undefined &&
+            sourceField !== undefined
           ) {
             ownWords ??= new Map(
               planned.ownStatus?.words.map(({ value }) => [mark(value), value]),
             );
-            stored = {
-              ...stored,
-              paired: statusBeforeMove(
-                stored,
-                statusName,
-                row.type,
-                live,
-                ownWords,
-                reading?.fields,
-              ),
-            };
-            store.set(row.id, stored);
+            current = statusBeforeMove(
+              stored,
+              statusName,
+              row.type,
+              live,
+              ownWords,
+              reading?.fields,
+              statusAtAgreement(history, row, sourceField, savedAt.get(row.id)),
+            );
           }
           if (
-            stored?.paired?.type === row.type &&
+            stored !== undefined &&
+            current?.type === row.type &&
             live !== undefined &&
             sourceField !== undefined
           ) {
-            const current = stored.paired;
-            if (live === current.base && current.choice !== undefined) {
-              const cleared = { ...current };
-              Reflect.deleteProperty(cleared, "choice");
-              store.set(row.id, { ...stored, paired: cleared });
-            } else if (live !== current.base) {
-              store.set(row.id, {
-                ...stored,
-                paired: { ...current, row: live, choice: live },
-              });
+            const choice = live === current.base ? undefined : live;
+            if (
+              current !== stored.paired ||
+              current.row !== live ||
+              current.choice !== choice
+            ) {
+              const paired = { ...current, row: live };
+              if (choice === undefined) delete paired.choice;
+              else paired.choice = choice;
+              store.set(row.id, { ...stored, paired });
             }
           }
           const agreed = store.get(row.id);
@@ -1245,7 +1278,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             continue;
           }
           try {
-            const versions = await ownVersions(marfa, row.id, planned.own);
+            const versions = history
+              .filter((one) => one.type === planned.own)
+              .reverse()
+              .map((one) => one.properties);
             if (versions.length === 0) {
               left = true;
               unfinished.push(

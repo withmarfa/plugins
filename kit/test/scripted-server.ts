@@ -2376,7 +2376,12 @@ export class ScriptedServer {
           properties: snapshot.properties,
           created_at: snapshot.created_at,
         }));
-        send(200, { data, next_cursor: null });
+        const from = Number(url.searchParams.get("cursor") ?? "0");
+        const limit = Number(url.searchParams.get("limit") ?? "50");
+        send(200, {
+          data: data.slice(from, from + limit),
+          next_cursor: from + limit < data.length ? String(from + limit) : null,
+        });
         return;
       }
       if (method === "PATCH" && parts.length === 2) {

@@ -25,7 +25,7 @@ export type InboundDeliveryRow = Omit<
 > & { headers: string[][] };
 export type InboundEndpoint = components["schemas"]["InboundEndpoint"];
 export type InboundOutcome = NonNullable<InboundDeliveryRow["outcome"]>;
-type Version = components["schemas"]["Version"];
+export type Version = components["schemas"]["Version"];
 export type Key = components["schemas"]["ApiKey"];
 export type Control = components["schemas"]["PluginConnectorControl"];
 export type Preview = components["schemas"]["ConnectorPreview"];
@@ -1313,17 +1313,31 @@ export class Marfa {
   }
 
   async versions(id: string): Promise<Version[]> {
-    const { data, error, response } = await this.client.GET(
-      "/items/{id}/versions",
-      { params: { path: { id } } },
-    );
-    if (data === undefined) throw refusal(response, error);
+    const walk = pages(async (cursor) => {
+      const { data, error, response } = await this.client.GET(
+        "/items/{id}/versions",
+        {
+          params: {
+            path: { id },
+            query: { limit: 200, ...(cursor !== undefined && { cursor }) },
+          },
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      return data;
+    });
     const types = this.types;
-    if (types === undefined) return data.data;
-    return data.data.map((version) => ({
-      ...version,
-      properties: types.view(id, version.properties),
-    }));
+    const versions: Version[] = [];
+    for await (const version of walk)
+      versions.push(
+        types === undefined
+          ? version
+          : {
+              ...version,
+              properties: types.view(id, version.properties),
+            },
+      );
+    return versions;
   }
 
   async merge(
@@ -1596,7 +1610,7 @@ export class Marfa {
   async lookupAgreements(
     id: string,
     itemIds: readonly string[],
-  ): Promise<{ item_id: string; record: unknown }[]> {
+  ): Promise<{ item_id: string; record: unknown; updated_at: string }[]> {
     const { data, error, response } = await this.client.POST(
       "/connectors/{id}/agreements/lookup",
       { params: { path: { id } }, body: { item_ids: [...itemIds] } },

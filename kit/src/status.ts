@@ -293,8 +293,8 @@ export function narrowStatus(input: {
   return { changed, agreement };
 }
 
-/** Only an unambiguous mark identifies a word. A change in the local
- *  projection still proves the owner edited the physical literal. */
+/** Marks describe the projection. A matching physical snapshot can also
+ * establish an empty field or distinguish two words with the same mark. */
 export function statusBeforeMove(
   agreement: Agreement,
   field: string,
@@ -302,6 +302,7 @@ export function statusBeforeMove(
   live: string | null,
   words: ReadonlyMap<string, string>,
   map: StatusMap | undefined,
+  historical: string | null | undefined,
 ): PairedStatus {
   const local = agreement.marfa[field];
   const vendor = agreement.vendor[field];
@@ -313,19 +314,20 @@ export function statusBeforeMove(
     if (value == null) return undefined;
     return map === undefined || map.exactLiteral(value) ? value : undefined;
   };
-  const projection =
-    live === null || map === undefined ? live : map.wordBack(live);
+  const projection = (literal: string | null) => {
+    if (literal === null) return "";
+    const value = map === undefined ? literal : map.wordBack(literal);
+    return value === undefined ? undefined : mark(value);
+  };
+  const baseline =
+    historical !== undefined && projection(historical) === (local ?? "")
+      ? historical
+      : word(local);
   const changed =
-    local !== undefined &&
-    projection !== undefined &&
-    mark(projection) !== local;
-  return pairedOf(
-    word(vendor),
-    live,
-    type,
-    changed ? word(local) : live,
-    changed ? live : undefined,
-  );
+    baseline !== undefined
+      ? live !== baseline
+      : local !== undefined && projection(live) !== local;
+  return pairedOf(word(vendor), live, type, changed ? baseline : live);
 }
 
 /** Whether a move would erase a proven choice the destination cannot hold. */

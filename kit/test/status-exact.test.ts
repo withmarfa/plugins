@@ -1406,27 +1406,27 @@ describe("status observations across writes and mapping changes", () => {
   });
 });
 
-describe("rewrites of agreements that hold only marks", () => {
-  function keepOnlyMarks(
-    row: ReturnType<typeof harness.server.row>,
-    vendorStatus?: string,
-  ): void {
-    const record = harness.agreement(row.id);
-    if (record === undefined) throw new Error("expected an existing agreement");
-    Reflect.deleteProperty(record, "paired");
-    if (vendorStatus !== undefined) {
-      record["vendor"] = {
-        ...(record["vendor"] as Record<string, string>),
-        status: mark(vendorStatus),
-      };
-    }
-    harness.server.agreements.set(row.id, {
-      waiting: false,
-      updated_at: row.updated_at,
-      record,
-    });
+function keepOnlyMarks(
+  row: ReturnType<typeof harness.server.row>,
+  vendorStatus?: string,
+): void {
+  const record = harness.agreement(row.id);
+  if (record === undefined) throw new Error("expected an existing agreement");
+  Reflect.deleteProperty(record, "paired");
+  if (vendorStatus !== undefined) {
+    record["vendor"] = {
+      ...(record["vendor"] as Record<string, string>),
+      status: mark(vendorStatus),
+    };
   }
+  harness.server.agreements.set(row.id, {
+    waiting: false,
+    updated_at: row.updated_at,
+    record,
+  });
+}
 
+describe("rewrites of agreements that hold only marks", () => {
   it.each(["done", null])(
     "carries the owner's mapped edit to %s once when moving back",
     async (status) => {
@@ -1793,4 +1793,170 @@ describe("the cost of an exact status", () => {
     }
     expect(reads).toBe(initialReads);
   });
+});
+
+describe.each(["paired", "marks only"])(
+  "returning a row with %s",
+  (agreement) => {
+    async function mapped(
+      own: TypeDefinition,
+      there: TypeDefinition,
+      status?: string,
+    ) {
+      use(own, there);
+      const given = held(own, [entry(status)]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const id = harness.server.row("a:1").id;
+      given.entries = [];
+      mapFields(plain);
+      rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+      expect(await quiet(given)).toBe(0);
+      const row = harness.server.byId(id);
+      if (agreement === "marks only") keepOnlyMarks(row);
+      return { given, id };
+    }
+
+    it("sends an exact edit made from an empty mapped status once", async () => {
+      const { given, id } = await mapped(identityOwn, identityTarget);
+      expect(harness.server.byId(id).properties["status"]).toBeUndefined();
+      harness.server.edit(id, { status: "done" });
+      mapBack(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("done");
+      expect(sent(given)).toEqual([["status"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBe("done");
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([]);
+    });
+
+    it("holds a return that cannot represent the owner's new status group", async () => {
+      const { given, id } = await mapped(collapseOwn, collapseTarget, "open");
+      expect(harness.server.byId(id).properties["status"]).toBe("not_started");
+      harness.server.edit(id, { status: "canceled" });
+      mapBack(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("canceled");
+      expect(harness.server.byId(id).type).toBe(collapseTarget.id);
+      expect(sent(given)).toEqual([]);
+      expect(harness.server.rewritesDone).not.toContain(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("canceled");
+      expect(sent(given)).toEqual([]);
+    });
+
+    it("finds the empty mapped status after more than one page of item history", async () => {
+      const { given, id } = await mapped(identityOwn, identityTarget);
+      for (let version = 0; version < 201; version++)
+        harness.server.edit(id, { title: String(version) });
+      harness.server.edit(id, { title: base.title });
+      if (agreement === "marks only") keepOnlyMarks(harness.server.byId(id));
+      harness.server.edit(id, { status: "done" });
+      mapBack(2);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.byId(id).properties["status"]).toBe("done");
+      expect(sent(given)).toEqual([["status"]]);
+    });
+
+    it.each([
+      {
+        mapping: "identity",
+        initial: undefined,
+        edit: undefined,
+        expected: undefined,
+        held: false,
+        writes: 0,
+      },
+      {
+        mapping: "identity",
+        initial: "done",
+        edit: undefined,
+        expected: "done",
+        held: false,
+        writes: 0,
+      },
+      {
+        mapping: "identity",
+        initial: "doing",
+        edit: "done",
+        expected: "done",
+        held: false,
+        writes: 1,
+      },
+      {
+        mapping: "identity",
+        initial: "done",
+        edit: null,
+        expected: undefined,
+        held: false,
+        writes: 1,
+      },
+      {
+        mapping: "collapse",
+        initial: "waiting",
+        edit: undefined,
+        expected: "waiting",
+        held: false,
+        writes: 0,
+      },
+      {
+        mapping: "collapse",
+        initial: "open",
+        edit: "backlog",
+        expected: "backlog",
+        held: true,
+        writes: 0,
+      },
+      {
+        mapping: "collapse",
+        initial: "open",
+        edit: null,
+        expected: undefined,
+        held: false,
+        writes: 1,
+      },
+    ])(
+      "returns a $mapping mapping from $initial after edit $edit",
+      async (one) => {
+        const own = one.mapping === "identity" ? identityOwn : collapseOwn;
+        const there =
+          one.mapping === "identity" ? identityTarget : collapseTarget;
+        const { given, id } = await mapped(own, there, one.initial);
+        if (one.edit === null) {
+          const properties = { ...harness.server.byId(id).properties };
+          delete properties["status"];
+          harness.server.rewrite("a:1", properties);
+        } else if (one.edit !== undefined)
+          harness.server.edit(id, { status: one.edit });
+        mapBack(2);
+        expect(await quiet(given)).toBe(0);
+        const row = harness.server.byId(id);
+        expect(row.type).toBe(one.held ? there.id : own.id);
+        expect(row.properties["status"]).toBe(one.expected);
+        expect(sent(given)).toEqual(one.writes ? [["status"]] : []);
+        expect(await quiet(given)).toBe(0);
+        expect(sent(given)).toEqual([]);
+      },
+    );
+  },
+);
+
+it("does not infer a vendor clear or an edit from missing status marks alone", async () => {
+  use(identityOwn, identityTarget);
+  const given = held(identityOwn, [entry("done")]);
+  expect(await harness.twoWay(given)).toBe(0);
+  const id = harness.server.row("a:1").id;
+  given.entries = [];
+  mapFields(plain);
+  rewrite(1, 1, "2026-11-22T00:00:00.000Z");
+  expect(await quiet(given)).toBe(0);
+  keepOnlyMarks(harness.server.byId(id));
+  const agreement = harness.server.agreements.get(id);
+  if (!agreement) throw new Error("expected a row agreement");
+  for (const side of ["marfa", "vendor"])
+    delete (agreement.record[side] as Record<string, string>)["status"];
+  mapBack(2);
+  expect(await quiet(given)).toBe(0);
+  expect(harness.server.byId(id).properties["status"]).toBe("done");
+  expect(paired(id)?.vendor).toBeUndefined();
+  expect(sent(given)).toEqual([]);
 });
