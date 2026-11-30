@@ -930,8 +930,15 @@ async function insertOnce(
   const body = { ...making.body, status };
   const { eventId, calendarId } = making;
   let token = held.token;
+  let inserted = making.body;
   const prepare = async (patch?: Making["patch"]): Promise<void> => {
-    const request = { calendarId, eventId, body, ...(patch && { patch }) };
+    if (patch === undefined) inserted = body;
+    const request = {
+      calendarId,
+      eventId,
+      body: inserted,
+      ...(patch && { patch }),
+    };
     if (
       patch === undefined &&
       making.patch === undefined &&
@@ -979,15 +986,20 @@ async function insertOnce(
   }
   const cancelled = found === "gone" || found["status"] === "cancelled";
   const etag = found === "gone" ? undefined : text(found, "etag");
+  const before =
+    found === "gone" ? undefined : (text(found, "status") ?? "confirmed");
   if (found !== "gone") {
-    const current = heldValue(found, "status");
-    const priorPatchUnapplied =
-      etag !== undefined && etag === making.patch?.etag;
+    // A 412 ruled out the patch. A lost answer leaves its outcome open,
+    // unless the event still has the exact version the patch was sent against.
+    const refusedAt = making.patch?.refusedAtStatus;
+    const mayUpdate =
+      refusedAt !== undefined
+        ? before === refusedAt
+        : before === (making.patch?.fields["status"] ?? inserted["status"]) ||
+          (etag !== undefined && etag === making.patch?.etag);
     if (
       !cancelled &&
-      (!changed.has("status") ||
-        current === status ||
-        (current !== making.body["status"] && !priorPatchUnapplied))
+      (!changed.has("status") || before === status || !mayUpdate)
     ) {
       return recovered(found);
     }
@@ -997,9 +1009,22 @@ async function insertOnce(
     if (reason !== undefined) throw decline(item, reason);
   }
   const fields = cancelled ? body : { status };
-  await prepare({ fields, etag: etag ?? null });
-  const made = await session.api.patch(calendarId, eventId, fields, etag);
-  return recovered(made);
+  const patch = { fields, etag: etag ?? null };
+  await prepare(patch);
+  try {
+    return recovered(
+      await session.api.patch(calendarId, eventId, fields, etag),
+    );
+  } catch (error) {
+    if (
+      error instanceof GoogleError &&
+      error.status === 412 &&
+      before !== undefined
+    ) {
+      await prepare({ ...patch, refusedAtStatus: before });
+    }
+    throw error;
+  }
 }
 
 function startParam(one: Cancellation): string {

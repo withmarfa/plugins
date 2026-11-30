@@ -129,6 +129,8 @@ export interface Making {
   readonly patch?: {
     readonly fields: Readonly<Record<string, JsonValue>>;
     readonly etag: string | null;
+    /** The status read before a patch Google explicitly refused with 412. */
+    readonly refusedAtStatus?: string;
   };
 }
 

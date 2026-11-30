@@ -56,6 +56,8 @@ const horizonYears = 5;
 interface Progress {
   token?: string;
   shape: string;
+  /** Events the listing passed while an outbound write held their rows. */
+  deferred?: string[];
 }
 
 type Calendars = Record<string, Progress>;
@@ -65,10 +67,15 @@ function progressOf(value: unknown): Calendars {
   if (!isJson(value)) return out;
   for (const [id, one] of Object.entries(value)) {
     if (!isJson(one) || typeof one["shape"] !== "string") continue;
-    out[id] =
-      typeof one["token"] === "string"
-        ? { token: one["token"], shape: one["shape"] }
-        : { shape: one["shape"] };
+    out[id] = {
+      shape: one["shape"],
+      ...(typeof one["token"] === "string" && { token: one["token"] }),
+      ...(Array.isArray(one["deferred"]) && {
+        deferred: one["deferred"].filter(
+          (id): id is string => typeof id === "string",
+        ),
+      }),
+    };
   }
   return out;
 }
@@ -419,6 +426,18 @@ async function syncCalendar(
       } else items.push(found);
     }
   }
+  // A sync token can advance past a pending write. Once its row is linked,
+  // fetch the event even if Google has made no further changes.
+  const deferred = new Set(kept?.deferred);
+  for (const id of deferred) {
+    if (waiting.has(id)) continue;
+    deferred.delete(id);
+    if (asked.has(id)) continue;
+    asked.add(id);
+    const found = await api.event(calendar.id, id);
+    if (found === "gone") gone.add(linkOf(calendar.id, id));
+    else items.push(found);
+  }
   // A sync token never lists again an event whose row Marfa refused, so once
   // its retry is due, the event is asked for.
   for (const { record, due } of scoped.refusals.pending()) {
@@ -458,16 +477,13 @@ async function syncCalendar(
       `${String(plan.skipped.length)} event${plan.skipped.length === 1 ? "" : "s"} of ${calendar.title} could not be read, such as ${plan.skipped.slice(0, 3).join(", ")}, so the calendar is read whole again on the next run.`,
     );
   }
-  const complete = plan.skipped.length === 0 && answer.syncToken !== undefined;
-  await save(
-    scoped,
-    context,
-    calendar.id,
-    calendar.title,
-    complete && answer.syncToken !== undefined
-      ? { token: answer.syncToken, shape }
-      : { shape },
-  );
+  for (const id of waiting) if (asked.has(id)) deferred.add(id);
+  await save(scoped, context, calendar.id, calendar.title, {
+    shape,
+    ...(plan.skipped.length === 0 &&
+      answer.syncToken !== undefined && { token: answer.syncToken }),
+    ...(deferred.size > 0 && { deferred: [...deferred] }),
+  });
 }
 
 /** The active rows Marfa holds under these links, by link. */
