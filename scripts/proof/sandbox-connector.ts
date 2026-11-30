@@ -41,9 +41,29 @@ export const connector = defineConnector({
     const mode = process.env["PROOF_SANDBOX"];
     if (mode !== "fixture") return;
     context.log.condition(fixtureKey(), "");
-    const saved = await context
-      .forScope("vendor")
-      .state.checkpoint("n", { n: 1 });
+    const { state } = context.forScope("vendor");
+    const saved = await state
+      .checkpoint("n", { n: 1 })
+      .catch(async (error: unknown) => {
+        if (
+          !(error instanceof Error) ||
+          !error.message.includes("invalid state acknowledgment")
+        )
+          throw error;
+        try {
+          await context.forScope("next").state.checkpoint("next", 2);
+        } catch (next) {
+          if (
+            !(next instanceof Error) ||
+            !next.message.includes("state acknowledgment was lost")
+          )
+            throw next;
+          throw new Error(`${error.message}; next checkpoint fenced`, {
+            cause: next,
+          });
+        }
+        throw new Error("the next checkpoint escaped the fence");
+      });
     if (!saved.committed) {
       throw new Error(`the checkpoint was not committed: ${saved.reason}`);
     }

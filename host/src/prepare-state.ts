@@ -26,6 +26,14 @@ export interface Published {
  * it, is released. The caller still starts the connector.
  */
 export async function publishProblems(input: PublishInput): Promise<Published> {
+  try {
+    return await publish(input);
+  } catch {
+    return { wrote: false, reason: "Marfa did not answer" };
+  }
+}
+
+async function publish(input: PublishInput): Promise<Published> {
   const client = createClient({
     baseUrl: input.origin,
     credential: input.key,
@@ -44,7 +52,10 @@ export async function publishProblems(input: PublishInput): Promise<Published> {
       signal: timeout(),
     });
     if (registered.data === undefined) {
-      return { wrote: false, reason: refusal(registered.error, registered.response) };
+      return {
+        wrote: false,
+        reason: refusal(registered.error, registered.response),
+      };
     }
     id = registered.data.id;
   }
@@ -99,8 +110,7 @@ export async function publishProblems(input: PublishInput): Promise<Published> {
 
 function refusal(error: unknown, response: Response): string {
   const body = error as
-    | { code?: unknown; error?: { code?: unknown } }
-    | undefined;
+    { code?: unknown; error?: { code?: unknown } } | undefined;
   const nested = body?.error?.code;
   const flat = body?.code;
   const code =

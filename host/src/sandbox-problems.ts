@@ -34,51 +34,29 @@ export function problemsForWire(
 ): Record<string, string> {
   if (warning === undefined) {
     if (!Object.hasOwn(sent, sandboxKey)) return sent;
-    const cleared: Record<string, string> = {};
-    for (const [key, value] of Object.entries(sent)) {
-      if (key !== sandboxKey) cleared[key] = value;
-    }
-    return cleared;
+    return Object.fromEntries(
+      Object.entries(sent).filter(([key]) => key !== sandboxKey),
+    );
   }
   if (sent[sandboxKey] === warning && fitsProblems(sent)) return sent;
-  let wire: Record<string, string> = {};
-  let placed = false;
-  for (const [key, value] of Object.entries(sent)) {
-    if (key === sandboxKey) {
-      wire[sandboxKey] = warning;
-      placed = true;
-    } else wire[key] = value;
-  }
-  if (!placed) wire[sandboxKey] = warning;
-  while (!fitsProblems(wire)) {
-    const keys = Object.keys(wire);
-    let victim: string | undefined;
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
-      const key = keys[index];
-      if (key !== undefined && key !== sandboxKey) {
-        victim = key;
-        break;
-      }
-    }
-    if (victim === undefined) break;
-    const next: Record<string, string> = {};
-    for (const [key, value] of Object.entries(wire)) {
-      if (key !== victim) next[key] = value;
-    }
-    wire = next;
+  const wire: Record<string, string> = { ...sent, [sandboxKey]: warning };
+  const keys = Object.keys(wire).filter((key) => key !== sandboxKey);
+  let bytes = problemsBytes(wire);
+  while (keys.length >= maxProblems || bytes > maxProblemsBytes) {
+    const key = keys.pop();
+    if (key === undefined) break;
+    // The warning always remains, so each removal also removes one comma.
+    bytes -= Buffer.byteLength(JSON.stringify([key, wire[key]])) - 1;
+    Reflect.deleteProperty(wire, key);
   }
   return wire;
 }
 
 /** A JSON object whose every value is a string, or nothing. */
 export function stringMap(value: unknown): Record<string, string> | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
     return undefined;
-  }
-  const map: Record<string, string> = {};
-  for (const [key, held] of Object.entries(value)) {
-    if (typeof held !== "string") return undefined;
-    map[key] = held;
-  }
-  return map;
+  if (!Object.values(value).every((item: unknown) => typeof item === "string"))
+    return undefined;
+  return value as Record<string, string>;
 }

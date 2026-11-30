@@ -3,9 +3,11 @@
  * server. The connector is an old bundle: the kit does not raise
  * `host.sandbox`, and the prelude keeps the warning on the wire.
  */
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import {
   createServer,
+  request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
@@ -65,8 +67,8 @@ class Running {
     return this.ended;
   }
 
-  kill(): void {
-    this.launched.kill("SIGTERM");
+  kill(signal: NodeJS.Signals = "SIGTERM"): void {
+    this.launched.kill(signal);
   }
 
   done(): Promise<void> {
@@ -80,12 +82,13 @@ function nodeLaunch(launch: string): boolean {
 
 async function until(
   ready: () => Promise<boolean> | boolean,
-  why: string,
+  why: string | (() => string),
 ): Promise<void> {
   const deadline = Date.now() + 120_000;
   for (;;) {
     if (await ready()) return;
-    if (Date.now() >= deadline) throw new Error(why);
+    if (Date.now() >= deadline)
+      throw new Error(typeof why === "string" ? why : why());
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
 }
@@ -183,10 +186,14 @@ async function stop(
   keyId: string,
 ): Promise<void> {
   running.kill();
-  await Promise.race([
-    running.done(),
-    new Promise((resolve) => setTimeout(resolve, 20_000)),
-  ]);
+  const timer = setTimeout(() => {
+    running.kill("SIGKILL");
+  }, 20_000);
+  try {
+    await running.done();
+  } finally {
+    clearTimeout(timer);
+  }
   await holdFree(manager, keyId);
 }
 
@@ -220,19 +227,24 @@ async function succeeded(
   manager: MarfaClient,
   keyId: string,
   running: Running,
+  previousRunId: string | undefined,
 ): Promise<void> {
-  await until(async () => {
-    if (running.finished()) {
-      throw new Error(`the connector exited:\n${running.log}`);
-    }
-    const found = await registration(manager, keyId);
-    if (found.last_run?.outcome === "failed") {
-      throw new Error(
-        `the run failed: ${found.last_run.error ?? ""}\n${running.log}`,
-      );
-    }
-    return found.last_run?.outcome === "succeeded";
-  }, `the run did not succeed:\n${running.log}`);
+  await until(
+    async () => {
+      if (running.finished()) {
+        throw new Error(`the connector exited:\n${running.log}`);
+      }
+      const found = await registration(manager, keyId);
+      if (found.last_run?.id === previousRunId) return false;
+      if (found.last_run?.outcome === "failed") {
+        throw new Error(
+          `the run failed: ${found.last_run.error ?? ""}\n${running.log}`,
+        );
+      }
+      return found.last_run?.outcome === "succeeded";
+    },
+    () => `the run did not succeed:\n${running.log}`,
+  );
 }
 
 function readBody(req: IncomingMessage): Promise<Buffer> {
@@ -254,7 +266,7 @@ async function startProxy(
   let puts = 0;
   const server = createServer((req, res) => {
     void forwarded(req, res).catch((error: unknown) => {
-      if (res.headersSent) return;
+      if (res.destroyed || res.headersSent) return;
       res.writeHead(502);
       res.end(error instanceof Error ? error.message : String(error));
     });
@@ -264,52 +276,36 @@ async function startProxy(
     req: IncomingMessage,
     res: ServerResponse,
   ): Promise<void> {
-    const url = new URL(req.url ?? "/", target);
-    const method = req.method ?? "GET";
-    const body = await readBody(req);
-    if (method === "PUT" && statePath.test(url.pathname)) puts += 1;
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(req.headers)) {
-      if (value === undefined) continue;
-      if (
-        name === "host" ||
-        name === "connection" ||
-        name === "content-length" ||
-        name === "transfer-encoding"
-      ) {
-        continue;
-      }
-      headers.set(name, Array.isArray(value) ? value.join(", ") : value);
-    }
-    const upstream = await fetch(url, {
-      method,
-      headers,
-      ...(body.length > 0 && method !== "GET" && method !== "HEAD"
-        ? { body }
-        : {}),
+    const path = req.url ?? "/";
+    const statePut = req.method === "PUT" && statePath.test(path);
+    if (statePut) puts += 1;
+    const upstream = httpRequest(target, {
+      method: req.method,
+      path,
+      headers: {
+        ...req.headers,
+        host: new URL(target).host,
+        "accept-encoding": "identity",
+      },
     });
-    let out: Uint8Array = new Uint8Array(await upstream.arrayBuffer());
-    if (
-      method === "PUT" &&
-      statePath.test(url.pathname) &&
-      upstream.status === 200
-    ) {
-      out = rewrite(out, echo);
+    res.once("close", () => upstream.destroy());
+    const answered = once(upstream, "response") as Promise<[IncomingMessage]>;
+    req.pipe(upstream);
+    const [response] = await answered;
+    const status = response.statusCode ?? 502;
+    if (!statePut || status !== 200) {
+      res.writeHead(status, response.headers);
+      response.pipe(res);
+      return;
     }
-    const responseHeaders: Record<string, string> = {};
-    upstream.headers.forEach((value, name) => {
-      if (
-        name === "content-length" ||
-        name === "content-encoding" ||
-        name === "transfer-encoding"
-      ) {
-        return;
-      }
-      responseHeaders[name] = value;
-    });
-    responseHeaders["content-length"] = String(out.length);
-    res.writeHead(upstream.status, responseHeaders);
-    res.end(out);
+    const body = rewrite(await readBody(response), echo);
+    const headers = {
+      ...response.headers,
+      "content-length": String(body.length),
+    };
+    delete headers["transfer-encoding"];
+    res.writeHead(status, headers);
+    res.end(body);
   }
 
   await new Promise<void>((resolve) => {
@@ -423,7 +419,7 @@ export async function proveSandbox(
           if (!launchedAsNode) {
             throw new Error(`launch was ${running.launch}`);
           }
-          await succeeded(manager, key.id, running);
+          await succeeded(manager, key.id, running, undefined);
           const problems = await snapshot(own, id);
           if (
             problems[sandboxKey] !== sandboxWarning ||
@@ -454,12 +450,13 @@ export async function proveSandbox(
           id,
           Object.fromEntries(planted.map((name) => [name, "full"])),
         );
+        const previous = (await registration(manager, key.id)).last_run?.id;
         const running = await launchOld("journal", url, bundle, key.key);
         try {
           if (!nodeLaunch(running.launch)) {
             throw new Error(`launch was ${running.launch}`);
           }
-          await succeeded(manager, key.id, running);
+          await succeeded(manager, key.id, running, previous);
           const problems = await snapshot(own, id);
           const names = Object.keys(problems);
           const kept = names.filter((name) => name.startsWith(journal));
@@ -512,9 +509,10 @@ export async function proveSandbox(
             `before the run: ${String(Object.keys(before).length)} problems`,
           );
         }
+        const previous = (await registration(manager, key.id)).last_run?.id;
         const running = await launchOld("fixture", url, bundle, key.key);
         try {
-          await succeeded(manager, key.id, running);
+          await succeeded(manager, key.id, running, previous);
           const problems = await snapshot(own, id);
           if (
             Object.keys(problems).join() !== sandboxKey ||
@@ -545,8 +543,17 @@ export async function proveSandbox(
         );
         try {
           await until(
-            () => running.log.includes(invalidAck),
-            `the checkpoint did not fail:\n${running.log}`,
+            () => {
+              if (running.finished())
+                throw new Error(
+                  `connector exited: ${running.log.slice(-2000)}`,
+                );
+              return running.log.includes(
+                `${invalidAck}; next checkpoint fenced`,
+              );
+            },
+            () =>
+              `the checkpoint did not fail (${String(proxy.puts())} puts):\n${running.log.slice(-2000)}`,
           );
           if (running.finished() || proxy.puts() !== 1) {
             throw new Error(

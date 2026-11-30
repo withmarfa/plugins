@@ -645,7 +645,8 @@ export class Supervisor {
       slot.mintFor3 = false;
       this.log(`${plugin}: minted its key, since ${cause}`);
     }
-    if (this.stopping || slot.removed || key === undefined) return;
+    const cancelled = (): boolean => this.stopping || slot.removed;
+    if (cancelled() || key === undefined) return;
     if (this.options.sandbox !== undefined) {
       await this.options.sandbox.mode();
       const published = await this.options.sandbox.publish({
@@ -660,6 +661,7 @@ export class Supervisor {
         );
       }
     }
+    if (cancelled()) return;
     const child = this.options.spawn(
       plugin,
       file,

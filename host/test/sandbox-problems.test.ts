@@ -25,9 +25,9 @@ describe("the sandbox warning in a problems map", () => {
       524_456,
     );
     expect(fitsProblems(fixture)).toBe(true);
-    expect(
-      fitsProblems({ ...fixture, [sandboxKey]: sandboxWarning }),
-    ).toBe(false);
+    expect(fitsProblems({ ...fixture, [sandboxKey]: sandboxWarning })).toBe(
+      false,
+    );
   });
 
   it("drops the one-key fixture from the end and keeps the warning alone", () => {

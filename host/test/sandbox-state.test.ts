@@ -118,6 +118,16 @@ const base = {
 };
 
 describe("publishing the sandbox problem before a start", () => {
+  it("lets the connector start when registration gets no response", async () => {
+    const result = await publishProblems({
+      ...base,
+      registrationId: null,
+      warning: sandboxWarning,
+      send: () => Promise.reject(new TypeError("connection closed")),
+    });
+    expect(result).toEqual({ wrote: false, reason: "Marfa did not answer" });
+  });
+
   it("stores the warning and releases the hold", async () => {
     const server = marfa({ kept: "yes" });
     const published = await publishProblems({
