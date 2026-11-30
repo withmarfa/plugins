@@ -170,6 +170,7 @@ export interface ConnectorStatus {
   pid?: number;
   /** The executable the host spawned. `ps` shows the program it became. */
   launch?: string;
+  sandboxed?: boolean;
   since?: string;
   lastExit?: string;
   nextStart?: string;
@@ -861,6 +862,9 @@ export class Supervisor {
             ...(running.child.pid !== undefined && { pid: running.child.pid }),
             ...(running.child.launch !== undefined && {
               launch: running.child.launch,
+            }),
+            ...(running.child.sandboxed !== undefined && {
+              sandboxed: running.child.sandboxed,
             }),
             since: iso(running.startedOn),
           };

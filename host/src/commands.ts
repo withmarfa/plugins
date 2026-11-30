@@ -3,7 +3,6 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
-  realpathSync,
   rmdirSync,
   rmSync,
 } from "node:fs";
@@ -384,21 +383,12 @@ export function setUpdates(home: Home, on: boolean, io: Io): void {
   );
 }
 
-function fellBack(launch: string | undefined): boolean {
-  if (launch === undefined) return false;
-  try {
-    return realpathSync(launch) === realpathSync(process.execPath);
-  } catch {
-    return false;
-  }
-}
-
 function connectorLines(status: HostStatus): string[] {
   if (status.connectors.length === 0)
     return ["No connector is assigned to this host."];
   return status.connectors.flatMap((one) => [
     `${one.plugin} ${one.version}: ${one.state === "running" ? `running${one.pid === undefined ? "" : ` as process ${String(one.pid)}`} since ${one.since ?? "now"}` : one.detail}`,
-    ...(one.state === "running" && fellBack(one.launch)
+    ...(one.state === "running" && one.sandboxed === false
       ? [sandboxWarning]
       : []),
     ...(one.lastExit === undefined ? [] : [`  last exit: ${one.lastExit}`]),

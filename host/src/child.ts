@@ -54,6 +54,7 @@ export interface Child {
   readonly pid: number | undefined;
   /** The executable `spawn` was given. Absent when the host did not record one. */
   readonly launch?: string;
+  readonly sandboxed?: boolean;
   signal(signal: NodeJS.Signals): void;
   readonly exited: Promise<Exit>;
   /** The last line it wrote to standard error. */
@@ -116,7 +117,7 @@ export function spawnConnector(
     });
     return {
       pid: child.pid,
-      ...(mode !== undefined && { launch }),
+      ...(mode !== undefined && { launch, sandboxed: mode === "on" }),
       signal: (name) => {
         if (child.exitCode === null && child.signalCode === null)
           child.kill(name);

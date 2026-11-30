@@ -648,7 +648,7 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(io.lines.join("\n")).not.toContain("marfa_k1");
   });
 
-  it("prints the sandbox warning when the running connector was started as Node, and still says it is running", async () => {
+  it("shows the running host's fallback warning after the status command updates", async () => {
     const home = await linked();
     writeFileSync(
       home.status,
@@ -663,7 +663,8 @@ describe("the connector host's status, logs and uninstall", () => {
             detail: "running",
             pid: 4242,
             since: "2026-11-23T08:59:00.000Z",
-            launch: process.execPath,
+            launch: "/previous-release/lib/node",
+            sandboxed: false,
           },
           {
             plugin: "github",
@@ -673,6 +674,7 @@ describe("the connector host's status, logs and uninstall", () => {
             pid: 4243,
             since: "2026-11-23T08:59:00.000Z",
             launch: "/usr/bin/sandbox-exec",
+            sandboxed: true,
           },
         ],
       }),

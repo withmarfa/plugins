@@ -143,10 +143,14 @@ settings when the host has `OTEL_EXPORTER_OTLP_ENDPOINT` set.
 Node doesn't treat its permission model as a boundary. On macOS the host
 starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
 The connector keeps the same Node flags. It can read its own code and the
-public files Node needs to start, and it can use the network. It cannot
+public files Node needs to start. Outbound TCP and UDP can reach any
+address, including services on the same machine. The connector cannot
 signal another process or read the owner's other files. The sandbox blocks
-outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the connector
-still runs under those Node flags. The host records one problem,
+outside Unix sockets except those the macOS system resolver needs. When
+the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and loads its
+fallback prelude, `lib/fallback-prelude.mjs`. The connector continues
+under the same Node limits, with read access to that additional file.
+The host records one problem,
 `host.sandbox`, with this sentence: "This connector is running without the
 operating-system sandbox, because it could not be started on this machine.
 It still has the host's usual limits." `marfa-connector-host status` prints
