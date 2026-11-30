@@ -54,6 +54,10 @@ export interface Relinked {
 export interface Kept {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
+  /** Key ids this connector has run as, newest first. A successor recognizes
+   *  an archive its predecessor wrote when the host replaced the key before
+   *  the agreement was saved. */
+  ownKeys?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
   inbound?: PendingInbound[];
@@ -89,6 +93,15 @@ const recordBytes = 16 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** At most eight key ids, dropping anything that is not one. */
+function keyList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value
+    .filter((id): id is string => typeof id === "string" && id !== "")
+    .slice(0, 8);
+  return ids.length > 0 ? ids : undefined;
 }
 
 function keptOf(value: unknown, problems: unknown): Kept {
@@ -137,6 +150,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const outboundRetryAt = retryDeadline(kept["outboundRetryAt"]);
+  const ownKeys = keyList(kept["ownKeys"]);
   const purges = Array.isArray(kept["purges"])
     ? kept["purges"].filter(isRecord).map((purge) => purge as unknown as Purge)
     : [];
@@ -176,6 +190,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       kept["statusWriters"].every((id) => typeof id === "string") && {
         statusWriters: kept["statusWriters"],
       }),
+    ...(ownKeys !== undefined && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
@@ -283,6 +298,7 @@ export class Store {
     const state = {
       ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
       ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
+      ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
       ...(kept.outboundRetryAt !== undefined && {
         outboundRetryAt: retryDeadline(kept.outboundRetryAt),
       }),

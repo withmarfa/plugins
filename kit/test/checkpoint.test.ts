@@ -392,7 +392,11 @@ it("accepts the complete 512 KiB checkpoint envelope and blocks one byte over", 
     const a = context.forScope("A");
     // The envelope also keeps the mapping the run read.
     const overhead = Buffer.byteLength(
-      JSON.stringify({ state: { A: "" }, mapping: harness.server.mapping }),
+      JSON.stringify({
+        ownKeys: ["key-1"],
+        state: { A: "" },
+        mapping: harness.server.mapping,
+      }),
     );
     const candidate = "x".repeat(512 * 1024 - overhead);
     expect(await a.state.checkpoint("A", candidate)).toEqual({
