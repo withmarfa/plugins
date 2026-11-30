@@ -74,6 +74,19 @@ jobs:
         run: |
           if [ "${EVENT}" = push ]; then version="${TAG#v}"; else version="${REQUESTED}"; fi
           node --experimental-strip-types scripts/release/release.ts build --version "${version}" --out release-assets
+          for arch in x64 arm64; do
+            case "$arch" in
+              x64) machine='Advanced Micro Devices X86-64' ;;
+              arm64) machine=AArch64 ;;
+            esac
+            member=marfa-connector-host/lib/sandbox
+            dir="$RUNNER_TEMP/launcher-$arch"
+            mkdir "$dir"
+            tar -xzf "release-assets/marfa-connector-host-${version}-linux-$arch.tar.gz" -C "$dir" "$member"
+            test -x "$dir/$member"
+            actual=$(LC_ALL=C readelf -h "$dir/$member" | awk -F: '/Machine:/ { sub(/^ +/, "", $2); print $2 }')
+            test "$actual" = "$machine"
+          done
       - name: Prove that no plugin narrows the latest release
         run: pnpm proof --group plugins
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
