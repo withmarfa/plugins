@@ -197,7 +197,7 @@ export function settleInbound(input: {
   if (
     !take &&
     repeat &&
-    previous?.sent !== undefined &&
+    previous.sent !== undefined &&
     previous.sent !== vendorWord
   )
     next.sent = previous.sent;
