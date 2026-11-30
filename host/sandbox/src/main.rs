@@ -104,14 +104,11 @@ mod linux {
         }
         // Fork before any `Command`: that can start a thread, and a later
         // fork would copy one thread holding a lock. Pathname sockets need
-        // ABI 9. Below that, deny every Unix socket only when localhost
-        // still resolves.
+        // ABI 9. Below that, all Unix sockets must be denied, including
+        // any that an NSS module would use to resolve external names.
         let deny_unix = abi < 9;
         if deny_unix && !dns_without_unix_sockets()? {
-            return Err(
-                "a hostname lookup needs a Unix socket, and this kernel cannot restrict both kinds"
-                    .to_string(),
-            );
+            return Err("could not verify DNS with Unix sockets denied on this kernel".to_string());
         }
 
         let mut libraries = shared_objects(&node)?;
@@ -136,7 +133,7 @@ mod linux {
         if pid <= 0 {
             return Err("this process has no pid".to_string());
         }
-        install_filter(pid as u32, deny_unix, false)?;
+        install_filter(pid as u32, deny_unix)?;
         exec_argv(&argv)
     }
 
@@ -159,15 +156,79 @@ mod linux {
         Ok(abi as i32)
     }
 
-    /// Forks a child that denies `AF_UNIX` and resolves `localhost`. The
-    /// parent stays unrestricted either way.
+    fn direct_dns(nsswitch: &str, resolv: &str) -> bool {
+        // Other NSS services, actions or continuations can change which
+        // resolver is called after a miss in /etc/hosts.
+        let mut hosts = None;
+        for line in nsswitch.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.ends_with('\\') {
+                return false;
+            }
+            if let Some((key, services)) = line.split_once(':') {
+                if key.trim().eq_ignore_ascii_case("hosts") && hosts.replace(services).is_some() {
+                    return false;
+                }
+            }
+        }
+        if !hosts.is_some_and(|s| s.split_whitespace().eq(["files", "dns"])) {
+            return false;
+        }
+        let mut found = false;
+        for line in resolv.lines() {
+            let mut fields = line
+                .split(['#', ';'])
+                .next()
+                .unwrap_or("")
+                .split_whitespace();
+            if fields.next() == Some("nameserver") {
+                let Some(ip) = fields
+                    .next()
+                    .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+                else {
+                    return false;
+                };
+                if fields.next().is_some() || ip.is_unspecified() || ip.is_multicast() {
+                    return false;
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Since glibc 2.34 the files and DNS NSS services are part of libc.
+    /// Older versions may need a module outside the launcher's file rules.
+    fn builtin_nss() -> bool {
+        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        let mut parts = version
+            .to_bytes()
+            .split(|&c| c == b'.')
+            .take(2)
+            .map(|s| std::str::from_utf8(s).ok()?.parse::<u32>().ok());
+        matches!(
+            (parts.next().flatten(), parts.next().flatten()),
+            (Some(2), Some(34..)) | (Some(3..), Some(_))
+        )
+    }
+
     fn dns_without_unix_sockets() -> Result<bool, String> {
+        let (Ok(nsswitch), Ok(resolv)) = (
+            std::fs::read_to_string("/etc/nsswitch.conf"),
+            std::fs::read_to_string("/etc/resolv.conf"),
+        ) else {
+            return Ok(false);
+        };
+        if !builtin_nss() || !direct_dns(&nsswitch, &resolv) {
+            return Ok(false);
+        }
         let pid = unsafe { libc::fork() };
         if pid < 0 {
             return Err("could not check the hostname lookup".to_string());
         }
         if pid == 0 {
-            let ok = install_filter(0, true, true).is_ok() && localhost_resolves();
+            let ok = install_filter(unsafe { libc::getpid() } as u32, true).is_ok()
+                && localhost_resolves();
             unsafe { libc::_exit(if ok { 0 } else { 1 }) };
         }
         let mut status = 0;
@@ -354,8 +415,7 @@ mod linux {
         Err("could not start the connector".to_string())
     }
 
-    /// `preflight` allows every other syscall. The production filter does not.
-    fn install_filter(pid: u32, deny_unix: bool, preflight: bool) -> Result<(), String> {
+    fn install_filter(pid: u32, deny_unix: bool) -> Result<(), String> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
         // Use the same refusal for an unsupported architecture as for an unknown syscall.
@@ -365,23 +425,19 @@ mod linux {
         for number in [libc::SYS_socket, libc::SYS_socketpair] {
             program.extend(socket_family(number, deny_unix));
         }
-        if preflight {
+        for number in allowed() {
+            program.push(insn(BPF_JMP_JEQ_K, 0, 1, number));
             program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
-        } else {
-            for number in allowed() {
-                program.push(insn(BPF_JMP_JEQ_K, 0, 1, number));
-                program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
-            }
-            program.extend(self_pid_block(libc::SYS_kill, pid, false));
-            program.extend(self_pid_block(libc::SYS_tgkill, pid, false));
-            program.extend(self_pid_block(libc::SYS_prlimit64, pid, true));
-            for number in sched_calls() {
-                program.extend(self_pid_block(number as i64, pid, true));
-            }
-            program.extend(priority_block(libc::SYS_setpriority, pid));
-            program.extend(priority_block(libc::SYS_getpriority, pid));
-            program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         }
+        program.extend(self_pid_block(libc::SYS_kill, pid, false));
+        program.extend(self_pid_block(libc::SYS_tgkill, pid, false));
+        program.extend(self_pid_block(libc::SYS_prlimit64, pid, true));
+        for number in sched_calls() {
+            program.extend(self_pid_block(number as i64, pid, true));
+        }
+        program.extend(priority_block(libc::SYS_setpriority, pid));
+        program.extend(priority_block(libc::SYS_getpriority, pid));
+        program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         if program.len() > 4096 {
             return Err("the seccomp filter is too long".to_string());
         }
@@ -658,13 +714,41 @@ mod linux {
         use super::*;
 
         #[test]
+        fn older_abi_requires_direct_dns_for_names_outside_hosts() {
+            let resolv = "search example.test\nnameserver 127.0.0.53\nnameserver ::1 # local\n";
+            assert!(direct_dns(
+                "passwd: files\nhosts: files dns # direct",
+                resolv
+            ));
+            for nss in [
+                "",
+                "hosts: files",
+                "hosts: files resolve dns",
+                "hosts: files mdns4_minimal [NOTFOUND=return] dns",
+                "hosts: files dns\nhosts: resolve",
+                "hosts: files dns \\\n resolve",
+            ] {
+                assert!(!direct_dns(nss, resolv), "{nss}");
+            }
+            for config in [
+                "",
+                "# nameserver ::1",
+                "nameserver",
+                "nameserver example.test",
+                "nameserver ::1\nnameserver malformed",
+            ] {
+                assert!(!direct_dns("hosts: files dns", config), "{config}");
+            }
+        }
+
+        #[test]
         fn older_abi_socket_policy_still_resolves_localhost() {
             // Restrict a disposable process as on an ABI without pathname socket rules.
             let child = unsafe { libc::fork() };
             assert!(child >= 0);
             if child == 0 {
                 let pid = unsafe { libc::getpid() };
-                let ok = install_filter(pid as u32, true, false).is_ok()
+                let ok = install_filter(pid as u32, true).is_ok()
                     && unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) } == -1
                     && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
                     && localhost_resolves();

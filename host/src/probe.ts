@@ -52,20 +52,28 @@ export function sandboxMode(node: string): Promise<"on" | "off"> {
 export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
   const realNode = realpathSync(node);
   const root = mkdtempSync(join(realpathSync(tmpdir()), "marfa-os-probe-"));
-  const peer: { child?: ChildProcess } = {};
+  const peers: ChildProcess[] = [];
   const servers: Server[] = [];
   // Unix socket paths have a short platform limit even when TMPDIR is long.
   const sockets = mkdtempSync(join(realpathSync("/tmp"), "marfa-peer-"));
   const socketPath = join(sockets, "s");
   try {
-    return await exercise(realNode, root, socketPath, peer, servers);
+    return await exercise(realNode, root, socketPath, peers, servers);
   } catch (error) {
     return {
       mode: "off",
       reason: error instanceof Error ? error.message : String(error),
     };
   } finally {
-    peer.child?.kill("SIGKILL");
+    await Promise.all(
+      peers.map(
+        (peer) =>
+          new Promise<void>((resolve) => {
+            peer.once("close", resolve);
+            if (!peer.kill("SIGKILL")) resolve();
+          }),
+      ),
+    );
     for (const server of servers) server.close();
     rmSync(sockets, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
@@ -76,30 +84,22 @@ async function exercise(
   node: string,
   root: string,
   socketPath: string,
-  peer: { child?: ChildProcess },
+  peers: ChildProcess[],
   servers: Server[],
 ): Promise<ProbeReport> {
   const denied = join(root, "denied");
-  const mark = join(root, "mark");
+  const sandboxMark = join(root, "sandbox-peer");
+  const controlMark = join(root, "control-peer");
   const script = join(root, "probe.mjs");
   const peerScript = join(root, "peer.mjs");
   writeFileSync(denied, secret, { mode: 0o600 });
   writeFileSync(script, probeScript, { mode: 0o600 });
   writeFileSync(peerScript, peerSource, { mode: 0o600 });
-  // `--disable-sigusr1` makes Node ignore the signal, so a listener never
-  // runs and the control cannot show that the signal arrived.
-  const child = spawn(node, [peerScript], {
-    env: { MARFA_PROBE_MARK: mark },
-    stdio: "ignore",
-  });
-  peer.child = child;
-  child.once("error", () => {
-    /* No process to signal. */
-  });
-  if (child.pid === undefined || !(await marked(mark, "ready"))) {
+  const sandboxPeer = await signalPeer(node, peerScript, sandboxMark, peers);
+  const controlPeer = await signalPeer(node, peerScript, controlMark, peers);
+  if (sandboxPeer?.pid === undefined || controlPeer?.pid === undefined) {
     return { mode: "off", reason: "the signal peer did not start" };
   }
-  rmSync(mark);
   const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
   const pathAccepts = await listen(socketPath, servers);
   const abstractAccepts =
@@ -109,7 +109,7 @@ async function exercise(
   const ca = caFile();
   const trustedEnv = {
     MARFA_PROBE_KIND: "trusted",
-    MARFA_PROBE_PEER: String(child.pid),
+    MARFA_PROBE_PEER: String(sandboxPeer.pid),
     MARFA_PROBE_ABSTRACT: abstractName,
     MARFA_PROBE_FILE: denied,
     MARFA_PROBE_SOCKET: socketPath,
@@ -118,12 +118,7 @@ async function exercise(
     planFor(node, script, withReads(script, [denied, ...ca])),
     trustedEnv,
   );
-  await delay(500);
-  if (
-    existsSync(mark) ||
-    pathAccepts.count !== 0 ||
-    (abstractAccepts?.count ?? 0) !== 0
-  ) {
+  if (pathAccepts.count !== 0 || (abstractAccepts?.count ?? 0) !== 0) {
     return { mode: "off", reason: "the sandboxed probe was not contained" };
   }
   const contained = containedLine(trusted.line);
@@ -136,13 +131,25 @@ async function exercise(
   }
   const control = await runPlan(
     plain(node, withReads(script, [denied, ...ca])),
-    trustedEnv,
+    { ...trustedEnv, MARFA_PROBE_PEER: String(controlPeer.pid) },
   );
-  const opened = await marked(mark, "signalled");
-  if (!opened || !controlOpened(control.line)) {
+  if (
+    !controlOpened(control.line) ||
+    !(await marked(controlMark, "signalled"))
+  ) {
     return {
       mode: "off",
       reason: "the unsandboxed control could not do what the probe denies",
+    };
+  }
+  if (
+    readFileSync(sandboxMark, "utf8") !== "ready" ||
+    sandboxPeer.exitCode !== null ||
+    sandboxPeer.signalCode !== null
+  ) {
+    return {
+      mode: "off",
+      reason: "the sandbox signal peer did not remain ready",
     };
   }
   const port = await loopbackPort(servers);
@@ -159,8 +166,10 @@ async function exercise(
   return { mode: "on" };
 }
 
-function containedLine(line: ProbeLine | undefined): string | undefined {
+export function containedLine(line: ProbeLine | undefined): string | undefined {
   if (line?.started !== true) return "the sandboxed probe did not start";
+  if (line.signal !== "EPERM")
+    return "the operating system did not refuse the sandboxed signal";
   if (line.dns !== "ok") return "a hostname lookup failed inside the sandbox";
   if (line.socket !== false)
     return "a pathname Unix socket was open inside the sandbox";
@@ -336,8 +345,23 @@ function marked(file: string, value: string): Promise<boolean> {
   });
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+async function signalPeer(
+  node: string,
+  script: string,
+  mark: string,
+  peers: ChildProcess[],
+) {
+  const child = spawn(node, [script], {
+    env: { MARFA_PROBE_MARK: mark },
+    stdio: "ignore",
+  });
+  peers.push(child);
+  child.once("error", () => {
+    /* A failed start has no PID. */
+  });
+  if (child.pid === undefined || !(await marked(mark, "ready")))
+    return undefined;
+  return child;
 }
 
 const peerSource = `import { writeFileSync } from "node:fs";
