@@ -14,6 +14,7 @@ export function statusHistory(
   keyId: string,
   keyCreatedAt: string,
   since: string | undefined,
+  previousWriters: readonly string[] = [],
 ) {
   const literal = (version: StatusVersion): Literal => {
     const value = version.properties[field];
@@ -43,7 +44,10 @@ export function statusHistory(
         // tie cannot order them. A type change still identifies its landing.
         if (!moved) break;
       }
-      if (next.writer?.kind === "key" && next.writer.id === keyId)
+      if (
+        next.writer?.kind === "key" &&
+        (next.writer.id === keyId || previousWriters.includes(next.writer.id))
+      )
         return {
           base: literal(next),
           edited,

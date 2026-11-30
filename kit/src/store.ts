@@ -52,7 +52,8 @@ export interface Relinked {
 }
 
 export interface Kept {
-  statusReturn?: StatusReturn;
+  statusReturns?: StatusReturn[];
+  statusWriters?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
   inbound?: PendingInbound[];
@@ -166,9 +167,15 @@ function keptOf(value: unknown, problems: unknown): Kept {
   return {
     state,
     conditions,
-    ...(kept["statusReturn"] !== undefined && {
-      statusReturn: readStatusReturn(kept["statusReturn"]),
-    }),
+    ...(Array.isArray(kept["statusReturns"])
+      ? { statusReturns: kept["statusReturns"].map(readStatusReturn) }
+      : kept["statusReturn"] !== undefined && {
+          statusReturns: [readStatusReturn(kept["statusReturn"])],
+        }),
+    ...(Array.isArray(kept["statusWriters"]) &&
+      kept["statusWriters"].every((id) => typeof id === "string") && {
+        statusWriters: kept["statusWriters"],
+      }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
@@ -274,9 +281,8 @@ export class Store {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
     const state = {
-      ...(kept.statusReturn !== undefined && {
-        statusReturn: kept.statusReturn,
-      }),
+      ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
+      ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
       ...(kept.outboundRetryAt !== undefined && {
         outboundRetryAt: retryDeadline(kept.outboundRetryAt),
       }),

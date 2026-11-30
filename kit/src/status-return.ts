@@ -6,14 +6,18 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type { Marfa } from "./marfa.js";
+import type { Plan } from "./mapping.js";
 import { Store, type Kept } from "./store.js";
 
-/** The exact retype that will make the agreement readable again. Only one
- * row at a time needs a receipt in the connector's state. */
+/** The exact retype that will make this row's agreement readable again. */
 export interface StatusReturn {
   id: string;
   version: number;
   key: string;
+  own?: string;
+  sourceId?: string;
+  mapping?: string;
+  landed?: Record<string, string>;
   from: string;
   to: string;
   field: string;
@@ -37,6 +41,14 @@ export function readStatusReturn(value: unknown): StatusReturn {
       (v) => typeof v === "string",
     ) ||
     !Number.isSafeInteger(record.version) ||
+    ![record.own, record.sourceId, record.mapping].every(
+      (v) => v === undefined || typeof v === "string",
+    ) ||
+    (record.landed !== undefined &&
+      (!record.landed ||
+        typeof record.landed !== "object" ||
+        Array.isArray(record.landed) ||
+        !Object.values(record.landed).every((v) => typeof v === "string"))) ||
     !literal(record.word) ||
     !literal(record.base) ||
     (record.editAt !== undefined && typeof record.editAt !== "string") ||
@@ -57,21 +69,32 @@ export async function finishStatusReturn(
   connectorId: string,
   process: string,
   kept: Kept,
+  intent: StatusReturn,
+  plan: Plan | undefined,
+  conditions: Map<string, string>,
 ): Promise<string | undefined> {
-  const intent = kept.statusReturn;
-  if (!intent) return;
   const store = new Store(marfa, connectorId, process);
   const row = await marfa.item(intent.id, true);
   const clear = async () => {
     const next = { ...kept };
-    delete next.statusReturn;
+    next.statusReturns =
+      kept.statusReturns?.filter((r) => r.id !== intent.id) ?? [];
     await store.save(next);
-    delete kept.statusReturn;
+    kept.statusReturns = next.statusReturns;
   };
-  // The destination is the kind's own type, granted to the connector.
-  // Nothing there, the bin included, needs this return settled.
+  const hold = (why: string) => {
+    conditions.set(
+      `status-return:${intent.id}`,
+      `${intent.id} is held because ${why}. Move it back to ${intent.from} and retry the rewrite to recover its current status`,
+    );
+  };
   if (row?.type !== intent.to) {
     await clear();
+    return;
+  }
+  const map = intent.own ? plan?.kinds.get(intent.own)?.fields : undefined;
+  if (intent.mapping !== undefined && map?.mark !== intent.mapping) {
+    hold("its destination mapping changed before the agreement was saved");
     return;
   }
   const after =
@@ -82,15 +105,18 @@ export async function finishStatusReturn(
         );
   const moved = after[0] ?? row;
   if (
-    moved.version !== intent.version + 1 ||
-    moved.type !== intent.to ||
-    moved.writer?.kind !== "key" ||
-    moved.writer.id !== intent.key ||
-    (moved.properties[intent.field] ?? null) !== intent.word
-  )
-    throw new Error(
-      `cannot confirm the return of ${intent.id} at version ${String(intent.version + 1)}. Move it back to ${intent.from} to retry with its current status`,
+    !intent.landed &&
+    (moved.version !== intent.version + 1 ||
+      moved.type !== intent.to ||
+      moved.writer?.kind !== "key" ||
+      moved.writer.id !== intent.key ||
+      (moved.properties[intent.field] ?? null) !== intent.word)
+  ) {
+    hold(
+      `its retained versions cannot confirm the return at version ${String(intent.version + 1)}`,
     );
+    return;
+  }
   const saved = new Map<string, string>();
   await store.fetch([row.id], saved);
   const record: Agreement = store.get(row.id) ?? {
@@ -98,7 +124,7 @@ export async function finishStatusReturn(
     vendor: {},
     marfa: sideOf(Object.keys(moved.properties), moved.properties),
   };
-  const field = intent.field;
+  const field = map?.statusField() ?? intent.field;
   const paired = record.paired;
   const savedAt = Date.parse(saved.get(row.id) ?? "");
   const settledSinceEdit =
@@ -128,20 +154,29 @@ export async function finishStatusReturn(
       ? paired.vendor
       : intent.exactWords.find((word) => mark(word) === record.vendor[field]);
   const raw = paired?.sent !== undefined ? paired.sent : vendor;
-  const word = intent.restore && raw !== undefined ? raw : intent.word;
-  if (word !== intent.word && (row.properties[field] ?? null) === intent.word) {
+  const landing = (raw: string | null) =>
+    raw === null || !map ? raw : map.word(raw);
+  const view = (word: string | null) =>
+    word === null || !map ? word : map.wordBack(word);
+  const restored =
+    intent.restore && raw !== undefined ? landing(raw) : undefined;
+  const word = restored === undefined ? intent.word : restored;
+  if (
+    word !== intent.word &&
+    (row.properties[intent.field] ?? null) === intent.word
+  ) {
     const uninterrupted =
-      after.length === row.version - moved.version &&
+      after.length === row.version - (intent.version + 1) &&
       after.every(
         (v, index) =>
-          v.version === moved.version + index &&
+          v.version === intent.version + 1 + index &&
           v.type === intent.to &&
-          (v.properties[field] ?? null) === intent.word,
+          (v.properties[intent.field] ?? null) === intent.word,
       );
     if (uninterrupted && row.type === intent.to) {
       const properties = { ...row.properties };
-      if (word === null) Reflect.deleteProperty(properties, field);
-      else properties[field] = word;
+      if (word === null) Reflect.deleteProperty(properties, intent.field);
+      else properties[intent.field] = word;
       await marfa.update(
         row.id,
         row.version,
@@ -150,10 +185,12 @@ export async function finishStatusReturn(
         undefined,
         true,
       );
-    } else
-      throw new Error(
-        `cannot distinguish a later status choice on ${row.id} from its return; choose the intended status on the row`,
+    } else {
+      hold(
+        "its retained versions cannot distinguish a later status choice from its return",
       );
+      return;
+    }
   }
   const base = pending ? agreedBase : word;
   const agreement: Agreement = {
@@ -169,16 +206,22 @@ export async function finishStatusReturn(
       ...(paired?.sent !== undefined && confirmed && { sent: paired.sent }),
     },
   };
+  const projected = map?.read(moved.properties) ?? moved.properties;
   for (const restored of intent.restoredFields) {
-    const value = mark(held(moved.properties, restored));
+    const value = intent.landed
+      ? intent.landed[restored]
+      : mark(held(projected, restored));
     if (value) agreement.marfa[restored] = value;
   }
-  if (base === null) Reflect.deleteProperty(agreement.marfa, field);
-  else agreement.marfa[field] = mark(base);
+  const localMark = mark(view(base));
+  if (!localMark) Reflect.deleteProperty(agreement.marfa, field);
+  else agreement.marfa[field] = localMark;
   if (!confirmed) Reflect.deleteProperty(agreement.vendor, field);
   else if (vendor !== undefined) {
-    if (vendor === null) Reflect.deleteProperty(agreement.vendor, field);
-    else agreement.vendor[field] = mark(vendor);
+    const physical = landing(vendor);
+    const vendorMark = physical === undefined ? "" : mark(view(physical));
+    if (!vendorMark) Reflect.deleteProperty(agreement.vendor, field);
+    else agreement.vendor[field] = vendorMark;
   }
   if (pending && intent.editAt !== undefined)
     agreement.waiting = { ...agreement.waiting, [field]: intent.editAt };
@@ -190,5 +233,5 @@ export async function finishStatusReturn(
   store.set(row.id, agreement);
   await store.flush();
   await clear();
-  return intent.restore && raw === undefined ? field : undefined;
+  return intent.restore && restored === undefined ? field : undefined;
 }

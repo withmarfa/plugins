@@ -1156,6 +1156,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
+          if (kept?.statusReturns?.some((intent) => intent.id === row.id)) {
+            left = true;
+            continue;
+          }
           const stored = store.get(row.id);
           if (back && !stored && !reading && statusName !== undefined) {
             left = true;
@@ -1221,28 +1225,45 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               setup.keyId,
               setup.keyCreatedAt,
               savedAt.get(row.id),
+              kept?.statusWriters,
             );
+            const sameStatus =
+              history.length > 0 &&
+              history.every((version) => {
+                const value = version.properties[statusName];
+                return (typeof value === "string" ? value : null) === live;
+              });
             if (!stored && back) {
               // A former target can be readable only for this rewrite. Its
               // agreement is then hidden until the retype commits. Only a
-              // lossless landing can precede that read.
+              // lossless landing can precede that read. A key replacement
+              // can hide the retype itself; matching visible literals are
+              // not a status edit.
               const fallback =
-                trace.origin === "move" &&
+                (trace.origin === "move" || trace.origin === "connector") &&
                 live === trace.base &&
                 (live === null
                   ? !reading?.fields?.statusIdentity()
                   : !reading?.fields?.exactLiteral(live));
               const own = history.findLast((v) => v.type === planned.own);
               const raw = own?.properties[statusName];
-              const word = fallback
-                ? typeof raw === "string"
-                  ? raw
-                  : null
-                : live;
+              const fromOwn =
+                typeof raw === "string"
+                  ? planned.fields
+                    ? planned.fields.word(raw)
+                    : raw
+                  : null;
+              const word = fallback && trace.origin === "move" ? fromOwn : live;
+              const base =
+                trace.base !== undefined
+                  ? trace.base
+                  : sameStatus
+                    ? live
+                    : undefined;
               if (
-                trace.base === undefined ||
-                (word === null ? !destinationStatus : !declaresStatus(word)) ||
-                planned.target !== planned.own ||
+                base === undefined ||
+                word === undefined ||
+                (word !== null && !declaresStatus(word)) ||
                 !destinationStatus ||
                 !kept
               ) {
@@ -1258,9 +1279,12 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 from: row.type,
                 to: planned.target,
                 field: destinationStatus.field,
+                own: planned.own,
+                ...(row.source_id !== undefined && { sourceId: row.source_id }),
+                ...(planned.fields && { mapping: planned.fields.mark }),
                 key: setup.keyId,
                 word,
-                base: trace.base,
+                base,
                 exactWords: [...ownWords.values()].filter((word) =>
                   reading?.fields?.exactLiteral(word),
                 ),
@@ -1275,7 +1299,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 ...(trace.origin === "connector" && { connectorWrite: true }),
               };
             }
-            if (trace.origin === "gap" && !trace.edited) {
+            if (trace.origin === "gap" && !trace.edited && !sameStatus) {
               left = true;
               unfinished.push(
                 `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
@@ -1440,10 +1464,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             for (const [field, message] of landing.faults)
               conditions.set(field, message);
             if (receipt && kept) {
-              kept.statusReturn = receipt;
+              kept.statusReturns = [...(kept.statusReturns ?? []), receipt];
               await store.save(kept);
             }
-            await marfa.retype(
+            const movedRow = await marfa.retype(
               row.id,
               row.version,
               planned.target,
@@ -1452,11 +1476,19 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             );
             moved += 1;
             if (receipt && kept) {
+              const properties =
+                planned.fields?.read(movedRow.properties) ??
+                movedRow.properties;
+              receipt.landed = sideOf(receipt.restoredFields, properties);
+              await store.save(kept);
               const missing = await finishStatusReturn(
                 marfa,
                 setup.connectorId,
                 setup.process,
                 kept,
+                receipt,
+                plan,
+                conditions,
               );
               if (missing) older.set(missing, (older.get(missing) ?? 0) + 1);
             }
@@ -1488,7 +1520,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               remembered.push(row.id);
             }
           } catch (error) {
-            if (receipt && kept?.statusReturn) {
+            if (receipt && kept?.statusReturns?.includes(receipt)) {
               if (!(error instanceof Refusal && error.status === 409))
                 throw error;
               await finishStatusReturn(
@@ -1496,6 +1528,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 setup.connectorId,
                 setup.process,
                 kept,
+                receipt,
+                plan,
+                conditions,
               );
             }
             leave(row, error);
@@ -1661,7 +1696,16 @@ async function applyMapping<E extends SettingsDeclaration>(
         setup.connectorId,
         setup.process,
       ).load();
-      await finishStatusReturn(marfa, setup.connectorId, setup.process, kept);
+      for (const intent of kept.statusReturns ?? [])
+        await finishStatusReturn(
+          marfa,
+          setup.connectorId,
+          setup.process,
+          kept,
+          intent,
+          plan,
+          conditions,
+        );
       const rewritten = await carryOutRewrites(
         setup,
         plugin,
@@ -1876,18 +1920,54 @@ export async function runOnce<E extends SettingsDeclaration>(
   if (failure === undefined) {
     try {
       loaded = await store.load();
-      await finishStatusReturn(
-        given.marfa,
-        setup.connectorId,
-        setup.process,
-        loaded,
-      );
+      for (const intent of loaded.statusReturns ?? [])
+        await finishStatusReturn(
+          given.marfa,
+          setup.connectorId,
+          setup.process,
+          loaded,
+          intent,
+          applied.plan,
+          raised,
+        );
     } catch (error) {
       failure = error;
       loaded = undefined;
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
+  const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
+    (kind) => kind.fields?.statusField() !== undefined,
+  );
+  // Host keys are revoked on replacement. Remember recent authenticated
+  // writer IDs; an evicted writer remains unknown when tracing a move.
+  const statusWriters = pairedMapping
+    ? [
+        setup.keyId,
+        ...(stored.statusWriters ?? []).filter((id) => id !== setup.keyId),
+      ].slice(0, 8)
+    : stored.statusWriters;
+  const statusRecovery = {
+    ...(statusWriters?.length && { statusWriters }),
+    ...(stored.statusReturns?.length && {
+      statusReturns: stored.statusReturns,
+    }),
+  };
+  for (const [type, spec] of specs) {
+    const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
+    if (!held?.length) continue;
+    specs.set(type, {
+      ...spec,
+      suspended: (item, entry, earlier) =>
+        held.some(
+          (receipt) =>
+            receipt.id === item?.id ||
+            (receipt.sourceId !== undefined &&
+              (receipt.sourceId === entry?.source_id ||
+                earlier.includes(receipt.sourceId))),
+        ),
+    });
+  }
   const keptMapping = applied.mapping ?? stored.mapping;
   const keptLanded = landedAfter(
     connector,
@@ -1944,6 +2024,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     specs.set(type, {
       ...original,
       suspended(item, entry, earlier) {
+        if (original.suspended?.(item, entry, earlier)) return true;
         return [...outbound.values()].some((one) => {
           const captured = one.change.item;
           if (captured.type !== type || !suspendedOutbound.has(captured.id))
@@ -2900,6 +2981,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
   ): Kept => ({
+    ...statusRecovery,
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(purged.size > 0 && { purges: keepPurges() }),
@@ -5222,6 +5304,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   ) {
     try {
       await store.save({
+        ...statusRecovery,
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
         ...(acknowledged.inbound !== undefined && {
