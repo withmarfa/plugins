@@ -24,6 +24,9 @@ export default defineConfig({
       ".claude/**",
       "_trash/**",
       "_archive/**",
+      ...(onPinnedMajor && process.platform === "darwin"
+        ? []
+        : ["host/test/macos-profile.test.ts"]),
       ...(onPinnedMajor
         ? []
         : [
