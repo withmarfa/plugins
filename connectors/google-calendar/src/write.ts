@@ -898,10 +898,17 @@ async function settle(
   const { item } = held.change;
   const session = await sessionFor(context, writing);
   const calendar = await calendarIn(session, making.calendarId, item);
-  const made = await insertOnce(held.change, calendar, making, session);
+  const { made, token } = await insertOnce(
+    held,
+    calendar,
+    making,
+    session,
+    context,
+  );
   await context.setLink(item, linkOf(calendar.id, making.eventId));
-  const entry = entryOf(session, calendar, made);
-  await context.outbound.acknowledge(item.id, held.token, entry);
+  const entry =
+    made === undefined ? undefined : entryOf(session, calendar, made);
+  await context.outbound.acknowledge(item.id, token, entry);
   return entry;
 }
 
@@ -912,43 +919,87 @@ async function settle(
  * that first create set. A deleted event comes back with the row's values.
  */
 async function insertOnce(
-  change: Change,
+  held: OutboundIntent,
   calendar: CalendarInfo,
   making: Making,
   session: Session,
-): Promise<Json> {
-  const { item, changed } = change;
+  context: WriteContext,
+): Promise<{ made: Json | undefined; token: string }> {
+  const { item, changed } = held.change;
   const status = sentStatus(item, changed);
   const body = { ...making.body, status };
-  try {
-    return await session.api.insert(calendar.id, {
-      id: making.eventId,
-      ...body,
+  const { eventId, calendarId } = making;
+  let token = held.token;
+  const prepare = async (patch?: Making["patch"]): Promise<void> => {
+    const request = { calendarId, eventId, body, ...(patch && { patch }) };
+    if (
+      patch === undefined &&
+      making.patch === undefined &&
+      status === making.body["status"]
+    )
+      return;
+    const next = await context.outbound.advance(item.id, token, {
+      request,
+      baseline: null,
     });
-  } catch (error) {
-    if (!(error instanceof GoogleError) || error.status !== 409) throw error;
+    token = next.token;
+  };
+  // Settle a recovered create against what it sent. The pull can then bring
+  // back fields Google changed since, even if the create originally sent them.
+  const recovered = (event: Json) => ({
+    made: Object.entries(body).every(([key, value]) =>
+      key === "recurrence"
+        ? JSON.stringify(event[key]) === JSON.stringify(value)
+        : holds(event, key, value),
+    )
+      ? event
+      : undefined,
+    token,
+  });
+  // Before changing the request, find out whether the previous attempt landed.
+  let found =
+    status !== making.body["status"] || making.patch !== undefined
+      ? await session.api.event(calendarId, eventId)
+      : undefined;
+  if (found === undefined || found === "gone") {
+    await prepare();
+    try {
+      const made = await session.api.insert(calendarId, {
+        id: eventId,
+        ...body,
+      });
+      return { made, token };
+    } catch (error) {
+      if (!(error instanceof GoogleError) || error.status !== 409) throw error;
+    }
+    found = await session.api.event(calendarId, eventId);
+    // A 409 reserves this id even when Google omits its deleted event.
+    if (found !== "gone" && found["status"] !== "cancelled")
+      return recovered(found);
   }
-  const found = await session.api.event(calendar.id, making.eventId);
-  if (found === "gone") {
-    return session.api.patch(calendar.id, making.eventId, body, undefined);
+  const cancelled = found === "gone" || found["status"] === "cancelled";
+  const etag = found === "gone" ? undefined : text(found, "etag");
+  if (found !== "gone") {
+    const current = heldValue(found, "status");
+    const priorPatchUnapplied =
+      etag !== undefined && etag === making.patch?.etag;
+    if (
+      !cancelled &&
+      (!changed.has("status") ||
+        current === status ||
+        (current !== making.body["status"] && !priorPatchUnapplied))
+    ) {
+      return recovered(found);
+    }
+    const event = eventOf(found);
+    const reason =
+      event === undefined ? undefined : uneditable(event, calendar);
+    if (reason !== undefined) throw decline(item, reason);
   }
-  const cancelled = found["status"] === "cancelled";
-  if (
-    !cancelled &&
-    (!changed.has("status") ||
-      status === making.body["status"] ||
-      heldValue(found, "status") !== making.body["status"])
-  )
-    return found;
-  const event = eventOf(found);
-  const reason = event === undefined ? undefined : uneditable(event, calendar);
-  if (reason !== undefined) throw decline(item, reason);
-  return session.api.patch(
-    calendar.id,
-    making.eventId,
-    cancelled ? body : { status },
-    text(found, "etag"),
-  );
+  const fields = cancelled ? body : { status };
+  await prepare({ fields, etag: etag ?? null });
+  const made = await session.api.patch(calendarId, eventId, fields, etag);
+  return recovered(made);
 }
 
 function startParam(one: Cancellation): string {
