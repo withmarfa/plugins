@@ -52,8 +52,17 @@ mod linux {
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
     const EPERM: u32 = 1;
+    const ENOSYS: u32 = 38;
+    const NAMESPACES: u32 = (libc::CLONE_NEWNS
+        | libc::CLONE_NEWCGROUP
+        | libc::CLONE_NEWUTS
+        | libc::CLONE_NEWIPC
+        | libc::CLONE_NEWUSER
+        | libc::CLONE_NEWPID
+        | libc::CLONE_NEWNET) as u32;
     const BPF_LD_W_ABS: u16 = 0x20;
     const BPF_JMP_JEQ_K: u16 = 0x15;
+    const BPF_JMP_JSET_K: u16 = 0x45;
     const BPF_RET_K: u16 = 0x06;
     const AF_UNIX: u32 = 1;
     const AF_NETLINK: u32 = 16;
@@ -531,6 +540,11 @@ mod linux {
             &[F_SETOWN, F_SETOWN_EX, F_SETSIG],
         ));
         program.extend(refuse_commands(libc::SYS_ioctl, &[FIOSETOWN, SIOCSPGRP]));
+        program.extend(threads_only());
+        // Its flags are in memory, which a filter cannot read. glibc uses
+        // `clone` where this is missing.
+        program.push(insn(BPF_JMP_JEQ_K, 0, 1, libc::SYS_clone3 as u32));
+        program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | ENOSYS));
         for number in allowed() {
             program.push(insn(BPF_JMP_JEQ_K, 0, 1, number));
             program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
@@ -590,6 +604,19 @@ mod linux {
         }
         block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
         finish(block)
+    }
+
+    /// Allows `clone` to start a thread. The flags are its first argument,
+    /// and the kernel reads only their low half.
+    fn threads_only() -> Vec<libc::sock_filter> {
+        finish(vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, libc::SYS_clone as u32),
+            insn(BPF_LD_W_ABS, 0, 0, 16),
+            insn(BPF_JMP_JSET_K, 2, 0, NAMESPACES),
+            insn(BPF_JMP_JSET_K, 0, 1, libc::CLONE_THREAD as u32),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
+        ])
     }
 
     /// `kill` and `tgkill` name this process. Scheduler calls also allow `0`,
@@ -733,7 +760,6 @@ mod linux {
             libc::SYS_shutdown,
             libc::SYS_setsockopt,
             libc::SYS_getsockopt,
-            libc::SYS_clone,
             libc::SYS_execve,
             libc::SYS_exit,
             libc::SYS_exit_group,
@@ -786,7 +812,6 @@ mod linux {
             libc::SYS_pwritev2,
             libc::SYS_faccessat2,
             libc::SYS_openat2,
-            libc::SYS_clone3,
             libc::SYS_rseq,
             libc::SYS_close_range,
             libc::SYS_memfd_create,
@@ -820,10 +845,6 @@ mod linux {
             libc::SYS_select,
             #[cfg(target_arch = "x86_64")]
             libc::SYS_dup2,
-            #[cfg(target_arch = "x86_64")]
-            libc::SYS_fork,
-            #[cfg(target_arch = "x86_64")]
-            libc::SYS_vfork,
             #[cfg(target_arch = "x86_64")]
             libc::SYS_pipe,
             #[cfg(target_arch = "x86_64")]
@@ -1036,6 +1057,100 @@ mod linux {
             };
             assert_eq!(choose(false), 0);
             assert_eq!(choose(true), 0);
+        }
+
+        /// The error the kernel or the filter gives `clone` for `flags`, or
+        /// 0 once it made a process. The child leaves at once.
+        fn clone_error(number: i64, flags: i32) -> i32 {
+            let made = unsafe { libc::syscall(number, flags as i64, 0, 0, 0, 0) };
+            match made {
+                0 => unsafe { libc::_exit(0) },
+                -1 => io::Error::last_os_error().raw_os_error().unwrap(),
+                child => {
+                    let mut status = 0;
+                    assert_eq!(
+                        unsafe { libc::waitpid(child as i32, &mut status, 0) },
+                        child as i32
+                    );
+                    0
+                }
+            }
+        }
+
+        fn filtered(filter: bool, body: impl FnOnce() -> bool) -> bool {
+            forked(|| {
+                if filter {
+                    install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
+                }
+                body()
+            }) == 0
+        }
+
+        #[test]
+        fn a_connector_makes_no_process() {
+            let calls = [
+                (libc::SYS_clone, libc::SIGCHLD),
+                (libc::SYS_clone, libc::CLONE_VM | libc::SIGCHLD),
+                #[cfg(target_arch = "x86_64")]
+                (libc::SYS_fork, 0),
+            ];
+            for (number, flags) in calls {
+                // A child that shares this memory needs a stack of its own,
+                // so only the filter is asked for one.
+                if flags & libc::CLONE_VM == 0 {
+                    assert!(filtered(false, || clone_error(number, flags) == 0));
+                }
+                assert!(
+                    filtered(true, || clone_error(number, flags) == libc::EPERM),
+                    "{number} {flags:#x}"
+                );
+            }
+            #[cfg(target_arch = "x86_64")]
+            assert!(filtered(true, || clone_error(libc::SYS_vfork, 0) == libc::EPERM));
+        }
+
+        #[test]
+        fn a_connector_makes_no_namespace() {
+            let shared = libc::CLONE_VM | libc::CLONE_FS | libc::SIGCHLD;
+            for namespace in [
+                libc::CLONE_NEWNS,
+                libc::CLONE_NEWCGROUP,
+                libc::CLONE_NEWUTS,
+                libc::CLONE_NEWIPC,
+                libc::CLONE_NEWUSER,
+                libc::CLONE_NEWPID,
+                libc::CLONE_NEWNET,
+            ] {
+                // The kernel refuses a thread that shares no signals, so it
+                // answers EINVAL for each of these it is given to read.
+                let thread = libc::CLONE_THREAD | namespace;
+                let error = |flags: i32| move || clone_error(libc::SYS_clone, flags);
+                assert!(filtered(false, || error(thread)() == libc::EINVAL));
+                assert!(
+                    filtered(true, || error(thread)() == libc::EPERM),
+                    "{namespace:#x}"
+                );
+                assert!(filtered(true, || error(namespace | shared)() == libc::EPERM));
+            }
+            let thread = || clone_error(libc::SYS_clone, libc::CLONE_THREAD) == libc::EINVAL;
+            assert!(filtered(true, thread));
+        }
+
+        #[test]
+        fn a_connector_starts_threads_without_clone3() {
+            // Too short for the kernel to read, which is how it says it has
+            // the call.
+            let error = || {
+                unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };
+                io::Error::last_os_error().raw_os_error()
+            };
+            assert!(filtered(false, || error() == Some(libc::EINVAL)));
+            assert!(filtered(true, || error() == Some(libc::ENOSYS)));
+            for filter in [false, true] {
+                assert!(filtered(filter, || {
+                    std::thread::spawn(|| 7).join().is_ok_and(|n| n == 7)
+                }));
+            }
         }
 
         #[test]

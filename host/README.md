@@ -159,6 +159,8 @@ process, with one exception on macOS: the kernel can still send `SIGIO` or
 `SIGURG` for it. macOS ignores both unless the receiving program handles
 them, so they can't end a process. The sandbox blocks outside Unix sockets
 except those the system's resolver needs.
+On Linux, the sandbox also stops a connector from starting another process or
+making a namespace. It can still start threads.
 
 On Linux, a connector looks up hostnames with the services that the `hosts`
 line in `/etc/nsswitch.conf` names, so it finds the same names as your other
