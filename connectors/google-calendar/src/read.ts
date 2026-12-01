@@ -666,6 +666,7 @@ async function planEvents(
       ? [...vanished].map((id) => linkOf(calendar.id, id))
       : [...touched].map((id) => linkOf(calendar.id, id)),
   );
+  let inventory: readonly Json[] | undefined;
   for (const id of touched) {
     if (refusedReads.has(id)) continue;
     let master = masters.get(id);
@@ -696,9 +697,12 @@ async function planEvents(
     let all: Cancellation[] = seen;
     if (run.context.hints !== undefined) {
       // The row may hold the edit this run is to send, so no cancellation is
-      // carried over from it: Google is asked for those of every year.
-      const asked = await api.inventory(calendar.id);
-      all = [...seen, ...cancellationsOf(asked, id)];
+      // carried over from it: Google is asked for those of every year, once
+      // for the calendar, and a whole read has seen them already.
+      if (!whole) {
+        inventory ??= await api.inventory(calendar.id);
+        all = [...seen, ...cancellationsOf(inventory, id)];
+      }
     } else if (!whole || vanished.has(id)) {
       const latest = Math.max(
         ...seen.flatMap((one) => (one.kind === "instant" ? [one.ms] : [])),

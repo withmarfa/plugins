@@ -2995,6 +2995,28 @@ describe("a series", () => {
     );
   });
 
+  it("lists the calendar once within a look, however many series changed", async () => {
+    calendar.put(me, series);
+    const others = ["daily", "monthly"].map((id) => ({ ...series, id }));
+    for (const other of others) calendar.put(me, other);
+    await landed();
+    const one = row(`${me}/weekly`);
+    const listings = (): number =>
+      calendar.calls.filter((call) => call.query["fields"]?.includes("locked"))
+        .length;
+    let before = 0;
+
+    await looked(() => {
+      for (const other of others)
+        calendar.put(me, { ...other, location: "Room 2" });
+      server.edit(one.id, { title: "Planning, moved" });
+      before = listings();
+    });
+
+    expect(calendar.event(me, "weekly")?.["summary"]).toBe("Planning, moved");
+    expect(listings() - before).toBe(1);
+  });
+
   it("brings back an occurrence past the five years within a look", async () => {
     calendar.put(me, series);
     const { id, ...rest } = occurrence("2033-10-31T10:00:00Z");
