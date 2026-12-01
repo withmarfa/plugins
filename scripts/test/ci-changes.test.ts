@@ -24,6 +24,10 @@ import {
 
 const root = resolve(import.meta.dirname, "../..");
 
+/** True for a run that Dependabot starts, which every job a pull request can start skips. */
+const held =
+  "github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'";
+
 function runs(paths: string[]): Job[] {
   const answer = classify(paths);
   return JOBS.filter((job) => answer[job]);
@@ -582,7 +586,7 @@ describe("each job reads its answer", () => {
   it("runs Bundles only when the classifier says so, and when it cannot tell, on the pinned Node, from the build to the RSS group", () => {
     expect(jobs["bundles"]?.needs).toBe("changes");
     expect(jobs["bundles"]?.if).toBe(
-      "${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.bundles != 'false') }}",
+      `\${{ !cancelled() && !(${held}) && (needs.changes.result != 'success' || needs.changes.outputs.bundles != 'false') }}`,
     );
     const setup = (jobs["bundles"]?.steps ?? []).find((step) =>
       step.uses?.startsWith("actions/setup-node@"),
@@ -627,21 +631,21 @@ describe("each job reads its answer", () => {
   it("runs Proof only when the classifier says so, and when it cannot tell", () => {
     expect(jobs["proof"]?.needs).toBe("changes");
     expect(jobs["proof"]?.if).toBe(
-      "${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.proof != 'false') }}",
+      `\${{ !cancelled() && !(${held}) && (needs.changes.result != 'success' || needs.changes.outputs.proof != 'false') }}`,
     );
   });
 
   it("runs the tests for a pull request that is not a draft, and when the classifier cannot tell", () => {
     expect(jobs["tests"]?.needs).toBe("changes");
     expect(jobs["tests"]?.if).toBe(
-      "${{ !cancelled() && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}",
+      `\${{ !cancelled() && !(${held}) && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}`,
     );
   });
 
   it("runs Plugins only when the classifier says so, and when it cannot tell, checking the plugins with the pinned `marfa` and installing no dependencies", () => {
     expect(jobs["plugins"]?.needs).toBe("changes");
     expect(jobs["plugins"]?.if).toBe(
-      "${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.plugins != 'false') }}",
+      `\${{ !cancelled() && !(${held}) && (needs.changes.result != 'success' || needs.changes.outputs.plugins != 'false') }}`,
     );
     expect(commands("plugins")).toEqual([
       "scripts/monorepo.sh",
@@ -670,7 +674,7 @@ describe("each job reads its answer", () => {
   it("makes Checks the quick job: formats and scans every change, and does the rest only for code", () => {
     const checks = jobs["checks"];
     expect(checks?.needs).toBe("changes");
-    expect(checks?.if).toBe("${{ !cancelled() }}");
+    expect(checks?.if).toBe(`\${{ !cancelled() && !(${held}) }}`);
     const always = (checks?.steps ?? []).filter(
       (step) => step.run !== undefined && step.if === undefined,
     );
@@ -759,7 +763,7 @@ describe("each job reads its answer", () => {
     const stop = jobs["stop"];
     expect(stop?.needs).toBe("checks");
     expect(stop?.if).toBe(
-      "${{ always() && github.event_name == 'pull_request' && needs.checks.result == 'failure' }}",
+      `\${{ always() && github.event_name == 'pull_request' && needs.checks.result == 'failure' && !(${held}) }}`,
     );
     expect(stop?.permissions).toEqual({ actions: "write" });
     expect(commands("stop")).toEqual(['gh run cancel "${GITHUB_RUN_ID}"']);
@@ -768,7 +772,7 @@ describe("each job reads its answer", () => {
   it("waits for every job but the one that cancels, before Full CI reports, and names it Full CI only for a run that ran everything", () => {
     const gate = jobs["gate"];
     expect(gate?.name).toBe(
-      "${{ github.event.pull_request.draft && 'Draft CI' || 'Full CI' }}",
+      `\${{ ${held} && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'Full CI') }}`,
     );
     expect([gate?.needs ?? []].flat().sort()).toEqual(
       Object.keys(jobs)
@@ -776,7 +780,7 @@ describe("each job reads its answer", () => {
         .sort(),
     );
     expect(gate?.if).toBe(
-      "${{ !cancelled() || needs.checks.result == 'failure' }}",
+      `\${{ (!cancelled() || needs.checks.result == 'failure') && !(${held}) }}`,
     );
     expect(gate?.steps.map((step) => step.env)).toEqual([
       { RESULTS: "${{ join(needs.*.result, ' ') }}" },
@@ -868,6 +872,34 @@ describe("concurrency", () => {
   );
 });
 
+describe("a run that Dependabot starts", () => {
+  const read = (name: string) =>
+    parse(readFileSync(join(root, ".github", "workflows", name), "utf8")) as {
+      on: { pull_request?: unknown };
+      jobs: Record<string, { name?: string; if?: string }>;
+    };
+
+  it("skips every job a pull request can start, in every workflow but the description check", () => {
+    const workflows = readdirSync(join(root, ".github", "workflows")).filter(
+      // The description check already skips a bot's pull request.
+      (name) =>
+        name !== "pr-description.yml" &&
+        read(name).on.pull_request !== undefined,
+    );
+    expect(workflows.sort()).toEqual(["audit.yml", "ci.yml", "codeql.yml"]);
+    for (const workflow of workflows) {
+      for (const [id, job] of Object.entries(read(workflow).jobs)) {
+        // Only a schedule starts this one.
+        if (id === "report-failure") {
+          expect(job.if).toContain("github.event_name == 'schedule'");
+          continue;
+        }
+        expect(job.if, `${workflow} ${id}`).toContain(`!(${held})`);
+      }
+    }
+  });
+});
+
 describe("CodeQL", () => {
   const { on, jobs } = parse(
     readFileSync(join(root, ".github", "workflows", "codeql.yml"), "utf8"),
@@ -911,7 +943,9 @@ describe("CodeQL", () => {
   });
 
   it("analyzes a draft only once it is marked ready for review", () => {
-    expect(jobs["analyze"]?.if).toBe("${{ !github.event.pull_request.draft }}");
+    expect(jobs["analyze"]?.if).toBe(
+      `\${{ !github.event.pull_request.draft && !(${held}) }}`,
+    );
   });
 
   it("skips what the classifier also reads as documentation, and no code in a language it analyzes", () => {
