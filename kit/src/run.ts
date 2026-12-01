@@ -48,6 +48,7 @@ import {
   type Cause,
   type Edge,
   type Marfa,
+  type Version,
 } from "./marfa.js";
 import {
   carriable,
@@ -67,6 +68,16 @@ import {
   type Spec,
 } from "./rows.js";
 import { instant } from "./values.js";
+import { statusHistory } from "./status-history.js";
+import { finishStatusReturn, type StatusReturn } from "./status-return.js";
+import {
+  narrowStatus,
+  statusBeforeMove,
+  rememberMove,
+  statusLiteralKey,
+  literalOf,
+  statusMove,
+} from "./status.js";
 import type { Narrowed } from "./own-types.js";
 import {
   defaultMapping,
@@ -74,6 +85,7 @@ import {
   narrowedBy,
   planKinds,
   readOnlyTargets,
+  type FieldMap,
   type KindMapping,
   type KindPlan,
   type Mapping,
@@ -118,6 +130,8 @@ export interface RunSetup<E extends SettingsDeclaration> {
   values: SettingValues<E>;
   marfa: Marfa;
   connectorId: string;
+  keyId: string;
+  keyCreatedAt: string;
   process: string;
   logger: Logger;
   clock: Clock;
@@ -320,6 +334,11 @@ export function specsOf<E extends SettingsDeclaration>(
       // made to one in Marfa is put back, never carried.
       const made = mapped?.made ?? [];
       const fields = [...kept(kind.fields), ...made];
+      const statusField =
+        planned?.ownStatus?.field ??
+        Object.entries(kind.type.fields).find(
+          ([, definition]) => definition.type === "status",
+        )?.[0];
       const readOnly = new Set(twoWay ? kept(kind.readOnly ?? []) : fields);
       for (const field of made) readOnly.add(field);
       const link = kind.type.link_field;
@@ -352,6 +371,20 @@ export function specsOf<E extends SettingsDeclaration>(
           ...(unfit.size > 0 && { unfit }),
           ...(off !== undefined && { off, owned: false }),
           ...(mapped !== undefined && { fieldMap: mapped }),
+          ...(statusField !== undefined &&
+            fields.includes(statusField) && { statusField }),
+          ...(statusField !== undefined
+            ? { outboundStatusField: statusField }
+            : kind.fields.includes("status") &&
+              (kind.type.fields["status"]?.type === "enum" ||
+                kind.type.fields["status"] === undefined) && {
+                outboundStatusField: "status",
+              }),
+          ...(planned?.ownStatus !== undefined && {
+            statusWords: new Set(
+              planned.ownStatus.words.map(({ value }) => value),
+            ),
+          }),
         },
       ];
     }),
@@ -534,11 +567,38 @@ function movedProperties(
       faults: new Map(),
     };
   }
+  const statusField = fields.statusField();
+  const targetField = fields.targetStatusField();
+  let source: Readonly<Record<string, unknown>> = own;
+  let literal: string | undefined;
+  // A row already on a target keeps the literal that was read. Passing it
+  // through `word` would replace it with the group's fallback.
+  if (
+    own === row.properties &&
+    row.type !== planned.own &&
+    statusField !== undefined
+  ) {
+    const named =
+      row.type === planned.target && targetField !== undefined
+        ? targetField
+        : statusField;
+    const raw = row.properties[named];
+    if (typeof raw === "string") {
+      literal = raw;
+      const reading = fields.wordBack(raw);
+      const copy: Record<string, unknown> = { ...own };
+      if (reading !== undefined) copy[statusField] = reading;
+      else Reflect.deleteProperty(copy, statusField);
+      source = copy;
+    }
+  }
   const shaped = fields.entry(
-    { source_id: row.source_id ?? row.id, properties: own },
+    { source_id: row.source_id ?? row.id, properties: source },
     row.id,
   );
-  const properties = fields.write(shaped.entry.properties);
+  const viewed: Record<string, unknown> = { ...shaped.entry.properties };
+  if (literal !== undefined) viewed[statusLiteralKey] = literal;
+  const properties = fields.write(viewed);
   return {
     properties,
     clear: Object.keys(row.properties).filter(
@@ -548,17 +608,87 @@ function movedProperties(
   };
 }
 
-/** The row's versions on the kind's own type, newest first, or none
- *  where it was never there. */
-async function ownVersions(
-  marfa: Marfa,
-  id: string,
-  own: string,
-): Promise<Record<string, unknown>[]> {
-  return [...(await marfa.versions(id))]
-    .filter((version) => version.type === own)
-    .sort((a, b) => b.version - a.version)
-    .map((version) => version.properties);
+function permitsStatus(kind: Spec, item: Item, field: string): boolean {
+  if (
+    !kind.twoWay ||
+    !kind.fields.includes(field) ||
+    kind.observed?.has(field) ||
+    mirrors(kind, field, item.properties)
+  )
+    return false;
+  const map = kind.fieldMap;
+  if (map === undefined) {
+    const literal = literalOf(item.properties, field);
+    return literal === null || (kind.statusWords?.has(literal) ?? true);
+  }
+  if (map.statusField() !== field) return false;
+  const literal = literalOf(item.properties, field);
+  return literal === null ? map.statusIdentity() : map.exactLiteral(literal);
+}
+
+/** Drops a status the current mapping does not allow the vendor to be sent.
+ *  Exactness only narrows a field that was already going to be sent. */
+function authorisedStatus(
+  kind: Spec,
+  item: Item,
+  agreement: Agreement,
+  changed: readonly string[],
+): { changed: string[]; agreement: Agreement } {
+  const name = kind.outboundStatusField;
+  if (
+    kind.fieldMap?.statusField() === undefined &&
+    name !== undefined &&
+    changed.includes(name) &&
+    !permitsStatus(kind, item, name)
+  )
+    return { agreement, changed: changed.filter((field) => field !== name) };
+  return narrowStatus({
+    map: kind.fieldMap,
+    properties: item.properties,
+    agreement,
+    changed,
+    carriable: (field) =>
+      !mirrors(kind, field, item.properties) &&
+      kind.observed?.has(field) !== true,
+  });
+}
+
+/** Keep the other captured fields, and decide status from the physical row. */
+function replayedStatus(
+  kind: Spec,
+  change: Change,
+  live: Item,
+  agreement: Agreement,
+  remake: boolean,
+): Change {
+  const field = kind.outboundStatusField;
+  if (field === undefined) return change;
+  const literal = literalOf(live.properties, field);
+  const changed = new Set(change.changed);
+  const candidate =
+    changed.has(field) ||
+    ((change.kind === "created" || remake) && literal !== null);
+  const properties = { ...change.item.properties };
+  const writable = permitsStatus(kind, live, field);
+  if (literal === null || !writable) Reflect.deleteProperty(properties, field);
+  else properties[field] = literal;
+  if (kind.fieldMap?.statusField() !== undefined) {
+    if (writable) properties[statusLiteralKey] = literal;
+    else Reflect.deleteProperty(properties, statusLiteralKey);
+  }
+  if (candidate) {
+    const rebuilding = remake || change.kind === "created";
+    if (
+      writable &&
+      (rebuilding ||
+        authorisedStatus(kind, live, agreement, [field]).changed.includes(
+          field,
+        ))
+    )
+      changed.add(field);
+    else changed.delete(field);
+  }
+  return { ...change, item: { ...change.item, properties }, changed };
 }
 
 /** How the kit read a kind's rows on a type it mapped them onto before: the
@@ -572,6 +702,7 @@ interface Former {
     own: Readonly<Record<string, unknown>>,
   ) => Record<string, unknown>;
   readonly carried: ReadonlySet<string>;
+  readonly fields?: FieldMap;
 }
 
 /** How the kit read the kind's rows on a type it landed them on before, by
@@ -613,6 +744,7 @@ async function formerReading<E extends SettingsDeclaration>(
       ),
     };
   return {
+    fields,
     read: (properties) => fields.read(properties),
     landed: (own) =>
       fields.read(
@@ -658,14 +790,22 @@ function returning(
   agreement: Agreement | undefined,
   former: Former | undefined,
   kindFields: readonly string[],
+  statusField?: string,
 ): Return {
   const own: Record<string, unknown> = { ...(versions[0] ?? {}) };
-  if (agreement === undefined)
-    return { own, agreement, older: [], edited: new Set() };
   const before = former?.read(row.properties);
   const unread = new Set(
     Array.isArray(before?.[unreadKey]) ? (before[unreadKey] as string[]) : [],
   );
+  if (agreement === undefined) {
+    if (former && before)
+      for (const field of former.carried) {
+        if (field === statusField || unread.has(field)) continue;
+        if (Object.hasOwn(before, field)) own[field] = before[field];
+        else Reflect.deleteProperty(own, field);
+      }
+    return { own, agreement, older: [], edited: new Set() };
+  }
   const landings = new Map<object, Record<string, unknown>>();
   const landed = (
     properties: Readonly<Record<string, unknown>>,
@@ -682,12 +822,40 @@ function returning(
   const edited = new Set<string>();
   const older: string[] = [];
   const restored: Record<string, string> = {};
+  const marfa: Record<string, string> = {};
   const fields = new Set(
     Object.keys(agreement.vendor).filter((field) => !field.startsWith("@")),
   );
   for (const field of kindFields)
     if (former?.carried.has(field) === true) fields.add(field);
   for (const field of fields) {
+    if (field === statusField && former !== undefined) {
+      // Projected marks and former own versions cannot identify a collapsed word.
+      const paired = agreement.paired;
+      const original =
+        paired?.sent !== undefined ? paired.sent : paired?.vendor;
+      if (paired?.choice !== undefined) edited.add(field);
+      let word: string | null | undefined;
+      if (
+        original !== undefined &&
+        (original === null || former.fields?.declaresOwn(original) !== false)
+      ) {
+        word = original;
+        restored[field] = mark(original);
+      } else older.push(field);
+      // An exact local baseline can differ from the vendor's, for example
+      // when the row policy kept it. The move preserves both sides.
+      const local = paired?.type === row.type ? paired.base : undefined;
+      if (
+        local === null
+          ? former.fields?.statusIdentity()
+          : local !== undefined && former.fields?.exactLiteral(local)
+      )
+        word = local;
+      if (word === null) Reflect.deleteProperty(own, field);
+      else if (word !== undefined) own[field] = word;
+      continue;
+    }
     const wanted = agreement.vendor[field] ?? "";
     const readable =
       before !== undefined &&
@@ -713,8 +881,11 @@ function returning(
     }
     if (wanted === "") continue;
     if (found !== undefined) {
-      own[field] = held(found, field);
-      restored[field] = mark(own[field]);
+      const raw = held(found, field);
+      const rawMark = mark(raw);
+      own[field] = raw;
+      restored[field] = rawMark;
+      marfa[field] = rawMark;
     } else if (readable && mark(value) === wanted) own[field] = value;
     else older.push(field);
   }
@@ -725,24 +896,15 @@ function returning(
       !older.includes(field)
     )
       vendor[field] = restored[field] ?? mark;
+  for (const field of edited) {
+    const previous = agreement.marfa[field];
+    if (previous !== undefined) marfa[field] = previous;
+  }
   return {
     own,
     older,
     edited,
-    agreement: {
-      ...agreement,
-      vendor,
-      marfa: {
-        ...Object.fromEntries(
-          [...edited].flatMap((field) =>
-            Object.hasOwn(agreement.marfa, field)
-              ? [[field, agreement.marfa[field] ?? ""]]
-              : [],
-          ),
-        ),
-        ...restored,
-      },
-    },
+    agreement: { ...agreement, vendor, marfa },
   };
 }
 
@@ -940,20 +1102,315 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const reading = back
           ? await formerReading(setup, kept, kind, former)
           : undefined;
-        if (back) await store.fetch(rows.map((row) => row.id));
-        const moves: { row: Item; landing: Landing }[] = [];
+        const savedAt = new Map<string, string>();
+        await store.fetch(
+          rows.map((row) => row.id),
+          savedAt,
+        );
+        const destination = await marfa.resolvedType(planned.target);
+        const pairedTarget =
+          planned.fields === undefined
+            ? planned.target === planned.own
+            : planned.fields.targetStatusField() !== undefined;
+        const destinationStatus = pairedTarget
+          ? destination?.status
+          : undefined;
+        const declaresStatus = (word: string): boolean =>
+          destinationStatus?.words.some((one) => one.value === word) === true;
+        const statusName =
+          planned.ownStatus?.field ??
+          planned.fields?.statusField() ??
+          Object.entries(kind.type.fields).find(
+            ([, field]) => field.type === "status",
+          )?.[0];
+        const sourceField = back
+          ? reading === undefined
+            ? (await marfa.resolvedType(former))?.status?.field
+            : reading.fields?.targetStatusField()
+          : statusName;
+        const prior = kept?.mapping?.kinds[name];
+        const priorField =
+          statusName === undefined ? undefined : prior?.fields?.[statusName];
+        const unprojected =
+          !back &&
+          (prior?.target_type ?? former) === former &&
+          (prior?.fields === undefined ||
+            (priorField !== undefined &&
+              "from" in priorField &&
+              priorField.from === statusName &&
+              Object.values(prior.fields).filter(
+                (source) => "from" in source && source.from === statusName,
+              ).length === 1)) &&
+          Object.entries(prior?.status_overrides ?? {}).every(
+            ([from, to]) => from === to,
+          );
+        let ownWords: Map<string, string> | undefined;
+        const moves: {
+          row: Item;
+          landing: Landing;
+          decision: "choice" | "fallback";
+          choice: string | null | undefined;
+          /** An edit of the paired status made while this move was open. */
+          statusEdited: boolean;
+          receipt?: StatusReturn;
+        }[] = [];
         for (const row of rows) {
           if (setup.signal.aborted) throw new Stopped();
+          if (kept?.statusReturns?.some((intent) => intent.id === row.id)) {
+            left = true;
+            continue;
+          }
+          const stored = store.get(row.id);
+          if (back && !stored && !reading && statusName !== undefined) {
+            left = true;
+            unfinished.push(
+              `${row.id} was not moved: the former mapping and its agreement are unavailable. Restore the former mapping and sync the row to recover its field values`,
+            );
+            continue;
+          }
+          const liveStatus =
+            sourceField === undefined ? undefined : row.properties[sourceField];
+          const live =
+            typeof liveStatus === "string"
+              ? liveStatus
+              : liveStatus == null
+                ? null
+                : undefined;
+          let current = stored?.paired;
+          let receipt: StatusReturn | undefined;
+          let history: Version[] = [];
+          if (
+            back ||
+            (stored !== undefined &&
+              (current === undefined || current.row !== live) &&
+              unprojected &&
+              sourceField !== undefined)
+          ) {
+            try {
+              history = await marfa.versions(row.id);
+            } catch (error) {
+              leave(row, error);
+              continue;
+            }
+          }
+          if (
+            (current === undefined || current.row !== live) &&
+            (unprojected ||
+              reading?.fields?.targetStatusField() !== undefined) &&
+            live !== undefined &&
+            statusName !== undefined &&
+            sourceField !== undefined
+          ) {
+            ownWords ??= new Map(
+              planned.ownStatus?.words.map(({ value }) => [mark(value), value]),
+            );
+            let stamped: Item | undefined;
+            try {
+              stamped = await marfa.item(row.id, true);
+            } catch (error) {
+              leave(row, error);
+              continue;
+            }
+            if (stamped?.version !== row.version) {
+              left = true;
+              unfinished.push(
+                `${row.id} changed while its status was read; the next run retries the move`,
+              );
+              continue;
+            }
+            const trace = statusHistory(
+              history,
+              stamped,
+              sourceField,
+              setup.keyId,
+              setup.keyCreatedAt,
+              savedAt.get(row.id),
+              kept?.statusWriters,
+            );
+            const sameStatus =
+              history.length > 0 &&
+              history.every((version) => {
+                const value = version.properties[statusName];
+                return (typeof value === "string" ? value : null) === live;
+              });
+            if (!stored && back) {
+              // A former target can be readable only for this rewrite. Its
+              // agreement is then hidden until the retype commits. Only a
+              // lossless landing can precede that read. A key replacement
+              // can hide the retype itself; matching visible literals are
+              // not a status edit.
+              const fallback =
+                (trace.origin === "move" || trace.origin === "connector") &&
+                live === trace.base &&
+                (live === null
+                  ? !reading?.fields?.statusIdentity()
+                  : !reading?.fields?.exactLiteral(live));
+              const own = history.findLast((v) => v.type === planned.own);
+              const raw = own?.properties[statusName];
+              const fromOwn =
+                typeof raw === "string"
+                  ? planned.fields
+                    ? planned.fields.word(raw)
+                    : raw
+                  : null;
+              const liveDeclared = live === null || declaresStatus(live);
+              // A connector landing can display a target-only word. The
+              // receipt has to name a word the own type declares; restore
+              // then puts the recorded vendor word back.
+              const word =
+                fallback && (trace.origin === "move" || !liveDeclared)
+                  ? fromOwn
+                  : live;
+              const base =
+                trace.base !== undefined
+                  ? trace.base
+                  : sameStatus
+                    ? live
+                    : undefined;
+              if (
+                base === undefined ||
+                word === undefined ||
+                (word !== null && !declaresStatus(word)) ||
+                !destinationStatus ||
+                !kept
+              ) {
+                left = true;
+                unfinished.push(
+                  `${row.id} was not moved: its agreement is unavailable on ${row.type} and the return cannot safely preserve its status. Restore the former mapping to sync the row, or choose a status both types hold`,
+                );
+                continue;
+              }
+              receipt = {
+                id: row.id,
+                version: row.version,
+                from: row.type,
+                to: planned.target,
+                field: destinationStatus.field,
+                own: planned.own,
+                ...(row.source_id !== undefined && { sourceId: row.source_id }),
+                ...(planned.fields && { mapping: planned.fields.mark }),
+                key: setup.keyId,
+                word,
+                base,
+                exactWords: [...ownWords.values()].filter((word) =>
+                  reading?.fields?.exactLiteral(word),
+                ),
+                restoredFields: kind.fields.filter(
+                  (field) =>
+                    field !== statusName && !reading?.carried.has(field),
+                ),
+                ...(fallback && { restore: true }),
+                ...(!fallback &&
+                  trace.editAt !== undefined && { editAt: trace.editAt }),
+                ...(trace.writtenAt && { writtenAt: trace.writtenAt }),
+                ...(trace.origin === "connector" && { connectorWrite: true }),
+              };
+            }
+            if (trace.origin === "gap" && !trace.edited && !sameStatus) {
+              left = true;
+              unfinished.push(
+                `${row.id} was not moved: its retained versions do not identify the status change. Choose the intended status on the row and retry the rewrite`,
+              );
+              continue;
+            }
+            if (stored)
+              current ??= statusBeforeMove(
+                stored,
+                statusName,
+                row.type,
+                live,
+                ownWords,
+                reading?.fields,
+                trace.base,
+              );
+            if (trace.origin === "connector") {
+              current = {
+                type: row.type,
+                row: live,
+                base: trace.base,
+                ...(stored?.paired?.base === trace.base &&
+                  stored.paired.vendor !== undefined && {
+                    vendor: stored.paired.vendor,
+                  }),
+              };
+            } else if (
+              trace.edited &&
+              current?.base === live &&
+              trace.origin === "gap" &&
+              trace.base !== undefined
+            ) {
+              current = { ...current, base: trace.base };
+            }
+          }
+          if (
+            stored !== undefined &&
+            current?.type === row.type &&
+            live !== undefined &&
+            sourceField !== undefined
+          ) {
+            const choice = live === current.base ? undefined : live;
+            if (
+              current !== stored.paired ||
+              current.row !== live ||
+              current.choice !== choice
+            ) {
+              const paired = { ...current, row: live };
+              if (choice === undefined) delete paired.choice;
+              else paired.choice = choice;
+              store.set(row.id, { ...stored, paired });
+            }
+          }
+          const agreed = store.get(row.id);
+          const choice = receipt ? receipt.word : agreed?.paired?.choice;
+          const decision = statusMove({
+            choice,
+            declares: declaresStatus,
+            hasStatus: destinationStatus !== undefined,
+          });
+          if (decision === "pending") {
+            left = true;
+            unfinished.push(
+              `${row.id} was not moved: its status ${choice ?? ""} is not one ${planned.target} holds, so the move would erase it`,
+            );
+            continue;
+          }
+          const holdChoice = (landing: Landing): Landing => {
+            if (
+              decision !== "choice" ||
+              choice === undefined ||
+              destinationStatus === undefined
+            )
+              return landing;
+            const properties = { ...landing.properties };
+            const clear = landing.clear.filter(
+              (field) => field !== destinationStatus.field,
+            );
+            if (choice === null) {
+              Reflect.deleteProperty(properties, destinationStatus.field);
+              clear.push(destinationStatus.field);
+            } else properties[destinationStatus.field] = choice;
+            return { ...landing, properties, clear };
+          };
           if (!back) {
-            moves.push({ row, landing: movedProperties(planned, row) });
+            const baseline = agreed?.paired?.base;
+            moves.push({
+              row,
+              landing: holdChoice(movedProperties(planned, row)),
+              decision,
+              choice,
+              statusEdited: baseline !== undefined && live !== baseline,
+            });
             continue;
           }
           try {
-            const versions = await ownVersions(marfa, row.id, planned.own);
+            const versions = history
+              .filter((one) => one.type === planned.own)
+              .reverse()
+              .map((one) => one.properties);
             if (versions.length === 0) {
               left = true;
               unfinished.push(
-                `${row.id} is left on ${former}, since it was never on ${planned.own} to hold the kind ${name}'s own fields, which it would be moved with`,
+                `${row.id} is left on ${former}, since ${history.length === row.version - 1 ? `it was never on ${planned.own}` : `no readable retained version holds its fields on ${planned.own}`}`,
               );
               continue;
             }
@@ -963,8 +1420,11 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               store.get(row.id),
               reading,
               kind.fields,
+              statusName,
             );
-            const landing = movedProperties(planned, row, returned.own);
+            const landing = holdChoice(
+              movedProperties(planned, row, returned.own),
+            );
             if (returned.agreement !== undefined) {
               const view = plan.map.item({
                 ...row,
@@ -981,20 +1441,40 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             }
             for (const field of returned.older)
               older.set(field, (older.get(field) ?? 0) + 1);
-            moves.push({ row, landing });
+            moves.push({
+              row,
+              landing,
+              decision,
+              choice,
+              statusEdited:
+                statusName !== undefined && returned.edited.has(statusName),
+              ...(receipt && { receipt }),
+            });
           } catch (error) {
             leave(row, error);
           }
         }
         // Agreed first: a move that then fails leaves the row where it was,
         // and the next run moves it on what this one agreed.
-        if (back) await store.flush();
-        for (const { row, landing } of moves) {
+        await store.flush();
+        const remembered: string[] = [];
+        for (const {
+          row,
+          landing,
+          decision,
+          choice,
+          statusEdited,
+          receipt,
+        } of moves) {
           if (setup.signal.aborted) throw new Stopped();
           try {
             for (const [field, message] of landing.faults)
               conditions.set(field, message);
-            await marfa.retype(
+            if (receipt && kept) {
+              kept.statusReturns = [...(kept.statusReturns ?? []), receipt];
+              await store.save(kept);
+            }
+            const movedRow = await marfa.retype(
               row.id,
               row.version,
               planned.target,
@@ -1002,10 +1482,68 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               landing.clear,
             );
             moved += 1;
+            if (receipt && kept) {
+              const properties =
+                planned.fields?.read(movedRow.properties) ??
+                movedRow.properties;
+              receipt.landed = sideOf(receipt.restoredFields, properties);
+              await store.save(kept);
+              const missing = await finishStatusReturn(
+                marfa,
+                setup.connectorId,
+                setup.process,
+                kept,
+                receipt,
+                plan,
+                conditions,
+              );
+              if (missing) older.set(missing, (older.get(missing) ?? 0) + 1);
+            }
+            const agreedMove = store.get(row.id);
+            const statusField = statusName;
+            if (
+              agreedMove !== undefined &&
+              statusField !== undefined &&
+              destinationStatus !== undefined
+            ) {
+              const written = landedOn(row, landing)[destinationStatus.field];
+              const literal = typeof written === "string" ? written : null;
+              const view =
+                literal === null
+                  ? undefined
+                  : (planned.fields?.wordBack(literal) ?? literal);
+              store.set(
+                row.id,
+                rememberMove(
+                  agreedMove,
+                  statusField,
+                  literal,
+                  view,
+                  planned.target,
+                  decision === "choice" && literal === choice,
+                  statusEdited,
+                ),
+              );
+              remembered.push(row.id);
+            }
           } catch (error) {
+            if (receipt && kept?.statusReturns?.includes(receipt)) {
+              if (!(error instanceof Refusal && error.status === 409))
+                throw error;
+              await finishStatusReturn(
+                marfa,
+                setup.connectorId,
+                setup.process,
+                kept,
+                receipt,
+                plan,
+                conditions,
+              );
+            }
             leave(row, error);
           }
         }
+        if (remembered.length > 0) await store.flush(remembered);
         if (!left && former !== planned.own) {
           const held = emptied.get(planned.own) ?? new Set<string>();
           held.add(former);
@@ -1165,6 +1703,16 @@ async function applyMapping<E extends SettingsDeclaration>(
         setup.connectorId,
         setup.process,
       ).load();
+      for (const intent of kept.statusReturns ?? [])
+        await finishStatusReturn(
+          marfa,
+          setup.connectorId,
+          setup.process,
+          kept,
+          intent,
+          plan,
+          conditions,
+        );
       const rewritten = await carryOutRewrites(
         setup,
         plugin,
@@ -1379,12 +1927,61 @@ export async function runOnce<E extends SettingsDeclaration>(
   if (failure === undefined) {
     try {
       loaded = await store.load();
+      for (const intent of loaded.statusReturns ?? [])
+        await finishStatusReturn(
+          given.marfa,
+          setup.connectorId,
+          setup.process,
+          loaded,
+          intent,
+          applied.plan,
+          raised,
+        );
     } catch (error) {
       failure = error;
       loaded = undefined;
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
+  const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
+    (kind) => kind.fields?.statusField() !== undefined,
+  );
+  // Host keys are revoked on replacement. Remember recent authenticated
+  // writer IDs; an evicted writer remains unknown when tracing a move.
+  const statusWriters = pairedMapping
+    ? [
+        setup.keyId,
+        ...(stored.statusWriters ?? []).filter((id) => id !== setup.keyId),
+      ].slice(0, 8)
+    : stored.statusWriters;
+  const statusRecovery = {
+    ...(statusWriters?.length && { statusWriters }),
+    ...(stored.statusReturns?.length && {
+      statusReturns: stored.statusReturns,
+    }),
+  };
+  // Kept on every run, not only when a status pair is mapped: an archive
+  // and its agreement are two writes, and the next key has to recognize
+  // the one that made the archive.
+  const ownKeys = [
+    setup.keyId,
+    ...(stored.ownKeys ?? []).filter((id) => id !== setup.keyId),
+  ].slice(0, 8);
+  for (const [type, spec] of specs) {
+    const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
+    if (!held?.length) continue;
+    specs.set(type, {
+      ...spec,
+      suspended: (item, entry, earlier) =>
+        held.some(
+          (receipt) =>
+            receipt.id === item?.id ||
+            (receipt.sourceId !== undefined &&
+              (receipt.sourceId === entry?.source_id ||
+                earlier.includes(receipt.sourceId))),
+        ),
+    });
+  }
   const keptMapping = applied.mapping ?? stored.mapping;
   const keptLanded = landedAfter(
     connector,
@@ -1441,6 +2038,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     specs.set(type, {
       ...original,
       suspended(item, entry, earlier) {
+        if (original.suspended?.(item, entry, earlier)) return true;
         return [...outbound.values()].some((one) => {
           const captured = one.change.item;
           if (captured.type !== type || !suspendedOutbound.has(captured.id))
@@ -1696,7 +2294,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       spec.type,
       {
         spec,
-        rows: new Rows(setup.marfa, spec, store, setup.signal, hooks),
+        rows: new Rows(
+          setup.marfa,
+          spec,
+          store,
+          setup.signal,
+          hooks,
+          setup.keyId,
+          ownKeys,
+        ),
       },
     ]),
   );
@@ -2120,6 +2726,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (connector.remake === undefined) throw new Error("no remake handler");
     return connector.remake(change, watchContext);
   };
+  // Persistence can yield to a new choice or to a change of row policy.
+  const verifyStatus = async (change: Change): Promise<void> => {
+    const spec = lane(change.item.type).spec;
+    const field = spec.outboundStatusField;
+    if (
+      field === undefined ||
+      !(
+        change.changed.has(field) ||
+        (change.kind === "restored" &&
+          typeof change.item.properties[field] === "string")
+      )
+    )
+      return;
+    const live = await currentItem(change.item.type, change.item.id);
+    if (
+      live?.type !== change.item.type ||
+      live.state !== change.item.state ||
+      !permitsStatus(forRow(spec, live), live, field) ||
+      literalOf(live.properties, field) !==
+        literalOf(change.item.properties, field)
+    )
+      throw new Unreachable(
+        `the status of ${change.item.id} changed while preparing the write; its current choice will be checked again`,
+      );
+  };
   const watchContext: WatchContext<E> = {
     env,
     signal: setup.signal,
@@ -2172,6 +2803,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         };
         outbound.set(change.item.id, record);
         await saveOutbound();
+        await verifyStatus(change);
         return publicIntent(record);
       },
       advance: async (id, token, intent) => {
@@ -2224,6 +2856,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         };
         outbound.set(id, record);
         await saveOutbound();
+        await verifyStatus(activeOutbound.change);
         return publicIntent(record);
       },
       prepareRetry: async (id, token) => {
@@ -2243,6 +2876,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         Reflect.deleteProperty(next, "requestNotApplied");
         outbound.set(id, next);
         await saveOutbound();
+        await verifyStatus(activeOutbound.change);
       },
       acknowledge: async (id, token, answer) => {
         check();
@@ -2253,10 +2887,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         const held = outbound.get(id);
         if (held?.token !== token)
           throw new Error("outbound intent token does not match");
-        const entry =
+        let entry =
           answer === undefined
             ? undefined
             : checkedEntry(held.change.item.type, answer).entry;
+        const field = lane(held.change.item.type).spec.outboundStatusField;
+        if (
+          entry !== undefined &&
+          field !== undefined &&
+          answer?.properties[field] === null
+        )
+          entry = {
+            ...entry,
+            properties: { ...entry.properties, [field]: null },
+          };
         if (held.acknowledged) {
           if (digest(held.answer ?? null) !== digest(entry ?? null))
             throw new Error("outbound acknowledgment cannot be replaced");
@@ -2352,6 +2996,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
   ): Kept => ({
+    ...statusRecovery,
+    ...(ownKeys.length > 0 && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(purged.size > 0 && { purges: keepPurges() }),
@@ -2444,6 +3090,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(supersedes && { supersedes: true as const }),
     };
     try {
+      if (!outbound.has(change.item.id)) await verifyStatus(change);
       const result = await callback();
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
@@ -2472,6 +3119,39 @@ export async function runOnce<E extends SettingsDeclaration>(
     } finally {
       activeOutbound = undefined;
     }
+  };
+  /** The journalled change becomes the live word before the handler runs,
+   *  so the settlement records that word and not the one first captured. */
+  const commitReplay = async (sending: Change): Promise<boolean> => {
+    const current = outbound.get(sending.item.id);
+    if (current === undefined || current.acknowledged) return false;
+    const change = captureChange(sending);
+    if (digest(change) === digest(current.change)) return false;
+    const content = checkedJson({
+      change,
+      request: current.request,
+      baseline: current.baseline,
+      operation: current.operation,
+      ...(current.agreement !== undefined && { agreement: current.agreement }),
+      ...(current.moved !== undefined && { moved: current.moved }),
+    }) as Omit<
+      OutboundRecord,
+      | "token"
+      | "acknowledged"
+      | "answer"
+      | "confirmationAgreement"
+      | "rejected"
+      | "requestNotApplied"
+      | "superseding"
+      | "original"
+    >;
+    outbound.set(sending.item.id, {
+      ...current,
+      ...content,
+      token: outboundToken(content),
+    });
+    await saveOutbound();
+    return true;
   };
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
@@ -3022,6 +3702,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (unagreed !== undefined) Object.assign(change, { unagreed });
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
+    if (
+      change.kind === "restored" ||
+      (kind.fieldMap !== undefined &&
+        kind.fieldMap.statusField() === undefined &&
+        kind.outboundStatusField !== undefined)
+    )
+      return replayedStatus(kind, change, current, agreement, false);
     return change;
   };
   // The trash `carry` would send for a row this run, as it would send it;
@@ -3246,10 +3933,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     const carriable = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, current.properties),
     );
-    const changed =
+    let changed =
       changeKind === "trashed"
         ? []
         : changedInMarfa(agreement, carriable, current.properties);
+    if (changeKind !== "trashed") {
+      const status = authorisedStatus(kind, current, agreement, changed);
+      changed = status.changed;
+      if (status.agreement !== agreement) {
+        agreement = status.agreement;
+        store.set(current.id, agreement);
+      }
+    }
     const moved =
       changeKind !== "trashed" &&
       kind.connections.size > 0 &&
@@ -3374,7 +4069,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     settle(kind, current, changeKind, changed, answered, moved);
     // A carried field keeps its value over the answer's.
     if (answered !== undefined && current.state !== "trashed") {
-      await rows.adoptAnswer(current.id, answered, new Set(changed));
+      await rows.adoptAnswer(current.id, answered, new Set(changed), current);
     }
     await finishOutbound(current.id);
   };
@@ -3433,6 +4128,41 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed,
       answered,
     });
+    if (base?.paired !== undefined) next.paired = { ...base.paired };
+    const field = kind.fieldMap?.statusField() ?? kind.statusField;
+    if (field !== undefined && base?.paired !== undefined) {
+      const previous = base.paired;
+      // Answers are partial. Only a reported word or clear is an observation.
+      const observation = answered?.properties[field];
+      if (changed.includes(field)) {
+        const sent = literalOf(item.properties, field);
+        const vendor =
+          observation === null ||
+          (typeof observation === "string" &&
+            (kind.fieldMap?.declaresOwn(observation) ??
+              kind.statusWords?.has(observation) ??
+              true))
+            ? observation
+            : previous.vendor;
+        next.paired = {
+          type: previous.type,
+          row: sent,
+          base: sent,
+          ...(observation === undefined && { sent }),
+          ...(vendor !== undefined && { vendor }),
+        };
+      }
+      if (
+        answered !== undefined &&
+        (observation === undefined ||
+          (!changed.includes(field) && item.state !== "trashed"))
+      ) {
+        // Adoption compares the reported value with the agreement before the answer.
+        const known = base.vendor[field];
+        if (known === undefined) Reflect.deleteProperty(next.vendor, field);
+        else next.vendor[field] = known;
+      }
+    }
     // Until the row is linked, the vendor may still hold what a create made.
     if (
       base?.attempted !== undefined &&
@@ -3525,26 +4255,27 @@ export async function runOnce<E extends SettingsDeclaration>(
           base.vendor = { ...base.vendor, [kind.link]: mark(linked) };
           base.marfa = { ...base.marfa, [kind.link]: mark(linked) };
         }
+        const sent =
+          record.operation === "remake"
+            ? new Set(
+                watchedFields(kind).filter(
+                  (field) =>
+                    field !== kind.outboundStatusField ||
+                    change.changed.has(field),
+                ),
+              )
+            : change.changed;
         settle(
           kind,
           change.item,
           change.kind,
-          record.operation === "remake"
-            ? watchedFields(kind)
-            : [...change.changed],
+          [...sent],
           record.answer,
           record.moved,
           base,
         );
         if (record.answer !== undefined && live.state !== "trashed") {
-          await rows.adoptAnswer(
-            id,
-            record.answer,
-            record.operation === "remake"
-              ? new Set(watchedFields(kind))
-              : change.changed,
-            change.item,
-          );
+          await rows.adoptAnswer(id, record.answer, sent, change.item, true);
           live = rows.known(id) ?? live;
         }
         const agreed = store.get(id);
@@ -4018,15 +4749,54 @@ export async function runOnce<E extends SettingsDeclaration>(
               );
               continue;
             }
-          } else if (record.operation === "remake") {
-            await invoke(change, "remake", () => callRemake(change));
           } else {
-            await invoke(
-              change,
-              "change",
-              () => callChange(change),
-              record.moved,
-            );
+            const remake = record.operation === "remake";
+            let sending = change;
+            if (
+              live !== undefined &&
+              change.kind !== "trashed" &&
+              change.kind !== "purged"
+            ) {
+              const spec = lane(change.item.type).spec;
+              const base = store.get(id) ??
+                record.agreement ?? { vendor: {}, marfa: {}, state: "active" };
+              let current = live;
+              for (let attempt = 0; ; attempt += 1) {
+                const unproven = replayUnproven(change, current);
+                if (unproven !== undefined || current.state !== live.state) {
+                  suspend(unproven ?? "the row changed state during replay");
+                  break;
+                }
+                sending = replayedStatus(
+                  forRow(spec, current),
+                  change,
+                  current,
+                  base,
+                  remake,
+                );
+                if (!(await commitReplay(sending))) break;
+                if (attempt > 0) {
+                  suspend("the status changed again while saving the retry");
+                  break;
+                }
+                const fresh = await currentItem(change.item.type, id);
+                if (fresh === undefined) {
+                  suspend("the row is no longer available");
+                  break;
+                }
+                current = fresh;
+              }
+              if (suspendedOutbound.has(id)) continue;
+            }
+            if (remake)
+              await invoke(sending, "remake", () => callRemake(sending));
+            else
+              await invoke(
+                sending,
+                "change",
+                () => callChange(sending),
+                record.moved,
+              );
           }
         }
       } catch (error) {
@@ -4121,27 +4891,32 @@ export async function runOnce<E extends SettingsDeclaration>(
               placing.has(type),
             ),
           );
-          const change: Change = {
-            kind: "restored",
-            item,
-            changed: new Set(
-              changedInMarfa(
-                agreement,
-                watchedFields(kind).filter(
-                  (field) => !mirrors(kind, field, item.properties),
-                ),
-                item.properties,
-              ),
+          const edited = changedInMarfa(
+            agreement,
+            watchedFields(kind).filter(
+              (field) => !mirrors(kind, field, item.properties),
             ),
-            ...(Object.keys(handed).length > 0 && { connections: handed }),
-            ...(agreement.state !== "active" && { was: agreement.state }),
-            ...(agreement.attempted !== undefined && {
-              attempted: agreement.attempted,
-            }),
-            ...(agreement.refused !== undefined && {
-              refused: agreement.refused.change,
-            }),
-          };
+            item.properties,
+          );
+          const change = replayedStatus(
+            kind,
+            {
+              kind: "restored",
+              item,
+              changed: new Set(edited),
+              ...(Object.keys(handed).length > 0 && { connections: handed }),
+              ...(agreement.state !== "active" && { was: agreement.state }),
+              ...(agreement.attempted !== undefined && {
+                attempted: agreement.attempted,
+              }),
+              ...(agreement.refused !== undefined && {
+                refused: agreement.refused.change,
+              }),
+            },
+            item,
+            agreement,
+            true,
+          );
           const unagreed = unagreedOf(kind, item, agreement);
           if (unagreed !== undefined) Object.assign(change, { unagreed });
           const placement = await connections.placementOf(
@@ -4201,9 +4976,24 @@ export async function runOnce<E extends SettingsDeclaration>(
               ...(kind.link !== undefined &&
                 linked !== undefined && { [kind.link]: linked }),
             });
+            const status = kind.outboundStatusField;
+            const vendor = { ...side };
+            let paired = agreement.paired;
+            if (status !== undefined && paired !== undefined) {
+              if (change.changed.has(status)) {
+                const literal = literalOf(change.item.properties, status);
+                paired = { ...paired, row: literal, base: literal };
+                Reflect.deleteProperty(paired, "choice");
+              } else {
+                const prior = agreement.vendor[status];
+                if (prior === undefined) Reflect.deleteProperty(vendor, status);
+                else vendor[status] = prior;
+              }
+            }
             store.set(id, {
-              vendor: side,
+              vendor,
               marfa: side,
+              ...(paired !== undefined && { paired }),
               state: "active",
               ...(linked !== undefined && { link: linked }),
               ...(agreement.file !== undefined && { file: agreement.file }),
@@ -4530,6 +5320,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   ) {
     try {
       await store.save({
+        ...statusRecovery,
+        ...(ownKeys.length > 0 && { ownKeys }),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
         ...(acknowledged.inbound !== undefined && {

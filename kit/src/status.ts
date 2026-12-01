@@ -1,0 +1,373 @@
+import {
+  held,
+  mark,
+  type Agreement,
+  type Merged,
+  type PairedStatus,
+} from "./agreement.js";
+import type { Entry } from "./define.js";
+
+/** The physical status literal, stashed on the connector's view. */
+export const statusLiteralKey = "@status";
+
+/** The type that literal was read from. */
+export const statusTypeKey = "@status-type";
+
+/** The original vendor word, or null for an explicit clear, on an entry. */
+export const statusVendorKey = "@status-vendor";
+
+/** What a field map can say about one paired status field. */
+export interface StatusMap {
+  readonly label: string;
+  readonly target: string;
+  readonly own: string;
+  statusField(): string | undefined;
+  targetStatusField(): string | undefined;
+  word(value: string): string | undefined;
+  wordBack(value: string): string | undefined;
+  exactPair(kindWord: string, targetWord: string): boolean;
+  exactLiteral(literal: string): boolean;
+  statusIdentity(): boolean;
+  declaresOwn(word: string): boolean;
+  declaresTarget(word: string): boolean;
+}
+
+export interface StatusSettlement {
+  readonly properties: Record<string, unknown>;
+  readonly agreement: Agreement;
+  readonly write: boolean;
+  readonly faults: ReadonlyMap<string, string>;
+}
+
+export function literalOf(
+  properties: Readonly<Record<string, unknown>>,
+  field: string,
+): string | null {
+  const stashed = Object.hasOwn(properties, statusLiteralKey)
+    ? properties[statusLiteralKey]
+    : undefined;
+  if (typeof stashed === "string") return stashed;
+  if (stashed === null) return null;
+  const value = held(properties, field);
+  return typeof value === "string" ? value : null;
+}
+
+/** A bookkeeping key, not a value the row is written from. `@target.*` is
+ *  a field the mapping fills, so a change to one is a real write. */
+function bookkeeping(key: string): boolean {
+  return key.startsWith("@") && !key.startsWith("@target.");
+}
+
+function materiallyChanged(
+  before: Readonly<Record<string, unknown>>,
+  after: Readonly<Record<string, unknown>>,
+  statusField: string,
+): boolean {
+  const keys = new Set(
+    [...Object.keys(before), ...Object.keys(after)].filter(
+      (key) => key !== statusField && !bookkeeping(key),
+    ),
+  );
+  for (const key of keys) {
+    if (mark(held(before, key)) !== mark(held(after, key))) return true;
+  }
+  return false;
+}
+
+function dropWaiting(agreement: Agreement, field: string): Agreement {
+  if (agreement.waiting?.[field] === undefined) return agreement;
+  const waiting = { ...agreement.waiting };
+  Reflect.deleteProperty(waiting, field);
+  const next: Agreement = { ...agreement };
+  if (Object.keys(waiting).length === 0)
+    Reflect.deleteProperty(next, "waiting");
+  else next.waiting = waiting;
+  return next;
+}
+
+function pairedOf(
+  vendor: string | null | undefined,
+  row: string | null,
+  type: string,
+  base: string | null | undefined,
+  choice?: string | null,
+): PairedStatus {
+  return {
+    ...(vendor !== undefined && { vendor }),
+    row,
+    type,
+    ...(base !== undefined && { base }),
+    ...(choice !== undefined ? { choice } : {}),
+  };
+}
+
+function keeping(
+  agreement: Agreement,
+  paired: PairedStatus | undefined,
+): Agreement {
+  return paired === undefined ? agreement : { ...agreement, paired };
+}
+
+/**
+ * Applies one inbound observation of the paired status field on top of
+ * `merge`. The view keeps the lossy reading so marks stay still. `@status`
+ * keeps the literal a later replace must write back.
+ */
+export function settleInbound(input: {
+  readonly map: StatusMap;
+  readonly entry: Entry;
+  readonly rowProperties: Readonly<Record<string, unknown>>;
+  readonly agreement: Agreement | undefined;
+  readonly merged: Merged;
+  readonly ownType: string;
+  readonly targetType: string;
+  /** The field is observed: a local edit is kept and not sent, and a vendor
+   *  word still lands when nobody has edited. */
+  readonly preserveLocal?: boolean;
+}): StatusSettlement {
+  const field = input.map.statusField();
+  const untouched = {
+    properties: input.merged.properties,
+    agreement: keeping(input.merged.agreement, input.agreement?.paired),
+    write: input.merged.write,
+    faults: new Map<string, string>(),
+  };
+  if (field === undefined) return untouched;
+  // A partial entry that omits the vendor word is not an observation.
+  if (!Object.hasOwn(input.entry.properties, statusVendorKey)) return untouched;
+  const raw = input.entry.properties[statusVendorKey];
+  if (raw !== null && typeof raw !== "string") return untouched;
+  const vendorWord: string | null = raw;
+
+  const properties: Record<string, unknown> = { ...input.merged.properties };
+  const faults = new Map<string, string>();
+  const physicalType =
+    typeof input.rowProperties[statusTypeKey] === "string"
+      ? input.rowProperties[statusTypeKey]
+      : input.targetType;
+  const physical = literalOf(input.rowProperties, field);
+  const onOwn =
+    physicalType === input.ownType && input.targetType !== input.ownType;
+  const map = input.map;
+  const landing =
+    vendorWord === null
+      ? map.statusIdentity()
+        ? null
+        : undefined
+      : onOwn
+        ? map.declaresOwn(vendorWord)
+          ? vendorWord
+          : undefined
+        : map.word(vendorWord);
+  const previous = input.agreement?.paired;
+  const exact =
+    physical === null ? map.statusIdentity() : map.exactLiteral(physical);
+  const pending = input.merged.agreement.waiting?.[field] !== undefined;
+  const keepFirst =
+    physical !== null &&
+    physical !== landing &&
+    (!exact ||
+      input.agreement !== undefined ||
+      !input.merged.seeded.includes(field));
+  const localEdit = previous !== undefined && physical !== previous.base;
+  const repeat = previous?.vendor === vendorWord;
+  const keepEdit =
+    localEdit &&
+    (input.preserveLocal === true ||
+      (exact && input.merged.kept.includes(field)));
+  const take =
+    landing !== undefined &&
+    (previous === undefined
+      ? !keepFirst
+      : input.merged.putBack.includes(field) || (!repeat && !keepEdit));
+
+  const literal = take ? landing : physical;
+  const baseline = take
+    ? literal
+    : previous !== undefined
+      ? previous.base
+      : exact &&
+          pending &&
+          input.agreement === undefined &&
+          landing !== undefined
+        ? landing
+        : physical;
+  const choice = literal === baseline ? undefined : literal;
+  const next = pairedOf(vendorWord, literal, physicalType, baseline, choice);
+  if (
+    !take &&
+    repeat &&
+    previous.sent !== undefined &&
+    previous.sent !== vendorWord
+  )
+    next.sent = previous.sent;
+  const quiet = choice === undefined || !exact || input.preserveLocal === true;
+  properties[statusLiteralKey] = literal;
+  const view =
+    literal === null ? undefined : onOwn ? literal : map.wordBack(literal);
+  if (view === undefined) Reflect.deleteProperty(properties, field);
+  else properties[field] = view;
+  if (landing === undefined && vendorWord === null)
+    faults.set(
+      `mapping-status:${map.label}:`,
+      `the status word of ${input.entry.source_id} is not written, since ${map.target} holds no word in its group`,
+    );
+
+  let agreement: Agreement = { ...input.merged.agreement, paired: next };
+  if (quiet) {
+    agreement = dropWaiting(agreement, field);
+    // The kept literal is the baseline, so the next watch does not send it.
+    const marked = mark(held(properties, field));
+    const marfa = { ...agreement.marfa };
+    if (marked === "") Reflect.deleteProperty(marfa, field);
+    else marfa[field] = marked;
+    agreement = { ...agreement, marfa };
+  }
+  // A kept status is not itself a write: its literal is unchanged. Another
+  // field, including one the mapping fills, still is. A new landing writes
+  // even when its view word is the one the row already shows, and even when
+  // that landing is not sent back.
+  const write =
+    input.merged.occurredAt !== undefined ||
+    materiallyChanged(input.rowProperties, properties, field) ||
+    literalOf(properties, field) !== physical;
+  return { properties, agreement, write, faults };
+}
+
+/**
+ * Drops a status the vendor must not be sent. Exactness only narrows: a
+ * field that was not already in `changed`, or that the kind may not send,
+ * stays out. A one-way choice is remembered and taken out of `waiting`.
+ */
+export function narrowStatus(input: {
+  readonly map: StatusMap | undefined;
+  readonly properties: Readonly<Record<string, unknown>>;
+  readonly agreement: Agreement;
+  readonly changed: readonly string[];
+  readonly carriable: (field: string) => boolean;
+}): { changed: string[]; agreement: Agreement } {
+  const field = input.map?.statusField();
+  if (field === undefined || input.map === undefined) {
+    return { changed: [...input.changed], agreement: input.agreement };
+  }
+  const literal = literalOf(input.properties, field);
+  let agreement = input.agreement;
+  let paired = agreement.paired;
+  if (paired?.base === literal) {
+    if (paired.choice !== undefined) {
+      paired = { ...paired, row: literal };
+      delete paired.choice;
+      agreement = { ...agreement, paired };
+    }
+  } else if (paired !== undefined && literal !== paired.choice) {
+    paired = { ...paired, row: literal, choice: literal };
+    agreement = { ...agreement, paired };
+  }
+  // A title-only edit never asks whether the vocabulary is exact.
+  if (!input.changed.includes(field)) {
+    return { changed: [...input.changed], agreement };
+  }
+  const exact =
+    literal === null
+      ? input.map.statusIdentity()
+      : input.map.exactLiteral(literal);
+  if (
+    exact &&
+    input.carriable(field) &&
+    (paired === undefined
+      ? input.agreement.marfa[field] === undefined &&
+        input.agreement.vendor[field] === undefined
+      : paired.choice === literal)
+  )
+    return { changed: [...input.changed], agreement };
+  const changed = input.changed.filter((one) => one !== field);
+  const marfa = { ...agreement.marfa };
+  const marked = mark(held(input.properties, field));
+  if (marked === "") Reflect.deleteProperty(marfa, field);
+  else marfa[field] = marked;
+  const kept: Agreement =
+    paired === undefined
+      ? { ...agreement, marfa }
+      : { ...agreement, marfa, paired };
+  agreement = dropWaiting(kept, field);
+  return { changed, agreement };
+}
+
+/** Marks describe the projection. A matching physical snapshot can also
+ * establish an empty field or distinguish two words with the same mark. */
+export function statusBeforeMove(
+  agreement: Agreement,
+  field: string,
+  type: string,
+  live: string | null,
+  words: ReadonlyMap<string, string>,
+  map: StatusMap | undefined,
+  historical: string | null | undefined,
+): PairedStatus {
+  const local = agreement.marfa[field];
+  const vendor = agreement.vendor[field];
+  const word = (hash: string | undefined) => {
+    if (hash === undefined) return undefined;
+    if (hash === "")
+      return map === undefined || map.statusIdentity() ? null : undefined;
+    const value = hash === mark(live) ? live : words.get(hash);
+    if (value == null) return undefined;
+    return map === undefined || map.exactLiteral(value) ? value : undefined;
+  };
+  const projection = (literal: string | null) => {
+    if (literal === null) return "";
+    const value = map === undefined ? literal : map.wordBack(literal);
+    return value === undefined ? undefined : mark(value);
+  };
+  const baseline =
+    historical !== undefined && projection(historical) === (local ?? "")
+      ? historical
+      : word(local);
+  const changed =
+    baseline !== undefined
+      ? live !== baseline
+      : local !== undefined && projection(live) !== local;
+  return pairedOf(word(vendor), live, type, changed ? baseline : live);
+}
+
+/** Whether a move would erase a proven choice the destination cannot hold. */
+export function statusMove(input: {
+  readonly choice: string | null | undefined;
+  readonly declares: (word: string) => boolean;
+  readonly hasStatus: boolean;
+}): "pending" | "choice" | "fallback" {
+  if (input.choice === undefined) return "fallback";
+  if (input.choice === null) return input.hasStatus ? "choice" : "pending";
+  if (!input.hasStatus || !input.declares(input.choice)) return "pending";
+  return "choice";
+}
+
+/** The status baseline after a move that landed. A fallback sets no choice. */
+export function rememberMove(
+  agreement: Agreement,
+  field: string,
+  written: string | null,
+  view: unknown,
+  type: string,
+  keepChoice: boolean,
+  /** The written literal is an edit made while the move was open. It stays
+   *  a choice against the old baseline, so a later watch can still send it. */
+  edited = false,
+): Agreement {
+  const previous = agreement.paired;
+  const pending = edited || keepChoice;
+  const paired = pairedOf(
+    previous?.vendor,
+    written,
+    type,
+    pending ? previous?.base : written,
+    pending ? written : undefined,
+  );
+  if (previous?.sent !== undefined) paired.sent = previous.sent;
+  if (pending) return { ...agreement, paired };
+  const marfa = { ...agreement.marfa };
+  const marked = mark(view);
+  if (marked === "") Reflect.deleteProperty(marfa, field);
+  else marfa[field] = marked;
+  return dropWaiting({ ...agreement, paired, marfa }, field);
+}

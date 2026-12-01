@@ -1,4 +1,5 @@
 import type { Agreement } from "./agreement.js";
+import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readJournal } from "./inbound-retry.js";
 import {
   readOutbound,
@@ -51,6 +52,12 @@ export interface Relinked {
 }
 
 export interface Kept {
+  statusReturns?: StatusReturn[];
+  statusWriters?: string[];
+  /** Key ids this connector has run as, newest first. A successor recognizes
+   *  an archive its predecessor wrote when the host replaced the key before
+   *  the agreement was saved. */
+  ownKeys?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
   inbound?: PendingInbound[];
@@ -86,6 +93,15 @@ const recordBytes = 16 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** At most eight key ids, dropping anything that is not one. */
+function keyList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value
+    .filter((id): id is string => typeof id === "string" && id !== "")
+    .slice(0, 8);
+  return ids.length > 0 ? ids : undefined;
 }
 
 function keptOf(value: unknown, problems: unknown): Kept {
@@ -134,6 +150,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const outboundRetryAt = retryDeadline(kept["outboundRetryAt"]);
+  const ownKeys = keyList(kept["ownKeys"]);
   const purges = Array.isArray(kept["purges"])
     ? kept["purges"].filter(isRecord).map((purge) => purge as unknown as Purge)
     : [];
@@ -164,6 +181,16 @@ function keptOf(value: unknown, problems: unknown): Kept {
   return {
     state,
     conditions,
+    ...(Array.isArray(kept["statusReturns"])
+      ? { statusReturns: kept["statusReturns"].map(readStatusReturn) }
+      : kept["statusReturn"] !== undefined && {
+          statusReturns: [readStatusReturn(kept["statusReturn"])],
+        }),
+    ...(Array.isArray(kept["statusWriters"]) &&
+      kept["statusWriters"].every((id) => typeof id === "string") && {
+        statusWriters: kept["statusWriters"],
+      }),
+    ...(ownKeys !== undefined && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
@@ -269,6 +296,9 @@ export class Store {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
     const state = {
+      ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
+      ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
+      ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
       ...(kept.outboundRetryAt !== undefined && {
         outboundRetryAt: retryDeadline(kept.outboundRetryAt),
       }),
@@ -304,16 +334,76 @@ export class Store {
     );
   }
 
-  async fetch(ids: Iterable<string>): Promise<void> {
+  async fetch(
+    ids: Iterable<string>,
+    savedAt?: Map<string, string>,
+  ): Promise<void> {
     const wanted = [...new Set(ids)].filter((id) => !this.read.has(id));
     for (let at = 0; at < wanted.length; at += perRequest) {
       const page = wanted.slice(at, at + perRequest);
       const found = await this.marfa.lookupAgreements(this.connectorId, page);
       for (const id of page) this.read.set(id, null);
       for (const row of found) {
-        this.read.set(row.item_id, agreementOf(row.record) ?? null);
+        this.read.set(
+          row.item_id,
+          (await this.recoverStatus(row.item_id, agreementOf(row.record))) ??
+            null,
+        );
+        savedAt?.set(row.item_id, row.updated_at);
       }
     }
+  }
+
+  private async recoverStatus(
+    id: string,
+    agreement: Agreement | undefined,
+  ): Promise<Agreement | undefined> {
+    const intended = agreement?.statusWrite;
+    if (!agreement || !intended) return agreement;
+    const raw = this.marfa.raw;
+    const current = await raw.item(id, true);
+    if (!current || current.version <= intended.version) return agreement;
+    const successor =
+      current.version === intended.version + 1
+        ? current
+        : (await raw.versions(id)).find(
+            (snapshot) => snapshot.version === intended.version + 1,
+          );
+    const landed =
+      successor?.type === intended.paired.type &&
+      successor.writer?.kind === "key" &&
+      successor.writer.id === intended.key &&
+      (successor.properties[intended.physical] ?? null) === intended.paired.row;
+    // Even if retention removed that version, the observed vendor word and
+    // its landing already agree with the live row. That needs no echo,
+    // whoever wrote it. This establishes only the status field.
+    const agrees =
+      current.type === intended.paired.type &&
+      intended.paired.choice === undefined &&
+      intended.paired.vendor !== undefined &&
+      (current.properties[intended.physical] ?? null) === intended.paired.row;
+    if (!landed && !agrees) return agreement;
+    const next = {
+      ...agreement,
+      vendor: { ...agreement.vendor },
+      marfa: { ...agreement.marfa },
+      paired: intended.paired,
+    };
+    delete next.statusWrite;
+    for (const [side, value] of [
+      [next.marfa, intended.localMark],
+      [next.vendor, intended.vendorMark],
+    ] as const) {
+      if (value) side[intended.field] = value;
+      else Reflect.deleteProperty(side, intended.field);
+    }
+    if (next.waiting && next.paired.choice === undefined) {
+      next.waiting = { ...next.waiting };
+      Reflect.deleteProperty(next.waiting, intended.field);
+      if (!Object.keys(next.waiting).length) delete next.waiting;
+    }
+    this.set(id, next);
+    return next;
   }
 
   async waiting(signal: AbortSignal): Promise<string[]> {
@@ -340,7 +430,9 @@ export class Store {
     for await (const row of this.marfa.agreements(this.connectorId, signal)) {
       const id = row.item_id;
       const held = this.pending.has(id) || this.read.has(id);
-      const agreement = held ? this.get(id) : agreementOf(row.record);
+      const agreement = held
+        ? this.get(id)
+        : await this.recoverStatus(id, agreementOf(row.record));
       if (agreement === undefined || !test(agreement)) continue;
       if (!held) this.read.set(id, agreement);
       found.add(id);

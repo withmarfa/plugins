@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { markedFor, markOf, unmarked } from "../src/entries.js";
 import {
@@ -355,6 +356,30 @@ describe("an issue changed in Marfa", () => {
     ).toEqual([]);
   });
 
+  it("does not close an issue when a title edit is the only change", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    const record = marfa.agreements.get(held.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const completed = mark("completed");
+    marfa.agreements.set(held.id, {
+      waiting: false,
+      updated_at: held.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: completed },
+        marfa: { ...record.marfa, status: completed },
+      },
+    });
+    marfa.edit(held.id, { status: "completed", title: "Renamed" });
+    await ok();
+    expect(issue.state).toBe("open");
+    expect(issue.title).toBe("Renamed");
+  });
+
   it("closes as a duplicate when its status says duplicate", async () => {
     const issue = github.addIssue(repository, { title: "Twice" });
     await ok();
@@ -406,6 +431,45 @@ describe("an issue changed in Marfa", () => {
 });
 
 describe("a trash", () => {
+  it("a closed issue stays closed across restore after an inbound-only open edit", async () => {
+    const issue = github.addIssue(repository, {
+      title: "Settled",
+      state: "closed",
+      state_reason: "completed",
+      closed_at: github.ago(1),
+      updated_at: github.ago(1),
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["issue"] = {
+      enabled: true,
+      target_type: "github.issue",
+      status_overrides: { open: "in_progress" },
+      fields: Object.fromEntries(
+        [
+          "title",
+          "body",
+          "status",
+          "github_id",
+          "state_reason",
+          "github_updated_at",
+          "number",
+          "url",
+        ].map((f) => [f, { from: f }]),
+      ),
+    };
+    await ok();
+    const id = row(issue.node).id;
+    marfa.edit(id, { status: "open" });
+    await ok();
+    expect(issue.state).toBe("closed");
+    expect(row(issue.node).properties["status"]).toBe("open");
+    marfa.trash(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+    marfa.restore(id);
+    await ok();
+    expect(issue.state).toBe("closed");
+  });
   it("leaves an issue closed as a duplicate a duplicate through a trash and a restore", async () => {
     const issue = github.addIssue(repository, {
       title: "Twice",
@@ -455,6 +519,58 @@ describe("a trash", () => {
     marfa.restore(row(issue.node).id);
     await settled();
     expect(issue).toMatchObject({ state: "open", state_reason: "reopened" });
+  });
+
+  it("does not copy an excluded close reason when a trashed issue is restored", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    const record = marfa.agreements.get(held.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const duplicate = mark("duplicate");
+    marfa.agreements.set(held.id, {
+      waiting: false,
+      updated_at: held.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: duplicate },
+        marfa: { ...record.marfa, status: duplicate },
+      },
+    });
+    marfa.edit(held.id, { status: "duplicate" });
+    marfa.trash(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+    marfa.restore(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+  });
+
+  it("applies a close reason on restore when that status is still to send", async () => {
+    const issue = github.addIssue(repository, { title: "Open" });
+    await ok();
+    const held = row(issue.node);
+    marfa.trash(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "not_planned",
+    });
+    marfa.edit(held.id, { status: "duplicate" });
+    marfa.restore(held.id);
+    await settled();
+    expect(issue).toMatchObject({
+      state: "closed",
+      state_reason: "duplicate",
+    });
   });
 
   it("of a comment the App wrote deletes it on GitHub, and a restore makes it again in its issue's thread", async () => {

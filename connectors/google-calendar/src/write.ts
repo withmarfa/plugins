@@ -373,15 +373,26 @@ function statusOf(item: Item): string {
   );
 }
 
+/** The status a write may send. An authorised exact word is that word.
+ *  Anything else, including a row literal the kit did not authorise, is
+ *  confirmed: a create and a cancelled event coming back still say so. */
+function sentStatus(item: Item, changed: ReadonlySet<string>): string {
+  return changed.has("status") ? statusOf(item) : "confirmed";
+}
+
 /** Every field Marfa sets on an event it makes or brings back. Guests are
  *  never among them: Marfa never invites anyone. */
-function whole(item: Item, calendar: CalendarInfo): Fields {
+function whole(
+  item: Item,
+  calendar: CalendarInfo,
+  changed: ReadonlySet<string>,
+): Fields {
   const times = timesOf(item, calendar);
   return {
     summary: textOf(item, "title") ?? "",
     description: descriptionOf(item) ?? null,
     location: textOf(item, "place") ?? null,
-    status: statusOf(item),
+    status: sentStatus(item, changed),
     start: times.start,
     end: times.end,
   };
@@ -458,6 +469,7 @@ function occurrencePatch(
   item: Item,
   raw: Json,
   calendar: CalendarInfo,
+  changed: ReadonlySet<string>,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   const title = textOf(item, "title");
@@ -476,13 +488,12 @@ function occurrencePatch(
     out["location"] = place;
   }
   const held = text(raw, "status") ?? "confirmed";
-  const status =
-    textOf(item, "status") !== undefined
-      ? statusOf(item)
-      : held === "cancelled"
-        ? "confirmed"
-        : held;
-  if (status !== held) out["status"] = status;
+  if (changed.has("status")) {
+    const status = statusOf(item);
+    if (status !== held) out["status"] = status;
+  } else if (held === "cancelled") {
+    out["status"] = "confirmed";
+  }
   return { ...out, ...timesPatch(item, raw, calendar) };
 }
 
@@ -552,7 +563,12 @@ async function create(
       `The account can only read the calendar ${calendar.title}, so ${named(item)} is not made there`,
     );
   }
-  return make(change, makingFor(item, calendar), context, writing);
+  return make(
+    change,
+    makingFor(item, calendar, change.changed),
+    context,
+    writing,
+  );
 }
 
 /** The calendars a change draws the row to. */
@@ -623,10 +639,15 @@ async function replaceOccurrence(
     session,
   );
   // Decided before the journal, so a row the patch refuses keeps nothing.
-  const fields = occurrencePatch(item, found.instance, {
-    ...calendar,
-    zone: found.zone,
-  }) as Record<string, JsonValue>;
+  const fields = occurrencePatch(
+    item,
+    found.instance,
+    {
+      ...calendar,
+      zone: found.zone,
+    },
+    change.changed,
+  ) as Record<string, JsonValue>;
   const replacing: Replacing = {
     calendarId: calendar.id,
     seriesId: parts.eventId,
@@ -697,7 +718,12 @@ async function replace(
   const before = isJson(held.baseline) ? held.baseline : {};
   const fields: Record<string, JsonValue> = {};
   let overruled = false;
-  for (const [key, value] of Object.entries(replacing.fields)) {
+  const requested = { ...replacing.fields };
+  if (held.change.changed.has("status")) requested["status"] = statusOf(item);
+  else if (instance["status"] === "cancelled")
+    requested["status"] = "confirmed";
+  else delete requested["status"];
+  for (const [key, value] of Object.entries(requested)) {
     if (first !== undefined || holds(instance, key, before[key] ?? null)) {
       fields[key] = value;
     } else if (!holds(instance, key, value)) {
@@ -808,13 +834,17 @@ async function occurrenceFor(
  * holds: its rules, and the dates it skips, both Google's own lines and the
  * ones this connector added for occurrences Google cancelled by name.
  */
-function makingFor(item: Item, calendar: CalendarInfo): Making {
+function makingFor(
+  item: Item,
+  calendar: CalendarInfo,
+  changed: ReadonlySet<string>,
+): Making {
   const lines = linesOf(item.properties["recurrence"]);
   return {
     calendarId: calendar.id,
     eventId: eventIdFor(item.id),
     body: {
-      ...whole(item, calendar),
+      ...whole(item, calendar, changed),
       ...(lines.length > 0 && { recurrence: lines }),
     },
   };
@@ -868,52 +898,133 @@ async function settle(
   const { item } = held.change;
   const session = await sessionFor(context, writing);
   const calendar = await calendarIn(session, making.calendarId, item);
-  const made = await insertOnce(item, calendar, making, session);
+  const { made, token } = await insertOnce(
+    held,
+    calendar,
+    making,
+    session,
+    context,
+  );
   await context.setLink(item, linkOf(calendar.id, making.eventId));
-  const entry = entryOf(session, calendar, made);
-  await context.outbound.acknowledge(item.id, held.token, entry);
+  const entry =
+    made === undefined ? undefined : entryOf(session, calendar, made);
+  await context.outbound.acknowledge(item.id, token, entry);
   return entry;
 }
 
 /**
  * Makes the event under the row's own id. Google already holding that id
  * means an earlier try landed and its answer was lost, so that event is
- * the row's and is not changed, or the event was deleted since, and comes
- * back with the row's values.
+ * the row's. A later authorised status edit can still apply to the value
+ * that first create set. A deleted event comes back with the row's values.
  */
 async function insertOnce(
-  item: Item,
+  held: OutboundIntent,
   calendar: CalendarInfo,
   making: Making,
   session: Session,
-): Promise<Json> {
-  try {
-    return await session.api.insert(calendar.id, {
-      id: making.eventId,
-      ...making.body,
+  context: WriteContext,
+): Promise<{ made: Json | undefined; token: string }> {
+  const { item, changed } = held.change;
+  const status = sentStatus(item, changed);
+  const body = { ...making.body, status };
+  const { eventId, calendarId } = making;
+  let token = held.token;
+  let inserted = making.body;
+  const prepare = async (patch?: Making["patch"]): Promise<void> => {
+    if (patch === undefined) inserted = body;
+    const request = {
+      calendarId,
+      eventId,
+      body: inserted,
+      ...(patch && { patch }),
+    };
+    if (
+      patch === undefined &&
+      making.patch === undefined &&
+      status === making.body["status"]
+    )
+      return;
+    const next = await context.outbound.advance(item.id, token, {
+      request,
+      baseline: null,
     });
-  } catch (error) {
-    if (!(error instanceof GoogleError) || error.status !== 409) throw error;
+    token = next.token;
+  };
+  // Settle a recovered create against what it sent. The pull can then bring
+  // back fields Google changed since, even if the create originally sent them.
+  const recovered = (event: Json) => ({
+    made: Object.entries(body).every(([key, value]) =>
+      key === "recurrence"
+        ? JSON.stringify(event[key]) === JSON.stringify(value)
+        : holds(event, key, value),
+    )
+      ? event
+      : undefined,
+    token,
+  });
+  // Before changing the request, find out whether the previous attempt landed.
+  let found =
+    status !== making.body["status"] || making.patch !== undefined
+      ? await session.api.event(calendarId, eventId)
+      : undefined;
+  if (found === undefined || found === "gone") {
+    await prepare();
+    try {
+      const made = await session.api.insert(calendarId, {
+        id: eventId,
+        ...body,
+      });
+      return { made, token };
+    } catch (error) {
+      if (!(error instanceof GoogleError) || error.status !== 409) throw error;
+    }
+    found = await session.api.event(calendarId, eventId);
+    // A 409 reserves this id even when Google omits its deleted event.
+    if (found !== "gone" && found["status"] !== "cancelled")
+      return recovered(found);
   }
-  const found = await session.api.event(calendar.id, making.eventId);
-  if (found === "gone") {
-    return session.api.patch(
-      calendar.id,
-      making.eventId,
-      making.body,
-      undefined,
+  const cancelled = found === "gone" || found["status"] === "cancelled";
+  const etag = found === "gone" ? undefined : text(found, "etag");
+  const before =
+    found === "gone" ? undefined : (text(found, "status") ?? "confirmed");
+  if (found !== "gone") {
+    // A 412 ruled out the patch. A lost answer leaves its outcome open,
+    // unless the event still has the exact version the patch was sent against.
+    const refusedAt = making.patch?.refusedAtStatus;
+    const mayUpdate =
+      refusedAt !== undefined
+        ? before === refusedAt
+        : before === (making.patch?.fields["status"] ?? inserted["status"]) ||
+          (etag !== undefined && etag === making.patch?.etag);
+    if (
+      !cancelled &&
+      (!changed.has("status") || before === status || !mayUpdate)
+    ) {
+      return recovered(found);
+    }
+    const event = eventOf(found);
+    const reason =
+      event === undefined ? undefined : uneditable(event, calendar);
+    if (reason !== undefined) throw decline(item, reason);
+  }
+  const fields = cancelled ? body : { status };
+  const patch = { fields, etag: etag ?? null };
+  await prepare(patch);
+  try {
+    return recovered(
+      await session.api.patch(calendarId, eventId, fields, etag),
     );
+  } catch (error) {
+    if (
+      error instanceof GoogleError &&
+      error.status === 412 &&
+      before !== undefined
+    ) {
+      await prepare({ ...patch, refusedAtStatus: before });
+    }
+    throw error;
   }
-  if (found["status"] !== "cancelled") return found;
-  const event = eventOf(found);
-  const reason = event === undefined ? undefined : uneditable(event, calendar);
-  if (reason !== undefined) throw decline(item, reason);
-  return session.api.patch(
-    calendar.id,
-    making.eventId,
-    making.body,
-    text(found, "etag"),
-  );
 }
 
 function startParam(one: Cancellation): string {
@@ -1417,7 +1528,9 @@ async function remade(
       back = await session.api.patch(
         parts.calendarId,
         parts.eventId,
-        staged ? confirmed : restoring(item, calendar, undefined),
+        staged
+          ? confirmed
+          : restoring(item, calendar, undefined, change.changed),
         undefined,
       );
     } catch (error) {
@@ -1426,7 +1539,12 @@ async function remade(
       }
       if (!isGone(error)) throw error;
       // The id is gone for good, so the event is made anew under the row's.
-      await make(change, makingFor(item, calendar), context, writing);
+      await make(
+        change,
+        makingFor(item, calendar, change.changed),
+        context,
+        writing,
+      );
       return true;
     }
     if (staged) {
@@ -1443,7 +1561,7 @@ async function remade(
     back = await session.api.patch(
       parts.calendarId,
       parts.eventId,
-      staged ? confirmed : restoring(item, calendar, found),
+      staged ? confirmed : restoring(item, calendar, found, change.changed),
       text(found, "etag"),
     );
   } catch (error) {
@@ -1465,8 +1583,12 @@ function restoring(
   item: Item,
   calendar: CalendarInfo,
   raw: Json | undefined,
+  changed: ReadonlySet<string>,
 ): Record<string, unknown> {
-  return { ...whole(item, calendar), ...timesPatch(item, raw, calendar) };
+  return {
+    ...whole(item, calendar, changed),
+    ...timesPatch(item, raw, calendar),
+  };
 }
 
 /**
@@ -1490,7 +1612,7 @@ async function restoreSeries(
       `Google Calendar answered no event for ${named(change.item)}`,
     );
   }
-  const fields = restoring(change.item, calendar, back);
+  const fields = restoring(change.item, calendar, back, change.changed);
   let plan: SeriesPlan | undefined;
   if (rulesChanged(change, event)) {
     const zone = zoneOf(text(object(back, "start"), "timeZone"), calendar.zone);
@@ -1535,7 +1657,12 @@ async function splitAgain(
 ): Promise<boolean> {
   const held = await session.api.event(parts.calendarId, parts.eventId);
   if (held !== "gone" && held["status"] !== "cancelled") return false;
-  await make(change, makingFor(change.item, calendar), context, writing);
+  await make(
+    change,
+    makingFor(change.item, calendar, change.changed),
+    context,
+    writing,
+  );
   return true;
 }
 

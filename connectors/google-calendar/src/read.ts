@@ -56,6 +56,8 @@ const horizonYears = 5;
 interface Progress {
   token?: string;
   shape: string;
+  /** Events still to read after their calendar's sync token advances. */
+  deferred?: string[];
 }
 
 type Calendars = Record<string, Progress>;
@@ -65,10 +67,15 @@ function progressOf(value: unknown): Calendars {
   if (!isJson(value)) return out;
   for (const [id, one] of Object.entries(value)) {
     if (!isJson(one) || typeof one["shape"] !== "string") continue;
-    out[id] =
-      typeof one["token"] === "string"
-        ? { token: one["token"], shape: one["shape"] }
-        : { shape: one["shape"] };
+    out[id] = {
+      shape: one["shape"],
+      ...(typeof one["token"] === "string" && { token: one["token"] }),
+      ...(Array.isArray(one["deferred"]) && {
+        deferred: one["deferred"].filter(
+          (id): id is string => typeof id === "string",
+        ),
+      }),
+    };
   }
   return out;
 }
@@ -114,6 +121,7 @@ export const calendarChecks = [
   "calendar-unconfirmed:",
   "calendar-progress:",
   "events-skipped:",
+  "events-deferred:",
   "read-only-calendar-unknown:",
 ] as const;
 
@@ -123,6 +131,7 @@ function unreachedCalendar(context: Pick<Context, "log">, id: string): void {
     keys: [
       `calendar-refused:${id}`,
       `events-skipped:${id}`,
+      `events-deferred:${id}`,
       `calendar-progress:${id}`,
     ],
   });
@@ -401,7 +410,10 @@ async function syncCalendar(
     ),
   );
   const gone = new Set<string>();
-  const vanished = new Set<string>();
+  // The listing and these individual reads can advance independently.
+  // A single lookup answers every reason for checking an unlisted event.
+  const deferred = new Set(kept?.deferred);
+  const lookups = new Set(deferred);
   if (whole) {
     // A whole read lists what Google still holds: a row it does not list is
     // asked about, since only a deleted event may be archived.
@@ -410,13 +422,7 @@ async function syncCalendar(
       const parts = link === undefined ? undefined : splitLink(link);
       if (link === undefined || parts === undefined) continue;
       if (asked.has(parts.eventId) || waiting.has(parts.eventId)) continue;
-      asked.add(parts.eventId);
-      const found = await api.event(calendar.id, parts.eventId);
-      if (found === "gone") {
-        gone.add(link);
-        const series = row.properties["recurring_event_id"];
-        if (typeof series === "string") vanished.add(series);
-      } else items.push(found);
+      lookups.add(parts.eventId);
     }
   }
   // A sync token never lists again an event whose row Marfa refused, so once
@@ -426,17 +432,23 @@ async function syncCalendar(
     const link = refusedLink(record);
     const parts = splitLink(link);
     if (parts?.calendarId !== calendar.id) continue;
-    if (asked.has(parts.eventId) || waiting.has(parts.eventId)) continue;
-    asked.add(parts.eventId);
+    lookups.add(parts.eventId);
+  }
+  const refused = new Set<string>();
+  for (const id of lookups) {
+    if (waiting.has(id)) continue;
+    deferred.delete(id);
+    if (asked.has(id)) continue;
     try {
-      const found = await api.event(calendar.id, parts.eventId);
-      if (found === "gone") gone.add(link);
+      const found = await api.event(calendar.id, id);
+      if (found === "gone") gone.add(linkOf(calendar.id, id));
       else items.push(found);
     } catch (error) {
-      // The retry stays kept, and is asked for again on the next run.
       if (!(error instanceof GoogleError) || error.kind !== "refused") {
         throw error;
       }
+      deferred.add(id);
+      refused.add(id);
     }
   }
   const plan = await planEvents(
@@ -446,8 +458,8 @@ async function syncCalendar(
     items,
     whole,
     gone,
-    vanished,
     waiting,
+    refused,
   );
   await withMoves(run, scoped, calendar.id, plan);
   if (plan.entries.length > 0) await scoped.upsert(eventType, plan.entries);
@@ -458,16 +470,28 @@ async function syncCalendar(
       `${String(plan.skipped.length)} event${plan.skipped.length === 1 ? "" : "s"} of ${calendar.title} could not be read, such as ${plan.skipped.slice(0, 3).join(", ")}, so the calendar is read whole again on the next run.`,
     );
   }
-  const complete = plan.skipped.length === 0 && answer.syncToken !== undefined;
-  await save(
-    scoped,
-    context,
-    calendar.id,
-    calendar.title,
-    complete && answer.syncToken !== undefined
-      ? { token: answer.syncToken, shape }
-      : { shape },
-  );
+  for (const id of waiting) if (asked.has(id)) deferred.add(id);
+  if (deferred.size > 0) {
+    const reasons: string[] = [];
+    if (refused.size > 0)
+      reasons.push(
+        `Google refused the read for ${[...refused].slice(0, 3).join(", ")}. The connector will retry on the next run.`,
+      );
+    if (deferred.size > refused.size)
+      reasons.push(
+        "The connector will read events with pending writes once those writes settle.",
+      );
+    context.log.condition(
+      `events-deferred:${calendar.id}`,
+      `${calendar.title} has ${String(deferred.size)} deferred event ${deferred.size === 1 ? "read" : "reads"}. ${reasons.join(" ")}`,
+    );
+  }
+  await save(scoped, context, calendar.id, calendar.title, {
+    shape,
+    ...(plan.skipped.length === 0 &&
+      answer.syncToken !== undefined && { token: answer.syncToken }),
+    ...(deferred.size > 0 && { deferred: [...deferred] }),
+  });
 }
 
 /** The active rows Marfa holds under these links, by link. */
@@ -531,8 +555,8 @@ async function planEvents(
   items: readonly Json[],
   whole: boolean,
   gone: ReadonlySet<string>,
-  vanished: ReadonlySet<string>,
   waiting: ReadonlySet<string>,
+  refusedReads: ReadonlySet<string>,
 ): Promise<Plan> {
   const { api, access } = run;
   const account = access.account;
@@ -551,6 +575,11 @@ async function planEvents(
   const others: GoogleEvent[] = [];
   const cancelled = new Map<string, Cancellation[]>();
   const restored = new Map<string, Cancellation[]>();
+  const vanished = new Set<string>();
+  for (const row of (await rowsOf(scoped, [...gone])).values()) {
+    const series = row.properties["recurring_event_id"];
+    if (typeof series === "string") vanished.add(series);
+  }
   const touched = new Set<string>(vanished);
   const dropped = new Set<string>();
   const add = (
@@ -612,6 +641,7 @@ async function planEvents(
       : [...touched].map((id) => linkOf(calendar.id, id)),
   );
   for (const id of touched) {
+    if (refusedReads.has(id)) continue;
     let master = masters.get(id);
     if (master === undefined) {
       if (byId.get(id)?.status === "cancelled") continue;

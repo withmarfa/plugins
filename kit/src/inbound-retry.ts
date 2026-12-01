@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Entry, InboundEntry, PendingInbound } from "./define.js";
+import { statusVendorKey } from "./status.js";
 import { cleaned, instant } from "./values.js";
 
 export interface UpsertAttempt {
@@ -60,12 +61,19 @@ export function intentOf(
   ]);
   if (Object.keys(entry).some((key) => !allowed.has(key)))
     throw new Error("retry entry contains unknown operation fields");
+  const properties = cleaned(entry.properties);
+  if (
+    Object.hasOwn(entry.properties, statusVendorKey) &&
+    entry.properties[statusVendorKey] === null
+  ) {
+    properties[statusVendorKey] = null;
+  }
   return checkedJson({
     operation: "upsert",
     type,
     entry: {
       source_id: entry.source_id,
-      properties: cleaned(entry.properties),
+      properties,
       ...(entry.occurred_at !== undefined && {
         occurred_at: instant(entry.occurred_at),
       }),

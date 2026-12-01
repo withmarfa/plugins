@@ -2,6 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mark } from "../../../kit/src/agreement.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import { TodoistStub } from "../../../scripts/proof/todoist-stub.js";
 import {
@@ -362,7 +363,7 @@ describe("a row Todoist has not been told about", () => {
       priority: "high",
       due_at: "2026-09-30T10:00:00.000Z",
       precision: "time",
-      status: "pending",
+      status: "not_started",
     });
     const wholeDay = personsRow({
       title: "Post the letter",
@@ -406,7 +407,7 @@ describe("a row Todoist has not been told about", () => {
 
   it("sends the same create again after a run that failed, and Todoist makes one task", async () => {
     todoist.put(todoist.task("seed"));
-    const one = personsRow({ title: "One", status: "pending" });
+    const one = personsRow({ title: "One", status: "not_started" });
     marfa.refuseNext(`PATCH /items/${one.id}`, 503, "unavailable");
     const failed = await once();
     expect(failed.code).not.toBe(0);
@@ -424,9 +425,9 @@ describe("a row Todoist has not been told about", () => {
 
   it("carries nothing for a row trashed or archived before Todoist knew it", async () => {
     todoist.put(todoist.task("seed"));
-    const trashed = personsRow({ title: "Never sent", status: "pending" });
+    const trashed = personsRow({ title: "Never sent", status: "not_started" });
     marfa.trash(trashed.id);
-    const archived = personsRow({ title: "Set aside", status: "pending" });
+    const archived = personsRow({ title: "Set aside", status: "not_started" });
     marfa.transition(archived.id, "archived");
     await landed();
     expect(todoist.commands()).toEqual([]);
@@ -435,7 +436,7 @@ describe("a row Todoist has not been told about", () => {
 
   it("keeps a create Todoist took without naming the task it made waiting, and says so", async () => {
     todoist.put(todoist.task("seed"));
-    const unmapped = personsRow({ title: "Unmapped", status: "pending" });
+    const unmapped = personsRow({ title: "Unmapped", status: "not_started" });
     todoist.scriptCommand("item_add", "ok");
     await landed();
     expect(marfa.byId(unmapped.id).properties["todoist_id"]).toBeUndefined();
@@ -450,10 +451,10 @@ describe("a row Todoist has not been told about", () => {
     // The stub names its next task made-1, which a row already carries.
     const holder = personsRow({
       title: "Holder",
-      status: "pending",
+      status: "not_started",
       todoist_id: "made-1",
     });
-    const taken = personsRow({ title: "Taken", status: "pending" });
+    const taken = personsRow({ title: "Taken", status: "not_started" });
     await landed();
     expect(marfa.byId(taken.id).properties["todoist_id"]).toBeUndefined();
     expect(summary()).toContain(
@@ -517,13 +518,91 @@ describe("a row Todoist knows", () => {
     // is sent on the read like any other change.
     const { completed_at, ...reopened } = marfa.byId(row.id).properties;
     expect(completed_at).toBeDefined();
-    marfa.rewrite(`${todoist.account}:a`, { ...reopened, status: "pending" });
+    marfa.rewrite(`${todoist.account}:a`, {
+      ...reopened,
+      status: "not_started",
+    });
     await landed();
     expect(todoist.commands("item_uncomplete").map((c) => c.args)).toEqual([
       { id: "a" },
     ]);
     expect(todoist.tasks.get("a")?.checked).toBe(false);
     expect(todoist.commands("item_update")).toEqual([]);
+  });
+
+  it("does not close or reopen a task when a title edit is the only change", async () => {
+    const row = await synced("a");
+    const record = marfa.agreements.get(row.id)?.record as {
+      vendor: Record<string, string>;
+      marfa: Record<string, string>;
+    };
+    const completed = mark("completed");
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record: {
+        ...record,
+        vendor: { ...record.vendor, status: completed },
+        marfa: { ...record.marfa, status: completed },
+      },
+    });
+    marfa.edit(row.id, { status: "completed", title: "Task a, renamed" });
+    await landed();
+    expect(todoist.commands("item_close")).toEqual([]);
+    expect(todoist.commands("item_uncomplete")).toEqual([]);
+    expect(todoist.tasks.get("a")?.checked).toBe(false);
+    expect(todoist.tasks.get("a")?.content).toBe("Task a, renamed");
+
+    const notStarted = mark("not_started");
+    const held = marfa.agreements.get(row.id);
+    const again = held?.record as typeof record;
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: held?.updated_at ?? row.updated_at,
+      record: {
+        ...again,
+        vendor: { ...again.vendor, status: notStarted },
+        marfa: { ...again.marfa, status: notStarted },
+      },
+    });
+    const reopened = todoist.tasks.get("a");
+    if (reopened === undefined) throw new Error("missing task a");
+    reopened.checked = true;
+    marfa.edit(row.id, {
+      status: "not_started",
+      title: "Task a, reopened in name only",
+    });
+    await landed();
+    expect(todoist.commands("item_uncomplete")).toEqual([]);
+    expect(todoist.tasks.get("a")?.checked).toBe(true);
+    expect(todoist.commands("item_update").at(-1)?.args).toMatchObject({
+      id: "a",
+      content: "Task a, reopened in name only",
+    });
+  });
+
+  it("does not close a task it makes when the completed status is already agreed", async () => {
+    todoist.put(todoist.task("seed"));
+    const row = personsRow({
+      title: "Already agreed",
+      status: "completed",
+      completed_at: "2026-09-25T09:00:00.000Z",
+    });
+    const completed = mark("completed");
+    marfa.agreements.set(row.id, {
+      waiting: false,
+      updated_at: row.updated_at,
+      record: {
+        vendor: { status: completed },
+        marfa: { status: completed },
+        state: "active",
+      },
+    });
+    await landed();
+    expect(todoist.commands("item_add")).toHaveLength(1);
+    expect(todoist.commands("item_close")).toEqual([]);
+    const madeId = String(marfa.byId(row.id).properties["todoist_id"]);
+    expect(todoist.tasks.get(madeId)?.checked).toBe(false);
   });
 
   it("deletes the task when the row is trashed, and carries nothing when it is archived", async () => {
@@ -798,7 +877,7 @@ describe("a floating time moved across a change of the clocks", () => {
 describe("an echo", () => {
   it("is not carried back: a push then a sync moves nothing, and a sync's write is read as the connector's own", async () => {
     todoist.put(todoist.task("seed"));
-    const row = personsRow({ title: "Made in Marfa", status: "pending" });
+    const row = personsRow({ title: "Made in Marfa", status: "not_started" });
     await landed();
     expect(marfa.byId(row.id).properties["todoist_id"]).toBe("made-1");
     expect(marfa.byId(row.id).properties["url"]).toBe(
@@ -893,7 +972,7 @@ describe("a restore of a row whose task Todoist still has", () => {
 describe("Todoist's answers", () => {
   it("waits as a 429 asks and sends the command again", async () => {
     todoist.put(todoist.task("seed"));
-    personsRow({ title: "Patient", status: "pending" });
+    personsRow({ title: "Patient", status: "not_started" });
     todoist.refuseNext(429, {
       headers: { "Retry-After": "1" },
       when: (request) => request.commands !== undefined,
@@ -905,7 +984,7 @@ describe("Todoist's answers", () => {
 
   it("tries again after a server error", async () => {
     todoist.put(todoist.task("seed"));
-    personsRow({ title: "Patient", status: "pending" });
+    personsRow({ title: "Patient", status: "not_started" });
     todoist.refuseNext(503, {
       when: (request) => request.commands !== undefined,
     });
@@ -916,7 +995,7 @@ describe("Todoist's answers", () => {
 
   it("fails the run when the token is refused on a push, and never prints it", async () => {
     todoist.put(todoist.task("seed"));
-    personsRow({ title: "Refused", status: "pending" });
+    personsRow({ title: "Refused", status: "not_started" });
     todoist.refuseNext(401, {
       when: (request) => request.commands !== undefined,
     });
@@ -1437,7 +1516,7 @@ describe("transitions over runs", () => {
       completed_at: "2026-09-25T10:00:00.000Z",
     });
     await landed();
-    marfa.edit(row.id, { status: "pending", completed_at: null });
+    marfa.edit(row.id, { status: "not_started", completed_at: null });
     await landed();
     expect(todoist.commands().map((c) => c.type)).toEqual([
       "item_close",
@@ -1529,7 +1608,7 @@ describe("Todoist's answers, continued", () => {
 
   it("waits as a 429 naming its wait in the body asks", async () => {
     todoist.put(todoist.task("seed"));
-    personsRow({ title: "Patient", status: "pending" });
+    personsRow({ title: "Patient", status: "not_started" });
     todoist.refuseNext(429, {
       body: { error: "Too many requests", error_extra: { retry_after: 1 } },
       when: (request) => request.commands !== undefined,
@@ -1541,7 +1620,7 @@ describe("Todoist's answers, continued", () => {
 
   it("keeps a create through a server error past three more tries, and makes it on the next run", async () => {
     todoist.put(todoist.task("seed"));
-    const unlucky = personsRow({ title: "Unlucky", status: "pending" });
+    const unlucky = personsRow({ title: "Unlucky", status: "not_started" });
     for (let i = 0; i < 4; i += 1) {
       todoist.refuseNext(503, {
         when: (request) => request.commands !== undefined,
@@ -1630,7 +1709,7 @@ describe("Todoist's answers, continued", () => {
 
   it("waits at least the second a 429 or a server error asks for, and keeps a change whose wait is longer than a run holds", async () => {
     todoist.put(todoist.task("seed"));
-    personsRow({ title: "Patient", status: "pending" });
+    personsRow({ title: "Patient", status: "not_started" });
     todoist.refuseNext(429, {
       headers: { "Retry-After": "1" },
       when: (request) => request.commands !== undefined,
@@ -1642,7 +1721,7 @@ describe("Todoist's answers, continued", () => {
       950,
     );
 
-    personsRow({ title: "Patient too", status: "pending" });
+    personsRow({ title: "Patient too", status: "not_started" });
     todoist.refuseNext(503, {
       when: (request) => request.commands !== undefined,
     });
@@ -1653,7 +1732,7 @@ describe("Todoist's answers, continued", () => {
       950,
     );
 
-    const patient = personsRow({ title: "Too patient", status: "pending" });
+    const patient = personsRow({ title: "Too patient", status: "not_started" });
     todoist.refuseNext(429, {
       headers: { "Retry-After": "120" },
       when: (request) => request.commands !== undefined,
@@ -1667,7 +1746,7 @@ describe("Todoist's answers, continued", () => {
 
   it("records a create Todoist refused, and a command it did not answer", async () => {
     todoist.put(todoist.task("seed"));
-    const refused = personsRow({ title: "Refused", status: "pending" });
+    const refused = personsRow({ title: "Refused", status: "not_started" });
     todoist.scriptCommand("item_add", {
       error_code: 20,
       error: "Invalid argument value",
@@ -1695,7 +1774,7 @@ describe("Todoist's answers, continued", () => {
 describe("a create Todoist refused", () => {
   it("is sent again under ids of its own once the row changes", async () => {
     todoist.put(todoist.task("seed"));
-    const refused = personsRow({ title: "Refused", status: "pending" });
+    const refused = personsRow({ title: "Refused", status: "not_started" });
     todoist.scriptCommand("item_add", {
       error_code: 20,
       error: "Invalid argument value",
@@ -1737,7 +1816,7 @@ describe("one change, two commands", () => {
     await landed();
     marfa.edit(row.id, {
       title: "Task a, back and renamed",
-      status: "pending",
+      status: "not_started",
       completed_at: null,
     });
     await landed();
@@ -1752,7 +1831,7 @@ describe("one change, two commands", () => {
 
   it("carries an edit made after a failed create when the create is sent again, and makes one task", async () => {
     todoist.put(todoist.task("seed"));
-    const one = personsRow({ title: "One", status: "pending" });
+    const one = personsRow({ title: "One", status: "not_started" });
     marfa.refuseNext(`PATCH /items/${one.id}`, 503, "unavailable");
     expect((await once()).code).not.toBe(0);
     marfa.edit(one.id, { title: "One, edited before the replay" });
@@ -2142,7 +2221,7 @@ describe("labels, project and section changed in Marfa", () => {
 
     marfa.edit(closing.id, {
       project_id: "p-work",
-      status: "pending",
+      status: "not_started",
       completed_at: null,
     });
     await landed();
@@ -2189,7 +2268,7 @@ describe("labels, project and section changed in Marfa", () => {
     });
     marfa.edit(row.id, {
       project_id: "p-gone",
-      status: "pending",
+      status: "not_started",
       completed_at: null,
     });
     await landed();
@@ -2351,7 +2430,7 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-gone",
       section_id: "s-later",
       labels: ["Home"],
-      status: "pending",
+      status: "not_started",
     });
     await landed();
     expect(todoist.commands("item_move")).toEqual([]);
@@ -2412,7 +2491,7 @@ describe("a recurrence", () => {
     await landed();
     const row = personsRow({
       title: "Stretch",
-      status: "pending",
+      status: "not_started",
       recurrence_text: "every day",
     });
     await landed();
@@ -2629,7 +2708,7 @@ describe("a recurrence", () => {
       todoist.put(todoist.task("seed"));
       personsRow({
         title: "Stretch",
-        status: "pending",
+        status: "not_started",
         recurrence_text: "every day",
       });
       await landed();
@@ -2843,7 +2922,7 @@ describe("a recurrence", () => {
     todoist.put(todoist.task("seed"));
     const row = personsRow({
       title: "Stretch",
-      status: "pending",
+      status: "not_started",
       recurrence_text: "zzqx blorp",
       due_at: "2026-10-07T00:00:00.000Z",
       precision: "day",
@@ -2868,7 +2947,7 @@ describe("a recurrence", () => {
     todoist.put(todoist.task("seed"));
     const row = personsRow({
       title: "Stretch",
-      status: "pending",
+      status: "not_started",
       recurrence_text: "zzqx blorp",
     });
     await landed();
@@ -2886,7 +2965,7 @@ describe("the account's zone", () => {
     await landed();
     personsRow({
       title: "Whole day",
-      status: "pending",
+      status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
     });
@@ -2912,7 +2991,7 @@ describe("the account's zone", () => {
     todoist.renameZone("Europe/London");
     personsRow({
       title: "Made",
-      status: "pending",
+      status: "not_started",
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
     });
@@ -2934,7 +3013,7 @@ describe("the account's zone", () => {
     todoist.put(todoist.task("seed"));
     personsRow({
       title: "Whole day",
-      status: "pending",
+      status: "not_started",
       due_at: "2026-09-29T23:30:00.000Z",
       precision: "day",
     });
@@ -2955,7 +3034,7 @@ describe("a row made in Marfa", () => {
       project_id: "p-work",
       section_id: "s-later",
       labels: ["Home"],
-      status: "pending",
+      status: "not_started",
     });
     await landed();
     expect(todoist.commands("item_add")[0]?.args).toMatchObject({
@@ -2977,7 +3056,7 @@ describe("a row made in Marfa", () => {
     const row = personsRow({
       title: "Refused",
       project_id: "p-work",
-      status: "pending",
+      status: "not_started",
     });
     todoist.scriptCommand("item_add", {
       error_code: 20,
@@ -3135,7 +3214,7 @@ describe("read only", () => {
   it("carries nothing to Todoist, and puts back an edit made in Marfa", async () => {
     const row = await synced("a");
     marfa.edit(row.id, { title: "From Marfa" });
-    personsRow({ title: "Made in Marfa", status: "pending" });
+    personsRow({ title: "Made in Marfa", status: "not_started" });
     const { code, output } = await once({ todoist_read_only: true });
     expect(code, output).toBe(0);
     expect(todoist.commands()).toEqual([]);
