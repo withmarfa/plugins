@@ -129,7 +129,7 @@ jobs:
       - env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           SHARD: ${{ matrix.shard }}/3
-          MARFA_SANDBOX_BIN: ${{ matrix.node == 'pinned' && format('{0}/cargo/release/sandbox', runner.temp) || '' }}
+          MARFA_SANDBOX_BIN: ${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}
         run: |
           paths=()
           if [ -n "${SCOPE}" ] && [ "${SCOPE}" != all ]; then
@@ -167,7 +167,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
         run: sh scripts/release/compile-native-launcher.sh
       - env:
-          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/release/sandbox
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: pnpm proof --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # Judges each plugin's source folder as installing it will, with the pinned
@@ -218,12 +218,12 @@ jobs:
         run: node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"
       - name: Run each bundle's --help under the permission flags
         env:
-          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/release/sandbox
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"
       - name: Run the RSS proof group from its bundle
         env:
           PROOF_BUNDLES: ${{ runner.temp }}/bundles
-          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/release/sandbox
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: pnpm proof --group rss
 
   # On a pull request, a failed `Checks` ends the run: the slow jobs would only

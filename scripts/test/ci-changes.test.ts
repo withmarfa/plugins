@@ -583,7 +583,7 @@ describe("each job reads its answer", () => {
     );
     expect(proof?.env).toEqual({
       PROOF_BUNDLES: "${{ runner.temp }}/bundles",
-      MARFA_SANDBOX_BIN: "${{ runner.temp }}/cargo/release/sandbox",
+      MARFA_SANDBOX_BIN: "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
     });
   });
 
@@ -699,7 +699,7 @@ describe("each job reads its answer", () => {
       SCOPE: "${{ needs.changes.outputs.scope }}",
       SHARD: "${{ matrix.shard }}/3",
       MARFA_SANDBOX_BIN:
-        "${{ matrix.node == 'pinned' && format('{0}/cargo/release/sandbox', runner.temp) || '' }}",
+        "${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}",
     });
     expect(test?.run).toContain('--shard "${SHARD}"');
     expect(test?.run).toContain("--passWithNoTests");
