@@ -54,6 +54,11 @@ const jumpMs = 30 * second;
 const uncheckedRetryMs = 5 * second;
 const longestUncheckedRetryMs = 5 * minute;
 
+/** The first wait before the host checks whether a connector that runs
+ *  without the sandbox could start in it, which doubles up to an hour. */
+const fenceCheckMs = minute;
+const longestFenceCheckMs = 60 * minute;
+
 /** How long after its start a connector is not signalled: until the kit
  *  listens for the wake signal, the signal ends the process. A run asked for
  *  then waits, and is signalled once this is over. */
@@ -113,6 +118,7 @@ function describeExit(exit: Exit): string {
 
 const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
+const fenceReason = "the operating-system sandbox can start again";
 
 /** Why a connector that has stopped does not start again. */
 type Hold =
@@ -148,6 +154,10 @@ interface Running {
   stopping: boolean;
   /** The wake signal was sent for the pause the owner holds now. */
   pauseWoken: boolean;
+  /** It runs without the sandbox, which a later check found can start. */
+  fence?: boolean;
+  /** When to check that. */
+  fenceCheckAt?: number | undefined;
   /** What its sandbox was given. */
   inputs?: Inputs | undefined;
   /** What stands in place of the inputs, and since when. */
@@ -190,6 +200,8 @@ interface Slot {
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
+  /** The checks since it last started in the sandbox. */
+  fenceChecks: number;
   /** The restarts because a file its sandbox was given was replaced, and
    *  when the last was. */
   replacements?: { count: number; at: number };
@@ -369,6 +381,7 @@ export class Supervisor {
           mintFor3: false,
           mintedFor3: false,
           codeFailures: 0,
+          fenceChecks: 0,
           unchecked: 0,
           busy: false,
           again: false,
@@ -567,8 +580,9 @@ export class Supervisor {
         running.sha256 === code.sha256 && running.version === entry.version;
       const replaced = current && this.inputsReplaced(slot, running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
-      if ((current && !replaced) || waiting) {
+      if ((current && !replaced && running.fence !== true) || waiting) {
         if (asked) this.wakeFor(slot, request, now);
+        if (current) await this.checkFence(slot, running, now);
         return;
       }
       const file = await this.fetchCode(slot, code);
@@ -581,7 +595,9 @@ export class Supervisor {
         slot,
         replaced
           ? inputsReplacedReason
-          : `version ${entry.version} replaces ${running.version}`,
+          : current
+            ? fenceReason
+            : `version ${entry.version} replaces ${running.version}`,
       );
       if (replaced)
         slot.replacements = {
@@ -643,6 +659,28 @@ export class Supervisor {
     this.log(
       `${slot.plugin}: the owner paused it, so it was woken to finish the run under way and stop`,
     );
+  }
+
+  /** Checks, when due, whether a connector that runs without the sandbox
+   *  could start in it. The restart waits for another look, since Marfa can
+   *  pause or remove the connector during the check. */
+  private async checkFence(
+    slot: Slot,
+    running: Running,
+    now: number,
+  ): Promise<void> {
+    if (running.fenceCheckAt === undefined || now < running.fenceCheckAt)
+      return;
+    slot.fenceChecks += 1;
+    running.fenceCheckAt = now + this.fenceWait(slot);
+    const decision = await this.options.sandbox?.decide();
+    if (decision?.mode !== "on") return;
+    running.fence = true;
+    slot.again = true;
+  }
+
+  private fenceWait(slot: Slot): number {
+    return doubling(fenceCheckMs, longestFenceCheckMs, slot.fenceChecks + 1);
   }
 
   /** How many restarts for a replaced file still count. */
@@ -881,6 +919,9 @@ export class Supervisor {
       pauseWoken: false,
       inputs: decision?.inputs,
     };
+    if (mode === "off")
+      running.fenceCheckAt = running.startedAt + this.fenceWait(slot);
+    else slot.fenceChecks = 0;
     slot.running = running;
     // The connector reads the request as its first run starts.
     if (request !== null) slot.actedRequest = request;

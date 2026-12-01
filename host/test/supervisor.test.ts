@@ -343,6 +343,92 @@ describe("the connector host's supervisor", () => {
     expect(host.api.sandboxReports[0]?.mode).toBe("on");
   });
 
+  describe("while a connector runs without the sandbox", () => {
+    /** A running connector whose decisions are `modes` in turn, and the last
+     *  of them from then on. */
+    const running = async (
+      ...modes: ["on" | "off", ...("on" | "off" | "unknown")[]]
+    ) => {
+      const counted = { decisions: 0 };
+      /** Called as each decision is asked for. */
+      const hooks: { deciding?: (() => Promise<void>) | undefined } = {};
+      const host = supervised(undefined, async () => {
+        const mode = modes[counted.decisions] ?? modes.at(-1) ?? "on";
+        counted.decisions += 1;
+        await hooks.deciding?.();
+        return { mode };
+      });
+      const entry = assigned(
+        "rss",
+        "0.0.1",
+        host.server.serve("rss", connectorCode()),
+      );
+      host.api.connectors = [entry];
+      await host.step();
+      await until(() => host.starts("rss").length === 1);
+      host.api.connectors = [{ ...entry, key_id: "id-1", key_minted: true }];
+      const checked = async (wait: number): Promise<void> => {
+        const before = counted.decisions;
+        host.clock.advance(wait - 1000);
+        await host.step();
+        expect(counted.decisions, String(wait)).toBe(before);
+        host.clock.advance(1000);
+        await host.step();
+        expect(counted.decisions, String(wait)).toBeGreaterThan(before);
+      };
+      return { ...host, counted, hooks, checked };
+    };
+
+    it("checks again after growing waits, and starts it in the sandbox once that works", async () => {
+      const host = await running("off", "off", "unknown", "on");
+      await host.checked(minute);
+      await host.checked(2 * minute);
+      expect(host.spawned("rss")).toBe(1);
+      await host.checked(4 * minute);
+      await until(() => host.starts("rss").length === 2);
+      await until(() => host.api.sandboxReports.length === 2);
+      expect(host.api.sandboxReports.map((r) => r.mode)).toEqual(["off", "on"]);
+      expect(host.api.keys).toHaveLength(1);
+      expect(host.lines.join("\n")).toContain(
+        "stopping, since the operating-system sandbox can start again",
+      );
+      const { decisions } = host.counted;
+      for (let hour = 0; hour < 3; hour++) {
+        host.clock.advance(60 * minute);
+        await host.step();
+      }
+      expect(host.counted.decisions).toBe(decisions);
+      expect(host.spawned("rss")).toBe(2);
+    });
+
+    it("keeps its growing wait when the next start is without the sandbox again", async () => {
+      const host = await running("off", "on", "off", "off");
+      await host.checked(minute);
+      await until(() => host.starts("rss").length === 2);
+      await host.checked(2 * minute);
+      await host.checked(4 * minute);
+      expect(host.spawned("rss")).toBe(2);
+    });
+
+    it("leaves one paused during the check to finish its run", async () => {
+      const host = await running("off", "on");
+      host.hooks.deciding = async () => {
+        host.hooks.deciding = undefined;
+        host.api.connectors = host.api.connectors.map((entry) => ({
+          ...entry,
+          paused: true,
+        }));
+        host.clock.advance(minute);
+        await host.supervisor.step();
+      };
+      await host.checked(minute);
+      await host.step();
+      expect(host.spawned("rss")).toBe(1);
+      expect(host.supervisor.status().connectors[0]?.state).toBe("running");
+      expect(host.lines.join("\n")).not.toContain("stopping, since");
+    });
+  });
+
   it("runs each start as its own decision says, and never decides from an exit", async () => {
     const modes = ["off", "on", "on"] as const;
     let decisions = 0;

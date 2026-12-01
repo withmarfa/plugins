@@ -173,7 +173,10 @@ can't start with any other service that's installed.
 
 The host checks that the sandbox works before each start. When this computer
 can't run it, the connector runs under the same Node limits, and the host's
-log says why. When the host can't tell, for example because no port or memory
+log says why. The host checks again after a minute, then waits longer each
+time, up to an hour. Once the sandbox works, it stops the connector, as it
+does for a new version, and starts it in the sandbox. When the host can't
+tell before a start, for example because no port or memory
 is free, it doesn't start the connector. It logs why and checks again after
 5 seconds, then waits longer each time, up to 5 minutes.
 
