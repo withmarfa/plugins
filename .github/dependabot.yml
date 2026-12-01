@@ -9,9 +9,10 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
-    # Majors apart from the rest, so one that needs reading does not hold the
-    # minor and patch updates back. The first group a dependency matches wins,
-    # so the minor and patch group has to come first.
+    # Majors apart from the rest, so a minor and patch pull request never
+    # carries one that needs reading. Whichever is open holds the other back.
+    # The first group a dependency matches wins, so the minor and patch group
+    # has to come first.
     groups:
       npm-minor-and-patch:
         applies-to: "version-updates"
