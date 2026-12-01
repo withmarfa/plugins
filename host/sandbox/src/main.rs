@@ -55,6 +55,11 @@ mod linux {
     const BPF_RET_K: u16 = 0x06;
     const AF_UNIX: u32 = 1;
     const PRIO_PROCESS: u32 = 0;
+    const F_SETOWN: u32 = 8;
+    const F_SETSIG: u32 = 10;
+    const F_SETOWN_EX: u32 = 15;
+    const FIOSETOWN: u32 = 0x8901;
+    const SIOCSPGRP: u32 = 0x8902;
 
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xC000_003E;
@@ -425,6 +430,13 @@ mod linux {
         for number in [libc::SYS_socket, libc::SYS_socketpair] {
             program.extend(socket_family(number, deny_unix));
         }
+        // Each of these names a process, or a signal, for the kernel to send
+        // when a file is ready. Landlock stops that signal only from ABI 6.
+        program.extend(refuse_commands(
+            libc::SYS_fcntl,
+            &[F_SETOWN, F_SETOWN_EX, F_SETSIG],
+        ));
+        program.extend(refuse_commands(libc::SYS_ioctl, &[FIOSETOWN, SIOCSPGRP]));
         for number in allowed() {
             program.push(insn(BPF_JMP_JEQ_K, 0, 1, number));
             program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
@@ -469,6 +481,21 @@ mod linux {
 
     fn insn(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
         libc::sock_filter { code, jt, jf, k }
+    }
+
+    /// Allows a call unless its second argument is one of `commands`. The
+    /// kernel reads that argument as 32 bits, so its high half is ignored.
+    fn refuse_commands(number: i64, commands: &[u32]) -> Vec<libc::sock_filter> {
+        let mut block = vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
+            insn(BPF_LD_W_ABS, 0, 0, 24),
+        ];
+        for command in commands {
+            block.push(insn(BPF_JMP_JEQ_K, 0, 1, *command));
+            block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
+        }
+        block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+        finish(block)
     }
 
     /// `kill` and `tgkill` name this process. Scheduler calls also allow `0`,
@@ -569,8 +596,6 @@ mod linux {
             libc::SYS_pipe2,
             libc::SYS_dup,
             libc::SYS_dup3,
-            libc::SYS_fcntl,
-            libc::SYS_ioctl,
             libc::SYS_flock,
             libc::SYS_fsync,
             libc::SYS_fdatasync,
@@ -739,6 +764,107 @@ mod linux {
             ] {
                 assert!(!direct_dns("hosts: files dns", config), "{config}");
             }
+        }
+
+        /// Runs `body` in a disposable process and answers its wait status.
+        fn forked(body: impl FnOnce() -> bool) -> i32 {
+            let child = unsafe { libc::fork() };
+            assert!(child >= 0);
+            if child == 0 {
+                // A panic that left this process would end it with success.
+                let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+                unsafe { libc::_exit(if matches!(ok, Ok(true)) { 0 } else { 1 }) };
+            }
+            let mut status = 0;
+            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
+            status
+        }
+
+        /// Asks for `target` as the owner of a socket, then makes the socket
+        /// readable. Answers whether the kernel took the owner.
+        fn owner_signal(way: &str, target: i32, filtered: bool) -> bool {
+            let mut ends = [0; 2];
+            let pair =
+                unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
+            assert_eq!(pair, 0);
+            if filtered {
+                install_filter(unsafe { libc::getpid() } as u32, true).unwrap();
+            }
+            let (call, command) = match way {
+                "F_SETOWN" => (libc::SYS_fcntl, F_SETOWN),
+                "F_SETOWN_EX" => (libc::SYS_fcntl, F_SETOWN_EX),
+                "FIOSETOWN" => (libc::SYS_ioctl, FIOSETOWN),
+                "SIOCSPGRP" => (libc::SYS_ioctl, SIOCSPGRP),
+                other => panic!("{other}"),
+            };
+            // `f_owner_ex`: a process, then its ID.
+            let owner = [1, target];
+            let argument = match way {
+                "F_SETOWN" => target as i64,
+                "F_SETOWN_EX" => owner.as_ptr() as i64,
+                _ => &target as *const i32 as i64,
+            };
+            let set = unsafe { libc::syscall(call, ends[0], command, argument) };
+            let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+            assert!(set == 0 || refused, "{way}");
+            let flags = unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_ASYNC) };
+            assert_eq!(flags, 0, "{way}");
+            let wrote = unsafe { libc::write(ends[1], b"x".as_ptr().cast(), 1) };
+            assert_eq!(wrote, 1, "{way}");
+            set == 0
+        }
+
+        #[test]
+        fn the_kernel_signals_no_other_process_for_a_connector() {
+            for way in ["F_SETOWN", "F_SETOWN_EX", "FIOSETOWN", "SIOCSPGRP"] {
+                for filtered in [false, true] {
+                    let target = unsafe { libc::fork() };
+                    assert!(target >= 0);
+                    if target == 0 {
+                        loop {
+                            unsafe { libc::pause() };
+                        }
+                    }
+                    let status = forked(|| owner_signal(way, target, filtered) != filtered);
+                    // The first fatal signal to arrive is the one reported.
+                    unsafe { libc::kill(target, libc::SIGKILL) };
+                    let mut ended = 0;
+                    assert_eq!(unsafe { libc::waitpid(target, &mut ended, 0) }, target);
+                    assert_eq!(status, 0, "{way}, filtered: {filtered}");
+                    assert_eq!(
+                        libc::WTERMSIG(ended),
+                        if filtered { libc::SIGKILL } else { libc::SIGIO },
+                        "{way}, filtered: {filtered}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn a_connector_chooses_no_signal_for_a_file() {
+            let choose = |filtered: bool| {
+                forked(|| {
+                    if filtered {
+                        install_filter(unsafe { libc::getpid() } as u32, true).unwrap();
+                    }
+                    // A command is 32 bits: what is above them changes nothing.
+                    [F_SETSIG as i64, F_SETSIG as i64 | 1 << 32]
+                        .into_iter()
+                        .all(|command| {
+                            let set = unsafe {
+                                libc::syscall(libc::SYS_fcntl, 0, command, libc::SIGKILL as i64)
+                            };
+                            let error = io::Error::last_os_error().raw_os_error();
+                            if filtered {
+                                set == -1 && error == Some(libc::EPERM)
+                            } else {
+                                set == 0
+                            }
+                        })
+                })
+            };
+            assert_eq!(choose(false), 0);
+            assert_eq!(choose(true), 0);
         }
 
         #[test]
