@@ -3,13 +3,13 @@ name: Follow Marfa releases
 # Keeps the connectors on the newest published release of withmarfa/marfa: once
 # a day, and by hand right after a Marfa release. When they are not on it, the
 # run moves `scripts/monorepo.commit` to the release's commit and
-# `@withmarfa/client` to the release's version in both manifests, regenerates
+# `@withmarfa/client` to the release's version in the host, kit and scripts manifests, regenerates
 # the lockfile, and opens a pull request that merges when the repository's
 # checks, the proof included, pass. A pull request whose checks fail stays open
 # and stops a second one opening beside it. Running it twice opens one.
 #
 # The first job holds no secret and hands the change to the second as a patch.
-# The second refuses anything but the pin, the two manifests and the lockfile,
+# The second refuses anything but the pin, the three manifests and the lockfile,
 # and opens the pull request as the WithMarfa Bot app. The checks on a pull
 # request that the GitHub token opens wait for someone with write access to
 # approve them, so it uses the app's token, limited to contents and pull
@@ -131,7 +131,7 @@ jobs:
       - name: Hand over the change
         if: ${{ steps.decide.outputs.bump == 'true' }}
         run: |
-          git add -A -- scripts/monorepo.commit kit/package.json scripts/package.json pnpm-lock.yaml
+          git add -A -- scripts/monorepo.commit host/package.json kit/package.json scripts/package.json pnpm-lock.yaml
           git diff --cached --binary --no-renames > "${RUNNER_TEMP}/bump.patch"
           git diff --cached --stat | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -167,7 +167,7 @@ jobs:
           path: ${{ runner.temp }}/bump
 
       # The patch came from a job that resolved packages from the registry, so
-      # it may change the pin, the two manifests and the lockfile and nothing
+      # it may change the pin, the three manifests and the lockfile and nothing
       # else. What it staged is checked after it is applied, path by path with
       # no newline taken for a break between two, and before anything is
       # committed, by a copy of the check made first, since the patch could
@@ -177,7 +177,7 @@ jobs:
           check="${RUNNER_TEMP}/only-staged-paths.sh"
           cp scripts/only-staged-paths.sh "${check}"
           git apply --index "${RUNNER_TEMP}/bump/bump.patch"
-          "${check}" scripts/monorepo.commit kit/package.json scripts/package.json pnpm-lock.yaml
+          "${check}" scripts/monorepo.commit host/package.json kit/package.json scripts/package.json pnpm-lock.yaml
 
       # Made only now. Contents write still reaches every branch and tag in
       # this repository, and nothing else in this job runs code it does not
@@ -220,7 +220,7 @@ jobs:
             echo "## Changes"
             echo
             echo "- \`scripts/monorepo.commit\` names \`${RELEASE}\`, the commit of ${TAG}."
-            echo "- \`@withmarfa/client\` is \`${VERSION}\` in \`kit/package.json\` and \`scripts/package.json\`, and \`pnpm-lock.yaml\` is regenerated for it."
+            echo "- \`@withmarfa/client\` is \`${VERSION}\` in \`host/package.json\`, \`kit/package.json\` and \`scripts/package.json\`, and \`pnpm-lock.yaml\` is regenerated for it."
             echo
             echo "## Testing"
             echo

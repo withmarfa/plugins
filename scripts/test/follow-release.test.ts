@@ -167,15 +167,17 @@ describe("scripts/follow-release.sh apply", () => {
       "",
     ].join("\n");
 
-  /** A copy of the script with the three files it writes, in a folder of its own. */
+  /** A copy of the script with the files it writes, in a folder of its own. */
   function checkout(name: string, kit = manifest("0.0.23")): string {
     const dir = join(scratch, name);
     mkdirSync(join(dir, "scripts"), { recursive: true });
     mkdirSync(join(dir, "kit"), { recursive: true });
+    mkdirSync(join(dir, "host"), { recursive: true });
     cpSync(SCRIPT, join(dir, "scripts", "follow-release.sh"));
     writeFileSync(join(dir, "scripts", "monorepo.commit"), `${OLD}\n`);
     writeFileSync(join(dir, "scripts", "package.json"), manifest("0.0.23"));
     writeFileSync(join(dir, "kit", "package.json"), kit);
+    writeFileSync(join(dir, "host", "package.json"), manifest("0.0.23"));
     return dir;
   }
   /** Runs the copy in `dir`, which writes only inside it. */
@@ -194,6 +196,21 @@ describe("scripts/follow-release.sh apply", () => {
     expect(read(dir, "scripts/monorepo.commit")).toBe(`${NEW}\n`);
     expect(read(dir, "kit/package.json")).toBe(manifest("0.0.50"));
     expect(read(dir, "scripts/package.json")).toBe(manifest("0.0.50"));
+    expect(read(dir, "host/package.json")).toBe(manifest("0.0.50"));
+  });
+
+  it("finds the host, kit and scripts manifests on one client version", () => {
+    const versions = ["host", "kit", "scripts"].map(
+      (name) =>
+        (
+          JSON.parse(
+            readFileSync(join(ROOT, name, "package.json"), "utf8"),
+          ) as {
+            dependencies: Record<string, string>;
+          }
+        ).dependencies["@withmarfa/client"],
+    );
+    expect(new Set(versions).size).toBe(1);
   });
 
   it("is the same when run twice", () => {
@@ -234,7 +251,7 @@ describe(".github/workflows/follow-releases.yml", () => {
     const copy = workflow.indexOf("cp scripts/only-staged-paths.sh");
     const apply = workflow.indexOf("git apply --index");
     const check = workflow.indexOf(
-      '"${check}" scripts/monorepo.commit kit/package.json scripts/package.json pnpm-lock.yaml',
+      '"${check}" scripts/monorepo.commit host/package.json kit/package.json scripts/package.json pnpm-lock.yaml',
     );
     expect(copy).toBeGreaterThan(-1);
     expect(apply).toBeGreaterThan(copy);

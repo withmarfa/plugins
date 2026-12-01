@@ -111,8 +111,8 @@ importers:
   host:
     dependencies:
       '@withmarfa/client':
-        specifier: 0.0.103
-        version: 0.0.103
+        specifier: 0.0.121
+        version: 0.0.121
 
   kit:
     dependencies:
@@ -807,9 +807,6 @@ packages:
 
   '@vitest/spy@5.1.1':
     resolution: {integrity: sha512-6K8C6alQG1/Yc8/ZI22iJS7JEsxPdVzqtqDq+/xM4Z0mGVykemMVjLhqMy/q6/IHYG3kKD8hKSwRen/ZdyI9vQ==}
-
-  '@withmarfa/client@0.0.103':
-    resolution: {integrity: sha512-y0skjXvJBdPpojbJFJob8JYtdHxvK/LNBFIULNqZltvTE1zS7OQatukOkLQLuJp70CmkdsCNIhPLbfVLq/hZJA==}
 
   '@withmarfa/client@0.0.121':
     resolution: {integrity: sha512-qWHYcT3TIoyzIaIVCIF10qK3bhdJ/eb/SxNRXZIlAwgSqai4+hSOX/Zw6u/QNnjG7J4lQsnzHDWRJizDd4bE1w==}
@@ -2000,10 +1997,6 @@ snapshots:
       vite: 8.3.4(@types/node@22.20.5)(esbuild@0.28.2)(yaml@2.9.1)
 
   '@vitest/spy@5.1.1': {}
-
-  '@withmarfa/client@0.0.103':
-    dependencies:
-      openapi-fetch: 0.17.0
 
   '@withmarfa/client@0.0.121':
     dependencies:
