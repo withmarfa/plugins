@@ -167,9 +167,9 @@ line in `/etc/nsswitch.conf` names, so it finds the same names as your other
 programs. The sandbox allows each service's library and, for `resolve` and
 the `mdns` services, the one socket the service uses. That needs a kernel
 with Landlock ABI 9 or later. With `myhostname`, a connector can also read
-this computer's network addresses and routes. The sandbox can't start with
-any other service that's installed, or with `mymachines` while a container is
-registered.
+this computer's network addresses and routes. With `mymachines`, a connector
+can't look up a container's name, and other names still work. The sandbox
+can't start with any other service that's installed.
 
 The host checks that the sandbox works before each start. When it can't
 start, the connector runs under the same Node limits, and the host's log says

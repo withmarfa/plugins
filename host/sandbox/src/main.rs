@@ -94,8 +94,6 @@ mod linux {
     const NSSWITCH: &str = "/etc/nsswitch.conf";
     const RESOLVED: &str = "/run/systemd/resolve/io.systemd.Resolve";
     const AVAHI: &str = "/run/avahi-daemon/socket";
-    /// Holds a file for each container systemd knows by name.
-    const MACHINES: &str = "/run/systemd/machines";
     const ZONEINFO: &str = "/usr/share/zoneinfo";
 
     #[repr(C)]
@@ -208,11 +206,7 @@ mod linux {
                     .iter()
                     .any(|path| path.file_name().is_some_and(|name| name == module.as_str()))
             };
-            let machines = match std::fs::read_dir(MACHINES) {
-                Ok(mut entries) => entries.next().is_some(),
-                Err(error) => error.kind() != io::ErrorKind::NotFound,
-            };
-            let resolver = Resolver::plan(&services, installed, machines, abi)?;
+            let resolver = Resolver::plan(&services, installed, abi)?;
             Ok(Self {
                 libraries,
                 resolver,
@@ -229,7 +223,6 @@ mod linux {
             .iter()
             .chain(&resolver.files)
             .chain(&resolver.sockets)
-            .chain(&resolver.watched)
             .map(Path::new);
         for path in inputs.libraries.iter().map(PathBuf::as_path).chain(named) {
             out.write_all(path.as_os_str().as_bytes())
@@ -288,8 +281,6 @@ mod linux {
     struct Resolver {
         files: Vec<&'static str>,
         sockets: Vec<&'static str>,
-        /// Decides whether the sandbox can start, and no rule names it.
-        watched: Vec<&'static str>,
         /// Whether a service reads this machine's addresses and routes.
         route: bool,
     }
@@ -298,7 +289,6 @@ mod linux {
         fn plan(
             services: &[String],
             installed: impl Fn(&str) -> bool,
-            machines: bool,
             abi: i32,
         ) -> Result<Self, String> {
             let mut plan = Self::default();
@@ -309,21 +299,13 @@ mod linux {
                     continue;
                 }
                 let socket = match name {
-                    "files" | "dns" => None,
+                    // `mymachines` finds only containers, through the system
+                    // bus, which reaches far more than names. Refused, it
+                    // answers that it is unavailable, and those names fail.
+                    "files" | "dns" | "mymachines" => None,
                     "myhostname" => {
                         plan.route = true;
                         None
-                    }
-                    // It asks the system bus about a container's name, and
-                    // the bus reaches far more than names.
-                    "mymachines" if !machines => {
-                        plan.watched.push(MACHINES);
-                        None
-                    }
-                    "mymachines" => {
-                        return Err(format!(
-                            "{NSSWITCH} uses mymachines for hosts, and a container is registered"
-                        ));
                     }
                     "resolve" => Some(RESOLVED),
                     "mdns_minimal" | "mdns4_minimal" | "mdns6_minimal" => Some(AVAHI),
@@ -907,9 +889,8 @@ mod linux {
 
         #[test]
         fn a_lookup_gets_the_sockets_and_files_its_services_use() {
-            let plan = |services: &str, abi: i32| {
-                Resolver::plan(&names(services), |_| true, false, abi).unwrap()
-            };
+            let plan =
+                |services: &str, abi: i32| Resolver::plan(&names(services), |_| true, abi).unwrap();
             assert_eq!(plan("files dns", 3), Resolver::default());
             assert_eq!(
                 plan("files myhostname dns", 3),
@@ -923,7 +904,6 @@ mod linux {
                 Resolver {
                     files: vec!["/etc/mdns.allow"],
                     sockets: vec![RESOLVED, AVAHI],
-                    watched: vec![MACHINES],
                     route: false,
                 }
             );
@@ -931,30 +911,18 @@ mod linux {
 
         #[test]
         fn a_lookup_the_sandbox_cannot_allow_stops_the_start() {
-            let plan = |services: &str, machines: bool, abi: i32| {
-                Resolver::plan(&names(services), |_| true, machines, abi)
-            };
+            let plan = |services: &str, abi: i32| Resolver::plan(&names(services), |_| true, abi);
             for service in ["resolve", "mdns4_minimal", "mdns4"] {
-                let error = plan(service, false, 8).unwrap_err();
+                let error = plan(service, 8).unwrap_err();
                 assert!(
                     error.contains(service) && error.contains("kernel"),
                     "{error}"
                 );
-                assert!(plan(service, false, 9).is_ok());
+                assert!(plan(service, 9).is_ok());
             }
-            assert!(plan("files mymachines", true, 9)
-                .unwrap_err()
-                .contains("mymachines"));
-            assert!(plan("files wins dns", false, 9)
-                .unwrap_err()
-                .contains("wins"));
+            assert!(plan("files wins dns", 9).unwrap_err().contains("wins"));
             // glibc skips these too, since no module of theirs is installed.
-            let absent = Resolver::plan(
-                &names("files wins mymachines resolve dns"),
-                |_| false,
-                true,
-                3,
-            );
+            let absent = Resolver::plan(&names("files wins mymachines resolve dns"), |_| false, 3);
             assert_eq!(absent, Ok(Resolver::default()));
         }
 
