@@ -1,7 +1,14 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -164,9 +171,10 @@ class Host {
     );
   }
 
-  /** What the service runs. */
-  start(extra: Record<string, string> = {}): void {
-    const child = spawn(this.program, ["run"], {
+  /** What the service runs, started by `under` when there is one. */
+  start(extra: Record<string, string> = {}, under: string[] = []): void {
+    const [executable, ...args] = [...under, this.program, "run"];
+    const child = spawn(executable, args, {
       env: { ...this.env, ...extra },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -328,9 +336,46 @@ export async function proveConnectorHost(
     const updates = await running.command(["updates", "off"]);
     if (updates.code !== 0) throw new Error(updates.stderr);
     await check(
-      "connector-host: when the probe cannot start, the archived host runs RSS and local status shows fallback and the registration describes the reported start",
+      "connector-host: while the host cannot check the sandbox, it starts no connector, and local status says so",
       async () => {
         running.start({ TMPDIR: join(work, "absent") });
+        try {
+          await until(
+            async () =>
+              running.log.includes("trying again in 10 s") &&
+              (await running.command(["status"])).stdout.includes(
+                "the host could not check the operating-system sandbox",
+              ),
+            () => running.log,
+          );
+          const { registration, host_sandbox: reported } = await control();
+          if (
+            running.log.includes("started version") ||
+            registration !== null ||
+            reported !== null
+          )
+            throw new Error(`a connector started:\n${running.log}`);
+          return "the host tried twice, with a longer wait after the second, and RSS never started, registered or had a mode reported";
+        } finally {
+          await running.stop();
+        }
+      },
+    );
+    await check(
+      "connector-host: when this machine cannot run the sandbox, the archived host runs RSS and local status shows fallback and the registration describes the reported start",
+      async () => {
+        // macOS starts no sandbox inside another, even one that allows all.
+        const launcher = join(home, "current/lib/sandbox");
+        if (process.platform === "darwin")
+          running.start({}, [
+            "/usr/bin/sandbox-exec",
+            "-p",
+            "(version 1)(allow default)",
+          ]);
+        else {
+          await rename(launcher, `${launcher}.aside`);
+          running.start();
+        }
         try {
           await until(
             async () => (await lastRun())?.outcome === "succeeded",
@@ -362,6 +407,8 @@ export async function proveConnectorHost(
           return "RSS reported a successful run; host status describes the running process and marfa connectors get describes its last reported start";
         } finally {
           await running.stop();
+          if (process.platform !== "darwin")
+            await rename(`${launcher}.aside`, launcher);
         }
       },
     );
