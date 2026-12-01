@@ -573,6 +573,7 @@ describe("each job reads its answer", () => {
       "scripts/monorepo.sh",
       "pnpm install --frozen-lockfile",
       "pnpm build",
+      "sh scripts/release/compile-native-launcher.sh",
       'node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"',
       'node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"',
       "pnpm proof --group rss",
@@ -582,6 +583,7 @@ describe("each job reads its answer", () => {
     );
     expect(proof?.env).toEqual({
       PROOF_BUNDLES: "${{ runner.temp }}/bundles",
+      MARFA_SANDBOX_BIN: "${{ runner.temp }}/cargo/release/sandbox",
     });
   });
 
@@ -696,6 +698,8 @@ describe("each job reads its answer", () => {
     expect(test?.env).toEqual({
       SCOPE: "${{ needs.changes.outputs.scope }}",
       SHARD: "${{ matrix.shard }}/3",
+      MARFA_SANDBOX_BIN:
+        "${{ matrix.node == 'pinned' && format('{0}/cargo/release/sandbox', runner.temp) || '' }}",
     });
     expect(test?.run).toContain('--shard "${SHARD}"');
     expect(test?.run).toContain("--passWithNoTests");
@@ -719,10 +723,10 @@ describe("each job reads its answer", () => {
     expect(limits).toEqual({
       changes: 5,
       checks: 10,
-      tests: 12,
-      proof: 35,
+      tests: 20,
+      proof: 45,
       plugins: 10,
-      bundles: 15,
+      bundles: 25,
       stop: 5,
       gate: 5,
     });
