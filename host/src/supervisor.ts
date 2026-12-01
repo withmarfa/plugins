@@ -686,9 +686,10 @@ export class Supervisor {
     let key = readIfThere(home.key(plugin));
     const marker = home.minted(plugin);
     let record: MintRecord | undefined;
-    let storageAvailable = true;
+    // A property, since the callback below is what clears it.
+    const storage = { available: true };
     const storageFailure = (error: unknown): void => {
-      storageAvailable = false;
+      storage.available = false;
       if (!slot.reservationFailed)
         this.log(
           `${plugin}: could not record its launch sequence (${error instanceof Error ? error.message : String(error)})`,
@@ -699,7 +700,7 @@ export class Supervisor {
       record = readMintRecord(marker);
       // A lost version marker already calls for a fresh key. Confirm the
       // replacement can be kept before revoking a cached credential.
-      if ((!record || record.version === null) && key !== undefined) {
+      if ((record?.version ?? null) === null && key !== undefined) {
         record = { version: null, start_sequence: 0 };
         writeMintRecord(marker, record);
       }
@@ -712,7 +713,7 @@ export class Supervisor {
         ? "it held none"
         : slot.mintFor3
           ? "Marfa or the kit refused the last one"
-          : storageAvailable && mintedFor !== entry.version
+          : storage.available && mintedFor !== entry.version
             ? `version ${entry.version} replaces ${mintedFor ?? "an unknown version"}`
             : undefined;
     if (cause !== undefined) {
@@ -737,7 +738,7 @@ export class Supervisor {
       key = minted.key;
       keyId = minted.keyId;
       writeSecret(home.key(plugin), key);
-      if (storageAvailable) {
+      if (storage.available) {
         try {
           writeMintRecord(marker, {
             version: entry.version,
@@ -758,7 +759,7 @@ export class Supervisor {
     slot.sandboxReport?.pending?.abort();
     delete slot.sandboxReport;
     let sequence: number | undefined;
-    if (mode && storageAvailable) {
+    if (mode && storage.available) {
       try {
         const latest = slot.entry;
         const observed =
