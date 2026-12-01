@@ -9,6 +9,16 @@ export function macosProfile(): string {
     '(import "system.sb")',
     '(deny file-read* network-outbound (subpath "/"))',
     '(deny file-test-existence (subpath "/usr/share"))',
+    '(deny file-write-create (prefix "/cores/"))',
+    // Another process's environment holds its keys. `kern.procargs2` reads
+    // it unless both its name and the process information are denied.
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+    "(deny process-info*)",
+    "(allow process-info* (target self))",
+    // The kernel sends a socket's owner SIGIO and checks no permission. No
+    // rule covers the same request made with `FIOSETOWN`, or on a pipe.
+    "(deny system-fcntl (fcntl-command F_SETOWN))",
+    "(deny socket-ioctl (ioctl-command SIOCSPGRP))",
     // dyld opens the root directory. The pinned Node reads this OpenSSL config.
     '(allow file-read* (literal "/") (literal "/System/Library/OpenSSL/openssl.cnf"))',
     '(allow process-exec (literal (param "NODE")))',

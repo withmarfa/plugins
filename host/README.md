@@ -153,8 +153,11 @@ Node doesn't treat its permission model as a boundary. On macOS the host
 starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
 The connector keeps the same Node flags. It can read its own code and the
 public files Node needs to start. Outbound TCP and UDP can reach any
-address, including services on the same machine. The connector cannot
-signal another process or read the owner's other files. The sandbox blocks
+address, including services on the same machine. The connector can't read
+your other files or another process's environment. It can't signal another
+process, with one exception on macOS: the kernel can still send `SIGIO` or
+`SIGURG` for it. macOS ignores both unless the receiving program handles
+them, so they can't end a process. The sandbox blocks
 outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and the connector continues under the same Node limits.
 
 The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
