@@ -109,6 +109,7 @@ async function standIn(
   base: string,
   platform: string,
   mark: string,
+  broken?: string,
 ): Promise<void> {
   const name = hostArchiveName(version, platform);
   const archive = tarGz([
@@ -123,6 +124,7 @@ async function standIn(
         [
           "#!/bin/sh",
           `# ${mark}`,
+          ...(broken === undefined ? [] : [broken]),
           'printf \'%s\\n\' "$@" >> "$STUB_LOG"',
           'if [ "$2" = activate ]; then exec "$REAL_NODE" "$@"; fi',
           "",
@@ -189,6 +191,66 @@ describe("install-host.sh", () => {
     expect(readdirSync(join(root, "versions"))).toEqual([version]);
     expect(existsSync(join(root, updateLockName))).toBe(false);
   });
+
+  it("passes --no-service on to install", async () => {
+    const { platform } = await here();
+    const base = await hold();
+    const log = join(base, "stub.log");
+    await standIn(base, platform, "first");
+    const ran = await run(
+      join(base, "install-host.sh"),
+      ["the-link", "--no-service"],
+      {
+        PATH: process.env["PATH"] ?? "",
+        HOME: await hold(),
+        TMPDIR: process.env["TMPDIR"] ?? tmpdir(),
+        MARFA_CONNECTOR_HOST_RELEASE_BASE: `file://${base}`,
+        STUB_LOG: log,
+        REAL_NODE: process.execPath,
+      },
+    );
+    expect(ran.code).toBe(0);
+    expect(await readFile(log, "utf8")).toContain(
+      "install\nthe-link\n--no-service\n",
+    );
+  });
+
+  it.each([
+    ["libatomic.so.1", "libatomic1"],
+    ["libstdc++.so.6", "libstdc++6"],
+    ["libother.so.9", undefined],
+  ])(
+    "names %s when the carried Node cannot start without it, and installs nothing",
+    async (library, packaged) => {
+      const { sys, platform } = await here();
+      const base = await hold();
+      const home = await hold();
+      const log = join(base, "stub.log");
+      await standIn(
+        base,
+        platform,
+        "first",
+        `echo "$0: error while loading shared libraries: ${library}: cannot open shared object file" >&2; exit 127`,
+      );
+      const ran = await run(join(base, "install-host.sh"), ["the-link"], {
+        PATH: process.env["PATH"] ?? "",
+        HOME: home,
+        TMPDIR: process.env["TMPDIR"] ?? tmpdir(),
+        MARFA_CONNECTOR_HOST_RELEASE_BASE: `file://${base}`,
+        STUB_LOG: log,
+        REAL_NODE: process.execPath,
+      });
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toContain(`the system library ${library}`);
+      if (packaged === undefined) expect(ran.stderr).not.toContain("apt-get");
+      else expect(ran.stderr).toContain(`apt-get install ${packaged}`);
+      expect(ran.stderr).toContain("The link was not used");
+      expect(existsSync(join(rootFor(home, sys), "versions", version))).toBe(
+        false,
+      );
+      expect(existsSync(log)).toBe(false);
+    },
+  );
 
   it("replaces the copy of the same version once it holds the update lock, leaving no staging folder", async () => {
     const { sys, platform } = await here();

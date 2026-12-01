@@ -18,10 +18,12 @@ fail() {
   exit 1
 }
 
+# Anything after the link is passed to `install`, such as --no-service.
 if [ $# -lt 1 ] || [ -z "$1" ]; then
   fail "Give the one-time link from \`marfa hosts add\`. The command is: curl -fsSL https://github.com/${REPOSITORY}/releases/latest/download/install-host.sh | sh -s -- '<link>'"
 fi
 link=$1
+shift
 
 if ! command -v curl >/dev/null 2>&1; then
   fail "curl is not installed."
@@ -92,6 +94,20 @@ done
 if [ "$(uname -s)" = Linux ] && [ ! -f "$stage/lib/sandbox" ]; then
   fail "${archive} has no lib/sandbox. Nothing was installed."
 fi
+# The Node the archive carries links system libraries that minimal images lack.
+if ! "$stage/lib/node" --version >/dev/null 2>"$work/node.err"; then
+  library=$(sed -n 's/.*error while loading shared libraries: \([^:]*\):.*/\1/p' "$work/node.err")
+  if [ -z "$library" ]; then
+    fail "The Node in ${archive} cannot start here: $(cat "$work/node.err") Nothing was installed. The link was not used."
+  fi
+  case $library in
+    libatomic.so.1) hint=" On Debian and Ubuntu: apt-get install libatomic1" ;;
+    libstdc++.so.6) hint=" On Debian and Ubuntu: apt-get install libstdc++6" ;;
+    libgcc_s.so.1) hint=" On Debian and Ubuntu: apt-get install libgcc-s1" ;;
+    *) hint="" ;;
+  esac
+  fail "The Node in ${archive} needs the system library ${library}.${hint} Install it, then run this again. Nothing was installed. The link was not used."
+fi
 if ! "$stage/bin/marfa-connector-host" activate "$VERSION"; then
   fail "Could not put ${VERSION} in place."
 fi
@@ -100,4 +116,4 @@ ln -sfn "$root/current/bin/marfa-connector-host" "$HOME/.local/bin/marfa-connect
 
 rm -rf "$work"
 trap - EXIT
-exec "$HOME/.local/bin/marfa-connector-host" install "$link"
+exec "$HOME/.local/bin/marfa-connector-host" install "$link" "$@"
