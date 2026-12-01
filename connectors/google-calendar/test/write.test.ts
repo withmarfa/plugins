@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
 import { mark } from "../../../kit/src/agreement.js";
@@ -89,6 +89,36 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
       ...settings,
     }),
   );
+}
+
+/** Runs the connector on its schedule, makes `change` once the first run is
+ *  over, and waits for the run the next look starts, which must succeed. */
+async function looked(change: () => void): Promise<void> {
+  const built = connector({
+    endpoints: { ...google.endpoints, api: calendar.url },
+  });
+  const exit = start(
+    built,
+    harness.runtime(["--every", "1h", "--look-every", "5s"], {
+      ...clientSettings,
+      google_refresh_token: freshToken(),
+      google_calendar_read_only_calendars: holidays,
+    }),
+  );
+  await harness.clock.sleeping(5000);
+  const runs = server.runs.length;
+  change();
+  await harness.clock.wake(5000);
+  // A failed run waits for the schedule instead of looking again, so what
+  // is awaited is the report.
+  await vi.waitFor(() => {
+    expect(server.runs.at(runs)?.outcome).toBeDefined();
+  }, 10_000);
+  expect(harness.lastRun(), JSON.stringify(harness.lastRun())).toMatchObject({
+    outcome: "succeeded",
+  });
+  harness.stop();
+  expect(await exit).toBe(0);
 }
 
 async function landed(settings: Record<string, unknown> = {}): Promise<void> {
@@ -680,6 +710,53 @@ describe("an edit made in Marfa", () => {
     expect(server.byId(one.id).properties["etag"]).toBe(
       calendar.event(me, "e1")?.["etag"],
     );
+  });
+
+  it("reaches Google within a look, which succeeds and keeps no read progress", async () => {
+    const one = await read();
+    const progress = (): string =>
+      JSON.stringify(server.states.get("google-calendar")?.["state"]);
+    const before = progress();
+
+    await looked(() => {
+      // Something new at Google, so a saved token would differ.
+      calendar.put(
+        me,
+        timed("e2", "Later", "2026-11-03T12:00:00Z", "2026-11-03T13:00:00Z"),
+      );
+      server.edit(one.id, { title: "Long lunch" });
+    });
+
+    expect(calendar.event(me, "e1")?.["summary"]).toBe("Long lunch");
+    expect(progress()).toBe(before);
+  });
+
+  it("archives nothing it was not asked about within a look, and says nothing of it", async () => {
+    calendar.put(
+      me,
+      timed("e2", "Later", "2026-11-03T12:00:00Z", "2026-11-03T13:00:00Z"),
+    );
+    calendar.put(
+      team,
+      timed("t1", "Standup", "2026-11-03T12:00:00Z", "2026-11-03T13:00:00Z"),
+    );
+    const one = await read();
+    const gone = row(`${me}/e2`);
+    const theirs = row(`${team}/t1`);
+
+    await looked(() => {
+      calendar.cancel(me, "e2");
+      calendar.calendars = calendar.calendars.filter((c) => c["id"] !== team);
+      server.edit(one.id, { title: "Long lunch" });
+    });
+
+    expect(calendar.event(me, "e1")?.["summary"]).toBe("Long lunch");
+    expect(conditions()).toEqual({});
+    expect(server.byId(gone.id).state).toBe("active");
+    expect(server.byId(theirs.id).state).toBe("active");
+    await landed();
+    expect(server.byId(gone.id).state).toBe("archived");
+    expect(server.byId(theirs.id).state).toBe("archived");
   });
 
   it("sends a description written in Markdown as the HTML Google shows, and settles on what Google holds", async () => {
@@ -2900,6 +2977,58 @@ describe("a series", () => {
     expect(row(`${me}/weekly`).properties["recurrence"]).toEqual([
       "RRULE:FREQ=WEEKLY;BYDAY=MO",
     ]);
+  });
+
+  it("cancels an occurrence past the five years within a look", async () => {
+    calendar.put(me, series);
+    await landed();
+    const one = row(`${me}/weekly`);
+
+    await looked(() => {
+      server.edit(one.id, {
+        recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO", "EXDATE:20331031T100000Z"],
+      });
+    });
+
+    expect(calendar.event(me, "weekly_20331031T100000Z")?.["status"]).toBe(
+      "cancelled",
+    );
+  });
+
+  it("lists the calendar once within a look, however many series changed", async () => {
+    calendar.put(me, series);
+    const others = ["daily", "monthly"].map((id) => ({ ...series, id }));
+    for (const other of others) calendar.put(me, other);
+    await landed();
+    const one = row(`${me}/weekly`);
+    const listings = (): number =>
+      calendar.calls.filter((call) => call.query["fields"]?.includes("locked"))
+        .length;
+    let before = 0;
+
+    await looked(() => {
+      for (const other of others)
+        calendar.put(me, { ...other, location: "Room 2" });
+      server.edit(one.id, { title: "Planning, moved" });
+      before = listings();
+    });
+
+    expect(calendar.event(me, "weekly")?.["summary"]).toBe("Planning, moved");
+    expect(listings() - before).toBe(1);
+  });
+
+  it("brings back an occurrence past the five years within a look", async () => {
+    calendar.put(me, series);
+    const { id, ...rest } = occurrence("2033-10-31T10:00:00Z");
+    calendar.cancel(me, id, rest);
+    await landed();
+    const one = row(`${me}/weekly`);
+
+    await looked(() => {
+      server.edit(one.id, { recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"] });
+    });
+
+    expect(calendar.event(me, id)?.["status"]).toBe("confirmed");
   });
 
   it("waits rather than settle a restore when Google can't find the cancelled occurrence", async () => {
