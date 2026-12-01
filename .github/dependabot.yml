@@ -1,11 +1,14 @@
 version: 2
+# Version updates come monthly, one pull request per entry at a time, and CI
+# holds each until someone starts it (see `ci.yml`). The limits don't apply to
+# security updates.
 updates:
   # One entry at the workspace root: it reads `pnpm-workspace.yaml` and covers
   # every package, so a package added later needs no change here.
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     # Majors apart from the rest, so one that needs reading does not hold the
     # minor and patch updates back. The first group a dependency matches wins,
     # so the minor and patch group has to come first.
@@ -35,13 +38,13 @@ updates:
       - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "weekly"
+      interval: "monthly"
     groups:
       all-actions:
         patterns:

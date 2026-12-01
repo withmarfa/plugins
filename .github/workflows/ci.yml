@@ -1,5 +1,10 @@
 name: CI
 
+# A run that Dependabot starts is held: every job is skipped and the required
+# `Full CI` stays expected, so nothing merges. To run it, start a run yourself:
+# `gh pr ready --undo <n> && gh pr ready <n>`, or push a commit to the branch.
+# Rerunning a held run leaves it held. Don't close and reopen the pull request,
+# because closing it makes Dependabot drop the update.
 on:
   push:
     branches: [main]
@@ -28,6 +33,7 @@ jobs:
   # workflow, which the script asks the API for, hence `actions: read`.
   changes:
     name: Classify changes
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -65,7 +71,7 @@ jobs:
   checks:
     name: Checks
     needs: changes
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -101,7 +107,7 @@ jobs:
   tests:
     name: Tests ${{ matrix.shard }}/3 on ${{ matrix.node == 'pinned' && 'the pinned Node' || format('Node {0}', matrix.node) }}
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -142,7 +148,7 @@ jobs:
   proof:
     name: Proof ${{ matrix.shard }}/${{ strategy.job-total }}
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.proof != 'false') }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && (needs.changes.result != 'success' || needs.changes.outputs.proof != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -175,7 +181,7 @@ jobs:
   plugins:
     name: Plugins
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.plugins != 'false') }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && (needs.changes.result != 'success' || needs.changes.outputs.plugins != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -195,7 +201,7 @@ jobs:
   bundles:
     name: Bundles
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.bundles != 'false') }}
+    if: ${{ !cancelled() && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') && (needs.changes.result != 'success' || needs.changes.outputs.bundles != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -237,7 +243,7 @@ jobs:
   stop:
     name: Stop the slow jobs
     needs: checks
-    if: ${{ always() && github.event_name == 'pull_request' && needs.checks.result == 'failure' }}
+    if: ${{ always() && github.event_name == 'pull_request' && needs.checks.result == 'failure' && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -255,11 +261,12 @@ jobs:
   # It runs after a failed job and fails then. A cancelled run skips it, and a
   # skipped job never reports as `Full CI`, so a cancel cannot leave it green.
   # The exception is the cancel `stop` makes after a failed `Checks`: the gate
-  # still runs then, and fails, so `Full CI` is red and not cancelled.
+  # still runs then, and fails, so `Full CI` is red and not cancelled. A held
+  # Dependabot run skips it and names it `Held CI`, so it never passes.
   gate:
-    name: ${{ github.event.pull_request.draft && 'Draft CI' || 'Full CI' }}
+    name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'Full CI') }}
     needs: [changes, checks, tests, proof, plugins, bundles]
-    if: ${{ !cancelled() || needs.checks.result == 'failure' }}
+    if: ${{ (!cancelled() || needs.checks.result == 'failure') && !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

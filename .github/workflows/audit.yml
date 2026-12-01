@@ -3,7 +3,8 @@ name: Audit
 # Informational, never a check: an advisory published against a dependency
 # fails this run and leaves every other pull request's checks alone. A failed
 # weekly run opens one issue, which later failures comment on. A run
-# starts weekly, by hand, and for a pull request that changes the lockfile.
+# starts weekly, by hand, and for a pull request that changes the lockfile. A
+# run that Dependabot starts is held; push a commit to its branch to audit it.
 on:
   schedule:
     - cron: "29 5 * * 1"
@@ -23,6 +24,7 @@ permissions:
 jobs:
   audit:
     name: Dependency audit
+    if: ${{ !(github.event_name == 'pull_request' && github.actor == 'dependabot[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
