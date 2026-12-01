@@ -262,7 +262,8 @@ jobs:
   # skipped job never reports as `Full CI`, so a cancel cannot leave it green.
   # The exception is the cancel `stop` makes after a failed `Checks`: the gate
   # still runs then, and fails, so `Full CI` is red and not cancelled. A held
-  # Dependabot run skips it and names it `Held CI`, so it never passes.
+  # Dependabot run skips it too, and its name then is never `Full CI`, so the
+  # required check stays expected.
   gate:
     name: ${{ github.event_name == 'pull_request' && github.actor == 'dependabot[bot]' && 'Held CI' || (github.event.pull_request.draft && 'Draft CI' || 'Full CI') }}
     needs: [changes, checks, tests, proof, plugins, bundles]
