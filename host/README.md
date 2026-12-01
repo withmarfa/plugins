@@ -157,8 +157,19 @@ address, including services on the same machine. The connector can't read
 your other files or another process's environment. It can't signal another
 process, with one exception on macOS: the kernel can still send `SIGIO` or
 `SIGURG` for it. macOS ignores both unless the receiving program handles
-them, so they can't end a process. The sandbox blocks
-outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and the connector continues under the same Node limits.
+them, so they can't end a process. The sandbox blocks outside Unix sockets
+except those the system's resolver needs.
+
+On Linux, a connector looks up hostnames with the services that the `hosts`
+line in `/etc/nsswitch.conf` names, so it finds the same names as your other
+programs. The sandbox allows each service's library and, for `resolve` and
+the `mdns` services, the one socket the service uses. That needs a kernel
+with Landlock ABI 9 or later. With `myhostname`, a connector can also read
+this computer's network addresses and routes. The sandbox can't start with
+any other service that's installed, or with `mymachines` while a container is
+registered.
+
+When the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and the connector continues under the same Node limits.
 
 The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
 

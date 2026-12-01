@@ -37,13 +37,15 @@ fn run() -> Result<(), String> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use std::mem::zeroed;
     use std::ptr;
 
     const EXECUTE: u64 = 1 << 0;
     const READ_FILE: u64 = 1 << 2;
     const READ_DIR: u64 = 1 << 3;
     const RESOLVE_UNIX: u64 = 1 << 16;
+    /// From this ABI, Landlock refuses a Unix socket with a path unless a
+    /// rule allows it. Below it, the filter refuses every Unix socket.
+    const UNIX_ABI: i32 = 9;
     const PATH_BENEATH: u32 = 1;
     const RULESET_VERSION: usize = 1;
     const SECCOMP_SET_MODE_FILTER: i64 = 1;
@@ -54,6 +56,8 @@ mod linux {
     const BPF_JMP_JEQ_K: u16 = 0x15;
     const BPF_RET_K: u16 = 0x06;
     const AF_UNIX: u32 = 1;
+    const AF_NETLINK: u32 = 16;
+    const NETLINK_ROUTE: u32 = 0;
     const PRIO_PROCESS: u32 = 0;
     const F_SETOWN: u32 = 8;
     const F_SETSIG: u32 = 10;
@@ -73,9 +77,16 @@ mod linux {
         "/etc/pki/tls/certs/ca-bundle.crt",
         "/etc/resolv.conf",
         "/etc/hosts",
-        "/etc/nsswitch.conf",
+        "/etc/host.conf",
+        "/etc/gai.conf",
+        NSSWITCH,
         "/etc/ld.so.cache",
     ];
+    const NSSWITCH: &str = "/etc/nsswitch.conf";
+    const RESOLVED: &str = "/run/systemd/resolve/io.systemd.Resolve";
+    const AVAHI: &str = "/run/avahi-daemon/socket";
+    /// Holds a file for each container systemd knows by name.
+    const MACHINES: &str = "/run/systemd/machines";
     const ZONEINFO: &str = "/usr/share/zoneinfo";
 
     #[repr(C)]
@@ -92,6 +103,13 @@ mod linux {
             println!("{}", landlock_abi()?);
             return Ok(());
         }
+        if first == "--inputs" {
+            let node = PathBuf::from(args.next().ok_or_else(usage)?);
+            if args.next().is_some() {
+                return Err(usage());
+            }
+            return print_inputs(&Inputs::find(&node, landlock_abi()?)?);
+        }
         let node = PathBuf::from(&first);
         let code = PathBuf::from(args.next().ok_or_else(usage)?);
         let dash = args.next().ok_or_else(usage)?;
@@ -107,26 +125,23 @@ mod linux {
         if abi < 3 {
             return Err("Landlock cannot restrict file truncation on this kernel".to_string());
         }
-        // Fork before any `Command`: that can start a thread, and a later
-        // fork would copy one thread holding a lock. Pathname sockets need
-        // ABI 9. Below that, all Unix sockets must be denied, including
-        // any that an NSS module would use to resolve external names.
-        let deny_unix = abi < 9;
-        if deny_unix && !dns_without_unix_sockets()? {
-            return Err("could not verify DNS with Unix sockets denied on this kernel".to_string());
-        }
-
-        let mut libraries = shared_objects(&node)?;
-        libraries.insert(0, node.clone());
+        let inputs = Inputs::find(&node, abi)?;
         let mut ruleset = Ruleset::create(abi)?;
-        for library in &libraries {
+        ruleset.allow(&node, EXECUTE | READ_FILE)?;
+        for library in &inputs.libraries {
             ruleset.allow(library, EXECUTE | READ_FILE)?;
         }
         ruleset.allow(&code, READ_FILE)?;
-        for path in DATA_FILES {
+        for path in DATA_FILES.iter().chain(&inputs.resolver.files) {
             let file = Path::new(path);
             if file.exists() {
                 ruleset.allow(file, READ_FILE)?;
+            }
+        }
+        for path in &inputs.resolver.sockets {
+            let socket = Path::new(path);
+            if socket.exists() {
+                ruleset.allow(socket, RESOLVE_UNIX)?;
             }
         }
         let zoneinfo = Path::new(ZONEINFO);
@@ -138,12 +153,16 @@ mod linux {
         if pid <= 0 {
             return Err("this process has no pid".to_string());
         }
-        install_filter(pid as u32, deny_unix)?;
+        let sockets = Sockets {
+            unix: abi >= UNIX_ABI,
+            route: inputs.resolver.route,
+        };
+        install_filter(pid as u32, sockets)?;
         exec_argv(&argv)
     }
 
     fn usage() -> String {
-        "usage: sandbox <node> <code> -- <argv>...".to_string()
+        "usage: sandbox <node> <code> -- <argv>... | --abi | --inputs <node>".to_string()
     }
 
     fn landlock_abi() -> Result<i32, String> {
@@ -161,117 +180,185 @@ mod linux {
         Ok(abi as i32)
     }
 
-    fn direct_dns(nsswitch: &str, resolv: &str) -> bool {
-        // Other NSS services, actions or continuations can change which
-        // resolver is called after a miss in /etc/hosts.
-        let mut hosts = None;
+    /// What a connector's sandbox takes from this machine, besides its code.
+    struct Inputs {
+        libraries: Vec<PathBuf>,
+        resolver: Resolver,
+    }
+
+    impl Inputs {
+        fn find(node: &Path, abi: i32) -> Result<Self, String> {
+            // glibc also takes its defaults, `files` and `dns`, when it
+            // cannot read this file.
+            let nsswitch = std::fs::read(NSSWITCH).unwrap_or_default();
+            let services = host_services(&String::from_utf8_lossy(&nsswitch))?;
+            let libraries = shared_objects(node, &services)?;
+            let installed = |service: &str| {
+                let module = module(service);
+                libraries
+                    .iter()
+                    .any(|path| path.file_name().is_some_and(|name| name == module.as_str()))
+            };
+            let machines = match std::fs::read_dir(MACHINES) {
+                Ok(mut entries) => entries.next().is_some(),
+                Err(error) => error.kind() != io::ErrorKind::NotFound,
+            };
+            let resolver = Resolver::plan(&services, installed, machines, abi)?;
+            Ok(Self {
+                libraries,
+                resolver,
+            })
+        }
+    }
+
+    /// Prints each path a rule names, whether or not it exists now. A rule
+    /// holds the file found at the start, so one put in its place is refused.
+    fn print_inputs(inputs: &Inputs) -> Result<(), String> {
+        let mut out = io::stdout().lock();
+        let resolver = &inputs.resolver;
+        let named = DATA_FILES
+            .iter()
+            .chain(&resolver.files)
+            .chain(&resolver.sockets)
+            .chain(&resolver.watched)
+            .map(Path::new);
+        for path in inputs.libraries.iter().map(PathBuf::as_path).chain(named) {
+            out.write_all(path.as_os_str().as_bytes())
+                .and_then(|()| out.write_all(b"\n"))
+                .map_err(|error| format!("could not print the inputs: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// The services glibc may ask for a hostname, in the order first named.
+    /// The answer a service gives decides whether the next is asked, so each
+    /// one has to work.
+    fn host_services(nsswitch: &str) -> Result<Vec<String>, String> {
+        let mut found: Vec<String> = Vec::new();
         for line in nsswitch.lines() {
-            let line = line.split('#').next().unwrap_or("").trim();
-            if line.ends_with('\\') {
-                return false;
+            let line = line.split('#').next().unwrap_or("");
+            let Some((key, services)) = line.split_once(':') else {
+                continue;
+            };
+            if key.trim() != "hosts" {
+                continue;
             }
-            if let Some((key, services)) = line.split_once(':') {
-                if key.trim().eq_ignore_ascii_case("hosts") && hosts.replace(services).is_some() {
-                    return false;
+            // An action such as `[NOTFOUND=return]` can hold spaces and can
+            // touch the service before it.
+            let mut rest = services;
+            let mut names = String::new();
+            while let Some((before, after)) = rest.split_once('[') {
+                names.push_str(before);
+                names.push(' ');
+                rest = after.split_once(']').map_or("", |(_, after)| after);
+            }
+            names.push_str(rest);
+            for name in names.split_whitespace() {
+                let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+                if !name.chars().all(plain) {
+                    return Err(format!("could not read the hosts line in {NSSWITCH}"));
+                }
+                if !found.iter().any(|service| service == name) {
+                    found.push(name.to_string());
                 }
             }
         }
-        if !hosts.is_some_and(|s| s.split_whitespace().eq(["files", "dns"])) {
-            return false;
+        if found.is_empty() {
+            found = vec!["files".to_string(), "dns".to_string()];
         }
-        let mut found = false;
-        for line in resolv.lines() {
-            let mut fields = line
-                .split(['#', ';'])
-                .next()
-                .unwrap_or("")
-                .split_whitespace();
-            if fields.next() == Some("nameserver") {
-                let Some(ip) = fields
-                    .next()
-                    .and_then(|s| s.parse::<std::net::IpAddr>().ok())
-                else {
-                    return false;
+        Ok(found)
+    }
+
+    /// The library glibc loads for a service, unless it has it built in.
+    fn module(service: &str) -> String {
+        format!("libnss_{service}.so.2")
+    }
+
+    /// What the machine's hostname lookups use besides libraries.
+    #[derive(Debug, Default, PartialEq)]
+    struct Resolver {
+        files: Vec<&'static str>,
+        sockets: Vec<&'static str>,
+        /// Decides whether the sandbox can start, and no rule names it.
+        watched: Vec<&'static str>,
+        /// Whether a service reads this machine's addresses and routes.
+        route: bool,
+    }
+
+    impl Resolver {
+        fn plan(
+            services: &[String],
+            installed: impl Fn(&str) -> bool,
+            machines: bool,
+            abi: i32,
+        ) -> Result<Self, String> {
+            let mut plan = Self::default();
+            for service in services {
+                let name = service.as_str();
+                // glibc skips a service whose module is not installed.
+                if !matches!(name, "files" | "dns") && !installed(name) {
+                    continue;
+                }
+                let socket = match name {
+                    "files" | "dns" => None,
+                    "myhostname" => {
+                        plan.route = true;
+                        None
+                    }
+                    // It asks the system bus about a container's name, and
+                    // the bus reaches far more than names.
+                    "mymachines" if !machines => {
+                        plan.watched.push(MACHINES);
+                        None
+                    }
+                    "mymachines" => {
+                        return Err(format!(
+                            "{NSSWITCH} uses mymachines for hosts, and a container is registered"
+                        ));
+                    }
+                    "resolve" => Some(RESOLVED),
+                    "mdns_minimal" | "mdns4_minimal" | "mdns6_minimal" => Some(AVAHI),
+                    "mdns" | "mdns4" | "mdns6" => {
+                        if !plan.files.contains(&"/etc/mdns.allow") {
+                            plan.files.push("/etc/mdns.allow");
+                        }
+                        Some(AVAHI)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{NSSWITCH} uses {name} for hosts, which the sandbox cannot allow"
+                        ));
+                    }
                 };
-                if fields.next().is_some() || ip.is_unspecified() || ip.is_multicast() {
-                    return false;
+                let Some(socket) = socket else { continue };
+                if abi < UNIX_ABI {
+                    return Err(format!(
+                        "{NSSWITCH} uses {name} for hosts, and this kernel cannot allow only its Unix socket"
+                    ));
                 }
-                found = true;
+                if !plan.sockets.contains(&socket) {
+                    plan.sockets.push(socket);
+                }
             }
+            Ok(plan)
         }
-        found
     }
 
-    /// Since glibc 2.34 the files and DNS NSS services are part of libc.
-    /// Older versions may need a module outside the launcher's file rules.
-    fn builtin_nss() -> bool {
-        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
-        let mut parts = version
-            .to_bytes()
-            .split(|&c| c == b'.')
-            .take(2)
-            .map(|s| std::str::from_utf8(s).ok()?.parse::<u32>().ok());
-        matches!(
-            (parts.next().flatten(), parts.next().flatten()),
-            (Some(2), Some(34..)) | (Some(3..), Some(_))
-        )
-    }
-
-    fn dns_without_unix_sockets() -> Result<bool, String> {
-        let (Ok(nsswitch), Ok(resolv)) = (
-            std::fs::read_to_string("/etc/nsswitch.conf"),
-            std::fs::read_to_string("/etc/resolv.conf"),
-        ) else {
-            return Ok(false);
-        };
-        if !builtin_nss() || !direct_dns(&nsswitch, &resolv) {
-            return Ok(false);
-        }
-        let pid = unsafe { libc::fork() };
-        if pid < 0 {
-            return Err("could not check the hostname lookup".to_string());
-        }
-        if pid == 0 {
-            let ok = install_filter(unsafe { libc::getpid() } as u32, true).is_ok()
-                && localhost_resolves();
-            unsafe { libc::_exit(if ok { 0 } else { 1 }) };
-        }
-        let mut status = 0;
-        let waited = unsafe { libc::waitpid(pid, &mut status, 0) };
-        if waited < 0 {
-            return Err("could not check the hostname lookup".to_string());
-        }
-        Ok(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0)
-    }
-
-    fn localhost_resolves() -> bool {
-        let mut hints: libc::addrinfo = unsafe { zeroed() };
-        hints.ai_family = libc::AF_UNSPEC;
-        hints.ai_socktype = libc::SOCK_STREAM;
-        let name = CString::new("localhost").unwrap();
-        let mut result: *mut libc::addrinfo = ptr::null_mut();
-        let rc = unsafe { libc::getaddrinfo(name.as_ptr(), ptr::null(), &hints, &mut result) };
-        if !result.is_null() {
-            unsafe { libc::freeaddrinfo(result) };
-        }
-        rc == 0
-    }
-
-    fn shared_objects(node: &Path) -> Result<Vec<PathBuf>, String> {
+    /// The libraries Node and each service's module load, as this machine's
+    /// own loader finds them. It names a module that is missing only on
+    /// standard error, and tracing runs none of their code.
+    fn shared_objects(node: &Path, services: &[String]) -> Result<Vec<PathBuf>, String> {
+        let modules: Vec<String> = services.iter().map(|service| module(service)).collect();
         let output = std::process::Command::new(node)
             .env("LD_TRACE_LOADED_OBJECTS", "1")
+            .env("LD_PRELOAD", modules.join(" "))
             .output()
             .map_err(|_| format!("could not trace {}", node.display()))?;
         if !output.status.success() {
             return Err(format!("could not trace libraries for {}", node.display()));
         }
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
         let mut paths = Vec::new();
-        for line in text.lines() {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
             if line.contains("linux-vdso") {
                 continue;
             }
@@ -307,7 +394,7 @@ mod linux {
             if abi >= 5 {
                 handled |= 1 << 15;
             }
-            if abi >= 9 {
+            if abi >= UNIX_ABI {
                 handled |= RESOLVE_UNIX;
             }
             let mut bytes = handled.to_ne_bytes().to_vec();
@@ -345,7 +432,7 @@ mod linux {
                 return Err(format!("could not open {}", path.display()));
             }
             self.opened.push(file);
-            let allowed = access & self.handled & !RESOLVE_UNIX;
+            let allowed = access & self.handled;
             let rule = PathBeneath {
                 allowed_access: allowed,
                 parent_fd: file,
@@ -420,7 +507,14 @@ mod linux {
         Err("could not start the connector".to_string())
     }
 
-    fn install_filter(pid: u32, deny_unix: bool) -> Result<(), String> {
+    /// The sockets a connector may make besides Internet ones.
+    #[derive(Clone, Copy)]
+    struct Sockets {
+        unix: bool,
+        route: bool,
+    }
+
+    fn install_filter(pid: u32, sockets: Sockets) -> Result<(), String> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
         // Use the same refusal for an unsupported architecture as for an unknown syscall.
@@ -428,7 +522,7 @@ mod linux {
         program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         program.push(insn(BPF_LD_W_ABS, 0, 0, 0));
         for number in [libc::SYS_socket, libc::SYS_socketpair] {
-            program.extend(socket_family(number, deny_unix));
+            program.extend(socket_family(number, sockets));
         }
         // Each of these names a process, or a signal, for the kernel to send
         // when a file is ready. Landlock stops that signal only from ABI 6.
@@ -538,17 +632,29 @@ mod linux {
         finish(block)
     }
 
-    /// Only Internet sockets and, when Landlock covers both address types, Unix sockets.
-    fn socket_family(number: i64, deny_unix: bool) -> Vec<libc::sock_filter> {
+    /// Internet sockets, and the others `sockets` names.
+    fn socket_family(number: i64, sockets: Sockets) -> Vec<libc::sock_filter> {
+        let mut families = vec![libc::AF_INET as u32, libc::AF_INET6 as u32];
+        if sockets.unix {
+            families.push(AF_UNIX);
+        }
         let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
             insn(BPF_LD_W_ABS, 0, 0, 16),
         ];
-        for family in [libc::AF_INET as u32, libc::AF_INET6 as u32, AF_UNIX] {
-            if family != AF_UNIX || !deny_unix {
-                block.push(insn(BPF_JMP_JEQ_K, 0, 1, family));
-                block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
-            }
+        for family in families {
+            block.push(insn(BPF_JMP_JEQ_K, 0, 1, family));
+            block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+        }
+        if sockets.route {
+            // Other netlink protocols list what else the machine runs, such
+            // as every process's sockets.
+            block.extend([
+                insn(BPF_JMP_JEQ_K, 0, 3, AF_NETLINK),
+                insn(BPF_LD_W_ABS, 0, 0, 32),
+                insn(BPF_JMP_JEQ_K, 0, 1, NETLINK_ROUTE),
+                insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            ]);
         }
         block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         finish(block)
@@ -738,32 +844,97 @@ mod linux {
     mod tests {
         use super::*;
 
+        const INTERNET: Sockets = Sockets {
+            unix: false,
+            route: false,
+        };
+
+        fn names(services: &str) -> Vec<String> {
+            services.split_whitespace().map(str::to_string).collect()
+        }
+
         #[test]
-        fn older_abi_requires_direct_dns_for_names_outside_hosts() {
-            let resolv = "search example.test\nnameserver 127.0.0.53\nnameserver ::1 # local\n";
-            assert!(direct_dns(
-                "passwd: files\nhosts: files dns # direct",
-                resolv
-            ));
-            for nss in [
-                "",
-                "hosts: files",
-                "hosts: files resolve dns",
-                "hosts: files mdns4_minimal [NOTFOUND=return] dns",
-                "hosts: files dns\nhosts: resolve",
-                "hosts: files dns \\\n resolve",
+        fn every_service_on_a_hosts_line_is_found() {
+            for (nsswitch, expected) in [
+                ("", "files dns"),
+                ("passwd: files systemd\n", "files dns"),
+                ("# hosts: wins\nhosts:\tfiles dns # wins\n", "files dns"),
+                (
+                    "hosts: mymachines resolve [!UNAVAIL=return] files myhostname dns",
+                    "mymachines resolve files myhostname dns",
+                ),
+                (
+                    "hosts: files mdns4_minimal[NOTFOUND=return SUCCESS=continue]dns",
+                    "files mdns4_minimal dns",
+                ),
+                (
+                    "hosts: files dns\nhosts: files resolve",
+                    "files dns resolve",
+                ),
+                ("hosts: dns [NOTFOUND=return", "dns"),
             ] {
-                assert!(!direct_dns(nss, resolv), "{nss}");
+                assert_eq!(
+                    host_services(nsswitch).unwrap(),
+                    names(expected),
+                    "{nsswitch}"
+                );
             }
-            for config in [
-                "",
-                "# nameserver ::1",
-                "nameserver",
-                "nameserver example.test",
-                "nameserver ::1\nnameserver malformed",
-            ] {
-                assert!(!direct_dns("hosts: files dns", config), "{config}");
+            for nsswitch in ["hosts: files dns \\", "hosts: ../evil", "hosts: a:b"] {
+                assert!(host_services(nsswitch).is_err(), "{nsswitch}");
             }
+        }
+
+        #[test]
+        fn a_lookup_gets_the_sockets_and_files_its_services_use() {
+            let plan = |services: &str, abi: i32| {
+                Resolver::plan(&names(services), |_| true, false, abi).unwrap()
+            };
+            assert_eq!(plan("files dns", 3), Resolver::default());
+            assert_eq!(
+                plan("files myhostname dns", 3),
+                Resolver {
+                    route: true,
+                    ..Resolver::default()
+                }
+            );
+            assert_eq!(
+                plan("mymachines resolve files mdns4_minimal mdns4 mdns6 dns", 9),
+                Resolver {
+                    files: vec!["/etc/mdns.allow"],
+                    sockets: vec![RESOLVED, AVAHI],
+                    watched: vec![MACHINES],
+                    route: false,
+                }
+            );
+        }
+
+        #[test]
+        fn a_lookup_the_sandbox_cannot_allow_stops_the_start() {
+            let plan = |services: &str, machines: bool, abi: i32| {
+                Resolver::plan(&names(services), |_| true, machines, abi)
+            };
+            for service in ["resolve", "mdns4_minimal", "mdns4"] {
+                let error = plan(service, false, 8).unwrap_err();
+                assert!(
+                    error.contains(service) && error.contains("kernel"),
+                    "{error}"
+                );
+                assert!(plan(service, false, 9).is_ok());
+            }
+            assert!(plan("files mymachines", true, 9)
+                .unwrap_err()
+                .contains("mymachines"));
+            assert!(plan("files wins dns", false, 9)
+                .unwrap_err()
+                .contains("wins"));
+            // glibc skips these too, since no module of theirs is installed.
+            let absent = Resolver::plan(
+                &names("files wins mymachines resolve dns"),
+                |_| false,
+                true,
+                3,
+            );
+            assert_eq!(absent, Ok(Resolver::default()));
         }
 
         /// Runs `body` in a disposable process and answers its wait status.
@@ -788,7 +959,7 @@ mod linux {
                 unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
             assert_eq!(pair, 0);
             if filtered {
-                install_filter(unsafe { libc::getpid() } as u32, true).unwrap();
+                install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
             }
             let (call, command) = match way {
                 "F_SETOWN" => (libc::SYS_fcntl, F_SETOWN),
@@ -845,7 +1016,7 @@ mod linux {
             let choose = |filtered: bool| {
                 forked(|| {
                     if filtered {
-                        install_filter(unsafe { libc::getpid() } as u32, true).unwrap();
+                        install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
                     }
                     // A command is 32 bits: what is above them changes nothing.
                     [F_SETSIG as i64, F_SETSIG as i64 | 1 << 32]
@@ -868,22 +1039,25 @@ mod linux {
         }
 
         #[test]
-        fn older_abi_socket_policy_still_resolves_localhost() {
-            // Restrict a disposable process as on an ABI without pathname socket rules.
-            let child = unsafe { libc::fork() };
-            assert!(child >= 0);
-            if child == 0 {
-                let pid = unsafe { libc::getpid() };
-                let ok = install_filter(pid as u32, true).is_ok()
-                    && unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) } == -1
-                    && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-                    && localhost_resolves();
-                unsafe { libc::_exit(if ok { 0 } else { 1 }) };
+        fn only_the_sockets_a_lookup_needs_can_be_made() {
+            let makes = |sockets: Sockets, family: i32, protocol: i32| {
+                forked(|| {
+                    install_filter(unsafe { libc::getpid() } as u32, sockets).unwrap();
+                    let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM, protocol) };
+                    let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                    assert!(fd >= 0 || refused);
+                    fd >= 0
+                }) == 0
+            };
+            const SOCK_DIAG: i32 = 4;
+            for (unix, route) in [(false, false), (true, false), (false, true), (true, true)] {
+                let sockets = Sockets { unix, route };
+                assert!(makes(sockets, libc::AF_INET, 0));
+                assert!(makes(sockets, libc::AF_INET6, 0));
+                assert_eq!(makes(sockets, libc::AF_UNIX, 0), unix);
+                assert_eq!(makes(sockets, libc::AF_NETLINK, 0), route);
+                assert!(!makes(sockets, libc::AF_NETLINK, SOCK_DIAG));
             }
-            let mut status = 0;
-            assert_eq!(unsafe { libc::waitpid(child, &mut status, 0) }, child);
-            assert!(libc::WIFEXITED(status));
-            assert_eq!(libc::WEXITSTATUS(status), 0);
         }
     }
 }
