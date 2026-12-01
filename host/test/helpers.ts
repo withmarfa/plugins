@@ -15,6 +15,7 @@ import type {
   SelfAnswer,
   StartFailure,
 } from "../src/marfa.js";
+import type { Decision, Mode } from "../src/sandbox.js";
 import { pollMs, Supervisor } from "../src/supervisor.js";
 
 const folders: string[] = [];
@@ -241,10 +242,14 @@ export class FakeClock {
   }
 }
 
-/** A supervisor over a fresh folder, running real processes. */
+/**
+ * A supervisor over a fresh folder, running real processes. With a mode, each
+ * one runs in that mode for real. With a function that decides, each one runs
+ * outside the sandbox whatever it answers, so the test needs none.
+ */
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
-  mode?: "on" | "off",
+  decision?: Mode | (() => Promise<Decision>),
   previous?: { home: Home; api: ScriptedApi },
 ) {
   const home = previous?.home ?? new Home(scratch());
@@ -252,18 +257,29 @@ export function supervised(
   const server = new CodeServer();
   const clock = new FakeClock();
   const lines: string[] = [];
+  const spawn = spawnConnector(
+    process.execPath,
+    (plugin) => new CappedLog(home.pluginLog(plugin)),
+  );
   const supervisor = new Supervisor({
     api,
     code: new CodeStore(home, server.transport),
     home,
-    ...(mode !== undefined && {
-      sandbox: { mode: () => Promise.resolve(mode) },
+    ...(decision !== undefined && {
+      sandbox: {
+        decide:
+          typeof decision === "function"
+            ? decision
+            : () => Promise.resolve({ mode: decision }),
+      },
     }),
-    spawn: spawnConnector(
-      process.execPath,
-      (plugin) => new CappedLog(home.pluginLog(plugin)),
-      mode && { decided: () => mode },
-    ),
+    spawn: (plugin, file, childEnv, mode) =>
+      spawn(
+        plugin,
+        file,
+        childEnv,
+        typeof decision === "function" ? undefined : mode,
+      ),
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",
     env,

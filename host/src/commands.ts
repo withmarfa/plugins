@@ -238,24 +238,20 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
-  const sandbox = new ConnectorSandbox(options.execPath);
+  const sandbox = new ConnectorSandbox(options.execPath, log);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),
     home,
     sandbox,
-    spawn: spawnConnector(
-      options.execPath,
-      (plugin) => {
-        let file = logs.get(plugin);
-        if (file === undefined) {
-          file = new CappedLog(home.pluginLog(plugin));
-          logs.set(plugin, file);
-        }
-        return file;
-      },
-      sandbox,
-    ),
+    spawn: spawnConnector(options.execPath, (plugin) => {
+      let file = logs.get(plugin);
+      if (file === undefined) {
+        file = new CappedLog(home.pluginLog(plugin));
+        logs.set(plugin, file);
+      }
+      return file;
+    }),
     log,
     origin: host.origin,
     env: options.env,

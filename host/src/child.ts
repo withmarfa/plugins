@@ -2,7 +2,7 @@ import { startConnector } from "./launch.js";
 import { realpathSync } from "node:fs";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
-import type { SandboxChoice } from "./sandbox.js";
+import type { Mode } from "./sandbox.js";
 
 /** The arguments a connector's process starts with. */
 export function childArguments(file: string): string[] {
@@ -65,24 +65,21 @@ export type Spawn = (
   plugin: string,
   file: string,
   env: Record<string, string>,
+  /** Absent, the process starts outside the sandbox with no mode to report. */
+  mode?: Mode,
 ) => Child;
 
 /** Starts the connector, writing what it says to `log`. */
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
-  sandbox?: SandboxChoice,
 ): Spawn {
-  return (plugin, file, env) => {
+  return (plugin, file, env, mode) => {
     // The permission model compares real paths, so a link in the folder's
     // path would refuse the file it names.
     const real = realpathSync(file);
     const args = childArguments(real);
     const node = realpathSync(execPath);
-    const mode = sandbox?.decided();
-    if (sandbox !== undefined && mode === undefined) {
-      throw new Error("the sandbox was not decided before the start");
-    }
     const log = logOf(plugin);
     const write = (chunk: Buffer): void => {
       try {

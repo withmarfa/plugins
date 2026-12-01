@@ -18,6 +18,7 @@ import {
   writeMintRecord,
   type MintRecord,
 } from "./start-sequence.js";
+import type { Inputs } from "./inputs.js";
 import type { ConnectorSandbox, Mode } from "./sandbox.js";
 
 const second = 1000;
@@ -52,6 +53,11 @@ const jumpMs = 30 * second;
  *  listens for the wake signal, the signal ends the process. A run asked for
  *  then waits, and is signalled once this is over. */
 const settlingMs = 5 * second;
+
+/** How long the files a connector's sandbox was given must stay as they are,
+ *  once one is replaced, before it starts again on the new ones. A network
+ *  that comes up can replace them several times. */
+const replacedMs = 5 * second;
 
 /** How long a connector has to stop after `SIGTERM` before `SIGKILL`. */
 export const stopGraceMs = 30 * second;
@@ -94,6 +100,9 @@ function describeExit(exit: Exit): string {
   return `exited ${String(exit.code)}${meaning === undefined ? "" : ` (${meaning})`}`;
 }
 
+const inputsReplacedReason =
+  "a system file its sandbox was given has been replaced";
+
 /** Why a connector that has stopped does not start again. */
 type Hold =
   /** Exit 2: until Marfa holds another version, bundle or code. */
@@ -128,6 +137,10 @@ interface Running {
   stopping: boolean;
   /** The wake signal was sent for the pause the owner holds now. */
   pauseWoken: boolean;
+  /** What its sandbox was given. */
+  inputs?: Inputs | undefined;
+  /** What stands in place of the inputs, and since when. */
+  replaced?: { inputs: string; since: number } | undefined;
 }
 
 interface Slot {
@@ -206,7 +219,7 @@ export interface SupervisorOptions {
   home: Home;
   spawn: Spawn;
   /** Set by `run`. Unit tests that inject their own `spawn` leave it unset. */
-  sandbox?: Pick<ConnectorSandbox, "mode">;
+  sandbox?: Pick<ConnectorSandbox, "decide">;
   log: Log;
   origin: string;
   /** The host's own environment, which a connector's is drawn from. */
@@ -533,9 +546,9 @@ export class Supervisor {
       if (running.stopping) return;
       const current =
         running.sha256 === code.sha256 && running.version === entry.version;
-      const waiting =
-        !current && slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
-      if (current || waiting) {
+      const replaced = current && this.inputsReplaced(running, now);
+      const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
+      if ((current && !replaced) || waiting) {
         if (asked) this.wakeFor(slot, request, now);
         return;
       }
@@ -547,7 +560,9 @@ export class Supervisor {
       }
       await this.stopChild(
         slot,
-        `version ${entry.version} replaces ${running.version}`,
+        replaced
+          ? inputsReplacedReason
+          : `version ${entry.version} replaces ${running.version}`,
       );
       slot.crashes = 0;
       slot.restartAt = undefined;
@@ -593,11 +608,30 @@ export class Supervisor {
       slot.restartAt = undefined;
       return;
     }
+    if (this.inputsReplaced(running, now)) {
+      // Without them it may never reach Marfa to read that it is paused.
+      await this.stopChild(slot, inputsReplacedReason);
+      return;
+    }
     if (running.pauseWoken || !this.wake(slot, now)) return;
     running.pauseWoken = true;
     this.log(
       `${slot.plugin}: the owner paused it, so it was woken to finish the run under way and stop`,
     );
+  }
+
+  /** Whether a file the connector's sandbox was given has been replaced, and
+   *  nothing has changed since for long enough to start it again. */
+  private inputsReplaced(running: Running, now: number): boolean {
+    if (running.inputs === undefined) return false;
+    const inputs = running.inputs.now();
+    if (inputs === running.inputs.taken) {
+      running.replaced = undefined;
+      return false;
+    }
+    if (running.replaced?.inputs !== inputs)
+      running.replaced = { inputs, since: now };
+    return now - running.replaced.since >= replacedMs;
   }
 
   /** Sends the wake signal to a running connector past its first moments,
@@ -754,7 +788,8 @@ export class Supervisor {
     }
     const cancelled = (): boolean => this.stopping || slot.removed;
     if (cancelled() || key === undefined) return;
-    const mode = await this.options.sandbox?.mode();
+    const decision = await this.options.sandbox?.decide();
+    const mode = decision?.mode;
     if (cancelled()) return;
     slot.sandboxReport?.pending?.abort();
     delete slot.sandboxReport;
@@ -781,6 +816,7 @@ export class Supervisor {
       plugin,
       file,
       childEnvironment(this.options.env, this.options.origin, key),
+      mode,
     );
     const running: Running = {
       child,
@@ -790,6 +826,7 @@ export class Supervisor {
       startedOn: this.wall(),
       stopping: false,
       pauseWoken: false,
+      inputs: decision?.inputs,
     };
     slot.running = running;
     // The connector reads the request as its first run starts.

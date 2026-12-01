@@ -34,21 +34,11 @@ interface ProbeLine {
   cwd?: string;
 }
 
-const decided = new Map<string, Promise<"on" | "off">>();
-
-/** The mode for `node`, probed once. A failure is the fallback. */
-export function sandboxMode(node: string): Promise<"on" | "off"> {
-  const real = realpathSync(node);
-  const cached = decided.get(real);
-  if (cached !== undefined) return cached;
-  const pending = probeOperatingSystem(real)
-    .then((report) => report.mode)
-    .catch(() => "off" as const);
-  decided.set(real, pending);
-  return pending;
-}
-
-/** Whether this Node can run a connector inside the operating-system sandbox. */
+/**
+ * Whether this Node can run a connector inside the operating-system sandbox.
+ * It starts a program exactly as a connector is started, so whatever would
+ * stop a connector's start is a reason for `off`.
+ */
 export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
   const realNode = realpathSync(node);
   const root = mkdtempSync(join(realpathSync(tmpdir()), "marfa-os-probe-"));
@@ -123,7 +113,8 @@ async function exercise(
   }
   const contained = containedLine(trusted.line);
   if (contained !== undefined) {
-    const detail = trusted.line === undefined ? trusted.stderr.trim() : "";
+    const detail =
+      trusted.line === undefined ? failure(trusted.stderr, root) : "";
     return {
       mode: "off",
       reason: detail ? `${contained}: ${detail}` : contained,
@@ -183,6 +174,20 @@ export function containedLine(line: ProbeLine | undefined): string | undefined {
     return "the sandboxed process did not start in /private/var/empty";
   }
   return undefined;
+}
+
+/** The line that says why the program did not start: the launcher's own, or
+ *  the first one. `root` is a new folder each time. */
+function failure(stderr: string, root: string): string {
+  const lines = stderr
+    .split("\n")
+    .map((line) => line.replaceAll(root, "").trim())
+    .filter((line) => line !== "");
+  return (
+    lines.find((line) => /^sandbox(-exec)?: /.test(line)) ??
+    lines[0] ??
+    ""
+  ).slice(0, 300);
 }
 
 function controlOpened(line: ProbeLine | undefined): boolean {
@@ -278,11 +283,13 @@ async function runPlan(
   });
   const stdout = collect(child.stdout);
   const stderr = collect(child.stderr);
+  let unstarted: string | undefined;
   const finished = new Promise<void>((resolve) => {
     child.once("close", () => {
       resolve();
     });
-    child.once("error", () => {
+    child.once("error", (error) => {
+      unstarted = error.message;
       resolve();
     });
   });
@@ -299,7 +306,7 @@ async function runPlan(
   ]);
   clearTimeout(timer);
   const text = await stdout;
-  const errors = await stderr;
+  const errors = unstarted ?? (await stderr);
   if (outcome === "late") return { line: undefined, stderr: errors };
   const json = text
     .split("\n")

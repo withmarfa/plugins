@@ -27,6 +27,9 @@ export default defineConfig({
       ...(onPinnedMajor && process.platform === "darwin"
         ? []
         : ["host/test/macos-profile.test.ts"]),
+      ...(onPinnedMajor && process.platform === "linux"
+        ? []
+        : ["host/test/linux-launcher.test.ts"]),
       ...(onPinnedMajor
         ? []
         : [

@@ -169,7 +169,14 @@ this computer's network addresses and routes. The sandbox can't start with
 any other service that's installed, or with `mymachines` while a container is
 registered.
 
-When the sandbox can't start, the connector runs under the same Node limits.
+The host checks that the sandbox works before each start. When it can't
+start, the connector runs under the same Node limits, and the host's log says
+why. The next start checks again.
+
+On Linux, a running connector can't read a system file that replaced one its
+sandbox was given, such as a new `/etc/resolv.conf` when you change networks.
+The host restarts the connector once those files have stayed the same for
+five seconds.
 
 The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
 

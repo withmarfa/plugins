@@ -3,16 +3,23 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
+  symlinkSync,
+  writeFileSync,
 } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { writeSecret, writeWhole } from "../src/files.js";
+import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
 import {
   assigned,
   connectorCode,
   everyFile,
   logOf,
+  scratch,
   sha256,
   supervised,
   until,
@@ -153,6 +160,133 @@ describe("the connector host's supervisor", () => {
       expect(lines.join("\n")).not.toContain("could not record");
     },
   );
+
+  describe("when a file the sandbox was given is replaced", () => {
+    /** A running connector whose sandbox was given a link to a file. */
+    const running = async () => {
+      const folder = scratch();
+      const link = join(folder, "resolv.conf");
+      const file = join(folder, "stub-resolv.conf");
+      writeFileSync(file, "nameserver 127.0.0.1\n");
+      symlinkSync(file, link);
+      const counted = { decisions: 0 };
+      const host = supervised(undefined, () => {
+        counted.decisions += 1;
+        return Promise.resolve({ mode: "on", inputs: takeInputs([link]) });
+      });
+      const entry = assigned(
+        "rss",
+        "0.0.1",
+        host.server.serve("rss", connectorCode()),
+      );
+      host.api.connectors = [entry];
+      await host.step();
+      await until(() => host.starts("rss").length === 1);
+      host.api.connectors = [{ ...entry, key_id: "id-1", key_minted: true }];
+      await host.poll();
+      const replace = (): void => {
+        const next = join(folder, "next");
+        writeFileSync(next, "nameserver 127.0.0.2\n");
+        renameSync(next, file);
+      };
+      const after = async (ms: number): Promise<void> => {
+        host.clock.advance(ms);
+        await host.step();
+      };
+      return { ...host, folder, link, file, counted, replace, after };
+    };
+
+    it.each(["renamed over", "reached through a link to another"])(
+      "starts the connector again, on a fresh decision, once it is %s",
+      async (how) => {
+        const host = await running();
+        await host.after(6000);
+        expect(host.spawned("rss")).toBe(1);
+        if (how === "renamed over") host.replace();
+        else {
+          const other = join(host.folder, "other.conf");
+          writeFileSync(other, "nameserver 127.0.0.3\n");
+          rmSync(host.link);
+          symlinkSync(other, host.link);
+        }
+        await host.after(1000);
+        expect(host.spawned("rss")).toBe(1);
+        await host.after(5000);
+        await until(() => host.starts("rss").length === 2);
+        expect(host.counted.decisions).toBe(2);
+        expect(host.api.sandboxReports.map((r) => r.sequence)).toEqual([1, 2]);
+        expect(host.api.keys).toHaveLength(1);
+        expect(host.lines.join("\n")).toContain(
+          "stopping, since a system file its sandbox was given has been replaced",
+        );
+        await host.after(60_000);
+        expect(host.spawned("rss")).toBe(2);
+      },
+    );
+
+    it("waits until it is left alone, and does nothing once it is put back", async () => {
+      const host = await running();
+      for (let change = 0; change < 4; change++) {
+        host.replace();
+        await host.after(3000);
+      }
+      expect(host.spawned("rss")).toBe(1);
+      await host.after(5000);
+      await until(() => host.starts("rss").length === 2);
+      renameSync(host.file, `${host.file}.aside`);
+      await host.after(4000);
+      renameSync(`${host.file}.aside`, host.file);
+      await host.after(4000);
+      await host.after(6000);
+      expect(host.spawned("rss")).toBe(2);
+    });
+
+    it("stops a paused connector and leaves it stopped", async () => {
+      const host = await running();
+      host.api.connectors = host.api.connectors.map((entry) => ({
+        ...entry,
+        paused: true,
+      }));
+      await host.poll();
+      expect(host.supervisor.status().connectors[0]?.state).toBe("running");
+      host.replace();
+      await host.after(1000);
+      await host.after(5000);
+      expect(host.supervisor.status().connectors[0]).toMatchObject({
+        state: "stopped",
+        detail: "paused by the owner",
+      });
+      await host.poll();
+      expect(host.spawned("rss")).toBe(1);
+    });
+  });
+
+  it("runs each start as its own decision says, and never decides from an exit", async () => {
+    const modes = ["off", "on", "on"] as const;
+    let decisions = 0;
+    const host = supervised(undefined, () => {
+      const mode = modes[decisions] ?? "on";
+      decisions += 1;
+      return Promise.resolve({ mode });
+    });
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      host.server.serve("rss", connectorCode({ exit: 1 })),
+    );
+    host.api.connectors = [entry];
+    await host.step();
+    host.api.connectors = [{ ...entry, key_id: "id-1", key_minted: true }];
+    for (let start = 1; start < modes.length; start++) {
+      await until(
+        () => host.supervisor.status().connectors[0]?.state === "stopped",
+      );
+      host.clock.advance(5 * 60_000);
+      await host.step();
+      await until(() => host.spawned("rss") === start + 1);
+    }
+    expect(host.api.sandboxReports.map((r) => r.mode)).toEqual([...modes]);
+  });
 
   it("starts and stops the connector while a mode report is still unanswered", async () => {
     const { api, server, step, starts, supervisor } = supervised(

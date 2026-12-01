@@ -1,7 +1,7 @@
 import { spawn, type StdioOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { sandboxMode } from "./probe.js";
+import { probeOperatingSystem, type ProbeReport } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
 
@@ -33,20 +33,29 @@ export interface LaunchInput {
   mode?: "off";
 }
 
+/** A proof is one short run that fails without the sandbox, so it probes
+ *  once. The host probes for each start. */
+const probed = new Map<string, Promise<ProbeReport>>();
+
 /**
- * Starts one connector. Resolves once the process is spawned. An explicit
- * `off` does not probe. Without `--permission` the call is not sandboxed.
+ * Starts one connector for the proof. Resolves once the process is spawned. An
+ * explicit `off` does not probe. Without `--permission` the call is not
+ * sandboxed.
  */
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
   let mode: SandboxMode;
   if (input.mode === "off") mode = "off";
-  else if (input.args.includes("--permission"))
-    mode = await sandboxMode(input.node);
-  else mode = "plain";
-  if (input.mode !== "off" && mode === "off")
-    throw new Error(
-      "The operating-system sandbox was unavailable for this proof",
-    );
+  else if (input.args.includes("--permission")) {
+    const node = realpathSync(input.node);
+    const pending = probed.get(node) ?? probeOperatingSystem(node);
+    probed.set(node, pending);
+    const report = await pending;
+    if (report.mode === "off")
+      throw new Error(
+        `The operating-system sandbox was unavailable for this proof: ${report.reason ?? "the probe gave no reason"}`,
+      );
+    mode = "on";
+  } else mode = "plain";
   const { child, launch } = startConnector(input, mode);
   const exited = new Promise<Exit>((resolve) => {
     child.once("error", () => {
