@@ -8,6 +8,12 @@ A connector you pause finishes the run under way and then stops itself.
 
 ## Install
 
+On Linux, the Node the host carries needs the system libraries
+`libatomic.so.1`, `libstdc++.so.6`, `libgcc_s.so.1` and the C library. Minimal
+images often lack the first: on Debian and Ubuntu, run
+`apt-get install libatomic1`. If a library is missing, the installer names it
+and stops before it uses your link.
+
 A release carries the host. This installs the newest one and links the
 machine. Make a one-time link in your Marfa, then give it to the installer
 within 15 minutes:
@@ -31,7 +37,10 @@ out. The service runs `current/bin/marfa-connector-host`, so a later update
 does not rewrite the service file. `install` sets up a service only from an
 installed release; from any other copy it refuses and names `--no-service`.
 With `--no-service`, it installs no service, and you run
-`marfa-connector-host run` under your own supervisor. After `run` installs an
+`marfa-connector-host run` under your own supervisor. To pass it to the
+installer, put it after the link: `... | sh -s -- '<link>' --no-service`. On
+Linux, where `systemctl --user` doesn't work, such as in a container,
+`install` refuses before it uses the link and names `--no-service`. After `run` installs an
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
 Installing again with a new link replaces the host's identity and deletes

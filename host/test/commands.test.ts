@@ -33,7 +33,7 @@ import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";
 import { RedeemRefused } from "../src/marfa.js";
-import type { Service } from "../src/service.js";
+import { ServiceRefused, type Service } from "../src/service.js";
 import { updatesOff } from "../src/update.js";
 import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
 
@@ -70,6 +70,7 @@ function recordingService(
   return {
     calls,
     file,
+    check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);
       writeFileSync(file, "service");
@@ -141,6 +142,30 @@ describe("installing the connector host", () => {
         send,
       ),
     ).rejects.toThrow(RedeemRefused);
+    expect(existsSync(home.root)).toBe(false);
+  });
+
+  it("leaves the link unused and the machine as it was when no service can be installed", async () => {
+    const home = freshHome();
+    const service = recordingService(scratch());
+    service.check = () => {
+      throw new ServiceRefused("no systemd here");
+    };
+    let asked = 0;
+    await expect(
+      install(
+        home,
+        "https://marfa.example.com/connect#code",
+        printed(),
+        { service, program: { args: ["/node"], home: undefined } },
+        () => {
+          asked += 1;
+          return Promise.resolve(redeemed());
+        },
+      ),
+    ).rejects.toThrow("no systemd here");
+    expect(asked).toBe(0);
+    expect(service.calls).toEqual([]);
     expect(existsSync(home.root)).toBe(false);
   });
 

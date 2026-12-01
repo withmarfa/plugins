@@ -139,6 +139,7 @@ export async function install(
   wait: FolderWait = {},
 ): Promise<void> {
   const { origin, code } = parseLink(link);
+  service?.service.check();
   const running = ownRun(home, service?.service);
   const stopped =
     service !== undefined &&
