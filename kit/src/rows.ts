@@ -423,6 +423,7 @@ export class Rows {
     private readonly signal: AbortSignal,
     private readonly hooks: Hooks,
     private readonly keyId: string,
+    private readonly ownKeys: readonly string[],
   ) {}
 
   private count(id: string, state: Counted): void {
@@ -770,10 +771,16 @@ export class Rows {
     }
     let row = found;
     let moved = false;
-    if (
-      found.state === "trashed" ||
-      (found.state === "archived" && this.reopens(entry, found, agreement))
-    ) {
+    let reopen = false;
+    if (found.state === "archived") {
+      try {
+        reopen = await this.reopens(entry, found, agreement);
+      } catch (error) {
+        await this.absorb(error, entry.source_id, false, entry);
+        return;
+      }
+    }
+    if (found.state === "trashed" || reopen) {
       this.checkStopped();
       this.batch.tried += 1;
       try {
@@ -938,16 +945,31 @@ export class Rows {
     }
   }
 
-  /** An archived row comes back when the vendor sends it again, or moves it out of its own archive. */
-  private reopens(
+  /**
+   * An archived row comes back when the vendor moves it out of its own
+   * archive, or sends it again after this connector archived it. The
+   * agreement is saved after the archive, so a host that replaces the key
+   * between the two writes leaves it saying active. The sign-in that
+   * archived the row decides. A server that does not say who did still
+   * follows the agreement.
+   */
+  private async reopens(
     entry: Entry,
     found: Item,
     agreement: Agreement | undefined,
-  ): boolean {
+  ): Promise<boolean> {
     const archived = this.kind.archived;
     if (archived?.(entry.properties) === true) return false;
+    if (archived?.(found.properties) === true) return true;
+    const item = await this.marfa.item(found.id, true);
+    if (item === undefined) return false;
+    if (!Object.hasOwn(item, "state_writer")) {
+      return agreement?.stateBy === "vendor";
+    }
+    const writer = item.state_writer;
     return (
-      agreement?.stateBy === "vendor" || archived?.(found.properties) === true
+      writer?.kind === "key" &&
+      (writer.id === this.keyId || this.ownKeys.includes(writer.id))
     );
   }
 

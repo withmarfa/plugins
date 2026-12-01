@@ -131,8 +131,19 @@ interface Writer {
   id: string;
   name: string;
 }
+/** Who last moved a row between states. A content `Writer` is narrower. */
+interface StateWriter {
+  kind: "browser" | "app" | "key" | "local";
+  id: string;
+  name: string;
+}
 const ownerWriter: Writer = { kind: "app", id: "owner-app", name: "Owner app" };
 const connectorWriter: Writer = { kind: "key", id: "key-1", name: "scripted" };
+const personWriter: StateWriter = {
+  kind: "browser",
+  id: "person",
+  name: "A person",
+};
 
 type Send = (status: number, payload: unknown) => void;
 type Refuse = (
@@ -514,6 +525,8 @@ export class ScriptedServer {
   readonly withheldReach = new Set<string>();
   /** The key is refused as a revoked one is: 401 at every door. */
   revoked = false;
+  /** An old server answers `include=writer` without `state_writer`. */
+  stateWriterField = true;
   /** The registration is gone: every door under it answers 404 until the
    *  connector registers again. */
   lost = false;
@@ -568,6 +581,7 @@ export class ScriptedServer {
   }[] = [];
   readonly snapshots = new Map<string, Snapshot[]>();
   private readonly writers = new Map<string, Writer>();
+  private readonly stateWriters = new Map<string, StateWriter | null>();
   private readonly http = createServer((req, res) => {
     void this.answer(req, res);
   });
@@ -973,13 +987,33 @@ export class ScriptedServer {
     return row;
   }
 
-  transition(id: string, state: Row["state"]): Row {
+  /**
+   * Moves a row between states as a person does, unless `by` names another
+   * sign-in. A move to the state it is already in leaves the writer alone.
+   */
+  transition(
+    id: string,
+    state: Row["state"],
+    by: StateWriter | null = personWriter,
+  ): Row {
     const row = this.byId(id);
+    if (row.state !== state) this.stateWriters.set(row.id, by);
     row.state = state;
     if (state !== "trashed") this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.state_changed", row);
     return row;
+  }
+
+  /** The sign-in that last moved `id`, or none when it has not moved. */
+  stateWriter(id: string): StateWriter | null {
+    return this.stateWriters.get(id) ?? null;
+  }
+
+  /** Records who last moved `id`, including nobody. */
+  setStateWriter(id: string, writer: StateWriter | null): void {
+    this.byId(id);
+    this.stateWriters.set(id, writer);
   }
 
   /**
@@ -2389,6 +2423,9 @@ export class ScriptedServer {
               ?.split(",")
               .includes("writer") && {
               writer: this.writers.get(row.id) ?? null,
+              ...(this.stateWriterField && {
+                state_writer: this.stateWriters.get(row.id) ?? null,
+              }),
             }),
           },
           metadata: this.metadata(row),
@@ -2476,7 +2513,7 @@ export class ScriptedServer {
           refuse(400, "invalid_transition");
           return;
         }
-        this.transition(id, state);
+        this.transition(id, state, connectorWriter);
         send(200, {
           item: this.wire(row),
           metadata: this.metadata(row),

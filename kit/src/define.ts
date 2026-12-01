@@ -727,10 +727,11 @@ export interface Kind {
   readonly revive?: boolean;
   /**
    * Whether the vendor holds a row archived, kept and not gone, as its
-   * properties say. An entry that says so leaves an archived row archived,
-   * where any other entry brings back a row the connector archived; so does
-   * one whose row said so before, since the vendor has moved it out of its
-   * archive. It archives nothing: follow the upsert with `archive`.
+   * properties say. An entry that says so leaves an archived row archived.
+   * One that does not brings the row back when its stored properties said
+   * it was archived, since the vendor has moved it out of its archive, and
+   * otherwise only when this connector archived it. It archives nothing:
+   * follow the upsert with `archive`.
    */
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,

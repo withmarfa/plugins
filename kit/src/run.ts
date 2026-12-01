@@ -1960,6 +1960,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       statusReturns: stored.statusReturns,
     }),
   };
+  // Kept on every run, not only when a status pair is mapped: an archive
+  // and its agreement are two writes, and the next key has to recognize
+  // the one that made the archive.
+  const ownKeys = [
+    setup.keyId,
+    ...(stored.ownKeys ?? []).filter((id) => id !== setup.keyId),
+  ].slice(0, 8);
   for (const [type, spec] of specs) {
     const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
     if (!held?.length) continue;
@@ -2294,6 +2301,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           setup.signal,
           hooks,
           setup.keyId,
+          ownKeys,
         ),
       },
     ]),
@@ -2989,6 +2997,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     inbound = acknowledged.inbound ?? [],
   ): Kept => ({
     ...statusRecovery,
+    ...(ownKeys.length > 0 && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(purged.size > 0 && { purges: keepPurges() }),
@@ -5312,6 +5321,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       await store.save({
         ...statusRecovery,
+        ...(ownKeys.length > 0 && { ownKeys }),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
         ...(acknowledged.inbound !== undefined && {

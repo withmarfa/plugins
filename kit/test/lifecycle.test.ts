@@ -441,6 +441,103 @@ describe("a row the connector archived", () => {
   });
 });
 
+describe("an archive and the sign-in that made it", () => {
+  const predecessor = { kind: "key" as const, id: "key-old", name: "old" };
+  const unrelated = { kind: "key" as const, id: "other-key", name: "other" };
+
+  async function archivedByConnector(): Promise<string> {
+    const held = vendor([plain]);
+    await harness.once(held);
+    const id = harness.server.row("a:1").id;
+    held.entries = [];
+    held.archived = ["a:1"];
+    await harness.once(held);
+    expect(harness.server.row("a:1").state).toBe("archived");
+    expect(harness.agreement(id)?.["stateBy"]).toBe("vendor");
+    return id;
+  }
+
+  function loseAgreement(id: string): void {
+    const record = harness.agreement(id);
+    if (record === undefined) throw new Error("no agreement");
+    record["state"] = "active";
+    Reflect.deleteProperty(record, "stateBy");
+  }
+
+  async function sentAgain(): Promise<void> {
+    const held = vendor([plain]);
+    expect(await harness.once(held)).toBe(0);
+  }
+
+  it("remembers the key it ran as", async () => {
+    await harness.once(vendor([plain]));
+    expect(harness.kept()["ownKeys"]).toEqual(["key-1"]);
+  });
+
+  it("comes back after the agreement was lost when this key archived it", async () => {
+    const id = await archivedByConnector();
+    expect(harness.server.stateWriter(id)).toMatchObject({
+      kind: "key",
+      id: "key-1",
+    });
+    loseAgreement(id);
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("active");
+  });
+
+  it("comes back after the agreement was lost when a key it succeeded archived it", async () => {
+    const id = await archivedByConnector();
+    harness.kept()["ownKeys"] = ["key-old"];
+    harness.server.setStateWriter(id, predecessor);
+    loseAgreement(id);
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("active");
+  });
+
+  it("stays archived when a person archives it again", async () => {
+    const id = await archivedByConnector();
+    const cursor = Number(harness.kept()["cursor"]);
+    harness.server.transition(id, "active");
+    harness.server.transition(id, "archived");
+    // The log no longer holds the person's moves, so the agreement still
+    // says the connector archived the row.
+    const log = harness.server.log;
+    const retained = log.filter((event) => event.id <= cursor);
+    log.splice(0, log.length, ...retained);
+    expect(harness.agreement(id)?.["stateBy"]).toBe("vendor");
+    expect(harness.server.stateWriter(id)?.kind).toBe("browser");
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("archived");
+  });
+
+  it("stays archived when no sign-in archived it", async () => {
+    const id = await archivedByConnector();
+    harness.server.setStateWriter(id, null);
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("archived");
+  });
+
+  it("stays archived when another key archived it", async () => {
+    const id = await archivedByConnector();
+    harness.server.setStateWriter(id, unrelated);
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("archived");
+  });
+
+  it("comes back from the agreement when the server does not say who archived it", async () => {
+    const id = await archivedByConnector();
+    harness.server.stateWriterField = false;
+    await sentAgain();
+    expect(harness.server.row("a:1").id).toBe(id);
+    expect(harness.server.row("a:1").state).toBe("active");
+  });
+});
+
 describe("a row the vendor holds archived", () => {
   const kept = {
     source_id: "a:1",
