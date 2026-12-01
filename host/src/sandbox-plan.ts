@@ -32,14 +32,11 @@ export function planConnector(input: PlanInput): ConnectorPlan {
     return {
       executable: input.node,
       args: [...input.args],
-      env:
-        input.mode === "off"
-          ? { ...input.env, MARFA_SANDBOX: "off" }
-          : input.env,
+      env: input.env,
       ...cwd,
     };
   }
-  const env = withoutSandbox(input.env);
+  const { env } = input;
   if (input.platform === "darwin") {
     return {
       executable: "/usr/bin/sandbox-exec",
@@ -69,10 +66,4 @@ export function planConnector(input: PlanInput): ConnectorPlan {
     };
   }
   throw new Error(`no operating-system sandbox on ${input.platform}`);
-}
-
-function withoutSandbox(env: Record<string, string>): Record<string, string> {
-  const next = { ...env };
-  delete next["MARFA_SANDBOX"];
-  return next;
 }

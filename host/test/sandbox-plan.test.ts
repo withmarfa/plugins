@@ -25,7 +25,7 @@ describe("planning a connector start", () => {
       node,
       file,
       args: flags,
-      env: { MARFA_API_URL: "https://marfa.example", MARFA_SANDBOX: "off" },
+      env: { MARFA_API_URL: "https://marfa.example" },
       cwd: "/opt/owner",
     });
     expect(plan.executable).toBe("/usr/bin/sandbox-exec");
@@ -40,7 +40,7 @@ describe("planning a connector start", () => {
       node,
       ...flags,
     ]);
-    expect(plan.env["MARFA_SANDBOX"]).toBeUndefined();
+    expect(plan.env).toEqual({ MARFA_API_URL: "https://marfa.example" });
   });
 
   it("starts Linux under the shipped launcher", () => {
@@ -60,19 +60,19 @@ describe("planning a connector start", () => {
     });
   });
 
-  it("runs the fallback with the same Node permissions and its mode in the environment", () => {
+  it("runs the fallback with the same Node permissions and environment", () => {
     const plan = planConnector({
       mode: "off",
       platform: "linux",
       node,
       file,
       args: flags,
-      env: {},
+      env: { PATH: "/usr/bin" },
     });
     expect(plan).toEqual({
       executable: node,
       args: flags,
-      env: { MARFA_SANDBOX: "off" },
+      env: { PATH: "/usr/bin" },
     });
   });
 
