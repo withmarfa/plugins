@@ -180,7 +180,10 @@ is free, it doesn't start the connector. It logs why and checks again after
 On Linux, a running connector can't read a system file that replaced one its
 sandbox was given, such as a new `/etc/resolv.conf` when you change networks.
 The host restarts the connector once those files have stayed the same for
-five seconds.
+five seconds. If they keep being replaced, it waits longer between restarts,
+from one minute up to 15, until an hour passes without one. It doesn't restart
+a connector for a file that's changed in place, except
+`/etc/nsswitch.conf`.
 
 The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
 

@@ -7,6 +7,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -162,17 +163,21 @@ describe("the connector host's supervisor", () => {
   );
 
   describe("when a file the sandbox was given is replaced", () => {
-    /** A running connector whose sandbox was given a link to a file. */
-    const running = async () => {
+    /** A running connector whose sandbox was given a link to a file, whose
+     *  content shapes its rules when it is named `nsswitch.conf`. */
+    const running = async (name = "resolv.conf") => {
       const folder = scratch();
-      const link = join(folder, "resolv.conf");
+      const link = join(folder, name);
       const file = join(folder, "stub-resolv.conf");
       writeFileSync(file, "nameserver 127.0.0.1\n");
       symlinkSync(file, link);
       const counted = { decisions: 0 };
       const host = supervised(undefined, () => {
         counted.decisions += 1;
-        return Promise.resolve({ mode: "on", inputs: takeInputs([link]) });
+        return Promise.resolve({
+          mode: "on",
+          inputs: takeInputs([link], join(folder, "nsswitch.conf")),
+        });
       });
       const entry = assigned(
         "rss",
@@ -239,6 +244,44 @@ describe("the connector host's supervisor", () => {
       await host.after(4000);
       await host.after(6000);
       expect(host.spawned("rss")).toBe(2);
+    });
+
+    it.each([
+      ["resolv.conf", 1],
+      ["nsswitch.conf", 2],
+    ])(
+      "once %s is written in place, has started the connector %i time(s)",
+      async (name, starts) => {
+        const host = await running(name);
+        for (let change = 0; change < 3; change++) {
+          writeFileSync(host.file, `# ${String(change)}\n`);
+          const on = new Date(Date.now() + (change + 1) * minute);
+          utimesSync(host.file, on, on);
+          await host.after(1000);
+        }
+        await host.after(6000);
+        await until(() => host.starts("rss").length === starts);
+        expect(host.spawned("rss")).toBe(starts);
+      },
+    );
+
+    it("waits longer between restarts while the files keep changing, and starts over once they are left alone", async () => {
+      const host = await running();
+      const restarted = async (wait: number): Promise<void> => {
+        const before = host.spawned("rss");
+        host.replace();
+        await host.after(1000);
+        await host.after(wait - 2000);
+        expect(host.spawned("rss"), String(wait)).toBe(before);
+        await host.after(1000);
+        expect(host.spawned("rss"), String(wait)).toBe(before + 1);
+      };
+      await restarted(6000);
+      for (const minutes of [1, 2, 4, 8, 15, 15])
+        await restarted(minutes * minute);
+      await host.after(60 * minute);
+      await restarted(6000);
+      await restarted(minute);
     });
 
     it("stops a paused connector and leaves it stopped", async () => {

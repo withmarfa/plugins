@@ -64,6 +64,12 @@ const settlingMs = 5 * second;
  *  that comes up can replace them several times. */
 const replacedMs = 5 * second;
 
+/** The least time between two of those restarts, which doubles up to 15
+ *  minutes, and how long without one for the count to start over. */
+const replacedAgainMs = minute;
+const longestReplacedAgainMs = 15 * minute;
+const replacedResetMs = 60 * minute;
+
 /** How long a connector has to stop after `SIGTERM` before `SIGKILL`. */
 export const stopGraceMs = 30 * second;
 
@@ -184,6 +190,9 @@ interface Slot {
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
+  /** The restarts because a file its sandbox was given was replaced, and
+   *  when the last was. */
+  replacements?: { count: number; at: number };
   /** How many times in a row the host could not check the sandbox, so did
    *  not start it, and when it checks again. */
   unchecked: number;
@@ -556,7 +565,7 @@ export class Supervisor {
       if (running.stopping) return;
       const current =
         running.sha256 === code.sha256 && running.version === entry.version;
-      const replaced = current && this.inputsReplaced(running, now);
+      const replaced = current && this.inputsReplaced(slot, running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
       if ((current && !replaced) || waiting) {
         if (asked) this.wakeFor(slot, request, now);
@@ -574,6 +583,11 @@ export class Supervisor {
           ? inputsReplacedReason
           : `version ${entry.version} replaces ${running.version}`,
       );
+      if (replaced)
+        slot.replacements = {
+          count: this.replacements(slot, now) + 1,
+          at: now,
+        };
       slot.crashes = 0;
       slot.restartAt = undefined;
       await this.start(slot, file, code, request);
@@ -619,7 +633,7 @@ export class Supervisor {
       slot.restartAt = undefined;
       return;
     }
-    if (this.inputsReplaced(running, now)) {
+    if (this.inputsReplaced(slot, running, now)) {
       // Without them it may never reach Marfa to read that it is paused.
       await this.stopChild(slot, inputsReplacedReason);
       return;
@@ -631,9 +645,16 @@ export class Supervisor {
     );
   }
 
-  /** Whether a file the connector's sandbox was given has been replaced, and
-   *  nothing has changed since for long enough to start it again. */
-  private inputsReplaced(running: Running, now: number): boolean {
+  /** How many restarts for a replaced file still count. */
+  private replacements(slot: Slot, now: number): number {
+    const { count, at } = slot.replacements ?? { count: 0, at: now };
+    return now - at < replacedResetMs ? count : 0;
+  }
+
+  /** Whether a file the connector's sandbox was given has been replaced,
+   *  nothing has changed since for long enough to start it again, and the
+   *  last such restart was long enough ago. */
+  private inputsReplaced(slot: Slot, running: Running, now: number): boolean {
     if (running.inputs === undefined) return false;
     const inputs = running.inputs.now();
     if (inputs === running.inputs.taken) {
@@ -642,7 +663,13 @@ export class Supervisor {
     }
     if (running.replaced?.inputs !== inputs)
       running.replaced = { inputs, since: now };
-    return now - running.replaced.since >= replacedMs;
+    if (now - running.replaced.since < replacedMs) return false;
+    const count = this.replacements(slot, now);
+    return (
+      count === 0 ||
+      now - (slot.replacements?.at ?? now) >=
+        doubling(replacedAgainMs, longestReplacedAgainMs, count)
+    );
   }
 
   /** Sends the wake signal to a running connector past its first moments,

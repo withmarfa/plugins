@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { inputPaths } from "../src/inputs.js";
+import { inputPaths, takeInputs } from "../src/inputs.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { scratch } from "./helpers.js";
 
@@ -27,6 +27,20 @@ describe("the Linux launcher", () => {
     expect(paths).toContain("/etc/resolv.conf");
     expect(paths).toContain("/etc/nsswitch.conf");
     expect(paths.some((path) => path.endsWith("/libc.so.6"))).toBe(true);
+  });
+
+  it("sees a file deleted and made again, whose inode number the new one can have", () => {
+    const file = join(scratch(), "resolv.conf");
+    writeFileSync(file, "nameserver 127.0.0.1\n");
+    for (let again = 0; again < 20; again++) {
+      const inputs = takeInputs([file]);
+      expect(inputs.now()).toBe(inputs.taken);
+      rmSync(file);
+      // Longer than a tick of the clock files are dated by.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      writeFileSync(file, "nameserver 127.0.0.1\n");
+      expect(inputs.now()).not.toBe(inputs.taken);
+    }
   });
 
   it("lets a connector start threads and no process", async () => {
