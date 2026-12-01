@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { writeSecret, writeWhole } from "../src/files.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
@@ -103,6 +109,50 @@ describe("the connector host's supervisor", () => {
     expect(api.keys).toEqual([]);
     expect(api.sandboxReports).toEqual([]);
   });
+
+  it.each([
+    ["empty", ""],
+    ["truncated", '{"version":"0.0.1","start_seq'],
+    ["not an object", "null"],
+    ["missing its sequence", '{"version":"0.0.1"}'],
+    ["holding a version that is no text", '{"version":1,"start_sequence":4}'],
+    ["holding a negative sequence", '{"version":"0.0.1","start_sequence":-1}'],
+  ])(
+    "takes a launch record that is %s as lost, and mints a key it reports with",
+    async (_, text) => {
+      const { home, api, server, step, starts, lines } = supervised(
+        undefined,
+        "off",
+      );
+      writeSecret(home.key("rss"), "cached");
+      writeWhole(home.minted("rss"), text);
+      const mint = api.mint.bind(api);
+      let heldAtMint: string | undefined;
+      vi.spyOn(api, "mint").mockImplementation((plugin) => {
+        heldAtMint = readFileSync(home.minted("rss"), "utf8");
+        return mint(plugin);
+      });
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss", connectorCode()), {
+          key_id: "old-id",
+          key_minted: true,
+          sandbox_start_sequence: 9,
+        }),
+      ];
+      await step();
+      await until(() => starts("rss").length === 1);
+      expect(heldAtMint).toBe('{"version":null,"start_sequence":0}');
+      expect(api.keys).toHaveLength(1);
+      expect(starts("rss")[0]?.key).toBe(sha256(api.keys[0] ?? ""));
+      expect(api.sandboxReports).toEqual([
+        { plugin: "rss", keyId: "id-1", mode: "off", sequence: 1 },
+      ]);
+      expect(readFileSync(home.minted("rss"), "utf8")).toBe(
+        '{"version":"0.0.1","start_sequence":1}',
+      );
+      expect(lines.join("\n")).not.toContain("could not record");
+    },
+  );
 
   it("starts and stops the connector while a mode report is still unanswered", async () => {
     const { api, server, step, starts, supervisor } = supervised(
