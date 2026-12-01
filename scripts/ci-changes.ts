@@ -116,10 +116,15 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     // The connector host: its own tests, and the proof's connector-host
     // group, which runs it from what `pnpm build` makes. No connector, image
     // or plugin reads it.
-    // The flags every bundle runs under, which the host, the proof and the
-    // `Bundles` job share.
+    // The flags every bundle runs under and the sandbox it starts in, with
+    // the launcher and the scripts that compile it, which the host, the proof
+    // and the `Bundles` job share. That job also runs the launcher's tests.
     [
-      /^host\/src\/permission-flags\.ts$/,
+      /^host\/(src\/(permission-flags|launch|probe|sandbox-plan|sandbox-paths|macos-profile)\.ts$|sandbox\/)/,
+      ["code", "tests", "proof", "bundles"],
+    ],
+    [
+      /^scripts\/release\/(compile-native-launcher|rust-toolchain)\.sh$/,
       ["code", "tests", "proof", "bundles"],
     ],
     [/^host\//, ["code", "tests", "proof"]],

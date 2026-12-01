@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
@@ -183,6 +183,44 @@ WantedBy=default.target
       `The service is written but launchd did not load it. Run: launchctl bootstrap gui/501 '${file}'`,
     );
   });
+
+  it("refuses a Linux machine whose systemd user manager cannot be reached, and asks nothing of macOS", () => {
+    const home = scratch();
+    const asked: string[] = [];
+    const missing = (file: string, args: string[]): string => {
+      asked.push([file, ...args].join(" "));
+      throw new Error("spawnSync systemctl ENOENT");
+    };
+    expect(() => serviceFor("linux", {}, home, 1000, missing)?.check()).toThrow(
+      ServiceRefused,
+    );
+    expect(() => serviceFor("linux", {}, home, 1000, missing)?.check()).toThrow(
+      "--no-service",
+    );
+    expect(asked[0]).toBe("systemctl --user show-environment");
+    asked.length = 0;
+    serviceFor("darwin", {}, home, 501, missing)?.check();
+    expect(asked).toEqual([]);
+  });
+
+  it.each(["daemon-reload", "enable", "restart"])(
+    "leaves no unit file behind when systemctl %s fails, and keeps one that was there",
+    (step) => {
+      const home = scratch();
+      const failing = (_file: string, args: string[]): string => {
+        if (args[1] === step) throw new Error(`${step} failed`);
+        return "";
+      };
+      const service = serviceFor("linux", {}, home, 1000, failing);
+      const file = service?.file ?? "";
+      expect(() => service?.install(program)).toThrow(ServiceRefused);
+      expect(existsSync(file)).toBe(false);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "the earlier unit");
+      expect(() => service?.install(program)).toThrow(ServiceRefused);
+      expect(readFileSync(file, "utf8")).toBe("the earlier unit");
+    },
+  );
 
   it("starts a stopped service again from its file, naming the command when it cannot", () => {
     const home = scratch();

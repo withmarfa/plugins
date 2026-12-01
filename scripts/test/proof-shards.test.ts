@@ -8,6 +8,7 @@ import {
   setupStatements,
   shardOf,
   unmeasuredSeconds,
+  type Group,
 } from "../proof/shards.js";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -15,9 +16,8 @@ const proof = join(root, "scripts", "proof");
 
 const names = (groups: readonly { name: string }[]) =>
   groups.map((group) => group.name);
-const weight = (group: { seconds?: number }) =>
-  group.seconds ?? unmeasuredSeconds;
-const load = (groups: readonly { seconds?: number }[]) =>
+const weight = (group: Group) => group.seconds ?? unmeasuredSeconds;
+const load = (groups: readonly Group[]) =>
   groups.reduce((sum, group) => sum + weight(group), 0);
 
 describe("the split of the proof into shards", () => {
@@ -120,11 +120,14 @@ describe("the list of groups and the proof that runs it", () => {
 
 describe("the proof as one shard runs it", () => {
   const main = join(root, "scripts", "dist", "proof", "main.js");
-  // No PATH: the boot cannot start git or pnpm, which is a server that fails
-  // to start.
+  // Fail the actual server executable, including when a pinned copy is cached.
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [main, ...args], {
-      env: { PATH: "" },
+      env: {
+        PATH: "",
+        MARFA_SERVER_BIN: "/usr/bin/false",
+        MARFA_HOOKS_SERVER_BIN: "/usr/bin/false",
+      },
       encoding: "utf8",
       timeout: 25_000,
     });

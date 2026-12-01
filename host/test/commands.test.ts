@@ -28,11 +28,12 @@ import {
   type Io,
 } from "../src/commands.js";
 import { writeSecret } from "../src/files.js";
+import { sandboxWarning } from "../src/sandbox.js";
 import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";
 import { RedeemRefused } from "../src/marfa.js";
-import type { Service } from "../src/service.js";
+import { ServiceRefused, type Service } from "../src/service.js";
 import { updatesOff } from "../src/update.js";
 import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
 
@@ -69,6 +70,7 @@ function recordingService(
   return {
     calls,
     file,
+    check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);
       writeFileSync(file, "service");
@@ -130,7 +132,9 @@ describe("installing the connector host", () => {
   it("writes nothing for a link Marfa refuses as used or expired", async () => {
     const home = freshHome();
     const send: typeof fetch = () =>
-      Promise.resolve(marfaAnswer(404, { code: "connector_link_not_found" }));
+      Promise.resolve(
+        marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
+      );
     await expect(
       install(
         home,
@@ -140,6 +144,30 @@ describe("installing the connector host", () => {
         send,
       ),
     ).rejects.toThrow(RedeemRefused);
+    expect(existsSync(home.root)).toBe(false);
+  });
+
+  it("leaves the link unused and the machine as it was when no service can be installed", async () => {
+    const home = freshHome();
+    const service = recordingService(scratch());
+    service.check = () => {
+      throw new ServiceRefused("no systemd here");
+    };
+    let asked = 0;
+    await expect(
+      install(
+        home,
+        "https://marfa.example.com/connect#code",
+        printed(),
+        { service, program: { args: ["/node"], home: undefined } },
+        () => {
+          asked += 1;
+          return Promise.resolve(redeemed());
+        },
+      ),
+    ).rejects.toThrow("no systemd here");
+    expect(asked).toBe(0);
+    expect(service.calls).toEqual([]);
     expect(existsSync(home.root)).toBe(false);
   });
 
@@ -291,7 +319,7 @@ describe("installing the connector host", () => {
         target,
         () =>
           Promise.resolve(
-            marfaAnswer(404, { code: "connector_link_not_found" }),
+            marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
           ),
       ),
     ).rejects.toThrow(RedeemRefused);
@@ -328,7 +356,7 @@ describe("installing the connector host", () => {
         undefined,
         () =>
           Promise.resolve(
-            marfaAnswer(404, { code: "connector_link_not_found" }),
+            marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
           ),
       ),
     ).rejects.toThrow(RedeemRefused);
@@ -580,7 +608,8 @@ describe("running the connector host", () => {
       env: {},
       execPath: process.execPath,
       stopped: new Promise(() => undefined),
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
       tickMs: 10,
     });
     expect(exit).toBe(0);
@@ -645,6 +674,50 @@ describe("the connector host's status, logs and uninstall", () => {
       "  next start: 2026-11-23T09:00:10.000Z",
     ]);
     expect(io.lines.join("\n")).not.toContain("marfa_k1");
+  });
+
+  it("shows the running host's fallback warning after the status command updates", async () => {
+    const home = await linked();
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [
+          {
+            plugin: "rss",
+            version: "0.0.1",
+            state: "running",
+            detail: "running",
+            pid: 4242,
+            since: "2026-11-23T08:59:00.000Z",
+            launch: "/previous-release/lib/node",
+            sandboxed: false,
+          },
+          {
+            plugin: "github",
+            version: "0.0.3",
+            state: "running",
+            detail: "running",
+            pid: 4243,
+            since: "2026-11-23T08:59:00.000Z",
+            launch: "/usr/bin/sandbox-exec",
+            sandboxed: true,
+          },
+        ],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, undefined);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines.slice(3)).toEqual([
+      `Running as process ${String(process.pid)}.`,
+      "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
+      "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
+      sandboxWarning,
+      "github 0.0.3: running as process 4243 since 2026-11-23T08:59:00.000Z",
+    ]);
   });
 
   it("prints the host's log or one connector's", async () => {

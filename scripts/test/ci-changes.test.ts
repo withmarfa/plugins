@@ -150,6 +150,27 @@ describe("what a change runs beyond formatting and the scan", () => {
       ["host/src/permission-flags.ts"],
       ["code", "tests", "proof", "bundles"],
     ],
+    ...[
+      "host/src/launch.ts",
+      "host/src/probe.ts",
+      "host/src/sandbox-plan.ts",
+      "host/src/sandbox-paths.ts",
+      "host/src/macos-profile.ts",
+      "host/sandbox/src/main.rs",
+      "host/sandbox/Cargo.lock",
+      "host/sandbox/.cargo/config.toml",
+      "scripts/release/compile-native-launcher.sh",
+      "scripts/release/rust-toolchain.sh",
+    ].map((path): [string, string[], Job[]] => [
+      `what starts each bundle in the sandbox (${path})`,
+      [path],
+      ["code", "tests", "proof", "bundles"],
+    ]),
+    [
+      "the release's own launcher build, which no bundle runs from",
+      ["scripts/release/compile-launcher.ts"],
+      ["code", "tests", "proof"],
+    ],
     [
       "the Node the host carries, which the tests and the host's proof run on and the bundles are made for",
       ["host/node.json"],
@@ -573,6 +594,8 @@ describe("each job reads its answer", () => {
       "scripts/monorepo.sh",
       "pnpm install --frozen-lockfile",
       "pnpm build",
+      "sh scripts/release/compile-native-launcher.sh",
+      '. "$HOME/.cargo/env" && cargo test --locked --manifest-path host/sandbox/Cargo.toml',
       'node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"',
       'node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"',
       "pnpm proof --group rss",
@@ -582,6 +605,8 @@ describe("each job reads its answer", () => {
     );
     expect(proof?.env).toEqual({
       PROOF_BUNDLES: "${{ runner.temp }}/bundles",
+      MARFA_SANDBOX_BIN:
+        "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
     });
   });
 
@@ -696,6 +721,8 @@ describe("each job reads its answer", () => {
     expect(test?.env).toEqual({
       SCOPE: "${{ needs.changes.outputs.scope }}",
       SHARD: "${{ matrix.shard }}/3",
+      MARFA_SANDBOX_BIN:
+        "${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}",
     });
     expect(test?.run).toContain('--shard "${SHARD}"');
     expect(test?.run).toContain("--passWithNoTests");
@@ -719,10 +746,10 @@ describe("each job reads its answer", () => {
     expect(limits).toEqual({
       changes: 5,
       checks: 10,
-      tests: 12,
-      proof: 35,
+      tests: 20,
+      proof: 45,
       plugins: 10,
-      bundles: 15,
+      bundles: 25,
       stop: 5,
       gate: 5,
     });

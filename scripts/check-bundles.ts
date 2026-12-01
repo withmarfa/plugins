@@ -6,15 +6,27 @@
  *
  *   node --experimental-strip-types scripts/check-bundles.ts <folder of bundles>
  */
-import { execFile } from "node:child_process";
+import type { Readable } from "node:stream";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
+import { launchConnector } from "@withmarfa/connector-host/launch";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 
-const run = promisify(execFile);
+function textOf(stream: Readable | null): Promise<string> {
+  if (stream === null) return Promise.resolve("");
+  return new Promise((resolveText) => {
+    const chunks: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    stream.on("end", () => {
+      resolveText(Buffer.concat(chunks).toString("utf8"));
+    });
+    stream.on("error", () => {
+      resolveText(Buffer.concat(chunks).toString("utf8"));
+    });
+  });
+}
 
 export interface Helped {
   bundle: string;
@@ -35,11 +47,23 @@ export async function helpOf(
   const folder = await mkdtemp(join(tmpdir(), "bundle-help-"));
   try {
     bundle = await realpath(bundle);
-    const { stdout, stderr } = await run(
+    const launched = await launchConnector({
       node,
-      [...permissionFlags(bundle), bundle, "--help"],
-      { cwd: folder, env: {} },
-    );
+      file: bundle,
+      args: [...permissionFlags(bundle), bundle, "--help"],
+      env: {},
+      cwd: folder,
+    });
+    const [stdout, stderr, exit] = await Promise.all([
+      textOf(launched.stdout),
+      textOf(launched.stderr),
+      launched.exited,
+    ]);
+    if (exit.code !== 0) {
+      throw new Error(
+        `${bundle} --help exited ${String(exit.code ?? exit.signal)}\n${stdout}${stderr}`,
+      );
+    }
     return { bundle, printed: stdout + stderr };
   } finally {
     await rm(folder, { recursive: true, force: true });

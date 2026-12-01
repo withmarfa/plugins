@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { writeWhole } from "./files.js";
+import { readIfThere, writeWhole } from "./files.js";
 import { installedVersion } from "./update.js";
 
 export const launchdLabel = "so.marfa.connector-host";
@@ -163,6 +163,9 @@ function tried(run: Exec, file: string, args: string[]): boolean {
 /** Where the service file is, and how it is loaded and unloaded. */
 export interface Service {
   file: string;
+  /** Refuses where this machine cannot run the service at all. `install`
+   *  asks before it spends the one-time link. */
+  check(): void;
   /** Writes the file and (re)starts the service. */
   install(program: Program): string[];
   /** Stops the service, keeping its file. */
@@ -209,6 +212,7 @@ export function serviceFor(
     };
     return {
       file,
+      check: () => undefined,
       install(program) {
         writeWhole(file, launchAgent(program));
         tried(run, "launchctl", ["bootout", target]);
@@ -242,11 +246,31 @@ export function serviceFor(
     const file = join(base, "systemd", "user", systemdUnit);
     return {
       file,
+      check() {
+        // Missing `systemctl` and a session with no user manager (a
+        // container, `su`) both fail here.
+        if (!tried(run, "systemctl", ["--user", "show-environment"]))
+          throw new ServiceRefused(
+            "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Run marfa-connector-host install with the same link and --no-service, then run `marfa-connector-host run` under your own supervisor.",
+          );
+      },
       install(program) {
+        const earlier = readIfThere(file);
         writeWhole(file, systemdService(program));
-        run("systemctl", ["--user", "daemon-reload"]);
-        run("systemctl", ["--user", "enable", systemdUnit]);
-        run("systemctl", ["--user", "restart", systemdUnit]);
+        try {
+          run("systemctl", ["--user", "daemon-reload"]);
+          run("systemctl", ["--user", "enable", systemdUnit]);
+          run("systemctl", ["--user", "restart", systemdUnit]);
+        } catch (error) {
+          if (earlier === undefined) {
+            tried(run, "systemctl", ["--user", "disable", systemdUnit]);
+            rmSync(file, { force: true });
+          } else writeWhole(file, earlier);
+          tried(run, "systemctl", ["--user", "daemon-reload"]);
+          throw new ServiceRefused(
+            `This machine is linked, but systemd did not start the service (${error instanceof Error ? error.message : String(error)}). Run \`marfa-connector-host run\` under your own supervisor.`,
+          );
+        }
         return [
           "To keep the host running while you are logged out, run:",
           '  loginctl enable-linger "$USER"',

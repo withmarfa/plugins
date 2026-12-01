@@ -1,7 +1,8 @@
-import { spawn } from "node:child_process";
+import { startConnector } from "./launch.js";
 import { realpathSync } from "node:fs";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
+import type { Mode } from "./sandbox.js";
 
 /** The arguments a connector's process starts with. */
 export function childArguments(file: string): string[] {
@@ -51,6 +52,9 @@ export interface Exit {
 /** A connector's running process. */
 export interface Child {
   readonly pid: number | undefined;
+  /** The executable `spawn` was given. Absent when the host did not record one. */
+  readonly launch?: string;
+  readonly sandboxed?: boolean;
   signal(signal: NodeJS.Signals): void;
   readonly exited: Promise<Exit>;
   /** The last line it wrote to standard error. */
@@ -61,17 +65,21 @@ export type Spawn = (
   plugin: string,
   file: string,
   env: Record<string, string>,
+  /** Absent, the process starts outside the sandbox with no mode to report. */
+  mode?: Mode,
 ) => Child;
 
-/** Starts the connector with Node itself, writing what it says to `log`. */
+/** Starts the connector, writing what it says to `log`. */
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
 ): Spawn {
-  return (plugin, file, env) => {
+  return (plugin, file, env, mode) => {
     // The permission model compares real paths, so a link in the folder's
     // path would refuse the file it names.
     const real = realpathSync(file);
+    const args = childArguments(real);
+    const node = realpathSync(execPath);
     const log = logOf(plugin);
     const write = (chunk: Buffer): void => {
       try {
@@ -80,14 +88,14 @@ export function spawnConnector(
         // A log that cannot be written stops nothing.
       }
     };
-    const child = spawn(execPath, childArguments(real), {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const { child, launch } = startConnector(
+      { node, file: real, args, env },
+      mode ?? "plain",
+    );
     let pending = "";
     let last: string | undefined;
-    child.stdout.on("data", write);
-    child.stderr.on("data", (chunk: Buffer) => {
+    child.stdout?.on("data", write);
+    child.stderr?.on("data", (chunk: Buffer) => {
       write(chunk);
       const lines = (pending + chunk.toString("utf8")).split("\n");
       pending = lines.pop() ?? "";
@@ -106,6 +114,7 @@ export function spawnConnector(
     });
     return {
       pid: child.pid,
+      ...(mode !== undefined && { launch, sandboxed: mode === "on" }),
       signal: (name) => {
         if (child.exitCode === null && child.signalCode === null)
           child.kill(name);

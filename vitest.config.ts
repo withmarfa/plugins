@@ -24,10 +24,17 @@ export default defineConfig({
       ".claude/**",
       "_trash/**",
       "_archive/**",
+      ...(onPinnedMajor && process.platform === "darwin"
+        ? []
+        : ["host/test/macos-profile.test.ts"]),
+      ...(onPinnedMajor && process.platform === "linux"
+        ? []
+        : ["host/test/linux-launcher.test.ts"]),
       ...(onPinnedMajor
         ? []
         : [
             "host/test/supervisor.test.ts",
+            "host/test/sandbox-os.test.ts",
             "scripts/test/bundle-connectors.test.ts",
           ]),
     ],

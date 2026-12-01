@@ -9,6 +9,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { spawnConnector } from "./child.js";
+import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
 import { readIfThere, writeSecret, writeWhole } from "./files.js";
 import type { Home } from "./home.js";
@@ -138,6 +139,7 @@ export async function install(
   wait: FolderWait = {},
 ): Promise<void> {
   const { origin, code } = parseLink(link);
+  service?.service.check();
   const running = ownRun(home, service?.service);
   const stopped =
     service !== undefined &&
@@ -236,10 +238,12 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
+  const sandbox = new ConnectorSandbox(options.execPath, log);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),
     home,
+    sandbox,
     spawn: spawnConnector(options.execPath, (plugin) => {
       let file = logs.get(plugin);
       if (file === undefined) {
@@ -376,6 +380,9 @@ function connectorLines(status: HostStatus): string[] {
     return ["No connector is assigned to this host."];
   return status.connectors.flatMap((one) => [
     `${one.plugin} ${one.version}: ${one.state === "running" ? `running${one.pid === undefined ? "" : ` as process ${String(one.pid)}`} since ${one.since ?? "now"}` : one.detail}`,
+    ...(one.state === "running" && one.sandboxed === false
+      ? [sandboxWarning]
+      : []),
     ...(one.lastExit === undefined ? [] : [`  last exit: ${one.lastExit}`]),
     ...(one.nextStart === undefined ? [] : [`  next start: ${one.nextStart}`]),
   ]);

@@ -8,6 +8,12 @@ A connector you pause finishes the run under way and then stops itself.
 
 ## Install
 
+On Linux, the Node the host carries needs the system libraries
+`libatomic.so.1`, `libstdc++.so.6`, `libgcc_s.so.1` and the C library. Minimal
+images often lack the first: on Debian and Ubuntu, run
+`apt-get install libatomic1`. If a library is missing, the installer names it
+and stops before it uses your link.
+
 A release carries the host. This installs the newest one and links the
 machine. Make a one-time link in your Marfa, then give it to the installer
 within 15 minutes:
@@ -31,7 +37,10 @@ out. The service runs `current/bin/marfa-connector-host`, so a later update
 does not rewrite the service file. `install` sets up a service only from an
 installed release; from any other copy it refuses and names `--no-service`.
 With `--no-service`, it installs no service, and you run
-`marfa-connector-host run` under your own supervisor. After `run` installs an
+`marfa-connector-host run` under your own supervisor. To pass it to the
+installer, put it after the link: `... | sh -s -- '<link>' --no-service`. On
+Linux, where `systemctl --user` doesn't work, such as in a container,
+`install` refuses before it uses the link and names `--no-service`. After `run` installs an
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
 Installing again with a new link replaces the host's identity and deletes
@@ -105,8 +114,7 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
 - `status.json`: what `status` prints, mode 600, present only while `run` is
   going.
 - `connectors/<plugin>/key`: each connector's key, mode 600.
-- `connectors/<plugin>/minted`: the version of the connector that its key was
-  minted for.
+- `connectors/<plugin>/minted` holds the version the key was minted for and the last reserved launch sequence.
 - `connectors/<plugin>/code/<sha256>.mjs`: each connector's code.
 - `logs/host.log` and `logs/<plugin>.log`: each capped at 4 MiB, with one
   older file kept.
@@ -119,6 +127,7 @@ No key is printed, logged or passed on a command line.
   key: which connectors to run, and how.
 - `POST /connector-hosts/self/connectors/<plugin>/key`, to mint a connector's
   key when it has none, after Marfa refused it, or for a new version.
+- `PUT /connector-hosts/self/connectors/<plugin>/sandbox`, to report the launch mode with the host's key. For a cached connector key, the host first confirms its ID with `GET /keys/current` using that credential.
 - Each connector's code, from the `https` address its plugin names. The host
   stops a download that passes the plugin's stated size and keeps the file
   only when its SHA-256 matches.
@@ -140,10 +149,51 @@ workers, or load native add-ons. It gets only `MARFA_API_URL`, `MARFA_API_KEY`,
 `PATH`, `HOME`, the locale and time zone, and the `OTEL_*` and `MARFA_OTEL_*`
 settings when the host has `OTEL_EXPORTER_OTLP_ENDPOINT` set.
 
-Node doesn't treat its permission model as a boundary against code written to
-escape it. Today it doesn't stop a connector from signaling other processes of
-the same user, opening the inspector of another Node process of the same user,
-or connecting to Unix sockets on the machine. The permission model guards
-against a faulty connector, not a hostile one. An operating-system sandbox is
-planned. Until then, install only plugins you trust. That's why installing a
-plugin with a connector needs the `connectors.manage` permission.
+Node doesn't treat its permission model as a boundary. On macOS the host
+starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
+The connector keeps the same Node flags. It can read its own code and the
+public files Node needs to start. Outbound TCP and UDP can reach any
+address, including services on the same machine. The connector can't read
+your other files or another process's environment. It can't signal another
+process, with one exception on macOS: the kernel can still send `SIGIO` or
+`SIGURG` for it. macOS ignores both unless the receiving program handles
+them, so they can't end a process. The sandbox blocks outside Unix sockets
+except those the system's resolver needs.
+On Linux, the sandbox also stops a connector from starting another process or
+making a namespace. It can still start threads.
+
+On Linux, a connector looks up hostnames with the services that the `hosts`
+line in `/etc/nsswitch.conf` names, so it finds the same names as your other
+programs. The sandbox allows each service's library and, for `resolve` and
+the `mdns` services, the one socket the service uses. That needs a kernel
+with Landlock ABI 9 or later. With `myhostname`, a connector can also read
+this computer's network addresses and routes. With `mymachines`, a connector
+can't look up a container's name, and other names still work. The sandbox
+can't start with any other service that's installed.
+
+The host checks that the sandbox works before each start. When this computer
+can't run it, the connector runs under the same Node limits, and the host's
+log says why. The host checks again after a minute, then waits longer each
+time, up to an hour. Once the sandbox works, it stops the connector, as it
+does for a new version, and starts it in the sandbox. When the host can't
+tell before a start, for example because no port or memory
+is free, it doesn't start the connector. It logs why and checks again after
+5 seconds, then waits longer each time, up to 5 minutes.
+
+On Linux, a running connector can't read a system file that replaced one its
+sandbox was given, such as a new `/etc/resolv.conf` when you change networks.
+The host restarts the connector once those files have stayed the same for
+five seconds. If they keep being replaced, it waits longer between restarts,
+from one minute up to 15, until an hour passes without one. It doesn't restart
+a connector for a file that's changed in place, except
+`/etc/nsswitch.conf`.
+
+The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
+
+On the machine running the connector, `marfa-connector-host status` reports the current process. When it runs in fallback, it prints the following message.
+
+"This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits."
+
+Install only plugins you trust. That's why
+installing a plugin with a connector needs the `connectors.manage`
+permission.

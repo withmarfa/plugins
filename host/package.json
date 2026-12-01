@@ -9,12 +9,24 @@
     "./permission-flags": {
       "types": "./dist/permission-flags.d.ts",
       "import": "./dist/permission-flags.js"
+    },
+    "./launch": {
+      "types": "./dist/launch.d.ts",
+      "import": "./dist/launch.js"
+    },
+    "./sandbox": {
+      "types": "./dist/sandbox.d.ts",
+      "import": "./dist/sandbox.js"
+    },
+    "./marfa": {
+      "types": "./dist/marfa.d.ts",
+      "import": "./dist/marfa.js"
     }
   },
   "files": [
     "dist"
   ],
   "dependencies": {
-    "@withmarfa/client": "0.0.103"
+    "@withmarfa/client": "0.0.121"
   }
 }

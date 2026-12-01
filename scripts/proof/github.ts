@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { createHmac } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -16,10 +15,10 @@ import {
   lastRun,
   moved,
   purge,
+  launchProof,
   registration,
   restore,
   rowsOf,
-  startOf,
   trash,
   type Item,
 } from "./connector.js";
@@ -536,24 +535,18 @@ export async function proveGitHub(
     await check(
       "github: running on a schedule, the connector takes an issue edited on GitHub within seconds of its delivery, asking GitHub's GraphQL for that issue alone and listing no repository's issues or comments",
       async () => {
-        const child = spawn(
-          "node",
-          startOf(entry, ["--every", "1h", "--look-every", "1s"]),
-          {
-            env: {
-              PATH: process.env["PATH"],
-              MARFA_API_URL: url,
-              MARFA_API_KEY: key.key,
-              ...env,
-            },
-            stdio: "ignore",
+        const launched = await launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1s"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: url,
+            MARFA_API_KEY: key.key,
+            ...env,
           },
-        );
-        const exited = new Promise<void>((done) =>
-          child.once("exit", () => {
-            done();
-          }),
-        );
+          stdio: "ignore",
+        });
+        const exited = launched.exited.then(() => undefined);
         const until = async (holds: () => Promise<boolean>, what: string) => {
           const deadline = Date.now() + 30_000;
           while (!(await holds())) {
@@ -605,7 +598,7 @@ export async function proveGitHub(
           }
           return `written ${String(took)} ms after its delivery, GitHub asked ${github.asked.map((one) => `${one.method} ${one.path}`).join(", ")}`;
         } finally {
-          child.kill("SIGTERM");
+          launched.kill("SIGTERM");
           await exited;
         }
       },

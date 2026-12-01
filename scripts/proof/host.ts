@@ -1,11 +1,14 @@
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { installPlugin, type InstallOptions } from "./install.js";
 
+export const reportedSandboxWarning =
+  "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied.";
+
 /** The key that holds `connectors.manage`, by the address of the server it
  *  belongs to: the owner's reach, which makes the host and sets settings. */
 const managers = new Map<string, MarfaClient>();
 const managerKeys = new Map<string, string>();
-const hosts = new Map<string, Promise<MarfaClient>>();
+const hosts = new Map<string, Promise<string>>();
 
 export function rememberManager(url: string, key: string): void {
   managers.set(url, createClient({ baseUrl: url, credential: key }));
@@ -35,7 +38,7 @@ const uncredentialed: typeof fetch = (input, init) => {
 
 /** The proof's one connector host at `url`, made and linked as an owner makes
  *  one: `POST /connector-hosts`, then the link's code redeemed. */
-function hostAt(url: string): Promise<MarfaClient> {
+export function hostKeyAt(url: string): Promise<string> {
   let host = hosts.get(url);
   if (host === undefined) {
     host = (async () => {
@@ -56,7 +59,7 @@ function hostAt(url: string): Promise<MarfaClient> {
         throw new Error(
           `the host's link was refused: ${JSON.stringify(redeemed.error)}`,
         );
-      return createClient({ baseUrl: url, credential: redeemed.data.key });
+      return redeemed.data.key;
     })();
     hosts.set(url, host);
   }
@@ -81,7 +84,7 @@ export async function connectorKey(
   options?: InstallOptions,
 ): Promise<ConnectorKey> {
   await installPlugin(url, plugin, entry, options);
-  const host = await hostAt(url);
+  const host = createClient({ baseUrl: url, credential: await hostKeyAt(url) });
   // Removing a plugin unassigns its connector, so the assignment is read
   // each time rather than remembered.
   const { data: self } = await host.GET("/connector-hosts/self");

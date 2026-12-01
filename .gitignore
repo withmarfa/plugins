@@ -1,5 +1,6 @@
 node_modules/
 dist/
+host/sandbox/target/
 /vendor
 .claude/*
 !.claude/settings.json

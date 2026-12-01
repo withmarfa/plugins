@@ -52,6 +52,7 @@ const parts = {
   async bundleHost(file: string): Promise<void> {
     await writeFile(file, "console.log('host')\n");
   },
+  launcher: Buffer.from("#!/bin/sh\nexit 0\n"),
 };
 
 function releaseBuild(

@@ -1,4 +1,5 @@
 import { createClient, type components } from "@withmarfa/client";
+import type { Mode } from "./sandbox.js";
 
 export type Self = components["schemas"]["ConnectorHostSelf"];
 export type Assigned = Self["connectors"][number];
@@ -8,8 +9,9 @@ export type Code = components["schemas"]["PluginConnectorCode"];
 function failure(response: Response | undefined, error: unknown): string {
   if (response === undefined)
     return error instanceof Error ? error.message : String(error);
-  const body = error as { code?: unknown; detail?: unknown } | undefined;
-  const code = typeof body?.code === "string" ? ` ${body.code}` : "";
+  const body = error as { error?: { code?: unknown } } | undefined;
+  const held = body?.error?.code;
+  const code = typeof held === "string" ? ` ${held}` : "";
   return `${String(response.status)}${code}`;
 }
 
@@ -103,7 +105,7 @@ export type SelfAnswer =
   | { kind: "failed"; reason: string };
 
 export type Minted =
-  | { kind: "ok"; key: string }
+  | { kind: "ok"; key: string; keyId: string }
   | { kind: "unassigned" }
   | { kind: "unlinked" }
   | { kind: "failed"; reason: string };
@@ -122,6 +124,15 @@ export interface HostApi {
   self(): Promise<SelfAnswer>;
   /** `POST /connector-hosts/self/connectors/{plugin}/key`. */
   mint(plugin: string): Promise<Minted>;
+  connectorKeyId(credential: string, signal: AbortSignal): Promise<string>;
+  /** Reports the host's own observation, independently of registration. */
+  reportSandbox(
+    plugin: string,
+    keyId: string,
+    mode: Mode,
+    sequence: number,
+    signal?: AbortSignal,
+  ): Promise<"accepted" | "conflict">;
   /** Registers with the connector's own key, as the kit does, and reports
    *  one failed run. */
   reportStartFailure(failure: StartFailure): Promise<void>;
@@ -137,7 +148,10 @@ export function hostApi(
     credential: hostKey,
     fetch: send,
   });
-  const timeout = (): AbortSignal => AbortSignal.timeout(30_000);
+  const timeout = (signal?: AbortSignal): AbortSignal => {
+    const deadline = AbortSignal.timeout(30_000);
+    return signal ? AbortSignal.any([signal, deadline]) : deadline;
+  };
   return {
     async self() {
       const answer = await call(() =>
@@ -154,10 +168,46 @@ export function hostApi(
           signal: timeout(),
         }),
       );
-      if (answer.ok) return { kind: "ok", key: answer.data.key };
+      if (answer.ok)
+        return { kind: "ok", key: answer.data.key, keyId: answer.data.key_id };
       if (answer.status === 401) return { kind: "unlinked" };
       if (answer.status === 404) return { kind: "unassigned" };
       return { kind: "failed", reason: answer.reason };
+    },
+    async connectorKeyId(credential, signal) {
+      const connector = createClient({
+        baseUrl: origin,
+        credential,
+        fetch: send,
+      });
+      const answer = await call(() =>
+        connector.GET("/keys/current", { signal: timeout(signal) }),
+      );
+      if (!answer.ok) throw new Error(answer.reason);
+      return answer.data.id;
+    },
+    async reportSandbox(plugin, keyId, mode, sequence, signal) {
+      const answer = await call(() =>
+        host.PUT("/connector-hosts/self/connectors/{plugin}/sandbox", {
+          params: { path: { plugin } },
+          body: { key_id: keyId, mode, start_sequence: sequence },
+          signal: timeout(signal),
+        }),
+      );
+      if (!answer.ok) {
+        if (answer.status === 409 && answer.reason === "409 conflict")
+          return "conflict";
+        throw new Error(answer.reason);
+      }
+      if (
+        answer.data.mode !== mode ||
+        (mode === "on"
+          ? answer.data.warning !== null
+          : typeof answer.data.warning !== "string")
+      ) {
+        throw new Error("Marfa did not acknowledge the reported sandbox mode");
+      }
+      return "accepted";
     },
     async reportStartFailure(failed) {
       const connector = createClient({

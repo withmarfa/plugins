@@ -103,7 +103,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.full != 'false' && (needs.changes.result != 'success' || needs.changes.outputs.tests != 'false') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -121,9 +121,15 @@ jobs:
       - run: scripts/monorepo.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Compile the Linux launcher
+        if: ${{ matrix.node == 'pinned' }}
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+        run: sh scripts/release/compile-native-launcher.sh
       - env:
           SCOPE: ${{ needs.changes.outputs.scope }}
           SHARD: ${{ matrix.shard }}/3
+          MARFA_SANDBOX_BIN: ${{ matrix.node == 'pinned' && format('{0}/cargo/x86_64-unknown-linux-musl/release/sandbox', runner.temp) || '' }}
         run: |
           paths=()
           if [ -n "${SCOPE}" ] && [ "${SCOPE}" != all ]; then
@@ -138,7 +144,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.proof != 'false') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -150,13 +156,19 @@ jobs:
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ needs.changes.outputs.node }}
           cache: pnpm
       - run: scripts/monorepo.sh
       - run: scripts/monorepo.sh hooks
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm proof --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - name: Compile the Linux launcher
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+        run: sh scripts/release/compile-native-launcher.sh
+      - env:
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
+        run: pnpm proof --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
   # Judges each plugin's source folder as installing it will, with the pinned
   # `marfa` and no server. It needs no dependencies, so it installs none.
@@ -185,7 +197,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.bundles != 'false') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -198,13 +210,24 @@ jobs:
       - run: scripts/monorepo.sh
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Compile the Linux launcher
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+        run: sh scripts/release/compile-native-launcher.sh
+      - name: Test the Linux launcher
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
+        run: . "$HOME/.cargo/env" && cargo test --locked --manifest-path host/sandbox/Cargo.toml
       - name: Bundle every connector
         run: node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"
       - name: Run each bundle's --help under the permission flags
+        env:
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"
       - name: Run the RSS proof group from its bundle
         env:
           PROOF_BUNDLES: ${{ runner.temp }}/bundles
+          MARFA_SANDBOX_BIN: ${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox
         run: pnpm proof --group rss
 
   # On a pull request, a failed `Checks` ends the run: the slow jobs would only

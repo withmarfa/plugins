@@ -43,11 +43,14 @@ async function standInNode(
   return { node, license };
 }
 
+const standInLauncher = Buffer.from("#!/bin/sh\nexit 0\n");
+
 const parts = {
   node: standInNode,
   async bundleHost(file: string): Promise<void> {
     await writeFile(file, "console.log('host')\n");
   },
+  launcher: standInLauncher,
 };
 
 function thisPlatform(): Platform {
@@ -162,6 +165,15 @@ describe("the host archives", () => {
     await writeHostRelease(version, second, defaultRepository, parts);
     const names = (await readdir(first)).sort();
     expect(names).toEqual((await readdir(second)).sort());
+    for (const platform of platforms) {
+      const file = join(first, hostArchiveName(version, platform));
+      const members = execFileSync("tar", ["-tzf", file], { encoding: "utf8" })
+        .trim()
+        .split("\n");
+      expect(members.includes("marfa-connector-host/lib/sandbox")).toBe(
+        platform.startsWith("linux-"),
+      );
+    }
     for (const name of names) {
       expect(await readFile(join(first, name))).toEqual(
         await readFile(join(second, name)),
@@ -178,6 +190,7 @@ describe("the host archives", () => {
     await writeHostRelease("0.0.0", out, defaultRepository, {
       node: (asked) =>
         asked === platform ? Promise.resolve(real) : standInNode(asked),
+      launcher: standInLauncher,
     });
     const archive = hostArchiveName("0.0.0", platform);
     const unpacked = join(out, "unpacked");

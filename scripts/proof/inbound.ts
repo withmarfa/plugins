@@ -16,6 +16,7 @@ import {
   edit,
   lastRun,
   hostMintedKey,
+  launchProof,
   registration,
   rowsOf,
 } from "./connector.js";
@@ -329,24 +330,18 @@ export async function proveInbound(
     await check(
       "inbound: running on a schedule, the connector takes a delivery within seconds and fetches only the thing it named, and puts back a thing edited in Marfa within a look, asking the vendor nothing",
       async () => {
-        const child = spawn(
-          "node",
-          [entry, "--every", "1h", "--look-every", "1s"],
-          {
-            env: {
-              PATH: process.env["PATH"],
-              MARFA_API_URL: url,
-              MARFA_API_KEY: key.key,
-              ...env,
-            },
-            stdio: "ignore",
+        const launched = await launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1s"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: url,
+            MARFA_API_KEY: key.key,
+            ...env,
           },
-        );
-        const exited = new Promise<number | null>((done) =>
-          child.once("exit", (code) => {
-            done(code);
-          }),
-        );
+          stdio: "ignore",
+        });
+        const exited = launched.exited.then((exit) => exit.code);
         try {
           const runsBefore = (await lastRun(manager, key.id)).reported_at;
           await until(
@@ -430,7 +425,7 @@ export async function proveInbound(
           }
           return `t3 was written ${String(took)} ms after its delivery, and the vendor was asked for ${fetched} alone; t2 was put back ${String(putBack)} ms after its edit, and the run named it`;
         } finally {
-          child.kill("SIGTERM");
+          launched.kill("SIGTERM");
           await exited;
         }
       },

@@ -27,6 +27,10 @@ import { build } from "../release/release.ts";
 
 type Fields = Record<string, { type: "string" }>;
 
+// This proof installs plugins from an index. The release job verifies both
+// compiled Linux launchers in the archives it actually publishes.
+const hostParts = { launcher: Buffer.from("plugin proof fixture\n") };
+
 /** Writes a plugin's source folder, `types/<name>/` of `base`, with one type. */
 async function writeSource(
   base: string,
@@ -152,7 +156,7 @@ export async function provePlugins(
         });
         // The release's own build: the bundle, the index and the checksums.
         const out = join(work, "name", "out");
-        await build("0.0.1", out, base);
+        await build("0.0.1", out, base, hostParts);
         const release_ = await serve(out);
         served.push(release_.server);
         // A folder of this name in the working folder would be taken for a
@@ -193,7 +197,7 @@ export async function provePlugins(
           fields: { colour: { type: "string" }, size: { type: "string" } },
         });
         const out = join(work, "published", "release");
-        await build("0.0.4", out, base);
+        await build("0.0.4", out, base, hostParts);
         const release_ = await serve(out);
         served.push(release_.server);
         const published = await readPublished(release_.url);

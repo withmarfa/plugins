@@ -1,12 +1,16 @@
-import { execFile, spawn } from "node:child_process";
+import type { StdioOptions } from "node:child_process";
+import type { Readable } from "node:stream";
 import { readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
 import {
   createClient,
   type components,
   type MarfaClient,
 } from "@withmarfa/client";
+import {
+  launchConnector,
+  type Launched,
+} from "@withmarfa/connector-host/launch";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleIn } from "../bundle-files.js";
 import { check } from "./check.js";
@@ -17,8 +21,21 @@ import {
   type InstallOptions,
 } from "./install.js";
 
-const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "../../..");
+
+/**
+ * The arguments that run a bundle as its host does. Node has had the
+ * `--allow-net` the permission flags need from version 25, so an older Node
+ * runs the bundle without them, and outside the sandbox.
+ */
+export function bundleArguments(
+  bundle: string,
+  args: readonly string[],
+  node = process.versions.node,
+): string[] {
+  const major = Number(node.split(".")[0]);
+  return [...(major >= 25 ? permissionFlags(bundle) : []), bundle, ...args];
+}
 
 /**
  * The arguments `node` is started with for the connector built at `entry`.
@@ -29,6 +46,7 @@ const root = resolve(import.meta.dirname, "../../..");
  * connector of the proof's own always runs as built.
  */
 export function startOf(entry: string, args: readonly string[]): string[] {
+  if (entry.endsWith(".connector.mjs")) return bundleArguments(entry, args);
   const bundles = process.env["PROOF_BUNDLES"];
   const own = /^([a-z0-9-]+)\/dist\/main\.js$/.exec(
     relative(join(root, "connectors"), entry),
@@ -38,6 +56,46 @@ export function startOf(entry: string, args: readonly string[]): string[] {
   }
   const bundle = bundleIn(bundles, own[1]);
   return [...permissionFlags(bundle), bundle, ...args];
+}
+
+/** Starts a connector the way the host does, through the one launch function. */
+export async function launchProof(input: {
+  entry: string;
+  args: readonly string[];
+  env: Record<string, string | undefined>;
+  stdio?: StdioOptions;
+  mode?: "off";
+}): Promise<Launched> {
+  const args = startOf(input.entry, input.args);
+  const file = args.find((arg) => !arg.startsWith("-"));
+  if (file === undefined)
+    throw new Error("the connector command names no script");
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(input.env)) {
+    if (value !== undefined) env[name] = value;
+  }
+  return launchConnector({
+    node: process.execPath,
+    file,
+    args,
+    env,
+    ...(input.stdio !== undefined && { stdio: input.stdio }),
+    ...(input.mode !== undefined && { mode: input.mode }),
+  });
+}
+
+function collect(stream: Readable | null): Promise<string> {
+  if (stream === null) return Promise.resolve("");
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
+    stream.on("end", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    stream.on("error", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+  });
 }
 
 export type Item = components["schemas"]["Item"];
@@ -120,23 +178,21 @@ export class ConnectorUnderProof {
     until: () => Promise<void>,
   ): Promise<{ code: number | null; output: string }> {
     await this.prepare(this.given);
-    const child = spawn("node", startOf(this.entry, args), {
+    const launched = await launchProof({
+      entry: this.entry,
+      args,
       env: this.environment(this.given),
       stdio: ["ignore", "ignore", "pipe"],
     });
     let output = "";
-    child.stderr.on("data", (chunk: Buffer) => {
+    launched.stderr?.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
-    const exited = new Promise<{ code: number | null; output: string }>(
-      (done) => {
-        child.once("close", (code) => {
-          done({ code, output });
-        });
-      },
-    );
-    void until().then(() => child.kill("SIGTERM"));
-    return exited;
+    void until().then(() => {
+      launched.kill("SIGTERM");
+    });
+    const exit = await launched.exited;
+    return { code: exit.code, output };
   }
 
   /** One run, given what the runner was made with and `more` over it. The
@@ -148,23 +204,19 @@ export class ConnectorUnderProof {
   ): Promise<{ code: number; output: string; printed: string }> {
     const given = { ...this.given, ...more };
     await this.prepare(given);
-    try {
-      const { stdout, stderr } = await run("node", startOf(this.entry, args), {
-        env: this.environment(given),
-      });
-      return { code: 0, output: stderr, printed: stdout };
-    } catch (error) {
-      const failed = error as {
-        code?: number;
-        stderr?: string;
-        stdout?: string;
-      };
-      return {
-        code: failed.code ?? -1,
-        output: failed.stderr ?? String(error),
-        printed: failed.stdout ?? "",
-      };
-    }
+    const launched = await launchProof({
+      entry: this.entry,
+      args,
+      env: this.environment(given),
+    });
+    const printed = collect(launched.stdout);
+    const output = collect(launched.stderr);
+    const exit = await launched.exited;
+    return {
+      code: exit.code ?? -1,
+      output: await output,
+      printed: await printed,
+    };
   }
 }
 

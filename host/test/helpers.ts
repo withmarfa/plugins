@@ -15,6 +15,7 @@ import type {
   SelfAnswer,
   StartFailure,
 } from "../src/marfa.js";
+import type { Decision, Mode } from "../src/sandbox.js";
 import { pollMs, Supervisor } from "../src/supervisor.js";
 
 const folders: string[] = [];
@@ -154,6 +155,8 @@ export function assigned(
     },
     registration_id: null,
     key_minted: false,
+    key_id: null,
+    sandbox_start_sequence: 0,
     paused: false,
     run_requested_at: null,
     ...over,
@@ -168,6 +171,13 @@ export class ScriptedApi implements HostApi {
   mintAnswer: Minted | undefined;
   readonly keys: string[] = [];
   readonly reports: StartFailure[] = [];
+  readonly sandboxReports: {
+    plugin: string;
+    keyId: string;
+    mode: "on" | "off";
+    sequence: number;
+  }[] = [];
+  sandboxRefused = false;
   polls = 0;
 
   self(): Promise<SelfAnswer> {
@@ -184,7 +194,29 @@ export class ScriptedApi implements HostApi {
     if (this.mintAnswer !== undefined) return Promise.resolve(this.mintAnswer);
     const key = `marfa_k1_${plugin}_${String(this.keys.length + 1)}_${sha256(String(Math.random())).slice(0, 24)}`;
     this.keys.push(key);
-    return Promise.resolve({ kind: "ok", key });
+    return Promise.resolve({
+      kind: "ok",
+      key,
+      keyId: `id-${String(this.keys.length)}`,
+    });
+  }
+
+  connectorKeyId(key: string): Promise<string> {
+    return Promise.resolve(`id-${String(this.keys.indexOf(key) + 1)}`);
+  }
+
+  reportSandbox(
+    plugin: string,
+    keyId: string,
+    mode: "on" | "off",
+    sequence: number,
+    signal?: AbortSignal,
+  ): Promise<"accepted" | "conflict"> {
+    signal?.throwIfAborted();
+    this.sandboxReports.push({ plugin, keyId, mode, sequence });
+    return this.sandboxRefused
+      ? Promise.reject(new Error("503 unavailable"))
+      : Promise.resolve("accepted");
   }
 
   reportStartFailure(failure: StartFailure): Promise<void> {
@@ -210,23 +242,44 @@ export class FakeClock {
   }
 }
 
-/** A supervisor over a fresh folder, running real processes. */
+/**
+ * A supervisor over a fresh folder, running real processes. With a mode, each
+ * one runs in that mode for real. With a function that decides, each one runs
+ * outside the sandbox whatever it answers, so the test needs none.
+ */
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
+  decision?: Mode | (() => Promise<Decision>),
+  previous?: { home: Home; api: ScriptedApi },
 ) {
-  const home = new Home(scratch());
-  const api = new ScriptedApi();
+  const home = previous?.home ?? new Home(scratch());
+  const api = previous?.api ?? new ScriptedApi();
   const server = new CodeServer();
   const clock = new FakeClock();
   const lines: string[] = [];
+  const spawn = spawnConnector(
+    process.execPath,
+    (plugin) => new CappedLog(home.pluginLog(plugin)),
+  );
   const supervisor = new Supervisor({
     api,
     code: new CodeStore(home, server.transport),
     home,
-    spawn: spawnConnector(
-      process.execPath,
-      (plugin) => new CappedLog(home.pluginLog(plugin)),
-    ),
+    ...(decision !== undefined && {
+      sandbox: {
+        decide:
+          typeof decision === "function"
+            ? decision
+            : () => Promise.resolve({ mode: decision }),
+      },
+    }),
+    spawn: (plugin, file, childEnv, mode) =>
+      spawn(
+        plugin,
+        file,
+        childEnv,
+        typeof decision === "function" ? undefined : mode,
+      ),
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",
     env,

@@ -8,10 +8,18 @@ import {
   type Spawn,
 } from "./child.js";
 import { CodeRefused, type CodeStore } from "./code.js";
-import { readIfThere, writeSecret, writeWhole } from "./files.js";
+import { readIfThere, writeSecret } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
 import type { Assigned, Code, HostApi } from "./marfa.js";
+import {
+  readMintRecord,
+  reserveStart,
+  writeMintRecord,
+  type MintRecord,
+} from "./start-sequence.js";
+import type { Inputs } from "./inputs.js";
+import type { ConnectorSandbox, Mode } from "./sandbox.js";
 
 const second = 1000;
 const minute = 60 * second;
@@ -41,10 +49,31 @@ const longestCodeRetryMs = 60 * minute;
  *  looks before the host takes it as sleep or a clock that was set. */
 const jumpMs = 30 * second;
 
+/** The first wait before the host checks the sandbox again when it could not
+ *  tell whether it works, which doubles up to five minutes. */
+const uncheckedRetryMs = 5 * second;
+const longestUncheckedRetryMs = 5 * minute;
+
+/** The first wait before the host checks whether a connector that runs
+ *  without the sandbox could start in it, which doubles up to an hour. */
+const fenceCheckMs = minute;
+const longestFenceCheckMs = 60 * minute;
+
 /** How long after its start a connector is not signalled: until the kit
  *  listens for the wake signal, the signal ends the process. A run asked for
  *  then waits, and is signalled once this is over. */
 const settlingMs = 5 * second;
+
+/** How long the files a connector's sandbox was given must stay as they are,
+ *  once one is replaced, before it starts again on the new ones. A network
+ *  that comes up can replace them several times. */
+const replacedMs = 5 * second;
+
+/** The least time between two of those restarts, which doubles up to 15
+ *  minutes, and how long without one for the count to start over. */
+const replacedAgainMs = minute;
+const longestReplacedAgainMs = 15 * minute;
+const replacedResetMs = 60 * minute;
 
 /** How long a connector has to stop after `SIGTERM` before `SIGKILL`. */
 export const stopGraceMs = 30 * second;
@@ -87,6 +116,10 @@ function describeExit(exit: Exit): string {
   return `exited ${String(exit.code)}${meaning === undefined ? "" : ` (${meaning})`}`;
 }
 
+const inputsReplacedReason =
+  "a system file its sandbox was given has been replaced";
+const fenceReason = "the operating-system sandbox can start again";
+
 /** Why a connector that has stopped does not start again. */
 type Hold =
   /** Exit 2: until Marfa holds another version, bundle or code. */
@@ -121,11 +154,30 @@ interface Running {
   stopping: boolean;
   /** The wake signal was sent for the pause the owner holds now. */
   pauseWoken: boolean;
+  /** It runs without the sandbox, which a later check found can start. */
+  fence?: boolean;
+  /** When to check that. */
+  fenceCheckAt?: number | undefined;
+  /** What its sandbox was given. */
+  inputs?: Inputs | undefined;
+  /** What stands in place of the inputs, and since when. */
+  replaced?: { inputs: string; since: number } | undefined;
 }
 
 interface Slot {
   plugin: string;
   entry: Assigned;
+  sandboxReport?: {
+    keyId: string | null;
+    mode: Mode;
+    sequence: number;
+    credential: string;
+    verified: boolean;
+    settled: boolean;
+    pending?: AbortController;
+    attemptedAt?: number;
+  };
+  reservationFailed?: boolean;
   /** When the poll that gave `entry` was answered. */
   seenAt: number;
   removed: boolean;
@@ -148,6 +200,15 @@ interface Slot {
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
+  /** The checks since it last started in the sandbox. */
+  fenceChecks: number;
+  /** The restarts because a file its sandbox was given was replaced, and
+   *  when the last was. */
+  replacements?: { count: number; at: number };
+  /** How many times in a row the host could not check the sandbox, so did
+   *  not start it, and when it checks again. */
+  unchecked: number;
+  uncheckedUntil?: number | undefined;
   /** The version whose missing code the log already named. */
   noCodeVersion?: string | undefined;
   /** A non-zero exit not yet weighed against `registration_id`. */
@@ -167,6 +228,9 @@ export interface ConnectorStatus {
   /** Why it is not running, or what it is doing. */
   detail: string;
   pid?: number;
+  /** The executable the host spawned. `ps` shows the program it became. */
+  launch?: string;
+  sandboxed?: boolean;
   since?: string;
   lastExit?: string;
   nextStart?: string;
@@ -184,6 +248,8 @@ export interface SupervisorOptions {
   code: CodeStore;
   home: Home;
   spawn: Spawn;
+  /** Set by `run`. Unit tests that inject their own `spawn` leave it unset. */
+  sandbox?: Pick<ConnectorSandbox, "decide">;
   log: Log;
   origin: string;
   /** The host's own environment, which a connector's is drawn from. */
@@ -315,18 +381,26 @@ export class Supervisor {
           mintFor3: false,
           mintedFor3: false,
           codeFailures: 0,
+          fenceChecks: 0,
+          unchecked: 0,
           busy: false,
           again: false,
           work: Promise.resolve(),
         });
       } else {
+        const report = slot.sandboxReport;
+        if (report && !report.keyId) report.keyId = entry.key_id;
+        if (report?.keyId !== entry.key_id) report?.pending?.abort();
         slot.entry = entry;
         slot.seenAt = now;
         slot.removed = false;
       }
     }
     for (const slot of this.slots.values())
-      if (!seen.has(slot.plugin)) slot.removed = true;
+      if (!seen.has(slot.plugin)) {
+        slot.removed = true;
+        slot.sandboxReport?.pending?.abort();
+      }
     if (this.firstPoll) {
       this.firstPoll = false;
       await this.forgetUnassigned(seen);
@@ -401,6 +475,52 @@ export class Supervisor {
     })();
   }
 
+  private async reportSandbox(slot: Slot): Promise<void> {
+    const report = slot.sandboxReport;
+    if (
+      !report?.keyId ||
+      report.settled ||
+      report.pending ||
+      report.attemptedAt === slot.seenAt
+    )
+      return;
+    const first = report.attemptedAt === undefined;
+    report.attemptedAt = slot.seenAt;
+    report.pending = new AbortController();
+    const signal = AbortSignal.any([report.pending.signal, this.halt.signal]);
+    try {
+      // A poll identifies the server's live key. The key file contains only
+      // the secret, so use that credential to confirm its ID.
+      if (!report.verified) {
+        const ownId = await this.options.api.connectorKeyId(
+          report.credential,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (ownId !== report.keyId) {
+          delete slot.sandboxReport;
+          return;
+        }
+        report.verified = true;
+      }
+      await this.options.api.reportSandbox(
+        slot.plugin,
+        report.keyId,
+        report.mode,
+        report.sequence,
+        signal,
+      );
+      if (!signal.aborted) report.settled = true;
+    } catch (error) {
+      if (first && !signal.aborted)
+        this.log(
+          `${slot.plugin}: could not report its sandbox mode (${error instanceof Error ? error.message : String(error)}); trying again after the next poll`,
+        );
+    } finally {
+      delete report.pending;
+    }
+  }
+
   /** Moves one connector towards what Marfa says it should be. */
   private async drive(slot: Slot): Promise<void> {
     if (this.stopping) return;
@@ -418,6 +538,9 @@ export class Supervisor {
       return;
     }
     await this.reportPending(slot);
+    if (slot.sandboxReport?.keyId === slot.entry.key_id) {
+      void this.reportSandbox(slot);
+    }
     const entry = slot.entry;
     const now = this.now();
     const code = entry.connector.code;
@@ -455,10 +578,11 @@ export class Supervisor {
       if (running.stopping) return;
       const current =
         running.sha256 === code.sha256 && running.version === entry.version;
-      const waiting =
-        !current && slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
-      if (current || waiting) {
+      const replaced = current && this.inputsReplaced(slot, running, now);
+      const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
+      if ((current && !replaced && running.fence !== true) || waiting) {
         if (asked) this.wakeFor(slot, request, now);
+        if (current) await this.checkFence(slot, running, now);
         return;
       }
       const file = await this.fetchCode(slot, code);
@@ -469,8 +593,17 @@ export class Supervisor {
       }
       await this.stopChild(
         slot,
-        `version ${entry.version} replaces ${running.version}`,
+        replaced
+          ? inputsReplacedReason
+          : current
+            ? fenceReason
+            : `version ${entry.version} replaces ${running.version}`,
       );
+      if (replaced)
+        slot.replacements = {
+          count: this.replacements(slot, now) + 1,
+          at: now,
+        };
       slot.crashes = 0;
       slot.restartAt = undefined;
       await this.start(slot, file, code, request);
@@ -482,6 +615,7 @@ export class Supervisor {
     }
     if (slot.restartAt !== undefined && now < slot.restartAt) return;
     if (slot.codeRetryAt !== undefined && now < slot.codeRetryAt) return;
+    if (slot.uncheckedUntil !== undefined && now < slot.uncheckedUntil) return;
     const file = await this.fetchCode(slot, code);
     if (file === undefined) return;
     await this.start(slot, file, code, request);
@@ -515,10 +649,64 @@ export class Supervisor {
       slot.restartAt = undefined;
       return;
     }
+    if (this.inputsReplaced(slot, running, now)) {
+      // Without them it may never reach Marfa to read that it is paused.
+      await this.stopChild(slot, inputsReplacedReason);
+      return;
+    }
     if (running.pauseWoken || !this.wake(slot, now)) return;
     running.pauseWoken = true;
     this.log(
       `${slot.plugin}: the owner paused it, so it was woken to finish the run under way and stop`,
+    );
+  }
+
+  /** Checks, when due, whether a connector that runs without the sandbox
+   *  could start in it. The restart waits for another look, since Marfa can
+   *  pause or remove the connector during the check. */
+  private async checkFence(
+    slot: Slot,
+    running: Running,
+    now: number,
+  ): Promise<void> {
+    if (running.fenceCheckAt === undefined || now < running.fenceCheckAt)
+      return;
+    slot.fenceChecks += 1;
+    running.fenceCheckAt = now + this.fenceWait(slot);
+    const decision = await this.options.sandbox?.decide();
+    if (decision?.mode !== "on") return;
+    running.fence = true;
+    slot.again = true;
+  }
+
+  private fenceWait(slot: Slot): number {
+    return doubling(fenceCheckMs, longestFenceCheckMs, slot.fenceChecks + 1);
+  }
+
+  /** How many restarts for a replaced file still count. */
+  private replacements(slot: Slot, now: number): number {
+    const { count, at } = slot.replacements ?? { count: 0, at: now };
+    return now - at < replacedResetMs ? count : 0;
+  }
+
+  /** Whether a file the connector's sandbox was given has been replaced,
+   *  nothing has changed since for long enough to start it again, and the
+   *  last such restart was long enough ago. */
+  private inputsReplaced(slot: Slot, running: Running, now: number): boolean {
+    if (running.inputs === undefined) return false;
+    const inputs = running.inputs.now();
+    if (inputs === running.inputs.taken) {
+      running.replaced = undefined;
+      return false;
+    }
+    if (running.replaced?.inputs !== inputs)
+      running.replaced = { inputs, since: now };
+    if (now - running.replaced.since < replacedMs) return false;
+    const count = this.replacements(slot, now);
+    return (
+      count === 0 ||
+      now - (slot.replacements?.at ?? now) >=
+        doubling(replacedAgainMs, longestReplacedAgainMs, count)
     );
   }
 
@@ -604,14 +792,38 @@ export class Supervisor {
   ): Promise<void> {
     const { plugin, entry } = slot;
     const home = this.options.home;
+    let keyId = entry.key_id;
     let key = readIfThere(home.key(plugin));
-    const mintedFor = readIfThere(home.minted(plugin));
+    const marker = home.minted(plugin);
+    let record: MintRecord | undefined;
+    // A property, since the callback below is what clears it.
+    const storage = { available: true };
+    const storageFailure = (error: unknown): void => {
+      storage.available = false;
+      if (!slot.reservationFailed)
+        this.log(
+          `${plugin}: could not record its launch sequence (${error instanceof Error ? error.message : String(error)})`,
+        );
+      slot.reservationFailed = true;
+    };
+    try {
+      record = readMintRecord(marker);
+      // A lost version marker already calls for a fresh key. Confirm the
+      // replacement can be kept before revoking a cached credential.
+      if ((record?.version ?? null) === null && key !== undefined) {
+        record = { version: null, start_sequence: 0 };
+        writeMintRecord(marker, record);
+      }
+    } catch (error) {
+      storageFailure(error);
+    }
+    const mintedFor = record?.version;
     const cause =
       key === undefined
         ? "it held none"
         : slot.mintFor3
           ? "Marfa or the kit refused the last one"
-          : mintedFor !== entry.version
+          : storage.available && mintedFor !== entry.version
             ? `version ${entry.version} replaces ${mintedFor ?? "an unknown version"}`
             : undefined;
     if (cause !== undefined) {
@@ -634,17 +846,68 @@ export class Supervisor {
         return;
       }
       key = minted.key;
+      keyId = minted.keyId;
       writeSecret(home.key(plugin), key);
-      writeWhole(home.minted(plugin), entry.version);
+      if (storage.available) {
+        try {
+          writeMintRecord(marker, {
+            version: entry.version,
+            start_sequence: record?.start_sequence ?? 0,
+          });
+        } catch (error) {
+          storageFailure(error);
+        }
+      }
       slot.mintedFor3 = slot.mintFor3;
       slot.mintFor3 = false;
       this.log(`${plugin}: minted its key, since ${cause}`);
     }
-    if (this.stopping || slot.removed || key === undefined) return;
+    const cancelled = (): boolean => this.stopping || slot.removed;
+    if (cancelled() || key === undefined) return;
+    const decision = await this.options.sandbox?.decide();
+    if (cancelled()) return;
+    const mode = decision?.mode;
+    if (mode === "unknown") {
+      slot.unchecked += 1;
+      const wait = doubling(
+        uncheckedRetryMs,
+        longestUncheckedRetryMs,
+        slot.unchecked,
+      );
+      slot.uncheckedUntil = this.now() + wait;
+      this.log(
+        `${plugin}: not started, since the host could not check the operating-system sandbox; trying again in ${duration(wait)}`,
+      );
+      return;
+    }
+    slot.unchecked = 0;
+    slot.uncheckedUntil = undefined;
+    slot.sandboxReport?.pending?.abort();
+    delete slot.sandboxReport;
+    let sequence: number | undefined;
+    if (mode && storage.available) {
+      try {
+        const latest = slot.entry;
+        const observed =
+          cause !== undefined && latest.key_id !== keyId
+            ? 0
+            : latest.sandbox_start_sequence;
+        sequence = reserveStart(
+          marker,
+          entry.version,
+          record?.start_sequence ?? 0,
+          observed,
+        );
+        slot.reservationFailed = false;
+      } catch (error) {
+        storageFailure(error);
+      }
+    }
     const child = this.options.spawn(
       plugin,
       file,
       childEnvironment(this.options.env, this.options.origin, key),
+      mode,
     );
     const running: Running = {
       child,
@@ -654,7 +917,11 @@ export class Supervisor {
       startedOn: this.wall(),
       stopping: false,
       pauseWoken: false,
+      inputs: decision?.inputs,
     };
+    if (mode === "off")
+      running.fenceCheckAt = running.startedAt + this.fenceWait(slot);
+    else slot.fenceChecks = 0;
     slot.running = running;
     // The connector reads the request as its first run starts.
     if (request !== null) slot.actedRequest = request;
@@ -664,6 +931,18 @@ export class Supervisor {
     void child.exited.then((exit) => {
       this.exited(slot, running, exit);
     });
+    if (mode && sequence !== undefined) {
+      slot.sandboxReport = {
+        keyId,
+        mode,
+        sequence,
+        credential: key,
+        verified: cause !== undefined,
+        settled: false,
+      };
+      if (slot.entry === entry || slot.entry.key_id === keyId)
+        void this.reportSandbox(slot);
+    }
     await this.options.code.prune(plugin, code.sha256);
   }
 
@@ -838,6 +1117,12 @@ export class Supervisor {
                 ? "paused by the owner; finishing the run under way"
                 : "running",
             ...(running.child.pid !== undefined && { pid: running.child.pid }),
+            ...(running.child.launch !== undefined && {
+              launch: running.child.launch,
+            }),
+            ...(running.child.sandboxed !== undefined && {
+              sandboxed: running.child.sandboxed,
+            }),
             since: iso(running.startedOn),
           };
         const stopped = (detail: string, next?: number): ConnectorStatus => ({
@@ -869,6 +1154,11 @@ export class Supervisor {
           );
         if (slot.codeError !== undefined)
           return stopped(slot.codeError, slot.codeRetryAt);
+        if (slot.uncheckedUntil !== undefined)
+          return stopped(
+            "the host could not check the operating-system sandbox",
+            slot.uncheckedUntil,
+          );
         if (slot.restartAt !== undefined)
           return stopped("waiting to start again", slot.restartAt);
         return stopped("starting");
