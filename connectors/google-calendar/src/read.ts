@@ -210,8 +210,8 @@ async function save(
   title: string,
   next: Progress | undefined,
 ): Promise<void> {
-  // A run a change in Marfa started keeps no progress: only a run on the
-  // schedule may move the sync token.
+  // The kit takes no checkpoint on a run with hints, so the next scheduled
+  // run reads from the same sync token again.
   if (context.hints !== undefined) return;
   const acknowledged = progressOf(scoped.state.get("calendars"));
   if (next === undefined) Reflect.deleteProperty(acknowledged, id);
@@ -284,7 +284,9 @@ export async function readCalendars(reading: Reading): Promise<void> {
     },
   };
 
-  for (const id of before) {
+  // A run with hints may archive only what they name, so a calendar that
+  // left the account waits for the schedule.
+  for (const id of context.hints === undefined ? before : []) {
     if (chosen.has(id)) continue;
     if (!onList.has(id)) {
       // One listing that leaves a calendar out is not Google removing it.
@@ -472,7 +474,11 @@ async function syncCalendar(
   );
   await withMoves(run, scoped, calendar.id, plan);
   if (plan.entries.length > 0) await scoped.upsert(eventType, plan.entries);
-  if (plan.archive.size > 0) await scoped.archive(eventType, [...plan.archive]);
+  const named = context.hints?.get(eventType);
+  const archive = [...plan.archive].filter(
+    (link) => context.hints === undefined || named?.has(link) === true,
+  );
+  if (archive.length > 0) await scoped.archive(eventType, archive);
   if (plan.skipped.length > 0) {
     context.log.condition(
       `events-skipped:${calendar.id}`,
@@ -555,6 +561,17 @@ function waitingOn(context: Context, calendarId: string): Set<string> {
     if (target?.calendarId === calendarId) ids.add(target.eventId);
   }
   return ids;
+}
+
+/** The cancelled occurrences of the series `id` among Google's events. */
+function cancellationsOf(items: readonly Json[], id: string): Cancellation[] {
+  return items.flatMap((raw) => {
+    const event = eventOf(raw);
+    if (event?.status !== "cancelled" || event.recurringEventId !== id)
+      return [];
+    const one = cancellationOf(event);
+    return one === undefined ? [] : [one];
+  });
 }
 
 async function planEvents(
@@ -677,7 +694,12 @@ async function planEvents(
     }
     const seen = cancelled.get(id) ?? [];
     let all: Cancellation[] = seen;
-    if (!whole || vanished.has(id)) {
+    if (run.context.hints !== undefined) {
+      // The row may hold the edit this run is to send, so no cancellation is
+      // carried over from it: Google is asked for those of every year.
+      const asked = await api.inventory(calendar.id);
+      all = [...seen, ...cancellationsOf(asked, id)];
+    } else if (!whole || vanished.has(id)) {
       const latest = Math.max(
         ...seen.flatMap((one) => (one.kind === "instant" ? [one.ms] : [])),
         0,
@@ -692,11 +714,7 @@ async function planEvents(
         iso(first.startMs - day),
         iso(horizon),
       );
-      const fromGoogle = asked.flatMap((raw) => {
-        const event = eventOf(raw);
-        const one = event === undefined ? undefined : cancellationOf(event);
-        return one === undefined ? [] : [one];
-      });
+      const fromGoogle = cancellationsOf(asked, id);
       const back = new Set((restored.get(id) ?? []).map(keyOf));
       const before = carried(
         recurrenceOf(seriesRows.get(linkOf(calendar.id, id))),
