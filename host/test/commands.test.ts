@@ -132,7 +132,9 @@ describe("installing the connector host", () => {
   it("writes nothing for a link Marfa refuses as used or expired", async () => {
     const home = freshHome();
     const send: typeof fetch = () =>
-      Promise.resolve(marfaAnswer(404, { code: "connector_link_not_found" }));
+      Promise.resolve(
+        marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
+      );
     await expect(
       install(
         home,
@@ -317,7 +319,7 @@ describe("installing the connector host", () => {
         target,
         () =>
           Promise.resolve(
-            marfaAnswer(404, { code: "connector_link_not_found" }),
+            marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
           ),
       ),
     ).rejects.toThrow(RedeemRefused);
@@ -354,7 +356,7 @@ describe("installing the connector host", () => {
         undefined,
         () =>
           Promise.resolve(
-            marfaAnswer(404, { code: "connector_link_not_found" }),
+            marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
           ),
       ),
     ).rejects.toThrow(RedeemRefused);
@@ -606,7 +608,8 @@ describe("running the connector host", () => {
       env: {},
       execPath: process.execPath,
       stopped: new Promise(() => undefined),
-      send: () => Promise.resolve(marfaAnswer(401, { code: "unauthorized" })),
+      send: () =>
+        Promise.resolve(marfaAnswer(401, { error: { code: "unauthorized" } })),
       tickMs: 10,
     });
     expect(exit).toBe(0);

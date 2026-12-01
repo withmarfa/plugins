@@ -9,8 +9,9 @@ export type Code = components["schemas"]["PluginConnectorCode"];
 function failure(response: Response | undefined, error: unknown): string {
   if (response === undefined)
     return error instanceof Error ? error.message : String(error);
-  const body = error as { code?: unknown; detail?: unknown } | undefined;
-  const code = typeof body?.code === "string" ? ` ${body.code}` : "";
+  const body = error as { error?: { code?: unknown } } | undefined;
+  const held = body?.error?.code;
+  const code = typeof held === "string" ? ` ${held}` : "";
   return `${String(response.status)}${code}`;
 }
 

@@ -61,7 +61,9 @@ describe("the connector host's calls to Marfa", () => {
     [500, "answered 500 internal to the link"],
   ])("explains a refused redeem answered %i", async (status, said) => {
     const { send } = recorder(
-      marfaAnswer(status, { code: status === 500 ? "internal" : "x" }),
+      marfaAnswer(status, {
+        error: { code: status === 500 ? "internal" : "x" },
+      }),
     );
     const refused = await redeem(
       "https://marfa.example.com",
@@ -90,8 +92,8 @@ describe("the connector host's calls to Marfa", () => {
     };
     const { send, sent } = recorder(
       marfaAnswer(200, self),
-      marfaAnswer(401, { code: "unauthorized" }),
-      marfaAnswer(503, { code: "unavailable" }),
+      marfaAnswer(401, { error: { code: "unauthorized" } }),
+      marfaAnswer(503, { error: { code: "unavailable" } }),
     );
     const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
     await expect(api.self()).resolves.toEqual({ kind: "ok", self });
@@ -117,7 +119,7 @@ describe("the connector host's calls to Marfa", () => {
         key_id: "key-2",
         source: "rss",
       }),
-      marfaAnswer(404, { code: "plugin_not_found" }),
+      marfaAnswer(404, { error: { code: "plugin_not_found" } }),
     );
     const api = hostApi("https://marfa.example.com", "marfa_k1_host", send);
     await expect(api.mint("rss")).resolves.toEqual({
@@ -137,7 +139,7 @@ describe("the connector host's calls to Marfa", () => {
     const { send, sent } = recorder(
       marfaAnswer(200, { mode: "on", warning: null }),
       marfaAnswer(200, { mode: "off", warning: "fallback" }),
-      marfaAnswer(409, { code: "conflict" }),
+      marfaAnswer(409, { error: { code: "conflict" } }),
     );
     const api = hostApi("https://marfa.example.com", "host-token", send);
     await api.reportSandbox("rss", "key-2", "on", 7);
