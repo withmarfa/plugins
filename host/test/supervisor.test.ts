@@ -1,4 +1,4 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { writeSecret, writeWhole } from "../src/files.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
@@ -15,14 +15,105 @@ import {
 const minute = 60_000;
 
 describe("the connector host's supervisor", () => {
+  it("reserves each launch before spawn across offline restarts, including two starts in the same mode", async () => {
+    const first = supervised(undefined, "off");
+    const code = first.server.serve("rss", connectorCode());
+    const entry = assigned("rss", "0.0.1", code);
+    first.api.connectors = [entry];
+    first.api.sandboxRefused = true;
+    await first.step();
+    await first.supervisor.stop();
+    const old = first.api.sandboxReports[0];
+    expect(old).toMatchObject({ sequence: 1, mode: "off" });
+    const second = supervised(undefined, "on", first);
+    second.api.connectors = [
+      { ...entry, key_id: "id-1", sandbox_start_sequence: 0 },
+    ];
+    await second.step();
+    await until(() => second.api.sandboxReports.length === 2);
+    expect(second.api.sandboxReports.at(-1)).toMatchObject({
+      sequence: 2,
+      mode: "on",
+    });
+    await second.supervisor.stop();
+    const third = supervised(undefined, "on", second);
+    third.api.sandboxRefused = false;
+    third.api.connectors = [
+      { ...entry, key_id: "id-1", sandbox_start_sequence: 9 },
+    ];
+    await third.step();
+    await until(() => third.api.sandboxReports.length === 3);
+    expect(third.api.sandboxReports.at(-1)).toMatchObject({
+      sequence: 10,
+      mode: "on",
+    });
+    expect(third.api.keys).toHaveLength(1);
+  });
+
+  it("recovers a lost marker with one normal mint and reuses the replacement after restart", async () => {
+    const first = supervised(undefined, "off");
+    writeSecret(first.home.key("rss"), "old-cached-token");
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      first.server.serve("rss", connectorCode()),
+      { key_id: "lost-id", sandbox_start_sequence: 20 },
+    );
+    first.api.connectors = [entry];
+    await first.step();
+    expect(first.api.keys).toHaveLength(1);
+    await first.supervisor.stop();
+    const next = supervised(undefined, "off", first);
+    next.api.connectors = [
+      { ...entry, key_id: "id-1", sandbox_start_sequence: 1 },
+    ];
+    await next.step();
+    await until(() => next.api.sandboxReports.length === 2);
+    expect(next.api.keys).toHaveLength(1);
+    expect(next.api.sandboxReports.map((r) => r.sequence)).toEqual([1, 2]);
+  });
+
+  it("stops retrying a launch once the server has fenced it", async () => {
+    const { api, server, step, poll } = supervised(undefined, "off");
+    const report = vi.spyOn(api, "reportSandbox").mockResolvedValue("conflict");
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      server.serve("rss", connectorCode()),
+    );
+    api.connectors = [entry];
+    await step();
+    api.connectors = [{ ...entry, key_id: "id-1", sandbox_start_sequence: 8 }];
+    await poll();
+    await poll();
+    expect(report).toHaveBeenCalledOnce();
+  });
+
+  it("continues with the cached credential when its reservation cannot be read", async () => {
+    const { home, api, server, step, starts } = supervised(undefined, "off");
+    writeSecret(home.key("rss"), "cached");
+    mkdirSync(home.minted("rss"));
+    api.connectors = [
+      assigned("rss", "0.0.1", server.serve("rss", connectorCode()), {
+        key_id: "id-1",
+      }),
+    ];
+    await step();
+    await until(() => starts("rss").length === 1);
+    expect(api.keys).toEqual([]);
+    expect(api.sandboxReports).toEqual([]);
+  });
+
   it("starts and stops the connector while a mode report is still unanswered", async () => {
     const { api, server, step, starts, supervisor } = supervised(
       undefined,
       "off",
     );
     let finish: (() => void) | undefined;
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve;
+    const pending = new Promise<"accepted">((resolve) => {
+      finish = () => {
+        resolve("accepted");
+      };
     });
     const report = vi.spyOn(api, "reportSandbox").mockReturnValue(pending);
     api.connectors = [
@@ -41,7 +132,7 @@ describe("the connector host's supervisor", () => {
       await until(() => starts("rss").length === 1);
       expect(report).toHaveBeenCalledOnce();
       await supervisor.stop();
-      expect(report.mock.calls[0]?.[3]?.aborted).toBe(true);
+      expect(report.mock.calls[0]?.[4]?.aborted).toBe(true);
     } finally {
       finish?.();
     }
@@ -65,7 +156,7 @@ describe("the connector host's supervisor", () => {
       expect(identity.mock.calls[0]?.[0]).toBe("cached-test-token");
       expect(api.sandboxReports).toEqual(
         ownId === "replacement"
-          ? [{ plugin: "rss", keyId: "replacement", mode: "off" }]
+          ? [{ plugin: "rss", keyId: "replacement", mode: "off", sequence: 1 }]
           : [],
       );
     },
@@ -110,7 +201,7 @@ describe("the connector host's supervisor", () => {
       permissionFlags(realpathSync(home.codeFile("rss", code.sha256))),
     );
     expect(api.sandboxReports).toEqual([
-      { plugin: "rss", keyId: "id-1", mode: "off" },
+      { plugin: "rss", keyId: "id-1", mode: "off", sequence: 1 },
     ]);
     await step();
     expect(api.sandboxReports).toHaveLength(1);
@@ -120,6 +211,7 @@ describe("the connector host's supervisor", () => {
     await poll();
     await poll();
     expect(api.sandboxReports).toHaveLength(3);
+    expect(api.sandboxReports.map((r) => r.sequence)).toEqual([1, 1, 1]);
     expect(
       lines.filter((line) =>
         line.includes("could not report its sandbox mode"),
@@ -144,7 +236,7 @@ describe("the connector host's supervisor", () => {
     api.connectors = [];
     await poll();
     expect(api.sandboxReports).toEqual([
-      { plugin: "rss", keyId: "id-1", mode: "off" },
+      { plugin: "rss", keyId: "id-1", mode: "off", sequence: 1 },
     ]);
     api.connectors = [entry];
     await poll();
@@ -152,6 +244,7 @@ describe("the connector host's supervisor", () => {
       plugin: "rss",
       keyId: "id-2",
       mode: "off",
+      sequence: 1,
     });
   });
   it("mints a key it holds as mode 600 and starts the connector on it, with the key in no argument, log line or status", async () => {

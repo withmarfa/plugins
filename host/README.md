@@ -105,8 +105,7 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
 - `status.json`: what `status` prints, mode 600, present only while `run` is
   going.
 - `connectors/<plugin>/key`: each connector's key, mode 600.
-- `connectors/<plugin>/minted`: the version of the connector that its key was
-  minted for.
+- `connectors/<plugin>/minted` holds the version the key was minted for and the last reserved launch sequence.
 - `connectors/<plugin>/code/<sha256>.mjs`: each connector's code.
 - `logs/host.log` and `logs/<plugin>.log`: each capped at 4 MiB, with one
   older file kept.
@@ -149,7 +148,9 @@ address, including services on the same machine. The connector cannot
 signal another process or read the owner's other files. The sandbox blocks
 outside Unix sockets except those the macOS system resolver needs. When the sandbox cannot start, the host sets `MARFA_SANDBOX=off` and the connector continues under the same Node limits.
 
-The assigned host reports its sandbox mode to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration to see the report. A later sandboxed start clears the warning. When the connector runs in fallback, `marfa-connector-host status` shows it running and prints the same warning.
+The assigned host reports each start to Marfa. Run `marfa plugins status <plugin>` before registration or `marfa connectors get <id>` after registration. Marfa describes the last start it heard about. For a fallback start it says "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied." A later sandboxed start clears the warning.
+
+On the machine running the connector, `marfa-connector-host status` reports the current process. When it runs in fallback, it prints the following message.
 
 "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits."
 

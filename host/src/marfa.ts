@@ -129,8 +129,9 @@ export interface HostApi {
     plugin: string,
     keyId: string,
     mode: Mode,
+    sequence: number,
     signal?: AbortSignal,
-  ): Promise<void>;
+  ): Promise<"accepted" | "conflict">;
   /** Registers with the connector's own key, as the kit does, and reports
    *  one failed run. */
   reportStartFailure(failure: StartFailure): Promise<void>;
@@ -184,15 +185,19 @@ export function hostApi(
       if (!answer.ok) throw new Error(answer.reason);
       return answer.data.id;
     },
-    async reportSandbox(plugin, keyId, mode, signal) {
+    async reportSandbox(plugin, keyId, mode, sequence, signal) {
       const answer = await call(() =>
         host.PUT("/connector-hosts/self/connectors/{plugin}/sandbox", {
           params: { path: { plugin } },
-          body: { key_id: keyId, mode },
+          body: { key_id: keyId, mode, start_sequence: sequence },
           signal: timeout(signal),
         }),
       );
-      if (!answer.ok) throw new Error(answer.reason);
+      if (!answer.ok) {
+        if (answer.status === 409 && answer.reason === "409 conflict")
+          return "conflict";
+        throw new Error(answer.reason);
+      }
       if (
         answer.data.mode !== mode ||
         (mode === "on"
@@ -201,6 +206,7 @@ export function hostApi(
       ) {
         throw new Error("Marfa did not acknowledge the reported sandbox mode");
       }
+      return "accepted";
     },
     async reportStartFailure(failed) {
       const connector = createClient({

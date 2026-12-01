@@ -79,7 +79,7 @@ export class Home {
     return join(this.connector(plugin), "key");
   }
 
-  /** The version the key on disk was minted for. */
+  /** The key's plugin version and the last durably reserved launch sequence. */
   minted(plugin: string): string {
     return join(this.connector(plugin), "minted");
   }

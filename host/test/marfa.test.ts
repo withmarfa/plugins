@@ -137,19 +137,19 @@ describe("the connector host's calls to Marfa", () => {
     const { send, sent } = recorder(
       marfaAnswer(200, { mode: "on", warning: null }),
       marfaAnswer(200, { mode: "off", warning: "fallback" }),
-      marfaAnswer(409, { code: "key_changed" }),
+      marfaAnswer(409, { code: "conflict" }),
     );
     const api = hostApi("https://marfa.example.com", "host-token", send);
-    await api.reportSandbox("rss", "key-2", "on");
-    await expect(api.reportSandbox("rss", "key-2", "on")).rejects.toThrow();
-    await expect(api.reportSandbox("rss", "old-key", "off")).rejects.toThrow(
-      "409",
+    await api.reportSandbox("rss", "key-2", "on", 7);
+    await expect(api.reportSandbox("rss", "key-2", "on", 7)).rejects.toThrow();
+    await expect(api.reportSandbox("rss", "old-key", "off", 6)).resolves.toBe(
+      "conflict",
     );
     expect(sent[0]).toEqual({
       method: "PUT",
       url: "https://marfa.example.com/connector-hosts/self/connectors/rss/sandbox",
       auth: "Bearer host-token",
-      body: { key_id: "key-2", mode: "on" },
+      body: { key_id: "key-2", mode: "on", start_sequence: 7 },
     });
   });
 

@@ -1,6 +1,9 @@
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { installPlugin, type InstallOptions } from "./install.js";
 
+export const reportedSandboxWarning =
+  "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied.";
+
 /** The key that holds `connectors.manage`, by the address of the server it
  *  belongs to: the owner's reach, which makes the host and sets settings. */
 const managers = new Map<string, MarfaClient>();

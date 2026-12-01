@@ -155,6 +155,7 @@ export function assigned(
     registration_id: null,
     key_minted: false,
     key_id: null,
+    sandbox_start_sequence: 0,
     paused: false,
     run_requested_at: null,
     ...over,
@@ -173,6 +174,7 @@ export class ScriptedApi implements HostApi {
     plugin: string;
     keyId: string;
     mode: "on" | "off";
+    sequence: number;
   }[] = [];
   sandboxRefused = false;
   polls = 0;
@@ -206,13 +208,14 @@ export class ScriptedApi implements HostApi {
     plugin: string,
     keyId: string,
     mode: "on" | "off",
+    sequence: number,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<"accepted" | "conflict"> {
     signal?.throwIfAborted();
-    this.sandboxReports.push({ plugin, keyId, mode });
+    this.sandboxReports.push({ plugin, keyId, mode, sequence });
     return this.sandboxRefused
       ? Promise.reject(new Error("503 unavailable"))
-      : Promise.resolve();
+      : Promise.resolve("accepted");
   }
 
   reportStartFailure(failure: StartFailure): Promise<void> {
@@ -241,10 +244,11 @@ export class FakeClock {
 /** A supervisor over a fresh folder, running real processes. */
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
-  mode?: "off",
+  mode?: "on" | "off",
+  previous?: { home: Home; api: ScriptedApi },
 ) {
-  const home = new Home(scratch());
-  const api = new ScriptedApi();
+  const home = previous?.home ?? new Home(scratch());
+  const api = previous?.api ?? new ScriptedApi();
   const server = new CodeServer();
   const clock = new FakeClock();
   const lines: string[] = [];

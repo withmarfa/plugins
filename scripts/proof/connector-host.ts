@@ -20,7 +20,7 @@ import {
 import { runMarfa } from "../release/plugins.ts";
 import { check } from "./check.js";
 import { rowsOf } from "./connector.js";
-import { setSettings } from "./host.js";
+import { reportedSandboxWarning, setSettings } from "./host.js";
 import { installerKeyAt, installPlugin } from "./install.js";
 import { serveFeeds } from "./rss.js";
 
@@ -328,7 +328,7 @@ export async function proveConnectorHost(
     const updates = await running.command(["updates", "off"]);
     if (updates.code !== 0) throw new Error(updates.stderr);
     await check(
-      "connector-host: when the probe cannot start, the archived host runs RSS and both status and the registration show the warning",
+      "connector-host: when the probe cannot start, the archived host runs RSS and local status shows fallback and the registration describes the reported start",
       async () => {
         running.start({ TMPDIR: join(work, "absent") });
         try {
@@ -351,12 +351,15 @@ export async function proveConnectorHost(
           const result = await runMarfa(["connectors", "get", id], {
             env: owner,
           });
-          if (result.code !== 0 || !result.stdout.includes(sandboxWarning)) {
+          if (
+            result.code !== 0 ||
+            !result.stdout.includes(reportedSandboxWarning)
+          ) {
             throw new Error(
               `registration did not show the warning: ${result.stderr || result.stdout}`,
             );
           }
-          return "RSS reported a successful run; host status and marfa connectors get show the same warning";
+          return "RSS reported a successful run; host status describes the running process and marfa connectors get describes its last reported start";
         } finally {
           await running.stop();
         }

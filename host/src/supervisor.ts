@@ -8,10 +8,16 @@ import {
   type Spawn,
 } from "./child.js";
 import { CodeRefused, type CodeStore } from "./code.js";
-import { readIfThere, writeSecret, writeWhole } from "./files.js";
+import { readIfThere, writeSecret } from "./files.js";
 import { safePluginName, type Home } from "./home.js";
 import type { Log } from "./log.js";
 import type { Assigned, Code, HostApi } from "./marfa.js";
+import {
+  readMintRecord,
+  reserveStart,
+  writeMintRecord,
+  type MintRecord,
+} from "./start-sequence.js";
 import type { ConnectorSandbox, Mode } from "./sandbox.js";
 
 const second = 1000;
@@ -130,12 +136,14 @@ interface Slot {
   sandboxReport?: {
     keyId: string | null;
     mode: Mode;
+    sequence: number;
     credential: string;
     verified: boolean;
-    acknowledged: boolean;
+    settled: boolean;
     pending?: AbortController;
     attemptedAt?: number;
   };
+  reservationFailed?: boolean;
   /** When the poll that gave `entry` was answered. */
   seenAt: number;
   removed: boolean;
@@ -426,7 +434,7 @@ export class Supervisor {
     const report = slot.sandboxReport;
     if (
       !report?.keyId ||
-      report.acknowledged ||
+      report.settled ||
       report.pending ||
       report.attemptedAt === slot.seenAt
     )
@@ -454,9 +462,10 @@ export class Supervisor {
         slot.plugin,
         report.keyId,
         report.mode,
+        report.sequence,
         signal,
       );
-      if (!signal.aborted) report.acknowledged = true;
+      if (!signal.aborted) report.settled = true;
     } catch (error) {
       if (first && !signal.aborted)
         this.log(
@@ -675,13 +684,35 @@ export class Supervisor {
     const home = this.options.home;
     let keyId = entry.key_id;
     let key = readIfThere(home.key(plugin));
-    const mintedFor = readIfThere(home.minted(plugin));
+    const marker = home.minted(plugin);
+    let record: MintRecord | undefined;
+    let storageAvailable = true;
+    const storageFailure = (error: unknown): void => {
+      storageAvailable = false;
+      if (!slot.reservationFailed)
+        this.log(
+          `${plugin}: could not record its launch sequence (${error instanceof Error ? error.message : String(error)})`,
+        );
+      slot.reservationFailed = true;
+    };
+    try {
+      record = readMintRecord(marker);
+      // A lost version marker already calls for a fresh key. Confirm the
+      // replacement can be kept before revoking a cached credential.
+      if ((!record || record.version === null) && key !== undefined) {
+        record = { version: null, start_sequence: 0 };
+        writeMintRecord(marker, record);
+      }
+    } catch (error) {
+      storageFailure(error);
+    }
+    const mintedFor = record?.version;
     const cause =
       key === undefined
         ? "it held none"
         : slot.mintFor3
           ? "Marfa or the kit refused the last one"
-          : mintedFor !== entry.version
+          : storageAvailable && mintedFor !== entry.version
             ? `version ${entry.version} replaces ${mintedFor ?? "an unknown version"}`
             : undefined;
     if (cause !== undefined) {
@@ -706,7 +737,16 @@ export class Supervisor {
       key = minted.key;
       keyId = minted.keyId;
       writeSecret(home.key(plugin), key);
-      writeWhole(home.minted(plugin), entry.version);
+      if (storageAvailable) {
+        try {
+          writeMintRecord(marker, {
+            version: entry.version,
+            start_sequence: record?.start_sequence ?? 0,
+          });
+        } catch (error) {
+          storageFailure(error);
+        }
+      }
       slot.mintedFor3 = slot.mintFor3;
       slot.mintFor3 = false;
       this.log(`${plugin}: minted its key, since ${cause}`);
@@ -715,6 +755,27 @@ export class Supervisor {
     if (cancelled() || key === undefined) return;
     const mode = await this.options.sandbox?.mode();
     if (cancelled()) return;
+    slot.sandboxReport?.pending?.abort();
+    delete slot.sandboxReport;
+    let sequence: number | undefined;
+    if (mode && storageAvailable) {
+      try {
+        const latest = slot.entry;
+        const observed =
+          cause !== undefined && latest.key_id !== keyId
+            ? 0
+            : latest.sandbox_start_sequence;
+        sequence = reserveStart(
+          marker,
+          entry.version,
+          record?.start_sequence ?? 0,
+          observed,
+        );
+        slot.reservationFailed = false;
+      } catch (error) {
+        storageFailure(error);
+      }
+    }
     const child = this.options.spawn(
       plugin,
       file,
@@ -738,22 +799,15 @@ export class Supervisor {
     void child.exited.then((exit) => {
       this.exited(slot, running, exit);
     });
-    if (mode) {
-      const previous = slot.sandboxReport;
-      if (
-        previous?.keyId !== keyId ||
-        previous.mode !== mode ||
-        previous.credential !== key
-      ) {
-        previous?.pending?.abort();
-        slot.sandboxReport = {
-          keyId,
-          mode,
-          credential: key,
-          verified: cause !== undefined,
-          acknowledged: false,
-        };
-      }
+    if (mode && sequence !== undefined) {
+      slot.sandboxReport = {
+        keyId,
+        mode,
+        sequence,
+        credential: key,
+        verified: cause !== undefined,
+        settled: false,
+      };
       if (slot.entry === entry || slot.entry.key_id === keyId)
         void this.reportSandbox(slot);
     }

@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { hostApi } from "@withmarfa/connector-host/marfa";
-import { sandboxWarning } from "@withmarfa/connector-host/sandbox";
 import { check } from "./check.js";
 import { runMarfa } from "../release/plugins.ts";
-import { connectorKey, hostKeyAt, managerKeyAt } from "./host.js";
+import {
+  connectorKey,
+  hostKeyAt,
+  managerKeyAt,
+  reportedSandboxWarning,
+} from "./host.js";
 
 const plugin = "rss";
 const pluginPath = { path: { name: plugin } };
-const fallback = { mode: "off", warning: sandboxWarning };
+const fallback = { mode: "off", warning: reportedSandboxWarning };
 const sandboxed = { mode: "on", warning: null };
 
 export async function proveSandbox(
@@ -37,7 +41,7 @@ export async function proveSandbox(
         key.id,
       );
       assert.equal((await inspect()).host_sandbox, null);
-      await host.reportSandbox(plugin, key.id, "off");
+      await host.reportSandbox(plugin, key.id, "off", 1);
       const detail = await inspect();
       assert.equal(detail.registration, null);
       assert.deepEqual(detail.host_sandbox, fallback);
@@ -46,7 +50,7 @@ export async function proveSandbox(
       });
       assert.equal(cli.code, 0, cli.stderr);
       assert.ok(
-        cli.stdout.includes(sandboxWarning),
+        cli.stdout.includes(reportedSandboxWarning),
         "plugin status must print the warning before registration",
       );
       return "the owner sees the warning and the connector still has no registration";
@@ -99,7 +103,7 @@ export async function proveSandbox(
         assert.ok(before.includes(cursor));
         assert.deepEqual((await detail()).host_sandbox, fallback);
         for (const mode of ["on", "off"] as const) {
-          await host.reportSandbox(plugin, key.id, mode);
+          await host.reportSandbox(plugin, key.id, mode, mode === "on" ? 2 : 3);
           assert.equal(await read(), before);
           assert.deepEqual(
             (await detail()).host_sandbox,
@@ -115,7 +119,7 @@ export async function proveSandbox(
       async () => {
         const [cleared] = await Promise.all([
           manager.DELETE("/connectors/{id}/state", { params }),
-          host.reportSandbox(plugin, key.id, "on"),
+          host.reportSandbox(plugin, key.id, "on", 4),
         ]);
         assert.ok(cleared.data, JSON.stringify(cleared.error));
         const state = JSON.parse(await read()) as {
@@ -124,6 +128,18 @@ export async function proveSandbox(
         };
         assert.deepEqual(state.state, {});
         assert.deepEqual(state.problems, {});
+        assert.equal(
+          await host.reportSandbox(plugin, key.id, "off", 1),
+          "conflict",
+        );
+        assert.equal(
+          await host.reportSandbox(plugin, key.id, "off", 4),
+          "conflict",
+        );
+        assert.equal(
+          await host.reportSandbox(plugin, key.id, "on", 4),
+          "accepted",
+        );
         assert.deepEqual((await detail()).host_sandbox, sandboxed);
         return "the cursor and problems stay cleared; the owner sees the new mode";
       },
@@ -140,10 +156,13 @@ export async function proveSandbox(
       const fresh = await host.mint(plugin);
       assert.ok(fresh.kind === "ok");
       assert.notEqual(fresh.keyId, key.id);
+      const signal = AbortSignal.timeout(5000);
+      await assert.rejects(host.connectorKeyId(key.key, signal), /401/);
+      assert.equal(await host.connectorKeyId(fresh.key, signal), fresh.keyId);
       assert.equal((await inspect()).host_sandbox, null);
-      await assert.rejects(host.reportSandbox(plugin, key.id, "off"));
+      await assert.rejects(host.reportSandbox(plugin, key.id, "off", 5));
       assert.equal((await inspect()).host_sandbox, null);
-      await host.reportSandbox(plugin, fresh.keyId, "on");
+      await host.reportSandbox(plugin, fresh.keyId, "on", 1);
       assert.deepEqual((await inspect()).host_sandbox, sandboxed);
       return "only the report carrying the replacement key ID is visible";
     },
