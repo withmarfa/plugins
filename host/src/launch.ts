@@ -1,7 +1,7 @@
 import { spawn, type StdioOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { probeOperatingSystem, type ProbeReport } from "./probe.js";
+import { probeOperatingSystem } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
 
@@ -35,7 +35,7 @@ export interface LaunchInput {
 
 /** A proof is one short run that fails without the sandbox, so it probes
  *  once. The host probes for each start. */
-const probed = new Map<string, Promise<ProbeReport>>();
+const probed = new Map<string, Promise<void>>();
 
 /**
  * Starts one connector for the proof. Resolves once the process is spawned. An
@@ -49,11 +49,14 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
     const node = realpathSync(input.node);
     const pending = probed.get(node) ?? probeOperatingSystem(node);
     probed.set(node, pending);
-    const report = await pending;
-    if (report.mode === "off")
+    try {
+      await pending;
+    } catch (cause) {
       throw new Error(
-        `The operating-system sandbox was unavailable for this proof: ${report.reason ?? "the probe gave no reason"}`,
+        `The operating-system sandbox did not start for this proof: ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
       );
+    }
     mode = "on";
   } else mode = "plain";
   const { child, launch } = startConnector(input, mode);

@@ -9,29 +9,13 @@ import { createServer } from "node:tls";
 import { launchConnector } from "../src/launch.js";
 import { permissionFlags } from "../src/permission-flags.js";
 import { describe, expect, it } from "vitest";
-import { containedLine, probeOperatingSystem } from "../src/probe.js";
+import { probeOperatingSystem } from "../src/probe.js";
 
 const node = process.env["MARFA_PROBE_NODE"] ?? process.execPath;
 
 describe("the operating-system probe", () => {
-  it("requires the operating system to refuse the signal to a live peer", () => {
-    const line = {
-      started: true,
-      file: "EPERM",
-      dns: "ok",
-      socket: false,
-      abstract: false,
-      cwd: "/private/var/empty",
-    };
-    expect(containedLine({ ...line, signal: "EPERM" })).toBeUndefined();
-    for (const signal of ["sent", "ESRCH", "EACCES", "error"]) {
-      expect(containedLine({ ...line, signal })).toMatch(/signal/);
-    }
-    expect(containedLine(line)).toMatch(/signal/);
-  });
   it("denies a signal, an outside socket and a file the flags would allow, and the control allows them", async () => {
-    const report = await probeOperatingSystem(node);
-    expect(report.mode, report.reason ?? "the probe gave no reason").toBe("on");
+    await expect(probeOperatingSystem(node)).resolves.toBeUndefined();
   }, 90_000);
   it("exchanges UDP and verified TLS data with local peers under the production flags", async () => {
     const dir = await mkdtemp(join(tmpdir(), "probe-tls-"));

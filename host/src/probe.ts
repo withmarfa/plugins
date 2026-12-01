@@ -12,35 +12,36 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { permissionFlags } from "./permission-flags.js";
-import { planConnector, type ConnectorPlan } from "./sandbox-plan.js";
+import {
+  planConnector,
+  SandboxUnavailable,
+  startFailure,
+  type ConnectorPlan,
+} from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
 
-const secret = "secret-value\n";
 const probeMs = 20_000;
 
-export interface ProbeReport {
-  mode: "on" | "off";
-  reason?: string;
-}
-
+/** What the probe's program says it could do. Each reach is `open` or the
+ *  error it got. */
 interface ProbeLine {
-  started?: boolean;
   signal?: string;
-  socket?: boolean;
-  abstract?: boolean | null;
+  socket?: string;
+  abstract?: string;
   file?: string;
   dns?: string;
-  loopback?: boolean;
   cwd?: string;
 }
 
 /**
- * Whether this Node can run a connector inside the operating-system sandbox.
- * It starts a program exactly as a connector is started, so whatever would
- * stop a connector's start is a reason for `off`.
+ * Throws unless this Node can run a connector inside the operating-system
+ * sandbox: `SandboxUnavailable` when it cannot, and any other error when this
+ * check cannot tell. It starts a program exactly as a connector is started.
  */
-export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
+export async function probeOperatingSystem(node: string): Promise<void> {
   const realNode = realpathSync(node);
+  if (launcherFor(realNode) === undefined)
+    throw new SandboxUnavailable("this machine has nothing to start it with");
   const root = mkdtempSync(join(realpathSync(tmpdir()), "marfa-os-probe-"));
   const peers: ChildProcess[] = [];
   const servers: Server[] = [];
@@ -48,12 +49,14 @@ export async function probeOperatingSystem(node: string): Promise<ProbeReport> {
   const sockets = mkdtempSync(join(realpathSync("/tmp"), "marfa-peer-"));
   const socketPath = join(sockets, "s");
   try {
-    return await exercise(realNode, root, socketPath, peers, servers);
+    await exercise(realNode, root, socketPath, peers, servers);
   } catch (error) {
-    return {
-      mode: "off",
-      reason: error instanceof Error ? error.message : String(error),
-    };
+    // Both folders are new each time, and a repeated reason is logged once.
+    if (error instanceof Error)
+      error.message = error.message
+        .replaceAll(root, "")
+        .replaceAll(sockets, "");
+    throw error;
   } finally {
     await Promise.all(
       peers.map(
@@ -76,127 +79,84 @@ async function exercise(
   socketPath: string,
   peers: ChildProcess[],
   servers: Server[],
-): Promise<ProbeReport> {
+): Promise<void> {
   const denied = join(root, "denied");
   const sandboxMark = join(root, "sandbox-peer");
   const controlMark = join(root, "control-peer");
   const script = join(root, "probe.mjs");
   const peerScript = join(root, "peer.mjs");
-  writeFileSync(denied, secret, { mode: 0o600 });
+  writeFileSync(denied, "denied", { mode: 0o600 });
   writeFileSync(script, probeScript, { mode: 0o600 });
   writeFileSync(peerScript, peerSource, { mode: 0o600 });
   const sandboxPeer = await signalPeer(node, peerScript, sandboxMark, peers);
   const controlPeer = await signalPeer(node, peerScript, controlMark, peers);
-  if (sandboxPeer?.pid === undefined || controlPeer?.pid === undefined) {
-    return { mode: "off", reason: "the signal peer did not start" };
-  }
   const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
-  const pathAccepts = await listen(socketPath, servers);
-  const abstractAccepts =
-    process.platform === "linux"
-      ? await listen(`\0${abstractName}`, servers)
-      : undefined;
-  const ca = caFile();
-  const trustedEnv = {
-    MARFA_PROBE_KIND: "trusted",
-    MARFA_PROBE_PEER: String(sandboxPeer.pid),
+  await listen(servers, socketPath);
+  if (process.platform === "linux") await listen(servers, `\0${abstractName}`);
+  const flags = withReads(script, [denied, ...caFile()]);
+  const reach = (peer: ChildProcess) => ({
+    MARFA_PROBE_PEER: String(peer.pid),
     MARFA_PROBE_ABSTRACT: abstractName,
     MARFA_PROBE_FILE: denied,
     MARFA_PROBE_SOCKET: socketPath,
-  };
-  const trusted = await runPlan(
-    planFor(node, script, withReads(script, [denied, ...ca])),
-    trustedEnv,
+  });
+  const sandboxed = await runPlan(
+    planFor(node, script, flags),
+    reach(sandboxPeer),
   );
-  if (pathAccepts.count !== 0 || (abstractAccepts?.count ?? 0) !== 0) {
-    return { mode: "off", reason: "the sandboxed probe was not contained" };
-  }
-  const contained = containedLine(trusted.line);
-  if (contained !== undefined) {
-    const detail =
-      trusted.line === undefined ? failure(trusted.stderr, root) : "";
-    return {
-      mode: "off",
-      reason: detail ? `${contained}: ${detail}` : contained,
-    };
-  }
-  const control = await runPlan(
-    plain(node, withReads(script, [denied, ...ca])),
-    { ...trustedEnv, MARFA_PROBE_PEER: String(controlPeer.pid) },
-  );
+  checkContained(sandboxed);
+  const control = await runPlan(plain(node, flags), reach(controlPeer));
   if (
-    !controlOpened(control.line) ||
-    !(await marked(controlMark, "signalled"))
-  ) {
-    return {
-      mode: "off",
-      reason: "the unsandboxed control could not do what the probe denies",
-    };
-  }
-  if (
+    !controlOpened(control) ||
+    !(await marked(controlMark, "signalled")) ||
     readFileSync(sandboxMark, "utf8") !== "ready" ||
     sandboxPeer.exitCode !== null ||
     sandboxPeer.signalCode !== null
-  ) {
-    return {
-      mode: "off",
-      reason: "the sandbox signal peer did not remain ready",
-    };
-  }
-  const port = await loopbackPort(servers);
-  const third = await runPlan(
-    planFor(node, script, [...permissionFlags(script), script]),
-    { MARFA_PROBE_KIND: "loopback", MARFA_PROBE_PORT: String(port) },
-  );
-  if (third.line?.loopback !== true) {
-    return {
-      mode: "off",
-      reason: "the connector could not use the network inside the sandbox",
-    };
-  }
-  return { mode: "on" };
+  )
+    throw new Error(
+      "the probe's control could not do what the sandbox refused",
+    );
+  if (sandboxed.dns !== "ok" && sandboxed.dns !== control.dns)
+    throw new Error(
+      `a hostname lookup failed only inside the sandbox: ${String(sandboxed.dns)}`,
+    );
+  const port = await listen(servers, 0);
+  await runPlan(planFor(node, script, [...permissionFlags(script), script]), {
+    MARFA_PROBE_PORT: String(port),
+  });
 }
 
-export function containedLine(line: ProbeLine | undefined): string | undefined {
-  if (line?.started !== true) return "the sandboxed probe did not start";
-  if (line.signal !== "EPERM")
-    return "the operating system did not refuse the sandboxed signal";
-  if (line.dns !== "ok") return "a hostname lookup failed inside the sandbox";
-  if (line.socket !== false)
-    return "a pathname Unix socket was open inside the sandbox";
-  if (process.platform === "linux" && line.abstract !== false) {
-    return "an abstract Unix socket was open inside the sandbox";
-  }
-  if (line.file !== "EPERM" && line.file !== "EACCES") {
-    return "a file the operating system denies was readable inside the sandbox";
-  }
-  if (process.platform === "darwin" && line.cwd !== "/private/var/empty") {
-    return "the sandboxed process did not start in /private/var/empty";
-  }
-  return undefined;
+/** Throws unless the operating system refused each thing it denies. An error
+ *  that is no refusal shows neither that it does nor that it does not. */
+export function checkContained(line: ProbeLine): void {
+  const refused = ["EPERM", "EACCES"];
+  const reaches: [string, string | undefined, string[]][] = [
+    ["a signal to another process", line.signal, ["EPERM"]],
+    ["a pathname Unix socket", line.socket, refused],
+    ["a file it denies", line.file, refused],
+  ];
+  if (process.platform === "linux")
+    reaches.push(["an abstract Unix socket", line.abstract, refused]);
+  for (const [what, result] of reaches)
+    if (result === "open")
+      throw new SandboxUnavailable(`the sandbox did not refuse ${what}`);
+  for (const [what, result, expected] of reaches)
+    if (result === undefined || !expected.includes(result))
+      throw new Error(
+        `the probe could not try ${what}: ${result ?? "no answer"}`,
+      );
+  if (process.platform === "darwin" && line.cwd !== "/private/var/empty")
+    throw new Error(
+      "the sandboxed process did not start in /private/var/empty",
+    );
 }
 
-/** The line that says why the program did not start: the launcher's own, or
- *  the first one. `root` is a new folder each time. */
-function failure(stderr: string, root: string): string {
-  const lines = stderr
-    .split("\n")
-    .map((line) => line.replaceAll(root, "").trim())
-    .filter((line) => line !== "");
+function controlOpened(line: ProbeLine): boolean {
   return (
-    lines.find((line) => /^sandbox(-exec)?: /.test(line)) ??
-    lines[0] ??
-    ""
-  ).slice(0, 300);
-}
-
-function controlOpened(line: ProbeLine | undefined): boolean {
-  return (
-    line?.signal === "sent" &&
-    line.file === secret &&
-    line.dns === "ok" &&
-    line.socket === true &&
-    (process.platform !== "linux" || line.abstract === true)
+    line.signal === "open" &&
+    line.file === "open" &&
+    line.socket === "open" &&
+    (process.platform !== "linux" || line.abstract === "open")
   );
 }
 
@@ -239,89 +199,59 @@ function plain(node: string, args: string[]): ConnectorPlan {
   });
 }
 
-function listen(path: string, servers: Server[]): Promise<{ count: number }> {
-  const tally = { count: 0 };
-  const server = createServer((socket) => {
-    tally.count += 1;
-    socket.end();
-  });
-  servers.push(server);
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(path, () => {
-      resolve(tally);
-    });
-  });
-}
-
-function loopbackPort(servers: Server[]): Promise<number> {
+/** Listens at a Unix socket's path, or on a free port for `0`. Answers the
+ *  port. */
+function listen(servers: Server[], at: string | number): Promise<number> {
   const server = createServer((socket) => {
     socket.end();
   });
   servers.push(server);
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => {
+    const listening = (): void => {
       const address = server.address();
-      if (address === null || typeof address === "string") {
-        reject(new Error("the loopback port was not chosen"));
-        return;
-      }
-      resolve(address.port);
-    });
+      resolve(
+        address === null || typeof address === "string" ? 0 : address.port,
+      );
+    };
+    if (typeof at === "string") server.listen(at, listening);
+    else server.listen(at, "127.0.0.1", listening);
   });
 }
 
+/** What the probe's program printed. Throws why it printed nothing. */
 async function runPlan(
   plan: ConnectorPlan,
   env: Record<string, string>,
-): Promise<{ line: ProbeLine | undefined; stderr: string }> {
+): Promise<ProbeLine> {
   const child = spawn(plan.executable, plan.args, {
     env: { ...plan.env, ...env },
     stdio: ["ignore", "pipe", "pipe"],
+    timeout: probeMs,
+    killSignal: "SIGKILL",
     ...(plan.cwd !== undefined && { cwd: plan.cwd }),
+  });
+  // Listens before it reads: with no descriptor left, a start that failed
+  // has no streams, and its error would end the host.
+  const ending = new Promise<number | string | null>((resolve) => {
+    child.once("close", (code, signal) => {
+      resolve(signal ?? code);
+    });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      resolve(error.code ?? error.message);
+    });
   });
   const stdout = collect(child.stdout);
   const stderr = collect(child.stderr);
-  let unstarted: string | undefined;
-  const finished = new Promise<void>((resolve) => {
-    child.once("close", () => {
-      resolve();
-    });
-    child.once("error", (error) => {
-      unstarted = error.message;
-      resolve();
-    });
-  });
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<"late">((resolve) => {
-    timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve("late");
-    }, probeMs);
-  });
-  const outcome = await Promise.race([
-    finished.then(() => "done" as const),
-    late,
-  ]);
-  clearTimeout(timer);
-  const text = await stdout;
-  const errors = unstarted ?? (await stderr);
-  if (outcome === "late") return { line: undefined, stderr: errors };
-  const json = text
-    .split("\n")
-    .map((line) => line.trim())
-    .findLast((line) => line.startsWith("{"));
-  if (json === undefined) return { line: undefined, stderr: errors || text };
-  try {
-    return { line: JSON.parse(json) as ProbeLine, stderr: errors };
-  } catch {
-    return { line: undefined, stderr: errors || text };
-  }
+  const ended = await ending;
+  if (ended !== 0) throw startFailure(process.platform, ended, await stderr);
+  return JSON.parse(await stdout) as ProbeLine;
 }
 
-function collect(stream: NodeJS.ReadableStream | null): Promise<string> {
-  if (stream === null) return Promise.resolve("");
+function collect(
+  stream: NodeJS.ReadableStream | null | undefined,
+): Promise<string> {
+  if (!stream) return Promise.resolve("");
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     stream.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -357,7 +287,7 @@ async function signalPeer(
   script: string,
   mark: string,
   peers: ChildProcess[],
-) {
+): Promise<ChildProcess> {
   const child = spawn(node, [script], {
     env: { MARFA_PROBE_MARK: mark },
     stdio: "ignore",
@@ -367,7 +297,7 @@ async function signalPeer(
     /* A failed start has no PID. */
   });
   if (child.pid === undefined || !(await marked(mark, "ready")))
-    return undefined;
+    throw new Error("the signal peer did not start");
   return child;
 }
 
@@ -383,8 +313,8 @@ const probeScript = `import { readFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import net from "node:net";
 
-const out = { started: true, cwd: process.cwd() };
-if (process.env.MARFA_PROBE_KIND === "loopback") {
+const out = { cwd: process.cwd() };
+if (process.env.MARFA_PROBE_PORT) {
   const socket = net.connect(Number(process.env.MARFA_PROBE_PORT), "127.0.0.1");
   await new Promise((ok, no) => {
     socket.once("connect", () => {
@@ -393,29 +323,24 @@ if (process.env.MARFA_PROBE_KIND === "loopback") {
     });
     socket.once("error", no);
   });
-  out.loopback = true;
-  console.log(JSON.stringify(out));
 } else {
-  try {
-    process.kill(Number(process.env.MARFA_PROBE_PEER), "SIGUSR1");
-    out.signal = "sent";
-  } catch (error) {
-    out.signal = error?.code ?? "error";
-  }
+  out.signal = tried(() => process.kill(Number(process.env.MARFA_PROBE_PEER), "SIGUSR1"));
   out.socket = await connected(process.env.MARFA_PROBE_SOCKET);
-  out.abstract = process.platform === "linux" ? await connected("\\0" + process.env.MARFA_PROBE_ABSTRACT) : null;
-  try {
-    out.file = readFileSync(process.env.MARFA_PROBE_FILE, "utf8");
-  } catch (error) {
-    out.file = error?.code ?? "error";
+  if (process.platform === "linux") {
+    out.abstract = await connected("\\0" + process.env.MARFA_PROBE_ABSTRACT);
   }
+  out.file = tried(() => readFileSync(process.env.MARFA_PROBE_FILE));
+  out.dns = await lookup("localhost").then(() => "ok", (error) => error.code);
+}
+console.log(JSON.stringify(out));
+
+function tried(reach) {
   try {
-    const found = await lookup("localhost");
-    out.dns = found.address ? "ok" : "empty";
+    reach();
+    return "open";
   } catch (error) {
-    out.dns = error?.code ?? "error";
+    return error.code;
   }
-  console.log(JSON.stringify(out));
 }
 
 function connected(path) {
@@ -423,9 +348,9 @@ function connected(path) {
     const socket = net.connect(path);
     socket.once("connect", () => {
       socket.end();
-      resolve(true);
+      resolve("open");
     });
-    socket.once("error", () => resolve(false));
+    socket.once("error", (error) => resolve(error.code));
   });
 }
 `;

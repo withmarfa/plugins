@@ -261,6 +261,45 @@ describe("the connector host's supervisor", () => {
     });
   });
 
+  it("starts nothing while the host cannot check the sandbox, and waits longer each time, even when the owner asks for a run", async () => {
+    let decisions = 0;
+    const host = supervised(undefined, () => {
+      decisions += 1;
+      return Promise.resolve({ mode: decisions < 4 ? "unknown" : "on" });
+    });
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      host.server.serve("rss", connectorCode()),
+      { run_requested_at: "2026-11-23T09:00:00Z" },
+    );
+    host.api.connectors = [entry];
+    await host.step();
+    expect(decisions).toBe(1);
+    for (const [tried, wait] of [5000, 10_000, 20_000].entries()) {
+      expect(host.spawned("rss")).toBe(0);
+      expect(host.supervisor.status().connectors[0]).toMatchObject({
+        state: "stopped",
+        detail: "the host could not check the operating-system sandbox",
+      });
+      host.clock.advance(wait - 1);
+      await host.step();
+      expect(decisions).toBe(tried + 1);
+      host.clock.advance(1);
+      await host.step();
+      expect(decisions).toBe(tried + 2);
+    }
+    await until(() => host.starts("rss").length === 1);
+    expect(host.api.keys).toHaveLength(1);
+    expect(
+      host.lines.filter((line) => line.includes("not started")),
+    ).toHaveLength(3);
+    host.api.connectors = [{ ...entry, key_id: "id-1", key_minted: true }];
+    await host.poll();
+    await until(() => host.api.sandboxReports.length === 1);
+    expect(host.api.sandboxReports[0]?.mode).toBe("on");
+  });
+
   it("runs each start as its own decision says, and never decides from an exit", async () => {
     const modes = ["off", "on", "on"] as const;
     let decisions = 0;

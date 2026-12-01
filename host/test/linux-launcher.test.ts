@@ -70,24 +70,34 @@ console.log(JSON.stringify({
     });
   }, 30_000);
 
-  it("decides off, with its reason, when a start would stop, and on once it would not", async () => {
+  it("decides off only for what the launcher says no connector caused, and on once it works", async () => {
     const lines: string[] = [];
     const sandbox = new ConnectorSandbox(node, (line) => lines.push(line));
-    const refusal = "/etc/nsswitch.conf uses wins for hosts";
-    standIn(`echo 'sandbox: ${refusal}' >&2; exit 1`);
-    expect((await sandbox.decide()).mode).toBe("off");
+    const mode = async () => (await sandbox.decide()).mode;
+    standIn(`echo 'sandbox: the hosts line uses wins' >&2; exit 69`);
+    expect(await mode()).toBe("off");
+    standIn(`echo 'sandbox: could not open x' >&2; exit 1`);
+    expect(await mode()).toBe("unknown");
     // Its inputs are listed, and the start itself is what stops.
-    standIn(
-      `[ "$1" = --inputs ] && exit 0\necho 'sandbox: no ruleset' >&2; exit 1`,
-    );
-    expect((await sandbox.decide()).mode).toBe("off");
+    const start = (script: string): void => {
+      standIn(`[ "$1" = --inputs ] && exit 0\n${script}`);
+    };
+    start(`echo 'sandbox: no ruleset' >&2; exit 69`);
+    expect(await mode()).toBe("off");
+    start(`echo 'sandbox: no memory' >&2; exit 1`);
+    expect(await mode()).toBe("unknown");
+    start("kill -9 $$");
+    expect(await mode()).toBe("unknown");
     process.env["MARFA_SANDBOX_BIN"] = launcher;
     const decision = await sandbox.decide();
     expect(decision.mode, lines.join("\n")).toBe("on");
     expect(decision.inputs?.taken).not.toBe("");
     expect(lines).toEqual([
-      expect.stringContaining(refusal),
+      expect.stringContaining("uses wins"),
+      expect.stringContaining("could not open x"),
       expect.stringContaining("no ruleset"),
+      expect.stringContaining("no memory"),
+      expect.stringContaining("SIGKILL"),
       "connectors start in the operating-system sandbox again",
     ]);
   }, 90_000);

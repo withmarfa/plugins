@@ -171,9 +171,11 @@ this computer's network addresses and routes. With `mymachines`, a connector
 can't look up a container's name, and other names still work. The sandbox
 can't start with any other service that's installed.
 
-The host checks that the sandbox works before each start. When it can't
-start, the connector runs under the same Node limits, and the host's log says
-why. The next start checks again.
+The host checks that the sandbox works before each start. When this computer
+can't run it, the connector runs under the same Node limits, and the host's
+log says why. When the host can't tell, for example because no port or memory
+is free, it doesn't start the connector. It logs why and checks again after
+5 seconds, then waits longer each time, up to 5 minutes.
 
 On Linux, a running connector can't read a system file that replaced one its
 sandbox was given, such as a new `/etc/resolv.conf` when you change networks.

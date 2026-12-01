@@ -49,6 +49,11 @@ const longestCodeRetryMs = 60 * minute;
  *  looks before the host takes it as sleep or a clock that was set. */
 const jumpMs = 30 * second;
 
+/** The first wait before the host checks the sandbox again when it could not
+ *  tell whether it works, which doubles up to five minutes. */
+const uncheckedRetryMs = 5 * second;
+const longestUncheckedRetryMs = 5 * minute;
+
 /** How long after its start a connector is not signalled: until the kit
  *  listens for the wake signal, the signal ends the process. A run asked for
  *  then waits, and is signalled once this is over. */
@@ -179,6 +184,10 @@ interface Slot {
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
+  /** How many times in a row the host could not check the sandbox, so did
+   *  not start it, and when it checks again. */
+  unchecked: number;
+  uncheckedUntil?: number | undefined;
   /** The version whose missing code the log already named. */
   noCodeVersion?: string | undefined;
   /** A non-zero exit not yet weighed against `registration_id`. */
@@ -351,6 +360,7 @@ export class Supervisor {
           mintFor3: false,
           mintedFor3: false,
           codeFailures: 0,
+          unchecked: 0,
           busy: false,
           again: false,
           work: Promise.resolve(),
@@ -575,6 +585,7 @@ export class Supervisor {
     }
     if (slot.restartAt !== undefined && now < slot.restartAt) return;
     if (slot.codeRetryAt !== undefined && now < slot.codeRetryAt) return;
+    if (slot.uncheckedUntil !== undefined && now < slot.uncheckedUntil) return;
     const file = await this.fetchCode(slot, code);
     if (file === undefined) return;
     await this.start(slot, file, code, request);
@@ -789,8 +800,23 @@ export class Supervisor {
     const cancelled = (): boolean => this.stopping || slot.removed;
     if (cancelled() || key === undefined) return;
     const decision = await this.options.sandbox?.decide();
-    const mode = decision?.mode;
     if (cancelled()) return;
+    const mode = decision?.mode;
+    if (mode === "unknown") {
+      slot.unchecked += 1;
+      const wait = doubling(
+        uncheckedRetryMs,
+        longestUncheckedRetryMs,
+        slot.unchecked,
+      );
+      slot.uncheckedUntil = this.now() + wait;
+      this.log(
+        `${plugin}: not started, since the host could not check the operating-system sandbox; trying again in ${duration(wait)}`,
+      );
+      return;
+    }
+    slot.unchecked = 0;
+    slot.uncheckedUntil = undefined;
     slot.sandboxReport?.pending?.abort();
     delete slot.sandboxReport;
     let sequence: number | undefined;
@@ -1060,6 +1086,11 @@ export class Supervisor {
           );
         if (slot.codeError !== undefined)
           return stopped(slot.codeError, slot.codeRetryAt);
+        if (slot.uncheckedUntil !== undefined)
+          return stopped(
+            "the host could not check the operating-system sandbox",
+            slot.uncheckedUntil,
+          );
         if (slot.restartAt !== undefined)
           return stopped("waiting to start again", slot.restartAt);
         return stopped("starting");

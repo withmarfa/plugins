@@ -15,14 +15,42 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(io::stderr(), "sandbox: {error}");
-            ExitCode::from(1)
+        Err(failure) => {
+            let _ = writeln!(io::stderr(), "sandbox: {}", failure.message);
+            ExitCode::from(if failure.unavailable { UNAVAILABLE } else { 1 })
         }
     }
 }
 
-fn run() -> Result<(), String> {
+/// The exit code that tells the host to run connectors without the sandbox.
+const UNAVAILABLE: u8 = 69;
+
+#[derive(Debug, PartialEq)]
+struct Failure {
+    /// This machine cannot start the sandbox, and no connector can be why.
+    unavailable: bool,
+    message: String,
+}
+
+impl Failure {
+    fn unavailable(message: String) -> Self {
+        Self {
+            unavailable: true,
+            message,
+        }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            unavailable: false,
+            message,
+        }
+    }
+}
+
+fn run() -> Result<(), Failure> {
     #[cfg(target_os = "linux")]
     {
         linux::run()
@@ -30,7 +58,7 @@ fn run() -> Result<(), String> {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = env::args_os();
-        Err("this launcher runs on Linux".to_string())
+        Err("this launcher runs on Linux".to_string().into())
     }
 }
 
@@ -103,7 +131,24 @@ mod linux {
         _pad: u32,
     }
 
-    pub fn run() -> Result<(), String> {
+    impl Failure {
+        /// What a refused Landlock or seccomp call says. Only these errors
+        /// mean the kernel lacks or forbids it. A connector can bring about
+        /// others, such as `ENOMEM`, or `ENOTSUPP` when its sockets hold the
+        /// memory the kernel keeps for filters.
+        fn of(what: &str, error: io::Error) -> Self {
+            let unavailable = matches!(
+                error.raw_os_error(),
+                Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
+            );
+            Self {
+                unavailable,
+                message: format!("{what}: {error}"),
+            }
+        }
+    }
+
+    pub fn run() -> Result<(), Failure> {
         let mut args = env::args_os().skip(1);
         let first = args.next().ok_or_else(usage)?;
         if first == "--abi" && args.next().is_none() {
@@ -113,24 +158,26 @@ mod linux {
         if first == "--inputs" {
             let node = PathBuf::from(args.next().ok_or_else(usage)?);
             if args.next().is_some() {
-                return Err(usage());
+                return Err(usage().into());
             }
-            return print_inputs(&Inputs::find(&node, landlock_abi()?)?);
+            return Ok(print_inputs(&Inputs::find(&node, landlock_abi()?)?)?);
         }
         let node = PathBuf::from(&first);
         let code = PathBuf::from(args.next().ok_or_else(usage)?);
         let dash = args.next().ok_or_else(usage)?;
         if dash != "--" {
-            return Err(usage());
+            return Err(usage().into());
         }
         let argv: Vec<OsString> = args.collect();
         if argv.is_empty() {
-            return Err(usage());
+            return Err(usage().into());
         }
 
         let abi = landlock_abi()?;
         if abi < 3 {
-            return Err("Landlock cannot restrict file truncation on this kernel".to_string());
+            return Err(Failure::unavailable(
+                "Landlock cannot restrict file truncation on this kernel".to_string(),
+            ));
         }
         let inputs = Inputs::find(&node, abi)?;
         let mut ruleset = Ruleset::create(abi)?;
@@ -158,21 +205,21 @@ mod linux {
         ruleset.restrict()?;
         let pid = unsafe { libc::getpid() };
         if pid <= 0 {
-            return Err("this process has no pid".to_string());
+            return Err("this process has no pid".to_string().into());
         }
         let sockets = Sockets {
             unix: abi >= UNIX_ABI,
             route: inputs.resolver.route,
         };
         install_filter(pid as u32, sockets)?;
-        exec_argv(&argv)
+        Ok(exec_argv(&argv)?)
     }
 
     fn usage() -> String {
         "usage: sandbox <node> <code> -- <argv>... | --abi | --inputs <node>".to_string()
     }
 
-    fn landlock_abi() -> Result<i32, String> {
+    fn landlock_abi() -> Result<i32, Failure> {
         let abi = unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
@@ -182,7 +229,8 @@ mod linux {
             )
         };
         if abi < 0 {
-            return Err("landlock is not available".to_string());
+            let error = io::Error::last_os_error();
+            return Err(Failure::of("landlock is not available", error));
         }
         Ok(abi as i32)
     }
@@ -194,7 +242,7 @@ mod linux {
     }
 
     impl Inputs {
-        fn find(node: &Path, abi: i32) -> Result<Self, String> {
+        fn find(node: &Path, abi: i32) -> Result<Self, Failure> {
             // glibc also takes its defaults, `files` and `dns`, when it
             // cannot read this file.
             let nsswitch = std::fs::read(NSSWITCH).unwrap_or_default();
@@ -235,7 +283,7 @@ mod linux {
     /// The services glibc may ask for a hostname, in the order first named.
     /// The answer a service gives decides whether the next is asked, so each
     /// one has to work.
-    fn host_services(nsswitch: &str) -> Result<Vec<String>, String> {
+    fn host_services(nsswitch: &str) -> Result<Vec<String>, Failure> {
         let mut found: Vec<String> = Vec::new();
         for line in nsswitch.lines() {
             let line = line.split('#').next().unwrap_or("");
@@ -258,7 +306,9 @@ mod linux {
             for name in names.split_whitespace() {
                 let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
                 if !name.chars().all(plain) {
-                    return Err(format!("could not read the hosts line in {NSSWITCH}"));
+                    return Err(Failure::unavailable(format!(
+                        "could not read the hosts line in {NSSWITCH}"
+                    )));
                 }
                 if !found.iter().any(|service| service == name) {
                     found.push(name.to_string());
@@ -290,7 +340,7 @@ mod linux {
             services: &[String],
             installed: impl Fn(&str) -> bool,
             abi: i32,
-        ) -> Result<Self, String> {
+        ) -> Result<Self, Failure> {
             let mut plan = Self::default();
             for service in services {
                 let name = service.as_str();
@@ -316,16 +366,16 @@ mod linux {
                         Some(AVAHI)
                     }
                     _ => {
-                        return Err(format!(
+                        return Err(Failure::unavailable(format!(
                             "{NSSWITCH} uses {name} for hosts, which the sandbox cannot allow"
-                        ));
+                        )));
                     }
                 };
                 let Some(socket) = socket else { continue };
                 if abi < UNIX_ABI {
-                    return Err(format!(
+                    return Err(Failure::unavailable(format!(
                         "{NSSWITCH} uses {name} for hosts, and this kernel cannot allow only its Unix socket"
-                    ));
+                    )));
                 }
                 if !plan.sockets.contains(&socket) {
                     plan.sockets.push(socket);
@@ -374,7 +424,7 @@ mod linux {
     }
 
     impl Ruleset {
-        fn create(abi: i32) -> Result<Self, String> {
+        fn create(abi: i32) -> Result<Self, Failure> {
             let mut handled: u64 = (1 << 13) - 1;
             if abi >= 2 {
                 handled |= 1 << 13;
@@ -407,7 +457,8 @@ mod linux {
                 )
             };
             if fd < 0 {
-                return Err("could not create the landlock ruleset".to_string());
+                let error = io::Error::last_os_error();
+                return Err(Failure::of("could not create the landlock ruleset", error));
             }
             Ok(Self {
                 fd: fd as i32,
@@ -444,7 +495,7 @@ mod linux {
             Ok(())
         }
 
-        fn restrict(self) -> Result<(), String> {
+        fn restrict(self) -> Result<(), Failure> {
             // Landlock rejects a thread that can still gain privileges.
             let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
             let refused = if set != 0 {
@@ -467,11 +518,12 @@ mod linux {
             }
             unsafe { libc::close(self.fd) };
             if let Some(error) = refused {
-                return Err(format!("could not refuse new privileges: {error}"));
+                return Err(Failure::of("could not refuse new privileges", error));
             }
             if let Some(error) = restrict_error {
-                return Err(format!(
-                    "could not restrict this process with landlock: {error}"
+                return Err(Failure::of(
+                    "could not restrict this process with landlock",
+                    error,
                 ));
             }
             Ok(())
@@ -505,7 +557,7 @@ mod linux {
         route: bool,
     }
 
-    fn install_filter(pid: u32, sockets: Sockets) -> Result<(), String> {
+    fn install_filter(pid: u32, sockets: Sockets) -> Result<(), Failure> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
         // Use the same refusal for an unsupported architecture as for an unknown syscall.
@@ -541,15 +593,16 @@ mod linux {
         program.extend(priority_block(libc::SYS_getpriority, pid));
         program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
         if program.len() > 4096 {
-            return Err("the seccomp filter is too long".to_string());
+            return Err("the seccomp filter is too long".to_string().into());
         }
         apply(program.as_mut_slice())
     }
 
-    fn apply(program: &mut [libc::sock_filter]) -> Result<(), String> {
+    fn apply(program: &mut [libc::sock_filter]) -> Result<(), Failure> {
         let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
         if set != 0 {
-            return Err("could not refuse new privileges".to_string());
+            let error = io::Error::last_os_error();
+            return Err(Failure::of("could not refuse new privileges", error));
         }
         let mut filter = libc::sock_fprog {
             len: program.len() as u16,
@@ -564,7 +617,8 @@ mod linux {
             )
         };
         if installed != 0 {
-            return Err("could not install the seccomp filter".to_string());
+            let error = io::Error::last_os_error();
+            return Err(Failure::of("could not install the seccomp filter", error));
         }
         Ok(())
     }
@@ -883,7 +937,10 @@ mod linux {
                 );
             }
             for nsswitch in ["hosts: files dns \\", "hosts: ../evil", "hosts: a:b"] {
-                assert!(host_services(nsswitch).is_err(), "{nsswitch}");
+                assert!(
+                    host_services(nsswitch).unwrap_err().unavailable,
+                    "{nsswitch}"
+                );
             }
         }
 
@@ -913,17 +970,45 @@ mod linux {
         fn a_lookup_the_sandbox_cannot_allow_stops_the_start() {
             let plan = |services: &str, abi: i32| Resolver::plan(&names(services), |_| true, abi);
             for service in ["resolve", "mdns4_minimal", "mdns4"] {
-                let error = plan(service, 8).unwrap_err();
+                let Failure {
+                    unavailable,
+                    message,
+                } = plan(service, 8).unwrap_err();
+                assert!(unavailable);
                 assert!(
-                    error.contains(service) && error.contains("kernel"),
-                    "{error}"
+                    message.contains(service) && message.contains("kernel"),
+                    "{message}"
                 );
                 assert!(plan(service, 9).is_ok());
             }
-            assert!(plan("files wins dns", 9).unwrap_err().contains("wins"));
+            let wins = plan("files wins dns", 9).unwrap_err();
+            assert!(wins.unavailable && wins.message.contains("wins"));
             // glibc skips these too, since no module of theirs is installed.
             let absent = Resolver::plan(&names("files wins mymachines resolve dns"), |_| false, 3);
             assert_eq!(absent, Ok(Resolver::default()));
+        }
+
+        #[test]
+        fn only_what_no_connector_can_cause_makes_the_sandbox_unavailable() {
+            // The kernel's own ENOTSUPP: no memory is left for filters, and
+            // a connector's sockets can hold it.
+            const ENOTSUPP: i32 = 524;
+            for (error, unavailable) in [
+                (libc::ENOSYS, true),
+                (libc::EOPNOTSUPP, true),
+                (libc::EINVAL, true),
+                (libc::EPERM, true),
+                (libc::EAGAIN, false),
+                (libc::EMFILE, false),
+                (libc::ENFILE, false),
+                (libc::ENOMEM, false),
+                (libc::ENOSPC, false),
+                (ENOTSUPP, false),
+            ] {
+                let failure = Failure::of("x", io::Error::from_raw_os_error(error));
+                assert_eq!(failure.unavailable, unavailable, "{error}");
+            }
+            assert!(!Failure::from("could not open x".to_string()).unavailable);
         }
 
         /// Runs `body` in a disposable process and answers its wait status.

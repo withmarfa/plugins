@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { promisify } from "node:util";
 import { launcherFor } from "./sandbox-paths.js";
+import { startFailure } from "./sandbox-plan.js";
 
 /** The files a sandboxed start was given, as they were then and are now. */
 export interface Inputs {
@@ -43,9 +44,15 @@ export async function inputPaths(node: string): Promise<string[]> {
     });
     return stdout.split("\n").filter((path) => path !== "");
   } catch (error) {
-    const said = (error as { stderr?: unknown }).stderr;
-    throw typeof said === "string" && said.trim() !== ""
-      ? new Error(said.trim())
-      : error;
+    const failed = error as {
+      code?: number | string | null;
+      signal?: string | null;
+      stderr?: string;
+    };
+    throw startFailure(
+      process.platform,
+      failed.signal ?? failed.code ?? null,
+      failed.stderr ?? "",
+    );
   }
 }
