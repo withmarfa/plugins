@@ -7,10 +7,14 @@ import {
   launchConnector,
   type Launched,
 } from "@withmarfa/connector-host/launch";
-import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleProof } from "./bundle-proof.js";
 import { check } from "./check.js";
-import { hostMintedKey, registration, rowsOf } from "./connector.js";
+import {
+  bundleArguments,
+  hostMintedKey,
+  registration,
+  rowsOf,
+} from "./connector.js";
 import { installerKeyAt } from "./install.js";
 import { runMarfa } from "../release/plugins.ts";
 
@@ -81,15 +85,10 @@ async function startRunning(
   bundle: string,
   notes: string,
 ): Promise<Running> {
-  const major = Number(process.versions.node.split(".")[0] ?? "");
-  const args =
-    major >= 25
-      ? [...permissionFlags(bundle), bundle, "--every", "1h"]
-      : [bundle, "--every", "1h"];
   const launched = await launchConnector({
     node: process.execPath,
     file: bundle,
-    args,
+    args: bundleArguments(bundle, ["--every", "1h"]),
     env: {
       ...(process.env["PATH"] !== undefined && { PATH: process.env["PATH"] }),
       MARFA_API_URL: url,

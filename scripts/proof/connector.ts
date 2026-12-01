@@ -24,6 +24,20 @@ import {
 const root = resolve(import.meta.dirname, "../../..");
 
 /**
+ * The arguments that run a bundle as its host does. Node has had the
+ * `--allow-net` the permission flags need from version 25, so an older Node
+ * runs the bundle without them, and outside the sandbox.
+ */
+export function bundleArguments(
+  bundle: string,
+  args: readonly string[],
+  node = process.versions.node,
+): string[] {
+  const major = Number(node.split(".")[0]);
+  return [...(major >= 25 ? permissionFlags(bundle) : []), bundle, ...args];
+}
+
+/**
  * The arguments `node` is started with for the connector built at `entry`.
  * The connector runs from its `dist/` as built; when `PROOF_BUNDLES` names a
  * folder of bundles (`scripts/bundle-connectors.ts`), a connector of the
@@ -32,8 +46,7 @@ const root = resolve(import.meta.dirname, "../../..");
  * connector of the proof's own always runs as built.
  */
 export function startOf(entry: string, args: readonly string[]): string[] {
-  if (entry.endsWith(".connector.mjs"))
-    return [...permissionFlags(entry), entry, ...args];
+  if (entry.endsWith(".connector.mjs")) return bundleArguments(entry, args);
   const bundles = process.env["PROOF_BUNDLES"];
   const own = /^([a-z0-9-]+)\/dist\/main\.js$/.exec(
     relative(join(root, "connectors"), entry),
