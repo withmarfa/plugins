@@ -583,7 +583,8 @@ describe("each job reads its answer", () => {
     );
     expect(proof?.env).toEqual({
       PROOF_BUNDLES: "${{ runner.temp }}/bundles",
-      MARFA_SANDBOX_BIN: "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
+      MARFA_SANDBOX_BIN:
+        "${{ runner.temp }}/cargo/x86_64-unknown-linux-musl/release/sandbox",
     });
   });
 
