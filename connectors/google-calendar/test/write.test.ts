@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // The built kit, the same one the connector imports, so the errors it throws
 // are the classes the run checks for.
 import { mark } from "../../../kit/src/agreement.js";
@@ -680,6 +680,47 @@ describe("an edit made in Marfa", () => {
     expect(server.byId(one.id).properties["etag"]).toBe(
       calendar.event(me, "e1")?.["etag"],
     );
+  });
+
+  it("reaches Google within a look, which succeeds and keeps no read progress", async () => {
+    const one = await read();
+    const built = connector({
+      endpoints: { ...google.endpoints, api: calendar.url },
+    });
+    const exit = start(
+      built,
+      harness.runtime(["--every", "1h", "--look-every", "5s"], {
+        ...clientSettings,
+        google_refresh_token: freshToken(),
+        google_calendar_read_only_calendars: holidays,
+      }),
+    );
+    await harness.clock.sleeping(5000);
+    const progress = (): unknown =>
+      server.states.get("google-calendar")?.["state"];
+    const before = JSON.stringify(progress());
+    const runs = server.runs.length;
+    // Something new at Google, so a saved token would differ.
+    calendar.put(
+      me,
+      timed("e2", "Later", "2026-11-03T12:00:00Z", "2026-11-03T13:00:00Z"),
+    );
+
+    server.edit(one.id, { title: "Long lunch" });
+    await harness.clock.wake(5000);
+    // A failed run waits for the schedule instead of looking again, so what
+    // is awaited is the report.
+    await vi.waitFor(() => {
+      expect(server.runs.at(runs)?.outcome).toBeDefined();
+    }, 10_000);
+
+    expect(harness.lastRun(), JSON.stringify(harness.lastRun())).toMatchObject({
+      outcome: "succeeded",
+    });
+    expect(calendar.event(me, "e1")?.["summary"]).toBe("Long lunch");
+    expect(JSON.stringify(progress())).toBe(before);
+    harness.stop();
+    expect(await exit).toBe(0);
   });
 
   it("sends a description written in Markdown as the HTML Google shows, and settles on what Google holds", async () => {

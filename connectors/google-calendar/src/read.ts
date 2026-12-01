@@ -210,6 +210,9 @@ async function save(
   title: string,
   next: Progress | undefined,
 ): Promise<void> {
+  // A run a change in Marfa started keeps no progress: only a run on the
+  // schedule may move the sync token.
+  if (context.hints !== undefined) return;
   const acknowledged = progressOf(scoped.state.get("calendars"));
   if (next === undefined) Reflect.deleteProperty(acknowledged, id);
   else acknowledged[id] = next;
@@ -433,6 +436,12 @@ async function syncCalendar(
     const parts = splitLink(link);
     if (parts?.calendarId !== calendar.id) continue;
     lookups.add(parts.eventId);
+  }
+  // A run a change in Marfa started names the events it waits to send, and
+  // the kit sends only what this run read, so each is read from Google.
+  for (const link of context.hints?.get(eventType) ?? []) {
+    const parts = splitLink(link);
+    if (parts?.calendarId === calendar.id) lookups.add(parts.eventId);
   }
   const refused = new Set<string>();
   for (const id of lookups) {
