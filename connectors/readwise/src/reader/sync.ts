@@ -873,13 +873,15 @@ export async function sync(
    * progress: the kit refuses it, and the scheduled run lists Reader whole.
    */
   const lookup = async (): Promise<void> => {
+    // Reading a highlight's export identity needs the export client, which
+    // only the scheduled run's preparation hands over, and that saves.
+    identities.useClient(exportClient);
     for (const [type, keys] of context.hints ?? []) {
       if (!["readwise.source", "readwise.highlight"].includes(type)) continue;
       for (const key of keys) {
-        const id = idFromKey(config.account, key);
         let document: ReaderDocument | undefined;
         try {
-          document = await get(id);
+          document = await get(idFromKey(config.account, key));
         } catch (error) {
           contain(error, key);
           continue;
@@ -891,7 +893,7 @@ export async function sync(
           );
           continue;
         }
-        if (!(await importDocuments([document]))) return;
+        await importDocuments([document]);
       }
     }
   };
@@ -914,11 +916,6 @@ export async function sync(
     else await pausePictures(pictureScope.state);
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
-    if (hinted) {
-      context.log.unreached({ prefixes: ["readwise:"] });
-      context.log.condition("readwise:reader-rate-limit", error.message);
-      return;
-    }
     const acknowledged = progress(
       scope.state.get("listing"),
       config.account,

@@ -435,6 +435,10 @@ export class ReaderIdentities {
     }
     this.enriched.set(key, properties);
   }
+  /** Reads export evidence without preparing or saving anything. */
+  useClient(client: ExportClient): void {
+    this.client = client;
+  }
   async prepare(
     client: ExportClient,
     maxPages: number,

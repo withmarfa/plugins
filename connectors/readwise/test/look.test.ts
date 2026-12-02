@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 // The built kit, the same one the connector imports, so a run with hints
 // refuses a checkpoint as it does for an owner.
 import { start } from "../../../kit/dist/main.js";
+import { defaultLookMs } from "../../../kit/dist/schedule.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
@@ -12,16 +13,21 @@ let harness: Harness;
 // How often a connector that carries changes back looks between runs, which
 // the host leaves at the kit default: `--look-every` is refused here, since the
 // check reads the settings' defaults and Reader is off by default.
-const look = 10_000;
+const look = defaultLookMs;
 let vendor: Awaited<ReturnType<typeof readwiseVendor>>;
+// Reader's request budget is kept per token for the whole process, so each
+// test holds a token of its own.
+let token = "";
+let tokens = 0;
 
 beforeEach(async () => {
+  token = `reader-fixture-token-${String(++tokens)}`;
   server = await new ScriptedServer("readwise", {
     types: ["readwise.source", "readwise.highlight", "readwise.file"],
     edges: ["excerpt-of", "references", "attached-to"],
   }).start();
   harness = new Harness(server);
-  vendor = await readwiseVendor();
+  vendor = await readwiseVendor({ token });
   // One document saved in Reader, with one highlight, as both the export and
   // Reader list it.
   vendor.sources.push({
@@ -56,7 +62,7 @@ afterEach(async () => {
 
 const settings = () => ({
   readwise_account: "primary",
-  readwise_access_token: "reader-fixture-token",
+  readwise_access_token: token,
   readwise_api_url: `${vendor.base}/v2/`,
   readwise_reader_api_url: `${vendor.base}/v3/`,
   readwise_reader: true,
@@ -143,4 +149,28 @@ it("sends an edit made in Marfa within a look, which succeeds and keeps no read 
     harness.lines.join("\n"),
   ).toBe(0);
   expect(imported()).toBe(true);
+});
+
+it("sends a Reader highlight's note and tags within a look", async () => {
+  await adopted();
+  const progress = (): string =>
+    JSON.stringify(server.states.get("readwise")?.["state"]);
+  let before = "";
+
+  await looked(() => {
+    before = progress();
+    server.edit(server.row("primary:highlight:11").id, {
+      note: "Marfa note",
+      tags: ["marfa"],
+    });
+  });
+
+  expect(vendor.writes).toEqual([
+    {
+      method: "PATCH",
+      path: "/v3/update/hi-1/",
+      body: { notes: "Marfa note", tags: ["marfa"] },
+    },
+  ]);
+  expect(progress()).toBe(before);
 });
