@@ -97,6 +97,9 @@ function fixture(size: number) {
       state: {
         get: (key) => structuredClone(kept.get(key)),
         checkpoint: (key, value) => {
+          // As the kit refuses it on a run a change in Marfa started.
+          if (context.hints !== undefined)
+            throw new Error("checkpoint requires an active full vendor read");
           kept.set(key, structuredClone(value));
           return Promise.resolve({ committed: true });
         },
@@ -465,7 +468,13 @@ it("refreshes only managed identities and their known notes from a validated lis
 
 async function readerPendingFixture(size: number) {
   const f = fixture(size);
-  let hints: ReaderContext["hints"] = new Map();
+  // Reader lists nothing, so a run retries what is pending and works the
+  // queue, and what it reads of a document is a lookup.
+  const listed = f.reader.page.bind(f.reader);
+  f.reader.page = (query) =>
+    query?.id
+      ? listed(query)
+      : Promise.resolve({ count: 0, nextPageCursor: null, results: [] });
   const context: ReaderContext = {
     ...f.context,
     env: {
@@ -475,9 +484,6 @@ async function readerPendingFixture(size: number) {
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
       readwise_content_max_bytes: 268435456,
-    },
-    get hints() {
-      return hints;
     },
     pendingOutbound: () => [],
     inspect: async (type, query) => {
@@ -520,9 +526,6 @@ async function readerPendingFixture(size: number) {
     pending,
     accounted,
     listing: state,
-    setHints: (value: ReaderContext["hints"]) => {
-      hints = value;
-    },
   };
 }
 
@@ -591,36 +594,12 @@ it.each([false, true])(
         "preservation"
       ],
     ).toBe("accounted");
-    expect(f.listing.get("listing")).not.toHaveProperty("completed");
     unavailable = false;
     await f.run();
     expect(f.pending()).toEqual([]);
     expect(f.accounted()).toHaveLength(140);
   },
 );
-
-it("retains unattempted Reader hints after the content queue fills", async () => {
-  const f = await readerPendingFixture(140);
-  await f.listing.checkpoint("listing", {
-    ...(f.listing.get("listing") as Record<string, unknown>),
-    pending: [],
-  });
-  f.setHints(
-    new Map([
-      [
-        "readwise.source",
-        new Set(f.documents.map((row) => `sample:reader-document:${row.id}`)),
-      ],
-    ]),
-  );
-  await f.run();
-  expect(f.pending()).toHaveLength(12);
-  expect(f.pending()).toContain("0139");
-  f.setHints(new Map());
-  for (let at = 0; at < 24; at++) await f.run();
-  expect(f.pending()).toEqual([]);
-  expect(f.accounted()).toHaveLength(140);
-});
 
 it("checkpoints an accepted Reader refusal before a later refusal fills the queue", async () => {
   const f = await readerPendingFixture(3);

@@ -33,8 +33,11 @@ export interface ReaderFixtureSource {
 }
 /** With `incremental`, a listing that names `updatedAfter` leaves out what
  *  was last updated before it, as Readwise's does; a source or document
- *  without `updated_at` is always listed. */
-export async function readwiseVendor({ incremental = false } = {}) {
+ *  without `updated_at` is always listed. `token` is the one it accepts. */
+export async function readwiseVendor({
+  incremental = false,
+  token = "reader-fixture-token",
+} = {}) {
   const documents = new Map<string, ReaderFixtureDocument>();
   const sources: ReaderFixtureSource[] = [];
   const writes: {
@@ -48,7 +51,7 @@ export async function readwiseVendor({ incremental = false } = {}) {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://fixture.invalid");
       requests.push(`${request.method ?? ""} ${url.pathname}${url.search}`);
-      if (request.headers.authorization !== "Token reader-fixture-token") {
+      if (request.headers.authorization !== `Token ${token}`) {
         response.writeHead(401).end();
         return;
       }

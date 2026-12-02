@@ -240,6 +240,7 @@ export async function sync(
   } = {},
 ): Promise<void> {
   const config = parseConfig(context.env);
+  const hinted = context.hints !== undefined;
   const waiting = heldRows(
     context.pendingOutbound(),
     config.reader && !config.inboundOnly,
@@ -580,19 +581,23 @@ export async function sync(
         );
       }
     }
-    if (pending.size > 1000)
-      throw new Error(
-        "Reader pending metadata queue is full; page progress is retained",
-      );
-    if (!(await content.enqueue(queueScope.state, jobs))) {
-      context.log.condition(
-        "readwise:reader-content-backlog",
-        "Reader listing is paused until bounded content work has room",
-      );
-      return false;
+    // A run a change in Marfa started saves no progress: it sends the edit
+    // over the rows it read, and the scheduled run queues their content.
+    if (!hinted) {
+      if (pending.size > 1000)
+        throw new Error(
+          "Reader pending metadata queue is full; page progress is retained",
+        );
+      if (!(await content.enqueue(queueScope.state, jobs))) {
+        context.log.condition(
+          "readwise:reader-content-backlog",
+          "Reader listing is paused until bounded content work has room",
+        );
+        return false;
+      }
+      if (setting !== "addresses")
+        await admitPictures(pictureScope.state, jobs, context.log);
     }
-    if (setting !== "addresses")
-      await admitPictures(pictureScope.state, jobs, context.log);
     for (const { type, entry } of entries) {
       await scope.upsert(type, [entry]);
       // Reader's archive is Marfa's archived state. Highlights and pictures
@@ -600,7 +605,7 @@ export async function sync(
       if (type === sourceType.id && readerArchived(entry.properties))
         await scope.archive(type, [String(entry.properties["canonical_key"])]);
     }
-    saved.pending = [...pending];
+    if (!hinted) saved.pending = [...pending];
     return true;
   };
   const reconcile = async (): Promise<void> => {
@@ -735,46 +740,6 @@ export async function sync(
       await checkpoint(scope, saved);
     }
     await checkpoint(scope, saved);
-    if (context.hints !== undefined) {
-      const retain = (id: string): void => {
-        if (saved.pending.includes(id)) return;
-        if (saved.pending.length >= 1000)
-          throw new Error(
-            "Reader pending metadata queue is full; hints remain pending",
-          );
-        saved.pending.push(id);
-      };
-      const hinted = [...context.hints].flatMap(([type, keys]) =>
-        ["readwise.source", "readwise.highlight"].includes(type)
-          ? [...keys].map((key) => ({
-              key,
-              id: idFromKey(config.account, key),
-            }))
-          : [],
-      );
-      for (const { id } of hinted) retain(id);
-      await checkpoint(scope, saved);
-      for (const { key, id } of hinted) {
-        let document: ReaderDocument | undefined;
-        try {
-          document = await get(id);
-        } catch (error) {
-          contain(error, key);
-          continue;
-        }
-        if (document === undefined) {
-          context.log.condition(
-            `readwise:reader-retry:${key}`,
-            "Reader retry did not return a document; identity is retained",
-          );
-          continue;
-        }
-        if (!(await importDocuments([document]))) return;
-        await checkpoint(scope, saved);
-      }
-      await content.drain(context, reader, queueScope.state);
-      return;
-    }
     if (saved.walk === undefined) {
       const full =
         saved.completed === undefined ||
@@ -902,11 +867,45 @@ export async function sync(
       "Reader listing has more pages; the next run resumes its saved cursor",
     );
   };
+  /**
+   * A run a change in Marfa started reads each Reader document the kit named,
+   * so the kit can send what changed over what Reader holds, and saves no
+   * progress: the kit refuses it, and the scheduled run lists Reader whole.
+   */
+  const lookup = async (): Promise<void> => {
+    // Reading a highlight's export identity needs the export client, which
+    // only the scheduled run's preparation hands over, and that saves.
+    identities.useClient(exportClient);
+    for (const [type, keys] of context.hints ?? []) {
+      if (!["readwise.source", "readwise.highlight"].includes(type)) continue;
+      for (const key of keys) {
+        let document: ReaderDocument | undefined;
+        try {
+          document = await get(idFromKey(config.account, key));
+        } catch (error) {
+          contain(error, key);
+          continue;
+        }
+        if (document === undefined) {
+          context.log.condition(
+            `readwise:reader-retry:${key}`,
+            "Reader did not return a document for this row, so a change waits for the next scheduled run",
+          );
+          continue;
+        }
+        await importDocuments([document]);
+      }
+    }
+  };
   try {
+    if (hinted) {
+      await lookup();
+      return;
+    }
     await list();
     // Picture work has its own queue and limits, after the listing and
-    // content work, and leaves a run that a hint started to that hint.
-    if (setting !== "addresses" && context.hints === undefined)
+    // content work.
+    if (setting !== "addresses")
       await drainPictures(context, reader, pictureScope.state, {
         setting,
         account: config.account,
@@ -914,7 +913,7 @@ export async function sync(
         now,
         ...options.pictures,
       });
-    else if (setting === "addresses") await pausePictures(pictureScope.state);
+    else await pausePictures(pictureScope.state);
   } catch (error) {
     if (!(error instanceof RateLimited)) throw error;
     const acknowledged = progress(
