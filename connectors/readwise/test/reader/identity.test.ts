@@ -1562,6 +1562,19 @@ function claiming(row: Item): OutboundIntent {
   };
 }
 
+it("holds a pending claim without saving it within a run a change in Marfa started", async () => {
+  const f = fixture();
+  const row = createdRow("trashed");
+  f.rows.push(row);
+  Object.assign(f.context, {
+    pendingOutbound: () => [claiming(row)],
+    hints: new Map(),
+  });
+  const identities = await f.load();
+  expect(f.saved.get("claims")).toBeUndefined();
+  expect(await identities.resolve(claimed)).toMatchObject({ purged: true });
+});
+
 it("keeps a pending claim and leaves the claimed document out of the import", async () => {
   const f = fixture();
   const row = createdRow("trashed");

@@ -20,7 +20,8 @@ import { ProgressNotSaved } from "../held.js";
 export type IdentityContext = Pick<
   RunContext<typeof settings>,
   "inspect" | "held" | "pendingOutbound" | "log"
->;
+> &
+  Partial<Pick<RunContext<typeof settings>, "hints">>;
 interface Alias {
   natural: string;
   readwiseId: string;
@@ -358,7 +359,10 @@ export class ReaderIdentities {
       this.context.log.warn(
         `Dropped the ${String(dropped)} oldest Reader claims to keep ${String(claimLimit)}; Reader objects they held back can return to the feed`,
       );
+    // A run a change in Marfa started saves no progress, so the claims stay
+    // in this run, and a scheduled run keeps those still pending.
     if (
+      this.context.hints === undefined &&
       JSON.stringify([...claims].sort()) !== JSON.stringify([...stored].sort())
     ) {
       const saved = await this.state.checkpoint(

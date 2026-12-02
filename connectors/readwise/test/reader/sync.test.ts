@@ -115,6 +115,9 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         state: {
           get: (key) => structuredClone(state.get(key)),
           checkpoint: (key, value) => {
+            // As the kit refuses it on a run a change in Marfa started.
+            if (context.hints !== undefined)
+              throw new Error("checkpoint requires an active full vendor read");
             const vendorState = Object.fromEntries(
               [...states.values()].flatMap((scope) => [...scope]),
             );
@@ -1277,7 +1280,7 @@ it("stops listing when an item lookup is throttled without valid retry guidance"
   expect(f.requests).toHaveLength(calls);
 });
 
-it("retains a failed hint lookup while processing healthy hints", async () => {
+it("reads the hinted documents, saves no progress and leaves a failed lookup to the schedule", async () => {
   const f = fixture(
     false,
     new Map([
@@ -1294,9 +1297,11 @@ it("retains a failed hint lookup while processing healthy hints", async () => {
   expect(f.writes.map(({ entry }) => entry.source_id)).toContain(
     "one:reader-document:doc",
   );
-  expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
-    pending: ["bad"],
-  });
+  expect(
+    f.conditions.has("readwise:reader-retry:one:reader-document:bad"),
+  ).toBe(true);
+  expect(f.states.get("reader-list")?.get("listing")).toBeUndefined();
+  expect(f.jobs).toEqual([]);
   expect(f.requests).toEqual([]);
 });
 
