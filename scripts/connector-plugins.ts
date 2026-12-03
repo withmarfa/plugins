@@ -39,10 +39,10 @@ import {
 
 /**
  * The oldest Marfa release the generated plugins work with: the first that
- * takes `edge_types` in a connector section and 65,536 characters in a text
- * setting.
+ * takes `tags` and `favorite` on a kind, `enabled` in a kind's default
+ * mapping, and a thumbnail on `core.bookmark`.
  */
-export const marfaRelease = "0.0.95";
+export const marfaRelease = "0.0.123";
 
 /** Where a connector's folder is, from the connector's own. */
 export const pluginFolder = "plugin";
