@@ -5314,6 +5314,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       // Rows back from another row's trash, offered after the rows above
       // them, since the vendor's own cascade may have deleted them too.
       const cascaded: string[] = [];
+      const creating = new Set<string>();
       // An untold or restored-but-vendor-lost row is made there before
       // the vendor is read, so failing before it links makes no twin.
       const unplaced: string[] = [];
@@ -5329,6 +5330,13 @@ export async function runOnce<E extends SettingsDeclaration>(
           agreement.waiting?.[createKey] !== undefined &&
           (!refusedOutbound.has(id) || agreement.link === undefined)
         ) {
+          // Out of another row's trash before the vendor had it: made after
+          // the rows above it, under their new links.
+          if (agreement.stateBy === "cascade" && item.state !== "trashed") {
+            cascaded.push(id);
+            creating.add(id);
+            continue;
+          }
           if ((await carry(item, agreement)) === "unplaced") unplaced.push(id);
           done.add(id);
           continue;
@@ -5371,6 +5379,22 @@ export async function runOnce<E extends SettingsDeclaration>(
             ) {
               outcomes.set(id, "waits");
               done.add(id);
+              continue;
+            }
+            if (creating.has(id)) {
+              returned(id);
+              const agreement = store.get(id);
+              const found = await find(id);
+              done.add(id);
+              if (agreement === undefined || found === undefined) continue;
+              if ((await carry(found.item, agreement)) === "unplaced")
+                unplaced.push(id);
+              outcomes.set(
+                id,
+                store.get(id)?.waiting?.[createKey] === undefined
+                  ? "made"
+                  : "waits",
+              );
               continue;
             }
             const agreement = store.get(id);
