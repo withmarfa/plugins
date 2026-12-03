@@ -19,9 +19,9 @@ import {
   purge,
   type Item,
 } from "./connector.js";
+import { connectorKey } from "./host.js";
 import { ProofServer } from "./server.js";
 
-const type = "proof.watch.item";
 const entry = resolve(import.meta.dirname, "watch-checkpoint-connector.js");
 const one = (id = "one", link = id): Entry => ({
   source_id: id,
@@ -145,35 +145,26 @@ class Fixture {
     this.own = createClient({ baseUrl: url, credential: key });
   }
   static async create(
-    admin: MarfaClient,
     url: string,
     source: string,
     outbound = false,
   ): Promise<Fixture> {
-    const minted = await admin.POST("/keys", {
-      body: {
-        label: "Watch prerequisite proof",
-        source,
-        type_permissions: { [type]: "write" },
-        default_tier: "feed",
-      },
-    });
-    const key = required(minted.data);
+    const env = {
+      PROOF_SOURCE: source,
+      ...(outbound && { PROOF_OUTBOUND: "true" }),
+    };
+    const key = await connectorKey(url, source, entry, { env });
     const fixture = new Fixture(source, url, key.id, key.key);
     await fixture.control.start();
     await fixture.proxy.start();
     // Each fixture uses its own real source/key and connector process.
     fixture.connector = new ConnectorUnderProof(
-      "proof-watch",
+      source,
       fixture.proxy.url,
       key.key,
-      {
-        PROOF_CONTROL_URL: fixture.control.url,
-        PROOF_SOURCE: source,
-        ...(outbound && { PROOF_OUTBOUND: "true" }),
-      },
+      { PROOF_CONTROL_URL: fixture.control.url, ...env },
       entry,
-      url,
+      false,
     );
     return fixture;
   }
@@ -181,7 +172,7 @@ class Fixture {
     return (await registration(this.own, this.keyId)).id;
   }
   async rows() {
-    return rowsOf(this.own, type, this.source);
+    return rowsOf(this.own, `proof.${this.source}.item`, this.source);
   }
   async held(ids: string[]): Promise<Written[]> {
     const answer = await this.own.POST("/connectors/{id}/agreements/lookup", {
@@ -248,7 +239,7 @@ export async function proveOutbound(
   await check(
     "outbound journal: real saved and confirmed intents survive lost acknowledgments without losing newer edits",
     async () => {
-      const test = await Fixture.create(admin, url, "proof-outbound", true);
+      const test = await Fixture.create(url, "proof-outbound", true);
       try {
         await test.succeeds();
         test.control.checkpoint = false;
@@ -348,7 +339,7 @@ export async function proveWatchCheckpoint(
   await check(
     "watch prerequisites: unchanged rows rescan after an actual agreement ACK and restart",
     async () => {
-      const test = await Fixture.create(admin, url, "proof-watch-rescan");
+      const test = await Fixture.create(url, "proof-watch-rescan");
       try {
         await test.succeeds();
         const row = required((await test.rows()).get("one"));
@@ -404,7 +395,7 @@ export async function proveWatchCheckpoint(
     await check(
       `watch prerequisites: ${mode} intent survives page checkpoints and settles only after the real vendor accepts`,
       async () => {
-        const test = await Fixture.create(admin, url, `proof-watch-${mode}`);
+        const test = await Fixture.create(url, `proof-watch-${mode}`);
         try {
           await test.succeeds();
           const row = required((await test.rows()).get("one"));
@@ -542,7 +533,7 @@ export async function proveWatchCheckpoint(
         "lost-applied",
         "skipped",
       ] as const) {
-        const test = await Fixture.create(admin, url, `proof-watch-cut-${cut}`);
+        const test = await Fixture.create(url, `proof-watch-cut-${cut}`);
         try {
           await test.succeeds();
           const row = required((await test.rows()).get("one"));
@@ -617,7 +608,7 @@ export async function proveWatchCheckpoint(
   await check(
     "watch prerequisites: a later boundary batch failure retains the first 500 and never enters the reader",
     async () => {
-      const test = await Fixture.create(admin, url, "proof-watch-batches");
+      const test = await Fixture.create(url, "proof-watch-batches");
       try {
         test.control.entries = Array.from({ length: 501 }, (_, n) =>
           one(String(n)),
@@ -682,11 +673,7 @@ export async function proveWatchCheckpoint(
       let takeover: Promise<void> | undefined;
       try {
         const boot = await server.boot();
-        const ownAdmin = createClient({
-          baseUrl: boot.url,
-          credential: boot.key,
-        });
-        test = await Fixture.create(ownAdmin, boot.url, "proof-watch-fence");
+        test = await Fixture.create(boot.url, "proof-watch-fence");
         const fixture = test;
         await fixture.succeeds();
         const row = required((await fixture.rows()).get("one"));

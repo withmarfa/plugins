@@ -52,7 +52,7 @@ A connector does four things, and the kit carries all but the vendor's side of e
 
 A connector starts from the key its connector host mints for it, never one minted by hand ([the template's README](../template/README.md#run-it-under-a-host) has the commands). The key holds the connector's source as its own, write on the type of each of its kinds and on each connection type the plugin names, and nothing else: no permission, no metadata entry and no claim. Each mint revokes the key minted before, and removing the plugin revokes it.
 
-The kit reads the key back on every start (`GET /keys/current`), before it checks a type or writes a row, and names the key and what to change when it refuses one. The refusal is the registration's failed run, except that a key an app made is refused before the connector registers, so it is only logged. The process then exits with code 3. The kit refuses a key that:
+The kit reads the key back on every start (`GET /keys/current`), before it checks a type or writes a row, and names the key and what to change when it refuses one. The refusal is the registration's failed run, except that a key an app made, and a key no host minted, are refused with no registration to report against, so they are only logged. The process then exits with code 3. The kit refuses a key that:
 
 - holds any permission, including management permissions and `schema.write`;
 - holds any level on a type other than the connector's own, on a connection other than the ones it declares (the key names the edge type, so `parent-of` for a declared `child-of`), on an extension or profile field, or any enforcement override;
@@ -61,7 +61,7 @@ The kit reads the key back on every start (`GET /keys/current`), before it check
 - is one an app made;
 - writes under a source that is not the connector's, or claims any source.
 
-A key of that shape that no host minted starts, but Marfa gives settings only to the key a host minted under the plugin's connector, so a connector that declares settings stops with exit code 3, saying to start it with the key its host mints.
+Marfa registers a connector only on the key a connector host minted for an installed plugin's connector. It refuses any other key at registration with `403 plugin_install_required`, even one of the shape above, so the kit logs that `MARFA_API_KEY` is not the key a host minted for the plugin's connector, says to install the plugin, assign its connector to a host and start it with the key the host mints, and exits with code 3. A key a host minted and then widened or narrowed still registers, and the kit refuses it as the list above says.
 
 On every start the kit also reads the source (`GET /sources/{source}`) and sets with `PATCH /sources/{source}` only the name and mark the owner has not set, so a name or mark chosen in an app outlasts a restart. If Marfa refuses the call, the kit logs a warning, the connector still starts and syncs, and the next start tries again.
 

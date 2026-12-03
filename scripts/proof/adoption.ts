@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
   createClient,
   type MarfaClient,
@@ -7,13 +8,12 @@ import {
 } from "@withmarfa/client";
 import { ConnectorUnderProof, registration, rowsOf } from "./connector.js";
 import { check } from "./check.js";
-import type { ProofServer } from "./server.js";
+import { connectorKey } from "./host.js";
 
 export async function proveAdoption(
   url: string,
   admin: MarfaClient,
   manager: MarfaClient,
-  mint: ProofServer["mintKey"],
 ): Promise<void> {
   const parent = "proof.adoption.parent",
     child = "proof.adoption.child",
@@ -60,25 +60,27 @@ export async function proveAdoption(
       })
     ).data,
   );
-  assert.ok((await admin.POST("/types", { body: stored() })).data);
-  const key = await mint({
-    label: "adoption proof",
-    source,
-    permissions: [],
-    type_permissions: { [child]: "write" },
-    extension_permissions: {},
-    edge_permissions: {},
-    profile_permissions: {},
-    default_tier: "feed",
+  const entry = resolve(import.meta.dirname, "adoption-connector.js");
+  // What the plugin's install gave the child, which an operator's change
+  // carries so it stays.
+  const guidance = "A type the proof's own connector writes.";
+  // The plugin installs the child as the proof holds it, refinements and
+  // policies included, and the statements below change it as an operator.
+  const key = await connectorKey(url, source, entry, {
+    edit: (folder) =>
+      writeFile(
+        join(folder, "types", `${child}.json`),
+        JSON.stringify(stored()),
+      ),
   });
   const own = createClient({ baseUrl: url, credential: key.key });
   const run = (mode: string, addition = false) =>
     new ConnectorUnderProof(
-      "adoption",
+      source,
       url,
       key.key,
       { PROOF_MODE: mode, PROOF_ADDITION: String(addition) },
-      resolve(import.meta.dirname, "adoption-connector.js"),
+      entry,
       // The proof holds the type itself, as the plugin's install leaves it.
       false,
     ).once();
@@ -98,7 +100,7 @@ export async function proveAdoption(
         (
           await admin.PUT("/types/{id}", {
             params: { path: { id: child } },
-            body: stored(true),
+            body: { ...stored(true), guidance },
           })
         ).data,
       );
@@ -109,7 +111,7 @@ export async function proveAdoption(
         (
           await admin.PUT("/types/{id}", {
             params: { path: { id: child } },
-            body: stored(),
+            body: { ...stored(), guidance },
           })
         ).data,
       );
@@ -129,6 +131,7 @@ export async function proveAdoption(
             params: { path: { id: child } },
             body: {
               ...updated,
+              guidance,
               fields: { ...updated.fields, note: { type: "string" } },
             },
           })
@@ -297,23 +300,8 @@ export async function proveAdoption(
         (await own.GET("/connectors/{id}/state", { params })).data?.problems,
         opaque,
       );
-      assert.ok(
-        (
-          await manager.DELETE("/keys/{id}", {
-            params: { path: { id: key.id } },
-          })
-        ).data,
-      );
-      const successor = await mint({
-        label: "adoption successor",
-        source,
-        permissions: [],
-        type_permissions: { [child]: "write" },
-        metadata_permissions: {},
-        extension_permissions: {},
-        edge_permissions: {},
-        profile_permissions: {},
-      });
+      // Minting the connector's key again revokes the one before.
+      const successor = await connectorKey(url, source, entry);
       const fresh = createClient({ baseUrl: url, credential: successor.key });
       const registered = await fresh.POST("/connectors", {
         body: { name: "adoption successor" },

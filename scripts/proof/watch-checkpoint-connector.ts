@@ -12,7 +12,7 @@ import { isProgram } from "./program.js";
 const controlUrl = process.env["PROOF_CONTROL_URL"] ?? "";
 
 const source = process.env["PROOF_SOURCE"] ?? "proof-watch";
-const type = "proof.watch.item";
+const type = `proof.${source}.item`;
 const journal = process.env["PROOF_OUTBOUND"] === "true";
 async function observe(url: string, signal: AbortSignal, event: object) {
   const response = await fetch(`${url}/observe`, {
@@ -24,7 +24,7 @@ async function observe(url: string, signal: AbortSignal, event: object) {
   if (!response.ok) throw new Error("watch proof observation refused");
 }
 export const connector = defineConnector({
-  name: "proof-watch",
+  name: source,
   description: "Watch prerequisite acknowledgment proof",
   source,
   types: [
