@@ -392,9 +392,9 @@ describe("a trash of the series in Marfa", () => {
     held.changes.length = 0;
     harness.server.edit(made.id, { title: "Edited after" });
     expect(await harness.twoWay(held)).toBe(0);
-    expect(
-      held.changes.map((change) => [change.kind, change.item.id]),
-    ).toEqual([["updated", made.id]]);
+    expect(held.changes.map((change) => [change.kind, change.item.id])).toEqual(
+      [["updated", made.id]],
+    );
   });
 
   it("holds a row it took back while the journaled remake of the row above is unanswered", async () => {
