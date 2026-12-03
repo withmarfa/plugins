@@ -413,6 +413,70 @@ it("serves a tag change that comes outside a batch with the context it was given
     onChange(change("updated", { description: "Summary" }), other.value),
   ).rejects.toThrow("batch preflight");
 });
+/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
+const heldThumbnail = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
+const cover = "https://example.com/cover.png";
+
+/** A change of the source that carries the picture and thumbnail it holds. */
+function pictured(base: Change): Change {
+  return {
+    ...base,
+    item: {
+      ...base.item,
+      properties: {
+        ...base.item.properties,
+        image_url: cover,
+        thumbnail: heldThumbnail,
+      },
+    },
+  };
+}
+
+it("keeps the thumbnail a source holds in the answer to a tag change Reader already holds", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: cover });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    pictured(tagged({ added: ["old"], removed: [] })),
+    c.value,
+  );
+  expect(writes).toEqual([]);
+  expect(given?.properties["image_url"]).toBe(cover);
+  expect(given?.properties["thumbnail"]).toBe(heldThumbnail);
+});
+
+it("keeps the thumbnail a source holds in the answer to a change sent to Reader", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: cover });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  await onChange(
+    pictured({
+      ...change("updated", { description: "Summary" }),
+      tags: { added: ["new"], removed: [] },
+    }),
+    c.value,
+  );
+  expect(writes.map((write) => write.method)).toEqual(["PATCH"]);
+  expect(c.answer()?.properties["thumbnail"]).toBe(heldThumbnail);
+});
+
+it("leaves the thumbnail out of the answer once Reader's picture is another one", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: "https://example.com/other.png" });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    pictured(tagged({ added: ["old"], removed: [] })),
+    c.value,
+  );
+  expect(given?.properties["thumbnail"]).toBeUndefined();
+});
+
 it("says Reader holds the other favorite, since Reader has none", async () => {
   rows.set("highlight", {
     id: "highlight",

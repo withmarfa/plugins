@@ -17,6 +17,7 @@ import {
   type ReaderPage,
   type ReaderReader,
 } from "../readwise.js";
+import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import { claimKind, claimedId, claimsKey, readClaims } from "./claims.js";
 import { parseConfig, type ReaderConfig } from "./config.js";
 import type { settings } from "../settings.js";
@@ -399,6 +400,30 @@ function answer(
   // Reader does not hold, so the answer says Reader holds the other one and
   // the kit does not send it again while Marfa keeps it.
   if (change.favorite !== undefined) result.entry.favorite = !change.favorite;
+  // The answer is what the row holds, so it carries the thumbnail the row
+  // holds while the picture is the one it was made from, as an entry does,
+  // and none for another picture.
+  const held = change.item.properties;
+  const picture = result.entry.properties["image_url"];
+  const thumbnail =
+    typeof picture === "string"
+      ? heldThumbnail(picture, {
+          image:
+            typeof held["image_url"] === "string"
+              ? held["image_url"]
+              : undefined,
+          thumbnail:
+            typeof held["thumbnail"] === "string"
+              ? held["thumbnail"]
+              : undefined,
+        })
+      : undefined;
+  const rest = Object.entries(result.entry.properties).filter(
+    ([key]) => key !== "thumbnail",
+  );
+  result.entry.properties = Object.fromEntries(
+    thumbnail === undefined ? rest : [...rest, ["thumbnail", thumbnail]],
+  );
   return result.entry;
 }
 /**
