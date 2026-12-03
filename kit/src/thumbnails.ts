@@ -25,7 +25,7 @@ export const thumbnailLongSide = 256;
 
 /** The pixel limit bounds the RGBA output to 48 MB. Decoders also allocate
  *  working memory, which can exceed the size of the output: the worst case,
- *  a JPEG at this limit, peaks near 0.5 GB resident. */
+ *  a JPEG at this limit, peaks near 0.6 GB resident. */
 export const maxThumbnailPixels = 12_000_000;
 
 /**
@@ -551,7 +551,7 @@ function holdsThumbnail(uri: string, cap: number): boolean {
  *
  * It returns why it made nothing, and throws only for a limit that is not a
  * positive whole number. It reads no file and starts no process or worker.
- * A JPEG at the pixel limit can take about 0.5 GB of resident memory to
+ * A JPEG at the pixel limit can take about 0.6 GB of resident memory to
  * decode.
  */
 export async function makeThumbnail(
