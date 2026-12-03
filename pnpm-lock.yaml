@@ -111,8 +111,8 @@ importers:
   host:
     dependencies:
       '@withmarfa/client':
-        specifier: 0.0.121
-        version: 0.0.121
+        specifier: 0.0.122
+        version: 0.0.122
 
   kit:
     dependencies:
@@ -141,8 +141,8 @@ importers:
         specifier: 3.1.1
         version: 3.1.1(@opentelemetry/api@1.10.0)
       '@withmarfa/client':
-        specifier: 0.0.121
-        version: 0.0.121
+        specifier: 0.0.122
+        version: 0.0.122
       eventsource-parser:
         specifier: 4.1.3
         version: 4.1.3
@@ -166,8 +166,8 @@ importers:
   scripts:
     dependencies:
       '@withmarfa/client':
-        specifier: 0.0.121
-        version: 0.0.121
+        specifier: 0.0.122
+        version: 0.0.122
       '@withmarfa/connector':
         specifier: workspace:*
         version: link:../kit
@@ -808,8 +808,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@withmarfa/client@0.0.121':
-    resolution: {integrity: sha512-qWHYcT3TIoyzIaIVCIF10qK3bhdJ/eb/SxNRXZIlAwgSqai4+hSOX/Zw6u/QNnjG7J4lQsnzHDWRJizDd4bE1w==}
+  '@withmarfa/client@0.0.122':
+    resolution: {integrity: sha512-4vzGMCB+NnjAv/m1IBrcQDFG0vo/J844E4/8d43eJTlkPfkpcwPFf1xxfoekwDS6JEHIsohhuceMHgiNcVulSg==}
 
   acorn-jsx@5.3.2:
     resolution: {integrity: sha512-rq9s+JNhf0IChjtDXxllJ7g41oZk5SlXtp0LHwyA5cejwn7vKmKp4pPri6YEePv2PU65sAsegbXtIinmDFDXgQ==}
@@ -1990,7 +1990,7 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@withmarfa/client@0.0.121':
+  '@withmarfa/client@0.0.122':
     dependencies:
       openapi-fetch: 0.17.0
 
