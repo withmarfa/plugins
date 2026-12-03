@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@withmarfa/client": "0.0.122",
+    "@withmarfa/client": "0.0.123",
     "@withmarfa/connector": "workspace:*",
     "@withmarfa/connector-host": "workspace:*",
     "esbuild": "0.28.2"
