@@ -1,5 +1,5 @@
 import { ReadwiseHttp } from "./http.js";
-import { readerListPermit } from "./reader-rate-limit.js";
+import { Pacer } from "@withmarfa/connector/pacer";
 import {
   parseReaderPage,
   type ReaderDocument,
@@ -18,6 +18,18 @@ export interface ReaderReader {
   page(query?: ReaderQuery): Promise<ReaderPage>;
   document(id: string): Promise<ReaderDocument | undefined>;
 }
+/** LIST and direct lookups share Reader's per-token budget across clients. A
+ *  429 stays Reader's own (`RateLimited`), so only the budget is the pacer's. */
+const budgets = new Map<string, Pacer>();
+function budgetOf(token: string): Pacer {
+  let pacer = budgets.get(token);
+  if (pacer === undefined) {
+    pacer = new Pacer({ perMinute: 20 });
+    budgets.set(token, pacer);
+  }
+  return pacer;
+}
+
 export class ReaderClient extends ReadwiseHttp implements ReaderReader {
   constructor(
     base: string,
@@ -28,7 +40,7 @@ export class ReaderClient extends ReadwiseHttp implements ReaderReader {
     super(base, listToken, listSignal, options);
   }
   protected override beforeRequest(): Promise<void> {
-    return readerListPermit(this.listToken, this.listSignal);
+    return budgetOf(this.listToken).permit({ signal: this.listSignal });
   }
   async page(query: ReaderQuery = {}): Promise<ReaderPage> {
     const url = new URL("list/", this.base);

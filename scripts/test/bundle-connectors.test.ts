@@ -27,6 +27,14 @@ import { bundlesIn, helpOf } from "../check-bundles.js";
 import { readPin, type Pin } from "../node-pin.js";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleName } from "../bundle-files.js";
+import {
+  gif,
+  jpeg,
+  noise,
+  png,
+  scene,
+  webp,
+} from "../../kit/test/picture-fixtures.js";
 
 const run = promisify(execFile);
 
@@ -418,6 +426,62 @@ describe("Readwise content downloaded from a URL", () => {
       ].join("\n"),
     });
     expect(await started(file)).toBe("400000\n");
+  });
+});
+
+describe("the kit's thumbnails", () => {
+  it("are made from each kind of picture in a bundle under the permission flags, with the WebP decoder's WebAssembly carried in it", async () => {
+    const dist = join(root, "kit", "dist");
+    const pictures: Record<string, Uint8Array> = {
+      jpeg: jpeg(scene(900, 600)),
+      png: png(scene(600, 900)),
+      gif: gif(300, 200, [0, 1]),
+      webp: await webp(scene(640, 480)),
+      noisy: jpeg(noise(700, 700), 90),
+    };
+    const { file, text } = await bundled({
+      "connectors/c/dist/main.js": [
+        `import { makeThumbnail } from "${join(dist, "thumbnails.js")}";`,
+        `const pictures = ${JSON.stringify(
+          Object.fromEntries(
+            Object.entries(pictures).map(([name, bytes]) => [
+              name,
+              Buffer.from(bytes).toString("base64"),
+            ]),
+          ),
+        )};`,
+        "const out = {};",
+        "for (const [name, text] of Object.entries(pictures)) {",
+        "  const made = await makeThumbnail(Buffer.from(text, 'base64'));",
+        "  out[name] = made.ok",
+        "    ? { type: made.mime_type, width: made.width, height: made.height, bytes: made.byte_length, signature: made.uri.slice(0, 23) }",
+        "    : { refused: made.reason };",
+        "}",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    });
+    const made = JSON.parse(await started(file)) as Record<
+      string,
+      {
+        type: string;
+        width: number;
+        height: number;
+        bytes: number;
+        signature: string;
+      }
+    >;
+    expect(Object.keys(made)).toEqual(Object.keys(pictures));
+    for (const [name, one] of Object.entries(made)) {
+      expect(one.type, name).toBe("image/jpeg");
+      expect(one.signature, name).toBe("data:image/jpeg;base64,");
+      expect(one.bytes, name).toBeLessThanOrEqual(16 * 1024);
+      expect(Math.max(one.width, one.height), name).toBeLessThanOrEqual(256);
+    }
+    expect([made["webp"]?.width, made["webp"]?.height]).toEqual([256, 192]);
+    // The bundle reads nothing from node_modules, and carries the decoder.
+    expect(importsOf(text)).toEqual([]);
+    expect(text).toContain("webp_dec.wasm");
+    expect(text).not.toContain("readFileSync");
   });
 });
 
