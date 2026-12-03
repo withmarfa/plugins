@@ -14,9 +14,18 @@ import { wireOf } from "./shipped.js";
 import { loadTemplates, render, templateNames } from "./template.js";
 import { cleaned, fingerprint } from "./values.js";
 
-export type Mapping = components["schemas"]["ConnectorMapping"];
 export type Rewrite = components["schemas"]["ConnectorRewritePending"];
-export type KindMapping = components["schemas"]["ConnectorMappingKind"];
+type WireKindMapping = components["schemas"]["ConnectorMappingKind"];
+// The API description gives `tags` and `favorite` a default, which the client's
+// generator reads as required; Marfa answers them only on a kind that declares them.
+export type KindMapping = Omit<WireKindMapping, "tags" | "favorite"> &
+  Partial<Pick<WireKindMapping, "tags" | "favorite">>;
+export type Mapping = Omit<
+  components["schemas"]["ConnectorMapping"],
+  "kinds"
+> & {
+  kinds: Record<string, KindMapping>;
+};
 export type FieldSource = components["schemas"]["ConnectorMappingField"];
 export type PreviewResult = components["schemas"]["ConnectorPreviewResult"];
 type StatusWord = components["schemas"]["StatusValue"];
