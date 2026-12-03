@@ -94,7 +94,7 @@ it("archives at once for a kind that does not hold its archives", async () => {
   expect(await f.once()).toBe(0);
   expect(f.active(names(0, 40))).toBe(10);
   expect(held()).toBeUndefined();
-  expect(harness.kept()["heldArchives"]).toBeUndefined();
+  expect(harness.kept()["releasing"]).toBeUndefined();
 });
 
 it.each([false, true])(
@@ -120,7 +120,6 @@ it.each([false, true])(
     );
     expect(f.active(names(0, 30))).toBe(0);
     expect(held()).toBeUndefined();
-    expect(harness.kept()["heldArchives"]).toBeUndefined();
     expect(harness.kept()["releasing"]).toBeUndefined();
     expect(harness.kept()["confirmed"]).toEqual({ archives: first });
   },
@@ -223,7 +222,7 @@ it("counts only active rows the archives name", async () => {
   expect(f.active(names(0, 32))).toBe(0);
 });
 
-it("counts archives from two scopes together, and keeps them over a failure", async () => {
+it("counts archives from two scopes together, and keeps no key over a failure", async () => {
   const f = fixture();
   f.vendor({ held: names(0, 40) });
   expect(await f.once()).toBe(0);
@@ -237,14 +236,13 @@ it("counts archives from two scopes together, and keeps them over a failure", as
     await b.state.checkpoint("B", { cursor: 1 });
     if (fail) throw new Error("vendor went away");
   });
+  // A stop writes none of them and keeps none of their keys.
   expect(await f.once()).toBe(1);
   expect(f.active(names(0, 30))).toBe(30);
-  expect(
-    (harness.kept()["heldArchives"] as Record<string, string[]>)[testType.id],
-  ).toHaveLength(30);
-  // The next run reads past both checkpoints and names none of them again.
+  expect(harness.kept()["releasing"]).toBeUndefined();
+  expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+  // A run that reports them again counts both scopes' together.
   fail = false;
-  f.reads(() => Promise.resolve());
   expect(await f.once()).toBe(0);
   expect(f.active(names(0, 30))).toBe(30);
   expect(held()).toContain("30 of the 40 active Entry rows");
@@ -256,9 +254,8 @@ it("drops a held archive the vendor sends again", async () => {
   const f = fixture();
   f.vendor({ held: names(0, 40) });
   expect(await f.once()).toBe(0);
-  f.vendor({ held: names(30, 40), gone: names(0, 30) });
-  expect(await f.once()).toBe(0);
   f.reads(async (context) => {
+    await context.archive(testType.id, names(0, 30));
     await context.upsert(testType.id, names(0, 10).map(f.entry));
   });
   // 20 still held, under the limit, are archived; the 10 sent stay.
@@ -288,11 +285,41 @@ it("finishes a confirmed batch a stop cut short, without asking again", async ()
   expect(left).toBeGreaterThan(0);
   expect(left).toBeLessThan(30);
   expect(harness.kept()["confirmed"]).toEqual({ archives: first });
-  // The setting is still there, and spent; the rest is written uncounted.
-  f.vendor({ held: names(30, 40) });
+  // The setting is still there, and spent; the rest is written uncounted,
+  // before the run writes anything else or reads the vendor.
+  let atRead = -1;
+  f.reads(() => {
+    atRead = f.active(names(0, 30));
+    return Promise.resolve();
+  });
   expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(atRead).toBe(0);
   expect(f.active(names(0, 30))).toBe(0);
   expect(held()).toBeUndefined();
+  expect(harness.kept()["releasing"]).toBeUndefined();
+});
+
+it("finishes a confirmed batch a stop cut short before the next run's first write", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  let transitions = 0;
+  const transition = harness.server.transition.bind(harness.server);
+  harness.server.transition = (...args) => {
+    transitions += 1;
+    if (transitions === 10) harness.stop();
+    return transition(...args);
+  };
+  await f.once({ [confirm]: first });
+  harness.server.transition = transition;
+  // The owner clears the setting, and the vendor's next read fails.
+  f.reads(() => Promise.reject(new Error("vendor went away")));
+  expect(await f.once()).toBe(1);
+  expect(f.active(names(0, 30))).toBe(0);
+  expect(harness.kept()["releasing"]).toBeUndefined();
 });
 
 it("refuses a kind that holds its archives without its setting", () => {

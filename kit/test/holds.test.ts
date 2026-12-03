@@ -1,0 +1,230 @@
+import { describe, expect, it } from "vitest";
+import {
+  Holds,
+  type DeleteBatch,
+  type KeptHolds,
+  type Settling,
+} from "../src/holds.js";
+import type { SettingsDeclaration } from "../src/define.js";
+
+const settings = [
+  { name: "test_confirm_deletes", label: "Confirm deletes", kind: "text" },
+  { name: "test_confirm_archives", label: "Confirm archives", kind: "text" },
+] as const satisfies SettingsDeclaration;
+
+function holds(
+  env: Record<string, unknown> = {},
+  stored: KeptHolds = {},
+): { holds: Holds; conditions: Map<string, string> } {
+  const conditions = new Map<string, string>();
+  return {
+    conditions,
+    holds: new Holds({
+      connector: "test",
+      vendor: "Test Vendor",
+      settings,
+      env,
+      archiving: new Map([["t", "Entry"]]),
+      stored,
+      info: () => undefined,
+      condition: (key, message) => conditions.set(key, message),
+    }),
+  };
+}
+
+/** A key as long as a UUID, as most vendors' ids are. */
+const key = (at: number): string =>
+  `00000000-0000-4000-8000-${String(at).padStart(12, "0")}`;
+const keys = (from: number, to: number): string[] =>
+  Array.from({ length: to - from }, (_, at) => key(from + at));
+
+/** Marfa's active rows of `t`, and what the kit writes and keeps. */
+function marfa(active: Iterable<string>, total?: number) {
+  const rows = new Set(active);
+  const written: string[] = [];
+  const saves: KeptHolds[] = [];
+  let holder: Holds | undefined;
+  const settling: Settling = {
+    active: () =>
+      Promise.resolve({ keys: new Set(rows), total: total ?? rows.size }),
+    save: () => {
+      if (holder !== undefined) saves.push(holder.kept());
+      return Promise.resolve();
+    },
+    write: (_type, named) => {
+      for (const one of named) {
+        written.push(one);
+        rows.delete(one);
+      }
+      return Promise.resolve();
+    },
+  };
+  return {
+    rows,
+    written,
+    saves,
+    settling,
+    watch: (next: Holds) => {
+      holder = next;
+    },
+  };
+}
+
+const valueIn = (message: string | undefined, what: string): string => {
+  const match = new RegExp(`test_confirm_${what}=(\\S+) for one run`).exec(
+    message ?? "",
+  );
+  if (match?.[1] === undefined)
+    throw new Error(`no value in ${String(message)}`);
+  return match[1];
+};
+
+describe("an archive confirmation", () => {
+  it("writes only the keys it was counted from, not one that became active since", async () => {
+    // 22 archives, of which 21 name active rows of 40: held.
+    const first = holds();
+    first.holds.gather("t", keys(0, 22));
+    const before = marfa(keys(0, 21), 40);
+    await first.holds.settle(before.settling);
+    expect(before.written).toEqual([]);
+    const value = valueIn(first.conditions.get("archives-held"), "archives");
+    expect(value).toMatch(/^21:/);
+    // Confirmed: the 22nd row becomes active once counted, before writing.
+    const next = holds({ test_confirm_archives: value });
+    next.holds.gather("t", keys(0, 22));
+    const after = marfa(keys(0, 21), 40);
+    const settling: Settling = {
+      ...after.settling,
+      active: async (type) => {
+        const found = await after.settling.active(type);
+        after.rows.add(key(21));
+        return found;
+      },
+    };
+    await next.holds.settle(settling);
+    expect(next.conditions.get("archives-held")).toBeUndefined();
+    expect(after.written.sort()).toEqual(keys(0, 21));
+  });
+});
+
+describe("a delete confirmation", () => {
+  const batch = (
+    second: DeleteBatch["from"][number]["deletes"],
+    first = Array.from({ length: 30 }, (_, at) => ({ id: `a${String(at)}` })),
+  ): DeleteBatch => ({
+    vendor: "Test Vendor",
+    things: "entries",
+    from: [
+      { where: "in Inbox", size: 100, deletes: first },
+      { where: "in Later", size: 100, deletes: second },
+    ],
+  });
+  const valueOf = (given: DeleteBatch): string => {
+    const { holds: one, conditions } = holds();
+    expect(() => {
+      one.holdDeletes(given);
+    }).toThrow();
+    return valueIn(conditions.get("deletes-held"), "deletes");
+  };
+  const passes = (given: DeleteBatch, value: string): boolean => {
+    const { holds: one } = holds({ test_confirm_deletes: value });
+    try {
+      one.holdDeletes(given);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it("names the deletes of a container under the threshold too", () => {
+    const value = valueOf(batch([{ id: "b0" }]));
+    expect(passes(batch([{ id: "b0" }]), value)).toBe(true);
+    expect(passes(batch([{ id: "b1" }, { id: "b2" }]), value)).toBe(false);
+    expect(passes(batch([{ id: "b1" }]), value)).toBe(false);
+  });
+
+  it("names what each cascade takes, by its ids or a digest of them", () => {
+    const cascade = (takes: readonly string[] | string) =>
+      batch(
+        [],
+        Array.from({ length: 30 }, (_, at) => ({
+          id: `a${String(at)}`,
+          ...(at === 0 && { count: 2, takes }),
+        })),
+      );
+    const value = valueOf(cascade(["child-1"]));
+    expect(passes(cascade(["child-1"]), value)).toBe(true);
+    expect(passes(cascade(["child-2"]), value)).toBe(false);
+    const digest = valueOf(cascade("digest-1"));
+    expect(passes(cascade("digest-1"), digest)).toBe(true);
+    expect(passes(cascade("digest-2"), digest)).toBe(false);
+  });
+
+  it("counts a cascade's ids where no count is given", () => {
+    const { holds: one, conditions } = holds();
+    expect(() => {
+      one.holdDeletes({
+        vendor: "Test Vendor",
+        things: "entries",
+        from: [
+          {
+            where: "in Inbox",
+            size: 100,
+            deletes: [{ id: "folder", takes: keys(0, 29) }],
+          },
+        ],
+      });
+    }).toThrow();
+    expect(conditions.get("deletes-held")).toContain("30 of the 100 entries");
+  });
+
+  it("puts the value first, so a cut at 500 characters keeps it", () => {
+    const { holds: one, conditions } = holds();
+    expect(() => {
+      one.holdDeletes({
+        vendor: "Test Vendor",
+        things: "entries",
+        from: Array.from({ length: 10 }, (_, container) => ({
+          where: `in the calendar named Container number ${String(container)}`,
+          size: 100,
+          deletes: Array.from({ length: 30 }, (_, at) => ({
+            id: `c${String(container)}-${String(at)}`,
+          })),
+        })),
+      });
+    }).toThrow();
+    const message = conditions.get("deletes-held") ?? "";
+    expect(message.length).toBeGreaterThan(500);
+    expect(valueIn(message.slice(0, 500), "deletes")).toMatch(/^300:/);
+  });
+});
+
+describe("what a hold keeps", () => {
+  it("keeps no key of a held batch of 14,000, and little of its release", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 14_000));
+    const before = marfa(keys(0, 20_000));
+    await first.holds.settle(before.settling);
+    expect(before.written).toEqual([]);
+    const held = JSON.stringify(first.holds.kept());
+    expect(Buffer.byteLength(held)).toBeLessThan(1024);
+    const message = first.conditions.get("archives-held");
+    expect(valueIn(message?.slice(0, 500), "archives")).toMatch(/^14000:/);
+
+    // Confirmed: the batch being written is kept first, and small.
+    const next = holds({ test_confirm_archives: valueIn(message, "archives") });
+    next.holds.gather("t", keys(0, 14_000));
+    const after = marfa(keys(0, 20_000));
+    after.watch(next.holds);
+    await next.holds.settle(after.settling);
+    expect(after.written).toHaveLength(14_000);
+    const releasing = after.saves.find((one) => one.releasing !== undefined);
+    expect(releasing).toBeDefined();
+    expect(Buffer.byteLength(JSON.stringify(releasing))).toBeLessThan(
+      200 * 1024,
+    );
+    expect(Buffer.byteLength(JSON.stringify(next.holds.kept()))).toBeLessThan(
+      1024,
+    );
+  });
+});

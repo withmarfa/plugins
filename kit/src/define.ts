@@ -601,9 +601,11 @@ export interface PreflightContext<
    * Holds the batch, by raising `deletes-held` and throwing, where it would
    * delete more than the limit and more than a quarter of a whole, the
    * vendor's cascades counted, unless `<connector>_confirm_deletes`, a text
-   * setting the connector declares, names exactly that batch. A confirmation
+   * setting the connector declares, names exactly that batch: every delete
+   * of every whole handed in, and what each cascade takes. A confirmation
    * lets one batch through: the kit keeps it as spent before anything is
-   * sent, so the same value never lets a later batch through.
+   * sent, so the same value never lets a later batch through. Called only
+   * from `preflight`; this context is the one the watch callbacks get.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
 }
@@ -785,7 +787,11 @@ export interface Kind {
    * rest of the run is, and `archives-held` names the value that
    * `<connector>_confirm_archives`, a text setting the connector declares,
    * takes to let that batch through once. Archives are counted once the run
-   * has read the vendor whole, and kept until then, so a stop writes none.
+   * has read the vendor whole, the archive that settles an inbound retry
+   * included, and are held in memory only: a run that fails or holds them
+   * keeps none, and the next run counts what the vendor reports again. A
+   * released batch is kept, and finished first by the next run if a stop
+   * cuts it short.
    */
   readonly holdArchives?: boolean;
 }

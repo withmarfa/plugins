@@ -316,9 +316,6 @@ export class Store {
       ...(kept.landedUnder !== undefined && {
         landedUnder: kept.landedUnder,
       }),
-      ...(kept.heldArchives !== undefined && {
-        heldArchives: kept.heldArchives,
-      }),
       ...(kept.releasing !== undefined && { releasing: kept.releasing }),
       ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     };

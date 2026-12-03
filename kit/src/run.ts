@@ -69,7 +69,7 @@ import {
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
-import { Holds } from "./holds.js";
+import { Holds, type Settling } from "./holds.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -2655,16 +2655,46 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return rows.upsert(entries);
   };
-  // An archive that settles a retry is written in its scope, which clears
-  // the retry only at its own checkpoint.
+  // A kind that holds its archives counts every one this run reports, a
+  // retry's included, among the rows a run for deliveries may archive. Only
+  // what writes no archive goes to `archive` at once: a key that run did not
+  // read, which it refuses, and a retry whose row is no longer active, which
+  // it settles in its scope.
   const archiveRows = async (type: string, keys: readonly string[]) => {
-    if (!holds.holdsArchives(type)) return lane(type).rows.archive(keys);
-    const retried = keys.filter((key) => archiveRetries(type, key).length > 0);
+    const { rows, spec } = lane(type);
+    if (!holds.holdsArchives(type)) return rows.archive(keys);
+    const named = [...new Set(keys)];
+    const covered = named.filter(
+      (key) => rows.archivable === undefined || rows.archivable.has(key),
+    );
+    const now = named.filter((key) => !covered.includes(key));
+    const retried = covered.filter(
+      (key) => archiveRetries(type, key).length > 0,
+    );
+    let live = new Set<string>();
+    if (retried.length > 0) {
+      const found = await setup.marfa.lookup(
+        type,
+        spec.link === undefined
+          ? { source: spec.source, source_ids: retried }
+          : { links: retried },
+      );
+      live = new Set(
+        found.data.flatMap((row) => {
+          const key =
+            spec.link === undefined
+              ? row.source_id
+              : rows.linkOf(row.properties);
+          return row.state === "active" && typeof key === "string" ? [key] : [];
+        }),
+      );
+      now.push(...retried.filter((key) => !live.has(key)));
+    }
     holds.gather(
       type,
-      keys.filter((key) => !retried.includes(key)),
+      covered.filter((key) => !retried.includes(key) || live.has(key)),
     );
-    if (retried.length > 0) await lane(type).rows.archive(retried);
+    if (now.length > 0) await rows.archive(now);
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
     const { spec } = lane(type);
@@ -4439,9 +4469,32 @@ export async function runOnce<E extends SettingsDeclaration>(
     await finishOutbound(id);
     refusedOutbound.delete(id);
   };
+  const settling: Settling = {
+    active: (type) =>
+      unscoped(async () => {
+        const { rows, spec } = lane(type);
+        if (spec.off !== undefined) return undefined;
+        const found = await heldRows(type, { state: "active" });
+        const keys = new Set(
+          found.flatMap((row) => {
+            const key =
+              spec.link === undefined
+                ? row.source_id
+                : rows.linkOf(row.properties);
+            return typeof key === "string" ? [key] : [];
+          }),
+        );
+        return { keys, total: found.length };
+      }),
+    save: () => unscoped(saveOutbound),
+    write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
+  };
 
   try {
     if (loaded === undefined) throw failure;
+    // A batch of archives an earlier run released and a stop cut short is
+    // finished before this run writes anything else.
+    await holds.finish(settling);
     checkVendorRetry();
     const inbound = connector.inbound;
     if (inbound !== undefined) {
@@ -5195,28 +5248,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations = phase.mutating || phase.rootInFlight > 0;
     }
     check();
-    // Counted only once the vendor was read whole; a run for deliveries
-    // keeps what it gathered for the next.
-    if (hints === undefined && !phase.unfinishedOperations)
-      await holds.settle({
-        active: (type) =>
-          unscoped(async () => {
-            const { rows, spec } = lane(type);
-            const found = await heldRows(type, { state: "active" });
-            const keys = new Set(
-              found.flatMap((row) => {
-                const key =
-                  spec.link === undefined
-                    ? row.source_id
-                    : rows.linkOf(row.properties);
-                return typeof key === "string" ? [key] : [];
-              }),
-            );
-            return { keys, total: found.length };
-          }),
-        save: () => unscoped(saveOutbound),
-        write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
-      });
+    // Counted once the run has read what it reads; a run that stops before
+    // writes none of them.
+    if (!phase.unfinishedOperations) await holds.settle(settling);
     // Once the vendor's rows are written, so a target made this run is found.
     // An answer from before the run gives way, type by type, to the
     // vendor's entry since.
