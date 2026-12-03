@@ -14,9 +14,19 @@ import {
 
 let close: (() => Promise<void>) | undefined;
 afterEach(async () => {
+  vi.useRealTimers();
   await close?.();
   close = undefined;
 });
+/** The pacer is shared by every client of a token, so a test that throttles
+ *  takes a token of its own. */
+let tokens = 0;
+const own = (): string => `token-${String((tokens += 1))}`;
+/** Holds the clock the pacer reads at the start of the Unix epoch. */
+const at = (iso: string): void => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.parse(iso));
+};
 async function server(
   answer: (request: IncomingMessage, response: ServerResponse) => void,
 ): Promise<string> {
@@ -73,23 +83,44 @@ describe("Readwise GET client", () => {
     body = "bad json";
     await expect(client.page({})).rejects.toThrow("JSON");
   });
-  it("retains rate-limit deadlines and rejects missing or malformed guidance", async () => {
+  it("retains the Retry-After deadline in seconds or as a date, and holds the token's next request to it", async () => {
     let header: string | undefined = "120";
+    let sent = 0;
+    const base = await server((_, response) => {
+      sent += 1;
+      // The pacer corrects a date by the answer's own `Date`.
+      response
+        .writeHead(429, {
+          Date: "Wed, 14 Oct 2026 00:00:00 GMT",
+          ...(header !== undefined && { "Retry-After": header }),
+        })
+        .end();
+    });
+    at("2026-10-14T00:00:00Z");
+    const client = new Client(base, own(), signal());
+    await expect(client.page({})).rejects.toMatchObject({
+      until: "2026-10-14T00:02:00.000Z",
+    });
+    expect(sent).toBe(1);
+    await expect(client.page({})).rejects.toBeInstanceOf(RateLimited);
+    expect(sent).toBe(1);
+    header = "Wed, 14 Oct 2026 00:05:00 GMT";
+    await expect(
+      new Client(base, own(), signal()).page({}),
+    ).rejects.toMatchObject({ until: "2026-10-14T00:05:00.000Z" });
+  });
+  it("waits the default for a missing or malformed Retry-After", async () => {
+    let header: string | undefined;
     const base = await server((_, response) =>
       response
         .writeHead(429, header === undefined ? {} : { "Retry-After": header })
         .end(),
     );
-    const client = new Client(base, "token", signal(), {
-      now: () => Date.parse("2026-10-14T00:00:00Z"),
-    });
-    await expect(client.page({})).rejects.toMatchObject({
-      until: "2026-10-14T00:02:00.000Z",
-    });
-    header = "Wed, 14 Oct 2026 00:05:00 GMT";
-    await expect(client.page({})).rejects.toBeInstanceOf(RateLimited);
+    at("2026-10-14T00:00:00Z");
     for (header of [undefined, "soon", "20garbage", "-1"])
-      await expect(client.page({})).rejects.toThrow("Retry-After");
+      await expect(
+        new Client(base, own(), signal()).page({}),
+      ).rejects.toMatchObject({ until: "2026-10-14T00:01:00.000Z" });
   });
   it("restarts only an explicitly rejected cursor and never an unrelated bad request", async () => {
     let body = { detail: "Invalid page cursor" };
@@ -196,10 +227,8 @@ it("resumes the exact export and detail GET after each durable wait", async () =
     expect(until).toBe("1970-01-01T00:01:00.000Z");
     return Promise.resolve();
   });
-  const client = new Client(base, "token", signal(), {
-    now: () => 0,
-    waitUntil,
-  });
+  at("1970-01-01T00:00:00Z");
+  const client = new Client(base, own(), signal(), { waitUntil });
   await client.page({ cursor: "opaque+/=", sourceId: 42 });
   for (let id = 1; id <= 25; id++)
     expect(await client.sourceForHighlight(id)).toBe(42);

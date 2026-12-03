@@ -306,7 +306,7 @@ export async function sync(
       readerBase,
       context.env.readwise_access_token,
       context.signal,
-      { now, waitUntil: (until) => context.waitUntil(until) },
+      { waitUntil: (until) => context.waitUntil(until) },
     );
   const content = context.forScope("reader-content");
   const shared = new SharedRows(
@@ -356,7 +356,6 @@ export async function sync(
   const client =
     options.client ??
     new Client(base, context.env.readwise_access_token, context.signal, {
-      now,
       waitUntil: (until) => context.waitUntil(until),
     });
   const reachedContent = new Set<string>();

@@ -1,5 +1,5 @@
 import { parsePage, type ExportPage } from "./export.js";
-import { ReadwiseHttp } from "./http.js";
+import { ReadwiseHttp, type ReadwiseHttpOptions } from "./http.js";
 export interface Query {
   updatedAfter?: string;
   cursor?: string;
@@ -10,6 +10,14 @@ export interface ExportClient {
   sourceForHighlight(id: number): Promise<number | undefined>;
 }
 export class Client extends ReadwiseHttp implements ExportClient {
+  constructor(
+    base: string,
+    token: string,
+    signal: AbortSignal,
+    options: ReadwiseHttpOptions = {},
+  ) {
+    super(base, token, signal, "export", options);
+  }
   async page(query: Query): Promise<ExportPage> {
     const url = new URL("export/", this.base);
     url.searchParams.set("includeDeleted", "true");

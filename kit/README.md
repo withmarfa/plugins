@@ -250,7 +250,7 @@ const response = await pacer.run(
 - **A `429`.** `run` drops the answer, waits and sends the request again. The wait is `Retry-After` (seconds or an HTTP date), then the reset header, then `defaultRetryMs` (60 seconds), never under a second and never over `maxRetryMs` (an hour). The count a `429` carries is dropped, so a `429` that says none are left and a reset after a shorter `Retry-After` waits as `Retry-After` says. Every request that starts meanwhile waits for the same deadline.
 - **The durable wait.** A pause, from a `429` or an empty count, is waited out through `call.waitUntil`, the run context's durable wait. Without it, `run` throws `Unreachable` with the deadline as `retryAt` and `requestNotApplied`, which the kit persists as it does any retry deadline. A pause is never slept through in memory.
 - **A stop.** `call.signal` ends any wait at once with its reason, and a request stopped while it waited takes no share of the budget.
-- **`permit(call)`** is the budget and the pause alone, for a connector that sends its own requests and answers a `429` itself, as Readwise Reader does. **`observe(headers)`** reads the count from an answer sent another way.
+- **`permit(call)`** is the budget and the pause alone, for a connector that sends its own requests and answers a `429` itself. **`observe(headers)`** reads the count from an answer sent another way.
 - **Tests** pass a `clock` of their own (`now`, `wall` and `sleep`) and count requests and waits.
 
 ## Carrying changes back

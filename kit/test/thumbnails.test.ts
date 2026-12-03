@@ -561,8 +561,11 @@ describe("a thumbnail from an address", () => {
         maxBytes: 250,
       });
       expect(count.fetched).toBe(1);
-      expect(result.ok ? result.changed : result.reason).not.toBe(false);
-      if (result.ok) expect(result.byte_length).toBeLessThanOrEqual(250);
+      // Made again, so it fits the limit, or refused for it, never the held one.
+      if (result.ok) {
+        expect(result.changed).toBe(true);
+        if (result.changed) expect(result.byte_length).toBeLessThanOrEqual(250);
+      } else expect(result.reason).toBe("does_not_fit");
     });
 
     it("is still kept when it fits the caller's maxBytes", async () => {
