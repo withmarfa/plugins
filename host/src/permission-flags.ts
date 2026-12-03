@@ -16,8 +16,7 @@
  *
  * `maxHeapMb` caps the old generation of every connector's heap, since
  * nothing else bounds what a connector holds once it parses in the one
- * thread. Buffers live outside that heap and are bounded by the limits on
- * what a connector downloads.
+ * thread. Buffers and image decoders also use memory outside this limit.
  *
  * Node resolves the real path of its entry before it reads it, and that
  * reads every folder on the way: a bundle reached through a link (macOS's

@@ -43,6 +43,9 @@ export type RowBatchResult = components["schemas"]["RowBatchResult"];
 /** Edges one bulk request carries, well inside the door's 5000. */
 const edgePage = 1000;
 
+/** The server's cap on the ids one bulk read names. */
+const bulkGetIds = 100;
+
 /** The server's cap on the keys one lookup names. */
 const lookupCap = 500;
 
@@ -360,6 +363,21 @@ function retryAfter(response: Response): number | undefined {
   const date = Date.parse(response.headers.get("date") ?? "");
   const from = Number.isFinite(date) ? date : Date.now();
   return Number.isFinite(at) ? Math.max(0, at - from) : undefined;
+}
+
+/** A guarded write's outcome: a version or tag race, a row gone, or a
+ *  refusal to report; anything else is thrown. */
+function written(
+  ok: boolean,
+  response: Response,
+  error: unknown,
+): "done" | "stale" | "gone" | { message: string } {
+  if (ok) return "done";
+  const refused = refusal(response, error);
+  if (refused.code === "version_conflict") return "stale";
+  if (response.status === 404) return "gone";
+  if (response.status === 400) return { message: refused.message };
+  throw refused;
 }
 
 function refusal(response: Response, error: unknown): Refusal {
@@ -1314,6 +1332,84 @@ export class Marfa {
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);
     return data.metadata.tags;
+  }
+
+  /** A row as the connector names it and as the server holds it, with its
+   *  tags, or `undefined` once it is purged or in the bin. */
+  async tagged(
+    id: string,
+  ): Promise<{ item: Item; raw: Item; tags: string[] } | undefined> {
+    const { data, error, response } = await this.client.GET("/items/{id}", {
+      params: { path: { id } },
+    });
+    if (response.status === 404) return undefined;
+    if (data === undefined) throw refusal(response, error);
+    return {
+      item: this.seen(data.item),
+      raw: data.item,
+      tags: data.metadata.tags,
+    };
+  }
+
+  /** `tagged` for many rows, 100 to a request. A row in the bin or purged
+   *  is left out. */
+  async taggedMany(
+    ids: readonly string[],
+  ): Promise<Map<string, { item: Item; raw: Item; tags: string[] }>> {
+    const found = new Map<string, { item: Item; raw: Item; tags: string[] }>();
+    for (let at = 0; at < ids.length; at += bulkGetIds) {
+      const { data, error, response } = await this.client.POST(
+        "/items/bulk-get",
+        {
+          body: {
+            ids: ids.slice(at, at + bulkGetIds),
+            include: ["metadata"],
+          },
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      const metadata = data.metadata ?? [];
+      if (metadata.length !== data.data.length)
+        throw new Error("a bulk read answered without each item's metadata");
+      data.data.forEach((raw, at) => {
+        found.set(raw.id, {
+          item: this.seen(raw),
+          raw,
+          tags: metadata[at]?.tags ?? [],
+        });
+      });
+    }
+    return found;
+  }
+
+  /** Replaces a row's tags only while it holds `read`. */
+  async replaceTags(
+    id: string,
+    tags: readonly string[],
+    read: readonly string[],
+  ): Promise<"done" | "stale" | "gone" | { message: string }> {
+    const { data, error, response } = await this.client.PUT(
+      "/items/{id}/tags",
+      {
+        params: { path: { id } },
+        body: { tags: [...tags], read_tags: [...read] },
+      },
+    );
+    return written(data !== undefined, response, error);
+  }
+
+  /** Writes one property of a row as the server names it, at `version`. */
+  async writeField(
+    id: string,
+    version: number,
+    field: string,
+    value: unknown,
+  ): Promise<"done" | "stale" | "gone" | { message: string }> {
+    const { data, error, response } = await this.client.PATCH("/items/{id}", {
+      params: { path: { id } },
+      body: { version, properties: { [field]: value } },
+    });
+    return written(data !== undefined, response, error);
   }
 
   async versions(id: string): Promise<Version[]> {

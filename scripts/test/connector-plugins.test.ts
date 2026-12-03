@@ -185,7 +185,7 @@ describe("the generated plugin folder of each connector", () => {
       description: "The full connector.",
       mark: "lucide:box",
       maker: "WithMarfa",
-      marfa: "0.0.95",
+      marfa: "0.0.123",
       connector: {
         source: "full",
         source_name: "full source",

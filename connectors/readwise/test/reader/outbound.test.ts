@@ -161,7 +161,17 @@ beforeEach(async () => {
     throw new Error("no server");
   base = `http://127.0.0.1:${String(address.port)}/api/v3/`;
 });
+/** The pacer holds a token's requests to a 429's deadline by the wall
+ *  clock, so a test that retries after the deadline moves the clock there. */
+const pastDeadline = (): void => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+};
+const passDeadline = (): void => {
+  vi.setSystemTime(Date.now() + 61_000);
+};
+
 afterEach(async () => {
+  vi.useRealTimers();
   await new Promise<void>((resolve, reject) =>
     server.close((error) => {
       if (error) reject(error);
@@ -675,6 +685,7 @@ it("retries a highlight only after consuming proven no-apply evidence from POST4
     },
     "readwise.highlight",
   );
+  pastDeadline();
   throttle = "POST";
   const error: unknown = await onChange(made, c.value).catch(
     (error: unknown) => error,
@@ -685,6 +696,7 @@ it("retries a highlight only after consuming proven no-apply evidence from POST4
   if (!intent) throw new Error("no intent");
   Object.assign(intent, { requestNotApplied: true });
   throttle = undefined;
+  passDeadline();
   await onChange(made, c.value);
   expect(writes).toHaveLength(1);
   expect(c.intent()?.requestNotApplied).toBeUndefined();
@@ -704,6 +716,7 @@ it("does not treat a throttled highlight readback as a rejected create", async (
     },
     "readwise.highlight",
   );
+  pastDeadline();
   throttleReadback = true;
   const error: unknown = await onChange(made, c.value).catch(
     (error: unknown) => error,
@@ -713,6 +726,7 @@ it("does not treat a throttled highlight readback as a rejected create", async (
   expect(writes).toHaveLength(1);
   throttle = undefined;
   throttleReadback = false;
+  passDeadline();
   await onChange(made, c.value);
   expect(writes).toHaveLength(1);
 });
@@ -848,12 +862,15 @@ it.each([
 
 it("waits for durable Retry-After permission before resuming a throttled purge preflight", async () => {
   const c = context(true);
+  pastDeadline();
   throttle = "GET";
   const before = Date.now();
   const wait = vi.fn((until: string) => {
     expect(Date.parse(until)).toBeGreaterThanOrEqual(before + 60_000);
     expect(writes).toHaveLength(0);
     throttle = undefined;
+    // The durable wait ends at the deadline.
+    vi.setSystemTime(Date.parse(until));
     return Promise.resolve();
   });
   Object.assign(c.value, { waitUntil: wait });

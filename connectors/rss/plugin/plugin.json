@@ -4,7 +4,7 @@
   "description": "Entries from Atom, RSS and JSON feeds.",
   "mark": "simple-icons:rss",
   "maker": "WithMarfa",
-  "marfa": "0.0.95",
+  "marfa": "0.0.123",
   "connector": {
     "source": "rss",
     "source_name": "RSS",

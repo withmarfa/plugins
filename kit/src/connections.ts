@@ -236,6 +236,34 @@ export class Connections {
   }
 
   /**
+   * For each of the rows, the rows whose trash takes it into the bin through
+   * a declared connection that cascades: a `cascade` edge's target goes with
+   * its source, a `with-hosts` edge's source with its target.
+   */
+  async above(ids: readonly string[]): Promise<Map<string, Set<string>>> {
+    const found = await this.edgesOf(ids);
+    const result = new Map<string, Set<string>>();
+    const add = (row: string, over: string): void => {
+      const set = result.get(row) ?? new Set<string>();
+      set.add(over);
+      result.set(row, set);
+    };
+    for (const [id, { edges }] of found) {
+      for (const edge of edges) {
+        const kind = this.kinds.get(edge.edge_type);
+        const rule = kind?.cascade_on_delete;
+        if (kind === undefined || (rule !== "cascade" && rule !== "with-hosts"))
+          continue;
+        // Read from the row's side: an inbound edge runs from the other row.
+        const fromOther = wireOf(kind.id).inbound;
+        if (fromOther === (rule === "cascade")) add(id, edge.to_id);
+        else add(edge.to_id, id);
+      }
+    }
+    return result;
+  }
+
+  /**
    * The rows a person moved an edge away from, by when, which the edge's
    * `edge.updated` does not name: it carries the edge only as it stands. For
    * each edge that may have left one, every agreement the connector keeps is

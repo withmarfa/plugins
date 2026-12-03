@@ -4,7 +4,7 @@
   "description": "Calendars and events of a Google account, read through the Calendar API, with changes to events made in Marfa carried back.",
   "mark": "simple-icons:googlecalendar",
   "maker": "WithMarfa",
-  "marfa": "0.0.95",
+  "marfa": "0.0.123",
   "connector": {
     "source": "google-calendar",
     "source_name": "Google Calendar",

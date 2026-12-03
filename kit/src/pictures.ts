@@ -362,9 +362,12 @@ function webpSize(
  * `ispe` image property. No decoder runs, so a picture whose size cannot be
  * read this way is refused as `not_a_picture`.
  */
-function read(
+export function readPicture(
   bytes: Uint8Array,
-): { type: PictureType; width: number; height: number } | PictureRefusal {
+):
+  | { type: PictureType; width: number; height: number }
+  | "svg"
+  | "not_a_picture" {
   const view = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const head = ascii(bytes, 0, 12);
   let type: PictureType | undefined;
@@ -458,7 +461,7 @@ export function pictureFetcher(
           throw new Refuse("bad_status", status);
         }
         const bytes = await bodyOf(response, limit, signal);
-        const found = read(bytes);
+        const found = readPicture(bytes);
         if (typeof found === "string") throw new Refuse(found);
         if (found.width <= 1 || found.height <= 1)
           throw new Refuse("one_pixel");

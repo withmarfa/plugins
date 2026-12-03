@@ -1,0 +1,350 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { Change, Entry } from "../src/define.js";
+import { Harness, vendor, type Vendor } from "./harness.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+/** A vendor holding one bookmark, that applies each tag change it is sent
+ *  to its own list, as a connector must. */
+function bookmarks(
+  tags: string[] = ["a", "b"],
+  favorite = false,
+  declared: Vendor["tagKind"] = { tags: true, favorite: true },
+): Vendor & { entry: Entry & { tags: string[]; favorite: boolean } } {
+  const entry = {
+    source_id: "one",
+    properties: { title: "Plan", vendor_id: "v-one" },
+    tags,
+    favorite,
+  };
+  const held = Object.assign(vendor([entry]), { entry, tagKind: declared });
+  held.answer = (change: Change) => {
+    if (change.tags !== undefined) {
+      entry.tags = [
+        ...entry.tags.filter((tag) => !change.tags?.removed.includes(tag)),
+        ...change.tags.added.filter((tag) => !entry.tags.includes(tag)),
+      ];
+    }
+    if (change.favorite !== undefined) entry.favorite = change.favorite;
+    return undefined;
+  };
+  return held;
+}
+
+function tagsOf(id: string): string[] {
+  return [...(harness.server.tags.get(id) ?? [])].sort();
+}
+
+function tagChanges(held: Vendor): Change[] {
+  return held.changes.filter(
+    (change) => change.tags !== undefined || change.favorite !== undefined,
+  );
+}
+
+function raised(prefix: string): string[] {
+  return Object.entries(harness.problems())
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([, message]) => message);
+}
+
+it("lands the vendor's tags and favorite as Marfa tags", async () => {
+  const held = bookmarks(["a", "b"], true);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["a", "b", "favorite"]);
+  expect(row.properties).not.toHaveProperty("tags");
+  expect(tagChanges(held)).toEqual([]);
+});
+
+it("carries a tag-only change made in Marfa to the vendor, tag by tag", async () => {
+  const held = bookmarks();
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const version = row.version;
+
+  harness.server.setTags(row.id, ["a", "m", "favorite", "conflicted-copy"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  const [change] = tagChanges(held);
+  expect(change?.changed.size).toBe(0);
+  expect(change?.tags).toEqual({ added: ["m"], removed: ["b"] });
+  expect(change?.favorite).toBe(true);
+  expect(held.entry.tags.sort()).toEqual(["a", "m"]);
+  expect(held.entry.favorite).toBe(true);
+  // No field moved, and Marfa's conflicted-copy never reached the vendor.
+  expect(harness.server.row("one").version).toBe(version);
+  expect(tagsOf(row.id)).toEqual(["a", "conflicted-copy", "favorite", "m"]);
+
+  // Settled: nothing is sent again.
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held)).toHaveLength(1);
+});
+
+it("lands a tag added or removed at the vendor, keeping Marfa's own", async () => {
+  const held = bookmarks();
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.setTags(row.id, ["a", "b", "mine"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.entry.tags.sort()).toEqual(["a", "b", "mine"]);
+
+  held.entry.tags = ["a", "mine", "new"];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "mine", "new"]);
+  expect(tagChanges(held)).toHaveLength(1);
+});
+
+it("starts from a union when a row first agrees on tags, an empty vendor list wiping nothing", async () => {
+  const held = bookmarks([], false, undefined);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.tags.set(row.id, ["mine", "favorite"]);
+
+  held.tagKind = { tags: true, favorite: true };
+  held.entry.tags = ["theirs"];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["favorite", "mine", "theirs"]);
+  expect(held.entry.tags.sort()).toEqual(["mine", "theirs"]);
+  expect(held.entry.favorite).toBe(true);
+});
+
+it("keeps out a vendor tag Marfa would refuse, names it, and never removes it at the vendor", async () => {
+  const long = "x".repeat(143);
+  const held = bookmarks(["a", "favorite", "conflicted-copy", long]);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["a"]);
+  const [message] = raised("tags-vendor:");
+  expect(message).toContain("favorite");
+  expect(message).toContain("128 characters");
+
+  harness.server.setTags(row.id, ["a", "m"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held).at(-1)?.tags).toEqual({ added: ["m"], removed: [] });
+  expect(held.entry.tags).toContain(long);
+  expect(held.entry.tags).toContain("favorite");
+});
+
+it("keeps the vendor's tags past Marfa's hundred at the vendor only", async () => {
+  const many = Array.from({ length: 103 }, (_, at) => `t${String(at)}`);
+  const held = bookmarks(many);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(harness.server.tags.get(row.id)).toHaveLength(100);
+  expect(raised("tags-cap:")).toHaveLength(1);
+  expect(held.entry.tags).toHaveLength(103);
+  expect(tagChanges(held)).toEqual([]);
+});
+
+it("reads again and merges again when another writer changes the tags first", async () => {
+  const held = bookmarks();
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  held.entry.tags = ["a", "b", "v"];
+  harness.server.beforeTagWrite = (id) =>
+    harness.server.tags.set(id, ["a", "b", "other"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "b", "other", "v"]);
+  expect(held.entry.tags.sort()).toEqual(["a", "b", "other", "v"]);
+});
+
+it("loses and doubles no tag when a run stops between Marfa's write and the agreement, both sides changing", async () => {
+  const held = bookmarks(["a", "b", "c"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const write = harness.server.requests.find(
+    (request) =>
+      request.path.endsWith("/agreements") && request.method !== "GET",
+  );
+  expect(write).toBeDefined();
+
+  // The vendor adds "v" and drops "a"; Marfa drops "b". The agreement is
+  // not kept.
+  held.entry.tags = ["b", "c", "v"];
+  harness.server.setTags(row.id, ["a", "c"]);
+  harness.server.refuseWhere(
+    `${write?.method ?? "PUT"} ${write?.path ?? ""}`,
+    // Only the write that would keep the merged tags.
+    (request) => /"held":\[[^\]]*"v"/.test(JSON.stringify(request.body)),
+    503,
+    "unavailable",
+  );
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  // Marfa's write landed before the run stopped.
+  expect(tagsOf(row.id)).toEqual(["c", "v"]);
+
+  // Both sides change again before the next run.
+  held.entry.tags = [...held.entry.tags, "v2"];
+  harness.server.setTags(row.id, [
+    ...(harness.server.tags.get(row.id) ?? []),
+    "m2",
+  ]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["c", "m2", "v", "v2"]);
+  expect(held.entry.tags.sort()).toEqual(["c", "m2", "v", "v2"]);
+  expect(new Set(held.entry.tags).size).toBe(held.entry.tags.length);
+});
+
+it("keeps a tag added in Marfa and sends nothing where the kind does not carry changes back", async () => {
+  const held = bookmarks(["a"]);
+  expect(await harness.once(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.setTags(row.id, ["a", "mine"]);
+  held.entry.tags = ["a", "new"];
+  expect(await harness.once(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "mine", "new"]);
+
+  // Marfa's removal of a vendor tag is put back; the vendor's is taken.
+  harness.server.setTags(row.id, ["mine", "new"]);
+  expect(await harness.once(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "mine", "new"]);
+  held.entry.tags = ["new"];
+  expect(await harness.once(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["mine", "new"]);
+});
+
+it("writes no tag where the owner maps tags to none, and still carries the favorite", async () => {
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { tags: "none" } },
+    rewrites: [],
+  };
+  const held = bookmarks(["a"], true);
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["favorite"]);
+
+  harness.server.setTags(row.id, ["mine"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held).at(-1)).toMatchObject({ favorite: false });
+  expect(tagChanges(held).at(-1)?.tags).toBeUndefined();
+  expect(held.entry.tags).toEqual(["a"]);
+  expect(tagsOf(row.id)).toEqual(["mine"]);
+});
+
+it("keeps the tags in a field where the owner maps them to one, and removes no Marfa tag on the switch", async () => {
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { tags: { field: "note" } } },
+    rewrites: [],
+  };
+  const held = bookmarks(["a", "b"]);
+  // A field of the type holding a list: the scripted server takes any value.
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(row.properties["note"]).toEqual(["a", "b"]);
+  expect(tagsOf(row.id)).toEqual([]);
+
+  // Back to Marfa tags: a union, and the field keeps what it holds.
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  harness.server.tags.set(row.id, ["mine"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "b", "mine"]);
+  expect(held.entry.tags.sort()).toEqual(["a", "b", "mine"]);
+});
+
+it("reads in full when the choice changes, through written", async () => {
+  const held = bookmarks();
+  const seen: string[][] = [];
+  held.read = async (context) => {
+    seen.push([...context.written("test.entry")]);
+    await context.upsert("test.entry", held.entries);
+  };
+  expect(await harness.once(held)).toBe(0);
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { favorite: false } },
+    rewrites: [],
+  };
+  expect(await harness.once(held)).toBe(0);
+  expect(seen[0]).toEqual(expect.arrayContaining(["@tags", "@favorite"]));
+  expect(seen[1]).toContain("@tags");
+  expect(seen[1]).not.toContain("@favorite");
+});
+
+it.each([false, true])(
+  "hands a remake the row's tags and favorite, and keeps them once the vendor sends the row it made (journaled: %s)",
+  async (journaled) => {
+    const held = bookmarks(["keep"], true);
+    held.journaled = journaled;
+    expect(await harness.twoWay(held)).toBe(0);
+    const row = harness.server.row("one");
+    expect(tagsOf(row.id)).toEqual(["favorite", "keep"]);
+    harness.server.trash(row.id);
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+
+    harness.server.restore(row.id);
+    held.gone = new Map([[row.id, "v-again"]]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const [remade] = held.remakes ?? [];
+    expect(remade?.change.tags).toEqual({ added: ["keep"], removed: [] });
+    expect(remade?.change.favorite).toBe(true);
+    expect(harness.agreement(row.id)?.["tags"]).toMatchObject({
+      held: ["keep"],
+      favorite: true,
+    });
+
+    // The vendor holds what the remake made, and no tag change follows.
+    held.entry = {
+      ...held.entry,
+      properties: { ...held.entry.properties, vendor_id: "v-again" },
+    };
+    held.entry.tags = ["keep"];
+    held.entry.favorite = true;
+    held.entries = [held.entry];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(tagsOf(row.id)).toEqual(["favorite", "keep"]);
+    expect(tagChanges(held)).toEqual([]);
+  },
+);
+
+it("takes a journaled remake's answer as the tags the vendor holds", async () => {
+  const held = bookmarks(["keep", "long"], false);
+  held.journaled = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.trash(row.id);
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+
+  harness.server.restore(row.id);
+  held.gone = new Map([[row.id, "v-again"]]);
+  held.remakeAnswer = {
+    source_id: "one",
+    properties: { title: "Plan", vendor_id: "v-again" },
+    tags: ["keep"],
+    favorite: false,
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.remakes?.[0]?.change.tags?.added.toSorted()).toEqual([
+    "keep",
+    "long",
+  ]);
+  expect(harness.agreement(row.id)?.["tags"]).toMatchObject({
+    held: ["keep"],
+  });
+
+  // The tag the vendor did not take is sent again, never removed in Marfa.
+  held.entry = {
+    ...held.entry,
+    properties: { ...held.entry.properties, vendor_id: "v-again" },
+  };
+  held.entry.tags = ["keep"];
+  held.entries = [held.entry];
+  held.changes.length = 0;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["keep", "long"]);
+  expect(tagChanges(held).at(-1)?.tags).toEqual({
+    added: ["long"],
+    removed: [],
+  });
+});

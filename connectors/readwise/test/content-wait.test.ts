@@ -1,3 +1,4 @@
+import { Pacer } from "@withmarfa/connector/pacer";
 import { expect, it, vi } from "vitest";
 import { defineConnector } from "../../../kit/src/define.js";
 import { start } from "../../../kit/test/installed.js";
@@ -111,7 +112,14 @@ it("refreshes expired storage outside the kit row write and resumes after its du
         "content-refresh",
         context.signal,
         {
-          now: () => harness.clock.now().getTime(),
+          pacer: new Pacer({
+            perMinute: 20,
+            clock: {
+              now: () => harness.clock.now().getTime(),
+              wall: () => harness.clock.now().getTime(),
+              sleep: (ms, signal) => harness.clock.sleep(ms, signal),
+            },
+          }),
           waitUntil: (until) => context.waitUntil(until),
         },
       );

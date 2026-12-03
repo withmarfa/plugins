@@ -1,0 +1,446 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import {
+  defineConnector,
+  type RunContext,
+  type SettingsDeclaration,
+} from "../src/define.js";
+import { ConfigurationError, checkDefinition } from "../src/environment.js";
+import { start } from "./installed.js";
+import { Harness, linkedType, testType } from "./harness.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(() => harness.close());
+
+const confirm = "test_confirm_archives";
+const settings = [
+  { name: confirm, label: "Confirm archives", kind: "text" },
+] as const satisfies SettingsDeclaration;
+
+type Context = RunContext<typeof settings>;
+
+const names = (from: number, to: number): string[] =>
+  Array.from({ length: to - from }, (_, at) => `e${String(from + at)}`);
+
+/**
+ * A vendor holding `held` entries of a kind that holds its archives, and of
+ * one that does not, which names `gone` as deleted on each run.
+ */
+function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
+  const kind = options.linked === true ? linkedType : testType;
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let read = async (context: Context): Promise<void> => {
+    await context.upsert(kind.id, held.map(entry));
+    await context.archive(kind.id, gone);
+  };
+  let held: string[] = [];
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        type: kind,
+        fields: ["title", "vendor_id"],
+        ...(options.hold !== false && { holdArchives: true }),
+      },
+    ],
+    run: (context) => read(context),
+  });
+  const once = (values: Record<string, unknown> = { [confirm]: undefined }) =>
+    start(connector, harness.runtime(["--once"], values));
+  const state = (name: string) => {
+    const row = harness.server.rows.find(
+      (one) => one.type === kind.id && one.source_id === name,
+    );
+    return row?.state;
+  };
+  return {
+    kind,
+    once,
+    state,
+    active: (list: readonly string[]) =>
+      list.filter((name) => state(name) === "active").length,
+    vendor: (next: { held?: string[]; gone?: string[] }) => {
+      held = next.held ?? [];
+      gone = next.gone ?? [];
+    },
+    reads: (next: (context: Context) => Promise<void>) => {
+      read = next;
+    },
+    entry,
+  };
+}
+
+const held = (): string | undefined => harness.problems()["archives-held"];
+const value = (): string => {
+  const match = /test_confirm_archives=(\S+) for one run/.exec(held() ?? "");
+  if (match?.[1] === undefined)
+    throw new Error(`no value in ${String(held())}`);
+  return match[1];
+};
+
+it("archives at once for a kind that does not hold its archives", async () => {
+  const f = fixture({ hold: false });
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 40))).toBe(10);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["releasing"]).toBeUndefined();
+});
+
+it.each([false, true])(
+  "holds 30 of 40 archives, writes the rest of the run, then archives them once confirmed (linked %s)",
+  async (linked) => {
+    const f = fixture({ linked });
+    f.vendor({ held: names(0, 40) });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    f.vendor({ held: [...names(30, 40), "e40"], gone: names(0, 30) });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.active(names(0, 30))).toBe(30);
+    expect(f.state("e40")).toBe("active");
+    // The rest of the run is written.
+    expect(held()).toContain("30 of the 41 active Entry rows");
+    expect(held()).toContain("test_confirm_archives=30:");
+    // Held again while the vendor keeps saying so, with the same value.
+    const first = value();
+    expect(await f.once()).toBe(0);
+    expect(value()).toBe(first);
+    expect(f.active(names(0, 30))).toBe(30);
+    expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(
+      0,
+    );
+    expect(f.active(names(0, 30))).toBe(0);
+    expect(held()).toBeUndefined();
+    expect(harness.kept()["releasing"]).toBeUndefined();
+    expect(harness.kept()["confirmed"]).toEqual({ archives: first });
+  },
+);
+
+it("lets a setting left after its batch release no later batch", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 80) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 80), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(0, 30))).toBe(0);
+  // The vendor reports the same names again and 22 more: the old value
+  // stays set.
+  f.vendor({ held: names(52, 80), gone: names(0, 52) });
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(30, 52))).toBe(22);
+  expect(held()).toContain("22 of the 50 active Entry rows");
+  expect(held()).toContain(
+    `test_confirm_archives is ${first}, which confirmed an earlier batch`,
+  );
+  expect(value()).not.toBe(first);
+});
+
+it("holds the same members again once released and returned", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  // The owner restores them, and the vendor still reports them gone.
+  for (const name of names(0, 30))
+    harness.server.transition(harness.server.row(name).id, "active");
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(value()).not.toBe(first);
+});
+
+it("refuses a value that names another batch", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once({ [confirm]: "30:000000000000" })).toBe(0);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(held()).toContain(
+    "test_confirm_archives is 30:000000000000, which names another batch",
+  );
+});
+
+it("holds again a batch that grew after its value was given", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  f.vendor({ held: names(31, 40), gone: names(0, 31) });
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(0, 31))).toBe(31);
+  expect(held()).toContain("31 of the 40 active Entry rows");
+  expect(value()).not.toBe(first);
+});
+
+it.each([
+  { size: 20, gone: 20, holds: false },
+  { size: 21, gone: 21, holds: true },
+  { size: 100, gone: 25, holds: false },
+  { size: 100, gone: 26, holds: true },
+])(
+  "of $size rows, holds $gone gone at once: $holds",
+  async ({ size, gone, holds }) => {
+    const f = fixture();
+    f.vendor({ held: names(0, size) });
+    expect(await f.once()).toBe(0);
+    f.vendor({ held: names(gone, size), gone: names(0, gone) });
+    expect(await f.once()).toBe(0);
+    expect(f.active(names(0, gone))).toBe(holds ? gone : 0);
+    expect(held() !== undefined).toBe(holds);
+  },
+);
+
+it("counts only active rows the archives name", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 100) });
+  expect(await f.once()).toBe(0);
+  for (const name of names(0, 10))
+    harness.server.transition(harness.server.row(name).id, "archived");
+  // 10 already archived, 20 Marfa never held, 22 active: under the hold.
+  f.vendor({
+    held: names(32, 100),
+    gone: [...names(0, 32), ...names(200, 220)],
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(f.active(names(0, 32))).toBe(0);
+});
+
+it("counts archives from two scopes together, and keeps their hashes over a failure", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  let fail = true;
+  f.reads(async (context) => {
+    const a = context.forScope("A");
+    await a.archive(testType.id, names(0, 15));
+    await a.state.checkpoint("A", { cursor: 1 });
+    const b = context.forScope("B");
+    await b.archive(testType.id, names(15, 30));
+    await b.state.checkpoint("B", { cursor: 1 });
+    if (fail) throw new Error("vendor went away");
+  });
+  // A stop writes none of them and keeps their keys only as hashes.
+  expect(await f.once()).toBe(1);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(harness.kept()["releasing"]).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeDefined();
+  expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+  // A run that reports them again counts both scopes' together.
+  fail = false;
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(held()).toContain("30 of the 40 active Entry rows");
+  expect(await f.once({ [confirm]: value() })).toBe(0);
+  expect(f.active(names(0, 30))).toBe(0);
+});
+
+it.each([true, false])(
+  "archives a deletion reported once before a checkpoint, though a later page failed (holds %s)",
+  async (hold) => {
+    const f = fixture({ hold });
+    f.vendor({ held: names(0, 40) });
+    expect(await f.once()).toBe(0);
+    let fail = true;
+    f.reads(async (context) => {
+      const scope = context.forScope("A");
+      if (scope.state.get("page") === undefined) {
+        await scope.archive(testType.id, ["e0"]);
+        await scope.state.checkpoint("page", 1);
+      }
+      if (fail) throw new Error("vendor went away");
+    });
+    expect(await f.once()).toBe(1);
+    expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+    // The resumed run reads from the checkpoint, past the deletion.
+    fail = false;
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.state("e0")).toBe("archived");
+    expect(harness.kept()["gathered"]).toBeUndefined();
+  },
+);
+
+it("releases a held batch by its value on a later run that does not report it", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  // A cursor reader reports the deletions once.
+  let gone = names(0, 30);
+  f.reads(async (context) => {
+    await context.archive(testType.id, gone);
+    gone = [];
+  });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+  // Held again, with the same value, on a run that reports nothing.
+  expect(await f.once()).toBe(0);
+  expect(value()).toBe(first);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 30))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+});
+
+it("ends a held batch on a later run once the vendor sends its rows again", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    await context.archive(testType.id, names(0, 30));
+  });
+  expect(await f.once()).toBe(0);
+  expect(held()).toBeDefined();
+  f.reads(async (context) => {
+    await context.upsert(testType.id, names(0, 30).map(f.entry));
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+  f.reads(() => Promise.resolve());
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 40))).toBe(40);
+  expect(held()).toBeUndefined();
+});
+
+it("drops a held archive the vendor sends again", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    await context.archive(testType.id, names(0, 30));
+    await context.upsert(testType.id, names(0, 10).map(f.entry));
+  });
+  // 20 still held, under the limit, are archived; the 10 sent stay.
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 10))).toBe(10);
+  expect(f.active(names(10, 30))).toBe(0);
+  expect(held()).toBeUndefined();
+});
+
+it("finishes a confirmed batch a stop cut short, without asking again", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  let transitions = 0;
+  const transition = harness.server.transition.bind(harness.server);
+  harness.server.transition = (...args) => {
+    transitions += 1;
+    if (transitions === 10) harness.stop();
+    return transition(...args);
+  };
+  await f.once({ [confirm]: first });
+  harness.server.transition = transition;
+  const left = f.active(names(0, 30));
+  expect(left).toBeGreaterThan(0);
+  expect(left).toBeLessThan(30);
+  expect(harness.kept()["confirmed"]).toEqual({ archives: first });
+  // The setting is still there, and spent; the rest is written uncounted,
+  // before the run writes anything else or reads the vendor.
+  let atRead = -1;
+  f.reads(() => {
+    atRead = f.active(names(0, 30));
+    return Promise.resolve();
+  });
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(atRead).toBe(0);
+  expect(f.active(names(0, 30))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["releasing"]).toBeUndefined();
+});
+
+it("finishes a confirmed batch a stop cut short before the next run's first write", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  let transitions = 0;
+  const transition = harness.server.transition.bind(harness.server);
+  harness.server.transition = (...args) => {
+    transitions += 1;
+    if (transitions === 10) harness.stop();
+    return transition(...args);
+  };
+  await f.once({ [confirm]: first });
+  harness.server.transition = transition;
+  // The owner clears the setting, and the vendor's next read fails.
+  f.reads(() => Promise.reject(new Error("vendor went away")));
+  expect(await f.once()).toBe(1);
+  expect(f.active(names(0, 30))).toBe(0);
+  expect(harness.kept()["releasing"]).toBeUndefined();
+});
+
+it("gathers a run's archives in work that grows with their number, not its square", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  const scanned = async (count: number): Promise<number> => {
+    f.reads(async (context) => {
+      await context.archive(testType.id, names(1000, 1000 + count));
+    });
+    // Elements every linear search looks through while the run goes.
+    let elements = 0;
+    const original = Array.prototype.includes;
+    const includes = vi
+      .spyOn(Array.prototype, "includes")
+      .mockImplementation(function (
+        this: unknown[],
+        ...args: Parameters<typeof original>
+      ) {
+        elements += this.length;
+        return original.apply(this, args);
+      });
+    try {
+      expect(await f.once()).toBe(0);
+    } finally {
+      includes.mockRestore();
+    }
+    return elements;
+  };
+  const small = await scanned(500);
+  const large = await scanned(5000);
+  expect(large).toBeLessThan(small * 20);
+});
+
+it("refuses a kind that holds its archives without its setting", () => {
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings: [],
+    types: [
+      { type: testType, fields: ["title", "vendor_id"], holdArchives: true },
+    ],
+    run: () => Promise.resolve(),
+  });
+  expect(() => {
+    checkDefinition(connector);
+  }).toThrow(ConfigurationError);
+  expect(() => {
+    checkDefinition(connector);
+  }).toThrow(
+    "the setting test_confirm_archives, which it does not declare, since a kind holds its archives",
+  );
+});

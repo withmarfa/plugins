@@ -155,6 +155,8 @@ export interface Vendor {
   /** Thrown once the row is linked, as a step after the create fails. */
   failAfterLink?: { id: string; error: Error } | undefined;
   remakeFail?: { id: string; error: Error } | undefined;
+  /** What a journaled remake acknowledges as the vendor's entry. */
+  remakeAnswer?: Entry | undefined;
   unreachable?: Set<string> | undefined;
   refused?: Map<string, string> | undefined;
   declined?: Set<string> | undefined;
@@ -192,6 +194,12 @@ export interface Vendor {
   kindFields?: string[];
   /** The rows of a second two-way kind, `note`, of `noteType`. */
   notes?: Entry[];
+  /** Whether the kind carries the vendor's tags and favorite. */
+  tagKind?: { tags?: boolean; favorite?: boolean };
+  /** The two-way kind's direction, `both` when unset. */
+  direction?: "in" | "out" | "both";
+  /** The two-way connector's read in place of its upsert of `entries`. */
+  twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
   /** Per-row field policy, including first-agreement and observe. */
   policy?: (
     item: Item | undefined,
@@ -218,6 +226,7 @@ export function testConnector(held: Vendor) {
         type: testType,
         fields: testFields,
         ...(held.archivedWhen !== undefined && { archived: held.archivedWhen }),
+        ...held.tagKind,
       },
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
@@ -261,6 +270,8 @@ export function twoWayConnector(held: Vendor) {
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
+        ...(held.direction !== undefined && { direction: held.direction }),
+        ...held.tagKind,
       },
       ...(held.notes === undefined
         ? []
@@ -280,6 +291,7 @@ export function twoWayConnector(held: Vendor) {
         context.log.unreached(selectors);
       if (held.fail !== undefined) throw held.fail;
       if (held.token !== undefined) context.state.set("token", held.token);
+      if (held.twoWayRead !== undefined) return held.twoWayRead(context);
       await context.upsert(testType.id, held.entries);
       if (held.notes !== undefined)
         await context.upsert(noteType.id, held.notes);
@@ -397,7 +409,11 @@ export function twoWayConnector(held: Vendor) {
       held.duringRemake?.();
       await context.setLink(change.item, id);
       if (intent !== undefined)
-        await context.outbound.acknowledge(change.item.id, intent.token);
+        await context.outbound.acknowledge(
+          change.item.id,
+          intent.token,
+          held.remakeAnswer,
+        );
       return true;
     },
   });

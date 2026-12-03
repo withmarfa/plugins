@@ -77,6 +77,9 @@ export interface KindPlan {
    *  one for one by name. */
   readonly fields?: FieldMap | undefined;
   readonly ownStatus?: StatusField | undefined;
+  /** The owner's mapping of the kind as the server answered it, which
+   *  carries its choice of tags and favorite. */
+  readonly mapped?: KindMapping | undefined;
 }
 
 /** The mapping a run applies, with what each kind does by it. */
@@ -876,6 +879,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       omittedTables: [] as string[],
       heldLink: undefined,
       unfit: new Set<string>(),
+      mapped: kind.name === undefined ? undefined : mapping.kinds[kind.name],
     };
     const stop = (key: string, why: string): void => {
       conditions.set(`${key}:${label}`, why);

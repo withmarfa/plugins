@@ -10,6 +10,7 @@ import {
   type Item,
   type JsonValue,
   type OutboundIntent,
+  type PreflightContext,
   type WatchContext,
 } from "@withmarfa/connector";
 import {
@@ -27,7 +28,6 @@ import {
   inCalendar,
   needs,
   deleteLimit,
-  deleteShare,
 } from "./config.js";
 import {
   calendarOf,
@@ -1690,16 +1690,18 @@ function lostSplit(error: unknown, eventId: string): boolean {
 /** The events of one calendar a batch would delete, among those it holds. */
 interface Deleting {
   readonly title: string;
-  /** The events deleted, each as `<calendar id>/<event id>`. */
-  readonly doomed: readonly string[];
+  /** The events deleted, each as `<calendar id>/<event id>`, and whether a
+   *  trash sends it. */
+  readonly doomed: readonly { id: string; trashed: boolean }[];
   readonly live: number;
-  /** Whether a trash is among the deletes, which restoring its row undoes. */
-  readonly trashed: boolean;
 }
 
 /**
- * The events a batch of changes would delete in Google, by calendar, for
- * each calendar where that is more than `deleteLimit`. Only a delete Marfa
+ * The events a batch of changes would delete in Google, by calendar, every
+ * calendar included, so a confirmation names the whole batch. A calendar
+ * with no more than `deleteLimit` deletes cannot be held, so it is not read:
+ * its deletes are the rows named, and its size is their count. On a larger
+ * calendar, only a delete Marfa
  * would send counts: a row Marfa may not change, or one on a calendar Google
  * answers the account no longer has, or one it can only read, sends none,
  * and neither does an event Google no longer holds, such as one a create
@@ -1725,10 +1727,24 @@ async function deleting(
     );
     byCalendar.set(parts.calendarId, ids);
   }
-  const large = [...byCalendar].filter(([, ids]) => ids.size > deleteLimit);
-  if (large.length === 0) return [];
-  const session = await sessionFor(context, writing);
   const found: Deleting[] = [];
+  const large: [string, Map<string, boolean>][] = [];
+  for (const [calendarId, ids] of byCalendar) {
+    if (ids.size > deleteLimit) {
+      large.push([calendarId, ids]);
+      continue;
+    }
+    found.push({
+      title: calendarId,
+      doomed: [...ids].map(([id, trashed]) => ({
+        id: linkOf(calendarId, id),
+        trashed,
+      })),
+      live: ids.size,
+    });
+  }
+  if (large.length === 0) return found;
+  const session = await sessionFor(context, writing);
   for (const [calendarId, ids] of large) {
     const calendar = await calendarFor(session, calendarId);
     if (calendar === undefined || !owned.has(calendar.role)) continue;
@@ -1751,14 +1767,14 @@ async function deleting(
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });
-    if (doomed.length > deleteLimit) {
-      found.push({
-        title: calendar.title,
-        doomed: doomed.map(([id]) => linkOf(calendarId, id)),
-        live: live.size,
-        trashed: doomed.some(([, trashed]) => trashed),
-      });
-    }
+    found.push({
+      title: calendar.title,
+      doomed: doomed.map(([id, trashed]) => ({
+        id: linkOf(calendarId, id),
+        trashed,
+      })),
+      live: live.size,
+    });
   }
   return found;
 }
@@ -1780,54 +1796,24 @@ function deletedBy(
 }
 
 /**
- * What `google_calendar_confirm_deletes` takes to let a held batch through:
- * how many events it deletes, and a short hash of which, so a confirmation
- * lets that batch through and no other, of the same size or not.
- */
-function confirmationOf(doomed: readonly string[]): string {
-  const hash = createHash("sha256")
-    .update([...doomed].sort().join("\n"))
-    .digest("hex")
-    .slice(0, 12);
-  return `${String(doomed.length)}:${hash}`;
-}
-
-/**
  * Holds a batch of trashes and purges that would delete more than
- * `deleteLimit` events of one calendar and more than `deleteShare` of the
- * events it holds, unless `google_calendar_confirm_deletes` names that
- * batch.
+ * `deleteLimit` events of one calendar and more than a quarter of the events
+ * it holds, unless `google_calendar_confirm_deletes` names that batch.
  */
 export async function preflight(
   changes: readonly Change[],
-  context: WriteContext,
+  context: PreflightContext<typeof settings>,
   writing: Writing,
 ): Promise<void> {
-  const held = (await deleting(changes, context, writing)).filter(
-    (one) => one.doomed.length > one.live * deleteShare,
-  );
-  if (held.length === 0) return;
-  const doomed = held.flatMap((one) => one.doomed);
-  const confirmation = confirmationOf(doomed);
-  const given = context.env.google_calendar_confirm_deletes;
-  if (given === confirmation) {
-    context.log.info(
-      `google_calendar_confirm_deletes confirms deleting ${String(doomed.length)} events from Google Calendar`,
-    );
-    return;
-  }
-  const listed = held.map(
-    (one) =>
-      `${String(one.doomed.length)} of the ${String(one.live)} events on ${one.title}`,
-  );
-  const undo = held.some((one) => one.trashed)
-    ? " To keep the events, restore the trashed rows in Marfa."
-    : "";
-  const stale =
-    given === undefined || given === ""
-      ? ""
-      : ` google_calendar_confirm_deletes is ${given}, which names another batch, so it lets none through.`;
-  const message = `Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in Google Calendar, more than ${String(deleteLimit)} events and a quarter of a calendar at once, so nothing is carried to Google and the connector stops.${stale}${undo} To delete them, set google_calendar_confirm_deletes=${confirmation} for one run, then remove it.`;
-  context.log.condition("deletes-held", message);
-  throw new Error(message);
+  const found = await deleting(changes, context, writing);
+  context.holdDeletes({
+    vendor: "Google Calendar",
+    things: "events",
+    limit: deleteLimit,
+    from: found.map((one) => ({
+      where: `on ${one.title}`,
+      size: one.live,
+      deletes: one.doomed,
+    })),
+  });
 }

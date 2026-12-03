@@ -1,5 +1,4 @@
-import { ReadwiseHttp } from "./http.js";
-import { readerListPermit } from "./reader-rate-limit.js";
+import { ReadwiseHttp, type ReadwiseHttpOptions } from "./http.js";
 import {
   parseReaderPage,
   type ReaderDocument,
@@ -21,14 +20,11 @@ export interface ReaderReader {
 export class ReaderClient extends ReadwiseHttp implements ReaderReader {
   constructor(
     base: string,
-    private readonly listToken: string,
-    private readonly listSignal: AbortSignal,
-    options: ConstructorParameters<typeof ReadwiseHttp>[3] = {},
+    listToken: string,
+    listSignal: AbortSignal,
+    options: ReadwiseHttpOptions = {},
   ) {
-    super(base, listToken, listSignal, options);
-  }
-  protected override beforeRequest(): Promise<void> {
-    return readerListPermit(this.listToken, this.listSignal);
+    super(base, listToken, listSignal, "list", options);
   }
   async page(query: ReaderQuery = {}): Promise<ReaderPage> {
     const url = new URL("list/", this.base);

@@ -22,14 +22,15 @@ import type {
   ChangeKind,
   Connector,
   Entry,
+  Kind,
   SettingsDeclaration,
   SettingValues,
   Item,
   Log,
   RunContext,
   State,
+  PreflightContext,
   Target,
-  WatchContext,
 } from "./define.js";
 import {
   Connections,
@@ -67,7 +68,8 @@ import {
   type Counts,
   type Spec,
 } from "./rows.js";
-import { instant } from "./values.js";
+import { cleaned, instant } from "./values.js";
+import { Holds, type Settling } from "./holds.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -115,6 +117,20 @@ import {
 import { edgeTypesOf, endsOf, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
+import {
+  choiceSeen,
+  type ChoiceSeen,
+  tagChoiceOf,
+  TagSync,
+  type DueTags,
+  vendorTagsOf,
+  writtenMarks,
+  type TagChoice,
+  carriedTags,
+  favoriteTag,
+  fitTags,
+  remadeTags,
+} from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import {
   captureChange,
@@ -371,6 +387,8 @@ export function specsOf<E extends SettingsDeclaration>(
           ...(unfit.size > 0 && { unfit }),
           ...(off !== undefined && { off, owned: false }),
           ...(mapped !== undefined && { fieldMap: mapped }),
+          ...(off === undefined &&
+            tagged(kind, planned?.mapped, plan?.version ?? 0)),
           ...(statusField !== undefined &&
             fields.includes(statusField) && { statusField }),
           ...(statusField !== undefined
@@ -389,6 +407,17 @@ export function specsOf<E extends SettingsDeclaration>(
       ];
     }),
   );
+}
+
+/** The kind's tag choice, where it carries any, as first seen at `since`:
+ *  a run puts in when runs first saw it once it has read its state. */
+function tagged(
+  kind: Kind,
+  mapped: unknown,
+  since: number,
+): { tags: TagChoice } | undefined {
+  const tags = tagChoiceOf(kind, mapped, since);
+  return tags === undefined ? undefined : { tags };
 }
 
 export function observe(
@@ -432,9 +461,19 @@ export function observe(
       continue;
     }
     const after = laterThan(item.updated_at, stateAt);
-    if (stateBy === "cascade" && item.state !== "trashed" && after) {
-      state = agreedState(item.state);
-      stateBy = undefined;
+    if (stateBy === "cascade" && after) {
+      if (state === "trashed" && item.state === "active" && policy.twoWay) {
+        // Back with the row that took it: offered to remake before the
+        // vendor is read, since the vendor's own cascade may have deleted it.
+        state = "active";
+        stateAt = item.updated_at;
+      } else if (state === "trashed" && item.state !== "trashed") {
+        state = agreedState(item.state);
+        stateBy = undefined;
+      } else if (state !== "trashed" && item.state !== state) {
+        // A person moved it before it was offered: theirs to carry.
+        stateBy = undefined;
+      }
     }
     // A person moved it: whatever state follows is theirs.
     if (stateBy === "vendor" && item.state !== state && after) {
@@ -445,6 +484,8 @@ export function observe(
         ? (stateSince ?? item.updated_at)
         : undefined;
   }
+  if (stateBy === "cascade" && state === "active")
+    stateSince ??= stateAt ?? agreement.stateAt;
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
   const next: Agreement = { ...agreement, state };
   Reflect.deleteProperty(next, "waiting");
@@ -1982,6 +2023,29 @@ export async function runOnce<E extends SettingsDeclaration>(
         ),
     });
   }
+  // A kind's tag agreements hold while its tags and favorite are chosen as
+  // they were, whatever else of the mapping changes.
+  const tagChoices: Record<string, ChoiceSeen> = {};
+  for (const kind of connector.types) {
+    const type = kind.type.id;
+    const spec = specs.get(type);
+    if (spec === undefined || (kind.tags !== true && kind.favorite !== true))
+      continue;
+    const seen = choiceSeen(
+      spec.tags,
+      stored.tagChoices?.[type],
+      applied.plan?.version ?? 0,
+    );
+    tagChoices[type] = seen;
+    if (spec.tags !== undefined)
+      specs.set(type, { ...spec, tags: { ...spec.tags, since: seen.since } });
+  }
+  const tagChoicesMoved =
+    Object.keys(stored.tagChoices ?? {}).length !==
+      Object.keys(tagChoices).length ||
+    Object.entries(tagChoices).some(
+      ([type, seen]) => stored.tagChoices?.[type] !== seen,
+    );
   const keptMapping = applied.mapping ?? stored.mapping;
   const keptLanded = landedAfter(
     connector,
@@ -2417,6 +2481,22 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     },
   };
+  const holds = new Holds({
+    connector: connector.name,
+    vendor: connector.sourceName ?? connector.title ?? connector.name,
+    settings: connector.settings ?? [],
+    env,
+    archiving: new Map(
+      connector.types
+        .filter((kind) => kind.holdArchives === true)
+        .map((kind) => [kind.type.id, kind.type.label ?? kind.type.id]),
+    ),
+    stored,
+    info: (message) => {
+      logger.info(message);
+    },
+    condition: (key, message) => raised.set(key, message),
+  });
   let hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   const secret = (value: string): void => {
     keepSecret(logger, value);
@@ -2427,9 +2507,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { spec } = lane(type);
     if (spec.off !== undefined) return [];
     const fields = spec.fields.filter((field) => !field.startsWith("@"));
-    return spec.fieldMap === undefined
-      ? fields
-      : [...fields, spec.fieldMap.mark];
+    return [
+      ...fields,
+      ...(spec.fieldMap === undefined ? [] : [spec.fieldMap.mark]),
+      ...writtenMarks(spec.tags),
+    ];
   };
   const off = (type: string): boolean => lane(type).spec.off !== undefined;
   const pendingOutbound: RunContext<E>["pendingOutbound"] = () =>
@@ -2568,11 +2650,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         upsert: (type, entries) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.upsert(entries)),
+            : serial(scope, () => upsertRows(type, entries)),
         archive: (type, keys) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.archive(keys)),
+            : serial(scope, () => archiveRows(type, keys)),
         derive: (type, keys, values) =>
           off(type)
             ? Promise.resolve()
@@ -2588,13 +2670,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       return scoped;
     },
     upsert: (type, entries) =>
-      off(type)
-        ? Promise.resolve()
-        : unscoped(() => lane(type).rows.upsert(entries)),
+      off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
     archive: (type, keys) =>
-      off(type)
-        ? Promise.resolve()
-        : unscoped(() => lane(type).rows.archive(keys)),
+      off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
     derive: (type, keys, values) =>
       off(type)
         ? Promise.resolve()
@@ -2606,6 +2684,65 @@ export async function runOnce<E extends SettingsDeclaration>(
     inspect: (type, by) => unscoped(() => inspect(type, by)),
     written,
     tables: tablesIn(unscoped),
+  };
+  // A kind that holds its archives keeps them until the run has read the
+  // vendor, and an entry the vendor sends again is not among them.
+  const upsertRows = (type: string, entries: readonly Entry[]) => {
+    const { rows, spec } = lane(type);
+    if (holds.holdsArchives(type))
+      holds.sent(
+        type,
+        entries.flatMap((entry) => {
+          const key =
+            spec.link === undefined
+              ? entry.source_id
+              : rows.linkOf(cleaned(entry.properties));
+          return key === undefined ? [] : [key];
+        }),
+      );
+    return rows.upsert(entries);
+  };
+  // A kind that holds its archives counts every one this run reports, a
+  // retry's included, among the rows a run for deliveries may archive. Only
+  // what writes no archive goes to `archive` at once: a key that run did not
+  // read, which it refuses, and a retry whose row is no longer active, which
+  // it settles in its scope.
+  const archiveRows = async (type: string, keys: readonly string[]) => {
+    const { rows, spec } = lane(type);
+    if (!holds.holdsArchives(type)) return rows.archive(keys);
+    const named = [...new Set(keys)];
+    const covered = named.filter(
+      (key) => rows.archivable === undefined || rows.archivable.has(key),
+    );
+    const coveredSet = new Set(covered);
+    const now = named.filter((key) => !coveredSet.has(key));
+    const retried = new Set(
+      covered.filter((key) => archiveRetries(type, key).length > 0),
+    );
+    let live = new Set<string>();
+    if (retried.size > 0) {
+      const found = await setup.marfa.lookup(
+        type,
+        spec.link === undefined
+          ? { source: spec.source, source_ids: [...retried] }
+          : { links: [...retried] },
+      );
+      live = new Set(
+        found.data.flatMap((row) => {
+          const key =
+            spec.link === undefined
+              ? row.source_id
+              : rows.linkOf(row.properties);
+          return row.state === "active" && typeof key === "string" ? [key] : [];
+        }),
+      );
+      for (const key of retried) if (!live.has(key)) now.push(key);
+    }
+    holds.gather(
+      type,
+      covered.filter((key) => !retried.has(key) || live.has(key)),
+    );
+    if (now.length > 0) await rows.archive(now);
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
     const { spec } = lane(type);
@@ -2751,7 +2888,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the status of ${change.item.id} changed while preparing the write; its current choice will be checked again`,
       );
   };
-  const watchContext: WatchContext<E> = {
+  // One object for preflight and every outbound callback, since a connector
+  // keys what preflight approved by it.
+  let preflighting = false;
+  const watchContext: PreflightContext<E> = {
     env,
     signal: setup.signal,
     state,
@@ -2927,9 +3067,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    holdDeletes: (batch) => {
+      if (!preflighting)
+        throw new Error("holdDeletes is called only from preflight");
+      holds.holdDeletes(batch);
+    },
   };
 
   let read: LogRead | undefined;
+  /** Rows with work kept for a later run, as the run began. */
+  let waitingIds: string[] = [];
   let pushed = 0;
   let own = 0;
   let collected: Collected | undefined;
@@ -2997,6 +3144,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     inbound = acknowledged.inbound ?? [],
   ): Kept => ({
     ...statusRecovery,
+    ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
@@ -3029,6 +3177,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(keptMapping !== undefined && { mapping: keptMapping }),
     ...(keptLanded !== undefined && { landed: keptLanded }),
     ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
+    ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),
@@ -3880,6 +4029,103 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
+  // Last, once every field write has landed: each row the vendor sent this
+  // run, and each whose tags were written in Marfa since the last.
+  const settleTags = async (): Promise<void> => {
+    const due = new Map<string, DueTags>();
+    // Whether the log may have missed a tag change in Marfa: a resync or a
+    // part read, or tags kept in a property.
+    const marfaChanged = (id: string, spec: Spec): boolean =>
+      read === undefined ||
+      read.resync ||
+      read.incomplete !== undefined ||
+      read.tagged.has(id) ||
+      (typeof spec.tags?.tags === "object" && read.rows.has(id));
+    for (const { spec, rows } of lanes.values()) {
+      const choice = spec.tags;
+      if (choice === undefined || spec.off !== undefined) continue;
+      for (const [id, entry] of rows.tagged) {
+        const vendor = vendorTagsOf(entry, choice);
+        due.set(id, {
+          spec,
+          ...(vendor !== undefined && { vendor }),
+          quiet: !marfaChanged(id, spec),
+        });
+      }
+    }
+    const changed = [
+      ...(read?.tagged ?? []),
+      ...[...(read?.rows ?? [])].flatMap(([id, seen]) => {
+        const type = seen.frames.at(-1)?.item.type;
+        const choice = type === undefined ? undefined : specs.get(type)?.tags;
+        return type !== undefined &&
+          choice !== undefined &&
+          !seen.purged &&
+          (typeof choice.tags === "object" || read?.resync === true)
+          ? [[id, type] as const]
+          : [];
+      }),
+    ];
+    for (const [id, type] of changed) {
+      if (due.has(id)) continue;
+      const spec = specs.get(type);
+      if (spec?.tags !== undefined && spec.off === undefined)
+        due.set(id, { spec, quiet: false });
+    }
+    for (const id of waitingIds)
+      if (!due.has(id) && store.get(id)?.tags?.due === true)
+        due.set(id, { quiet: false });
+    if (due.size === 0) return;
+    await store.fetch([...due.keys()]);
+    const sync = new TagSync({
+      marfa: setup.marfa,
+      store,
+      keep: async (id) => {
+        try {
+          await store.flush([id], check);
+          return true;
+        } catch (error) {
+          if (error instanceof AgreementBlocked) return false;
+          throw error;
+        }
+      },
+      condition: (key, message) => raised.set(key, message),
+      check: () => {
+        if (setup.fenced?.() === true || setup.signal.aborted)
+          throw new Stopped();
+      },
+      spec: (type) => specs.get(type),
+      owns: (spec, item) => forRow(spec, item).owned !== false,
+      carries: (spec, item) =>
+        connector.onChange === undefined || !forRow(spec, item).twoWay
+          ? "never"
+          : outbound.has(item.id)
+            ? "later"
+            : "yes",
+      send: async (change) => {
+        try {
+          const answer = await invoke(change, "change", () =>
+            callChange(change),
+          );
+          await finishOutbound(change.item.id);
+          return { taken: true, answer: answer ?? undefined };
+        } catch (error) {
+          if (error instanceof Unreachable) {
+            unreached(change.item.id, error);
+            return { taken: false, why: "unreachable" };
+          }
+          if (error instanceof Refused || error instanceof Declined)
+            return {
+              taken: false,
+              why: "refused",
+              message: `the change to the tags of ${change.item.id} was not taken, so it is not sent again while it stands: ${logger.redact(error.message)}`,
+            };
+          throw error;
+        }
+      },
+    });
+    await sync.settleAll(due);
+  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -4171,7 +4417,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     ) {
       next.attempted = base.attempted;
     }
-    if (base?.stateBy !== undefined && next.state === base.state) {
+    if (
+      base?.stateBy !== undefined &&
+      next.state === base.state &&
+      !(base.stateBy === "cascade" && next.state !== "trashed")
+    ) {
       next.stateBy = base.stateBy;
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
@@ -4215,6 +4465,25 @@ export async function runOnce<E extends SettingsDeclaration>(
       relinked.delete(item.id);
   };
 
+  // The tags a remake sent, as far as the vendor's answer took them.
+  const remadeAgreement = (
+    id: string,
+    next: Agreement,
+    change: Change,
+    answer: Entry | undefined,
+  ): Agreement => {
+    const kind = forRow(lane(change.item.type).spec, change.item);
+    const choice = kind.off === undefined ? kind.tags : undefined;
+    if (!choice?.sends) return next;
+    if (change.tags === undefined && change.favorite === undefined) return next;
+    const agreed = { ...next };
+    Reflect.deleteProperty(agreed, "tags");
+    return (
+      fitTags(id, agreed, remadeTags(choice, change, answer), (key, message) =>
+        raised.set(key, message),
+      ) ?? agreed
+    );
+  };
   const completeIntent = async (record: OutboundRecord): Promise<void> => {
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
@@ -4289,18 +4558,49 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
-        store.set(id, {
+        const settled: Agreement = {
           ...agreed,
           ...(Object.keys(waiting).length > 0 && { waiting }),
-        });
+        };
+        store.set(
+          id,
+          record.operation === "remake"
+            ? remadeAgreement(id, settled, change, record.answer)
+            : settled,
+        );
       }
     }
     await finishOutbound(id);
     refusedOutbound.delete(id);
   };
+  const settling: Settling = {
+    active: (type) =>
+      unscoped(async () => {
+        const { rows, spec } = lane(type);
+        if (spec.off !== undefined) return undefined;
+        const found = await heldRows(type, { state: "active" });
+        const keys = new Set(
+          found.flatMap((row) => {
+            const key =
+              spec.link === undefined
+                ? row.source_id
+                : rows.linkOf(row.properties);
+            return typeof key === "string" ? [key] : [];
+          }),
+        );
+        return { keys, total: found.length };
+      }),
+    save: () => unscoped(saveOutbound),
+    write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
+  };
 
   try {
     if (loaded === undefined) throw failure;
+    // Kept before any tag agreement is made under a changed choice.
+    if (tagChoicesMoved) await unscoped(saveOutbound);
+    // A batch of archives an earlier run released and a stop cut short is
+    // finished before this run writes anything else.
+    await holds.finish(settling);
     checkVendorRetry();
     const inbound = connector.inbound;
     if (inbound !== undefined) {
@@ -4412,7 +4712,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (!read.rows.has(id)) relinked.delete(id);
       }
     }
-    const waitingIds = await store.waiting(setup.signal);
+    waitingIds = await store.waiting(setup.signal);
     await store.fetch([
       ...read.rows.keys(),
       ...read.connected.keys(),
@@ -4648,6 +4948,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       previewed = new Set(trashes.keys());
       check();
+      preflighting = true;
       try {
         await connector.preflight(
           {
@@ -4659,6 +4960,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       } catch (error) {
         await keepVendorRetry(error);
         throw error;
+      } finally {
+        preflighting = false;
       }
       check();
       await saveOutbound();
@@ -4833,6 +5136,185 @@ export async function runOnce<E extends SettingsDeclaration>(
 
     const done = new Set<string>();
     if (twoWay) {
+      // Whether each row offered to remake was made again ("made"), kept by
+      // a vendor that still has it ("kept"), or waits for a later run.
+      const outcomes = new Map<string, "made" | "kept" | "waits">();
+      const offerRemake = async (
+        kind: Spec,
+        item: Item,
+        agreement: Agreement,
+        cascade: boolean,
+      ): Promise<"made" | "kept" | "waits"> => {
+        const id = item.id;
+        if (setup.fenced?.() === true || setup.signal.aborted) {
+          throw new Stopped();
+        }
+        const placing = new Set(
+          connections
+            .typesFrom(kind.type)
+            .filter((type) => connections.mirrored(kind, type)),
+        );
+        const placed =
+          kind.connections.size === 0
+            ? undefined
+            : await connections.changes(
+                item,
+                kind,
+                agreement,
+                (await connections.edgesOf([id])).get(id)?.edges ?? [],
+                true,
+              );
+        const handed = placed?.connections ?? {};
+        const edited = changedInMarfa(
+          agreement,
+          watchedFields(kind).filter(
+            (field) => !mirrors(kind, field, item.properties),
+          ),
+          item.properties,
+        );
+        const choice = kind.off === undefined ? kind.tags : undefined;
+        const tagged =
+          choice?.sends === true ? await setup.marfa.tagged(id) : undefined;
+        // The vendor holds none of the row's tags after a remake, so each
+        // goes with it, where the choice sends tags.
+        const handedTags =
+          choice === undefined || tagged === undefined
+            ? []
+            : carriedTags(tagged, choice);
+        const change = replayedStatus(
+          kind,
+          {
+            kind: "restored",
+            item,
+            changed: new Set(edited),
+            ...(Object.keys(handed).length > 0 && { connections: handed }),
+            ...(cascade
+              ? { was: "trashed" as const }
+              : agreement.state !== "active" && { was: agreement.state }),
+            ...(agreement.attempted !== undefined && {
+              attempted: agreement.attempted,
+            }),
+            ...(agreement.refused !== undefined && {
+              refused: agreement.refused.change,
+            }),
+            ...(handedTags.length > 0 && {
+              tags: { added: handedTags, removed: [] },
+            }),
+            ...(choice?.favorite === true &&
+              tagged !== undefined && {
+                favorite: tagged.tags.includes(favoriteTag),
+              }),
+          },
+          item,
+          agreement,
+          true,
+        );
+        const unagreed = unagreedOf(kind, item, agreement);
+        if (unagreed !== undefined) Object.assign(change, { unagreed });
+        const placement = await connections.placementOf(item, kind, agreement);
+        if (placement !== undefined) Object.assign(change, { placement });
+        if (placed?.unplaced === true) {
+          heldBack(id);
+          return "waits";
+        }
+        if (!(await releaseRefused(change))) return "waits";
+        if (refusedBefore(id, agreement, change)) return "waits";
+        store.set(id, {
+          ...agreement,
+          attempted: agreement.attempted ?? clock.now().toISOString(),
+        });
+        await store.flush([id]);
+        let remade: boolean;
+        try {
+          remade = await invoke(change, "remake", () => callRemake(change));
+        } catch (error) {
+          if (error instanceof Declined) {
+            await decline(kind, item, [...change.changed], error);
+            // Back from another row's trash, a declined remake only returns it.
+            if (cascade) returned(id);
+          } else if (error instanceof Unreachable) unreached(id, error);
+          else if (error instanceof Refused) refuse(id, change, error);
+          else throw error;
+          return "waits";
+        }
+        const pending = outbound.get(id);
+        if (pending !== undefined) {
+          await completeIntent(pending);
+          return "made";
+        }
+        if (!remade) {
+          const kept = { ...(store.get(id) ?? agreement) };
+          Reflect.deleteProperty(kept, "attempted");
+          store.set(id, kept);
+          // Not carried as a restore: the vendor never had its trash.
+          if (cascade) returned(id);
+          await finishOutbound(id);
+          return "kept";
+        }
+        pushed += 1;
+        // What was sent, never the server's answer, which can hold a
+        // person's edit made meanwhile.
+        const linked = store.get(id)?.link;
+        const side = sideOf(kind.fields, {
+          ...item.properties,
+          ...(kind.link !== undefined &&
+            linked !== undefined && { [kind.link]: linked }),
+        });
+        const status = kind.outboundStatusField;
+        const vendor = { ...side };
+        let paired = agreement.paired;
+        if (status !== undefined && paired !== undefined) {
+          if (change.changed.has(status)) {
+            const literal = literalOf(change.item.properties, status);
+            paired = { ...paired, row: literal, base: literal };
+            Reflect.deleteProperty(paired, "choice");
+          } else {
+            const prior = agreement.vendor[status];
+            if (prior === undefined) Reflect.deleteProperty(vendor, status);
+            else vendor[status] = prior;
+          }
+        }
+        const next: Agreement = {
+          vendor,
+          marfa: side,
+          ...(paired !== undefined && { paired }),
+          state: "active",
+          ...(linked !== undefined && { link: linked }),
+          ...(agreement.file !== undefined && { file: agreement.file }),
+          ...(kind.connections.size > 0 && {
+            // A two-way type handed to the remake is carried again after
+            // the read, since a remake answers nothing of where it put it.
+            connections: Object.fromEntries(
+              [...kind.connections].map((type) => [
+                type,
+                placing.has(type) ? (placed?.agreed[type] ?? []) : [],
+              ]),
+            ),
+            waiting: { [connectionsKey]: clock.now().toISOString() },
+          }),
+        };
+        store.set(id, remadeAgreement(id, next, change, undefined));
+        await finishOutbound(id);
+        return "made";
+      };
+      // A row out of another row's trash goes back to active, carrying
+      // nothing either way.
+      const returned = (id: string): void => {
+        const agreement = store.get(id);
+        if (agreement === undefined) return;
+        const back: Agreement = { ...agreement, state: "active" };
+        Reflect.deleteProperty(back, "stateBy");
+        Reflect.deleteProperty(back, "stateAt");
+        const waiting = { ...agreement.waiting };
+        Reflect.deleteProperty(waiting, stateKey);
+        Reflect.deleteProperty(back, "waiting");
+        if (Object.keys(waiting).length > 0) back.waiting = waiting;
+        store.set(id, back);
+      };
+      // Rows back from another row's trash, offered after the rows above
+      // them, since the vendor's own cascade may have deleted them too.
+      const cascaded: string[] = [];
+      const creating = new Set<string>();
       // An untold or restored-but-vendor-lost row is made there before
       // the vendor is read, so failing before it links makes no twin.
       const unplaced: string[] = [];
@@ -4848,168 +5330,96 @@ export async function runOnce<E extends SettingsDeclaration>(
           agreement.waiting?.[createKey] !== undefined &&
           (!refusedOutbound.has(id) || agreement.link === undefined)
         ) {
+          // Out of another row's trash before the vendor had it: made after
+          // the rows above it, under their new links.
+          if (agreement.stateBy === "cascade" && item.state !== "trashed") {
+            cascaded.push(id);
+            creating.add(id);
+            continue;
+          }
           if ((await carry(item, agreement)) === "unplaced") unplaced.push(id);
           done.add(id);
           continue;
         }
+        const told = kind.link === undefined || agreement.link !== undefined;
         if (agreement.stateBy === "cascade" && item.state !== "trashed") {
-          // Out of another row's trash, which never reached the vendor, so
-          // there is nothing for it to remake.
-          const returned: Agreement = {
-            ...agreement,
-            state: agreedState(item.state),
-          };
-          Reflect.deleteProperty(returned, "stateBy");
-          Reflect.deleteProperty(returned, "stateAt");
-          store.set(id, returned);
+          if (
+            connector.remake !== undefined &&
+            told &&
+            item.state === "active" &&
+            forRow(kind, item).twoWay
+          )
+            cascaded.push(id);
+          else returned(id);
           continue;
         }
-        const told = kind.link === undefined || agreement.link !== undefined;
         const restored =
           told && item.state === "active" && agreement.state !== "active";
         if (connector.remake !== undefined && restored) {
-          if (setup.fenced?.() === true || setup.signal.aborted) {
-            throw new Stopped();
-          }
-          const placing = new Set(
-            connections
-              .typesFrom(kind.type)
-              .filter((type) => connections.mirrored(kind, type)),
+          const outcome = await offerRemake(kind, item, agreement, false);
+          outcomes.set(id, outcome);
+          if (outcome !== "kept") done.add(id);
+        }
+      }
+      // A row above waits while its remake or create is unanswered, from
+      // this run or a journaled one, or its own state change is not carried.
+      const aboveWaits = (over: string): boolean => {
+        const outcome = outcomes.get(over);
+        if (outcome !== undefined) return outcome === "waits";
+        if (outbound.has(over)) return true;
+        const agreement = store.get(over);
+        if (agreement === undefined) return false;
+        if (agreement.waiting?.[createKey] !== undefined) return true;
+        return (
+          agreement.waiting?.[stateKey] !== undefined &&
+          (agreement.state !== "active" || agreement.stateBy === "cascade")
+        );
+      };
+      if (cascaded.length > 0) {
+        const above = await connections.above(cascaded);
+        const waiting = new Set(cascaded);
+        // Rows above first; a cycle, which no cascade makes, goes in order.
+        while (waiting.size > 0) {
+          const ready = [...waiting].filter(
+            (id) =>
+              ![...(above.get(id) ?? [])].some((over) => waiting.has(over)),
           );
-          const placed =
-            placing.size === 0
-              ? undefined
-              : await connections.changes(
-                  item,
-                  kind,
-                  agreement,
-                  (await connections.edgesOf([id])).get(id)?.edges ?? [],
-                  true,
-                );
-          const handed = Object.fromEntries(
-            Object.entries(placed?.connections ?? {}).filter(([type]) =>
-              placing.has(type),
-            ),
-          );
-          const edited = changedInMarfa(
-            agreement,
-            watchedFields(kind).filter(
-              (field) => !mirrors(kind, field, item.properties),
-            ),
-            item.properties,
-          );
-          const change = replayedStatus(
-            kind,
-            {
-              kind: "restored",
-              item,
-              changed: new Set(edited),
-              ...(Object.keys(handed).length > 0 && { connections: handed }),
-              ...(agreement.state !== "active" && { was: agreement.state }),
-              ...(agreement.attempted !== undefined && {
-                attempted: agreement.attempted,
-              }),
-              ...(agreement.refused !== undefined && {
-                refused: agreement.refused.change,
-              }),
-            },
-            item,
-            agreement,
-            true,
-          );
-          const unagreed = unagreedOf(kind, item, agreement);
-          if (unagreed !== undefined) Object.assign(change, { unagreed });
-          const placement = await connections.placementOf(
-            item,
-            kind,
-            agreement,
-          );
-          if (placement !== undefined) Object.assign(change, { placement });
-          if (placed?.unplaced === true) {
-            heldBack(id);
-            done.add(id);
-            continue;
-          }
-          if (!(await releaseRefused(change))) {
-            done.add(id);
-            continue;
-          }
-          if (refusedBefore(id, agreement, change)) {
-            done.add(id);
-            continue;
-          }
-          store.set(id, {
-            ...agreement,
-            attempted: agreement.attempted ?? clock.now().toISOString(),
-          });
-          await store.flush([id]);
-          let remade: boolean;
-          try {
-            remade = await invoke(change, "remake", () => callRemake(change));
-          } catch (error) {
-            if (error instanceof Declined) {
-              await decline(kind, item, [...change.changed], error);
-            } else if (error instanceof Unreachable) unreached(id, error);
-            else if (error instanceof Refused) refuse(id, change, error);
-            else throw error;
-            done.add(id);
-            continue;
-          }
-          const pending = outbound.get(id);
-          if (pending !== undefined) {
-            await completeIntent(pending);
-            done.add(id);
-            continue;
-          }
-          if (!remade) {
-            const kept = { ...(store.get(id) ?? agreement) };
-            Reflect.deleteProperty(kept, "attempted");
-            store.set(id, kept);
-          }
-          if (remade) {
-            pushed += 1;
-            // What was sent, never the server's answer, which can hold a
-            // person's edit made meanwhile.
-            const linked = store.get(id)?.link;
-            const side = sideOf(kind.fields, {
-              ...item.properties,
-              ...(kind.link !== undefined &&
-                linked !== undefined && { [kind.link]: linked }),
-            });
-            const status = kind.outboundStatusField;
-            const vendor = { ...side };
-            let paired = agreement.paired;
-            if (status !== undefined && paired !== undefined) {
-              if (change.changed.has(status)) {
-                const literal = literalOf(change.item.properties, status);
-                paired = { ...paired, row: literal, base: literal };
-                Reflect.deleteProperty(paired, "choice");
-              } else {
-                const prior = agreement.vendor[status];
-                if (prior === undefined) Reflect.deleteProperty(vendor, status);
-                else vendor[status] = prior;
-              }
+          for (const id of ready.length > 0 ? ready : [...waiting]) {
+            waiting.delete(id);
+            if ([...(above.get(id) ?? [])].some(aboveWaits)) {
+              outcomes.set(id, "waits");
+              done.add(id);
+              continue;
             }
-            store.set(id, {
-              vendor,
-              marfa: side,
-              ...(paired !== undefined && { paired }),
-              state: "active",
-              ...(linked !== undefined && { link: linked }),
-              ...(agreement.file !== undefined && { file: agreement.file }),
-              ...(kind.connections.size > 0 && {
-                connections: Object.fromEntries(
-                  [...kind.connections].map((type) => [
-                    type,
-                    placing.has(type) ? (placed?.agreed[type] ?? []) : [],
-                  ]),
-                ),
-                waiting: { [connectionsKey]: clock.now().toISOString() },
-              }),
-            });
-            done.add(id);
+            if (creating.has(id)) {
+              returned(id);
+              const agreement = store.get(id);
+              const found = await find(id);
+              done.add(id);
+              if (agreement === undefined || found === undefined) continue;
+              if ((await carry(found.item, agreement)) === "unplaced")
+                unplaced.push(id);
+              outcomes.set(
+                id,
+                store.get(id)?.waiting?.[createKey] === undefined
+                  ? "made"
+                  : "waits",
+              );
+              continue;
+            }
+            const agreement = store.get(id);
+            const found = await find(id);
+            if (agreement === undefined || found === undefined) continue;
+            const item = byAgreedLink(found.spec, found.item, agreement);
+            const outcome = await offerRemake(
+              found.spec,
+              item,
+              agreement,
+              true,
+            );
+            outcomes.set(id, outcome);
+            if (outcome !== "kept") done.add(id);
           }
-          await finishOutbound(id);
         }
       }
       // Again while any lands, for a create naming a row made after it.
@@ -5051,6 +5461,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations = phase.mutating || phase.rootInFlight > 0;
     }
     check();
+    // Counted once the run has read what it reads; a run that stops before
+    // writes none of them.
+    if (!phase.unfinishedOperations) await holds.settle(settling);
     // Once the vendor's rows are written, so a target made this run is found.
     // An answer from before the run gives way, type by type, to the
     // vendor's entry since.
@@ -5165,6 +5578,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         await finishOutbound(item.id);
       }
     }
+    await settleTags();
   } catch (error) {
     failure = error;
     if (
@@ -5321,6 +5735,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       await store.save({
         ...statusRecovery,
+        ...holds.kept(),
         ...(ownKeys.length > 0 && { ownKeys }),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
@@ -5349,6 +5764,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(keptLandedUnder !== undefined && {
           landedUnder: keptLandedUnder,
         }),
+        ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
         ...(keptPurges.length > 0 && { purges: keptPurges }),
         ...((relinked.size > 0 || overflowed) && {
           relinked: {
@@ -5461,6 +5877,15 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     endsOf(setup.connector.connections ?? []),
   ).read();
   if (read.resync) return { waiting: true, cursor };
+  // A tag written in Marfa goes to the vendor, which only a run does.
+  if (
+    setup.connector.onChange !== undefined &&
+    [...read.tagged.values()].some((type) => {
+      const spec = specs.get(type);
+      return spec?.tags?.sends === true && spec.twoWay;
+    })
+  )
+    return { waiting: true, cursor: read.cursor };
   if (read.rows.size === 0 && read.connected.size === 0) {
     return { waiting: false, cursor: read.cursor };
   }

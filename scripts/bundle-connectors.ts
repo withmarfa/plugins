@@ -11,10 +11,13 @@
  * that hold a generated `plugin/plugin.json`, so a folder of leftover build
  * output is none. The target is the Node release `host/node.json` pins.
  *
- * Two things a bundle cannot leave to the disk are carried in it: MiniJinja's
- * WebAssembly, which its Node entry reads from a file beside itself, and the
- * kit's telemetry, which stays behind its dynamic `import()` and runs only
- * when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A build is refused, naming what
+ * Three things a bundle cannot leave to the disk are carried in it:
+ * MiniJinja's WebAssembly, which its Node entry reads from a file beside
+ * itself, the WebAssembly of the kit's picture codecs (the WebP decoder and
+ * the JPEG decoder and encoder), which the kit reads from their packages on
+ * the disk when it is not bundled, and the kit's telemetry,
+ * which stays behind its dynamic `import()` and runs only when
+ * `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A build is refused, naming what
  * it found, when a dependency is a native add-on, calls `require` with an
  * argument esbuild cannot resolve, or finds files by its own location unless
  * that use is listed in `reviewedReads`, and when the code of the repository
@@ -44,6 +47,18 @@ export const reviewedReads: readonly { input: RegExp; why: string }[] = [
   {
     input: /\/minijinja-js\/dist\/wasm\/minijinja_js\.js$/,
     why: "its default loader fetches the WebAssembly beside it, and the bundle starts it from bytes it carries instead",
+  },
+  {
+    input: /\/@jsquash\/webp\/codec\/dec\/webp_dec\.js$/,
+    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it the bytes",
+  },
+  {
+    input: /\/@jsquash\/jpeg\/codec\/dec\/mozjpeg_dec\.js$/,
+    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it the bytes",
+  },
+  {
+    input: /\/@jsquash\/jpeg\/codec\/enc\/mozjpeg_enc\.js$/,
+    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it the bytes",
   },
 ];
 
@@ -92,6 +107,45 @@ function minijinja(): Plugin {
   };
 }
 
+/**
+ * The kit's picture codecs need their WebAssembly as bytes. Out of a bundle
+ * the kit reads them from the packages on the disk (`kit/src/codec-wasm.ts`);
+ * the bundle takes a module that carries them.
+ */
+function codecWasm(): Plugin {
+  const carried = [
+    ["webpDecoderWasm", "@jsquash/webp/codec/dec/webp_dec.wasm"],
+    ["jpegDecoderWasm", "@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm"],
+    ["jpegEncoderWasm", "@jsquash/jpeg/codec/enc/mozjpeg_enc.wasm"],
+  ] as const;
+  return {
+    name: "codec-wasm",
+    setup(esbuild) {
+      esbuild.onResolve({ filter: /^\.\/codec-wasm\.js$/ }, (args) =>
+        args.importer.endsWith("/kit/dist/thumbnails.js")
+          ? {
+              path: "codec-wasm",
+              namespace: "codec-wasm",
+              pluginData: { resolveDir: args.resolveDir },
+            }
+          : undefined,
+      );
+      esbuild.onLoad({ filter: /.*/, namespace: "codec-wasm" }, (args) => ({
+        contents: carried
+          .flatMap(([name, path], at) => [
+            `import wasm${String(at)} from "${path}";`,
+            `export function ${name}() {`,
+            `  return wasm${String(at)}.buffer.slice(wasm${String(at)}.byteOffset, wasm${String(at)}.byteOffset + wasm${String(at)}.byteLength);`,
+            "}",
+          ])
+          .join("\n"),
+        resolveDir: (args.pluginData as { resolveDir: string }).resolveDir,
+        loader: "js",
+      }));
+    },
+  };
+}
+
 /** Refuses a native add-on, which a bundle cannot carry and the permission
  *  model does not let a connector load. */
 function noAddOns(): Plugin {
@@ -128,7 +182,7 @@ async function bundle(
     metafile: true,
     logLevel: "silent",
     loader: { ".wasm": "binary" },
-    plugins: [minijinja(), noAddOns()],
+    plugins: [minijinja(), codecWasm(), noAddOns()],
   });
   if (result.warnings.length > 0) {
     throw new Error(

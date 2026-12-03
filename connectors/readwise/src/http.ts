@@ -1,3 +1,7 @@
+import { Unreachable } from "@withmarfa/connector";
+import type { Pacer } from "@withmarfa/connector/pacer";
+import { pacerFor, type Budget } from "./pacing.js";
+
 export function endpoint(value = "https://readwise.io/api/v2/"): string {
   const url = new URL(value);
   const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
@@ -31,94 +35,86 @@ export class InvalidCursor extends Error {
     super("Readwise rejected the export page cursor");
   }
 }
+export interface ReadwiseHttpOptions {
+  timeoutMs?: number;
+  maxBytes?: number;
+  waitUntil?: (retryAt: string) => Promise<void>;
+  /** Replaces the pacer shared by every client of the token, for a test. */
+  pacer?: Pacer;
+}
 export class ReadwiseHttp {
   protected readonly base: string;
-  private readonly now: () => number;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly waitUntil: ((retryAt: string) => Promise<void>) | undefined;
+  private readonly pacer: Pacer;
   constructor(
     base: string,
     private readonly token: string,
     private readonly signal: AbortSignal,
-    options: {
-      now?: () => number;
-      timeoutMs?: number;
-      maxBytes?: number;
-      waitUntil?: (retryAt: string) => Promise<void>;
-    } = {},
+    budget: Budget,
+    options: ReadwiseHttpOptions = {},
   ) {
     this.base = endpoint(base);
-    this.now = options.now ?? Date.now;
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
     this.waitUntil = options.waitUntil;
-  }
-  protected beforeRequest(): Promise<void> {
-    return Promise.resolve();
+    this.pacer = options.pacer ?? pacerFor(token, budget);
   }
   protected async get(
     url: URL,
     hasCursor: boolean,
     allowMissing = false,
   ): Promise<unknown> {
-    for (;;) {
-      this.signal.throwIfAborted();
-      try {
-        await this.beforeRequest();
-        return await this.request(url, hasCursor, allowMissing);
-      } catch (error) {
-        if (!(error instanceof RateLimited) || this.waitUntil === undefined)
-          throw error;
-        try {
-          await this.waitUntil(error.until);
-        } catch (cause) {
-          this.signal.throwIfAborted();
-          throw new ReadwiseThrottleError("Readwise rate-limit wait failed", {
-            cause,
-          });
-        }
-      }
+    const waitUntil = this.waitUntil;
+    let response: Response;
+    try {
+      response = await this.pacer.run(() => this.send(url), {
+        signal: this.signal,
+        ...(waitUntil !== undefined && {
+          waitUntil: async (retryAt: string): Promise<void> => {
+            try {
+              await waitUntil(retryAt);
+            } catch (cause) {
+              this.signal.throwIfAborted();
+              throw new ReadwiseThrottleError(
+                "Readwise rate-limit wait failed",
+                { cause },
+              );
+            }
+          },
+        }),
+      });
+    } catch (error) {
+      if (
+        error instanceof Unreachable &&
+        error.requestNotApplied === true &&
+        error.retryAt !== undefined
+      )
+        throw new RateLimited(error.retryAt);
+      throw error;
     }
+    return this.read(response, hasCursor, allowMissing);
   }
-  private async request(
-    url: URL,
-    hasCursor: boolean,
-    allowMissing: boolean,
-  ): Promise<unknown> {
-    const signal = AbortSignal.any([
-      this.signal,
-      AbortSignal.timeout(this.timeoutMs),
-    ]);
-    const response = await fetch(url, {
+  private send(url: URL): Promise<Response> {
+    return fetch(url, {
       method: "GET",
       headers: {
         Authorization: `Token ${this.token}`,
         Accept: "application/json",
       },
       redirect: "manual",
-      signal,
+      signal: AbortSignal.any([
+        this.signal,
+        AbortSignal.timeout(this.timeoutMs),
+      ]),
     });
-    if (response.status === 429) {
-      await response.body?.cancel();
-      const header = response.headers.get("Retry-After");
-      const now = this.now();
-      const milliseconds =
-        header !== null && /^\d+(?:\.\d+)?$/.test(header)
-          ? now + Number(header) * 1000
-          : header?.endsWith("GMT")
-            ? Date.parse(header)
-            : NaN;
-      if (
-        !Number.isFinite(milliseconds) ||
-        milliseconds < now ||
-        milliseconds > 8.64e15
-      )
-        throw new ReadwiseThrottleError(
-          "Readwise rate limit has missing or invalid Retry-After guidance",
-        );
-      throw new RateLimited(new Date(milliseconds).toISOString());
-    }
+  }
+  private async read(
+    response: Response,
+    hasCursor: boolean,
+    allowMissing: boolean,
+  ): Promise<unknown> {
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();
       throw new ReadwiseAuthorizationError(response.status);

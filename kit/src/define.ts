@@ -1,4 +1,5 @@
 import type { components } from "@withmarfa/client";
+import type { DeleteBatch } from "./holds.js";
 import type { TableReport, TableRow, TableRowRead } from "./tables.js";
 
 /**
@@ -160,6 +161,15 @@ export interface Entry {
    * `key` differs from the one last uploaded.
    */
   file?: FileSource | undefined;
+  /**
+   * Every tag the vendor holds on the row, where its kind declares `tags`.
+   * Left out, the row's tags stay as they are; an empty list says the
+   * vendor holds none.
+   */
+  tags?: readonly string[] | undefined;
+  /** Whether the vendor holds the row as a favorite, where its kind
+   *  declares `favorite`. Left out, it stays as it is. */
+  favorite?: boolean | undefined;
 }
 
 export interface State {
@@ -504,6 +514,21 @@ export interface Change {
    * drew since.
    */
   readonly placement?: Readonly<Record<string, readonly Item[]>>;
+  /**
+   * The tags added and removed in Marfa since the vendor last had them,
+   * where the kind declares `tags`. Apply each to the vendor's own list,
+   * never replace it with Marfa's. Sent in a change of its own, with
+   * `changed` empty. A remake carries every tag the row holds as `added`,
+   * for the vendor's new object to be made with them.
+   */
+  readonly tags?: {
+    readonly added: readonly string[];
+    readonly removed: readonly string[];
+  };
+  /** The favorite as Marfa now holds it, where it changed there since the
+   *  vendor last had it. A remake carries it where the kind declares
+   *  `favorite`, for the vendor's new object to be made with it. */
+  readonly favorite?: boolean;
 }
 
 export interface OutboundIntent {
@@ -569,6 +594,22 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * refusal names both rows.
    */
   readonly setLink: (item: Item, value: string) => Promise<void>;
+}
+
+export interface PreflightContext<
+  E extends SettingsDeclaration,
+> extends WatchContext<E> {
+  /**
+   * Holds the batch, by raising `deletes-held` and throwing, where it would
+   * delete more than the limit and more than a quarter of a whole, the
+   * vendor's cascades counted, unless `<connector>_confirm_deletes`, a text
+   * setting the connector declares, names exactly that batch: every delete
+   * of every whole handed in, and what each cascade takes. A confirmation
+   * lets one batch through: the kit keeps it as spent before anything is
+   * sent, so the same value never lets a later batch through. Called only
+   * from `preflight`; this context is the one the watch callbacks get.
+   */
+  readonly holdDeletes: (batch: DeleteBatch) => void;
 }
 
 export interface LocalCallback {
@@ -687,9 +728,9 @@ export interface Kind {
    * them, putting back a change made in Marfa. Every field of a kind not
    * carried back is read-only, and so is the link. It may also name
    * connection types from the kind's rows, such as the project an issue
-   * sits in: mirrored the same way, but handed to a create and to
-   * `remake`, which they place, and a create waits until the vendor has
-   * been told about each of their targets.
+   * sits in: mirrored the same way, but handed to a create, which they
+   * place, and a create waits until the vendor has been told about each of
+   * their targets. `remake` is handed every connection.
    */
   readonly readOnly?: readonly string[];
   /**
@@ -736,6 +777,25 @@ export interface Kind {
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,
   ) => boolean;
+  /** Entries carry the vendor's tags as `tags`, which the kit keeps as
+   *  Marfa tags both ways, tag by tag, as the owner's mapping says. */
+  readonly tags?: boolean;
+  /** Entries carry the vendor's favorite as `favorite`, which the kit keeps
+   *  as Marfa's `favorite` tag both ways. */
+  readonly favorite?: boolean;
+  /**
+   * Holds the run's archives of the kind when they are more than 20 rows and
+   * more than a quarter of its active rows in Marfa: none is written, the
+   * rest of the run is, and `archives-held` names the value that
+   * `<connector>_confirm_archives`, a text setting the connector declares,
+   * takes to let that batch through once. Archives are counted once the run
+   * has read the vendor whole, the archive that settles an inbound retry
+   * included. Those not written, as by a run that fails or holds them, are
+   * kept as hashes of their keys and counted again by the next run, so a
+   * deletion the vendor reports once is not lost. A released batch is kept,
+   * and finished first by the next run if a stop cuts it short.
+   */
+  readonly holdArchives?: boolean;
 }
 
 export interface Connector<
@@ -830,15 +890,16 @@ export interface Connector<
    * replay waits. A row trashed and then purged is among the purges alone. Read
    * the vendor as necessary and throw to hold the complete batch: the run
    * fails before the vendor is read, nothing is carried, and what waits is
-   * offered again next run. A trash the hook did not see is not sent this
-   * run. An incomplete watch never enters this hook or an outbound callback.
+   * offered again next run; `context.holdDeletes` holds a large batch. A
+   * trash the hook did not see is not sent this run. An incomplete watch
+   * never enters this hook or an outbound callback.
    * This hook must not mutate the vendor. */
   preflight?(
     inventory: {
       readonly purges: readonly Change[];
       readonly trashes: readonly Change[];
     },
-    context: WatchContext<E>,
+    context: PreflightContext<E>,
   ): Promise<void>;
   /**
    * Carries a change made in Marfa to the vendor, once per row: a `created`
@@ -881,7 +942,11 @@ export interface Connector<
    * `change.attempted` says when it was first asked; a remake the vendor did
    * not take throws `Unreachable` or `Refused` as `onChange` does, and one
    * that is not to be made throws `Declined`, leaving the row restored in
-   * Marfa alone.
+   * Marfa alone. `change.connections` holds every connection the row has,
+   * and `change.tags` and `change.favorite` what it holds of them. A row
+   * that comes back from another row's trash is offered after each row
+   * above it, with `change.was` set to `trashed`; answering `false` returns
+   * it to active and carries no restore.
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
   /**

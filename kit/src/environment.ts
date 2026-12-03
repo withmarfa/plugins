@@ -4,6 +4,7 @@ import type {
   SettingsDeclaration,
   SignIn,
 } from "./define.js";
+import { confirmSetting, confirmSettingProblem } from "./holds.js";
 import { shippedConnection, wireOf } from "./shipped.js";
 
 export class ConfigurationError extends Error {
@@ -393,6 +394,14 @@ export function checkDefinition<E extends SettingsDeclaration>(
         `${kind.id} to require no property, since the kit writes none`,
       );
     }
+  }
+  if (connector.types.some((kind) => kind.holdArchives === true)) {
+    const problem = confirmSettingProblem(
+      connector.settings ?? [],
+      confirmSetting(connector.name, "archives"),
+    );
+    if (problem !== undefined)
+      problems.push(`${problem}, since a kind holds its archives`);
   }
   if (problems.length > 0) {
     throw new ConfigurationError(`the connector needs ${problems.join("; ")}`);
