@@ -85,6 +85,21 @@ export interface Agreement {
     vendorMark: string;
     localMark: string;
   };
+  /** The row's tags and favorite as both sides last agreed them. */
+  tags?: AgreedTags;
+}
+
+/** The tags of a row both sides last agreed, under the mapping's choice
+ *  that `epoch` marks. */
+export interface AgreedTags {
+  epoch: string;
+  /** The tags, while they fit; `marks` otherwise. */
+  held?: string[];
+  marks?: string[];
+  favorite?: boolean;
+  /** Marks of changes the vendor did not take, not sent again while they
+   *  stand. */
+  untaken?: string[];
 }
 
 export function mark(value: unknown): string {

@@ -28,6 +28,8 @@ export interface LogRead {
   readonly rows: Map<string, Seen>;
   readonly connected: Map<string, string>;
   readonly updated: Updated[];
+  /** The rows whose tags the log showed written, by id, with their type. */
+  readonly tagged: Map<string, string>;
   readonly cursor: string | undefined;
   readonly resync: boolean;
   readonly incomplete: string | undefined;
@@ -99,6 +101,7 @@ export class Watch {
         rows: new Map(),
         connected: new Map(),
         updated: [],
+        tagged: new Map(),
         cursor: this.cursor,
         resync: false,
         incomplete: undefined,
@@ -107,6 +110,7 @@ export class Watch {
     const rows = new Map<string, Seen>();
     const connected = new Map<string, string>();
     const updated: Updated[] = [];
+    const tagged = new Map<string, string>();
     let last: string | undefined;
     let live: string | undefined;
     let resync = false;
@@ -175,6 +179,13 @@ export class Watch {
             }
             continue;
           }
+          if (frame.event === "metadata.changed") {
+            const read = parse(frame.data)["item"] as Item | undefined;
+            const item = read === undefined ? undefined : this.marfa.seen(read);
+            if (item !== undefined && this.types.has(item.type))
+              tagged.set(item.id, item.type);
+            continue;
+          }
           if (!itemEvents.has(frame.event)) continue;
           const read = parse(frame.data)["item"] as Item | undefined;
           const item = read === undefined ? undefined : this.marfa.seen(read);
@@ -216,6 +227,7 @@ export class Watch {
         rows: listed,
         connected: every,
         updated: [],
+        tagged: new Map(),
         cursor,
         resync: true,
         incomplete:
@@ -231,6 +243,7 @@ export class Watch {
       rows,
       connected,
       updated,
+      tagged,
       cursor: furthest(live, last, this.cursor),
       resync: false,
       incomplete:

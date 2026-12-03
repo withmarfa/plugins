@@ -477,6 +477,8 @@ export class ScriptedServer {
         target_type?: string;
         tier?: "feed" | "library";
         status_overrides?: Record<string, string>;
+        tags?: "marfa" | "none" | { field: string };
+        favorite?: boolean;
         fields?: Record<
           string,
           { from: string } | { fixed: unknown } | { template: string }
@@ -1482,6 +1484,18 @@ export class ScriptedServer {
     return row;
   }
 
+  /** Tag writes through the tag door. */
+  tagWrites = 0;
+  /** Runs once, as the next tag write arrives: another writer's change. */
+  beforeTagWrite: ((id: string) => void) | undefined;
+
+  /** Writes a row's tags as a tag door does, announcing them. */
+  setTags(id: string, tags: readonly string[]): void {
+    this.tags.set(id, [...tags]);
+    const row = this.rows.find((candidate) => candidate.id === id);
+    if (row !== undefined) this.announce("metadata.changed", row);
+  }
+
   private metadata(row: Row): Record<string, unknown> {
     return {
       item_id: row.id,
@@ -2456,6 +2470,45 @@ export class ScriptedServer {
       }
       if (method === "PATCH" && parts.length === 2) {
         this.update(id, input, send, refuse);
+        return;
+      }
+      if (method === "PUT" && parts[2] === "tags" && parts.length === 3) {
+        if (row === undefined || row.state === "trashed") {
+          refuse(404, "item_not_found");
+          return;
+        }
+        this.tagWrites += 1;
+        if (this.beforeTagWrite !== undefined) {
+          const hook = this.beforeTagWrite;
+          this.beforeTagWrite = undefined;
+          hook(row.id);
+        }
+        const now = this.tags.get(row.id) ?? [];
+        const read = input["read_tags"];
+        if (
+          Array.isArray(read) &&
+          (new Set(read).size !== new Set(now).size ||
+            read.some((tag) => !now.includes(tag as string)))
+        ) {
+          refuse(409, "version_conflict");
+          return;
+        }
+        const tags = [...new Set(input["tags"] as string[])];
+        if (
+          tags.some(
+            (tag) =>
+              /^\s*$/u.test(tag) ||
+              Array.from(tag).length > 128 ||
+              tag === "." ||
+              tag === "..",
+          ) ||
+          (tags.length > 100 && tags.length > now.length)
+        ) {
+          refuse(400, "validation_error");
+          return;
+        }
+        this.setTags(row.id, tags);
+        send(200, { tags });
         return;
       }
       if (method === "DELETE" && parts.length === 2) {

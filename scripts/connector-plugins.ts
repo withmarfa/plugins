@@ -143,6 +143,8 @@ function manifestOf(connector: Connector): Record<string, unknown> {
         name: kind.name,
         type: kind.type.id,
         direction: kind.direction,
+        ...(kind.tags === true ? { tags: true } : {}),
+        ...(kind.favorite === true ? { favorite: true } : {}),
       })),
       ...(edgeTypes.length === 0 ? {} : { edge_types: edgeTypes }),
       settings: (connector.settings ?? []).map((setting) => ({

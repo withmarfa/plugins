@@ -22,6 +22,7 @@ import type {
   ChangeKind,
   Connector,
   Entry,
+  Kind,
   SettingsDeclaration,
   SettingValues,
   Item,
@@ -115,6 +116,14 @@ import {
 import { edgeTypesOf, endsOf, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
+import {
+  tagChoiceOf,
+  TagSync,
+  vendorTagsOf,
+  writtenMarks,
+  type TagChoice,
+  type VendorTags,
+} from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import {
   captureChange,
@@ -371,6 +380,7 @@ export function specsOf<E extends SettingsDeclaration>(
           ...(unfit.size > 0 && { unfit }),
           ...(off !== undefined && { off, owned: false }),
           ...(mapped !== undefined && { fieldMap: mapped }),
+          ...(off === undefined && tagged(kind, planned?.mapped)),
           ...(statusField !== undefined &&
             fields.includes(statusField) && { statusField }),
           ...(statusField !== undefined
@@ -389,6 +399,12 @@ export function specsOf<E extends SettingsDeclaration>(
       ];
     }),
   );
+}
+
+/** The kind's tag choice, where it carries any. */
+function tagged(kind: Kind, mapped: unknown): { tags: TagChoice } | undefined {
+  const tags = tagChoiceOf(kind, mapped);
+  return tags === undefined ? undefined : { tags };
 }
 
 export function observe(
@@ -2427,9 +2443,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { spec } = lane(type);
     if (spec.off !== undefined) return [];
     const fields = spec.fields.filter((field) => !field.startsWith("@"));
-    return spec.fieldMap === undefined
-      ? fields
-      : [...fields, spec.fieldMap.mark];
+    return [
+      ...fields,
+      ...(spec.fieldMap === undefined ? [] : [spec.fieldMap.mark]),
+      ...writtenMarks(spec.tags),
+    ];
   };
   const off = (type: string): boolean => lane(type).spec.off !== undefined;
   const pendingOutbound: RunContext<E>["pendingOutbound"] = () =>
@@ -3880,6 +3898,79 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
+  // Last, once every field write has landed: each row the vendor sent this
+  // run, and each whose tags were written in Marfa since the last.
+  const settleTags = async (): Promise<void> => {
+    const due = new Map<string, { spec: Spec; vendor?: VendorTags }>();
+    for (const { spec, rows } of lanes.values()) {
+      const choice = spec.tags;
+      if (choice === undefined || spec.off !== undefined) continue;
+      for (const [id, entry] of rows.tagged) {
+        const vendor = vendorTagsOf(entry, choice);
+        due.set(id, { spec, ...(vendor !== undefined && { vendor }) });
+      }
+    }
+    const changed = [
+      ...(read?.tagged ?? []),
+      ...[...(read?.rows ?? [])].flatMap(([id, seen]) => {
+        const type = seen.frames.at(-1)?.item.type;
+        const choice = type === undefined ? undefined : specs.get(type)?.tags;
+        // A property holds the tags, or a full read may have missed a
+        // tag-only change.
+        return type !== undefined &&
+          choice !== undefined &&
+          !seen.purged &&
+          (typeof choice.tags === "object" || read?.resync === true)
+          ? [[id, type] as const]
+          : [];
+      }),
+    ];
+    for (const [id, type] of changed) {
+      if (due.has(id)) continue;
+      const spec = specs.get(type);
+      if (spec?.tags !== undefined && spec.off === undefined)
+        due.set(id, { spec });
+    }
+    if (due.size === 0) return;
+    await store.fetch([...due.keys()]);
+    const sync = new TagSync({
+      marfa: setup.marfa,
+      store,
+      condition: (key, message) => raised.set(key, message),
+      check: () => {
+        if (setup.fenced?.() === true || setup.signal.aborted)
+          throw new Stopped();
+      },
+      owns: (spec, item) => forRow(spec, item).owned !== false,
+      carries: (spec, item) =>
+        connector.onChange !== undefined &&
+        forRow(spec, item).twoWay &&
+        !outbound.has(item.id),
+      send: async (change) => {
+        try {
+          const answer = await invoke(change, "change", () =>
+            callChange(change),
+          );
+          await finishOutbound(change.item.id);
+          return { taken: true, answer: answer ?? undefined };
+        } catch (error) {
+          if (error instanceof Unreachable) {
+            unreached(change.item.id, error);
+            return { taken: false, why: "unreachable" };
+          }
+          if (error instanceof Refused || error instanceof Declined)
+            return {
+              taken: false,
+              why: "refused",
+              message: `the change to the tags of ${change.item.id} was not taken, so it is not sent again while it stands: ${logger.redact(error.message)}`,
+            };
+          throw error;
+        }
+      },
+    });
+    for (const [id, { spec, vendor }] of due)
+      await sync.settle(spec, id, vendor);
+  };
   const carry = async (
     item: Item,
     agreement: Agreement,
@@ -5165,6 +5256,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         await finishOutbound(item.id);
       }
     }
+    await settleTags();
   } catch (error) {
     failure = error;
     if (
@@ -5461,6 +5553,15 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     endsOf(setup.connector.connections ?? []),
   ).read();
   if (read.resync) return { waiting: true, cursor };
+  // A tag written in Marfa goes to the vendor, which only a run does.
+  if (
+    setup.connector.onChange !== undefined &&
+    [...read.tagged.values()].some((type) => {
+      const spec = specs.get(type);
+      return spec?.tags !== undefined && spec.twoWay;
+    })
+  )
+    return { waiting: true, cursor: read.cursor };
   if (read.rows.size === 0 && read.connected.size === 0) {
     return { waiting: false, cursor: read.cursor };
   }

@@ -448,7 +448,14 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
-    this.pending.set(id, agreement);
+    // An agreement rebuilt for its fields keeps the row's agreed tags.
+    const tags = this.get(id)?.tags;
+    this.pending.set(
+      id,
+      tags === undefined || Object.hasOwn(agreement, "tags")
+        ? agreement
+        : { ...agreement, tags },
+    );
   }
 
   clear(id: string): void {

@@ -34,6 +34,7 @@ import {
   type Tombstone,
 } from "./marfa.js";
 import type { Store } from "./store.js";
+import { withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant } from "./values.js";
 
 export interface Counts {
@@ -159,6 +160,8 @@ export interface Spec {
   /** How the kind's fields land on its target's, where they do not land one
    *  for one by name. */
   readonly fieldMap?: FieldMap;
+  /** What the kind's tags and favorite do, where it declares them. */
+  readonly tags?: TagChoice;
   /** The status field on the kind's own type. */
   readonly statusField?: string;
   /** The vendor can also use an enum, such as an event's status. */
@@ -400,6 +403,8 @@ export class Rows {
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
   readonly reached = new Set<string>();
+  /** The entries written this run, by row, for their tags. */
+  readonly tagged = new Map<string, Entry>();
   private readonly files = new WeakMap<
     Entry,
     { key: string; ref: string; mime: string }
@@ -547,7 +552,7 @@ export class Rows {
       entries.map((given) => {
         // Narrowed first, so the fingerprint, the saved retry intent and
         // the suppression check all describe the entry as it is written.
-        const without = this.narrowed(given);
+        const without = withOriginalTags(this.narrowed(given), this.kind);
         const captured = this.hooks.captureUpsert?.(this.kind.type, without);
         const entry: Entry = captured?.intent.entry ?? without;
         if (captured !== undefined) this.attempts.set(entry, captured);
@@ -1098,6 +1103,7 @@ export class Rows {
 
   private agree(id: string, agreement: Agreement, entry: Entry): void {
     this.hooks.upserted?.(this.kind.type, entry);
+    if (this.kind.tags !== undefined) this.tagged.set(id, entry);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;

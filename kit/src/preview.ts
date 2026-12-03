@@ -20,6 +20,7 @@ import {
 } from "./mapping.js";
 import { Refusal, type Marfa, type Preview } from "./marfa.js";
 import { describe } from "./run.js";
+import { favoriteTag, tagChoiceOf, vendorTagsOf } from "./tags.js";
 
 /** What Marfa holds of a preview's answer, in bytes of JSON. */
 const resultLimit = 65_536;
@@ -190,6 +191,33 @@ function unreachable(error: unknown, what: string): unknown {
   return error;
 }
 
+/** The tags an entry would land with, where its kind carries them. */
+function withTags(
+  result: PreviewResult,
+  kind: Kind,
+  mapping: KindMapping,
+  entry: Entry | undefined,
+): PreviewResult {
+  const choice = tagChoiceOf(kind, mapping);
+  const vendor =
+    entry === undefined || choice === undefined
+      ? undefined
+      : vendorTagsOf(entry, choice);
+  if (choice === undefined || vendor === undefined) return result;
+  const tags = [...vendor.landable];
+  const favorite = vendor.favorite === true ? [favoriteTag] : [];
+  if (typeof choice.tags === "object")
+    return {
+      ...result,
+      properties: { ...result.properties, [choice.tags.field]: tags },
+      ...(favorite.length > 0 && { tags: favorite }),
+    };
+  return {
+    ...result,
+    tags: [...(choice.tags === "marfa" ? tags : []), ...favorite],
+  } as PreviewResult;
+}
+
 /**
  * Answers every mapping preview waiting on the connector: renders the kind
  * named, under the draft mapping the preview holds or the mapping in force,
@@ -332,8 +360,12 @@ export async function answerPreviews<E extends SettingsDeclaration>(
       .filter(([key]) => key.startsWith("mapping-template:"))
       .map(([, message]) => message);
     if (faults.length > 0) throw new Unrenderable(faults.join("; "));
-    const rendered: PreviewResult =
-      named === null ? result : { ...result, source_item: named };
+    const rendered: PreviewResult = withTags(
+      named === null ? result : { ...result, source_item: named },
+      kind,
+      chosen,
+      "entry" in from ? from.entry : undefined,
+    );
     const bytes = Buffer.byteLength(JSON.stringify(rendered));
     if (bytes > resultLimit)
       throw new Unrenderable(

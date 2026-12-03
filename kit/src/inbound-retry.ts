@@ -58,6 +58,8 @@ export function intentOf(
     "movedFrom",
     "connections",
     "file",
+    "tags",
+    "favorite",
   ]);
   if (Object.keys(entry).some((key) => !allowed.has(key)))
     throw new Error("retry entry contains unknown operation fields");
@@ -84,6 +86,8 @@ export function intentOf(
       ...(entry.connections !== undefined && {
         connections: entry.connections,
       }),
+      ...(entry.tags !== undefined && { tags: [...entry.tags] }),
+      ...(entry.favorite !== undefined && { favorite: entry.favorite }),
     },
   }) as { operation: "upsert"; type: string; entry: InboundEntry };
 }

@@ -192,6 +192,8 @@ export interface Vendor {
   kindFields?: string[];
   /** The rows of a second two-way kind, `note`, of `noteType`. */
   notes?: Entry[];
+  /** Whether the kind carries the vendor's tags and favorite. */
+  tagKind?: { tags?: boolean; favorite?: boolean };
   /** Per-row field policy, including first-agreement and observe. */
   policy?: (
     item: Item | undefined,
@@ -218,6 +220,7 @@ export function testConnector(held: Vendor) {
         type: testType,
         fields: testFields,
         ...(held.archivedWhen !== undefined && { archived: held.archivedWhen }),
+        ...held.tagKind,
       },
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
@@ -261,6 +264,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
+        ...held.tagKind,
       },
       ...(held.notes === undefined
         ? []

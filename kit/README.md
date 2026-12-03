@@ -77,7 +77,7 @@ Installing the plugin (`marfa plugins install <name>`) registers its types and c
 | An installed connection endpoint list that is wider or holds `*`                                                                                                                                                                                                                                                                                                                                                            | No difference: a plugin installs the widest shape its connector takes.                                                                                                                                                                                                                                                      |
 | Anything else: a type that is not installed, a changed link field or parent, a field made required or given another shape, a required field the instance lacks or the connector does not declare, the link field, `blob_ref` or `mime_type` missing; a connection type that is not installed or differs in cardinality, delete behavior, reverse name, direction or an endpoint list that omits a type the connector writes | The start stops with one message naming each difference and the update. A check under `--every` that finds one stops the process with exit code 1.                                                                                                                                                                          |
 
-`written(type)` in a run reports the fields the kit writes now, which changes when the narrowing begins or lifts.
+`written(type)` in a run reports the fields the kit writes now, which changes when the narrowing begins or lifts. For a kind that declares `tags` or `favorite`, it also names `@tags` (or `@tags:<field>`) and `@favorite` while the owner's mapping carries them, so a connector that reads only what changed reads in full when that choice changes ([Tags and favorite](#tags-and-favorite)).
 
 ## Settings
 
@@ -101,6 +101,7 @@ A connector writes each kind as the owner's mapping says. The kit reads it at th
 - **Unfilled fields.** A target field the mapping does not fill keeps what the owner or another app wrote there. A kind's field that no target field is filled from is left out, and the run says which in one condition. The kind's link field is still written, as a property, where the target names no link of its own, and the kit then finds the kind's rows by their natural key.
 - **Connections.** A connection whose edge type does not take an end once its kind is mapped is not written, and the run says so in one condition.
 - **A kind that is off** writes, reads and carries nothing, and leaves its rows and their agreements alone. A change made in Marfa waits until it is on again, and the first run after compares its rows whole with what was agreed. A kind whose target type is gone, or is another kind's type, is stopped alone, with a condition.
+- **Tags and favorite.** For a kind that declares them, `tags` is `"marfa"` (the default), `"none"` or `{"field": <field>}`, and `favorite` is `true` (the default) or `false`; a member the mapping leaves out takes its default ([Tags and favorite](#tags-and-favorite)).
 - **Tiers.** A create names no tier: the server gives each row the tier the owner's mapping chose for its kind, the feed by default. Moving an item between tiers otherwise is a person's or an app's act.
 - **When the read fails,** the run applies the mapping the last run kept, says so and keeps it. With none kept, the run does not start. A key that no installed plugin's connector holds (`403` to a connector key, or `404` with `plugin_not_found` or `plugin_connector_not_found`) has no mapping: where no run kept one, its kinds land on their own types and nothing is kept, and where a run kept one, the run does not start rather than write a kind on its own type.
 - **Rewrites.** The kit registers the read-only types again, as targets, whenever the mapping's version changes, and carries out each rewrite the owner asks for: it moves the rows each kind wrote on its own type to its target, with their fields as the mapping lands them, clearing the kind's own. A row on a type the kind was mapped onto before moves back with the kind's own fields as the vendor last agreed them, keeping any change made in Marfa that was not yet carried. The next carry sends that change, except a status word that is not an exact pair. It clears the request once every row of every kind it names has moved, and leaves it for a later run otherwise, as it does while one of those kinds is turned off.
@@ -346,6 +347,51 @@ A create or remake whose answer was lost ends by linking its row, so the person'
 - **A held batch** fails the run before the vendor is read. Nothing is carried, not even the changes the hold does not concern, and the vendor's own changes wait too, because creates and remakes go before the vendor read so that a run never reads a twin of a row it is still making. Everything waiting is offered to `preflight` again on the next run, so the hold stands until the person restores the trashed rows in Marfa or the connector's rule lets the batch through.
 - **A trash `preflight` did not see** is sent only after a later run's `preflight` sees it. This covers a row trashed after the run read it, and a journaled trash whose replay could resume only after the hook ran.
 - The kit refuses outbound work on an incomplete watch. A connector with this hook also refuses when an expired cursor prevents it from proving the complete purge inventory.
+
+## Tags and favorite
+
+A kind declares `tags: true` where its vendor keeps tags a person sets, and `favorite: true` where it keeps a person's favorite or star. Its entries then carry `tags`, a list of text, and `favorite`, a boolean, beside `properties`, never among them:
+
+```ts
+{ name: "bookmark", direction: "both", tags: true, favorite: true, type, fields }
+await context.upsert(type, [
+  { source_id: "1", properties: { title: "Plan" }, tags: ["work", "later"], favorite: true },
+]);
+```
+
+- **Where they land** is the owner's choice in the mapping. With `tags: "marfa"` they are the row's Marfa tags, with `"none"` they are kept nowhere, and with `{"field": <field>}` they are that field of the target type, a list of text. With `favorite: true` the vendor's favorite is Marfa's `favorite` tag.
+- **Tag by tag.** The kit keeps, with each row's agreement, the tags both sides last agreed on, and merges each side's changes since: a tag added on either side is kept, and a tag removed on one side is removed from the other only where the other still holds it as agreed. A row's first agreement, and the first after the owner changes the choice, is a union that removes nothing. The favorite follows the same rule.
+- **Every Marfa write** is `PUT /items/{id}/tags` with `read_tags`, the tags the kit read. When another writer changed them first, the kit reads and merges again, up to three times, and otherwise leaves them for the next run with a condition. A tag-only write moves no field and no version.
+- **What stays out of Marfa.** A vendor tag named `favorite` or `conflicted-copy`, which Marfa keeps for itself, or one Marfa refuses (blank, `.`, `..` or over 128 characters), stays at the vendor only, and a condition names it. So do the vendor's tags past Marfa's 100 on an item. Where the kind's fields list `original_values`, those tags are kept there, under `tags`. The kit never removes one of them at the vendor.
+- **An entry that leaves out `tags` or `favorite`** leaves that side of the row as it is. An empty list is the vendor holding no tags.
+- **Read only.** Where the kind's changes are not carried back, every tag the vendor holds stays in Marfa, a tag a person added in Marfa stays, and a vendor tag a person removed in Marfa comes back.
+- **A run that stops** between Marfa's write and keeping the agreement loses and doubles nothing: the next run merges against the agreement kept before, and the merge of what it wrote is what it wrote.
+
+### Carrying tags to the vendor
+
+Where the kind is carried back, a tag or favorite changed in Marfa reaches `onChange` as a change of its own: `kind` is `updated`, `changed` is empty, and the change names only what to do.
+
+- **`change.tags`** is `{ added, removed }`. Apply each to the vendor's own list, adding and removing one tag at a time; never replace the list with Marfa's, which holds tags the vendor never had. Marfa's `conflicted-copy` is never in either list.
+- **`change.favorite`** is the favorite to set, present only where it changed.
+- **The answer.** An answer that states `tags` or `favorite` is taken as what the vendor now holds. With none, the kit takes the vendor to hold its list with the change applied. A tag or favorite the vendor did not take is not sent again while Marfa holds it, and a condition names it.
+- **When it is not taken,** throw `Unreachable`, `Refused` or `Declined` as for any change. `Unreachable` sends it again next run. `Refused` and `Declined` raise a condition, and the same change is not sent again while it stands.
+
+### Conditions
+
+| Key                        | Raised when                                                                                       |
+| -------------------------- | ------------------------------------------------------------------------------------------------- |
+| `tags-vendor:<id>`         | The vendor holds a tag Marfa does not take as a tag.                                              |
+| `tags-cap:<id>`            | The vendor's tags would take the item past Marfa's 100.                                           |
+| `tags-stale:<id>`          | The tags changed in Marfa every time the kit merged them.                                         |
+| `tags-refused:<id>`        | Marfa refused the tags or the field that holds them.                                              |
+| `tags-field:<id>`          | The field the mapping names does not hold a list of text, so the row's tags are left as they are. |
+| `tags-change-refused:<id>` | `onChange` refused or declined a change of tags.                                                  |
+| `tags-untaken:<id>`        | The vendor's answer shows it did not take a tag or favorite it was sent.                          |
+
+### Limits
+
+- The kit keeps a row's agreed tags as text while they take at most 4 KiB, and past that only as short marks. For such a row, a tag changed in Marfa waits for the vendor's next entry for it.
+- A row made in Marfa takes part from the vendor's first entry for it.
 
 ## Receiving webhooks
 

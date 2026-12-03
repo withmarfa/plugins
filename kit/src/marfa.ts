@@ -362,6 +362,21 @@ function retryAfter(response: Response): number | undefined {
   return Number.isFinite(at) ? Math.max(0, at - from) : undefined;
 }
 
+/** A guarded write's outcome: a version or tag race, a row gone, or a
+ *  refusal to report; anything else is thrown. */
+function written(
+  ok: boolean,
+  response: Response,
+  error: unknown,
+): "done" | "stale" | "gone" | { message: string } {
+  if (ok) return "done";
+  const refused = refusal(response, error);
+  if (refused.code === "version_conflict") return "stale";
+  if (response.status === 404) return "gone";
+  if (response.status === 400) return { message: refused.message };
+  throw refused;
+}
+
 function refusal(response: Response, error: unknown): Refusal {
   const envelope = (
     error as
@@ -1314,6 +1329,53 @@ export class Marfa {
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);
     return data.metadata.tags;
+  }
+
+  /** A row as the connector names it and as the server holds it, with its
+   *  tags, or `undefined` once it is purged or in the bin. */
+  async tagged(
+    id: string,
+  ): Promise<{ item: Item; raw: Item; tags: string[] } | undefined> {
+    const { data, error, response } = await this.client.GET("/items/{id}", {
+      params: { path: { id } },
+    });
+    if (response.status === 404) return undefined;
+    if (data === undefined) throw refusal(response, error);
+    return {
+      item: this.seen(data.item),
+      raw: data.item,
+      tags: data.metadata.tags,
+    };
+  }
+
+  /** Replaces a row's tags only while it holds `read`. */
+  async replaceTags(
+    id: string,
+    tags: readonly string[],
+    read: readonly string[],
+  ): Promise<"done" | "stale" | "gone" | { message: string }> {
+    const { data, error, response } = await this.client.PUT(
+      "/items/{id}/tags",
+      {
+        params: { path: { id } },
+        body: { tags: [...tags], read_tags: [...read] },
+      },
+    );
+    return written(data !== undefined, response, error);
+  }
+
+  /** Writes one property of a row as the server names it, at `version`. */
+  async writeField(
+    id: string,
+    version: number,
+    field: string,
+    value: unknown,
+  ): Promise<"done" | "stale" | "gone" | { message: string }> {
+    const { data, error, response } = await this.client.PATCH("/items/{id}", {
+      params: { path: { id } },
+      body: { version, properties: { [field]: value } },
+    });
+    return written(data !== undefined, response, error);
   }
 
   async versions(id: string): Promise<Version[]> {

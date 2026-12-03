@@ -160,6 +160,15 @@ export interface Entry {
    * `key` differs from the one last uploaded.
    */
   file?: FileSource | undefined;
+  /**
+   * Every tag the vendor holds on the row, where its kind declares `tags`.
+   * Left out, the row's tags stay as they are; an empty list says the
+   * vendor holds none.
+   */
+  tags?: readonly string[] | undefined;
+  /** Whether the vendor holds the row as a favorite, where its kind
+   *  declares `favorite`. Left out, it stays as it is. */
+  favorite?: boolean | undefined;
 }
 
 export interface State {
@@ -504,6 +513,19 @@ export interface Change {
    * drew since.
    */
   readonly placement?: Readonly<Record<string, readonly Item[]>>;
+  /**
+   * The tags added and removed in Marfa since the vendor last had them,
+   * where the kind declares `tags`. Apply each to the vendor's own list,
+   * never replace it with Marfa's. Sent in a change of its own, with
+   * `changed` empty.
+   */
+  readonly tags?: {
+    readonly added: readonly string[];
+    readonly removed: readonly string[];
+  };
+  /** The favorite as Marfa now holds it, where it changed there since the
+   *  vendor last had it. */
+  readonly favorite?: boolean;
 }
 
 export interface OutboundIntent {
@@ -736,6 +758,12 @@ export interface Kind {
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,
   ) => boolean;
+  /** Entries carry the vendor's tags as `tags`, which the kit keeps as
+   *  Marfa tags both ways, tag by tag, as the owner's mapping says. */
+  readonly tags?: boolean;
+  /** Entries carry the vendor's favorite as `favorite`, which the kit keeps
+   *  as Marfa's `favorite` tag both ways. */
+  readonly favorite?: boolean;
 }
 
 export interface Connector<
