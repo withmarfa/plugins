@@ -118,6 +118,8 @@ import { edgeTypesOf, endsOf, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
 import {
+  choiceSeen,
+  type ChoiceSeen,
   tagChoiceOf,
   TagSync,
   type DueTags,
@@ -403,13 +405,14 @@ export function specsOf<E extends SettingsDeclaration>(
   );
 }
 
-/** The kind's tag choice, where it carries any. */
+/** The kind's tag choice, where it carries any, as first seen at `since`:
+ *  a run puts in when runs first saw it once it has read its state. */
 function tagged(
   kind: Kind,
   mapped: unknown,
-  version: number,
+  since: number,
 ): { tags: TagChoice } | undefined {
-  const tags = tagChoiceOf(kind, mapped, version);
+  const tags = tagChoiceOf(kind, mapped, since);
   return tags === undefined ? undefined : { tags };
 }
 
@@ -2004,6 +2007,29 @@ export async function runOnce<E extends SettingsDeclaration>(
         ),
     });
   }
+  // A kind's tag agreements hold while its tags and favorite are chosen as
+  // they were, whatever else of the mapping changes.
+  const tagChoices: Record<string, ChoiceSeen> = {};
+  for (const kind of connector.types) {
+    const type = kind.type.id;
+    const spec = specs.get(type);
+    if (spec === undefined || (kind.tags !== true && kind.favorite !== true))
+      continue;
+    const seen = choiceSeen(
+      spec.tags,
+      stored.tagChoices?.[type],
+      applied.plan?.version ?? 0,
+    );
+    tagChoices[type] = seen;
+    if (spec.tags !== undefined)
+      specs.set(type, { ...spec, tags: { ...spec.tags, since: seen.since } });
+  }
+  const tagChoicesMoved =
+    Object.keys(stored.tagChoices ?? {}).length !==
+      Object.keys(tagChoices).length ||
+    Object.entries(tagChoices).some(
+      ([type, seen]) => stored.tagChoices?.[type] !== seen,
+    );
   const keptMapping = applied.mapping ?? stored.mapping;
   const keptLanded = landedAfter(
     connector,
@@ -3135,6 +3161,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(keptMapping !== undefined && { mapping: keptMapping }),
     ...(keptLanded !== undefined && { landed: keptLanded }),
     ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
+    ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),
@@ -4524,6 +4551,8 @@ export async function runOnce<E extends SettingsDeclaration>(
 
   try {
     if (loaded === undefined) throw failure;
+    // Kept before any tag agreement is made under a changed choice.
+    if (tagChoicesMoved) await unscoped(saveOutbound);
     // A batch of archives an earlier run released and a stop cut short is
     // finished before this run writes anything else.
     await holds.finish(settling);
@@ -5583,6 +5612,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(keptLandedUnder !== undefined && {
           landedUnder: keptLandedUnder,
         }),
+        ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
         ...(keptPurges.length > 0 && { purges: keptPurges }),
         ...((relinked.size > 0 || overflowed) && {
           relinked: {

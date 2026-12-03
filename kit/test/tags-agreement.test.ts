@@ -176,6 +176,54 @@ it("starts from a union when tags are turned off and on again, removing no Marfa
   expect(thing(held, "one").tags.sort()).toEqual(["keep", "old"]);
 });
 
+it("keeps the agreement through a mapping change that leaves the kind's tags and favorite as they are", async () => {
+  const held = bookmarks({ one: ["a", "x"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  // The vendor drops the agreed "x", and the owner changes the mapping
+  // elsewhere: the tier, not the tags or favorite.
+  thing(held, "one").tags = ["a"];
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { tier: "library" } },
+    rewrites: [],
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a"]);
+  expect(thing(held, "one").tags).toEqual(["a"]);
+  expect(tagChanges(held)).toEqual([]);
+
+  // Marfa's own removal still reaches the vendor under the next version.
+  harness.server.setTags(row.id, []);
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toEqual([]);
+  expect(tagsOf(row.id)).toEqual([]);
+});
+
+it("starts from a union when the favorite is turned off and on again", async () => {
+  const held = bookmarks({ one: [] }, { favorite: true });
+  thing(held, "one").favorite = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["favorite"]);
+
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { favorite: false } },
+    rewrites: [],
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  thing(held, "one").favorite = false;
+  expect(await harness.twoWay(held)).toBe(0);
+
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["favorite"]);
+  expect(thing(held, "one").favorite).toBe(true);
+});
+
 it("keeps a tag re-added in Marfa after a stop between the vendor's removal landing and the agreement", async () => {
   const held = bookmarks({ one: ["a", "x"] });
   expect(await harness.twoWay(held)).toBe(0);
@@ -347,6 +395,56 @@ it("keeps every tag past Marfa's hundred in original_values", async () => {
   expect([...(kept ?? [])].sort()).toEqual(
     many.filter((tag) => !landed.includes(tag)).sort(),
   );
+});
+
+it("keeps in original_values each vendor tag the person's own tags leave no room for", async () => {
+  const held = bookmarks({ one: [] });
+  held.kindType = {
+    ...linkedType,
+    fields: { ...linkedType.fields, original_values: { type: "object" } },
+  };
+  held.kindFields = [...testFields, "original_values"];
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const originals = (): unknown =>
+    (
+      harness.server.row("one").properties["original_values"] as
+        { tags?: string[] } | undefined
+    )?.tags;
+
+  // The person holds three tags of their own; the service then holds 98.
+  harness.server.setTags(row.id, ["p1", "p2", "p3"]);
+  const service = Array.from({ length: 98 }, (_, at) => `t${String(at)}`);
+  thing(held, "one").tags = [...service];
+  expect(await harness.twoWay(held)).toBe(0);
+  const landed = harness.server.tags.get(row.id) ?? [];
+  expect(landed).toHaveLength(100);
+  expect(landed).not.toContain("t97");
+  expect(raised("tags-cap:")).toHaveLength(1);
+  expect(originals()).toEqual(["t97"]);
+  // Nothing at the vendor was removed for want of room.
+  expect(thing(held, "one").tags).toContain("t97");
+
+  // The vendor now holds the person's tags too; once it has said so, a run
+  // that changes nothing keeps original_values, with no write and nothing
+  // put back.
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(originals()).toEqual(["t97"]);
+  const version = harness.server.row("one").version;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(originals()).toEqual(["t97"]);
+  expect(harness.server.row("one").version).toBe(version);
+  expect(raised("put-back:")).toEqual([]);
+
+  // The person removes one of theirs: the left-out tag lands, and
+  // original_values no longer holds it.
+  harness.server.setTags(
+    row.id,
+    landed.filter((tag) => tag !== "p1"),
+  );
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.tags.get(row.id)).toContain("t97");
+  expect(originals()).toBeUndefined();
 });
 
 it("reads no item singly for its tags on a full read that changed nothing", async () => {
