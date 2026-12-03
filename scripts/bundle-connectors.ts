@@ -54,7 +54,7 @@ export const reviewedReads: readonly { input: RegExp; why: string }[] = [
   },
   {
     input: /\/@jsquash\/jpeg\/codec\/dec\/mozjpeg_dec\.js$/,
-    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it a compiled module",
+    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it the bytes",
   },
   {
     input: /\/@jsquash\/jpeg\/codec\/enc\/mozjpeg_enc\.js$/,
