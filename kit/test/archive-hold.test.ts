@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   defineConnector,
   type RunContext,
@@ -320,6 +320,38 @@ it("finishes a confirmed batch a stop cut short before the next run's first writ
   expect(await f.once()).toBe(1);
   expect(f.active(names(0, 30))).toBe(0);
   expect(harness.kept()["releasing"]).toBeUndefined();
+});
+
+it("gathers a run's archives in work that grows with their number, not its square", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  const scanned = async (count: number): Promise<number> => {
+    f.reads(async (context) => {
+      await context.archive(testType.id, names(1000, 1000 + count));
+    });
+    // Elements every linear search looks through while the run goes.
+    let elements = 0;
+    const original = Array.prototype.includes;
+    const includes = vi
+      .spyOn(Array.prototype, "includes")
+      .mockImplementation(function (
+        this: unknown[],
+        ...args: Parameters<typeof original>
+      ) {
+        elements += this.length;
+        return original.apply(this, args);
+      });
+    try {
+      expect(await f.once()).toBe(0);
+    } finally {
+      includes.mockRestore();
+    }
+    return elements;
+  };
+  const small = await scanned(500);
+  const large = await scanned(5000);
+  expect(large).toBeLessThan(small * 20);
 });
 
 it("refuses a kind that holds its archives without its setting", () => {

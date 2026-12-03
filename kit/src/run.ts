@@ -2672,17 +2672,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     const covered = named.filter(
       (key) => rows.archivable === undefined || rows.archivable.has(key),
     );
-    const now = named.filter((key) => !covered.includes(key));
-    const retried = covered.filter(
-      (key) => archiveRetries(type, key).length > 0,
+    const coveredSet = new Set(covered);
+    const now = named.filter((key) => !coveredSet.has(key));
+    const retried = new Set(
+      covered.filter((key) => archiveRetries(type, key).length > 0),
     );
     let live = new Set<string>();
-    if (retried.length > 0) {
+    if (retried.size > 0) {
       const found = await setup.marfa.lookup(
         type,
         spec.link === undefined
-          ? { source: spec.source, source_ids: retried }
-          : { links: retried },
+          ? { source: spec.source, source_ids: [...retried] }
+          : { links: [...retried] },
       );
       live = new Set(
         found.data.flatMap((row) => {
@@ -2693,11 +2694,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           return row.state === "active" && typeof key === "string" ? [key] : [];
         }),
       );
-      now.push(...retried.filter((key) => !live.has(key)));
+      for (const key of retried) if (!live.has(key)) now.push(key);
     }
     holds.gather(
       type,
-      covered.filter((key) => !retried.includes(key) || live.has(key)),
+      covered.filter((key) => !retried.has(key) || live.has(key)),
     );
     if (now.length > 0) await rows.archive(now);
   };
