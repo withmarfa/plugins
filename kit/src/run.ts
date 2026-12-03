@@ -2010,7 +2010,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // A kind's tag agreements hold while its tags and favorite are chosen as
   // they were, whatever else of the mapping changes.
   const tagChoices: Record<string, ChoiceSeen> = {};
-  for (const [type, spec] of specs) {
+  for (const kind of connector.types) {
+    const type = kind.type.id;
+    const spec = specs.get(type);
+    if (spec === undefined || (kind.tags !== true && kind.favorite !== true))
+      continue;
     const seen = choiceSeen(
       spec.tags,
       stored.tagChoices?.[type],
@@ -2021,8 +2025,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       specs.set(type, { ...spec, tags: { ...spec.tags, since: seen.since } });
   }
   const tagChoicesMoved =
-    specs.size > 0 &&
-    JSON.stringify(stored.tagChoices ?? {}) !== JSON.stringify(tagChoices);
+    Object.keys(stored.tagChoices ?? {}).length !==
+      Object.keys(tagChoices).length ||
+    Object.entries(tagChoices).some(
+      ([type, seen]) => stored.tagChoices?.[type] !== seen,
+    );
   const keptMapping = applied.mapping ?? stored.mapping;
   const keptLanded = landedAfter(
     connector,
