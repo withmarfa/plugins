@@ -76,6 +76,9 @@ export interface Deleting {
   readonly takes?: readonly string[] | string;
   /** Whether a trash in Marfa sends it, which restoring the row undoes. */
   readonly trashed?: boolean;
+  /** What the vendor does with it, in the connector's words, such as `trash`
+   *  or `purge`, where the vendor has more than one way to delete. */
+  readonly operation?: string;
 }
 
 /** A whole the deletes are compared against: the library, or a container. */
@@ -325,7 +328,8 @@ export class Holds {
    * Lets a batch of deletes through, or holds it by raising `deletes-held`
    * and throwing: held where it deletes more than the limit and more than a
    * quarter of a whole, unless the setting confirms exactly that batch,
-   * every whole's deletes and what each cascade takes included.
+   * every whole's deletes, what each cascade takes, whether a trash sends it
+   * and the vendor's operation included.
    */
   holdDeletes(batch: DeleteBatch): void {
     const setting = confirmSetting(this.options.connector, "deletes");
@@ -335,7 +339,12 @@ export class Holds {
     const wholes = batch.from.map((whole) => {
       const byId = new Map<
         string,
-        { count: number; takes: string; trashed: boolean }
+        {
+          count: number;
+          takes: string;
+          trashed: boolean;
+          operations: readonly string[];
+        }
       >();
       for (const one of whole.deletes) {
         if (typeof one.takes === "string" && one.count === undefined)
@@ -355,6 +364,12 @@ export class Holds {
           count: Math.max(count, was?.count ?? 0),
           takes: was === undefined || was.takes < takes ? takes : was.takes,
           trashed: one.trashed === true || was?.trashed === true,
+          operations: [
+            ...new Set([
+              ...(was?.operations ?? []),
+              ...(one.operation === undefined ? [] : [one.operation]),
+            ]),
+          ].sort(),
         });
       }
       const count = [...byId.values()].reduce((sum, one) => sum + one.count, 0);
@@ -367,7 +382,14 @@ export class Holds {
     const count = wholes.reduce((sum, one) => sum + one.count, 0);
     const members = wholes.flatMap(({ whole, byId }) =>
       [...byId].map(([id, one]) =>
-        JSON.stringify([whole.where, id, one.count, one.takes]),
+        JSON.stringify([
+          whole.where,
+          id,
+          one.count,
+          one.takes,
+          one.trashed,
+          one.operations,
+        ]),
       ),
     );
     const value = confirmationOf(count, members, this.confirmed.deletes);
@@ -385,12 +407,26 @@ export class Holds {
     );
     const elsewhere = count - held.reduce((sum, one) => sum + one.count, 0);
     if (elsewhere > 0) listed.push(`${String(elsewhere)} elsewhere`);
+    const byOperation = new Map<string, number>();
+    for (const { byId } of wholes)
+      for (const one of byId.values())
+        if (one.operations.length > 0) {
+          const named = one.operations.join(" and ");
+          byOperation.set(named, (byOperation.get(named) ?? 0) + one.count);
+        }
+    const operations =
+      byOperation.size > 0
+        ? ` Of them, ${[...byOperation]
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([named, one]) => `${String(one)} by ${named}`)
+            .join(", ")}.`
+        : "";
     const undo = wholes.some(({ byId }) =>
       [...byId.values()].some((one) => one.trashed),
     )
       ? ` To keep the ${batch.things}, restore the trashed rows in Marfa.`
       : "";
-    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, so nothing is carried and the connector stops.${stale(setting, given, this.confirmed.deletes)}${undo}`;
+    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
   }

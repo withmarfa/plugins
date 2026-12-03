@@ -160,6 +160,29 @@ describe("a delete confirmation", () => {
     expect(passes(cascade("digest-2"), digest)).toBe(false);
   });
 
+  it("names whether a trash sends each delete and the vendor's operation", () => {
+    const named = (
+      extra: Partial<DeleteBatch["from"][number]["deletes"][number]>[],
+    ) => batch(extra.map((one) => ({ id: "b0", ...one })));
+    const value = valueOf(named([{ trashed: true, operation: "trash" }]));
+    expect(passes(named([{ trashed: true, operation: "trash" }]), value)).toBe(
+      true,
+    );
+    expect(passes(named([{ operation: "trash" }]), value)).toBe(false);
+    expect(passes(named([{ trashed: true, operation: "purge" }]), value)).toBe(
+      false,
+    );
+    expect(passes(named([{ trashed: true }]), value)).toBe(false);
+    // One id named twice goes by both operations.
+    const both = valueOf(
+      named([{ operation: "trash" }, { operation: "purge" }]),
+    );
+    expect(passes(named([{ operation: "purge" }]), both)).toBe(false);
+    expect(
+      passes(named([{ operation: "purge" }, { operation: "trash" }]), both),
+    ).toBe(true);
+  });
+
   it("counts a cascade's ids where no count is given", () => {
     const { holds: one, conditions } = holds();
     expect(() => {

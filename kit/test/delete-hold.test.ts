@@ -52,7 +52,13 @@ const settings = [
 
 /** A vendor of `size` entries in one folder, where deleting an entry also
  *  deletes the children its `note` counts. */
-function fixture(options: { size?: number; declared?: boolean } = {}) {
+function fixture(
+  options: {
+    size?: number;
+    declared?: boolean;
+    operation?: (change: Change) => string;
+  } = {},
+) {
   let size = options.size ?? 40;
   let reads = 0;
   const deleted: string[] = [];
@@ -88,6 +94,9 @@ function fixture(options: { size?: number; declared?: boolean } = {}) {
               id: change.item.source_id ?? change.item.id,
               count: 1 + Number(change.item.properties["note"] ?? 0),
               trashed: change.kind === "trashed",
+              ...(options.operation !== undefined && {
+                operation: options.operation(change),
+              }),
             })),
           },
         ],
@@ -178,6 +187,40 @@ it("holds again a batch that grew after its value was given", async () => {
   expect(f.deleted).toEqual([]);
   expect(held()).toContain("31 of the 100 entries");
   expect(held()).toContain("which names another batch");
+});
+
+it("lets a value for a batch of trashes release no purge of the same rows", async () => {
+  const f = fixture({ size: 21 });
+  expect(await f.once()).toBe(0);
+  trash(0, 21);
+  expect(await f.once()).toBe(1);
+  const trashes = value();
+  for (let at = 0; at < 21; at += 1) harness.server.purge(`e${String(at)}`);
+  expect(await f.once({ [confirm]: trashes })).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(held()).toContain("which names another batch");
+  const purges = value();
+  expect(purges).not.toBe(trashes);
+  expect(await f.once({ [confirm]: purges }), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toHaveLength(21);
+});
+
+it("lets a value for one operation release no other the connector names", async () => {
+  let operation = "trash";
+  const f = fixture({ size: 21, operation: () => operation });
+  expect(await f.once()).toBe(0);
+  for (let at = 0; at < 21; at += 1) harness.server.purge(`e${String(at)}`);
+  expect(await f.once()).toBe(1);
+  expect(held()).toContain("21 by trash");
+  const asTrash = value();
+  operation = "purge";
+  expect(await f.once({ [confirm]: asTrash })).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(held()).toContain("21 by purge");
+  const asPurge = value();
+  expect(asPurge).not.toBe(asTrash);
+  expect(await f.once({ [confirm]: asPurge })).toBe(0);
+  expect(f.deleted).toHaveLength(21);
 });
 
 it.each([
