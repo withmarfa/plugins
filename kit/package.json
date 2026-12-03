@@ -25,10 +25,15 @@
     "./pictures": {
       "types": "./dist/pictures.d.ts",
       "import": "./dist/pictures.js"
+    },
+    "./thumbnails": {
+      "types": "./dist/thumbnails.d.ts",
+      "import": "./dist/thumbnails.js"
     }
   },
   "dependencies": {
     "@joplin/turndown-plugin-gfm": "1.0.71",
+    "@jsquash/webp": "1.5.0",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/core": "3.1.1",
     "@opentelemetry/exporter-logs-otlp-http": "0.301.2",
@@ -38,12 +43,16 @@
     "@opentelemetry/sdk-trace": "3.1.1",
     "@withmarfa/client": "0.0.122",
     "eventsource-parser": "4.1.3",
+    "fast-png": "8.0.0",
     "htmlparser2": "12.0.0",
+    "jpeg-js": "0.4.4",
     "marked": "18.3.0",
     "minijinja-js": "3.1.0",
+    "omggif": "1.0.10",
     "turndown": "7.2.5"
   },
   "devDependencies": {
+    "@types/omggif": "1.0.5",
     "@types/turndown": "5.0.6"
   }
 }

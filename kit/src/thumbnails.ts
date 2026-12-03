@@ -1,0 +1,655 @@
+import { createHash } from "node:crypto";
+import decodeWebp, { init as initWebp } from "@jsquash/webp/decode.js";
+import { decode as decodePng, encode as encodePng } from "fast-png";
+import type { DecodedPng } from "fast-png";
+import jpegJs from "jpeg-js";
+import { GifReader } from "omggif";
+import {
+  fetchPicture,
+  readPicture,
+  type Picture,
+  type PictureOptions,
+  type PictureRefusal,
+} from "./pictures.js";
+import { webpDecoderWasm } from "./webp-wasm.js";
+
+/** The most bytes a thumbnail may hold: what Marfa's `thumbnail` field takes. */
+export const maxThumbnailBytes = 16 * 1024;
+
+/** The size a thumbnail aims at. A picture that cannot reach it in a good
+ *  size and quality takes the next step down, to the limit above at most. */
+export const thumbnailAimBytes = 8 * 1024;
+
+/** The long side, in pixels, of a thumbnail of a larger picture. */
+export const thumbnailLongSide = 256;
+
+/** The most pixels a picture may hold to be made into a thumbnail. Decoding
+ *  holds the whole picture as 8-bit RGBA: 100 MB at this size. */
+export const maxThumbnailPixels = 25_000_000;
+
+/**
+ * Why a thumbnail was not made. A code is stable: a connector may keep it.
+ *
+ * - `not_a_picture`, `svg`, `one_pixel` and `too_large_dimensions`: as for
+ *   `fetchPicture`, with the limit above for the last.
+ * - `unsupported_type`: HEIC or AVIF, which the kit does not decode.
+ * - `undecodable`: the first bytes are a picture's, and the rest cannot be
+ *   read: a damaged file, a format feature the decoder lacks, such as an
+ *   animated WebP.
+ * - `does_not_fit`: no step of quality or size got under the limit, which
+ *   only a limit the caller lowered can cause.
+ */
+export type ThumbnailRefusal =
+  | "not_a_picture"
+  | "svg"
+  | "one_pixel"
+  | "too_large_dimensions"
+  | "unsupported_type"
+  | "undecodable"
+  | "does_not_fit";
+
+export interface ThumbnailOptions {
+  /** Lowers the limit of 16 KiB; a higher value changes nothing. */
+  readonly maxBytes?: number;
+}
+
+export interface MadeThumbnail {
+  readonly ok: true;
+  /** `data:image/jpeg;base64,...` or `data:image/png;base64,...`, as Marfa's
+   *  `thumbnail` field takes it. */
+  readonly uri: string;
+  readonly mime_type: "image/jpeg" | "image/png";
+  /** The bytes the data URI carries, at most 16 KiB. */
+  readonly byte_length: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type Thumbnail =
+  MadeThumbnail | { readonly ok: false; readonly reason: ThumbnailRefusal };
+
+class Undecodable extends Error {
+  override name = "Undecodable";
+}
+
+/** A picture's pixels, a row at a time, as 8-bit RGBA with alpha not
+ *  multiplied in. Reading by row keeps a decoder's own layout from being
+ *  copied whole. */
+interface Source {
+  readonly width: number;
+  readonly height: number;
+  /** Row `y`, in `scratch` or in a view of the decoder's own memory. */
+  row(y: number, scratch: Uint8Array): Uint8Array | Uint8ClampedArray;
+}
+
+function rgbaSource(
+  width: number,
+  height: number,
+  data: Uint8Array | Uint8ClampedArray,
+): Source {
+  if (data.length < width * height * 4) throw new Undecodable("short data");
+  return {
+    width,
+    height,
+    row: (y) => data.subarray(y * width * 4, (y + 1) * width * 4),
+  };
+}
+
+// ---- JPEG ----
+
+function jpegSource(bytes: Uint8Array): Source {
+  // The tolerant mode returns what it could read of a damaged file, grey where
+  // it could not; a thumbnail of that is worse than none.
+  const decoded = jpegJs.decode(bytes, {
+    useTArray: true,
+    formatAsRGBA: true,
+    tolerantDecoding: false,
+    maxResolutionInMP: maxThumbnailPixels / 1_000_000 + 1,
+    maxMemoryUsageInMB: 1024,
+  });
+  return rgbaSource(decoded.width, decoded.height, decoded.data);
+}
+
+/** The orientation (1 to 8) an Exif block in a JPEG names, or 1. */
+function jpegOrientation(bytes: Uint8Array): number {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let at = 2;
+  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
+    const marker = bytes[at + 1] ?? 0;
+    // Stop at the entropy-coded data, and at markers that carry no length.
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0xff) {
+      at += 1;
+      continue;
+    }
+    const length = view.getUint16(at + 2);
+    if (length < 2) break;
+    if (marker === 0xe1 && at + 10 <= bytes.length) {
+      const exif = String.fromCharCode(...bytes.subarray(at + 4, at + 10));
+      if (exif === "Exif\0\0") {
+        return exifOrientation(
+          new DataView(
+            bytes.buffer,
+            bytes.byteOffset + at + 10,
+            Math.max(0, Math.min(length - 8, bytes.length - at - 10)),
+          ),
+        );
+      }
+    }
+    at += 2 + length;
+  }
+  return 1;
+}
+
+/** Tag 0x0112 of the first image directory of a TIFF structure. */
+function exifOrientation(tiff: DataView): number {
+  if (tiff.byteLength < 14) return 1;
+  const little = tiff.getUint16(0) === 0x4949;
+  if (!little && tiff.getUint16(0) !== 0x4d4d) return 1;
+  if (tiff.getUint16(2, little) !== 42) return 1;
+  const directory = tiff.getUint32(4, little);
+  if (directory + 2 > tiff.byteLength) return 1;
+  const entries = tiff.getUint16(directory, little);
+  for (let entry = 0; entry < entries; entry += 1) {
+    const at = directory + 2 + entry * 12;
+    if (at + 12 > tiff.byteLength) break;
+    if (tiff.getUint16(at, little) === 0x0112) {
+      const value = tiff.getUint16(at + 8, little);
+      return value >= 1 && value <= 8 ? value : 1;
+    }
+  }
+  return 1;
+}
+
+// ---- PNG ----
+
+const bitScale = (depth: number): Uint8Array => {
+  const top = (1 << depth) - 1;
+  return Uint8Array.from({ length: top + 1 }, (_, value) =>
+    Math.round((value * 255) / top),
+  );
+};
+
+function pngSource(bytes: Uint8Array): Source {
+  const png: DecodedPng = decodePng(bytes);
+  const { width, height, depth, channels, data, palette } = png;
+  const trns = png.transparency;
+  const perRow = Math.ceil((width * channels * depth) / 8);
+  const scale = depth < 8 ? bitScale(depth) : undefined;
+  const colors = new Uint8Array(256 * 4);
+  if (palette !== undefined) {
+    palette.forEach((entry, index) => {
+      if (index > 255) return;
+      colors.set(
+        [entry[0] ?? 0, entry[1] ?? 0, entry[2] ?? 0, entry[3] ?? 255],
+        index * 4,
+      );
+    });
+  }
+  if (palette !== undefined && channels !== 1) throw new Undecodable("palette");
+  const expected = depth < 8 ? perRow * height : width * height * channels;
+  if (data.length < expected) throw new Undecodable("short data");
+  if (channels === 4 && depth === 8) {
+    return rgbaSource(width, height, data as Uint8Array);
+  }
+  /** The sample `i` of row `y`, as the file holds it. */
+  const raw =
+    depth === 8 || depth === 16
+      ? (y: number, i: number): number => data[y * width * channels + i] ?? 0
+      : (y: number, i: number): number => {
+          const bit = i * depth;
+          const byte = data[y * perRow + (bit >> 3)] ?? 0;
+          return (byte >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+        };
+  /** The 8-bit value of a raw sample of a picture that is not indexed. */
+  const eight = (value: number): number =>
+    depth === 16 ? value >> 8 : (scale?.[value] ?? value);
+  return {
+    width,
+    height,
+    row(y, scratch) {
+      for (let x = 0; x < width; x += 1) {
+        const out = x * 4;
+        if (palette !== undefined) {
+          const at = raw(y, x) * 4;
+          scratch[out] = colors[at] ?? 0;
+          scratch[out + 1] = colors[at + 1] ?? 0;
+          scratch[out + 2] = colors[at + 2] ?? 0;
+          scratch[out + 3] = colors[at + 3] ?? 255;
+        } else if (channels <= 2) {
+          const grey = raw(y, x * channels);
+          const shade = eight(grey);
+          scratch[out] = shade;
+          scratch[out + 1] = shade;
+          scratch[out + 2] = shade;
+          scratch[out + 3] =
+            channels === 2
+              ? eight(raw(y, x * 2 + 1))
+              : trns?.[0] === grey
+                ? 0
+                : 255;
+        } else {
+          const red = raw(y, x * channels);
+          const green = raw(y, x * channels + 1);
+          const blue = raw(y, x * channels + 2);
+          scratch[out] = eight(red);
+          scratch[out + 1] = eight(green);
+          scratch[out + 2] = eight(blue);
+          scratch[out + 3] =
+            channels === 4
+              ? eight(raw(y, x * 4 + 3))
+              : trns?.[0] === red && trns[1] === green && trns[2] === blue
+                ? 0
+                : 255;
+        }
+      }
+      return scratch;
+    },
+  };
+}
+
+// ---- GIF ----
+
+function gifSource(bytes: Uint8Array): Source {
+  const reader = new GifReader(bytes);
+  if (reader.numFrames() < 1) throw new Undecodable("no frame");
+  const { width, height } = reader;
+  // The first frame on a clear screen: what it leaves clear stays clear.
+  const pixels = new Uint8Array(width * height * 4);
+  reader.decodeAndBlitFrameRGBA(0, pixels);
+  return rgbaSource(width, height, pixels);
+}
+
+// ---- WebP ----
+
+let webpReady: Promise<void> | undefined;
+
+/** Starts the decoder's WebAssembly once; a connector that never meets a WebP
+ *  never pays for it. */
+function startWebp(): Promise<void> {
+  webpReady ??= initWebp({ wasmBinary: webpDecoderWasm() });
+  return webpReady;
+}
+
+/** The decoder's own types name the browser's `ImageData`, which this
+ *  project's types do not have. */
+const decodeWebpImage = decodeWebp as unknown as (
+  buffer: ArrayBuffer,
+) => Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
+
+async function webpSource(bytes: Uint8Array): Promise<Source> {
+  const image = await decodeWebpImage(
+    bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer,
+  );
+  return rgbaSource(image.width, image.height, image.data);
+}
+
+// ---- Resizing ----
+
+interface Spans {
+  /** The first destination cell each source pixel falls in. */
+  readonly first: Int32Array;
+  /** The share of the source pixel in that cell, and in the next. */
+  readonly weight: Float64Array;
+  readonly rest: Float64Array;
+}
+
+/** Where each of `from` source pixels lands among `to` cells, `to` at most
+ *  `from`: a cell's weights over the pixels that meet it add up to 1. */
+function spans(from: number, to: number): Spans {
+  const first = new Int32Array(from);
+  const weight = new Float64Array(from);
+  const rest = new Float64Array(from);
+  const length = to / from;
+  for (let at = 0; at < from; at += 1) {
+    const start = at * length;
+    const end = start + length;
+    const cell = Math.min(Math.floor(start + 1e-9), to - 1);
+    first[at] = cell;
+    const inFirst = Math.min(end, cell + 1) - start;
+    const share = cell === to - 1 ? length : Math.min(inFirst, length);
+    weight[at] = share;
+    rest[at] = cell === to - 1 ? 0 : length - share;
+  }
+  return { first, weight, rest };
+}
+
+interface Pixels {
+  readonly width: number;
+  readonly height: number;
+  /** 8-bit RGBA, alpha not multiplied in. */
+  readonly data: Uint8Array;
+}
+
+/** The picture's thumbnail size: its long side `longSide` or less, never
+ *  larger than the picture. */
+function fit(
+  width: number,
+  height: number,
+  longSide: number,
+): [number, number] {
+  const scale = Math.min(1, longSide / Math.max(width, height));
+  return [
+    Math.max(1, Math.round(width * scale)),
+    Math.max(1, Math.round(height * scale)),
+  ];
+}
+
+/**
+ * The picture at `toWidth` by `toHeight`, no larger than itself, each new
+ * pixel the average of the area it covers, weighted by alpha so that what is
+ * clear does not tint what is not.
+ */
+function resize(source: Source, toWidth: number, toHeight: number): Pixels {
+  const { width, height } = source;
+  const columns = spans(width, toWidth);
+  const lines = spans(height, toHeight);
+  const total = new Float64Array(toWidth * toHeight * 4);
+  const across = new Float64Array(toWidth * 4);
+  const scratch = new Uint8Array(width * 4);
+  for (let y = 0; y < height; y += 1) {
+    const row = source.row(y, scratch);
+    across.fill(0);
+    for (let x = 0; x < width; x += 1) {
+      const at = x * 4;
+      const alpha = row[at + 3] ?? 255;
+      const red = (row[at] ?? 0) * alpha;
+      const green = (row[at + 1] ?? 0) * alpha;
+      const blue = (row[at + 2] ?? 0) * alpha;
+      const cell = (columns.first[x] ?? 0) * 4;
+      const weight = columns.weight[x] ?? 0;
+      across[cell] = (across[cell] ?? 0) + red * weight;
+      across[cell + 1] = (across[cell + 1] ?? 0) + green * weight;
+      across[cell + 2] = (across[cell + 2] ?? 0) + blue * weight;
+      across[cell + 3] = (across[cell + 3] ?? 0) + alpha * weight;
+      const rest = columns.rest[x] ?? 0;
+      if (rest > 0) {
+        across[cell + 4] = (across[cell + 4] ?? 0) + red * rest;
+        across[cell + 5] = (across[cell + 5] ?? 0) + green * rest;
+        across[cell + 6] = (across[cell + 6] ?? 0) + blue * rest;
+        across[cell + 7] = (across[cell + 7] ?? 0) + alpha * rest;
+      }
+    }
+    const line = (lines.first[y] ?? 0) * toWidth * 4;
+    const lineWeight = lines.weight[y] ?? 0;
+    const lineRest = lines.rest[y] ?? 0;
+    for (let at = 0; at < across.length; at += 1) {
+      const value = across[at] ?? 0;
+      total[line + at] = (total[line + at] ?? 0) + value * lineWeight;
+      if (lineRest > 0) {
+        const next = line + toWidth * 4 + at;
+        total[next] = (total[next] ?? 0) + value * lineRest;
+      }
+    }
+  }
+  const data = new Uint8Array(toWidth * toHeight * 4);
+  for (let at = 0; at < total.length; at += 4) {
+    const alpha = total[at + 3] ?? 0;
+    if (alpha <= 0) continue;
+    data[at] = Math.round((total[at] ?? 0) / alpha);
+    data[at + 1] = Math.round((total[at + 1] ?? 0) / alpha);
+    data[at + 2] = Math.round((total[at + 2] ?? 0) / alpha);
+    data[at + 3] = Math.round(alpha);
+  }
+  return { width: toWidth, height: toHeight, data };
+}
+
+/** The picture turned upright, from the orientation a camera recorded. */
+function upright(pixels: Pixels, orientation: number): Pixels {
+  if (orientation === 1) return pixels;
+  const { width, height, data } = pixels;
+  const swaps = orientation >= 5;
+  const [toWidth, toHeight] = swaps ? [height, width] : [width, height];
+  const out = new Uint8Array(data.length);
+  for (let y = 0; y < toHeight; y += 1) {
+    for (let x = 0; x < toWidth; x += 1) {
+      const [fromX, fromY] = {
+        2: [width - 1 - x, y],
+        3: [width - 1 - x, height - 1 - y],
+        4: [x, height - 1 - y],
+        5: [y, x],
+        6: [y, height - 1 - x],
+        7: [width - 1 - y, height - 1 - x],
+        8: [width - 1 - y, x],
+      }[orientation] as [number, number];
+      out.set(
+        data.subarray(
+          (fromY * width + fromX) * 4,
+          (fromY * width + fromX) * 4 + 4,
+        ),
+        (y * toWidth + x) * 4,
+      );
+    }
+  }
+  return { width: toWidth, height: toHeight, data: out };
+}
+
+// ---- Encoding ----
+
+const jpegQualities = [80, 65, 50, 35];
+const jpegSizes = [256, 192, 128, 96, 64];
+
+/** The pixels as JPEG sees them, with what is clear laid on white. */
+function flattened(pixels: Pixels): Pixels {
+  const data = new Uint8Array(pixels.data.length);
+  for (let at = 0; at < data.length; at += 4) {
+    const alpha = pixels.data[at + 3] ?? 255;
+    for (let channel = 0; channel < 3; channel += 1) {
+      data[at + channel] = Math.round(
+        ((pixels.data[at + channel] ?? 0) * alpha + 255 * (255 - alpha)) / 255,
+      );
+    }
+    data[at + 3] = 255;
+  }
+  return { ...pixels, data };
+}
+
+function made(
+  mime_type: MadeThumbnail["mime_type"],
+  bytes: Uint8Array,
+  pixels: Pixels,
+): MadeThumbnail {
+  return {
+    ok: true,
+    uri: `data:${mime_type};base64,${Buffer.from(bytes).toString("base64")}`,
+    mime_type,
+    byte_length: bytes.length,
+    width: pixels.width,
+    height: pixels.height,
+  };
+}
+
+/** The thumbnail of an upright 256-pixel picture: a PNG when something is
+ *  clear and the PNG fits, otherwise a JPEG, stepping quality and then size
+ *  down until it is under `aim`, or under `cap` when nothing gets to `aim`. */
+function encode(base: Pixels, cap: number): Thumbnail {
+  const translucent = base.data.some(
+    (value, at) => at % 4 === 3 && value < 255,
+  );
+  if (translucent) {
+    const bytes = encodePng(
+      { ...base, depth: 8, channels: 4 },
+      { zlib: { level: 9 } },
+    );
+    if (bytes.length <= cap) return made("image/png", bytes, base);
+  }
+  const opaque = translucent ? flattened(base) : base;
+  const aim = Math.min(thumbnailAimBytes, cap);
+  const long = Math.max(base.width, base.height);
+  let fallback: MadeThumbnail | undefined;
+  for (const side of [long, ...jpegSizes.filter((size) => size < long)]) {
+    const [width, height] = fit(base.width, base.height, side);
+    const step =
+      side === long
+        ? opaque
+        : resize(
+            rgbaSource(opaque.width, opaque.height, opaque.data),
+            width,
+            height,
+          );
+    for (const quality of jpegQualities) {
+      const bytes = new Uint8Array(jpegJs.encode(step, quality).data);
+      if (bytes.length <= aim) return made("image/jpeg", bytes, step);
+      if (bytes.length <= cap) fallback ??= made("image/jpeg", bytes, step);
+    }
+  }
+  return fallback ?? { ok: false, reason: "does_not_fit" };
+}
+
+function lowered(limit: number | undefined): number {
+  if (limit === undefined) return maxThumbnailBytes;
+  if (!Number.isSafeInteger(limit) || limit <= 0) {
+    throw new RangeError("a thumbnail limit is a positive whole number");
+  }
+  return Math.min(limit, maxThumbnailBytes);
+}
+
+/**
+ * Makes a small picture from a bigger one: a data URI that Marfa's
+ * `thumbnail` field takes, of at most 16 KiB. It reads JPEG, PNG, GIF (the
+ * first frame) and WebP, turns a JPEG upright from its Exif orientation,
+ * scales the picture to about 256 pixels on its long side by averaging, and
+ * encodes a PNG for a picture with something clear in it when that fits,
+ * otherwise a JPEG, aiming at 8 KiB and stepping quality, then size, down
+ * until it fits.
+ *
+ * It returns why it made nothing, and throws only for a limit that is not a
+ * positive whole number. It reads no file and starts no process or worker.
+ * Decoding holds the picture as 8-bit RGBA, 100 MB at the most it takes.
+ */
+export async function makeThumbnail(
+  bytes: Uint8Array,
+  options: ThumbnailOptions = {},
+): Promise<Thumbnail> {
+  const cap = lowered(options.maxBytes);
+  const found = readPicture(bytes);
+  if (typeof found === "string") {
+    return { ok: false, reason: found };
+  }
+  if (found.type === "image/avif" || found.type === "image/heic") {
+    return { ok: false, reason: "unsupported_type" };
+  }
+  if (found.width <= 1 || found.height <= 1) {
+    return { ok: false, reason: "one_pixel" };
+  }
+  if (found.width * found.height > maxThumbnailPixels) {
+    return { ok: false, reason: "too_large_dimensions" };
+  }
+  if (found.type === "image/webp") await startWebp();
+  let source: Source;
+  try {
+    source = await {
+      "image/jpeg": jpegSource,
+      "image/png": pngSource,
+      "image/gif": gifSource,
+      "image/webp": webpSource,
+    }[found.type](bytes);
+  } catch {
+    return { ok: false, reason: "undecodable" };
+  }
+  if (source.width * source.height > maxThumbnailPixels) {
+    return { ok: false, reason: "too_large_dimensions" };
+  }
+  const [width, height] = fit(source.width, source.height, thumbnailLongSide);
+  const orientation = found.type === "image/jpeg" ? jpegOrientation(bytes) : 1;
+  return encode(upright(resize(source, width, height), orientation), cap);
+}
+
+// ---- A thumbnail that is made again only when the address changes ----
+
+/** Changes when a key made by `thumbnailKey` must be made again, because how
+ *  thumbnails are made has. */
+const thumbnailVersion = 1;
+
+/**
+ * The key a connector keeps for a row's thumbnail: the same for the same
+ * address, and different for another. A vendor changes a picture's address,
+ * or its query, when the picture changes, so a connector that keeps the key
+ * makes a new thumbnail only then.
+ */
+export function thumbnailKey(address: string): string {
+  return `thumb${String(thumbnailVersion)}:${createHash("sha256")
+    .update(address)
+    .digest("hex")
+    .slice(0, 16)}`;
+}
+
+/** What a connector kept of its last thumbnail of a row. */
+export interface ThumbnailKept {
+  /** The key `thumbnailFromAddress` gave with it. */
+  readonly key: string;
+  /** The thumbnail the row holds now. Without it the thumbnail is made
+   *  again, since there is none to keep. */
+  readonly uri?: string | undefined;
+}
+
+export interface ThumbnailFromAddressOptions extends ThumbnailOptions {
+  /** Limits of the picture's fetch: the signal, the time and the size. */
+  readonly picture?: PictureOptions;
+  /** What was kept of the last thumbnail. When its key is the address's and
+   *  it holds the `uri`, nothing is fetched and that `uri` is the result. */
+  readonly since?: ThumbnailKept;
+}
+
+export type ThumbnailFromAddress =
+  | {
+      readonly ok: true;
+      /** The address has not changed: `uri` is the one kept. */
+      readonly changed: false;
+      readonly key: string;
+      readonly uri: string;
+    }
+  | (MadeThumbnail & {
+      readonly changed: true;
+      /** To keep with the thumbnail, from the address asked for. */
+      readonly key: string;
+      /** Where the picture was, after redirects. */
+      readonly url: string;
+    })
+  | {
+      readonly ok: false;
+      readonly reason: PictureRefusal | ThumbnailRefusal;
+      /** The HTTP status of the answer, as for `fetchPicture`. */
+      readonly status?: number;
+    };
+
+/** A step that fetches with `fetch` and makes the thumbnail; exported for
+ *  tests, which supply their own `fetch`. A connector uses
+ *  `thumbnailFromAddress`. */
+export function thumbnailFetcher(
+  fetch: (address: string, options?: PictureOptions) => Promise<Picture>,
+): (
+  address: string,
+  options?: ThumbnailFromAddressOptions,
+) => Promise<ThumbnailFromAddress> {
+  return async (address, options = {}) => {
+    const key = thumbnailKey(address);
+    const kept = options.since;
+    if (kept?.key === key && kept.uri !== undefined) {
+      return { ok: true, changed: false, key, uri: kept.uri };
+    }
+    const picture = await fetch(address, options.picture);
+    if (!picture.ok) {
+      return {
+        ok: false,
+        reason: picture.reason,
+        ...(picture.status !== undefined && { status: picture.status }),
+      };
+    }
+    const thumbnail = await makeThumbnail(picture.bytes, options);
+    if (!thumbnail.ok) return thumbnail;
+    return { ...thumbnail, changed: true, key, url: picture.url };
+  };
+}
+
+/**
+ * Fetches a picture from a web address, as `fetchPicture` does, and makes its
+ * thumbnail in one step. It gives `fetchPicture`'s refusals and
+ * `makeThumbnail`'s, and throws as they do. With `since` set to what the
+ * connector kept, it fetches nothing when the address has not changed and the
+ * row still holds the thumbnail.
+ */
+export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
