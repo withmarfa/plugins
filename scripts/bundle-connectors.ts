@@ -11,10 +11,12 @@
  * that hold a generated `plugin/plugin.json`, so a folder of leftover build
  * output is none. The target is the Node release `host/node.json` pins.
  *
- * Two things a bundle cannot leave to the disk are carried in it: MiniJinja's
- * WebAssembly, which its Node entry reads from a file beside itself, and the
- * kit's telemetry, which stays behind its dynamic `import()` and runs only
- * when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A build is refused, naming what
+ * Three things a bundle cannot leave to the disk are carried in it:
+ * MiniJinja's WebAssembly, which its Node entry reads from a file beside
+ * itself, the WebAssembly of the kit's WebP decoder, which the kit reads from
+ * its package on the disk when it is not bundled, and the kit's telemetry,
+ * which stays behind its dynamic `import()` and runs only when
+ * `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A build is refused, naming what
  * it found, when a dependency is a native add-on, calls `require` with an
  * argument esbuild cannot resolve, or finds files by its own location unless
  * that use is listed in `reviewedReads`, and when the code of the repository
@@ -44,6 +46,10 @@ export const reviewedReads: readonly { input: RegExp; why: string }[] = [
   {
     input: /\/minijinja-js\/dist\/wasm\/minijinja_js\.js$/,
     why: "its default loader fetches the WebAssembly beside it, and the bundle starts it from bytes it carries instead",
+  },
+  {
+    input: /\/@jsquash\/webp\/codec\/dec\/webp_dec\.js$/,
+    why: "it reads import.meta.url only to find a file to fetch when it is given no WebAssembly, and the kit gives it the bytes",
   },
 ];
 
@@ -92,6 +98,38 @@ function minijinja(): Plugin {
   };
 }
 
+/**
+ * The kit's WebP decoder needs its WebAssembly as bytes. Out of a bundle the
+ * kit reads them from the package on the disk (`kit/src/webp-wasm.ts`); the
+ * bundle takes a module that carries them.
+ */
+function webpWasm(): Plugin {
+  return {
+    name: "webp-wasm",
+    setup(esbuild) {
+      esbuild.onResolve({ filter: /^\.\/webp-wasm\.js$/ }, (args) =>
+        args.importer.endsWith("/kit/dist/thumbnails.js")
+          ? {
+              path: "webp-wasm",
+              namespace: "webp-wasm",
+              pluginData: { resolveDir: args.resolveDir },
+            }
+          : undefined,
+      );
+      esbuild.onLoad({ filter: /.*/, namespace: "webp-wasm" }, (args) => ({
+        contents: [
+          'import wasm from "@jsquash/webp/codec/dec/webp_dec.wasm";',
+          "export function webpDecoderWasm() {",
+          "  return wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength);",
+          "}",
+        ].join("\n"),
+        resolveDir: (args.pluginData as { resolveDir: string }).resolveDir,
+        loader: "js",
+      }));
+    },
+  };
+}
+
 /** Refuses a native add-on, which a bundle cannot carry and the permission
  *  model does not let a connector load. */
 function noAddOns(): Plugin {
@@ -128,7 +166,7 @@ async function bundle(
     metafile: true,
     logLevel: "silent",
     loader: { ".wasm": "binary" },
-    plugins: [minijinja(), noAddOns()],
+    plugins: [minijinja(), webpWasm(), noAddOns()],
   });
   if (result.warnings.length > 0) {
     throw new Error(
