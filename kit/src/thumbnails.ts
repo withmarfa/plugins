@@ -34,6 +34,11 @@ export const thumbnailLongSide = 256;
  *  size; the kit's README gives the peak measured at this limit. */
 export const maxThumbnailPixels = 25_000_000;
 
+/** The most pixels a CMYK or YCCK JPEG may have. `jpeg-js` keeps such a
+ *  picture's coefficients in the heap, and one not subsampled at 25 million
+ *  pixels needs most of the connector's 512 MB, an error no run can catch. */
+export const maxInkJpegPixels = 16_000_000;
+
 /**
  * Why a thumbnail was not made. A code is stable: a connector may keep it.
  *
@@ -77,6 +82,10 @@ export type Thumbnail =
 
 class Undecodable extends Error {
   override name = "Undecodable";
+}
+
+class TooLarge extends Error {
+  override name = "TooLarge";
 }
 
 /** A picture's pixels, a row at a time, as 8-bit RGBA with alpha not
@@ -250,7 +259,16 @@ function inkJpegSource(bytes: Uint8Array): Source {
 }
 
 async function jpegSource(bytes: Uint8Array): Promise<Source> {
-  if (jpegComponents(bytes) === 4) return inkJpegSource(bytes);
+  if (jpegComponents(bytes) === 4) {
+    const found = readPicture(bytes);
+    if (
+      typeof found !== "string" &&
+      found.width * found.height > maxInkJpegPixels
+    ) {
+      throw new TooLarge();
+    }
+    return inkJpegSource(bytes);
+  }
   const { width, height, data } = await decodeJpeg(bytes);
   return rgbaSource(width, height, data);
 }
@@ -763,8 +781,8 @@ async function reduced(
       "image/gif": gifSource,
       "image/webp": webpSource,
     }[type](bytes);
-  } catch {
-    return "undecodable";
+  } catch (error) {
+    return error instanceof TooLarge ? "too_large_dimensions" : "undecodable";
   }
   if (source.width * source.height > maxThumbnailPixels) {
     return "too_large_dimensions";

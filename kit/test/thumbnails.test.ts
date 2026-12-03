@@ -6,6 +6,7 @@ import type { Picture } from "../src/pictures.js";
 import {
   makeThumbnail,
   maxThumbnailBytes,
+  maxInkJpegPixels,
   maxThumbnailPixels,
   thumbnailAimBytes,
   thumbnailFetcher,
@@ -411,6 +412,20 @@ describe("what is refused, and why", () => {
     expect(frame).toBeGreaterThan(0);
     const view = new DataView(bytes.buffer, bytes.byteOffset);
     view.setUint16(frame + 5, 5001);
+    view.setUint16(frame + 7, 5000);
+    expect(await refusal(bytes)).toBe("too_large_dimensions");
+  });
+
+  it("refuses a CMYK JPEG that claims more than 16 million pixels, before its heap-bound decoder runs", async () => {
+    expect(maxInkJpegPixels).toBe(16_000_000);
+    const bytes = picture("adobe-cmyk-halves.jpg");
+    const frame = bytes.findIndex(
+      (byte, at) =>
+        byte === 0xff && [0xc0, 0xc1, 0xc2].includes(bytes[at + 1] ?? 0),
+    );
+    expect(frame).toBeGreaterThan(0);
+    const view = new DataView(bytes.buffer, bytes.byteOffset);
+    view.setUint16(frame + 5, 3400);
     view.setUint16(frame + 7, 5000);
     expect(await refusal(bytes)).toBe("too_large_dimensions");
   });
