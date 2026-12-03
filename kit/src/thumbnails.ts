@@ -23,8 +23,8 @@ export const thumbnailAimBytes = 8 * 1024;
 /** The long side, in pixels, of a thumbnail of a larger picture. */
 export const thumbnailLongSide = 256;
 
-/** The most pixels a picture may hold to be made into a thumbnail. Decoding
- *  holds the whole picture as 8-bit RGBA: 100 MB at this size. */
+/** The pixel limit bounds the RGBA output to 100 MB. Decoders also allocate
+ *  working memory, which can exceed the size of the output. */
 export const maxThumbnailPixels = 25_000_000;
 
 /**
@@ -518,7 +518,7 @@ function lowered(limit: number | undefined): number {
  *
  * It returns why it made nothing, and throws only for a limit that is not a
  * positive whole number. It reads no file and starts no process or worker.
- * Decoding holds the picture as 8-bit RGBA, 100 MB at the most it takes.
+ * A 25-megapixel JPEG can take about 1 GB of resident memory to decode.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
