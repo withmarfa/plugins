@@ -52,7 +52,7 @@ A connector does four things, and the kit carries all but the vendor's side of e
 
 A connector starts from the key its connector host mints for it, never one minted by hand ([the template's README](../template/README.md#run-it-under-a-host) has the commands). The key holds the connector's source as its own, write on the type of each of its kinds and on each connection type the plugin names, and nothing else: no permission, no metadata entry and no claim. Each mint revokes the key minted before, and removing the plugin revokes it.
 
-The kit reads the key back on every start (`GET /keys/current`), before it checks a type or writes a row, and names the key and what to change when it refuses one. The refusal is the registration's failed run, except that a key an app made is refused before the connector registers, so it is only logged. The process then exits with code 3. The kit refuses a key that:
+The kit reads the key back on every start (`GET /keys/current`), before it checks a type or writes a row, and names the key and what to change when it refuses one. The refusal is the registration's failed run, except that a key an app made, and a key no host minted, are refused with no registration to report against, so they are only logged. The process then exits with code 3. The kit refuses a key that:
 
 - holds any permission, including management permissions and `schema.write`;
 - holds any level on a type other than the connector's own, on a connection other than the ones it declares (the key names the edge type, so `parent-of` for a declared `child-of`), on an extension or profile field, or any enforcement override;
