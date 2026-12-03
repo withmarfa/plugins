@@ -13,6 +13,7 @@ import {
 import { witnessTypeAnswers } from "./connector.js";
 import { proveAdoption } from "./adoption.js";
 import { proveRetryArchive } from "./retry-archive.js";
+import { proveHolds } from "./holds.js";
 import { proveGoogleSignIn } from "./google-sign-in.js";
 import { provePlugins } from "./plugins.js";
 import { proveInboundRetry } from "./inbound-retry.js";
@@ -76,6 +77,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   outbound: (c) => proveOutbound(c.marfa, c.url),
   "inbound-retry": (c) => proveInboundRetry(c.url, c.marfa),
   "retry-archive": (c) => proveRetryArchive(c.marfa, c.url),
+  holds: (c) => proveHolds(c.marfa, c.url),
   plugins: (c) => provePlugins(c.url, c.mintKey),
   "google-sign-in": (c) => proveGoogleSignIn(c.url, c.armFault),
   control: (c) => proveControl(c.url),

@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createClient, type MarfaClient } from "@withmarfa/client";
+import { check } from "./check.js";
+import {
+  ConnectorUnderProof,
+  purge,
+  registration,
+  rowsOf,
+  trash,
+} from "./connector.js";
+import { connectorKey } from "./host.js";
+import { holdsType, type HeldVendor } from "./holds-connector.js";
+
+const name = "proof-holds";
+const entry = resolve(import.meta.dirname, "holds-connector.js");
+const names = (from: number, to: number): string[] =>
+  Array.from({ length: to - from }, (_, at) => `e${String(from + at)}`);
+
+export async function proveHolds(
+  marfa: MarfaClient,
+  url: string,
+): Promise<void> {
+  const work = await mkdtemp(join(tmpdir(), "plugins-proof-holds-"));
+  const log = join(work, "log");
+  try {
+    const minted = await connectorKey(url, name, entry);
+    const own = createClient({ baseUrl: url, credential: minted.key });
+    const connector = new ConnectorUnderProof(
+      name,
+      url,
+      minted.key,
+      { PROOF_HOLDS_LOG: log },
+      entry,
+    );
+    const run = async (
+      vendor: HeldVendor,
+      settings: Record<string, string> = {},
+    ) => {
+      await writeFile(log, "");
+      const ran = await connector.run(["--once"], {
+        PROOF_HOLDS_VENDOR: JSON.stringify(vendor),
+        ...settings,
+      });
+      const noted = (await readFile(log, "utf8")).split("\n").filter(Boolean);
+      return { ...ran, noted };
+    };
+    const problems = async (): Promise<Record<string, string>> =>
+      (await registration(own, minted.id)).problems;
+    const valueIn = (message: string | undefined, setting: string): string => {
+      const found = new RegExp(`${setting}=(\\S+) for one run`).exec(
+        message ?? "",
+      );
+      assert.ok(found?.[1], `no value in ${String(message)}`);
+      return found[1];
+    };
+    const active = async (list: readonly string[]) => {
+      const rows = await rowsOf(marfa, holdsType, name);
+      return list.filter((one) => rows.get(one)?.state === "active").length;
+    };
+
+    await check(
+      "kit holds: a run whose archives exceed 20 rows and a quarter of a kind archives none of them, writes the rest, and one confirmation releases that batch once",
+      async () => {
+        const seeded = await run({ held: names(0, 40), gone: [], size: 40 });
+        assert.equal(seeded.code, 0, seeded.output);
+        const vendor = {
+          held: [...names(30, 40), "e40"],
+          gone: names(0, 30),
+          size: 11,
+        };
+        const held = await run(vendor);
+        assert.equal(held.code, 0, held.output);
+        assert.equal(await active(names(0, 30)), 30);
+        assert.equal(await active(["e40"]), 1);
+        const message = (await problems())["archives-held"];
+        assert.ok(message?.includes("30 of the 41 active Entry rows"), message);
+        const value = valueIn(message, "proof_holds_confirm_archives");
+        const released = await run(vendor, {
+          proof_holds_confirm_archives: value,
+        });
+        assert.equal(released.code, 0, released.output);
+        assert.equal(await active(names(0, 30)), 0);
+        assert.equal((await problems())["archives-held"], undefined);
+        // The value left set releases no later batch.
+        const later = {
+          held: ["e40"],
+          gone: [...names(0, 40)],
+          size: 1,
+        };
+        for (const one of names(0, 30)) {
+          const row = (await rowsOf(marfa, holdsType, name)).get(one);
+          assert.ok(row);
+          const restored = await marfa.POST("/items/{id}/transition", {
+            params: { path: { id: row.id } },
+            body: { state: "active" },
+          });
+          assert.ok(restored.data, JSON.stringify(restored.error));
+        }
+        const again = await run(later, { proof_holds_confirm_archives: value });
+        assert.equal(again.code, 0, again.output);
+        assert.equal(await active(names(0, 40)), 40);
+        const stale = (await problems())["archives-held"];
+        assert.ok(stale?.includes("which confirmed an earlier batch"), stale);
+        return "30 of 41 held while e40 was written; the value released them; left set, it released none of 40 later";
+      },
+    );
+
+    await check(
+      "kit holds: trashes and purges that with the vendor's cascades would delete more than 20 and a quarter of the library stop the run before the vendor is read, and one confirmation releases that batch once",
+      async () => {
+        const library = names(100, 200);
+        const seeded = await run({ held: library, gone: [], size: 100 });
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        // Two trashed and one purged, each taking ten children with it.
+        for (const [at, one] of ["e100", "e101", "e102"].entries()) {
+          const row = rows.get(one);
+          assert.ok(row);
+          const edited = await marfa.PATCH("/items/{id}", {
+            params: { path: { id: row.id } },
+            body: {
+              version: row.version,
+              properties: { children: "10" },
+              properties_mode: "merge",
+            },
+          });
+          assert.ok(edited.data, JSON.stringify(edited.error));
+          await trash(marfa, row.id);
+          if (at === 2) await purge(marfa, row.id);
+        }
+        const vendor = { held: library, gone: [], size: 100 };
+        const held = await run(vendor);
+        assert.equal(held.code, 1, held.output);
+        assert.deepEqual(held.noted, []);
+        const message = (await problems())["deletes-held"];
+        assert.ok(
+          message?.includes("33 of the 100 entries in the library"),
+          message,
+        );
+        const value = valueIn(message, "proof_holds_confirm_deletes");
+        assert.ok(value.startsWith("33:"), value);
+        const released = await run(vendor, {
+          proof_holds_confirm_deletes: value,
+        });
+        assert.equal(released.code, 0, released.output);
+        assert.deepEqual(
+          released.noted.filter((line) => line.startsWith("delete")).sort(),
+          ["delete e100", "delete e101", "delete e102"],
+        );
+        assert.equal((await problems())["deletes-held"], undefined);
+        return `33 of 100 held before any read, as ${value}; that value carried the three deletes`;
+      },
+    );
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}

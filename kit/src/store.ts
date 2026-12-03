@@ -1,5 +1,6 @@
 import type { Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
+import { readHolds, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
 import {
   readOutbound,
@@ -51,7 +52,7 @@ export interface Relinked {
   overflowed?: true;
 }
 
-export interface Kept {
+export interface Kept extends KeptHolds {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
   /** Key ids this connector has run as, newest first. A successor recognizes
@@ -179,6 +180,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(held["overflowed"] === true && { overflowed: true }),
   };
   return {
+    ...readHolds(kept),
     state,
     conditions,
     ...(Array.isArray(kept["statusReturns"])
@@ -314,6 +316,11 @@ export class Store {
       ...(kept.landedUnder !== undefined && {
         landedUnder: kept.landedUnder,
       }),
+      ...(kept.heldArchives !== undefined && {
+        heldArchives: kept.heldArchives,
+      }),
+      ...(kept.releasing !== undefined && { releasing: kept.releasing }),
+      ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     };
     if (
       (kept.inbound !== undefined || kept.outbound !== undefined) &&

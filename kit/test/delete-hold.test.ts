@@ -1,0 +1,208 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  defineConnector,
+  type Change,
+  type SettingsDeclaration,
+} from "../src/define.js";
+import { confirmationOf, confirmSetting, overHold } from "../src/holds.js";
+import { start } from "./installed.js";
+import { Harness, linkedType } from "./harness.js";
+
+describe("confirmationOf", () => {
+  it("is the same for the same batch in any order", () => {
+    expect(confirmationOf(3, ["a:1", "b:1", "c:1"], undefined)).toBe(
+      confirmationOf(3, ["c:1", "a:1", "b:1"], undefined),
+    );
+  });
+
+  it("differs for other members, another count or another spent value", () => {
+    const value = confirmationOf(3, ["a:1", "b:1", "c:1"], undefined);
+    expect(value).toMatch(/^3:[0-9a-f]{12}$/);
+    expect(confirmationOf(3, ["a:1", "b:1", "d:1"], undefined)).not.toBe(value);
+    expect(confirmationOf(3, ["a:1", "b:1", "c:2"], undefined)).not.toBe(value);
+    expect(confirmationOf(3, ["a:1", "b:1", "c:1"], value)).not.toBe(value);
+  });
+
+  it("names the setting after the connector", () => {
+    expect(confirmSetting("google-calendar", "deletes")).toBe(
+      "google_calendar_confirm_deletes",
+    );
+  });
+
+  it.each([
+    [20, 20, false],
+    [21, 21, true],
+    [25, 100, false],
+    [26, 100, true],
+  ])("holds %i of %i: %s", (count, size, holds) => {
+    expect(overHold(count, size)).toBe(holds);
+  });
+});
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(() => harness.close());
+
+const confirm = "test_confirm_deletes";
+const settings = [
+  { name: confirm, label: "Confirm deletes", kind: "text" },
+] as const satisfies SettingsDeclaration;
+
+/** A vendor of `size` entries in one folder, where deleting an entry also
+ *  deletes the children its `note` counts. */
+function fixture(options: { size?: number; declared?: boolean } = {}) {
+  let size = options.size ?? 40;
+  let reads = 0;
+  const deleted: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings: options.declared === false ? [] : settings,
+    types: [{ type: linkedType, fields: ["title", "note", "vendor_id"] }],
+    async run(context) {
+      reads += 1;
+      if (reads > 1) return;
+      await context.upsert(
+        linkedType.id,
+        Array.from({ length: size }, (_, at) => {
+          const name = `e${String(at)}`;
+          return {
+            source_id: name,
+            properties: { title: name, vendor_id: name },
+          };
+        }),
+      );
+    },
+    preflight(inventory, context) {
+      const changes: Change[] = [...inventory.trashes, ...inventory.purges];
+      context.holdDeletes({
+        vendor: "Test Vendor",
+        things: "entries",
+        from: [
+          {
+            where: "in Inbox",
+            size,
+            deletes: changes.map((change) => ({
+              id: change.item.source_id ?? change.item.id,
+              count: 1 + Number(change.item.properties["note"] ?? 0),
+              trashed: change.kind === "trashed",
+            })),
+          },
+        ],
+      });
+      return Promise.resolve();
+    },
+    onChange(change) {
+      if (change.kind === "trashed" || change.kind === "purged")
+        deleted.push(change.item.source_id ?? change.item.id);
+      return Promise.resolve(undefined);
+    },
+  });
+  return {
+    deleted,
+    reads: () => reads,
+    size: (next: number) => {
+      size = next;
+    },
+    once: (values: Record<string, unknown> = { [confirm]: undefined }) =>
+      start(connector, harness.runtime(["--once"], values)),
+  };
+}
+
+const trash = (from: number, to: number): void => {
+  for (let at = from; at < to; at += 1)
+    harness.server.trash(harness.server.row(`e${String(at)}`).id);
+};
+const held = (): string | undefined => harness.problems()["deletes-held"];
+const value = (): string => {
+  const match = /test_confirm_deletes=(\S+) for one run/.exec(held() ?? "");
+  if (match?.[1] === undefined)
+    throw new Error(`no value in ${String(held())}`);
+  return match[1];
+};
+
+it("holds a batch its cascades make large, sends nothing and reads nothing, then sends it once confirmed", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  // Three entries, each taking ten children with it: 33 of 100.
+  for (const name of ["e0", "e1", "e2"]) {
+    const row = harness.server.row(name);
+    row.properties["note"] = "10";
+    harness.server.trash(row.id);
+  }
+  const reads = f.reads();
+  expect(await f.once()).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(f.reads()).toBe(reads);
+  expect(held()).toContain(
+    "would delete 33 of the 100 entries in Inbox in Test Vendor",
+  );
+  expect(held()).toContain("restore the trashed rows in Marfa");
+  expect(held()).toContain("test_confirm_deletes=33:");
+  const first = value();
+  expect(await f.once()).toBe(1);
+  expect(value()).toBe(first);
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted.sort()).toEqual(["e0", "e1", "e2"]);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
+});
+
+it("lets a value left after its batch release no later batch", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.deleted).toHaveLength(30);
+  f.size(70);
+  trash(30, 60);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  expect(f.deleted).toHaveLength(30);
+  expect(held()).toContain(
+    `test_confirm_deletes is ${first}, which confirmed an earlier batch`,
+  );
+});
+
+it("holds again a batch that grew after its value was given", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  trash(30, 31);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(held()).toContain("31 of the 100 entries");
+  expect(held()).toContain("which names another batch");
+});
+
+it.each([
+  { size: 20, trashed: 20, holds: false },
+  { size: 21, trashed: 21, holds: true },
+  { size: 100, trashed: 25, holds: false },
+  { size: 100, trashed: 26, holds: true },
+])(
+  "of $size entries, holds $trashed deleted at once: $holds",
+  async ({ size, trashed, holds }) => {
+    const f = fixture({ size });
+    expect(await f.once()).toBe(0);
+    trash(0, trashed);
+    expect(await f.once()).toBe(holds ? 1 : 0);
+    expect(f.deleted).toHaveLength(holds ? 0 : trashed);
+    expect(held() !== undefined).toBe(holds);
+  },
+);
+
+it("refuses a connector that does not declare its setting", async () => {
+  const f = fixture({ size: 40, declared: false });
+  expect(await f.once({})).toBe(1);
+  expect(f.reads()).toBe(0);
+  expect(harness.lines.join("\n")).toContain(
+    "holdDeletes needs the setting test_confirm_deletes, which it does not declare",
+  );
+  expect(f.deleted).toEqual([]);
+});

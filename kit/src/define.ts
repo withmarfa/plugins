@@ -1,4 +1,5 @@
 import type { components } from "@withmarfa/client";
+import type { DeleteBatch } from "./holds.js";
 import type { TableReport, TableRow, TableRowRead } from "./tables.js";
 
 /**
@@ -571,6 +572,20 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly setLink: (item: Item, value: string) => Promise<void>;
 }
 
+export interface PreflightContext<
+  E extends SettingsDeclaration,
+> extends WatchContext<E> {
+  /**
+   * Holds the batch, by raising `deletes-held` and throwing, where it would
+   * delete more than the limit and more than a quarter of a whole, the
+   * vendor's cascades counted, unless `<connector>_confirm_deletes`, a text
+   * setting the connector declares, names exactly that batch. A confirmation
+   * lets one batch through: the kit keeps it as spent before anything is
+   * sent, so the same value never lets a later batch through.
+   */
+  readonly holdDeletes: (batch: DeleteBatch) => void;
+}
+
 export interface LocalCallback {
   readonly url: string;
   readonly callback: string;
@@ -736,6 +751,15 @@ export interface Kind {
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,
   ) => boolean;
+  /**
+   * Holds the run's archives of the kind when they are more than 20 rows and
+   * more than a quarter of its active rows in Marfa: none is written, the
+   * rest of the run is, and `archives-held` names the value that
+   * `<connector>_confirm_archives`, a text setting the connector declares,
+   * takes to let that batch through once. Archives are counted once the run
+   * has read the vendor whole, and kept until then, so a stop writes none.
+   */
+  readonly holdArchives?: boolean;
 }
 
 export interface Connector<
@@ -830,15 +854,16 @@ export interface Connector<
    * replay waits. A row trashed and then purged is among the purges alone. Read
    * the vendor as necessary and throw to hold the complete batch: the run
    * fails before the vendor is read, nothing is carried, and what waits is
-   * offered again next run. A trash the hook did not see is not sent this
-   * run. An incomplete watch never enters this hook or an outbound callback.
+   * offered again next run; `context.holdDeletes` holds a large batch. A
+   * trash the hook did not see is not sent this run. An incomplete watch
+   * never enters this hook or an outbound callback.
    * This hook must not mutate the vendor. */
   preflight?(
     inventory: {
       readonly purges: readonly Change[];
       readonly trashes: readonly Change[];
     },
-    context: WatchContext<E>,
+    context: PreflightContext<E>,
   ): Promise<void>;
   /**
    * Carries a change made in Marfa to the vendor, once per row: a `created`
