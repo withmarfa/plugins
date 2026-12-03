@@ -699,6 +699,14 @@ export interface Kind {
    */
   readonly name?: string;
   readonly direction?: Direction;
+  /**
+   * Whether the kind ships on. A kind that sets `false` ships off: it reads
+   * and writes nothing, and its `written` is empty, until the owner turns it
+   * on in the mapping. It is published as the kind's
+   * `default_mapping.enabled`, so an owner's own choice always wins over a
+   * later change here.
+   */
+  readonly enabled?: boolean;
   /** Synchronous row ownership and field rules, evaluated again on each fresh
    * concurrency retry. entry is present for inbound writes, including creates;
    * item is absent for a new row. archiving is present only when the row is

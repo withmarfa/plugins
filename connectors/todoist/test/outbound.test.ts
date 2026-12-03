@@ -177,48 +177,30 @@ describe("the mapping back", () => {
     });
   });
 
-  it("compares labels as sets, reads a row without labels as none, and sends the whole list when it differs", () => {
-    const rowWith = (labels?: unknown): Parameters<typeof argsOf>[0] =>
-      ({
-        id: "r",
-        type: "todoist.task",
-        version: 1,
-        state: "active",
-        properties: {
-          title: "Buy milk",
-          ...(labels !== undefined && { labels }),
-        },
-      }) as unknown as Parameters<typeof argsOf>[0];
+  it("sends no labels from a row's old labels field, which Todoist's labels are no longer kept in", () => {
+    const row = {
+      id: "r",
+      type: "todoist.task",
+      version: 1,
+      state: "active",
+      properties: { title: "Buy milk", labels: ["Home"] },
+    } as unknown as Parameters<typeof argsOf>[0];
     const held = todoist.task("t", {
       content: "Buy milk",
-      labels: ["Home", "Errands"],
+      labels: ["Errands"],
     });
-    const diffOf = (row: Parameters<typeof argsOf>[0]): unknown =>
-      differing(argsOf(row, "UTC"), held, "UTC");
-    expect(diffOf(rowWith(["Errands", "Home"]))).toEqual({});
-    expect(diffOf(rowWith(["Home"]))).toEqual({ labels: ["Home"] });
-    expect(diffOf(rowWith(["Home", "Errands", "New"]))).toEqual({
-      labels: ["Home", "Errands", "New"],
-    });
-    expect(diffOf(rowWith())).toEqual({ labels: [] });
-    expect(
-      differing(
-        argsOf(rowWith(), "UTC"),
-        todoist.task("u", { content: "Buy milk" }),
-        "UTC",
-      ),
-    ).toEqual({});
+    expect(argsOf(row, "UTC")).not.toHaveProperty("labels");
+    expect(differing(argsOf(row, "UTC"), held, "UTC")).toEqual({});
   });
 
   it("leaves a field the row did not change out of what is sent, so a task keeps what Todoist holds", () => {
     const diff = {
       content: "Renamed",
-      labels: ["Home"],
       recurrence_text: null,
     };
-    expect(
-      onlyChanged(diff, new Set(["title", "labels", "recurrence_text"])),
-    ).toEqual(diff);
+    expect(onlyChanged(diff, new Set(["title", "recurrence_text"]))).toEqual(
+      diff,
+    );
     expect(onlyChanged(diff, new Set(["title"]))).toEqual({
       content: "Renamed",
     });
@@ -1147,6 +1129,41 @@ describe("transitions over runs", () => {
     expect(marfa.byId(row.id).properties["todoist_id"]).toBe(madeId);
   });
 
+  it("makes the task again with the tags the row holds as its labels, and keeps those tags in Marfa", async () => {
+    const row = await placed("a", { labels: ["Home", "Work"] });
+    marfa.setTags(row.id, ["Home", "Work", "Mine", "favorite"]);
+    await landed();
+    marfa.trash(row.id);
+    await landed();
+    expect(todoist.tasks.get("a")?.is_deleted).toBe(true);
+    marfa.restore(row.id);
+    await landed();
+    expect(
+      [...(todoist.commands("item_add")[0]?.args["labels"] as string[])].sort(),
+    ).toEqual(["Home", "Mine", "Work"]);
+    const madeId = [...todoist.tasks.keys()].find((id) =>
+      id.startsWith("made-"),
+    );
+    expect(todoist.tasks.get(madeId ?? "")?.labels).toEqual([
+      "Home",
+      "Mine",
+      "Work",
+    ]);
+    expect([...(marfa.tags.get(row.id) ?? [])].sort()).toEqual([
+      "Home",
+      "Mine",
+      "Work",
+      "favorite",
+    ]);
+    await landed();
+    expect([...(marfa.tags.get(row.id) ?? [])].sort()).toEqual([
+      "Home",
+      "Mine",
+      "Work",
+      "favorite",
+    ]);
+  });
+
   it("makes one task and keeps one row when a run fails between making the task again and linking it", async () => {
     const row = await synced("a");
     marfa.trash(row.id);
@@ -1441,13 +1458,12 @@ describe("transitions over runs", () => {
     expect(todoist.tasks.get(madeId)?.checked).toBe(true);
   });
 
-  it("recreates the task in its project and section, with its labels", async () => {
+  it("recreates the task in its project and section", async () => {
     todoist.put(
       todoist.task("a", {
         content: "Filed away",
         project_id: "p-work",
         section_id: "s-later",
-        labels: ["Home"],
       }),
     );
     await landed();
@@ -1461,13 +1477,12 @@ describe("transitions over runs", () => {
       content: "Filed away",
       project_id: "p-work",
       section_id: "s-later",
-      labels: ["Home"],
     });
+    expect(add?.args).not.toHaveProperty("labels");
     const madeId = String(marfa.byId(row.id).properties["todoist_id"]);
     expect(todoist.tasks.get(madeId)).toMatchObject({
       project_id: "p-work",
       section_id: "s-later",
-      labels: ["Home"],
     });
   });
 
@@ -1858,33 +1873,91 @@ describe("labels, project and section changed in Marfa", () => {
     ]);
   });
 
-  it("sets the task's labels by name, empties them when the row clears them, and sends nothing for an order alone", async () => {
+  it("applies the tags added and removed in Marfa to the labels the task holds now, one at a time", async () => {
     const row = await placed("a", { labels: ["Home"] });
-    marfa.edit(row.id, { labels: ["Work", "Home"] });
+    expect(marfa.tags.get(row.id)).toEqual(["Home"]);
+
+    marfa.setTags(row.id, ["Home", "Work"]);
     await landed();
     expect(todoist.commands("item_update").map((c) => c.args)).toEqual([
-      { id: "a", labels: ["Work", "Home"] },
+      { id: "a", labels: ["Home", "Work"] },
     ]);
     expect(todoist.tasks.get("a")?.labels).toEqual(["Home", "Work"]);
     expect(todoist.commands("item_move")).toEqual([]);
 
-    // Todoist keeps its labels in order, so the row now holds them so.
+    // A label a person gave the task in Todoist since is kept, not replaced
+    // by the list Marfa holds.
+    todoist.edit("a", { labels: ["Home", "Work", "Errand"] });
+    marfa.setTags(row.id, ["Work"]);
     await landed();
-    expect(marfa.byId(row.id).properties["labels"]).toEqual(["Home", "Work"]);
-    marfa.edit(row.id, { labels: ["Work", "Home"] });
-    await landed();
-    expect(todoist.commands("item_update")).toHaveLength(1);
+    expect(todoist.commands("item_update").at(-1)?.args).toEqual({
+      id: "a",
+      labels: ["Work", "Errand"],
+    });
+    // Todoist keeps its labels in order.
+    expect(todoist.tasks.get("a")?.labels).toEqual(["Errand", "Work"]);
 
-    const { labels, ...cleared } = marfa.byId(row.id).properties;
-    expect(labels).toBeDefined();
-    marfa.rewrite(`${todoist.account}:a`, cleared);
+    // A label added again after it was removed is a command of its own, not
+    // the first one's answer.
+    marfa.setTags(row.id, ["Work", "Errand", "Home"]);
+    await landed();
+    expect(todoist.tasks.get("a")?.labels).toEqual(["Errand", "Home", "Work"]);
+    expect(todoist.commands("item_update")).toHaveLength(3);
+    expect(summary()).not.toContain("put back");
+  });
+
+  it("empties the labels when Marfa removes every tag, and sends nothing where the task holds the result", async () => {
+    const row = await placed("a", { labels: ["Home", "Work"] });
+    marfa.setTags(row.id, []);
     await landed();
     expect(todoist.commands("item_update").at(-1)?.args).toEqual({
       id: "a",
       labels: [],
     });
     expect(todoist.tasks.get("a")?.labels).toEqual([]);
-    expect(summary()).not.toContain("put back");
+
+    // Todoist already dropped the label a person removed in Marfa.
+    const other = await placed("b", { labels: ["Home"] });
+    todoist.edit("b", { labels: [] });
+    marfa.setTags(other.id, []);
+    const sent = todoist.commands("item_update").length;
+    await landed();
+    expect(todoist.commands("item_update")).toHaveLength(sent);
+  });
+
+  it("sends nothing for the order of the tags alone, and does not write labels from a row's old field", async () => {
+    const row = await placed("a", { labels: ["Home", "Work"] });
+    marfa.setTags(row.id, ["Work", "Home"]);
+    await landed();
+    expect(todoist.commands("item_update")).toEqual([]);
+    marfa.edit(row.id, { labels: ["Elsewhere"] });
+    await landed();
+    expect(todoist.commands("item_update")).toEqual([]);
+    expect(todoist.tasks.get("a")?.labels).toEqual(["Home", "Work"]);
+  });
+
+  it("leaves a label Marfa refuses as a tag at Todoist, with a condition, and keeps it when the others change", async () => {
+    const row = await placed("a", { labels: ["favorite", "Home"] });
+    expect(marfa.tags.get(row.id)).toEqual(["Home"]);
+    expect(summary()).toContain("favorite");
+    marfa.setTags(row.id, ["Home", "Work"]);
+    await landed();
+    expect(todoist.tasks.get("a")?.labels).toEqual([
+      "Home",
+      "Work",
+      "favorite",
+    ]);
+  });
+
+  it("carries no labels when the owner maps the task's tags to none", async () => {
+    marfa.mapping.kinds["task"] = { tags: "none" };
+    marfa.mapping.version += 1;
+    const row = await placed("a", { labels: ["Home"] });
+    expect(marfa.tags.get(row.id) ?? []).toEqual([]);
+    marfa.setTags(row.id, ["Work"]);
+    await landed();
+    expect(todoist.commands("item_update")).toEqual([]);
+    expect(todoist.tasks.get("a")?.labels).toEqual(["Home"]);
   });
 
   it("moves the task into the section the row names, whose project it takes", async () => {
@@ -1961,16 +2034,15 @@ describe("labels, project and section changed in Marfa", () => {
   });
 
   it("sends an edit and a move made in one change as two commands with their own ids, the edit first", async () => {
-    const row = await placed("a", { project_id: "p-work", labels: [] });
+    const row = await placed("a", { project_id: "p-work" });
     marfa.edit(row.id, {
       title: "Task a, filed",
-      labels: ["Home"],
       project_id: "p-home",
     });
     await landed();
     const sent = todoist.commands();
     expect(sent.map((c) => [c.type, c.args])).toEqual([
-      ["item_update", { id: "a", content: "Task a, filed", labels: ["Home"] }],
+      ["item_update", { id: "a", content: "Task a, filed" }],
       ["item_move", { id: "a", project_id: "p-home" }],
     ]);
     expect(sent[0]?.uuid).not.toBe(sent[1]?.uuid);
@@ -2034,8 +2106,8 @@ describe("labels, project and section changed in Marfa", () => {
     expect(marfa.byId(row.id).properties).toMatchObject({
       project_id: "p-home",
       section_id: "s-home",
-      labels: ["Work"],
     });
+    expect(marfa.tags.get(row.id)).toEqual(["Work"]);
     expect(todoist.commands()).toHaveLength(1);
   });
 
@@ -2089,31 +2161,25 @@ describe("labels, project and section changed in Marfa", () => {
     );
   });
 
-  it("is decided by the later change when labels are changed on both sides, and names the field that lost", async () => {
-    const won = await placed("a", { labels: ["Home"] });
+  it("keeps a label added in Todoist and a tag added in Marfa, and drops one removed on either side, without naming a loser", async () => {
+    const row = await placed("a", { labels: ["Home", "Old"] });
     todoist.now = "2026-09-24T12:00:00.000000Z";
-    todoist.edit("a", { labels: ["Work"] });
-    marfa.edit(won.id, { labels: ["Errand"] });
+    todoist.edit("a", { labels: ["Home", "Old", "Work"] });
+    marfa.setTags(row.id, ["Old", "Errand"]);
     await landed();
+    // Marfa removed Home and added Errand; Todoist added Work.
     expect(todoist.commands("item_update").map((c) => c.args)).toEqual([
-      { id: "a", labels: ["Errand"] },
+      { id: "a", labels: ["Old", "Work", "Errand"] },
     ]);
-    expect(todoist.tasks.get("a")?.labels).toEqual(["Errand"]);
-    expect(summary()).toContain(
-      `the change made in Marfa to labels on ${won.id} is the later one, so the vendor's is not written and Marfa's is carried back`,
-    );
-
-    const lost = await placed("b", { labels: ["Home"] });
-    todoist.now = "2026-09-26T12:00:00.000000Z";
-    todoist.edit("b", { labels: ["Work"] });
-    marfa.edit(lost.id, { labels: ["Errand"] });
+    expect(todoist.tasks.get("a")?.labels).toEqual(["Errand", "Old", "Work"]);
     await landed();
+    expect([...(marfa.tags.get(row.id) ?? [])].sort()).toEqual([
+      "Errand",
+      "Old",
+      "Work",
+    ]);
+    expect(summary()).not.toContain("is the later one");
     expect(todoist.commands("item_update")).toHaveLength(1);
-    expect(todoist.tasks.get("b")?.labels).toEqual(["Work"]);
-    expect(marfa.byId(lost.id).properties["labels"]).toEqual(["Work"]);
-    expect(summary()).toContain(
-      `the vendor's change to labels on ${lost.id} is the later one, so the change made in Marfa is not carried back`,
-    );
   });
 
   it("is decided by the later change when a section is changed on both sides, and names the field that lost", async () => {
@@ -2152,13 +2218,13 @@ describe("labels, project and section changed in Marfa", () => {
 
   it("sends the same move again, under the same id, after a run Todoist did not answer for", async () => {
     const row = await placed("a", { project_id: "p-work" });
-    marfa.edit(row.id, { project_id: "p-home", labels: ["Home"] });
+    marfa.edit(row.id, { project_id: "p-home", title: "Task a, filed" });
     todoist.answerNothing("item_move");
     await landed();
     expect(summary()).toContain(
       "1 change waits: Todoist is not taking changes for now: no answer for the command",
     );
-    expect(todoist.tasks.get("a")?.labels).toEqual(["Home"]);
+    expect(todoist.tasks.get("a")?.content).toBe("Task a, filed");
     expect(todoist.tasks.get("a")?.project_id).toBe("p-work");
     await landed();
     const moves = todoist.commands("item_move");
@@ -2168,19 +2234,19 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.tasks.get("a")?.project_id).toBe("p-home");
   });
 
-  it("names the row when Todoist has no project or section to move the task into, keeps the labels it set, and moves on the next change", async () => {
+  it("names the row when Todoist has no project or section to move the task into, keeps the edit it made, and moves on the next change", async () => {
     todoist.projects = new Set(["p-work", "p-home"]);
     const row = await placed("a", { project_id: "p-work" });
-    marfa.edit(row.id, { project_id: "p-gone", labels: ["Home"] });
+    marfa.edit(row.id, { project_id: "p-gone", title: "Task a, filed" });
     await landed();
     expect(summary()).toContain(
       `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist has no project p-gone to move task a into`,
     );
     expect(todoist.tasks.get("a")).toMatchObject({
       project_id: "p-work",
-      labels: ["Home"],
+      content: "Task a, filed",
     });
-    // The labels are settled by now, so the change that remains is the move
+    // The edit is settled by now, so the change that remains is the move
     // alone, tried once more; the refusal then stands.
     await landed();
     await landed();
@@ -2282,7 +2348,6 @@ describe("labels, project and section changed in Marfa", () => {
       title: "Filed away, done",
       project_id: "p-gone",
       section_id: "s-gone",
-      labels: ["Home"],
       status: "completed",
       completed_at: "2026-09-25T10:00:00.000Z",
     });
@@ -2298,7 +2363,6 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.commands("item_close")).toHaveLength(2);
     expect(todoist.tasks.get("made-1")).toMatchObject({
       project_id: "inbox",
-      labels: ["Home"],
       checked: true,
     });
     expect(summary()).not.toContain("refused");
@@ -2349,12 +2413,11 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.tasks.get("made-1")?.project_id).toBe("p-home");
   });
 
-  it("sends the labels and the project a person changed between a create that did not finish and its retry", async () => {
+  it("sends the title and the project a person changed between a create that did not finish and its retry", async () => {
     todoist.projects = new Set(["inbox", "p-work", "p-home"]);
     const row = personsRow({
       title: "Filed, done",
       project_id: "p-work",
-      labels: ["Home"],
       status: "completed",
       completed_at: "2026-09-25T10:00:00.000Z",
     });
@@ -2362,20 +2425,19 @@ describe("labels, project and section changed in Marfa", () => {
     await landed();
     expect(todoist.tasks.get("made-1")).toMatchObject({
       project_id: "p-work",
-      labels: ["Home"],
       checked: false,
     });
 
-    marfa.edit(row.id, { project_id: "p-home", labels: ["Work"] });
+    marfa.edit(row.id, { project_id: "p-home", title: "Filed, renamed" });
     await landed();
     expect(todoist.tasks.get("made-1")).toMatchObject({
       project_id: "p-home",
-      labels: ["Work"],
+      content: "Filed, renamed",
       checked: true,
     });
     expect(marfa.byId(row.id).properties).toMatchObject({
       project_id: "p-home",
-      labels: ["Work"],
+      title: "Filed, renamed",
     });
   });
 
@@ -2407,9 +2469,9 @@ describe("labels, project and section changed in Marfa", () => {
     expect(summary()).toContain("Todoist has no project p-gone to move task a");
   });
 
-  it("names the row when Todoist refuses a label change, and sends no move after it", async () => {
+  it("names the row when Todoist refuses a label change, and sends no other command with it", async () => {
     const row = await placed("a", { project_id: "p-work" });
-    marfa.edit(row.id, { project_id: "p-home", labels: ["Bad label"] });
+    marfa.setTags(row.id, ["Bad label"]);
     todoist.scriptCommand("item_update", {
       error_code: 20,
       error: "Invalid argument value",
@@ -2417,10 +2479,12 @@ describe("labels, project and section changed in Marfa", () => {
     });
     await landed();
     expect(summary()).toContain(
-      `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist refused updating task a: Invalid argument value (20)`,
+      `the change to the tags of ${row.id} was not taken, so it is not sent again while it stands: Todoist refused changing the labels of task a: Invalid argument value (20)`,
     );
     expect(todoist.commands("item_move")).toEqual([]);
-    expect(todoist.tasks.get("a")?.project_id).toBe("p-work");
+    expect(todoist.tasks.get("a")?.labels).toEqual([]);
+    await landed();
+    expect(todoist.commands("item_update")).toHaveLength(1);
   });
 
   it("makes a row's task in the Inbox when its project is gone, and does not then try to move it", async () => {
@@ -2429,7 +2493,6 @@ describe("labels, project and section changed in Marfa", () => {
       title: "Filed away",
       project_id: "p-gone",
       section_id: "s-later",
-      labels: ["Home"],
       status: "not_started",
     });
     await landed();
@@ -2437,7 +2500,7 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.commands("item_update")).toEqual([]);
     expect(
       todoist.tasks.get(String(marfa.byId(row.id).properties["todoist_id"])),
-    ).toMatchObject({ project_id: "inbox", labels: ["Home"] });
+    ).toMatchObject({ project_id: "inbox" });
     expect(summary()).not.toContain("refused");
   });
 });
@@ -3027,27 +3090,31 @@ describe("the account's zone", () => {
 });
 
 describe("a row made in Marfa", () => {
-  it("is made in the project and section it names, with its labels, and keeps them", async () => {
+  it("is made in the project and section it names, and its tags become the task's labels once Todoist has sent the task", async () => {
     todoist.put(todoist.task("seed"));
     const row = personsRow({
       title: "Filed from Marfa",
       project_id: "p-work",
       section_id: "s-later",
-      labels: ["Home"],
       status: "not_started",
     });
+    marfa.setTags(row.id, ["Home"]);
     await landed();
-    expect(todoist.commands("item_add")[0]?.args).toMatchObject({
+    const add = todoist.commands("item_add")[0];
+    expect(add?.args).toMatchObject({
       content: "Filed from Marfa",
       project_id: "p-work",
       section_id: "s-later",
-      labels: ["Home"],
     });
+    expect(add?.args).not.toHaveProperty("labels");
+    const madeId = String(marfa.byId(row.id).properties["todoist_id"]);
     await landed();
+    await landed();
+    expect(todoist.tasks.get(madeId)?.labels).toEqual(["Home"]);
+    expect(marfa.tags.get(row.id)).toEqual(["Home"]);
     expect(marfa.byId(row.id).properties).toMatchObject({
       project_id: "p-work",
       section_id: "s-later",
-      labels: ["Home"],
     });
   });
 

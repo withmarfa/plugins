@@ -13,6 +13,7 @@ export interface ReaderFixtureDocument {
   updated_at?: string;
   url?: string;
   source_url?: string;
+  image_url?: string;
   author?: string;
 }
 export interface ReaderFixtureSource {
@@ -21,6 +22,8 @@ export interface ReaderFixtureSource {
   external_id: string;
   title: string;
   document_note?: string;
+  cover_image_url?: string;
+  book_tags?: { name: string }[];
   is_deleted?: boolean;
   updated_at?: string;
   highlights: {
@@ -28,6 +31,8 @@ export interface ReaderFixtureSource {
     external_id: string;
     text: string;
     note?: string;
+    tags?: { name: string }[];
+    is_favorite?: boolean;
     is_deleted?: boolean;
   }[];
 }

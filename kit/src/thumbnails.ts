@@ -893,3 +893,241 @@ export function thumbnailFetcher(
  * row still holds a thumbnail that fits the limit.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
+
+/** What a row holds of its thumbnail now, as `held` gives it: the address of
+ *  its image, and the thumbnail made from it. */
+export interface HeldThumbnail {
+  readonly image?: string | undefined;
+  readonly thumbnail?: string | undefined;
+}
+
+/** How long a refusal for the host's answer about a picture is kept. */
+export const thumbnailRetryAfterMs = 7 * 24 * 60 * 60 * 1000;
+
+/** How long a row whose picture failed in a way that may pass waits before
+ *  it is asked again, so a few rows that keep failing do not use up each
+ *  run's turns and hold back the rows behind them. */
+export const thumbnailFailureRetryMs = 30 * 60 * 1000;
+
+/** The most refusals a connector keeps, the oldest going first. */
+export const maxThumbnailRefusals = 1024;
+
+/** A refusal a connector keeps for a row, by the row's key. */
+export interface ThumbnailRefusalKept {
+  /** The key of the address that was refused: another address is tried. */
+  readonly key: string;
+  /** When the refusal ends, as an ISO date; without it, when the address
+   *  changes. */
+  readonly until?: string;
+  /** When the refusal was kept, as an ISO date, which orders the oldest to
+   *  go first at the cap. One without it goes first. */
+  readonly at?: string;
+}
+
+/** The refusals a connector keeps in its state, by its key for each row. */
+export type ThumbnailRefusals = Record<string, ThumbnailRefusalKept>;
+
+const sameAddress = new Set([
+  "invalid_address",
+  "not_https",
+  "tracker",
+  "svg",
+  "unsupported_type",
+  "too_large_dimensions",
+  "undecodable",
+  "not_a_picture",
+  "one_pixel",
+  "does_not_fit",
+]);
+
+const sameForAWhile = new Set([
+  "private_address",
+  "too_many_redirects",
+  "too_large",
+]);
+
+/**
+ * How long a refusal holds for the same address: `"address"` until it
+ * changes, `"later"` for `thumbnailRetryAfterMs`, and `"soon"` for a failure
+ * that may pass, such as a timeout, 408, 425, 429 or any 5xx, which is asked
+ * again after `thumbnailFailureRetryMs`.
+ */
+export function thumbnailRefusalHolds(
+  reason: PictureRefusal | ThumbnailRefusal,
+  status?: number,
+): "address" | "later" | "soon" {
+  if (sameAddress.has(reason)) return "address";
+  if (sameForAWhile.has(reason)) return "later";
+  if (
+    reason === "bad_status" &&
+    status !== undefined &&
+    status !== 408 &&
+    status !== 425 &&
+    status !== 429 &&
+    status < 500
+  )
+    return "later";
+  return "soon";
+}
+
+/** Whether the refusals hold one for this row and address now. */
+export function thumbnailRefused(
+  id: string,
+  address: string,
+  refusals: ThumbnailRefusals,
+  now: () => number = Date.now,
+): boolean {
+  const kept = refusals[id];
+  return (
+    kept?.key === thumbnailKey(address) &&
+    (kept.until === undefined || Date.parse(kept.until) > now())
+  );
+}
+
+/**
+ * The thumbnail a row holds, when it is the one made from `address` and
+ * Marfa takes it: the thumbnail to put in an entry of the row, since a write
+ * that leaves `thumbnail` out clears it. Nothing when the address has changed
+ * or the row holds none.
+ */
+export function heldThumbnail(
+  address: string,
+  held: HeldThumbnail | undefined,
+): string | undefined {
+  if (held?.image === undefined || held.thumbnail === undefined)
+    return undefined;
+  return holdsThumbnail(held.thumbnail, maxThumbnailBytes) &&
+    thumbnailKey(held.image) === thumbnailKey(address)
+    ? held.thumbnail
+    : undefined;
+}
+
+/**
+ * The entry with the thumbnail its row holds, only while the entry's
+ * `image_url` is the address it was made from. Any other entry is as it was,
+ * and the write clears the thumbnail for the next pass to make anew.
+ */
+export function withHeldThumbnail<
+  T extends { properties: Record<string, unknown> },
+>(entry: T, held: HeldThumbnail | undefined): T {
+  const address = entry.properties["image_url"];
+  const uri =
+    typeof address === "string" ? heldThumbnail(address, held) : undefined;
+  return uri === undefined
+    ? entry
+    : { ...entry, properties: { ...entry.properties, thumbnail: uri } };
+}
+
+export interface RowThumbnailOptions {
+  /** What the row holds now. */
+  readonly held?: HeldThumbnail | undefined;
+  /** What the connector kept: read, and changed by what this call learns of
+   *  the row. */
+  readonly refusals: ThumbnailRefusals;
+  /** The fetch's limits and signal. */
+  readonly picture?: PictureOptions;
+  /** The clock a refusal's end is read by; for tests. */
+  readonly now?: () => number;
+  /** The thumbnail step; for tests. */
+  readonly make?: typeof thumbnailFromAddress;
+}
+
+export type RowThumbnail =
+  /** `uri` is what the row holds, or what was made of the address. */
+  | { readonly state: "held" | "made"; readonly uri: string }
+  /** A refusal is kept for the address, from before or made now. */
+  | { readonly state: "refused" }
+  /** The picture could not be had, and may be later: the row waits
+   *  `thumbnailFailureRetryMs`, and then it is asked again. */
+  | {
+      readonly state: "failed";
+      readonly reason: PictureRefusal | ThumbnailRefusal;
+      readonly status?: number;
+    };
+
+/**
+ * The thumbnail of one row's image, as the kit asks a connector to keep it: a
+ * thumbnail is made only when the address changed since the row's was, and a
+ * refusal that will come again is remembered, so it is not fetched every run.
+ * A failure that may pass is remembered for a short while too, so rows that
+ * keep failing do not use up every run. What is kept stays within
+ * `maxThumbnailRefusals`, the oldest going first.
+ *
+ * `id` is the connector's key for the row. The result is `held` when the row's
+ * own thumbnail stands, `made` for a new one, `refused` when `refusals` keeps
+ * the address's refusal or wait, or one is kept now
+ * (`thumbnailRefusalHolds`), and `failed` for a failure that may pass, which
+ * is kept for `thumbnailFailureRetryMs`. The `refusals` object is changed in
+ * place; a made thumbnail clears the row's refusal.
+ *
+ * Throws only when the `picture` signal aborts.
+ */
+export async function rowThumbnail(
+  id: string,
+  address: string,
+  options: RowThumbnailOptions,
+): Promise<RowThumbnail> {
+  const now = options.now ?? Date.now;
+  const { held, refusals } = options;
+  if (thumbnailRefused(id, address, refusals, now)) return { state: "refused" };
+  const make = options.make ?? thumbnailFromAddress;
+  const kept =
+    held?.image !== undefined
+      ? { key: thumbnailKey(held.image), uri: held.thumbnail }
+      : undefined;
+  const got = await make(address, {
+    ...(options.picture !== undefined && { picture: options.picture }),
+    ...(kept !== undefined && { since: kept }),
+  });
+  if (got.ok) {
+    Reflect.deleteProperty(refusals, id);
+    return { state: got.changed ? "made" : "held", uri: got.uri };
+  }
+  const holds = thumbnailRefusalHolds(got.reason, got.status);
+  const wait =
+    holds === "later"
+      ? thumbnailRetryAfterMs
+      : holds === "soon"
+        ? thumbnailFailureRetryMs
+        : undefined;
+  Reflect.deleteProperty(refusals, id);
+  refusals[id] = {
+    key: thumbnailKey(address),
+    ...(wait !== undefined && {
+      until: new Date(now() + wait).toISOString(),
+    }),
+    at: new Date(now()).toISOString(),
+  };
+  capRefusals(refusals, id);
+  if (holds === "soon")
+    return {
+      state: "failed",
+      reason: got.reason,
+      ...(got.status !== undefined && { status: got.status }),
+    };
+  return { state: "refused" };
+}
+
+/** Drops the oldest refusals past `maxThumbnailRefusals`, never `spare`. */
+function capRefusals(refusals: ThumbnailRefusals, spare?: string): void {
+  const ids = Object.keys(refusals);
+  if (ids.length <= maxThumbnailRefusals) return;
+  const age = (id: string): number => Date.parse(refusals[id]?.at ?? "") || 0;
+  const oldest = ids
+    .filter((id) => id !== spare)
+    .sort((a, b) => age(a) - age(b))
+    .slice(0, ids.length - maxThumbnailRefusals);
+  for (const id of oldest) Reflect.deleteProperty(refusals, id);
+}
+
+/** Drops the refusals of rows not in `keep`, so what a connector keeps
+ *  follows the rows it holds, and those past `maxThumbnailRefusals`, the
+ *  oldest first. */
+export function forgetRefusals(
+  refusals: ThumbnailRefusals,
+  keep: ReadonlySet<string>,
+): void {
+  for (const id of Object.keys(refusals))
+    if (!keep.has(id)) Reflect.deleteProperty(refusals, id);
+  capRefusals(refusals);
+}

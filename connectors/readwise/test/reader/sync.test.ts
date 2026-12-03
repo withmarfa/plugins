@@ -29,6 +29,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
   const rows: Item[] = [];
   const outbound: OutboundIntent[] = [];
   const checkpointBytes: number[] = [];
+  const kinds = { pictures: false };
   const inbound = [
     {
       scope: "reader-list",
@@ -71,7 +72,6 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
       readwise_api_url: "https://readwise.io/api/v2/",
       readwise_reader_api_url: "https://readwise.io/api/v3/",
       readwise_reader_include_feed: false,
-      readwise_reader_pictures: "addresses",
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
       readwise_content_max_bytes: 268435456,
@@ -81,7 +81,8 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     waitUntil: () => Promise.resolve(),
     known: () => Promise.resolve(new Set<string>()),
     hints,
-    written: () => ["title", "text"],
+    written: (type) =>
+      type === "readwise.picture" && !kinds.pictures ? [] : ["title", "text"],
     held: (type, options) =>
       Promise.resolve(
         rows.filter(
@@ -199,6 +200,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
     });
   return {
     context,
+    kinds,
     controller,
     refusals,
     reader,
@@ -263,15 +265,13 @@ describe("Reader durable metadata", () => {
     await f.run();
     expect(f.requests.at(-1)?.updatedAfter).toBe("2026-10-14T23:55:00.000Z");
   });
-  it("keeps its place in the listing when the picture setting changes", async () => {
+  it("keeps its place in the listing when the picture kind is turned on", async () => {
     const f = fixture();
     f.setPages([[{ id: "a", category: "article", updated_at: stamp }]]);
     await f.run();
     await f.run();
     const before = f.requests.length;
-    (
-      f.context.env as { readwise_reader_pictures?: string }
-    ).readwise_reader_pictures = "save";
+    f.kinds.pictures = true;
     await f.run();
     expect(f.requests.slice(before)).toEqual([
       { updatedAfter: expect.any(String) as string },

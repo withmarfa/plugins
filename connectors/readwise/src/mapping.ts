@@ -88,12 +88,12 @@ export function mapSource(account: string, source: Source): Entry {
     readwise_url: source.readwise_url,
     external_id: source.external_id,
     asin: source.asin,
-    tags: normalizedTags(source.book_tags),
   };
   fitKinds(values, sourceKinds);
   return {
     source_id: identity(account, "source", source.user_book_id),
     properties: properties(values),
+    tags: normalizedTags(source.book_tags),
   };
 }
 const colors = new Set(["yellow", "blue", "green", "pink", "orange", "purple"]);
@@ -143,8 +143,6 @@ export function mapHighlight(
     external_id: highlight.external_id,
     url: highlight.url,
     readwise_url: highlight.readwise_url,
-    tags: normalizedTags(highlight.tags),
-    is_favorite: highlight.is_favorite,
     is_discard: highlight.is_discard,
   };
   fitKinds(values, highlightKinds);
@@ -153,6 +151,8 @@ export function mapHighlight(
     occurred_at: date(highlight.highlighted_at),
     changed_at: date(highlight.updated_at),
     properties: properties(values),
+    tags: normalizedTags(highlight.tags),
+    favorite: highlight.is_favorite === true,
     connections: {
       "excerpt-of": [
         { type: "readwise.source", id: identity(account, "source", sourceId) },

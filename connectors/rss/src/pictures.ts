@@ -11,27 +11,9 @@ import type {
 } from "@withmarfa/connector";
 import { hostOf } from "@withmarfa/connector/network";
 import { fetchPicture, type PictureType } from "@withmarfa/connector/pictures";
+import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import rssEntry from "./rss.entry.json" with { type: "json" };
 import rssPicture from "./rss.picture.json" with { type: "json" };
-
-/**
- * What the connector does with the pictures an entry points to:
- *
- * - `addresses`: nothing. The entry keeps the addresses in its text.
- * - `save`: saves the pictures of each entry as files, at the tier the
- *   owner's mapping chose for pictures, the feed by default.
- */
-export const picturesSettings = ["addresses", "save"] as const;
-export type PicturesSetting = (typeof picturesSettings)[number];
-
-export function picturesSetting(value: string | undefined): PicturesSetting {
-  if (value === undefined) return "addresses";
-  const setting = picturesSettings.find((one) => one === value);
-  if (setting === undefined) {
-    throw new Error("rss_pictures must be addresses or save");
-  }
-  return setting;
-}
 
 /** A picture's type, the entry's property that accounts for its pictures,
  *  and the connection that attaches one to the other. */
@@ -45,25 +27,12 @@ export const attachedTo: ConnectionDefinition = {
   to_type_constraints: [rssEntry.id],
 };
 
-/** The entry type as it is declared when pictures are saved: with the field
- *  that accounts for them. */
-export function entryTypeWithManifest(): TypeDefinition {
-  return {
-    ...(rssEntry as TypeDefinition),
-    fields: {
-      ...(rssEntry.fields as TypeDefinition["fields"]),
-      [manifestField]: {
-        type: "object",
-        description:
-          "What became of each picture address in the entry's text and image: those saved, those left for the next run, and those not kept with a reason, beside a hash of the text they were read from. The connector sets it; the addresses are not secrets, and signed ones should not be in a feed.",
-      },
-    },
-  };
-}
-
+/** The kind ships off: it saves no picture and fetches none until the owner
+ *  turns it on in the mapping. */
 export const pictureKind: Kind = {
   name: "picture",
   direction: "in",
+  enabled: false,
   type: rssPicture as TypeDefinition,
   fields: ["title", "source_url", "blob_ref", "mime_type"],
 };
@@ -265,37 +234,102 @@ function isAttached(picture: Item, entryRow: string): boolean {
   );
 }
 
-/** The manifests the entries hold, by `source_id`, for a read to carry. */
-export async function manifestsHeld(
-  context: Pick<Context, "held">,
-): Promise<Map<string, Manifest>> {
-  const manifests = new Map<string, Manifest>();
-  for (const row of await context.held(rssEntry.id, { state: "any" })) {
-    const manifest = manifestOf(row.properties[manifestField]);
-    if (row.source_id !== undefined && manifest !== undefined) {
-      manifests.set(row.source_id, manifest);
-    }
-  }
-  return manifests;
+/** What an entry's row holds that the connector sets after the read, and a
+ *  write of the entry would clear, with what the thumbnail pass reads of it. */
+export interface Kept {
+  readonly manifest?: Manifest;
+  /** The address of the entry's image, and the thumbnail made from it. */
+  readonly image?: string;
+  readonly thumbnail?: string;
+  /** The row's state; a row the run wrote first is active. */
+  readonly state?: string;
+  /** The `feed_origin` the row holds. */
+  readonly origin?: unknown;
 }
 
-/** The entries with the manifests their rows hold, so that a write of the
- *  entry does not clear what accounts for its pictures. */
+/**
+ * What the entries hold of it, by `source_id`, for a read to carry. It is the
+ * run's one read of the rows: `wrote` keeps it true for what the run writes.
+ */
+export async function keptBy(
+  context: Pick<Context, "held">,
+): Promise<Map<string, Kept>> {
+  const kept = new Map<string, Kept>();
+  for (const row of await context.held(rssEntry.id, { state: "any" })) {
+    if (row.source_id === undefined) continue;
+    const manifest = manifestOf(row.properties[manifestField]);
+    const image = row.properties["image_url"];
+    const thumbnail = row.properties["thumbnail"];
+    kept.set(row.source_id, {
+      ...(manifest !== undefined && { manifest }),
+      ...(typeof image === "string" && { image }),
+      ...(typeof thumbnail === "string" && { thumbnail }),
+      state: row.state,
+      origin: row.properties["feed_origin"],
+    });
+  }
+  return kept;
+}
+
+/**
+ * Brings `kept` to what the rows hold after a write of `written`, the entries
+ * as they were sent: each row has the image, thumbnail and manifest the entry
+ * carried, since a write clears what it leaves out, and a row moved from
+ * another key is held under the new one.
+ */
+export function wrote(
+  kept: Map<string, Kept>,
+  written: readonly Entry[],
+): void {
+  for (const entry of written) {
+    const was = [entry.source_id, [entry.movedFrom ?? []].flat()]
+      .flat()
+      .map((id) => kept.get(id))
+      .find((one) => one !== undefined);
+    for (const id of [entry.movedFrom ?? []].flat()) kept.delete(id);
+    const manifest = manifestOf(entry.properties[manifestField]);
+    const image = entry.properties["image_url"];
+    const thumbnail = entry.properties["thumbnail"];
+    kept.set(entry.source_id, {
+      ...(manifest !== undefined && { manifest }),
+      ...(typeof image === "string" && { image }),
+      ...(typeof thumbnail === "string" && { thumbnail }),
+      state: was?.state ?? "active",
+      origin: entry.properties["feed_origin"],
+    });
+  }
+}
+
+/**
+ * The entries with what their rows hold, so that a write of the entry does
+ * not clear what accounts for its pictures or its thumbnail. The thumbnail
+ * goes only to an entry whose image is the address it was made from: another
+ * address leaves it out, and the thumbnail pass makes a new one.
+ */
 export function carrying(
   entries: readonly Entry[],
-  manifests: ReadonlyMap<string, Manifest>,
+  kept: ReadonlyMap<string, Kept>,
+  thumbnails: boolean,
 ): Entry[] {
   return entries.map((entry) => {
-    const manifest = [entry.source_id, [entry.movedFrom ?? []].flat()]
+    const held = [entry.source_id, [entry.movedFrom ?? []].flat()]
       .flat()
-      .map((id) => manifests.get(id))
+      .map((id) => kept.get(id))
       .find((one) => one !== undefined);
-    return manifest === undefined
-      ? entry
-      : {
-          ...entry,
-          properties: { ...entry.properties, [manifestField]: manifest },
-        };
+    if (held === undefined) return entry;
+    const address = entry.properties["image_url"];
+    const thumbnail =
+      thumbnails && typeof address === "string"
+        ? heldThumbnail(address, held)
+        : undefined;
+    return {
+      ...entry,
+      properties: {
+        ...entry.properties,
+        ...(held.manifest !== undefined && { [manifestField]: held.manifest }),
+        ...(thumbnail !== undefined && { thumbnail }),
+      },
+    };
   });
 }
 
@@ -309,7 +343,7 @@ export interface Saved {
 }
 
 /**
- * One pass over the entries the setting names: archives the pictures of
+ * One pass over the entries: archives the pictures of
  * entries that are no longer active, brings back those of entries that are
  * active again, and for each entry whose pictures are not all accounted for,
  * saves what it can and records the rest.
@@ -317,7 +351,6 @@ export interface Saved {
 export async function savePictures(
   context: Context,
   options: {
-    setting: Exclude<PicturesSetting, "addresses">;
     privateHosts: ReadonlySet<string>;
     /** The clock the pass is timed by, in milliseconds; for tests. */
     now?: () => number;

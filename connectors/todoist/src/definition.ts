@@ -47,6 +47,10 @@ export function connector() {
         // `string` here; the check on start holds the file to the server's.
         type: todoistTask as TypeDefinition,
         fields: taskFields,
+        // The labels are Marfa tags now; `labels` stays declared, as a
+        // published type never narrows, and is cleared on the next write.
+        retired: ["labels"],
+        tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
       },
     ],

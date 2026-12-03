@@ -20,7 +20,7 @@
     "tags": {
       "type": "array",
       "items_type": "string",
-      "description": "Trimmed, distinct Readwise tag names, preserving case and Unicode."
+      "description": "No longer written: the connector clears it. Readwise tags are the row's Marfa tags."
     },
     "readwise_source_id": {
       "type": "string",
@@ -60,7 +60,7 @@
     },
     "is_favorite": {
       "type": "boolean",
-      "description": "The flag supplied by Readwise."
+      "description": "No longer written: the connector clears it. A favorite highlight is Marfa's favorite tag."
     },
     "is_discard": {
       "type": "boolean",

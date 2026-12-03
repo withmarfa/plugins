@@ -1,4 +1,4 @@
 import { main } from "@withmarfa/connector";
-import { connector, widest } from "./definition.js";
+import { connector } from "./definition.js";
 
-await main(connector, widest);
+await main(connector());

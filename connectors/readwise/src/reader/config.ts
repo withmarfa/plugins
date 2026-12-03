@@ -1,9 +1,4 @@
-import {
-  contentMaxBytes,
-  endpoint,
-  identity,
-  type PicturesSetting,
-} from "../readwise.js";
+import { contentMaxBytes, endpoint, identity } from "../readwise.js";
 import type { SettingValues } from "@withmarfa/connector";
 import type { settings } from "../settings.js";
 export interface ReaderConfig {
@@ -15,18 +10,6 @@ export interface ReaderConfig {
   inboundOnly: boolean;
   propagatePurge: boolean;
   contentMaxBytes: number;
-  pictures: PicturesSetting;
-}
-/**
- * What the connector does with the pictures a document's HTML draws from
- * other websites: `addresses` keeps only the addresses, in the HTML; `save`
- * saves each document's pictures as files attached to it, at the tier the
- * owner's mapping chose for them.
- */
-export function picturesSetting(value: string | undefined): PicturesSetting {
-  if (value === undefined || value === "addresses") return "addresses";
-  if (value === "save") return value;
-  throw new Error("readwise_reader_pictures must be addresses or save");
 }
 export function parseConfig(
   values: SettingValues<typeof settings>,
@@ -40,7 +23,6 @@ export function parseConfig(
     exportBase: endpoint(values.readwise_api_url),
     includeFeed: values.readwise_reader_include_feed,
     inboundOnly: values.readwise_reader_inbound_only,
-    pictures: picturesSetting(values.readwise_reader_pictures),
     propagatePurge: values.readwise_reader_propagate_purge,
   };
 }

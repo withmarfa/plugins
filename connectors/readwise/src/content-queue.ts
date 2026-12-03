@@ -23,7 +23,7 @@ import {
 } from "./content.js";
 import { parsePage, readerExportPassage, type Source } from "./export.js";
 import { ReadwiseThrottleError, ReadwiseAuthorizationError } from "./http.js";
-import { readerFileType } from "./content-types.js";
+import { readerFileType, readerPictureType } from "./content-types.js";
 import {
   mapReaderHighlight,
   mapReaderSource,
@@ -107,12 +107,25 @@ export function isAccountedContent(
     typeof manifest.properties["blob_ref"] === "string"
   );
 }
+/**
+ * Writes one file or picture and checkpoints it. A row is written under the
+ * type it is held in, which a repair of an earlier release's picture, held as
+ * a file, passes as `type`; a new picture is a kind of its own, which a
+ * mapping may turn off.
+ */
 export async function commit(
   context: Pick<Context, "forScope">,
   file: Entry,
+  type?: string,
 ): Promise<void> {
   const scope = context.forScope(`reader-file:${digest(file.source_id)}`);
-  await scope.upsert(readerFileType.id, [file]);
+  await scope.upsert(
+    type ??
+      (file.properties["resource_kind"] === "picture"
+        ? readerPictureType.id
+        : readerFileType.id),
+    [file],
+  );
   const result = await scope.state.checkpoint("reader-content-last", {
     key: file.source_id,
     revision: file.file?.key,
@@ -133,7 +146,10 @@ export interface FileEvidence {
 export async function fileEvidence(
   context: Pick<Context, "inspect" | "known">,
   files: readonly ContentFile[],
-  options: { agreements: boolean } = { agreements: true },
+  options: { agreements: boolean; pictures: boolean } = {
+    agreements: true,
+    pictures: false,
+  },
 ): Promise<FileEvidence> {
   const found: FileEvidence = {
     rows: new Map(),
@@ -142,16 +158,23 @@ export async function fileEvidence(
   };
   for (let offset = 0; offset < files.length; offset += 100) {
     const keys = files.slice(offset, offset + 100).map((file) => file.sourceId);
-    const evidence = await context.inspect(readerFileType.id, { links: keys });
-    if (options.agreements)
-      for (const key of await context.known(readerFileType.id, keys))
-        found.agreed.add(key);
-    for (const item of evidence.items) {
-      const key = item.properties["canonical_key"];
-      if (typeof key === "string") found.rows.set(key, item);
+    // A picture kind that is off is not read. The files hold any picture an
+    // earlier release saved as one, and the pictures any it saves now.
+    const types = options.pictures
+      ? [readerFileType.id, readerPictureType.id]
+      : [readerFileType.id];
+    for (const type of types) {
+      const evidence = await context.inspect(type, { links: keys });
+      if (options.agreements)
+        for (const key of await context.known(type, keys))
+          found.agreed.add(key);
+      for (const item of evidence.items) {
+        const key = item.properties["canonical_key"];
+        if (typeof key === "string") found.rows.set(key, item);
+      }
+      for (const item of evidence.tombstones)
+        if (typeof item.key === "string") found.purged.add(item.key);
     }
-    for (const item of evidence.tombstones)
-      if (typeof item.key === "string") found.purged.add(item.key);
   }
   return found;
 }
@@ -202,18 +225,16 @@ export async function heldPictures(
       candidates.set(file.sourceId, row);
   }
   if (candidates.size === 0) return held;
-  const attached = new Set(
-    context.linked === undefined
-      ? []
-      : (
-          await context.linked(
-            readerFileType.id,
-            "attached-to",
-            { type: job.type, id: job.canonical },
-            { rows: "all" },
-          )
-        ).map((row) => row.id),
-  );
+  const attached = new Set<string>();
+  if (context.linked !== undefined)
+    for (const type of new Set([...candidates.values()].map((row) => row.type)))
+      for (const row of await context.linked(
+        type,
+        "attached-to",
+        { type: job.type, id: job.canonical },
+        { rows: "all" },
+      ))
+        attached.add(row.id);
   for (const [key, row] of candidates)
     if (attached.has(row.id)) held.kept.add(key);
     else held.unattached.set(key, row);
@@ -222,7 +243,6 @@ export async function heldPictures(
 
 /** How a connector that saves pictures lists those of a document. */
 export interface PictureListing {
-  setting: "save";
   /** The reason a picture was given up on, such as `svg` or
    *  `bad_status:404`. */
   refused: (address: string) => string | undefined;
@@ -378,8 +398,11 @@ async function preserve(
   const whole = contentPlan(job.canonical, row, mapped.textFiles, {
     pictures: true,
   });
-  const evidence = await fileEvidence(context, whole.files);
   const fetching = options.pictures !== undefined;
+  const evidence = await fileEvidence(context, whole.files, {
+    agreements: true,
+    pictures: fetching,
+  });
   // With nothing held and nothing to fetch, the plan is the one made
   // without pictures, so the manifest is as it was before pictures.
   const plan =

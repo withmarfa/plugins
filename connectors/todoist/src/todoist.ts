@@ -740,7 +740,6 @@ export const taskFields = [
   "project_id",
   "section_id",
   "parent_id",
-  "labels",
   "child_order",
   "recurrence",
   "recurrence_text",
@@ -783,14 +782,13 @@ export function entryOf(
       project_id: present(item.project_id),
       section_id: present(item.section_id),
       parent_id: present(item.parent_id),
-      labels:
-        Array.isArray(item.labels) && item.labels.length > 0
-          ? item.labels
-          : undefined,
       child_order: item.child_order,
       recurrence: recurrenceRules(item.due, due?.due_at, timeZone),
       recurrence_text: recurrenceTextOf(item.due),
     },
+    // A task's labels are its Marfa tags. A task Todoist sends with none
+    // holds none; one it sends with no list leaves the row's tags alone.
+    ...(Array.isArray(item.labels) && { tags: item.labels }),
     occurred_at: item.added_at,
     changed_at: instantOf(item.updated_at),
   };

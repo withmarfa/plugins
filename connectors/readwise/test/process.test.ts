@@ -38,7 +38,12 @@ const source = (id: number) => ({
 
 beforeEach(async () => {
   marfa = await new ScriptedServer("readwise", {
-    types: ["readwise.source", "readwise.highlight", "readwise.file"],
+    types: [
+      "readwise.source",
+      "readwise.highlight",
+      "readwise.file",
+      "readwise.picture",
+    ],
     edges: ["excerpt-of", "references", "attached-to"],
   }).start();
   marfa.advance(Date.now() - Date.parse("2026-09-25T00:00:00.000Z"));

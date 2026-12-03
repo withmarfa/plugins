@@ -566,3 +566,30 @@ export async function item(marfa: MarfaClient, id: string): Promise<Item> {
     throw new Error(`the read was refused: ${JSON.stringify(error)}`);
   return data.item;
 }
+
+/** A row's tags, sorted. */
+export async function tagsOf(
+  marfa: MarfaClient,
+  id: string,
+): Promise<string[]> {
+  const { data, error } = await marfa.GET("/items/{id}", {
+    params: { path: { id } },
+  });
+  if (data === undefined)
+    throw new Error(`the read was refused: ${JSON.stringify(error)}`);
+  return [...data.metadata.tags].sort();
+}
+
+/** Writes a row's tags as a person does, replacing the list. */
+export async function setTags(
+  marfa: MarfaClient,
+  id: string,
+  tags: string[],
+): Promise<void> {
+  const { error, response } = await marfa.PUT("/items/{id}/tags", {
+    params: { path: { id } },
+    body: { tags },
+  });
+  if (!response.ok)
+    throw new Error(`the tag write was refused: ${JSON.stringify(error)}`);
+}

@@ -143,6 +143,9 @@ function manifestOf(connector: Connector): Record<string, unknown> {
         name: kind.name,
         type: kind.type.id,
         direction: kind.direction,
+        ...(kind.enabled === false
+          ? { default_mapping: { enabled: false } }
+          : {}),
         ...(kind.tags === true ? { tags: true } : {}),
         ...(kind.favorite === true ? { favorite: true } : {}),
       })),

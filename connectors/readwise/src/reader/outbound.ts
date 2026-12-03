@@ -54,6 +54,7 @@ interface Settlement {
   body: ReaderBody;
   updates: ReaderBody;
 }
+/** What a run's preflight approved, by the context the kit gives it and each change. */
 const approved = new WeakMap<
   Context,
   { client: ReaderWriteClient; purges: Set<string> }
@@ -63,14 +64,13 @@ const sourceFields: Record<string, string> = {
   author: "author",
   description: "summary",
   notes: "notes",
-  tags: "tags",
   reader_location: "location",
   category: "category",
   language: "language",
   published_at: "published_date",
   image_url: "image_url",
 };
-const highlightFields: Record<string, string> = { note: "notes", tags: "tags" };
+const highlightFields: Record<string, string> = { note: "notes" };
 const locations = ["new", "later", "archive", "feed"];
 const categories = ["article", "email", "rss", "pdf", "epub", "tweet", "video"];
 function object(value: unknown): value is Record<string, unknown> {
@@ -104,18 +104,9 @@ function body(change: Change): ReaderBody {
     const key = mapping[field];
     if (key === undefined) continue;
     const value = change.item.properties[field];
-    if (key === "tags") {
-      if (
-        value != null &&
-        (!Array.isArray(value) || value.some((tag) => typeof tag !== "string"))
-      )
-        throw new Refused("Reader tags must be strings");
-      values[key] = value == null ? [] : (value as string[]);
-    } else {
-      if (value != null && typeof value !== "string")
-        throw new Refused(`Reader ${field} must be a string`);
-      values[key] = value ?? "";
-    }
+    if (value != null && typeof value !== "string")
+      throw new Refused(`Reader ${field} must be a string`);
+    values[key] = value ?? "";
   }
   validateBody(values, highlight ? "highlight" : "source");
   return values;
@@ -131,8 +122,8 @@ function validateBody(
       : kind === "highlight-create"
         ? ["parent_id", "content", "notes", "tags"]
         : kind === "highlight"
-          ? Object.values(highlightFields)
-          : Object.values(sourceFields);
+          ? [...Object.values(highlightFields), "tags"]
+          : [...Object.values(sourceFields), "tags"];
   for (const [key, entry] of Object.entries(value)) {
     if (
       !allowed.includes(key) ||
@@ -404,7 +395,30 @@ function answer(
     throw new Refused(
       "Reader write readback requires content preservation before acknowledgment",
     );
+  // Reader has no favorite to set. The change names the favorite to set, which
+  // Reader does not hold, so the answer says Reader holds the other one and
+  // the kit does not send it again while Marfa keeps it.
+  if (change.favorite !== undefined) result.entry.favorite = !change.favorite;
   return result.entry;
+}
+/**
+ * Reader's own tags with the change applied, one tag at a time, so a tag only
+ * Reader holds stays; undefined when Reader already holds the result.
+ */
+function tagsAfter(
+  row: ReaderDocument,
+  change: Change,
+): readonly string[] | undefined {
+  if (change.tags === undefined) return undefined;
+  const current = Object.keys(row.tags ?? {});
+  const removed = new Set(change.tags.removed);
+  const next = new Set([
+    ...current.filter((tag) => !removed.has(tag)),
+    ...change.tags.added,
+  ]);
+  return next.size === current.length && current.every((tag) => next.has(tag))
+    ? undefined
+    : [...next];
 }
 function assertKind(change: Change, row: ReaderDocument): void {
   if (
@@ -618,9 +632,20 @@ async function performChange(
       : !isReaderManaged(change.item.type, props, config.account)
   )
     throw new Refused(
-      "Reader does not own this row or its explicit create request",
+      !create && (change.tags !== undefined || change.favorite !== undefined)
+        ? "Reader does not manage this row, and Readwise's export has no way to change its tags or favorite"
+        : "Reader does not own this row or its explicit create request",
     );
   if (change.kind === "purged" && !config.propagatePurge) return;
+  // A change of tags or favorite alone comes outside a batch, so it has no
+  // preflight. It purges nothing, so a client with no purge approved serves.
+  if (
+    approved.get(context) === undefined &&
+    change.kind === "updated" &&
+    change.changed.size === 0 &&
+    (change.tags !== undefined || change.favorite !== undefined)
+  )
+    await inspectPurges({ purges: [] }, context);
   const gate = approved.get(context);
   if (gate === undefined)
     throw new Refused(
@@ -734,7 +759,18 @@ async function performChange(
         before.location !== "archive"
       )
         return;
-      if (change.kind !== "purged" && Object.keys(updates).length === 0) return;
+      const tags =
+        before !== undefined && change.kind === "updated"
+          ? tagsAfter(before, change)
+          : undefined;
+      if (tags !== undefined) updates["tags"] = [...tags];
+      if (change.kind !== "purged" && Object.keys(updates).length === 0)
+        // Nothing to send. A tag or favorite change is answered with what
+        // Reader holds, so the kit does not take it for done.
+        return before !== undefined &&
+          (change.tags !== undefined || change.favorite !== undefined)
+          ? answer(change, before, config)
+          : undefined;
       baseline =
         before === undefined
           ? null

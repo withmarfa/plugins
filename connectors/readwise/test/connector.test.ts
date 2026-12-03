@@ -1,86 +1,6 @@
-import { execFile } from "node:child_process";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
-import { ScriptedServer } from "../../../kit/test/scripted-server.js";
-import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
+import { describe, expect, it } from "vitest";
 import { connector } from "../src/definition.js";
-
-const exec = promisify(execFile);
-const built = resolve(import.meta.dirname, "../dist/main.js");
-const stopping: (() => Promise<void>)[] = [];
-
-afterEach(async () => {
-  for (const stop of stopping.splice(0)) await stop();
-});
-
-async function fixture(
-  settings: Record<string, unknown> = {},
-  incremental = false,
-) {
-  const marfa = await new ScriptedServer("readwise", {
-    types: ["readwise.source", "readwise.highlight", "readwise.file"],
-    edges: ["excerpt-of", "references", "attached-to"],
-  }).start();
-  const vendor = await readwiseVendor({ incremental });
-  stopping.push(async () => {
-    await marfa.stop();
-    await vendor.close();
-  });
-  // One document saved in Reader, with one highlight, as both the export and
-  // Reader list it, and one book only the export knows.
-  vendor.sources.push(
-    {
-      user_book_id: 1,
-      source: "reader",
-      external_id: "doc-1",
-      title: "Export title",
-      highlights: [
-        { id: 11, external_id: "hi-1", text: "Export passage", note: "Note" },
-      ],
-    },
-    {
-      user_book_id: 2,
-      source: "kindle",
-      external_id: "book-2",
-      title: "Book",
-      highlights: [{ id: 21, external_id: "k-21", text: "Kindle passage" }],
-    },
-  );
-  vendor.documents.set("doc-1", {
-    id: "doc-1",
-    category: "article",
-    title: "Reader title",
-    location: "new",
-    html_content: "<article><p>Retained</p></article>",
-  });
-  vendor.documents.set("hi-1", {
-    id: "hi-1",
-    category: "highlight",
-    parent_id: "doc-1",
-    content: "Reader passage",
-    notes: "Note",
-  });
-  const once = async (extra: Record<string, unknown> = {}) => {
-    await exec("node", [built, "--once"], {
-      env: marfa.processEnv({
-        PATH: process.env["PATH"],
-        MARFA_API_URL: marfa.url,
-        MARFA_API_KEY: marfa.key,
-        readwise_account: "primary",
-        readwise_access_token: "reader-fixture-token",
-        readwise_api_url: `${vendor.base}/v2/`,
-        readwise_reader_api_url: `${vendor.base}/v3/`,
-        ...settings,
-        ...extra,
-      }),
-    });
-  };
-  const rows = (type: string) => marfa.rows.filter((row) => row.type === type);
-  return { marfa, vendor, once, rows };
-}
-
-const readerOn = { readwise_reader: true };
+import { fixture, readerOn } from "./support.js";
 
 describe("with Reader off", () => {
   it("brings in the export's sources and highlights and sends nothing to Readwise", async () => {
@@ -411,7 +331,7 @@ describe("with Reader on", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("keeps what was changed in Marfa before it takes a row over, and sends none of it", async () => {
+  it("keeps what was changed in Marfa before it takes a row over, and sends only its tag", async () => {
     const { marfa, vendor, once } = await fixture();
     const [book] = vendor.sources;
     if (book === undefined) throw new Error("fixture source missing");
@@ -421,10 +341,8 @@ describe("with Reader on", () => {
       title: "Marfa title",
       notes: null,
     });
-    marfa.edit(marfa.row("primary:highlight:11").id, {
-      note: "Marfa note",
-      tags: ["marfa"],
-    });
+    marfa.edit(marfa.row("primary:highlight:11").id, { note: "Marfa note" });
+    marfa.setTags(marfa.row("primary:highlight:11").id, ["marfa"]);
     marfa.edit(marfa.row("primary:source:2").id, { title: "Marfa book" });
     await once(readerOn);
     await once(readerOn);
@@ -435,8 +353,11 @@ describe("with Reader on", () => {
     const passage = marfa.row("primary:highlight:11");
     expect(passage.properties["reader_id"]).toBe("hi-1");
     expect(passage.properties["note"]).toBe("Marfa note");
-    expect(passage.properties["tags"]).toEqual(["marfa"]);
-    expect(vendor.writes).toEqual([]);
+    expect(marfa.tags.get(passage.id)).toEqual(["marfa"]);
+    // Fields are never sent. A tag only Marfa holds is added to Reader's.
+    expect(vendor.writes).toEqual([
+      { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: ["marfa"] } },
+    ]);
     // A row Reader cannot take keeps mirroring the export.
     expect(marfa.row("primary:source:2").properties["title"]).toBe("Book");
   });
@@ -571,15 +492,17 @@ describe("with Reader on", () => {
     await once(readerOn);
     await once(readerOn);
     const passage = marfa.row("primary:highlight:11");
-    expect(passage.properties["tags"]).toEqual(["retained"]);
-    marfa.edit(passage.id, { note: "", tags: [] });
+    expect(marfa.tags.get(passage.id)).toEqual(["retained"]);
+    marfa.edit(passage.id, { note: "" });
+    marfa.setTags(passage.id, []);
     await once(readerOn);
     expect(vendor.writes).toEqual([
       {
         method: "PATCH",
         path: "/v3/update/hi-1/",
-        body: { notes: "", tags: [] },
+        body: { notes: "" },
       },
+      { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: [] } },
     ]);
   });
 

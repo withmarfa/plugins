@@ -4,12 +4,15 @@ import {
   highlightType,
   sourceFields,
   highlightFields,
+  retiredSourceFields,
   retiredHighlightFields,
   readerMutableSourceFields,
   readerMutableHighlightFields,
   readerFileType,
   readerFileFields,
   readerFilePolicy,
+  readerPictureType,
+  readerPictureFields,
 } from "./readwise.js";
 import { settings } from "./settings.js";
 import { parseConfig } from "./reader/config.js";
@@ -17,6 +20,7 @@ import { readerArchived } from "./reader/sync.js";
 import { onChange, preflight } from "./reader/outbound.js";
 import { rowPolicy, type PolicyConfig } from "./policy.js";
 import { sync } from "./sync.js";
+import { thumbnailField } from "./thumbnails.js";
 
 export function connector() {
   let config: PolicyConfig | undefined;
@@ -45,11 +49,18 @@ export function connector() {
         name: "source",
         direction: "both",
         type: sourceType,
-        fields: sourceFields,
-        readOnly: sourceFields.filter(
-          (field) =>
-            !(readerMutableSourceFields as readonly string[]).includes(field),
-        ),
+        // The thumbnail is the media type's own, which the source inherits.
+        fields: [...sourceFields, thumbnailField],
+        retired: retiredSourceFields,
+        tags: true,
+        readOnly: [
+          ...sourceFields.filter(
+            (field) =>
+              !(readerMutableSourceFields as readonly string[]).includes(field),
+          ),
+          thumbnailField,
+        ],
+        derived: [thumbnailField],
         policy: (item, entry, archiving) =>
           rowPolicy(sourceType.id, config, item, entry, archiving, fromReader),
         archived: readerArchived,
@@ -60,6 +71,8 @@ export function connector() {
         type: highlightType,
         fields: highlightFields,
         retired: retiredHighlightFields,
+        tags: true,
+        favorite: true,
         readOnly: highlightFields.filter(
           (field) =>
             !(readerMutableHighlightFields as readonly string[]).includes(
@@ -81,6 +94,16 @@ export function connector() {
         direction: "in",
         type: readerFileType,
         fields: readerFileFields,
+        policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
+      },
+      {
+        // The pictures a document's HTML draws from other websites. The kind
+        // ships off: with it off none is fetched or saved.
+        name: "picture",
+        direction: "in",
+        enabled: false,
+        type: readerPictureType,
+        fields: readerPictureFields,
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
     ],
@@ -106,7 +129,7 @@ export function connector() {
         label: "Attached to",
         cardinality: "many-to-many",
         cascade_on_delete: "with-hosts",
-        from_type_constraints: [readerFileType.id],
+        from_type_constraints: [readerFileType.id, readerPictureType.id],
         to_type_constraints: [sourceType.id, highlightType.id],
       },
     ],

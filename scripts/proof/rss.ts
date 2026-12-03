@@ -1,12 +1,15 @@
-import { readFileSync } from "node:fs";
-import { gzipSync } from "node:zlib";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { crc32, deflateSync, gzipSync } from "node:zlib";
 import {
   createServer,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
+import { createServer as createSecureServer } from "node:https";
 import type { AddressInfo } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
@@ -118,6 +121,103 @@ export async function serveFeeds(): Promise<{
         });
       }),
   };
+}
+
+/** A 64 by 64 picture that decodes, as an owner's feed would serve one. */
+function picture(): Buffer {
+  const width = 64;
+  const height = 64;
+  const rows = Buffer.alloc((width * 4 + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const at = y * (width * 4 + 1) + 1 + x * 4;
+      rows.set([x * 4, y * 4, 128, 255], at);
+    }
+  }
+  const chunk = (name: string, data: Buffer): Buffer => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([length, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 6, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Serves pictures over https from this machine with a certificate made for
+ *  the run, which a connector trusts through `NODE_EXTRA_CA_CERTS`. */
+function servePictures(): Promise<{
+  origin: string;
+  certificate: string;
+  asked: string[];
+  close: () => Promise<void>;
+}> {
+  const work = mkdtempSync(join(tmpdir(), "rss-proof-pictures-"));
+  const key = join(work, "key.pem");
+  const certificate = join(work, "cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "ec",
+      "-pkeyopt",
+      "ec_paramgen_curve:prime256v1",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      certificate,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+    ],
+    { stdio: "ignore" },
+  );
+  const asked: string[] = [];
+  const body = picture();
+  const server = createSecureServer(
+    { key: readFileSync(key), cert: readFileSync(certificate) },
+    (req, res) => {
+      asked.push(req.url ?? "");
+      if (req.url === "/cover.png") {
+        res.writeHead(200, { "Content-Type": "image/png" }).end(body);
+      } else {
+        res.writeHead(404).end();
+      }
+    },
+  );
+  return new Promise((done) => {
+    server.listen(0, "127.0.0.1", () => {
+      done({
+        origin: `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+        certificate,
+        asked,
+        close: () =>
+          new Promise((closed) => {
+            server.closeAllConnections();
+            server.close(() => {
+              rmSync(work, { recursive: true });
+              closed();
+            });
+          }),
+      });
+    });
+  });
 }
 
 function feedHashed(item: Item): unknown {
@@ -549,6 +649,75 @@ export async function proveRss(
         }
         await runOnce();
         return `exited 0 with no run reported, the log saying: ${output.split("\n").find((line) => line.includes("run stopped")) ?? ""}`;
+      },
+    );
+
+    await check(
+      "rss: an entry's image becomes its thumbnail once, and the picture kind, which ships off, saves and fetches no picture",
+      async () => {
+        const pictures = await servePictures();
+        try {
+          served.feeds["/thumb.xml"] = {
+            body: `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Thumbnail feed</title>
+  <id>tag:proof.test,2026:thumbnails</id>
+  <updated>2026-09-20T10:00:00Z</updated>
+  <entry>
+    <title>With a cover</title>
+    <id>tag:proof.test,2026:thumbnails:1</id>
+    <link rel="alternate" href="https://proof.test/posts/1"/>
+    <link rel="enclosure" type="image/png" href="${pictures.origin}/cover.png"/>
+    <updated>2026-09-19T09:00:00Z</updated>
+    <content type="html">&lt;p&gt;Text&lt;/p&gt;&lt;img src="${pictures.origin}/inline.png" alt="a"/&gt;</content>
+  </entry>
+</feed>`,
+            etag: '"thumb-1"',
+          };
+          const thumbnails = new ConnectorUnderProof("rss", url, key.key, {
+            rss_feeds: `${served.url}/thumb.xml`,
+            rss_private_hosts: "127.0.0.1",
+            NODE_EXTRA_CA_CERTS: pictures.certificate,
+          });
+          const cover = async (): Promise<Item> => {
+            const found = [...(await rows()).values()].find(
+              (candidate) =>
+                candidate.properties["image_url"] ===
+                `${pictures.origin}/cover.png`,
+            );
+            if (found === undefined) throw new Error("no entry with a cover");
+            return found;
+          };
+          const first = await thumbnails.once();
+          if (first.code !== 0) throw new Error(first.output);
+          const made = (await cover()).properties["thumbnail"];
+          if (typeof made !== "string" || !made.startsWith("data:image/")) {
+            throw new Error(`thumbnail ${String(made)}\n${first.output}`);
+          }
+          const saved = await rowsOf(marfa, "rss.picture", "rss");
+          if (saved.size !== 0 || pictures.asked.join() !== "/cover.png") {
+            throw new Error(
+              `${String(saved.size)} pictures saved, asked for ${pictures.asked.join(", ")}`,
+            );
+          }
+          const before = await rows();
+          const second = await thumbnails.once();
+          if (second.code !== 0) throw new Error(second.output);
+          const after = await rows();
+          const changed = moved(before, after);
+          if (
+            changed.length > 0 ||
+            pictures.asked.length !== 1 ||
+            (await cover()).properties["thumbnail"] !== made
+          ) {
+            throw new Error(
+              `${String(changed.length)} rows moved, asked ${String(pictures.asked.length)} times`,
+            );
+          }
+          return `the entry's thumbnail (${String(made.length)} characters) landed on rss.entry; the picture server was asked once, for the cover alone, no rss.picture was saved, and a second run asked for nothing and moved no row`;
+        } finally {
+          await pictures.close();
+        }
       },
     );
   } finally {

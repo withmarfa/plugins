@@ -1,5 +1,6 @@
 import { defineConnector, type TypeDefinition } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
+import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
   entryFields,
   feedList,
@@ -29,19 +30,15 @@ import { readDocument, TooBig } from "./parse.js";
 import {
   attachedTo,
   carrying,
-  entryTypeWithManifest,
+  keptBy,
+  wrote,
   manifestField,
-  manifestsHeld,
   pictureKind,
-  picturesSetting,
-  picturesSettings,
+  pictureTypeId,
   savePictures,
-  type Manifest,
-  type PicturesSetting,
 } from "./pictures.js";
 import rssEntry from "./rss.entry.json" with { type: "json" };
-
-type Settings = Readonly<Record<string, string | undefined>>;
+import { makeThumbnails } from "./thumbnails.js";
 
 interface FeedState {
   validators?: Validators;
@@ -79,6 +76,8 @@ interface FeedState {
  *  owner's edit, so this holds a long history of them. */
 const maxDeparted = 100;
 
+const thumbnailField = "thumbnail";
+
 function refusal(error: unknown): string | undefined {
   if (error instanceof TooLarge) {
     return `is larger than ${String(maxFeedBytes / 1024 / 1024)} MiB, so it is skipped`;
@@ -106,28 +105,9 @@ function refusal(error: unknown): string | undefined {
   return undefined;
 }
 
-/** The settings that give the connector its widest shape: pictures saved, so
- *  it declares the picture type, its connection and the manifest field, which
- *  the plugin's folder holds whatever a process is set to. */
-export const widest: Settings = { rss_pictures: "save" };
-
-// A run that saves no pictures declares no picture type, connection or
-// manifest field, so it writes and puts back nothing of them; its key holds
-// them all the same, as its host mints it for the widest shape. A value
-// checkEnv refuses is read as the default here; the run stops before any feed
-// is read.
-function savingOf(settings: Settings): PicturesSetting {
-  try {
-    return picturesSetting(settings["rss_pictures"]);
-  } catch {
-    return "addresses";
-  }
-}
-
 /** The connector for the settings a run reads, which the kit builds again at
  *  the start of each run. */
-export function connector(settings: Settings) {
-  const savesPictures = savingOf(settings) !== "addresses";
+export function connector() {
   return defineConnector({
     name: "rss",
     title: "RSS",
@@ -144,18 +124,15 @@ export function connector(settings: Settings) {
         direction: "in",
         // Imported JSON widens every string, so its field types read as
         // `string` here; the check on start holds the file to the server's.
-        type: savesPictures
-          ? entryTypeWithManifest()
-          : (rssEntry as TypeDefinition),
-        fields: savesPictures ? [...entryFields, manifestField] : entryFields,
-        ...(savesPictures && {
-          readOnly: [manifestField],
-          derived: [manifestField],
-        }),
+        type: rssEntry as TypeDefinition,
+        // The thumbnail is the core bookmark's own, which the entry inherits.
+        fields: [...entryFields, manifestField, thumbnailField],
+        readOnly: [manifestField, thumbnailField],
+        derived: [manifestField, thumbnailField],
       },
-      ...(savesPictures ? [pictureKind] : []),
+      pictureKind,
     ],
-    ...(savesPictures && { connections: [attachedTo] }),
+    connections: [attachedTo],
     settings: [
       {
         name: "rss_feeds",
@@ -166,28 +143,19 @@ export function connector(settings: Settings) {
         required: true,
       },
       { name: "rss_private_hosts", label: "Private hosts", kind: "text" },
-      {
-        name: "rss_pictures",
-        label: "Pictures",
-        kind: "choice",
-        choices: [...picturesSettings],
-        default: "addresses",
-      },
     ],
     checkEnv(env) {
       feedList(env.rss_feeds);
       privateHosts(env.rss_private_hosts);
-      picturesSetting(env.rss_pictures);
     },
     async run(context) {
       const { env, signal, state, log, forScope } = context;
-      const setting = picturesSetting(env.rss_pictures);
       const feeds = feedList(env.rss_feeds);
       const allowed = privateHosts(env.rss_private_hosts);
       // A write of an entry clears a property it leaves out, so each carries
-      // the manifest its row holds.
-      const manifests: ReadonlyMap<string, Manifest> =
-        setting === "addresses" ? new Map() : await manifestsHeld(context);
+      // the manifest and the thumbnail its row holds.
+      const rows = await keptBy(context);
+      const thumbnails = context.written(rssEntry.id).includes(thumbnailField);
       const known = (state.get("feeds") ?? {}) as Record<string, FeedState>;
       const configured = new Set(feeds.map((feed) => feed.key));
       const claimed = new Set<string>();
@@ -474,21 +442,21 @@ export function connector(settings: Settings) {
         // Each feed is a scope of its own, so its reading progress is saved
         // once its entries are acknowledged and a refused entry in one feed
         // holds back that feed alone.
-        await forScope(feed.key).upsert(
-          rssEntry.id,
-          carrying(
-            was.length === 0
-              ? parsed.entries
-              : parsed.entries.map((entry) => {
-                  const id = entry.source_id.slice(feed.key.length);
-                  return {
-                    ...entry,
-                    movedFrom: was.map((key) => `${key}${id}`),
-                  };
-                }),
-            manifests,
-          ),
+        const written = carrying(
+          was.length === 0
+            ? parsed.entries
+            : parsed.entries.map((entry) => {
+                const id = entry.source_id.slice(feed.key.length);
+                return {
+                  ...entry,
+                  movedFrom: was.map((key) => `${key}${id}`),
+                };
+              }),
+          rows,
+          thumbnails,
         );
+        await forScope(feed.key).upsert(rssEntry.id, written);
+        wrote(rows, written);
         const progress = await checkpointed(feed, id, now);
         if (!progress.committed) {
           kept[feed.key] = carried;
@@ -507,12 +475,30 @@ export function connector(settings: Settings) {
         );
       }
       state.set("feeds", { ...kept, ...Object.fromEntries(departed) });
-      if (setting === "addresses") return;
+      if (thumbnails) {
+        // A thumbnail that cannot be made leaves the entry without one, and
+        // is no condition: the entry is what it was.
+        try {
+          const done = await makeThumbnails(context, {
+            privateHosts: allowed,
+            rows,
+            refusals: (state.get("thumbnail_refusals") ??
+              {}) as ThumbnailRefusals,
+          });
+          state.set("thumbnail_refusals", done.refusals);
+          log.info(
+            `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
+          );
+        } catch (error) {
+          if (signal.aborted) throw error;
+          log.info(`thumbnails: not made this run: ${failureOf(error)}`);
+        }
+      }
+      if (context.written(pictureTypeId).length === 0) return;
       // The pictures are the last of the run, and a failure in them leaves the
       // feeds' progress as it is: the entries are read again only as they change.
       try {
         const done = await savePictures(context, {
-          setting,
           privateHosts: allowed,
         });
         log.info(

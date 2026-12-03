@@ -194,8 +194,9 @@ export interface Vendor {
   kindFields?: string[];
   /** The rows of a second two-way kind, `note`, of `noteType`. */
   notes?: Entry[];
-  /** Whether the kind carries the vendor's tags and favorite. */
-  tagKind?: { tags?: boolean; favorite?: boolean };
+  /** Whether the kind carries the vendor's tags and favorite, and whether it
+   *  ships on. */
+  tagKind?: { tags?: boolean; favorite?: boolean; enabled?: boolean };
   /** The two-way kind's direction, `both` when unset. */
   direction?: "in" | "out" | "both";
   /** The two-way connector's read in place of its upsert of `entries`. */

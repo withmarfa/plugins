@@ -76,6 +76,9 @@ function task(id: string, overrides: Partial<TodoistItem> = {}): TodoistItem {
   };
 }
 
+/** What a run writes of a task: its fields and the tags the mapping carries. */
+const written = [...taskFields, "@tags"];
+
 const inbox: TodoistProject = { id: "p1", name: "Inbox", inbox_project: true };
 
 let marfa: ScriptedServer;
@@ -245,9 +248,9 @@ describe("the mapping", () => {
         project_id: "p1",
         section_id: "s1",
         parent_id: "p0",
-        labels: ["Food"],
         child_order: 1,
       },
+      tags: ["Food"],
       occurred_at: "2026-09-01T10:00:00.000000Z",
       changed_at: "2026-09-02T08:31:00.000Z",
     });
@@ -368,7 +371,9 @@ describe("the mapping", () => {
     const odd = task("a", { labels: null, due: { date: null } });
     const { properties } = entryOf("1", "UTC", odd);
     expect(properties["title"]).toBe("Task a");
-    expect(properties["labels"]).toBeUndefined();
+    expect(properties).not.toHaveProperty("labels");
+    // A task Todoist sends no list of labels for leaves the row's tags alone.
+    expect(entryOf("1", "UTC", odd)).not.toHaveProperty("tags");
     expect(properties["due_at"]).toBeUndefined();
   });
 
@@ -429,8 +434,8 @@ describe("the mapping", () => {
     }
   });
 
-  it("clears what Todoist leaves empty", () => {
-    const set = entryOf(
+  it("clears what Todoist leaves empty, and says a task with no labels holds no tags", () => {
+    const labelled = entryOf(
       "1",
       "UTC",
       task("a", {
@@ -439,15 +444,12 @@ describe("the mapping", () => {
         due: { date: "2026-09-30" },
         section_id: "s",
       }),
-    ).properties;
+    );
+    const set = labelled.properties;
+    expect(labelled.tags).toEqual(["L"]);
+    expect(entryOf("1", "UTC", task("a")).tags).toEqual([]);
     const { properties } = entryOf("1", "UTC", task("a"));
-    for (const field of [
-      "description",
-      "labels",
-      "due_at",
-      "precision",
-      "section_id",
-    ]) {
+    for (const field of ["description", "due_at", "precision", "section_id"]) {
       expect(set[field]).toBeDefined();
       expect(properties[field]).toBeUndefined();
     }
@@ -599,7 +601,7 @@ describe("the connector, run as a process", () => {
       timezone: "Europe/London",
       projects: ["p1"],
       sync_token: "t1",
-      read_shape: readShape(taskFields),
+      read_shape: readShape(written),
     });
   });
 
@@ -650,7 +652,7 @@ describe("the connector, run as a process", () => {
       timezone: "Europe/London",
       projects: ["p1"],
       sync_token: "t2",
-      read_shape: readShape(taskFields),
+      read_shape: readShape(written),
     });
   });
 
@@ -703,7 +705,7 @@ describe("the connector, run as a process", () => {
       account: "2671355",
       projects: ["p1"],
       sync_token: "t1",
-      read_shape: readShape(taskFields),
+      read_shape: readShape(written),
     });
   });
 
@@ -730,7 +732,7 @@ describe("the connector, run as a process", () => {
       timezone: "Europe/London",
       projects: ["p1"],
       sync_token: "t1",
-      read_shape: readShape(taskFields),
+      read_shape: readShape(written),
     });
   });
 
@@ -947,7 +949,7 @@ describe("the connector, run as a process", () => {
     expect(
       marfa.row("2671355:a").properties["recurrence_text"],
     ).toBeUndefined();
-    const shape = readShape(taskFields);
+    const shape = readShape(written);
     expect(state()["read_shape"]).toBe(shape);
     // As a connector that read fewer fields left it: the state names no
     // shape, or another one.
@@ -1041,7 +1043,7 @@ describe("the connector, run as a process", () => {
       "every day at 2pm",
     );
     expect(state()["read_shape"]).not.toBe(narrowed);
-    expect(state()["read_shape"]).toBe(readShape(taskFields));
+    expect(state()["read_shape"]).toBe(readShape(written));
 
     // One full sync only.
     expect((await once()).code).toBe(0);

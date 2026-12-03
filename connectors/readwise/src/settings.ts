@@ -51,13 +51,6 @@ export const settings = [
     default: false,
   },
   {
-    name: "readwise_reader_pictures",
-    label: "Reader pictures",
-    kind: "choice",
-    choices: ["addresses", "save"],
-    default: "addresses",
-  },
-  {
     name: "readwise_reader_inbound_only",
     label: "Never send edits to Reader",
     kind: "boolean",
