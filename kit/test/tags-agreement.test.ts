@@ -1,0 +1,370 @@
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { Change, Entry } from "../src/define.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+type Tagged = Entry & { tags: string[]; favorite: boolean };
+
+/** A vendor holding the bookmarks named, that applies each tag change it is
+ *  sent to its own list, as a connector must. */
+function bookmarks(
+  start: Record<string, string[]>,
+  declared: Vendor["tagKind"] = { tags: true, favorite: true },
+): Vendor & { things: Map<string, Tagged> } {
+  const things = new Map<string, Tagged>(
+    Object.entries(start).map(([id, tags]) => [
+      id,
+      {
+        source_id: id,
+        properties: { title: `Thing ${id}`, vendor_id: `v-${id}` },
+        tags,
+        favorite: false,
+      },
+    ]),
+  );
+  const held = Object.assign(vendor([...things.values()]), {
+    things,
+    tagKind: declared,
+  });
+  held.answer = (change: Change) => {
+    const thing = things.get(change.item.source_id ?? "");
+    if (thing === undefined) return undefined;
+    if (change.tags !== undefined) {
+      thing.tags = [
+        ...thing.tags.filter((tag) => !change.tags?.removed.includes(tag)),
+        ...change.tags.added.filter((tag) => !thing.tags.includes(tag)),
+      ];
+    }
+    if (change.favorite !== undefined) thing.favorite = change.favorite;
+    return undefined;
+  };
+  return held;
+}
+
+function thing(held: { things: Map<string, Tagged> }, id: string): Tagged {
+  const found = held.things.get(id);
+  if (found === undefined) throw new Error(`no thing ${id}`);
+  return found;
+}
+
+function tagsOf(id: string): string[] {
+  return [...(harness.server.tags.get(id) ?? [])].sort();
+}
+
+function tagChanges(held: Vendor): Change[] {
+  return held.changes.filter(
+    (change) => change.tags !== undefined || change.favorite !== undefined,
+  );
+}
+
+function raised(prefix: string): string[] {
+  return Object.entries(harness.problems())
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([, message]) => message);
+}
+
+/** The route the kit keeps agreements through. */
+function agreementRoute(): string {
+  const write = harness.server.requests.find(
+    (request) =>
+      request.path.endsWith("/agreements") && request.method !== "GET",
+  );
+  if (write === undefined) throw new Error("no agreement was written");
+  return `${write.method} ${write.path}`;
+}
+
+/** Stops the run at its next agreement write once Marfa's tags have been
+ *  written, as a stop between the two would. */
+function stopAfterTagWrite(): void {
+  const before = harness.server.tagWrites;
+  harness.server.refuseWhere(
+    agreementRoute(),
+    () => harness.server.tagWrites > before,
+    503,
+    "unavailable",
+  );
+}
+
+/** Stops the run at its next agreement write once the vendor has been
+ *  sent a change, as a stop between the two would. */
+function stopAfterChange(held: Vendor): void {
+  const before = held.changes.length;
+  harness.server.refuseWhere(
+    agreementRoute(),
+    () => held.changes.length > before,
+    503,
+    "unavailable",
+  );
+}
+
+it("records as agreed no tag the vendor's answer holds that Marfa does not", async () => {
+  const held = bookmarks({ one: ["a"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  // Marfa adds "m"; the vendor's answer holds a tag of its own, "s", that
+  // Marfa never had.
+  harness.server.setTags(row.id, ["a", "m"]);
+  held.answer = (change) => {
+    if (change.tags === undefined) return undefined;
+    const answered = thing(held, "one");
+    answered.tags = ["a", "m", "s"];
+    return { ...answered, tags: [...answered.tags] };
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  held.answer = () => undefined;
+
+  // The vendor's next entry still holds "s": it reaches Marfa and is never
+  // removed at the vendor.
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "m", "s"]);
+  expect(thing(held, "one").tags.sort()).toEqual(["a", "m", "s"]);
+  expect(
+    tagChanges(held).flatMap((change) => change.tags?.removed ?? []),
+  ).toEqual([]);
+});
+
+it("records as agreed no favorite Marfa had no room for, and never unfavorites it at the vendor", async () => {
+  const many = Array.from({ length: 100 }, (_, at) => `t${String(at)}`);
+  const held = bookmarks({ one: many });
+  thing(held, "one").favorite = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(harness.server.tags.get(row.id)).toHaveLength(100);
+  expect(harness.server.tags.get(row.id)).not.toContain("favorite");
+
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(
+    tagChanges(held).filter((change) => change.favorite === false),
+  ).toEqual([]);
+  expect(thing(held, "one").favorite).toBe(true);
+});
+
+it("starts from a union when tags are turned off and on again, removing no Marfa tag", async () => {
+  const held = bookmarks({ one: ["old", "keep"] }, { tags: true });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["keep", "old"]);
+
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { tags: "none" } },
+    rewrites: [],
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  thing(held, "one").tags = ["keep"];
+  expect(await harness.twoWay(held)).toBe(0);
+
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["keep", "old"]);
+  // The union goes both ways: the vendor takes Marfa's tag again.
+  expect(thing(held, "one").tags.sort()).toEqual(["keep", "old"]);
+});
+
+it("keeps a tag re-added in Marfa after a stop between the vendor's removal landing and the agreement", async () => {
+  const held = bookmarks({ one: ["a", "x"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  // The vendor drops the agreed "x"; Marfa's removal lands; the run stops
+  // before the agreement is kept.
+  thing(held, "one").tags = ["a"];
+  stopAfterTagWrite();
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  expect(tagsOf(row.id)).toEqual(["a"]);
+
+  // The person adds "x" again in Marfa.
+  harness.server.setTags(row.id, ["a", "x"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "x"]);
+  expect(thing(held, "one").tags.sort()).toEqual(["a", "x"]);
+  expect(tagChanges(held).at(-1)?.tags).toEqual({ added: ["x"], removed: [] });
+});
+
+it("keeps a tag re-added in Marfa after a stop between Marfa's removal reaching the vendor and the agreement", async () => {
+  const held = bookmarks({ one: ["a", "y"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  // Marfa drops the agreed "y"; the vendor takes the removal; the run stops
+  // before the agreement is kept.
+  harness.server.setTags(row.id, ["a"]);
+  stopAfterChange(held);
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  expect(thing(held, "one").tags).toEqual(["a"]);
+
+  harness.server.setTags(row.id, ["a", "y"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "y"]);
+  expect(thing(held, "one").tags.sort()).toEqual(["a", "y"]);
+});
+
+it("lands a checkpointed page's tags though a later page fails", async () => {
+  const held = bookmarks({ one: ["a", "b"], two: ["c"] });
+  held.twoWayRead = async (context) => {
+    const scope = context.forScope("pages");
+    if (scope.state.get("page") === undefined) {
+      await scope.upsert(linkedType.id, [thing(held, "one")]);
+      expect(await scope.state.checkpoint("page", 1)).toEqual({
+        committed: true,
+      });
+      throw new Error("the second page failed");
+    }
+    await scope.upsert(linkedType.id, [thing(held, "two")]);
+  };
+  expect(await harness.twoWay(held)).not.toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(harness.server.row("one").id)).toEqual(["a", "b"]);
+  expect(tagsOf(harness.server.row("two").id)).toEqual(["c"]);
+});
+
+it("merges again on a later run, with no new entry, tags Marfa kept changing", async () => {
+  const held = bookmarks({ one: ["a"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  thing(held, "one").tags = ["a", "v"];
+  let writes = 0;
+  const meddle = (id: string): void => {
+    writes += 1;
+    harness.server.tags.set(id, ["a", `other${String(writes)}`]);
+    harness.server.beforeTagWrite = meddle;
+  };
+  harness.server.beforeTagWrite = meddle;
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.beforeTagWrite = undefined;
+  expect(raised("tags-stale:")).toHaveLength(1);
+  expect(tagsOf(row.id)).not.toContain("v");
+
+  // A reader that sends only what changed sends nothing now.
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toContain("v");
+  expect(raised("tags-stale:")).toEqual([]);
+});
+
+it("sends again on a later run, with no new entry, a tag change the vendor could not be reached for", async () => {
+  const held = bookmarks({ one: ["a"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  harness.server.setTags(row.id, ["a", "m"]);
+  held.unreachable = new Set([row.id]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toEqual(["a"]);
+
+  held.unreachable = undefined;
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags.sort()).toEqual(["a", "m"]);
+});
+
+it("carries a Marfa-only edit however many agreed tags the row holds", async () => {
+  const long = Array.from(
+    { length: 60 },
+    (_, at) => `${String(at).padStart(3, "0")}${"t".repeat(100)}`,
+  );
+  const held = bookmarks({ one: long });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(harness.server.tags.get(row.id)).toHaveLength(60);
+
+  const [dropped, ...rest] = long;
+  harness.server.setTags(row.id, [...rest, "m"]);
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held).at(-1)?.tags).toEqual({
+    added: ["m"],
+    removed: [dropped],
+  });
+  expect(thing(held, "one").tags.sort()).toEqual([...rest, "m"].sort());
+});
+
+it("sends no tag or favorite for a kind that moves only in", async () => {
+  const held = bookmarks({ one: ["a"] });
+  held.direction = "in";
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  harness.server.setTags(row.id, ["a", "m", "favorite"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held)).toEqual([]);
+  expect(tagsOf(row.id)).toEqual(["a", "favorite", "m"]);
+});
+
+it("lands an entry's tags when it leaves out the favorite, and its favorite when it leaves out the tags", async () => {
+  const held = bookmarks({ one: [] });
+  const one = thing(held, "one");
+  held.entries = [
+    {
+      source_id: one.source_id,
+      properties: one.properties,
+      tags: ["a", "b"],
+    },
+  ];
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["a", "b"]);
+
+  harness.server.setTags(row.id, ["a", "b", "mine"]);
+  held.entries = [
+    { source_id: one.source_id, properties: one.properties, favorite: true },
+  ];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "b", "favorite", "mine"]);
+});
+
+it("keeps every tag past Marfa's hundred in original_values", async () => {
+  const many = Array.from({ length: 103 }, (_, at) => `t${String(at)}`);
+  const held = bookmarks({ one: many });
+  held.kindType = {
+    ...linkedType,
+    fields: { ...linkedType.fields, original_values: { type: "object" } },
+  };
+  held.kindFields = [...testFields, "original_values"];
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const landed = harness.server.tags.get(row.id) ?? [];
+  expect(landed).toHaveLength(100);
+  const kept = (row.properties["original_values"] as { tags?: string[] }).tags;
+  expect([...(kept ?? [])].sort()).toEqual(
+    many.filter((tag) => !landed.includes(tag)).sort(),
+  );
+});
+
+it("reads no item singly for its tags on a full read that changed nothing", async () => {
+  const held = bookmarks(
+    Object.fromEntries(
+      Array.from({ length: 40 }, (_, at) => [`r${String(at)}`, ["a", "b"]]),
+    ),
+  );
+  expect(await harness.twoWay(held)).toBe(0);
+  const singly = (): number =>
+    harness.server.requests.filter(
+      (request) =>
+        request.method === "GET" && /^\/items\/[^/]+$/u.test(request.path),
+    ).length;
+  for (let run = 0; run < 2; run += 1) {
+    const before = singly();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(singly() - before).toBe(0);
+  }
+  expect(tagChanges(held)).toEqual([]);
+});

@@ -396,12 +396,14 @@ await context.upsert(type, [
 ```
 
 - **Where they land** is the owner's choice in the mapping. With `tags: "marfa"` they are the row's Marfa tags, with `"none"` they are kept nowhere, and with `{"field": <field>}` they are that field of the target type, a list of text. With `favorite: true` the vendor's favorite is Marfa's `favorite` tag.
-- **Tag by tag.** The kit keeps, with each row's agreement, the tags both sides last agreed on, and merges each side's changes since: a tag added on either side is kept, and a tag removed on one side is removed from the other only where the other still holds it as agreed. A row's first agreement, and the first after the owner changes the choice, is a union that removes nothing. The favorite follows the same rule.
+- **Tag by tag.** The kit keeps, with each row's agreement, the tags both sides last agreed on, and merges each side's changes since: a tag added on either side is kept, and a tag removed on one side is removed from the other only where the other still holds it as agreed. A tag is agreed only once both sides hold it, so a tag that one side has never held is never removed from the other. The favorite follows the same rule.
+- **A fresh start.** A row's first agreement is a union that removes nothing. So is the first after the owner changes the mapping in any way, including turning tags off and on again, because an agreement made under one mapping says nothing about what both sides held under another.
+- **`tags` and `favorite` are separate.** An entry that leaves out `tags` or `favorite` leaves that side of the row as it is, and the other is still taken. An empty list is the vendor holding no tags.
 - **Every Marfa write** is `PUT /items/{id}/tags` with `read_tags`, the tags the kit read. When another writer changed them first, the kit reads and merges again, up to three times, and otherwise leaves them for the next run with a condition. A tag-only write moves no field and no version.
-- **What stays out of Marfa.** A vendor tag named `favorite` or `conflicted-copy`, which Marfa keeps for itself, or one Marfa refuses (blank, `.`, `..` or over 128 characters), stays at the vendor only, and a condition names it. So do the vendor's tags past Marfa's 100 on an item. Where the kind's fields list `original_values`, those tags are kept there, under `tags`. The kit never removes one of them at the vendor.
-- **An entry that leaves out `tags` or `favorite`** leaves that side of the row as it is. An empty list is the vendor holding no tags.
-- **Read only.** Where the kind's changes are not carried back, every tag the vendor holds stays in Marfa, a tag a person added in Marfa stays, and a vendor tag a person removed in Marfa comes back.
-- **A run that stops** between Marfa's write and keeping the agreement loses and doubles nothing: the next run merges against the agreement kept before, and the merge of what it wrote is what it wrote.
+- **What stays out of Marfa.** A vendor tag named `favorite` or `conflicted-copy`, which Marfa keeps for itself, or one Marfa refuses (blank, `.`, `..` or over 128 characters), stays at the vendor only, and a condition names it. So do the vendor's tags past the first 100 in the entry's order, and the vendor's favorite on an item that already holds Marfa's 100. Where the kind's fields list `original_values`, the tags that stay at the vendor are kept there, under `tags`. The kit never removes one of them at the vendor.
+- **Read only.** Where the kind's changes are not carried back, every tag the vendor holds stays in Marfa, a tag a person added in Marfa stays, and a vendor tag a person removed in Marfa comes back. A kind whose `direction` is `in` is read only for its tags and favorite, whatever `onChange` and `carries` say.
+- **Nothing is lost on the way.** Before either side loses an agreed tag, the kit keeps the agreement without it, so a run that stops after the removal never removes the tag again from a side that took it back. While one side has yet to take what the other holds, the agreement keeps what the vendor last said and marks the row as waiting, so a later run settles it even when the vendor sends nothing new: after a checkpoint and a failed page, after a stale write, and after an `Unreachable` change.
+- **Reads.** A run reads the tags of the rows it settles 100 at a time, with `POST /items/bulk-get`, and reads a row on its own only after a stale write. A row that changed on neither side since the last run is not written.
 
 ### Carrying tags to the vendor
 
@@ -417,16 +419,19 @@ Where the kind is carried back, a tag or favorite changed in Marfa reaches `onCh
 | Key                        | Raised when                                                                                       |
 | -------------------------- | ------------------------------------------------------------------------------------------------- |
 | `tags-vendor:<id>`         | The vendor holds a tag Marfa does not take as a tag.                                              |
-| `tags-cap:<id>`            | The vendor's tags would take the item past Marfa's 100.                                           |
+| `tags-cap:<id>`            | The vendor's tags, or its favorite, would take the item past Marfa's 100.                         |
 | `tags-stale:<id>`          | The tags changed in Marfa every time the kit merged them.                                         |
 | `tags-refused:<id>`        | Marfa refused the tags or the field that holds them.                                              |
 | `tags-field:<id>`          | The field the mapping names does not hold a list of text, so the row's tags are left as they are. |
 | `tags-change-refused:<id>` | `onChange` refused or declined a change of tags.                                                  |
 | `tags-untaken:<id>`        | The vendor's answer shows it did not take a tag or favorite it was sent.                          |
+| `tags-waiting:<id>`        | A tag removed in Marfa waits for the vendor's next entry for the row before it is removed there.  |
+| `tags-unkept:<id>`         | The row's agreement cannot hold what the vendor said, so the row waits for its next entry.        |
 
 ### Limits
 
-- The kit keeps a row's agreed tags as text while they take at most 4 KiB, and past that only as short marks. For such a row, a tag changed in Marfa waits for the vendor's next entry for it.
+- The kit keeps a row's agreed tags as text while the row's agreement fits the instance's 16 KiB, and past that only as short marks. For such a row, a tag removed in Marfa waits for the vendor's next entry for it, with `tags-waiting`.
+- A preview shows the tags that would land: the first 100 in the entry's order, with the favorite only where there is room for it.
 - A row made in Marfa takes part from the vendor's first entry for it.
 
 ## Receiving webhooks

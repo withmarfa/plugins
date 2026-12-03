@@ -194,6 +194,10 @@ export interface Vendor {
   notes?: Entry[];
   /** Whether the kind carries the vendor's tags and favorite. */
   tagKind?: { tags?: boolean; favorite?: boolean };
+  /** The two-way kind's direction, `both` when unset. */
+  direction?: "in" | "out" | "both";
+  /** The two-way connector's read in place of its upsert of `entries`. */
+  twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
   /** Per-row field policy, including first-agreement and observe. */
   policy?: (
     item: Item | undefined,
@@ -264,6 +268,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
+        ...(held.direction !== undefined && { direction: held.direction }),
         ...held.tagKind,
       },
       ...(held.notes === undefined
@@ -284,6 +289,7 @@ export function twoWayConnector(held: Vendor) {
         context.log.unreached(selectors);
       if (held.fail !== undefined) throw held.fail;
       if (held.token !== undefined) context.state.set("token", held.token);
+      if (held.twoWayRead !== undefined) return held.twoWayRead(context);
       await context.upsert(testType.id, held.entries);
       if (held.notes !== undefined)
         await context.upsert(noteType.id, held.notes);

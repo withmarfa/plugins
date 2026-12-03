@@ -2417,6 +2417,26 @@ export class ScriptedServer {
       send(200, this.bulk(input));
       return;
     }
+    if (method === "POST" && url.pathname === "/items/bulk-get") {
+      const ids = Array.isArray(input["ids"]) ? input["ids"] : [];
+      if (ids.length > 100) {
+        refuse(400, "validation_error", "at most 100 ids");
+        return;
+      }
+      const found = [...new Set(ids.map(String))].flatMap((id) => {
+        const row = this.rows.find((candidate) => candidate.id === id);
+        return row === undefined || row.state === "trashed" ? [] : [row];
+      });
+      const include = Array.isArray(input["include"]) ? input["include"] : [];
+      send(200, {
+        data: found.map((row) => this.wire(row)),
+        ...(include.includes("metadata") && {
+          metadata: found.map((row) => this.metadata(row)),
+        }),
+      });
+      this.afterRead?.(request);
+      return;
+    }
     const id = parts[1];
     if (parts[0] === "items" && id !== undefined) {
       const row = this.rows.find((candidate) => candidate.id === id);

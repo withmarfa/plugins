@@ -43,6 +43,9 @@ export type RowBatchResult = components["schemas"]["RowBatchResult"];
 /** Edges one bulk request carries, well inside the door's 5000. */
 const edgePage = 1000;
 
+/** The server's cap on the ids one bulk read names. */
+const bulkGetIds = 100;
+
 /** The server's cap on the keys one lookup names. */
 const lookupCap = 500;
 
@@ -1346,6 +1349,37 @@ export class Marfa {
       raw: data.item,
       tags: data.metadata.tags,
     };
+  }
+
+  /** `tagged` for many rows, 100 to a request. A row in the bin or purged
+   *  is left out. */
+  async taggedMany(
+    ids: readonly string[],
+  ): Promise<Map<string, { item: Item; raw: Item; tags: string[] }>> {
+    const found = new Map<string, { item: Item; raw: Item; tags: string[] }>();
+    for (let at = 0; at < ids.length; at += bulkGetIds) {
+      const { data, error, response } = await this.client.POST(
+        "/items/bulk-get",
+        {
+          body: {
+            ids: ids.slice(at, at + bulkGetIds),
+            include: ["metadata"],
+          },
+        },
+      );
+      if (data === undefined) throw refusal(response, error);
+      const metadata = data.metadata ?? [];
+      if (metadata.length !== data.data.length)
+        throw new Error("a bulk read answered without each item's metadata");
+      data.data.forEach((raw, at) => {
+        found.set(raw.id, {
+          item: this.seen(raw),
+          raw,
+          tags: metadata[at]?.tags ?? [],
+        });
+      });
+    }
+    return found;
   }
 
   /** Replaces a row's tags only while it holds `read`. */

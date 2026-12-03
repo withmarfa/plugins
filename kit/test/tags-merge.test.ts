@@ -103,15 +103,19 @@ describe("refusalOf", () => {
 
 describe("tagChoiceOf", () => {
   it("takes the defaults where the mapping says nothing", () => {
-    expect(tagChoiceOf({ tags: true, favorite: true }, undefined)).toEqual({
+    expect(tagChoiceOf({ tags: true, favorite: true }, undefined, 0)).toEqual({
       tags: "marfa",
       favorite: true,
+      sends: true,
+      version: 0,
     });
-    expect(tagChoiceOf({ tags: true }, {})).toEqual({
+    expect(tagChoiceOf({ tags: true }, {}, 3)).toEqual({
       tags: "marfa",
       favorite: false,
+      sends: true,
+      version: 3,
     });
-    expect(tagChoiceOf({}, { tags: "marfa" })).toBeUndefined();
+    expect(tagChoiceOf({}, { tags: "marfa" }, 0)).toBeUndefined();
   });
 
   it("follows the owner's choice", () => {
@@ -119,11 +123,12 @@ describe("tagChoiceOf", () => {
       tagChoiceOf(
         { tags: true, favorite: true },
         { tags: { field: "labels" } },
+        1,
       ),
-    ).toEqual({ tags: { field: "labels" }, favorite: true });
+    ).toMatchObject({ tags: { field: "labels" }, favorite: true });
     expect(
-      tagChoiceOf({ tags: true, favorite: true }, { tags: "none" }),
-    ).toEqual({ tags: "none", favorite: true });
+      tagChoiceOf({ tags: true, favorite: true }, { tags: "none" }, 1),
+    ).toMatchObject({ tags: "none", favorite: true });
     expect(
       tagChoiceOf(
         { tags: true, favorite: true },
@@ -131,33 +136,63 @@ describe("tagChoiceOf", () => {
           tags: "none",
           favorite: false,
         },
+        1,
       ),
     ).toBeUndefined();
   });
 
-  it("marks each choice apart, for the union a change starts from", () => {
+  it("sends nothing for a kind that moves only in", () => {
+    expect(
+      tagChoiceOf({ tags: true, direction: "in" }, undefined, 0)?.sends,
+    ).toBe(false);
+    expect(
+      tagChoiceOf({ tags: true, direction: "out" }, undefined, 0)?.sends,
+    ).toBe(true);
+  });
+
+  it("marks each choice and mapping version apart, for the union a change starts from", () => {
     const marks = new Set(
       [
-        { tags: "marfa", favorite: true },
-        { tags: "marfa", favorite: false },
-        { tags: { field: "labels" }, favorite: true },
-        { tags: "none", favorite: true },
-      ].map((choice) => epochOf(choice as Parameters<typeof epochOf>[0])),
+        { tags: "marfa", favorite: true, version: 0 },
+        { tags: "marfa", favorite: false, version: 0 },
+        { tags: { field: "labels" }, favorite: true, version: 0 },
+        { tags: "none", favorite: true, version: 0 },
+        { tags: "marfa", favorite: true, version: 1 },
+      ].map((choice) =>
+        epochOf({ ...choice, sends: true } as Parameters<typeof epochOf>[0]),
+      ),
     );
-    expect(marks.size).toBe(4);
-    expect(writtenMarks({ tags: { field: "labels" }, favorite: true })).toEqual(
-      ["@tags:labels", "@favorite"],
-    );
-    expect(writtenMarks({ tags: "none", favorite: false })).toEqual([]);
+    expect(marks.size).toBe(5);
+    expect(
+      writtenMarks({
+        tags: { field: "labels" },
+        favorite: true,
+        sends: true,
+        version: 0,
+      }),
+    ).toEqual(["@tags:labels", "@favorite"]);
+    expect(
+      writtenMarks({ tags: "none", favorite: false, sends: true, version: 0 }),
+    ).toEqual([]);
   });
 });
 
 describe("vendorTagsOf", () => {
-  const choice = { tags: "marfa", favorite: true } as const;
+  const choice = {
+    tags: "marfa",
+    favorite: true,
+    sends: true,
+    version: 0,
+  } as const;
 
-  it("leaves a row's tags alone where the entry says nothing", () => {
-    expect(vendorTagsOf({ favorite: true }, choice)).toBeUndefined();
-    expect(vendorTagsOf({ tags: [] }, choice)).toBeUndefined();
+  it("reads each member the entry gives, and leaves out one it does not", () => {
+    expect(vendorTagsOf({}, choice)).toBeUndefined();
+    expect(vendorTagsOf({ favorite: true }, choice)).toEqual({
+      favorite: true,
+    });
+    const tagsOnly = vendorTagsOf({ tags: ["a"] }, choice);
+    expect(tagsOnly?.favorite).toBeUndefined();
+    expect([...(tagsOnly?.tags?.landable ?? [])]).toEqual(["a"]);
   });
 
   it("keeps out what Marfa refuses, naming why", () => {
@@ -168,8 +203,7 @@ describe("vendorTagsOf", () => {
       },
       choice,
     );
-    expect([...(read?.landable ?? [])]).toEqual(["a"]);
-    expect(read?.all.size).toBe(4);
-    expect([...(read?.refused.keys() ?? [])]).toHaveLength(3);
+    expect([...(read?.tags?.landable ?? [])]).toEqual(["a"]);
+    expect([...(read?.tags?.refused.keys() ?? [])]).toHaveLength(3);
   });
 });

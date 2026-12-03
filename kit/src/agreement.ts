@@ -89,17 +89,21 @@ export interface Agreement {
   tags?: AgreedTags;
 }
 
-/** The tags of a row both sides last agreed, under the mapping's choice
+/** The tags of a row both sides hold, under the mapping, and its version,
  *  that `epoch` marks. */
 export interface AgreedTags {
   epoch: string;
-  /** The tags, while they fit; `marks` otherwise. */
+  /** The tags, while the agreement holds them whole; `marks` otherwise. */
   held?: string[];
   marks?: string[];
   favorite?: boolean;
   /** Marks of changes the vendor did not take, not sent again while they
    *  stand. */
   untaken?: string[];
+  /** What the vendor last said it holds, kept until both sides hold it. */
+  seen?: { tags?: string[]; favorite?: boolean };
+  /** Work on the row's tags waits for a later run. */
+  due?: true;
 }
 
 export function mark(value: unknown): string {
