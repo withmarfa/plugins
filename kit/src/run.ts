@@ -5361,6 +5361,20 @@ export async function runOnce<E extends SettingsDeclaration>(
           if (outcome !== "kept") done.add(id);
         }
       }
+      // A row above waits while its remake or create is unanswered, from
+      // this run or a journaled one, or its own state change is not carried.
+      const aboveWaits = (over: string): boolean => {
+        const outcome = outcomes.get(over);
+        if (outcome !== undefined) return outcome === "waits";
+        if (outbound.has(over)) return true;
+        const agreement = store.get(over);
+        if (agreement === undefined) return false;
+        if (agreement.waiting?.[createKey] !== undefined) return true;
+        return (
+          agreement.waiting?.[stateKey] !== undefined &&
+          (agreement.state !== "active" || agreement.stateBy === "cascade")
+        );
+      };
       if (cascaded.length > 0) {
         const above = await connections.above(cascaded);
         const waiting = new Set(cascaded);
@@ -5372,11 +5386,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           for (const id of ready.length > 0 ? ready : [...waiting]) {
             waiting.delete(id);
-            if (
-              [...(above.get(id) ?? [])].some(
-                (over) => outcomes.get(over) === "waits",
-              )
-            ) {
+            if ([...(above.get(id) ?? [])].some(aboveWaits)) {
               outcomes.set(id, "waits");
               done.add(id);
               continue;

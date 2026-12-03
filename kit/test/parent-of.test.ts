@@ -397,6 +397,48 @@ describe("a trash of the series in Marfa", () => {
     ).toEqual([["updated", made.id]]);
   });
 
+  it("holds a row it took back while the journaled remake of the row above is unanswered", async () => {
+    const held = calendar([series(1), exception(2, 1)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    harness.server.trash(one.id);
+    held.entries = [];
+    await harness.twoWay(held);
+
+    harness.server.restore(one.id);
+    held.journaled = true;
+    held.gone = new Map([
+      [one.id, "again-1"],
+      [two.id, "again-2"],
+    ]);
+    held.unreachable = new Set([one.id]);
+    await harness.twoWay(held);
+    expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([
+      "restored a:1",
+    ]);
+
+    held.remakes = [];
+    await harness.twoWay(held);
+    expect(
+      (held.remakes ?? []).filter(({ change }) => change.item.id === two.id),
+    ).toEqual([]);
+    expect(harness.agreement(two.id)).toMatchObject({ stateBy: "cascade" });
+    expect(harness.server.byId(two.id).properties["vendor_id"]).toBe("v2");
+
+    held.unreachable = undefined;
+    held.remakes = [];
+    await harness.twoWay(held);
+    const offered = (held.remakes ?? []).map(({ change }) => change);
+    expect(kinds(offered)).toEqual(["restored a:1", "restored a:2"]);
+    expect(
+      offered[1]?.connections?.["child-of"]?.added.map(
+        (row) => row.properties["vendor_id"],
+      ),
+    ).toEqual(["again-1"]);
+    expect(harness.server.byId(two.id).properties["vendor_id"]).toBe("again-2");
+  });
+
   it("carries no purge of the exceptions the trash took", async () => {
     const held = calendar([series(1), exception(2, 1)]);
     await harness.twoWay(held);
