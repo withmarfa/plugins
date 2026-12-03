@@ -9,6 +9,7 @@ import {
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
+  thumbnailTurns,
   withHeldThumbnail,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -35,6 +36,9 @@ export interface Thumbnailed {
   left: number;
   /** The refusals to keep for the next run, by the source's `source_id`. */
   refusals: ThumbnailRefusals;
+  /** The `source_id` of the last source given a turn, to keep for the next
+   *  run to start after; the last run's when this one gave none. */
+  cursor?: string;
 }
 
 /** What a source row holds that a write of the source and the thumbnail pass
@@ -205,6 +209,8 @@ export async function makeThumbnails(
     rows: SourceRows;
     /** The refusals kept by the last run. */
     refusals: Readonly<ThumbnailRefusals>;
+    /** The cursor kept by the last run, if any. */
+    cursor?: unknown;
     /** The clock the pass is timed by, in milliseconds; for tests. */
     now?: () => number;
     /** The thumbnail step; for tests. */
@@ -215,12 +221,18 @@ export async function makeThumbnails(
   const started = now();
   const refusals: ThumbnailRefusals = { ...options.refusals };
   const result: Thumbnailed = { made: 0, refused: 0, left: 0, refusals };
+  if (typeof options.cursor === "string") result.cursor = options.cursor;
   const seen = new Set<string>();
   let attempted = 0;
   // Each row is held under two keys.
-  for (const row of new Set(options.rows.values())) {
-    const { id, image } = row;
-    if (image === undefined) continue;
+  const byId = new Map<string, SourceRow>();
+  for (const row of options.rows.values()) byId.set(row.id, row);
+  // Each run starts after the source the last one ended on, so sources behind
+  // many that are refused still have their turn.
+  for (const id of thumbnailTurns(byId.keys(), options.cursor)) {
+    const row = byId.get(id);
+    if (row?.image === undefined) continue;
+    const { image } = row;
     const held = {
       image,
       ...(row.thumbnail !== undefined && { thumbnail: row.thumbnail }),
@@ -240,6 +252,7 @@ export async function makeThumbnails(
       continue;
     }
     attempted += 1;
+    result.cursor = id;
     context.signal.throwIfAborted();
     const got = await rowThumbnail(id, image, {
       held,

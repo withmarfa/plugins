@@ -484,8 +484,11 @@ export function connector() {
             rows,
             refusals: (state.get("thumbnail_refusals") ??
               {}) as ThumbnailRefusals,
+            cursor: state.get("thumbnail_cursor"),
           });
           state.set("thumbnail_refusals", done.refusals);
+          if (done.cursor !== undefined)
+            state.set("thumbnail_cursor", done.cursor);
           log.info(
             `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
           );

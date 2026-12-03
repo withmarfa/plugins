@@ -65,8 +65,11 @@ async function thumbnailPass(
       rows,
       refusals: (context.state.get("thumbnail_refusals") ??
         {}) as ThumbnailRefusals,
+      cursor: context.state.get("thumbnail_cursor"),
     });
     context.state.set("thumbnail_refusals", done.refusals);
+    if (done.cursor !== undefined)
+      context.state.set("thumbnail_cursor", done.cursor);
     context.log.info(
       `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
     );

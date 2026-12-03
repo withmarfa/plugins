@@ -5,6 +5,7 @@ import {
   rowThumbnail,
   thumbnailFromAddress,
   thumbnailRefused,
+  thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { privateHostsFor, type Kept } from "./pictures.js";
@@ -28,6 +29,9 @@ export interface Thumbnailed {
   left: number;
   /** The refusals to keep for the next run, by the entry's `source_id`. */
   refusals: ThumbnailRefusals;
+  /** The `source_id` of the last entry given a turn, to keep for the next
+   *  run to start after; the last run's when this one gave none. */
+  cursor?: string;
 }
 
 /**
@@ -47,6 +51,8 @@ export async function makeThumbnails(
     rows: Map<string, Kept>;
     /** The refusals kept by the last run. */
     refusals: Readonly<ThumbnailRefusals>;
+    /** The cursor kept by the last run, if any. */
+    cursor?: unknown;
     /** The clock the pass is timed by, in milliseconds; for tests. */
     now?: () => number;
     /** The thumbnail step; for tests. */
@@ -57,11 +63,15 @@ export async function makeThumbnails(
   const started = now();
   const refusals: ThumbnailRefusals = { ...options.refusals };
   const result: Thumbnailed = { made: 0, refused: 0, left: 0, refusals };
+  if (typeof options.cursor === "string") result.cursor = options.cursor;
   const seen = new Set<string>();
   let attempted = 0;
-  for (const [id, held] of options.rows) {
-    const image = held.image;
-    if (image === undefined) continue;
+  // Each run starts after the entry the last one ended on, so entries behind
+  // many that are refused still have their turn.
+  for (const id of thumbnailTurns(options.rows.keys(), options.cursor)) {
+    const held = options.rows.get(id);
+    const image = held?.image;
+    if (held === undefined || image === undefined) continue;
     // A row with its thumbnail has no refusal to keep.
     if (heldThumbnail(image, held) !== undefined) continue;
     seen.add(id);
@@ -77,6 +87,7 @@ export async function makeThumbnails(
       continue;
     }
     attempted += 1;
+    result.cursor = id;
     context.signal.throwIfAborted();
     const got = await rowThumbnail(id, image, {
       held,

@@ -3,6 +3,7 @@ import {
   maxThumbnailRefusals,
   thumbnailFailureRetryMs,
   thumbnailKey,
+  type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { describe, expect, it } from "vitest";
 import {
@@ -81,7 +82,13 @@ describe("the thumbnail pass", () => {
       refusals: {},
       make,
     });
-    expect(done).toEqual({ made: 1, refused: 0, left: 0, refusals: {} });
+    expect(done).toEqual({
+      made: 1,
+      refused: 0,
+      left: 0,
+      refusals: {},
+      cursor: "primary:source:1",
+    });
     expect(asked).toEqual([{ address: "https://a.test/1.jpg", hosts: 0 }]);
     expect(derived).toEqual([
       { keys: ["primary:source:1"], values: { thumbnail: uri } },
@@ -536,4 +543,63 @@ describe("a run with thumbnails", () => {
     );
     expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(uri);
   });
+});
+
+describe("the turns of the thumbnail pass", () => {
+  it("reach a source whose picture can be made behind more refused ones than the record keeps, run after run", async () => {
+    const good = "https://a.test/good.jpg";
+    const refused = maxThumbnailRefusals + 200;
+    const make: Make = (address) =>
+      Promise.resolve(
+        address === good
+          ? {
+              ok: true,
+              changed: true as const,
+              key: thumbnailKey(address),
+              url: address,
+              uri,
+              mime_type: "image/jpeg",
+              byte_length: 4,
+              width: 4,
+              height: 3,
+            }
+          : { ok: false, reason: "svg" },
+      );
+    const held: Held = [
+      ...Array.from({ length: refused }, (_, n) =>
+        row(String(n), { image_url: `https://a.test/${String(n)}.svg` }),
+      ),
+      // A new source lands at the end.
+      row("good", { image_url: good }),
+    ];
+    const { context, derived, sources } = await pass(held, make);
+    let state: { refusals: ThumbnailRefusals; cursor?: string } = {
+      refusals: {},
+    };
+    let clock = Date.parse("2026-12-01T00:00:00Z");
+    const runs = Math.ceil((refused + 1) / maxThumbnailsPerRun) + 2;
+    let made = 0;
+    for (let run = 0; run < runs && made === 0; run += 1) {
+      clock += 60_000;
+      const now = clock;
+      const done = await makeThumbnails(context, {
+        rows: sources,
+        refusals: state.refusals,
+        cursor: state.cursor,
+        now: () => now,
+        make,
+      });
+      made += done.made;
+      state = {
+        refusals: done.refusals,
+        ...(done.cursor !== undefined && { cursor: done.cursor }),
+      };
+      expect(Object.keys(done.refusals).length).toBeLessThanOrEqual(
+        maxThumbnailRefusals,
+      );
+    }
+    expect(derived).toEqual([
+      { keys: ["primary:source:good"], values: { thumbnail: uri } },
+    ]);
+  }, 60_000);
 });

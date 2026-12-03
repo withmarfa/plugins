@@ -1108,6 +1108,33 @@ export async function rowThumbnail(
   return { state: "refused" };
 }
 
+/**
+ * The order a connector gives its rows their turns in: every key once, in the
+ * order of the keys, from the first one after `cursor` round to the last one
+ * up to it. A connector with more rows to try than it has turns for keeps the
+ * last key it tried as `cursor` and passes it back the next run, so each run
+ * carries on where the last stopped and every row has its turn within a few
+ * runs, however many rows come before it and whatever the record of refusals
+ * has dropped. `cursor` is a key of a row that may have gone, and anything
+ * else is no cursor: the turns start at the first key.
+ */
+export function thumbnailTurns(
+  ids: Iterable<string>,
+  cursor?: unknown,
+): string[] {
+  const sorted = [...new Set(ids)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (typeof cursor !== "string") return sorted;
+  let low = 0;
+  let high = sorted.length;
+  // The first key after the cursor, by bisection.
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((sorted[middle] ?? "") <= cursor) low = middle + 1;
+    else high = middle;
+  }
+  return [...sorted.slice(low), ...sorted.slice(0, low)];
+}
+
 /** Drops the oldest refusals past `maxThumbnailRefusals`, never `spare`. */
 function capRefusals(refusals: ThumbnailRefusals, spare?: string): void {
   const ids = Object.keys(refusals);
