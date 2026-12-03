@@ -10,6 +10,7 @@ import {
   unchangedAtVendor,
   unwrittenKey,
   type Agreement,
+  type AgreedTags,
   type Merged,
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
@@ -33,8 +34,8 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import type { Store } from "./store.js";
-import { withOriginalTags, type TagChoice } from "./tags.js";
+import { fits, type Store } from "./store.js";
+import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant } from "./values.js";
 
 export interface Counts {
@@ -1103,12 +1104,23 @@ export class Rows {
 
   private agree(id: string, agreement: Agreement, entry: Entry): void {
     this.hooks.upserted?.(this.kind.type, entry);
-    if (this.kind.tags !== undefined) this.tagged.set(id, entry);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
     const file = this.files.get(entry) ?? was?.file;
+    // What the entry says of the tags is kept with the agreement until they
+    // are settled, so a run that stops first leaves it for the next.
+    let tags: AgreedTags | undefined;
+    if (this.kind.tags !== undefined) {
+      this.tagged.set(id, entry);
+      tags = notedTags(this.kind.tags, was?.tags, entry);
+      if (tags !== undefined && !fits({ ...agreement, tags })) {
+        tags = { ...tags };
+        delete tags.seen;
+      }
+    }
     this.store.set(id, {
       ...agreement,
+      ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: value }),
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.pending !== undefined && { pending: was.pending }),

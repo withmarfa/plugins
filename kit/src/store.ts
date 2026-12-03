@@ -234,7 +234,8 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-function fits(agreement: Agreement): boolean {
+/** Whether the instance keeps the agreement whole. */
+export function fits(agreement: Agreement): boolean {
   return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
 }
 
@@ -495,7 +496,8 @@ export class Store {
         : [
             {
               item_id: id,
-              waiting: agreement.waiting !== undefined,
+              waiting:
+                agreement.waiting !== undefined || agreement.tags?.due === true,
               record: agreement,
             },
           ],
