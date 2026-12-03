@@ -206,3 +206,33 @@ it("refuses a connector that does not declare its setting", async () => {
   );
   expect(f.deleted).toEqual([]);
 });
+
+it("hands preflight and onChange the same context, which a connector keys by", async () => {
+  const seen = new WeakSet<object>();
+  const sent: boolean[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [{ type: linkedType, fields: ["title", "note", "vendor_id"] }],
+    async run(context) {
+      await context.upsert(linkedType.id, [
+        { source_id: "e0", properties: { title: "e0", vendor_id: "e0" } },
+      ]);
+    },
+    preflight(_inventory, context) {
+      seen.add(context);
+      return Promise.resolve();
+    },
+    onChange(change, context) {
+      if (change.kind === "trashed") sent.push(seen.has(context));
+      return Promise.resolve(undefined);
+    },
+  });
+  const once = () =>
+    start(connector, harness.runtime(["--once"], { [confirm]: undefined }));
+  expect(await once()).toBe(0);
+  harness.server.trash(harness.server.row("e0").id);
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  expect(sent).toEqual([true]);
+});

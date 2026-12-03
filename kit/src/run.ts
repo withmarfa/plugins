@@ -29,8 +29,8 @@ import type {
   Log,
   RunContext,
   State,
+  PreflightContext,
   Target,
-  WatchContext,
 } from "./define.js";
 import {
   Connections,
@@ -2810,7 +2810,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         `the status of ${change.item.id} changed while preparing the write; its current choice will be checked again`,
       );
   };
-  const watchContext: WatchContext<E> = {
+  // One object for preflight and every outbound callback, since a connector
+  // keys what preflight approved by it.
+  let preflighting = false;
+  const watchContext: PreflightContext<E> = {
     env,
     signal: setup.signal,
     state,
@@ -2986,6 +2989,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     log,
     secret,
     setLink: (item, value) => lane(item.type).rows.setLink(item, value),
+    holdDeletes: (batch) => {
+      if (!preflighting)
+        throw new Error("holdDeletes is called only from preflight");
+      holds.holdDeletes(batch);
+    },
   };
 
   let read: LogRead | undefined;
@@ -4781,22 +4789,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       previewed = new Set(trashes.keys());
       check();
+      preflighting = true;
       try {
         await connector.preflight(
           {
             purges: structuredClone([...inventory.values()]),
             trashes: structuredClone([...trashes.values()]),
           },
-          {
-            ...watchContext,
-            holdDeletes: (batch) => {
-              holds.holdDeletes(batch);
-            },
-          },
+          watchContext,
         );
       } catch (error) {
         await keepVendorRetry(error);
         throw error;
+      } finally {
+        preflighting = false;
       }
       check();
       await saveOutbound();
