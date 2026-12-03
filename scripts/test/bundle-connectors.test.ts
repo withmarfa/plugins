@@ -430,7 +430,7 @@ describe("Readwise content downloaded from a URL", () => {
 });
 
 describe("the kit's thumbnails", () => {
-  it("are made from each kind of picture in a bundle under the permission flags, with the WebP decoder's WebAssembly carried in it", async () => {
+  it("are made from each kind of picture in a bundle under the permission flags, with the picture codecs' WebAssembly carried in it", async () => {
     const dist = join(root, "kit", "dist");
     const pictures: Record<string, Uint8Array> = {
       jpeg: jpeg(scene(900, 600)),
@@ -478,9 +478,11 @@ describe("the kit's thumbnails", () => {
       expect(Math.max(one.width, one.height), name).toBeLessThanOrEqual(256);
     }
     expect([made["webp"]?.width, made["webp"]?.height]).toEqual([256, 192]);
-    // The bundle reads nothing from node_modules, and carries the decoder.
+    // The bundle reads nothing from node_modules, and carries the codecs.
     expect(importsOf(text)).toEqual([]);
-    expect(text).toContain("webp_dec.wasm");
+    for (const wasm of ["webp_dec", "mozjpeg_dec", "mozjpeg_enc"]) {
+      expect(text, wasm).toContain(`${wasm}.wasm`);
+    }
     expect(text).not.toContain("readFileSync");
   });
 });

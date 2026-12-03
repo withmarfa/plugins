@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import decodeWebp, { init as initWebp } from "@jsquash/webp/decode.js";
 import { decode as decodePng, encode as encodePng } from "fast-png";
 import type { DecodedPng } from "fast-png";
-import jpegJs from "jpeg-js";
+import encodeJpeg, { init as initJpeg } from "@jsquash/jpeg/encode.js";
+import createJpegDecoder from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
 import { GifReader } from "omggif";
 import {
   fetchPicture,
@@ -11,7 +12,11 @@ import {
   type PictureOptions,
   type PictureRefusal,
 } from "./pictures.js";
-import { webpDecoderWasm } from "./webp-wasm.js";
+import {
+  jpegDecoderWasm,
+  jpegEncoderWasm,
+  webpDecoderWasm,
+} from "./codec-wasm.js";
 
 /** The most bytes a thumbnail may hold: what Marfa's `thumbnail` field takes. */
 export const maxThumbnailBytes = 16 * 1024;
@@ -74,8 +79,8 @@ class Undecodable extends Error {
 }
 
 /** A picture's pixels, a row at a time, as 8-bit RGBA with alpha not
- *  multiplied in. Reading by row keeps a decoder's own layout, as RGB for a
- *  JPEG, from being copied whole. */
+ *  multiplied in. Reading by row keeps a decoder's own layout from being
+ *  copied whole. */
 interface Source {
   readonly width: number;
   readonly height: number;
@@ -98,36 +103,89 @@ function rgbaSource(
 
 // ---- JPEG ----
 
-function jpegSource(bytes: Uint8Array): Source {
-  // The tolerant mode returns what it could read of a damaged file, grey where
-  // it could not; a thumbnail of that is worse than none. Without an alpha
-  // channel the decoder's output is a quarter smaller, and a row is widened
-  // to RGBA as it is read.
-  const decoded = jpegJs.decode(bytes, {
-    useTArray: true,
-    formatAsRGBA: false,
-    tolerantDecoding: false,
-    maxResolutionInMP: maxThumbnailPixels / 1_000_000,
-    maxMemoryUsageInMB: 768,
-  });
-  const { width, height, data } = decoded;
-  if (data.length < width * height * 3) throw new Undecodable("short data");
-  return {
-    width,
-    height,
-    row(y, scratch) {
-      const from = y * width * 3;
-      for (let x = 0; x < width; x += 1) {
-        const at = from + x * 3;
-        const out = x * 4;
-        scratch[out] = data[at] ?? 0;
-        scratch[out + 1] = data[at + 1] ?? 0;
-        scratch[out + 2] = data[at + 2] ?? 0;
-        scratch[out + 3] = 255;
-      }
-      return scratch;
-    },
+/** What a picture codec hands back, 8-bit RGBA. The codecs' own types name
+ *  the browser's `ImageData`, which this project's types do not have. */
+interface Image {
+  width: number;
+  height: number;
+  data: Uint8ClampedArray;
+}
+
+/** The picture exactly, as the buffer a codec copies into its own memory:
+ *  the picture's own buffer when it is all of it. */
+function exact(bytes: Uint8Array): ArrayBuffer {
+  return (
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        )
+  ) as ArrayBuffer;
+}
+
+/**
+ * What the codecs build a picture's pixels into. Node has no `ImageData`, and
+ * a codec that finds none defines its own inside its own scope, where a
+ * global then holds that codec's first copy, WebAssembly memory and all,
+ * for good. The class is defined here, outside every codec, before one
+ * starts.
+ */
+function provideImageData(): void {
+  const scope = globalThis as { ImageData?: unknown };
+  scope.ImageData ??= class ImageData {
+    constructor(
+      readonly data: Uint8ClampedArray,
+      readonly width: number,
+      readonly height: number,
+    ) {}
   };
+}
+
+interface JpegDecoder {
+  decode(data: ArrayBuffer, preserveOrientation: boolean): Image | null;
+}
+
+type JpegDecoderFactory = (options: {
+  noInitialRun: boolean;
+  print: () => void;
+  printErr: (message: string) => void;
+  wasmBinary: ArrayBuffer;
+}) => Promise<JpegDecoder>;
+
+let jpegDecoderWasmBytes: ArrayBuffer | undefined;
+
+/**
+ * The picture as the JPEG decoder reads it. Each picture gets a decoder of
+ * its own, so that what it holds, a large part of a gigabyte for a large
+ * picture, goes with it and a failed read leaves nothing behind.
+ *
+ * The decoder repairs a damaged file as it reads and tells so only in a
+ * message, grey where it could not; a thumbnail of that is worse than none,
+ * so any message refuses the picture.
+ */
+async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
+  provideImageData();
+  jpegDecoderWasmBytes ??= jpegDecoderWasm();
+  const messages: string[] = [];
+  const decoder = await (createJpegDecoder as unknown as JpegDecoderFactory)({
+    noInitialRun: true,
+    print: () => undefined,
+    printErr: (message) => messages.push(message),
+    wasmBinary: jpegDecoderWasmBytes,
+  });
+  // The decoder can turn a picture upright itself; the thumbnail, far
+  // smaller, is turned instead.
+  const image = decoder.decode(exact(bytes), false);
+  if (image === null || messages.length > 0) {
+    throw new Undecodable(messages[0] ?? "no picture");
+  }
+  return image;
+}
+
+async function jpegSource(bytes: Uint8Array): Promise<Source> {
+  const { width, height, data } = await decodeJpeg(bytes);
+  return rgbaSource(width, height, data);
 }
 
 /** The orientation (1 to 8) an Exif block in a JPEG names, or 1. */
@@ -287,29 +345,17 @@ let webpReady: Promise<void> | undefined;
 /** Starts the decoder's WebAssembly once; a connector that never meets a WebP
  *  never pays for it. */
 function startWebp(): Promise<void> {
+  provideImageData();
   webpReady ??= initWebp({ wasmBinary: webpDecoderWasm() });
   return webpReady;
 }
 
-/** The decoder's own types name the browser's `ImageData`, which this
- *  project's types do not have. */
 const decodeWebpImage = decodeWebp as unknown as (
   buffer: ArrayBuffer,
-) => Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
+) => Promise<Image>;
 
 async function webpSource(bytes: Uint8Array): Promise<Source> {
-  // The decoder copies its input into its own memory, so a picture that is
-  // all of its buffer is handed over as it is.
-  const whole =
-    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
-  const image = await decodeWebpImage(
-    (whole
-      ? bytes.buffer
-      : bytes.buffer.slice(
-          bytes.byteOffset,
-          bytes.byteOffset + bytes.byteLength,
-        )) as ArrayBuffer,
-  );
+  const image = await decodeWebpImage(exact(bytes));
   return rgbaSource(image.width, image.height, image.data);
 }
 
@@ -473,6 +519,36 @@ function flattened(pixels: Pixels): Pixels {
   return { ...pixels, data };
 }
 
+let jpegEncoderReady: Promise<void> | undefined;
+
+/** The pixels as a JPEG of `quality`, from the encoder that ships beside the
+ *  decoder. It starts its WebAssembly once, and only for a picture that
+ *  needs a JPEG. */
+async function encodeJpegImage(
+  pixels: Pixels,
+  quality: number,
+): Promise<Uint8Array> {
+  jpegEncoderReady ??= initJpeg({ wasmBinary: jpegEncoderWasm() });
+  await jpegEncoderReady;
+  const image = {
+    width: pixels.width,
+    height: pixels.height,
+    data: new Uint8ClampedArray(
+      pixels.data.buffer,
+      pixels.data.byteOffset,
+      pixels.data.byteLength,
+    ),
+  };
+  return new Uint8Array(
+    await (
+      encodeJpeg as unknown as (
+        image: Image,
+        options: { quality: number },
+      ) => Promise<ArrayBuffer>
+    )(image, { quality }),
+  );
+}
+
 function made(
   mime_type: MadeThumbnail["mime_type"],
   bytes: Uint8Array,
@@ -491,7 +567,7 @@ function made(
 /** The thumbnail of an upright 256-pixel picture: a PNG when something is
  *  clear and the PNG fits, otherwise a JPEG, stepping quality and then size
  *  down until it is under `aim`, or under `cap` when nothing gets to `aim`. */
-function encode(base: Pixels, cap: number): Thumbnail {
+async function encode(base: Pixels, cap: number): Promise<Thumbnail> {
   const translucent = base.data.some(
     (value, at) => at % 4 === 3 && value < 255,
   );
@@ -517,7 +593,7 @@ function encode(base: Pixels, cap: number): Thumbnail {
             height,
           );
     for (const quality of jpegQualities) {
-      const bytes = new Uint8Array(jpegJs.encode(step, quality).data);
+      const bytes = await encodeJpegImage(step, quality);
       if (bytes.length <= aim) return made("image/jpeg", bytes, step);
       if (bytes.length <= cap) fallback ??= made("image/jpeg", bytes, step);
     }
@@ -599,7 +675,7 @@ export async function makeThumbnail(
   }
   const pixels = await reduced(bytes, found.type);
   if (typeof pixels === "string") return { ok: false, reason: pixels };
-  return encode(pixels, cap);
+  return await encode(pixels, cap);
 }
 
 /**

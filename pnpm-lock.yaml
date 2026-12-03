@@ -119,6 +119,9 @@ importers:
       '@joplin/turndown-plugin-gfm':
         specifier: 1.0.71
         version: 1.0.71
+      '@jsquash/jpeg':
+        specifier: 1.6.0
+        version: 1.6.0
       '@jsquash/webp':
         specifier: 1.5.0
         version: 1.5.0
@@ -155,9 +158,6 @@ importers:
       htmlparser2:
         specifier: 12.0.0
         version: 12.0.0
-      jpeg-js:
-        specifier: 0.4.4
-        version: 0.4.4
       marked:
         specifier: 18.3.0
         version: 18.3.0
@@ -177,6 +177,9 @@ importers:
       '@types/turndown':
         specifier: 5.0.6
         version: 5.0.6
+      jpeg-js:
+        specifier: 0.4.4
+        version: 0.4.4
 
   scripts:
     dependencies:
@@ -452,6 +455,9 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@jsquash/jpeg@1.6.0':
+    resolution: {integrity: sha512-zwN46Awh1VM6gXlIcALwb5WzqK5H2e6+Awcs1QP8AvS8ohsK/sbE4esvmH4jhlhW7+CgiUUww66vg0aTnlSIMA==}
 
   '@jsquash/webp@1.5.0':
     resolution: {integrity: sha512-KggLoj2MnRSfIqTeKe1EmbljTX2vuV7mh79k89PCL1pyqiDULcPM1L47twxXt0hkb68F70bXiL31MxsuoZtKFw==}
@@ -1650,6 +1656,8 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@jsquash/jpeg@1.6.0': {}
 
   '@jsquash/webp@1.5.0':
     dependencies:

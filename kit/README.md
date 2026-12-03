@@ -615,19 +615,19 @@ if (result.ok) properties.thumbnail = result.uri;
 ```
 
 - **What it reads.** JPEG, PNG, GIF and WebP, by the first bytes. A GIF gives its first frame. An animated WebP is not read. A JPEG is turned upright from its Exif orientation.
-- **What it makes.** The long side is at most 256 pixels. Smaller pictures keep their dimensions unless they need to shrink to fit. The JPEG encoder lowers quality and then dimensions until the result fits the 8 KiB target. If no attempt meets the target, it returns the first one that fit the 16 KiB limit. Set `maxBytes` to lower the limit.
+- **What it makes.** The long side is at most 256 pixels. Smaller pictures keep their dimensions unless they need to shrink to fit. The JPEG encoder (mozjpeg) lowers quality and then dimensions until the result fits the 8 KiB target. If no attempt meets the target, it returns the first one that fit the 16 KiB limit. Set `maxBytes` to lower the limit.
 - **A transparent picture.** A PNG when that fits under the limit. Otherwise the picture is laid on white and made a JPEG, since a JPEG has no transparency.
 - **What it refuses.** The `reason` is `not_a_picture`, `svg`, `one_pixel`, `unsupported_type` (HEIC and AVIF), `too_large_dimensions` (more than 25 million pixels, which covers a 24-megapixel phone photo, read from the header before anything is decoded), `undecodable` (a damaged file, or a feature the decoder lacks) or `does_not_fit` (a `maxBytes` that no step reaches). A connector keeps the code, not the words.
 - **What it costs.** A decoder holds far more than the picture's 8-bit pixels, and the thumbnail is made from rows read out of that, so the full-size picture is never copied again and is released before anything is encoded. The table gives the process's peak resident memory, in MB (Node 26, macOS, arm64, one picture per process, the input bytes included), measured on pictures made for the purpose.
 
   | Picture                            | 4032 x 3024 (12.2 million pixels) | 5000 x 5000 (25 million pixels, the limit) |
   | ---------------------------------- | --------------------------------- | ------------------------------------------ |
-  | JPEG, 4:2:0, as a camera writes it | 370                               | 650                                        |
-  | JPEG, 4:4:4, the worst case        | 560                               | 1010                                       |
-  | PNG, RGB or RGBA                   | 370 to 430                        | 640 to 670                                 |
-  | WebP, lossy or lossless            | 230 to 310                        | 340 to 500                                 |
+  | JPEG, 4:2:0, as a camera writes it | 200                               | 320                                        |
+  | JPEG, 4:4:4, the worst case        | 200                               | 320                                        |
+  | PNG, RGB or RGBA                   | 340 to 410                        | 580 to 660                                 |
+  | WebP, lossy or lossless            | 200 to 280                        | 310 to 480                                 |
 
-  The JPEG decoder, `jpeg-js`, is the largest: it keeps every block of coefficients as its own small array before it builds the picture, and it offers no way to read less, so a JPEG at the limit peaks near 1 GB when it is not subsampled. PNG decoding inflates the data and then unfilters it, and neither step can be skipped. Almost all of this memory is outside the connector's 512 MB heap, which holds JavaScript objects and not these buffers, but a connector that makes thumbnails of large pictures should make one at a time. The decoders are JavaScript and one WebAssembly module, carried inside the connector's bundle: nothing is read from the disk, and no process or worker starts. A connector that does not import this module does not carry them.
+  The JPEG decoder is mozjpeg in WebAssembly (`@jsquash/jpeg`). It decodes into its own memory and copies the 8-bit pixels out, so a JPEG at the limit holds its pixels twice, about 215 MB, and the peak is the same however the picture is subsampled. PNG decoding inflates the data and then unfilters it, and neither step can be skipped, so a PNG is the largest. Each JPEG is read by a decoder of its own, and a large picture's memory is free to go once it is read. Almost all of this memory is outside the connector's 512 MB heap, which holds JavaScript objects and not these buffers, but a connector that makes thumbnails of large pictures should make one at a time. The decoders are JavaScript and WebAssembly, carried inside the connector's bundle: nothing is read from the disk, and no process or worker starts. A connector that does not import this module does not carry them.
 
 - **It throws** only for a `maxBytes` that is not a positive whole number.
 

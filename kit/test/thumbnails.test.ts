@@ -474,6 +474,32 @@ describe("what is refused, and why", () => {
     }
   });
 
+  it("refuses a JPEG damaged in the middle, which its decoder would repair with grey", async () => {
+    const bytes = jpeg(scene(400, 300));
+    const middle = Math.floor(bytes.length / 2);
+    for (let at = 0; at < 40; at += 1) bytes[middle + at] = 0xff - at;
+    expect(await refusal(bytes)).toBe("undecodable");
+  });
+
+  it("reads a JPEG after a refusal and beside others at the same time", async () => {
+    const good = jpeg(halves(120, 60, [255, 0, 0, 255], [0, 0, 255, 255]), 95);
+    const cut = good.slice(0, Math.floor(good.length * 0.6));
+    const shape = async (bytes: Uint8Array): Promise<string> => {
+      const result = await makeThumbnail(bytes);
+      return result.ok
+        ? `${String(result.width)} by ${String(result.height)}`
+        : result.reason;
+    };
+    expect(
+      await Promise.all([
+        shape(cut),
+        shape(good),
+        shape(cut),
+        shape(withOrientation(good, 6)),
+      ]),
+    ).toEqual(["undecodable", "120 by 60", "undecodable", "60 by 120"]);
+  });
+
   it("refuses an animated WebP, which its decoder does not read, and does not crash", async () => {
     // Two lossless 32 by 24 frames, red and then blue, made by an encoder that writes animations.
     const animated = Buffer.from(
