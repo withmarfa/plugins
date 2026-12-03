@@ -178,6 +178,35 @@ describe("a delete confirmation", () => {
     expect(conditions.get("deletes-held")).toContain("30 of the 100 entries");
   });
 
+  it("refuses a cascade named by a digest with no count", () => {
+    const { holds: one, conditions } = holds();
+    const deletes = (count?: number) => [
+      {
+        id: "collection",
+        takes: "digest-of-5000",
+        ...(count !== undefined && { count }),
+      },
+    ];
+    const batchOf = (count?: number): DeleteBatch => ({
+      vendor: "Test Vendor",
+      things: "bookmarks",
+      from: [{ where: "in the library", size: 6000, deletes: deletes(count) }],
+    });
+    expect(() => {
+      one.holdDeletes(batchOf());
+    }).toThrow(
+      "holdDeletes needs a count for collection, whose takes is a digest",
+    );
+    expect(conditions.get("deletes-held")).toBeUndefined();
+    // With its count, the cascade is held.
+    expect(() => {
+      one.holdDeletes(batchOf(5001));
+    }).toThrow("Set test_confirm_deletes=");
+    expect(conditions.get("deletes-held")).toContain(
+      "5001 of the 6000 bookmarks in the library",
+    );
+  });
+
   it("puts the value first, so a cut at 500 characters keeps it", () => {
     const { holds: one, conditions } = holds();
     expect(() => {

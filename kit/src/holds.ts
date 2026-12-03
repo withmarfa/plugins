@@ -71,7 +71,7 @@ export interface Deleting {
   readonly count?: number;
   /** What the vendor's cascade deletes with it: the ids, or a stable digest
    *  of them where they are too many to list, so a confirmation names what
-   *  goes, not only how much. */
+   *  goes, not only how much. A digest needs `count`. */
   readonly takes?: readonly string[] | string;
   /** Whether a trash in Marfa sends it, which restoring the row undoes. */
   readonly trashed?: boolean;
@@ -305,6 +305,10 @@ export class Holds {
         { count: number; takes: string; trashed: boolean }
       >();
       for (const one of whole.deletes) {
+        if (typeof one.takes === "string" && one.count === undefined)
+          throw new Error(
+            `holdDeletes needs a count for ${one.id}, whose takes is a digest`,
+          );
         const count =
           one.count ??
           1 + (Array.isArray(one.takes) ? new Set(one.takes).size : 0);
