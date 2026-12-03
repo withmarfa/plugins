@@ -222,7 +222,7 @@ it("counts only active rows the archives name", async () => {
   expect(f.active(names(0, 32))).toBe(0);
 });
 
-it("counts archives from two scopes together, and keeps no key over a failure", async () => {
+it("counts archives from two scopes together, and keeps their hashes over a failure", async () => {
   const f = fixture();
   f.vendor({ held: names(0, 40) });
   expect(await f.once()).toBe(0);
@@ -236,10 +236,11 @@ it("counts archives from two scopes together, and keeps no key over a failure", 
     await b.state.checkpoint("B", { cursor: 1 });
     if (fail) throw new Error("vendor went away");
   });
-  // A stop writes none of them and keeps none of their keys.
+  // A stop writes none of them and keeps their keys only as hashes.
   expect(await f.once()).toBe(1);
   expect(f.active(names(0, 30))).toBe(30);
   expect(harness.kept()["releasing"]).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeDefined();
   expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
   // A run that reports them again counts both scopes' together.
   fail = false;
@@ -248,6 +249,76 @@ it("counts archives from two scopes together, and keeps no key over a failure", 
   expect(held()).toContain("30 of the 40 active Entry rows");
   expect(await f.once({ [confirm]: value() })).toBe(0);
   expect(f.active(names(0, 30))).toBe(0);
+});
+
+it.each([true, false])(
+  "archives a deletion reported once before a checkpoint, though a later page failed (holds %s)",
+  async (hold) => {
+    const f = fixture({ hold });
+    f.vendor({ held: names(0, 40) });
+    expect(await f.once()).toBe(0);
+    let fail = true;
+    f.reads(async (context) => {
+      const scope = context.forScope("A");
+      if (scope.state.get("page") === undefined) {
+        await scope.archive(testType.id, ["e0"]);
+        await scope.state.checkpoint("page", 1);
+      }
+      if (fail) throw new Error("vendor went away");
+    });
+    expect(await f.once()).toBe(1);
+    expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+    // The resumed run reads from the checkpoint, past the deletion.
+    fail = false;
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(f.state("e0")).toBe("archived");
+    expect(harness.kept()["gathered"]).toBeUndefined();
+  },
+);
+
+it("releases a held batch by its value on a later run that does not report it", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  // A cursor reader reports the deletions once.
+  let gone = names(0, 30);
+  f.reads(async (context) => {
+    await context.archive(testType.id, gone);
+    gone = [];
+  });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(JSON.stringify(harness.kept())).not.toContain('"e0"');
+  // Held again, with the same value, on a run that reports nothing.
+  expect(await f.once()).toBe(0);
+  expect(value()).toBe(first);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 30))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+});
+
+it("ends a held batch on a later run once the vendor sends its rows again", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    await context.archive(testType.id, names(0, 30));
+  });
+  expect(await f.once()).toBe(0);
+  expect(held()).toBeDefined();
+  f.reads(async (context) => {
+    await context.upsert(testType.id, names(0, 30).map(f.entry));
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+  f.reads(() => Promise.resolve());
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 40))).toBe(40);
+  expect(held()).toBeUndefined();
 });
 
 it("drops a held archive the vendor sends again", async () => {

@@ -229,31 +229,105 @@ describe("a delete confirmation", () => {
 });
 
 describe("what a hold keeps", () => {
-  it("keeps no key of a held batch of 14,000, and little of its release", async () => {
+  const hashesIn = (kept: KeptHolds): number =>
+    [
+      ...Object.values(kept.gathered ?? {}),
+      ...Object.values(kept.releasing?.hashes ?? {}),
+    ].reduce((sum, one) => sum + Buffer.from(one, "base64").length / 8, 0);
+
+  it("keeps a held batch of 14,000 as hashes, which release it on a run that hears nothing of them", async () => {
     const first = holds();
     first.holds.gather("t", keys(0, 14_000));
     const before = marfa(keys(0, 20_000));
     await first.holds.settle(before.settling);
     expect(before.written).toEqual([]);
-    const held = JSON.stringify(first.holds.kept());
-    expect(Buffer.byteLength(held)).toBeLessThan(1024);
+    const kept = first.holds.kept();
+    const held = JSON.stringify(kept);
+    expect(held).not.toContain(key(0));
+    expect(hashesIn(kept)).toBe(14_000);
+    expect(Buffer.byteLength(held)).toBeLessThan(200 * 1024);
     const message = first.conditions.get("archives-held");
-    expect(valueIn(message?.slice(0, 500), "archives")).toMatch(/^14000:/);
+    const value = valueIn(message?.slice(0, 500), "archives");
+    expect(value).toMatch(/^14000:/);
 
-    // Confirmed: the batch being written is kept first, and small.
-    const next = holds({ test_confirm_archives: valueIn(message, "archives") });
-    next.holds.gather("t", keys(0, 14_000));
+    // A run that gathers nothing offers the same value again.
+    const again = holds({}, kept);
+    await again.holds.settle(marfa(keys(0, 20_000)).settling);
+    expect(valueIn(again.conditions.get("archives-held"), "archives")).toBe(
+      value,
+    );
+
+    // Confirmed on a run that gathers nothing: the batch being written is
+    // kept first, and small, and nothing is kept once it is written.
+    const next = holds({ test_confirm_archives: value }, kept);
     const after = marfa(keys(0, 20_000));
     after.watch(next.holds);
     await next.holds.settle(after.settling);
-    expect(after.written).toHaveLength(14_000);
+    expect(next.conditions.get("archives-held")).toBeUndefined();
+    expect(after.written.sort()).toEqual(keys(0, 14_000));
     const releasing = after.saves.find((one) => one.releasing !== undefined);
     expect(releasing).toBeDefined();
     expect(Buffer.byteLength(JSON.stringify(releasing))).toBeLessThan(
       200 * 1024,
     );
-    expect(Buffer.byteLength(JSON.stringify(next.holds.kept()))).toBeLessThan(
-      1024,
-    );
+    expect(next.holds.kept()).toEqual({ confirmed: { archives: value } });
+  });
+
+  it("keeps at most 16,000 keys of a larger held batch, those the value names", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 20_000));
+    await first.holds.settle(marfa(keys(0, 60_000)).settling);
+    const message = first.conditions.get("archives-held");
+    expect(message).toContain("the first 16000 of them");
+    const value = valueIn(message, "archives");
+    const kept = first.holds.kept();
+    expect(hashesIn(kept)).toBe(16_000);
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThan(200 * 1024);
+
+    const next = holds({ test_confirm_archives: value }, kept);
+    const after = marfa(keys(0, 60_000));
+    await next.holds.settle(after.settling);
+    expect(after.written.sort()).toEqual(keys(0, 16_000));
+  });
+
+  it("keeps at most 16,000 keys of a released batch and those gathered together", () => {
+    // A batch released and not finished, of a kind that is off this run.
+    const stored: KeptHolds = {
+      releasing: {
+        hashes: (() => {
+          const one = holds();
+          one.holds.gather("t", keys(0, 10_000));
+          return one.holds.kept().gathered ?? {};
+        })(),
+      },
+    };
+    const run = holds({}, stored);
+    run.holds.gather("t", keys(10_000, 20_000));
+    const kept = run.holds.kept();
+    expect(hashesIn(kept)).toBe(16_000);
+    expect(Object.values(kept.releasing?.hashes ?? {})).toHaveLength(1);
+    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThan(200 * 1024);
+  });
+
+  it("keeps the keys a run gathered before it stopped, and archives them on the next", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 3));
+    const kept = first.holds.kept();
+    expect(JSON.stringify(kept)).not.toContain(key(0));
+    const next = holds({}, kept);
+    const rows = marfa(keys(0, 40));
+    await next.holds.settle(rows.settling);
+    expect(rows.written.sort()).toEqual(keys(0, 3));
+    expect(next.holds.kept()).toEqual({});
+  });
+
+  it("drops a kept key once the vendor sends its row again", async () => {
+    const first = holds();
+    first.holds.gather("t", keys(0, 3));
+    const next = holds({}, first.holds.kept());
+    next.holds.sent("t", [key(1)]);
+    const rows = marfa(keys(0, 40));
+    await next.holds.settle(rows.settling);
+    expect(rows.written.sort()).toEqual([key(0), key(2)]);
   });
 });

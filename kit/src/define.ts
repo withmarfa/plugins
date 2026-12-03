@@ -788,10 +788,10 @@ export interface Kind {
    * `<connector>_confirm_archives`, a text setting the connector declares,
    * takes to let that batch through once. Archives are counted once the run
    * has read the vendor whole, the archive that settles an inbound retry
-   * included, and are held in memory only: a run that fails or holds them
-   * keeps none, and the next run counts what the vendor reports again. A
-   * released batch is kept, and finished first by the next run if a stop
-   * cuts it short.
+   * included. Those not written, as by a run that fails or holds them, are
+   * kept as hashes of their keys and counted again by the next run, so a
+   * deletion the vendor reports once is not lost. A released batch is kept,
+   * and finished first by the next run if a stop cuts it short.
    */
   readonly holdArchives?: boolean;
 }
