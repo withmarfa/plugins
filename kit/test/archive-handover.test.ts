@@ -21,11 +21,11 @@ const root = join(import.meta.dirname, "../..");
  */
 it("restores a GitHub issue archived across a connector key handover", async () => {
   process.env["MARFA_NO_KEYCHAIN"] = "1";
-  process.env["MARFA_SERVER_BIN"] = join(
+  process.env["MARFA_SERVER_BIN"] ??= join(
     root,
     "vendor/marfa-server/marfa-server",
   );
-  process.env["MARFA_BIN"] = join(root, "vendor/marfa/marfa");
+  process.env["MARFA_BIN"] ??= join(root, "vendor/marfa/marfa");
   const server = new ProofServer();
   const github = new GitHubStub();
   let proxy: Proxy | undefined;
