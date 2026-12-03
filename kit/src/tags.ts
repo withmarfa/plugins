@@ -21,8 +21,9 @@ export interface TagChoice {
   readonly favorite: boolean;
   /** False where the kind moves only in: nothing goes to the vendor. */
   readonly sends: boolean;
-  /** The version of the mapping the choice was read from. */
-  readonly version: number;
+  /** The mapping version at which a run first saw the kind's tags and
+   *  favorite chosen as they are now. */
+  readonly since: number;
 }
 
 /** How often a stale tag write is read and merged again in one run. */
@@ -42,7 +43,7 @@ export function tagChoiceOf(
     readonly direction?: "in" | "out" | "both";
   },
   mapped: unknown,
-  version: number,
+  since: number,
 ): TagChoice | undefined {
   if (kind.tags !== true && kind.favorite !== true) return undefined;
   const held = isRecord(mapped) ? mapped : {};
@@ -59,7 +60,27 @@ export function tagChoiceOf(
   }
   const favorite = kind.favorite === true && held["favorite"] !== false;
   if ((tags === undefined || tags === "none") && !favorite) return undefined;
-  return { tags, favorite, sends: kind.direction !== "in", version };
+  return { tags, favorite, sends: kind.direction !== "in", since };
+}
+
+/** What runs have seen of a kind's tag choice: a mark of its tags and
+ *  favorite, or of neither where the kind is off or carries none, and the
+ *  mapping version at which a run first saw it so. */
+export interface ChoiceSeen {
+  readonly choice: string;
+  readonly since: number;
+}
+
+/** The kind's choice as runs have now seen it: what was seen before while
+ *  the choice is the same, whatever else of the mapping changed, and this
+ *  version where it changed. */
+export function choiceSeen(
+  choice: TagChoice | undefined,
+  before: ChoiceSeen | undefined,
+  version: number,
+): ChoiceSeen {
+  const now = mark([choice?.tags ?? null, choice?.favorite ?? false]);
+  return before?.choice === now ? before : { choice: now, since: version };
 }
 
 function tagsOn(choice: TagChoice): boolean {
@@ -70,11 +91,12 @@ function fieldOf(choice: TagChoice): string | undefined {
   return typeof choice.tags === "object" ? choice.tags.field : undefined;
 }
 
-/** A mark of the choice and the mapping version it was read under: an
- *  agreement made under another starts again from a union, so a change of
- *  mapping, or one changed and changed back, removes no tag. */
+/** A mark of the kind's tags and favorite choice and the version since
+ *  which runs have seen it: an agreement made under another starts again
+ *  from a union, so a change of the choice, or one changed and changed
+ *  back, removes no tag, and a change elsewhere in the mapping keeps it. */
 export function epochOf(choice: TagChoice): string {
-  return mark([choice.tags ?? null, choice.favorite, choice.version]);
+  return mark([choice.tags ?? null, choice.favorite, choice.since]);
 }
 
 /** What `written(type)` adds for the choice, so a connector that reads by

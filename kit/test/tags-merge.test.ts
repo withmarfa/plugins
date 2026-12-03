@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  choiceSeen,
   epochOf,
   mergeFavorite,
   mergeTags,
@@ -107,13 +108,13 @@ describe("tagChoiceOf", () => {
       tags: "marfa",
       favorite: true,
       sends: true,
-      version: 0,
+      since: 0,
     });
     expect(tagChoiceOf({ tags: true }, {}, 3)).toEqual({
       tags: "marfa",
       favorite: false,
       sends: true,
-      version: 3,
+      since: 3,
     });
     expect(tagChoiceOf({}, { tags: "marfa" }, 0)).toBeUndefined();
   });
@@ -150,14 +151,14 @@ describe("tagChoiceOf", () => {
     ).toBe(true);
   });
 
-  it("marks each choice and mapping version apart, for the union a change starts from", () => {
+  it("marks each choice and the version since which it was seen apart, for the union a change starts from", () => {
     const marks = new Set(
       [
-        { tags: "marfa", favorite: true, version: 0 },
-        { tags: "marfa", favorite: false, version: 0 },
-        { tags: { field: "labels" }, favorite: true, version: 0 },
-        { tags: "none", favorite: true, version: 0 },
-        { tags: "marfa", favorite: true, version: 1 },
+        { tags: "marfa", favorite: true, since: 0 },
+        { tags: "marfa", favorite: false, since: 0 },
+        { tags: { field: "labels" }, favorite: true, since: 0 },
+        { tags: "none", favorite: true, since: 0 },
+        { tags: "marfa", favorite: true, since: 1 },
       ].map((choice) =>
         epochOf({ ...choice, sends: true } as Parameters<typeof epochOf>[0]),
       ),
@@ -168,12 +169,37 @@ describe("tagChoiceOf", () => {
         tags: { field: "labels" },
         favorite: true,
         sends: true,
-        version: 0,
+        since: 0,
       }),
     ).toEqual(["@tags:labels", "@favorite"]);
     expect(
-      writtenMarks({ tags: "none", favorite: false, sends: true, version: 0 }),
+      writtenMarks({ tags: "none", favorite: false, sends: true, since: 0 }),
     ).toEqual([]);
+  });
+});
+
+describe("choiceSeen", () => {
+  const marfa = {
+    tags: "marfa",
+    favorite: true,
+    sends: true,
+    since: 0,
+  } as const;
+
+  it("keeps when the choice was first seen while it stays the same", () => {
+    const first = choiceSeen(marfa, undefined, 4);
+    expect(first.since).toBe(4);
+    expect(choiceSeen({ ...marfa, since: 9 }, first, 9)).toBe(first);
+  });
+
+  it("starts again at this version when the choice changes, or goes and comes back", () => {
+    const first = choiceSeen(marfa, undefined, 0);
+    const off = choiceSeen(undefined, first, 2);
+    expect(off.since).toBe(2);
+    expect(off.choice).not.toBe(first.choice);
+    const back = choiceSeen(marfa, off, 3);
+    expect(back).toEqual({ choice: first.choice, since: 3 });
+    expect(choiceSeen({ ...marfa, favorite: false }, back, 5).since).toBe(5);
   });
 });
 
@@ -182,7 +208,7 @@ describe("vendorTagsOf", () => {
     tags: "marfa",
     favorite: true,
     sends: true,
-    version: 0,
+    since: 0,
   } as const;
 
   it("reads each member the entry gives, and leaves out one it does not", () => {

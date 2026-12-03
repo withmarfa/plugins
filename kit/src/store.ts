@@ -10,6 +10,7 @@ import {
 import type { PendingInbound, Item } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
+import type { ChoiceSeen } from "./tags.js";
 
 /** A purge still to carry, with when and why the vendor last refused it, and
  *  how many times it has. */
@@ -85,6 +86,8 @@ export interface Kept extends KeptHolds {
    *  last wrote its rows on each other type, by which a rewrite reads a row
    *  there before it moves it back. */
   landedUnder?: Record<string, Record<string, KindMapping>>;
+  /** Each kind's tag choice as runs have seen it, by its own type. */
+  tagChoices?: Record<string, ChoiceSeen>;
 }
 
 const perRequest = 500;
@@ -94,6 +97,19 @@ const recordBytes = 16 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The kinds' tag choices as runs have seen them, dropping anything that
+ *  is not one. */
+function choicesSeenOf(value: unknown): Record<string, ChoiceSeen> | undefined {
+  if (!isRecord(value)) return undefined;
+  const seen = Object.entries(value).filter(
+    (entry): entry is [string, ChoiceSeen] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["choice"] === "string" &&
+      Number.isInteger(entry[1]["since"]),
+  );
+  return seen.length > 0 ? Object.fromEntries(seen) : undefined;
 }
 
 /** At most eight key ids, dropping anything that is not one. */
@@ -150,6 +166,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
         ),
       )
     : {};
+  const tagChoices = choicesSeenOf(kept["tagChoices"]);
   const outboundRetryAt = retryDeadline(kept["outboundRetryAt"]);
   const ownKeys = keyList(kept["ownKeys"]);
   const purges = Array.isArray(kept["purges"])
@@ -206,6 +223,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       watched.every((type) => typeof type === "string") && { watched }),
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
+    ...(tagChoices !== undefined && { tagChoices }),
     ...(purges.length > 0 && { purges }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
@@ -317,6 +335,7 @@ export class Store {
       ...(kept.landedUnder !== undefined && {
         landedUnder: kept.landedUnder,
       }),
+      ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
       ...(kept.releasing !== undefined && { releasing: kept.releasing }),
       ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     };

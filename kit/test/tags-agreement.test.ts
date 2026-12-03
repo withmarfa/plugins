@@ -176,6 +176,54 @@ it("starts from a union when tags are turned off and on again, removing no Marfa
   expect(thing(held, "one").tags.sort()).toEqual(["keep", "old"]);
 });
 
+it("keeps the agreement through a mapping change that leaves the kind's tags and favorite as they are", async () => {
+  const held = bookmarks({ one: ["a", "x"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+
+  // The vendor drops the agreed "x", and the owner changes the mapping
+  // elsewhere: the tier, not the tags or favorite.
+  thing(held, "one").tags = ["a"];
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { tier: "library" } },
+    rewrites: [],
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a"]);
+  expect(thing(held, "one").tags).toEqual(["a"]);
+  expect(tagChanges(held)).toEqual([]);
+
+  // Marfa's own removal still reaches the vendor under the next version.
+  harness.server.setTags(row.id, []);
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toEqual([]);
+  expect(tagsOf(row.id)).toEqual([]);
+});
+
+it("starts from a union when the favorite is turned off and on again", async () => {
+  const held = bookmarks({ one: [] }, { favorite: true });
+  thing(held, "one").favorite = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["favorite"]);
+
+  harness.server.mapping = {
+    version: 1,
+    kinds: { entry: { favorite: false } },
+    rewrites: [],
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  thing(held, "one").favorite = false;
+  expect(await harness.twoWay(held)).toBe(0);
+
+  harness.server.mapping = { version: 2, kinds: { entry: {} }, rewrites: [] };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["favorite"]);
+  expect(thing(held, "one").favorite).toBe(true);
+});
+
 it("keeps a tag re-added in Marfa after a stop between the vendor's removal landing and the agreement", async () => {
   const held = bookmarks({ one: ["a", "x"] });
   expect(await harness.twoWay(held)).toBe(0);
