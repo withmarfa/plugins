@@ -31,6 +31,7 @@ import { proveReadwise } from "./readwise.js";
 import { proveReadwiseWithReader } from "./readwise-with-reader.js";
 import { proveSandbox } from "./sandbox.js";
 import { proveRss } from "./rss.js";
+import { proveTags } from "./tags.js";
 import { proveTodoist } from "./todoist.js";
 import { proveTodoistMapping } from "./todoist-mapping.js";
 import { proveTracker } from "./tracker.js";
@@ -84,6 +85,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "readwise-with-reader": (c) =>
     proveReadwiseWithReader(c.marfa, c.url, c.mintKey),
   sandbox: (c) => proveSandbox(c.url, c.manager),
+  tags: (c) => proveTags(c.url, c.marfa),
 };
 
 /**

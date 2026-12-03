@@ -34,6 +34,8 @@ function connectorSection(connector: Connector): Record<string, unknown> {
       name: kind.name ?? kind.type.id.split(".").at(-1),
       type: kind.type.id,
       direction: kind.direction ?? "in",
+      ...(kind.tags === true && { tags: true }),
+      ...(kind.favorite === true && { favorite: true }),
     })),
     ...(edgeTypes.length > 0 && { edge_types: edgeTypes }),
     settings: (connector.settings ?? []).map((setting) => ({
