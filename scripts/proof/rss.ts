@@ -155,10 +155,12 @@ function picture(): Buffer {
 }
 
 /** Serves pictures over https from this machine with a certificate made for
- *  the run, which a connector trusts through `NODE_EXTRA_CA_CERTS`. */
+ *  the run. The connector cannot read that file: its operating-system sandbox
+ *  allows only the system's certificate files, so the run that fetches from
+ *  here is told not to verify the certificate (`NODE_TLS_REJECT_UNAUTHORIZED`)
+ *  and no flag of production is widened. */
 function servePictures(): Promise<{
   origin: string;
-  certificate: string;
   asked: string[];
   close: () => Promise<void>;
 }> {
@@ -205,7 +207,6 @@ function servePictures(): Promise<{
     server.listen(0, "127.0.0.1", () => {
       done({
         origin: `https://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
-        certificate,
         asked,
         close: () =>
           new Promise((closed) => {
@@ -677,7 +678,7 @@ export async function proveRss(
           const thumbnails = new ConnectorUnderProof("rss", url, key.key, {
             rss_feeds: `${served.url}/thumb.xml`,
             rss_private_hosts: "127.0.0.1",
-            NODE_EXTRA_CA_CERTS: pictures.certificate,
+            NODE_TLS_REJECT_UNAUTHORIZED: "0",
           });
           const cover = async (): Promise<Item> => {
             const found = [...(await rows()).values()].find(
