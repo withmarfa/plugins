@@ -4,6 +4,7 @@ import { decode as decodePng, encode as encodePng } from "fast-png";
 import type { DecodedPng } from "fast-png";
 import encodeJpeg, { init as initJpeg } from "@jsquash/jpeg/encode.js";
 import createJpegDecoder from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
+import jpegJs from "jpeg-js";
 import { GifReader } from "omggif";
 import {
   fetchPicture,
@@ -156,13 +157,20 @@ type JpegDecoderFactory = (options: {
 let jpegDecoderWasmBytes: ArrayBuffer | undefined;
 
 /**
+ * What libjpeg warns of that loses nothing of the picture: bytes between
+ * segments, which it skips, and a header it does not know. Every other
+ * warning means data was lost or filled in, grey where the decoder could not
+ * read, and a thumbnail of that is worse than none.
+ */
+const harmlessJpegWarning =
+  /^(?:Corrupt JPEG data: \d+ extraneous bytes before marker 0x[0-9a-f]{2}|Warning: unknown JFIF revision number \d+\.\d+|Corrupt JPEG data: bad ICC marker)$/;
+
+/**
  * The picture as the JPEG decoder reads it. Each picture gets a decoder of
  * its own, so that what it holds, a large part of a gigabyte for a large
- * picture, goes with it and a failed read leaves nothing behind.
- *
- * The decoder repairs a damaged file as it reads and tells so only in a
- * message, grey where it could not; a thumbnail of that is worse than none,
- * so any message refuses the picture.
+ * picture, goes with it and a failed read leaves nothing behind. The decoder
+ * repairs a damaged file as it reads and tells so only in a warning, which
+ * refuses the picture unless it is harmless.
  */
 async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
   provideImageData();
@@ -177,13 +185,72 @@ async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
   // The decoder can turn a picture upright itself; the thumbnail, far
   // smaller, is turned instead.
   const image = decoder.decode(exact(bytes), false);
-  if (image === null || messages.length > 0) {
-    throw new Undecodable(messages[0] ?? "no picture");
+  const harmful = messages.find(
+    (message) => !harmlessJpegWarning.test(message),
+  );
+  if (image === null || harmful !== undefined) {
+    throw new Undecodable(harmful ?? "no picture");
   }
   return image;
 }
 
+/** How many components the frame of a JPEG names, or 0 where none is found. */
+function jpegComponents(bytes: Uint8Array): number {
+  let at = 2;
+  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
+    const marker = bytes[at + 1] ?? 0;
+    if (marker === 0xda || marker === 0xd9) break;
+    if (marker === 0xff) {
+      at += 1;
+      continue;
+    }
+    const sof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc;
+    if (sof) return bytes[at + 9] ?? 0;
+    at += 2 + (((bytes[at + 2] ?? 0) << 8) | (bytes[at + 3] ?? 0));
+  }
+  return 0;
+}
+
+/**
+ * A CMYK or YCCK JPEG, which mozjpeg as built cannot turn into RGB, read by
+ * `jpeg-js` instead: it turns the inks of an Adobe file into RGB and refuses
+ * four components with no Adobe marker, whose meaning it cannot know. Its
+ * strict mode refuses a damaged file rather than repair it.
+ */
+function inkJpegSource(bytes: Uint8Array): Source {
+  const { width, height, data } = jpegJs.decode(bytes, {
+    useTArray: true,
+    formatAsRGBA: false,
+    tolerantDecoding: false,
+    maxResolutionInMP: maxThumbnailPixels / 1_000_000,
+    maxMemoryUsageInMB: 768,
+  });
+  if (data.length < width * height * 3) throw new Undecodable("short data");
+  return {
+    width,
+    height,
+    row(y, scratch) {
+      const from = y * width * 3;
+      for (let x = 0; x < width; x += 1) {
+        const at = from + x * 3;
+        const out = x * 4;
+        scratch[out] = data[at] ?? 0;
+        scratch[out + 1] = data[at + 1] ?? 0;
+        scratch[out + 2] = data[at + 2] ?? 0;
+        scratch[out + 3] = 255;
+      }
+      return scratch;
+    },
+  };
+}
+
 async function jpegSource(bytes: Uint8Array): Promise<Source> {
+  if (jpegComponents(bytes) === 4) return inkJpegSource(bytes);
   const { width, height, data } = await decodeJpeg(bytes);
   return rgbaSource(width, height, data);
 }

@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import { encode as encodePng } from "fast-png";
+import jpegJs from "jpeg-js";
 import { describe, expect, it } from "vitest";
 import type { Picture } from "../src/pictures.js";
 import {
@@ -522,6 +524,83 @@ describe("the key that says when to make a thumbnail again", () => {
     expect(thumbnailKey("https://img.example/a.jpg?v=1")).not.toBe(
       thumbnailKey("https://img.example/a.jpg?v=2"),
     );
+  });
+});
+
+/** A picture from `test/pictures`, made by other encoders than the kit's. */
+const picture = (name: string): Uint8Array =>
+  new Uint8Array(readFileSync(new URL(`pictures/${name}`, import.meta.url)));
+
+/** The mean red, green and blue of 8-bit RGBA. */
+const mean = (data: Uint8Array): number[] => {
+  const sum = [0, 0, 0];
+  for (let at = 0; at < data.length; at += 4)
+    for (let channel = 0; channel < 3; channel += 1)
+      sum[channel] = (sum[channel] ?? 0) + (data[at + channel] ?? 0);
+  return sum.map((one) => one / (data.length / 4));
+};
+
+describe("JPEGs as other encoders write them", () => {
+  it.each([
+    "adobe-ycck.jpg",
+    "baseline.jpg",
+    "extraneous-bytes.jpg",
+    "grey.jpg",
+    "progressive.jpg",
+    "subsampled-444.jpg",
+    "trailing-bytes.jpg",
+  ])("reads %s in its own colors", async (name) => {
+    const bytes = picture(name);
+    const thumbnail = await made(bytes);
+    expect([thumbnail.width, thumbnail.height]).toEqual([256, 171]);
+    const whole = jpegJs.decode(bytes, {
+      useTArray: true,
+      formatAsRGBA: true,
+    });
+    near(mean(thumbnail.data), mean(whole.data), 6);
+  });
+
+  it.each(["adobe-cmyk-halves.jpg", "adobe-ycck-halves.jpg"])(
+    "reads the inks of %s as the colors they print",
+    async (name) => {
+      const thumbnail = await made(picture(name));
+      expect([thumbnail.width, thumbnail.height]).toEqual([120, 60]);
+      near(pixel(thumbnail, 20, 30), [0, 255, 255, 255], 20);
+      near(pixel(thumbnail, 100, 30), [255, 255, 0, 255], 20);
+    },
+  );
+
+  it("reads a JPEG with stray bytes before a marker, which loses nothing", async () => {
+    const whole = jpeg(scene(400, 300));
+    const end = whole.length - 2;
+    const stray = new Uint8Array(whole.length + 3);
+    stray.set(whole.subarray(0, end));
+    stray.set([0x12, 0x34, 0x56], end);
+    stray.set(whole.subarray(end), end + 3);
+    const thumbnail = await made(stray);
+    near(pixel(thumbnail, 96, 72), [250, 20, 20, 255], 45);
+  });
+
+  it.each(["truncated.jpg", "arithmetic.jpg"])(
+    "refuses %s, whose data stops short or is coded in a way not read",
+    async (name) => {
+      expect(await refusal(picture(name))).toBe("undecodable");
+    },
+  );
+
+  it("refuses a YCCK JPEG whose data stops short, as the other decoder does", async () => {
+    const whole = picture("adobe-ycck.jpg");
+    expect(await refusal(whole.slice(0, Math.floor(whole.length * 0.6)))).toBe(
+      "undecodable",
+    );
+  });
+
+  it("refuses a four-ink JPEG with no Adobe marker, whose inks it cannot know", async () => {
+    const bytes = picture("adobe-cmyk-halves.jpg");
+    const at = Buffer.from(bytes).indexOf(Buffer.from("Adobe"));
+    expect(at).toBeGreaterThan(0);
+    bytes.set(Buffer.from("Xdobe"), at);
+    expect(await refusal(bytes)).toBe("undecodable");
   });
 });
 

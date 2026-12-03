@@ -438,6 +438,11 @@ describe("the kit's thumbnails", () => {
       gif: gif(300, 200, [0, 1]),
       webp: await webp(scene(640, 480)),
       noisy: jpeg(noise(700, 700), 90),
+      cmyk: new Uint8Array(
+        await readFile(
+          join(root, "kit", "test", "pictures", "adobe-cmyk-halves.jpg"),
+        ),
+      ),
     };
     const { file, text } = await bundled({
       "connectors/c/dist/main.js": [
@@ -478,6 +483,7 @@ describe("the kit's thumbnails", () => {
       expect(Math.max(one.width, one.height), name).toBeLessThanOrEqual(256);
     }
     expect([made["webp"]?.width, made["webp"]?.height]).toEqual([256, 192]);
+    expect([made["cmyk"]?.width, made["cmyk"]?.height]).toEqual([120, 60]);
     // The bundle reads nothing from node_modules, and carries the codecs.
     expect(importsOf(text)).toEqual([]);
     for (const wasm of ["webp_dec", "mozjpeg_dec", "mozjpeg_enc"]) {
