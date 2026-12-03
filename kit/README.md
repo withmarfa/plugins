@@ -223,6 +223,31 @@ A scope may opt into bounded retries of upserts the instance refused: `forScope(
 - **`signal`** aborts when the process is told to stop or the run's hold can no longer be trusted ([Hold](#hold)). Hand it to every call to the vendor, so a stop is prompt. The kit puts no limit on a run, so combine it with a time limit of the vendor's own, `AbortSignal.any([signal, AbortSignal.timeout(ms)])`, since a call that never ends stalls the run. A call that ran out of time is a failure to answer.
 - **A retry deadline.** When a vendor returns one, throw `new Unreachable(message, { retryAt: deadline })` with an ISO timestamp. The kit persists the deadline before continuing and pauses all vendor callbacks, including `preflight` and the reader, until it expires. The deadline also works when a baseline read is throttled before an outbound intent exists. To resume the same callback with its in-memory page cache, await `context.waitUntil(deadline)` instead. The reader, its scoped contexts and the watch callbacks share this durable wait. It saves only acknowledged state, keeps draft state in memory, and resumes only after the deadline has passed and clearing it has been acknowledged. Cancellation or a lost state acknowledgment ends the callback without resuming vendor requests.
 
+### Pacing requests
+
+`Pacer` from `@withmarfa/connector/pacer` paces a connector's requests to one vendor. Make one per vendor account, share it between every request to that account, and send each request through it:
+
+```ts
+const pacer = new Pacer({ perMinute: 60 });
+
+const response = await pacer.run(
+  () =>
+    fetch(url, {
+      headers,
+      signal: AbortSignal.any([context.signal, AbortSignal.timeout(30_000)]),
+    }),
+  { signal: context.signal, waitUntil: context.waitUntil },
+);
+```
+
+- **The budget.** `perMinute` is the most requests the pacer starts in any 60 seconds, counted across concurrent requests. A request over the budget waits for the oldest to leave the minute. Build a request's own time limit inside `attempt`, since a wait can come before it.
+- **The vendor's count.** When an answer carries `x-ratelimit-remaining` (and `x-ratelimit-limit` and `x-ratelimit-reset`), the pacer reads it, since many vendors share one budget between the connector and the person's own apps. Once the count is at or below a fifth of the limit (5 when no limit is sent), it spreads the rest over the time to the reset. At none, it pauses until the reset. `headers` renames them. A reset above a billion is Unix seconds; a smaller one is seconds from now. The vendor's `Date` header corrects its clock against this machine's, and a reset that is already past is ignored.
+- **A `429`.** `run` drops the answer, waits and sends the request again. The wait is `Retry-After` (seconds or an HTTP date), then the reset header, then `defaultRetryMs` (60 seconds), never under a second and never over `maxRetryMs` (an hour). Every request that starts meanwhile waits for the same deadline.
+- **The durable wait.** A pause, from a `429` or an empty count, is waited out through `call.waitUntil`, the run context's durable wait. Without it, `run` throws `Unreachable` with the deadline as `retryAt` and `requestNotApplied`, which the kit persists as it does any retry deadline. A pause is never slept through in memory.
+- **A stop.** `call.signal` ends any wait at once with its reason, and a request stopped while it waited takes no share of the budget.
+- **`permit(call)`** is the budget and the pause alone, for a connector that sends its own requests and answers a `429` itself, as Readwise Reader does. **`observe(headers)`** reads the count from an answer sent another way.
+- **Tests** pass a `clock` of their own (`now`, `wall` and `sleep`) and count requests and waits.
+
 ## Carrying changes back
 
 A two-way connector declares `link_field` and `onChange`, and the kit's watch phase does the rest. A connector without `onChange` reads the log too: a change made in Marfa to a field it mirrors is put back from what it last wrote, on the next run, and the run names the field.

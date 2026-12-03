@@ -18,6 +18,10 @@
       "types": "./dist/network.d.ts",
       "import": "./dist/network.js"
     },
+    "./pacer": {
+      "types": "./dist/pacer.d.ts",
+      "import": "./dist/pacer.js"
+    },
     "./pictures": {
       "types": "./dist/pictures.d.ts",
       "import": "./dist/pictures.js"
