@@ -3225,6 +3225,26 @@ describe("the safety stop", () => {
     expect(writes()).toEqual([]);
   });
 
+  it("names the deletes of every calendar in the value it asks for", async () => {
+    await many(20);
+    await many(20, team);
+    trash(0, 11);
+    trash(0, 2, team);
+
+    expect(await once()).toBe(1);
+    const first = confirmation();
+    expect(first).toMatch(/^13:/);
+
+    trash(2, 3, team);
+    expect(await once({ google_calendar_confirm_deletes: first })).toBe(1);
+    expect(writes()).toEqual([]);
+    const second = confirmation();
+    expect(second).toMatch(/^14:/);
+
+    await landed({ google_calendar_confirm_deletes: second });
+    expect(writes("DELETE")).toHaveLength(14);
+  });
+
   it("lets a few trashes through", async () => {
     await many(20);
     trash(0, 3);

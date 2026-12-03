@@ -1697,8 +1697,11 @@ interface Deleting {
 }
 
 /**
- * The events a batch of changes would delete in Google, by calendar, for
- * each calendar where that is more than `deleteLimit`. Only a delete Marfa
+ * The events a batch of changes would delete in Google, by calendar, every
+ * calendar included, so a confirmation names the whole batch. A calendar
+ * with no more than `deleteLimit` deletes cannot be held, so it is not read:
+ * its deletes are the rows named, and its size is their count. On a larger
+ * calendar, only a delete Marfa
  * would send counts: a row Marfa may not change, or one on a calendar Google
  * answers the account no longer has, or one it can only read, sends none,
  * and neither does an event Google no longer holds, such as one a create
@@ -1724,10 +1727,24 @@ async function deleting(
     );
     byCalendar.set(parts.calendarId, ids);
   }
-  const large = [...byCalendar].filter(([, ids]) => ids.size > deleteLimit);
-  if (large.length === 0) return [];
-  const session = await sessionFor(context, writing);
   const found: Deleting[] = [];
+  const large: [string, Map<string, boolean>][] = [];
+  for (const [calendarId, ids] of byCalendar) {
+    if (ids.size > deleteLimit) {
+      large.push([calendarId, ids]);
+      continue;
+    }
+    found.push({
+      title: calendarId,
+      doomed: [...ids].map(([id, trashed]) => ({
+        id: linkOf(calendarId, id),
+        trashed,
+      })),
+      live: ids.size,
+    });
+  }
+  if (large.length === 0) return found;
+  const session = await sessionFor(context, writing);
   for (const [calendarId, ids] of large) {
     const calendar = await calendarFor(session, calendarId);
     if (calendar === undefined || !owned.has(calendar.role)) continue;
@@ -1750,16 +1767,14 @@ async function deleting(
         deleteRefused(event, calendar, changed.get(id) ?? []) === undefined
       );
     });
-    if (doomed.length > deleteLimit) {
-      found.push({
-        title: calendar.title,
-        doomed: doomed.map(([id, trashed]) => ({
-          id: linkOf(calendarId, id),
-          trashed,
-        })),
-        live: live.size,
-      });
-    }
+    found.push({
+      title: calendar.title,
+      doomed: doomed.map(([id, trashed]) => ({
+        id: linkOf(calendarId, id),
+        trashed,
+      })),
+      live: live.size,
+    });
   }
   return found;
 }
