@@ -26,7 +26,7 @@ export const thumbnailLongSide = 256;
 /** The pixel limit bounds the RGBA output to 48 MB. Decoders also allocate
  *  working memory, which can exceed the size of the output: the worst case,
  *  a JPEG at this limit, peaks near 0.6 GB resident. */
-export const maxThumbnailPixels = 12_000_000;
+export const maxThumbnailPixels = 25_000_000;
 
 /**
  * Why a thumbnail was not made. A code is stable: a connector may keep it.
@@ -74,8 +74,8 @@ class Undecodable extends Error {
 }
 
 /** A picture's pixels, a row at a time, as 8-bit RGBA with alpha not
- *  multiplied in. Reading by row keeps a decoder's own layout from being
- *  copied whole. */
+ *  multiplied in. Reading by row keeps a decoder's own layout, as RGB for a
+ *  JPEG, from being copied whole. */
 interface Source {
   readonly width: number;
   readonly height: number;
@@ -100,15 +100,34 @@ function rgbaSource(
 
 function jpegSource(bytes: Uint8Array): Source {
   // The tolerant mode returns what it could read of a damaged file, grey where
-  // it could not; a thumbnail of that is worse than none.
+  // it could not; a thumbnail of that is worse than none. Without an alpha
+  // channel the decoder's output is a quarter smaller, and a row is widened
+  // to RGBA as it is read.
   const decoded = jpegJs.decode(bytes, {
     useTArray: true,
-    formatAsRGBA: true,
+    formatAsRGBA: false,
     tolerantDecoding: false,
-    maxResolutionInMP: maxThumbnailPixels / 1_000_000 + 1,
-    maxMemoryUsageInMB: 1024,
+    maxResolutionInMP: maxThumbnailPixels / 1_000_000,
+    maxMemoryUsageInMB: 768,
   });
-  return rgbaSource(decoded.width, decoded.height, decoded.data);
+  const { width, height, data } = decoded;
+  if (data.length < width * height * 3) throw new Undecodable("short data");
+  return {
+    width,
+    height,
+    row(y, scratch) {
+      const from = y * width * 3;
+      for (let x = 0; x < width; x += 1) {
+        const at = from + x * 3;
+        const out = x * 4;
+        scratch[out] = data[at] ?? 0;
+        scratch[out + 1] = data[at + 1] ?? 0;
+        scratch[out + 2] = data[at + 2] ?? 0;
+        scratch[out + 3] = 255;
+      }
+      return scratch;
+    },
+  };
 }
 
 /** The orientation (1 to 8) an Exif block in a JPEG names, or 1. */
@@ -279,11 +298,17 @@ const decodeWebpImage = decodeWebp as unknown as (
 ) => Promise<{ width: number; height: number; data: Uint8ClampedArray }>;
 
 async function webpSource(bytes: Uint8Array): Promise<Source> {
+  // The decoder copies its input into its own memory, so a picture that is
+  // all of its buffer is handed over as it is.
+  const whole =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength;
   const image = await decodeWebpImage(
-    bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer,
+    (whole
+      ? bytes.buffer
+      : bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        )) as ArrayBuffer,
   );
   return rgbaSource(image.width, image.height, image.data);
 }
@@ -551,8 +576,8 @@ function holdsThumbnail(uri: string, cap: number): boolean {
  *
  * It returns why it made nothing, and throws only for a limit that is not a
  * positive whole number. It reads no file and starts no process or worker.
- * A JPEG at the pixel limit can take about 0.6 GB of resident memory to
- * decode.
+ * A picture at the pixel limit takes several hundred megabytes of resident
+ * memory to decode; the kit's README gives the peaks.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
@@ -572,7 +597,21 @@ export async function makeThumbnail(
   if (found.width * found.height > maxThumbnailPixels) {
     return { ok: false, reason: "too_large_dimensions" };
   }
-  if (found.type === "image/webp") await startWebp();
+  const pixels = await reduced(bytes, found.type);
+  if (typeof pixels === "string") return { ok: false, reason: pixels };
+  return encode(pixels, cap);
+}
+
+/**
+ * The upright picture at thumbnail size, or why it could not be read. The
+ * decoded picture, many times larger, lives only inside this function, so
+ * it is free to go before anything is encoded.
+ */
+async function reduced(
+  bytes: Uint8Array,
+  type: "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+): Promise<Pixels | "undecodable" | "too_large_dimensions"> {
+  if (type === "image/webp") await startWebp();
   let source: Source;
   try {
     source = await {
@@ -580,16 +619,16 @@ export async function makeThumbnail(
       "image/png": pngSource,
       "image/gif": gifSource,
       "image/webp": webpSource,
-    }[found.type](bytes);
+    }[type](bytes);
   } catch {
-    return { ok: false, reason: "undecodable" };
+    return "undecodable";
   }
   if (source.width * source.height > maxThumbnailPixels) {
-    return { ok: false, reason: "too_large_dimensions" };
+    return "too_large_dimensions";
   }
   const [width, height] = fit(source.width, source.height, thumbnailLongSide);
-  const orientation = found.type === "image/jpeg" ? jpegOrientation(bytes) : 1;
-  return encode(upright(resize(source, width, height), orientation), cap);
+  const orientation = type === "image/jpeg" ? jpegOrientation(bytes) : 1;
+  return upright(resize(source, width, height), orientation);
 }
 
 // ---- A thumbnail that is made again only when the address changes ----
