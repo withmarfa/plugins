@@ -68,7 +68,8 @@ import {
   type Counts,
   type Spec,
 } from "./rows.js";
-import { instant } from "./values.js";
+import { cleaned, instant } from "./values.js";
+import { Holds } from "./holds.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -2433,6 +2434,22 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
     },
   };
+  const holds = new Holds({
+    connector: connector.name,
+    vendor: connector.sourceName ?? connector.title ?? connector.name,
+    settings: connector.settings ?? [],
+    env,
+    archiving: new Map(
+      connector.types
+        .filter((kind) => kind.holdArchives === true)
+        .map((kind) => [kind.type.id, kind.type.label ?? kind.type.id]),
+    ),
+    stored,
+    info: (message) => {
+      logger.info(message);
+    },
+    condition: (key, message) => raised.set(key, message),
+  });
   let hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   const secret = (value: string): void => {
     keepSecret(logger, value);
@@ -2586,11 +2603,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         upsert: (type, entries) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.upsert(entries)),
+            : serial(scope, () => upsertRows(type, entries)),
         archive: (type, keys) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.archive(keys)),
+            : serial(scope, () => archiveRows(type, keys)),
         derive: (type, keys, values) =>
           off(type)
             ? Promise.resolve()
@@ -2606,13 +2623,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       return scoped;
     },
     upsert: (type, entries) =>
-      off(type)
-        ? Promise.resolve()
-        : unscoped(() => lane(type).rows.upsert(entries)),
+      off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
     archive: (type, keys) =>
-      off(type)
-        ? Promise.resolve()
-        : unscoped(() => lane(type).rows.archive(keys)),
+      off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
     derive: (type, keys, values) =>
       off(type)
         ? Promise.resolve()
@@ -2624,6 +2637,34 @@ export async function runOnce<E extends SettingsDeclaration>(
     inspect: (type, by) => unscoped(() => inspect(type, by)),
     written,
     tables: tablesIn(unscoped),
+  };
+  // A kind that holds its archives keeps them until the run has read the
+  // vendor, and an entry the vendor sends again is not among them.
+  const upsertRows = (type: string, entries: readonly Entry[]) => {
+    const { rows, spec } = lane(type);
+    if (holds.holdsArchives(type))
+      holds.sent(
+        type,
+        entries.flatMap((entry) => {
+          const key =
+            spec.link === undefined
+              ? entry.source_id
+              : rows.linkOf(cleaned(entry.properties));
+          return key === undefined ? [] : [key];
+        }),
+      );
+    return rows.upsert(entries);
+  };
+  // An archive that settles a retry is written in its scope, which clears
+  // the retry only at its own checkpoint.
+  const archiveRows = async (type: string, keys: readonly string[]) => {
+    if (!holds.holdsArchives(type)) return lane(type).rows.archive(keys);
+    const retried = keys.filter((key) => archiveRetries(type, key).length > 0);
+    holds.gather(
+      type,
+      keys.filter((key) => !retried.includes(key)),
+    );
+    if (retried.length > 0) await lane(type).rows.archive(retried);
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
     const { spec } = lane(type);
@@ -3015,6 +3056,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     inbound = acknowledged.inbound ?? [],
   ): Kept => ({
     ...statusRecovery,
+    ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
@@ -4745,7 +4787,12 @@ export async function runOnce<E extends SettingsDeclaration>(
             purges: structuredClone([...inventory.values()]),
             trashes: structuredClone([...trashes.values()]),
           },
-          watchContext,
+          {
+            ...watchContext,
+            holdDeletes: (batch) => {
+              holds.holdDeletes(batch);
+            },
+          },
         );
       } catch (error) {
         await keepVendorRetry(error);
@@ -5142,6 +5189,28 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations = phase.mutating || phase.rootInFlight > 0;
     }
     check();
+    // Counted only once the vendor was read whole; a run for deliveries
+    // keeps what it gathered for the next.
+    if (hints === undefined && !phase.unfinishedOperations)
+      await holds.settle({
+        active: (type) =>
+          unscoped(async () => {
+            const { rows, spec } = lane(type);
+            const found = await heldRows(type, { state: "active" });
+            const keys = new Set(
+              found.flatMap((row) => {
+                const key =
+                  spec.link === undefined
+                    ? row.source_id
+                    : rows.linkOf(row.properties);
+                return typeof key === "string" ? [key] : [];
+              }),
+            );
+            return { keys, total: found.length };
+          }),
+        save: () => unscoped(saveOutbound),
+        write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
+      });
     // Once the vendor's rows are written, so a target made this run is found.
     // An answer from before the run gives way, type by type, to the
     // vendor's entry since.
@@ -5413,6 +5482,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     try {
       await store.save({
         ...statusRecovery,
+        ...holds.kept(),
         ...(ownKeys.length > 0 && { ownKeys }),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
         ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
