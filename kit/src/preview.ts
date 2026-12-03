@@ -208,8 +208,7 @@ function withTags(
 ): PreviewResult {
   const choice = tagChoiceOf(kind, mapping, 0);
   if (choice === undefined) return result;
-  if ("tags" in from)
-    return { ...result, tags: [...from.tags] } as PreviewResult;
+  if ("tags" in from) return { ...result, tags: [...from.tags] };
   const vendor = vendorTagsOf(from.entry, choice);
   if (vendor === undefined) return result;
   const favorite = vendor.favorite === true ? [favoriteTag] : [];
@@ -226,7 +225,7 @@ function withTags(
   return {
     ...result,
     tags: [...tags, ...(tags.length < tagCount ? favorite : [])],
-  } as PreviewResult;
+  };
 }
 
 /**
