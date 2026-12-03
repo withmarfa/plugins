@@ -268,3 +268,83 @@ it("reads in full when the choice changes, through written", async () => {
   expect(seen[1]).toContain("@tags");
   expect(seen[1]).not.toContain("@favorite");
 });
+
+it.each([false, true])(
+  "hands a remake the row's tags and favorite, and keeps them once the vendor sends the row it made (journaled: %s)",
+  async (journaled) => {
+    const held = bookmarks(["keep"], true);
+    held.journaled = journaled;
+    expect(await harness.twoWay(held)).toBe(0);
+    const row = harness.server.row("one");
+    expect(tagsOf(row.id)).toEqual(["favorite", "keep"]);
+    harness.server.trash(row.id);
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+
+    harness.server.restore(row.id);
+    held.gone = new Map([[row.id, "v-again"]]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const [remade] = held.remakes ?? [];
+    expect(remade?.change.tags).toEqual({ added: ["keep"], removed: [] });
+    expect(remade?.change.favorite).toBe(true);
+    expect(harness.agreement(row.id)?.["tags"]).toMatchObject({
+      held: ["keep"],
+      favorite: true,
+    });
+
+    // The vendor holds what the remake made, and no tag change follows.
+    held.entry = {
+      ...held.entry,
+      properties: { ...held.entry.properties, vendor_id: "v-again" },
+    };
+    held.entry.tags = ["keep"];
+    held.entry.favorite = true;
+    held.entries = [held.entry];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(tagsOf(row.id)).toEqual(["favorite", "keep"]);
+    expect(tagChanges(held)).toEqual([]);
+  },
+);
+
+it("takes a journaled remake's answer as the tags the vendor holds", async () => {
+  const held = bookmarks(["keep", "long"], false);
+  held.journaled = true;
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.trash(row.id);
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+
+  harness.server.restore(row.id);
+  held.gone = new Map([[row.id, "v-again"]]);
+  held.remakeAnswer = {
+    source_id: "one",
+    properties: { title: "Plan", vendor_id: "v-again" },
+    tags: ["keep"],
+    favorite: false,
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.remakes?.[0]?.change.tags?.added.toSorted()).toEqual([
+    "keep",
+    "long",
+  ]);
+  expect(harness.agreement(row.id)?.["tags"]).toMatchObject({
+    held: ["keep"],
+  });
+
+  // The tag the vendor did not take is sent again, never removed in Marfa.
+  held.entry = {
+    ...held.entry,
+    properties: { ...held.entry.properties, vendor_id: "v-again" },
+  };
+  held.entry.tags = ["keep"];
+  held.entries = [held.entry];
+  held.changes.length = 0;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["keep", "long"]);
+  expect(tagChanges(held).at(-1)?.tags).toEqual({
+    added: ["long"],
+    removed: [],
+  });
+});

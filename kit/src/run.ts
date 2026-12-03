@@ -126,6 +126,10 @@ import {
   vendorTagsOf,
   writtenMarks,
   type TagChoice,
+  carriedTags,
+  favoriteTag,
+  fitTags,
+  remadeTags,
 } from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import {
@@ -457,9 +461,19 @@ export function observe(
       continue;
     }
     const after = laterThan(item.updated_at, stateAt);
-    if (stateBy === "cascade" && item.state !== "trashed" && after) {
-      state = agreedState(item.state);
-      stateBy = undefined;
+    if (stateBy === "cascade" && after) {
+      if (state === "trashed" && item.state === "active" && policy.twoWay) {
+        // Back with the row that took it: offered to remake before the
+        // vendor is read, since the vendor's own cascade may have deleted it.
+        state = "active";
+        stateAt = item.updated_at;
+      } else if (state === "trashed" && item.state !== "trashed") {
+        state = agreedState(item.state);
+        stateBy = undefined;
+      } else if (state !== "trashed" && item.state !== state) {
+        // A person moved it before it was offered: theirs to carry.
+        stateBy = undefined;
+      }
     }
     // A person moved it: whatever state follows is theirs.
     if (stateBy === "vendor" && item.state !== state && after) {
@@ -470,6 +484,8 @@ export function observe(
         ? (stateSince ?? item.updated_at)
         : undefined;
   }
+  if (stateBy === "cascade" && state === "active")
+    stateSince ??= stateAt ?? agreement.stateAt;
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
   const next: Agreement = { ...agreement, state };
   Reflect.deleteProperty(next, "waiting");
@@ -4401,7 +4417,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     ) {
       next.attempted = base.attempted;
     }
-    if (base?.stateBy !== undefined && next.state === base.state) {
+    if (
+      base?.stateBy !== undefined &&
+      next.state === base.state &&
+      !(base.stateBy === "cascade" && next.state !== "trashed")
+    ) {
       next.stateBy = base.stateBy;
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
@@ -4445,6 +4465,25 @@ export async function runOnce<E extends SettingsDeclaration>(
       relinked.delete(item.id);
   };
 
+  // The tags a remake sent, as far as the vendor's answer took them.
+  const remadeAgreement = (
+    id: string,
+    next: Agreement,
+    change: Change,
+    answer: Entry | undefined,
+  ): Agreement => {
+    const kind = forRow(lane(change.item.type).spec, change.item);
+    const choice = kind.off === undefined ? kind.tags : undefined;
+    if (!choice?.sends) return next;
+    if (change.tags === undefined && change.favorite === undefined) return next;
+    const agreed = { ...next };
+    Reflect.deleteProperty(agreed, "tags");
+    return (
+      fitTags(id, agreed, remadeTags(choice, change, answer), (key, message) =>
+        raised.set(key, message),
+      ) ?? agreed
+    );
+  };
   const completeIntent = async (record: OutboundRecord): Promise<void> => {
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
@@ -4519,10 +4558,16 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
-        store.set(id, {
+        const settled: Agreement = {
           ...agreed,
           ...(Object.keys(waiting).length > 0 && { waiting }),
-        });
+        };
+        store.set(
+          id,
+          record.operation === "remake"
+            ? remadeAgreement(id, settled, change, record.answer)
+            : settled,
+        );
       }
     }
     await finishOutbound(id);
@@ -5091,6 +5136,184 @@ export async function runOnce<E extends SettingsDeclaration>(
 
     const done = new Set<string>();
     if (twoWay) {
+      // Whether each row offered to remake was made again ("made"), kept by
+      // a vendor that still has it ("kept"), or waits for a later run.
+      const outcomes = new Map<string, "made" | "kept" | "waits">();
+      const offerRemake = async (
+        kind: Spec,
+        item: Item,
+        agreement: Agreement,
+        cascade: boolean,
+      ): Promise<"made" | "kept" | "waits"> => {
+        const id = item.id;
+        if (setup.fenced?.() === true || setup.signal.aborted) {
+          throw new Stopped();
+        }
+        const placing = new Set(
+          connections
+            .typesFrom(kind.type)
+            .filter((type) => connections.mirrored(kind, type)),
+        );
+        const placed =
+          kind.connections.size === 0
+            ? undefined
+            : await connections.changes(
+                item,
+                kind,
+                agreement,
+                (await connections.edgesOf([id])).get(id)?.edges ?? [],
+                true,
+              );
+        const handed = placed?.connections ?? {};
+        const edited = changedInMarfa(
+          agreement,
+          watchedFields(kind).filter(
+            (field) => !mirrors(kind, field, item.properties),
+          ),
+          item.properties,
+        );
+        const choice = kind.off === undefined ? kind.tags : undefined;
+        const tagged =
+          choice?.sends === true ? await setup.marfa.tagged(id) : undefined;
+        // The vendor holds none of the row's tags after a remake, so each
+        // goes with it, where the choice sends tags.
+        const handedTags =
+          choice === undefined || tagged === undefined
+            ? []
+            : carriedTags(tagged, choice);
+        const change = replayedStatus(
+          kind,
+          {
+            kind: "restored",
+            item,
+            changed: new Set(edited),
+            ...(Object.keys(handed).length > 0 && { connections: handed }),
+            ...(cascade
+              ? { was: "trashed" as const }
+              : agreement.state !== "active" && { was: agreement.state }),
+            ...(agreement.attempted !== undefined && {
+              attempted: agreement.attempted,
+            }),
+            ...(agreement.refused !== undefined && {
+              refused: agreement.refused.change,
+            }),
+            ...(handedTags.length > 0 && {
+              tags: { added: handedTags, removed: [] },
+            }),
+            ...(choice?.favorite === true &&
+              tagged !== undefined && {
+                favorite: tagged.tags.includes(favoriteTag),
+              }),
+          },
+          item,
+          agreement,
+          true,
+        );
+        const unagreed = unagreedOf(kind, item, agreement);
+        if (unagreed !== undefined) Object.assign(change, { unagreed });
+        const placement = await connections.placementOf(item, kind, agreement);
+        if (placement !== undefined) Object.assign(change, { placement });
+        if (placed?.unplaced === true) {
+          heldBack(id);
+          return "waits";
+        }
+        if (!(await releaseRefused(change))) return "waits";
+        if (refusedBefore(id, agreement, change)) return "waits";
+        store.set(id, {
+          ...agreement,
+          attempted: agreement.attempted ?? clock.now().toISOString(),
+        });
+        await store.flush([id]);
+        let remade: boolean;
+        try {
+          remade = await invoke(change, "remake", () => callRemake(change));
+        } catch (error) {
+          if (error instanceof Declined) {
+            await decline(kind, item, [...change.changed], error);
+            // Back from another row's trash, a declined remake only returns it.
+            if (cascade) returned(id);
+          } else if (error instanceof Unreachable) unreached(id, error);
+          else if (error instanceof Refused) refuse(id, change, error);
+          else throw error;
+          return "waits";
+        }
+        const pending = outbound.get(id);
+        if (pending !== undefined) {
+          await completeIntent(pending);
+          return "made";
+        }
+        if (!remade) {
+          const kept = { ...(store.get(id) ?? agreement) };
+          Reflect.deleteProperty(kept, "attempted");
+          store.set(id, kept);
+          // Not carried as a restore: the vendor never had its trash.
+          if (cascade) returned(id);
+          await finishOutbound(id);
+          return "kept";
+        }
+        pushed += 1;
+        // What was sent, never the server's answer, which can hold a
+        // person's edit made meanwhile.
+        const linked = store.get(id)?.link;
+        const side = sideOf(kind.fields, {
+          ...item.properties,
+          ...(kind.link !== undefined &&
+            linked !== undefined && { [kind.link]: linked }),
+        });
+        const status = kind.outboundStatusField;
+        const vendor = { ...side };
+        let paired = agreement.paired;
+        if (status !== undefined && paired !== undefined) {
+          if (change.changed.has(status)) {
+            const literal = literalOf(change.item.properties, status);
+            paired = { ...paired, row: literal, base: literal };
+            Reflect.deleteProperty(paired, "choice");
+          } else {
+            const prior = agreement.vendor[status];
+            if (prior === undefined) Reflect.deleteProperty(vendor, status);
+            else vendor[status] = prior;
+          }
+        }
+        const next: Agreement = {
+          vendor,
+          marfa: side,
+          ...(paired !== undefined && { paired }),
+          state: "active",
+          ...(linked !== undefined && { link: linked }),
+          ...(agreement.file !== undefined && { file: agreement.file }),
+          ...(kind.connections.size > 0 && {
+            // A two-way type handed to the remake is carried again after
+            // the read, since a remake answers nothing of where it put it.
+            connections: Object.fromEntries(
+              [...kind.connections].map((type) => [
+                type,
+                placing.has(type) ? (placed?.agreed[type] ?? []) : [],
+              ]),
+            ),
+            waiting: { [connectionsKey]: clock.now().toISOString() },
+          }),
+        };
+        store.set(id, remadeAgreement(id, next, change, undefined));
+        await finishOutbound(id);
+        return "made";
+      };
+      // A row out of another row's trash goes back to active, carrying
+      // nothing either way.
+      const returned = (id: string): void => {
+        const agreement = store.get(id);
+        if (agreement === undefined) return;
+        const back: Agreement = { ...agreement, state: "active" };
+        Reflect.deleteProperty(back, "stateBy");
+        Reflect.deleteProperty(back, "stateAt");
+        const waiting = { ...agreement.waiting };
+        Reflect.deleteProperty(waiting, stateKey);
+        Reflect.deleteProperty(back, "waiting");
+        if (Object.keys(waiting).length > 0) back.waiting = waiting;
+        store.set(id, back);
+      };
+      // Rows back from another row's trash, offered after the rows above
+      // them, since the vendor's own cascade may have deleted them too.
+      const cascaded: string[] = [];
       // An untold or restored-but-vendor-lost row is made there before
       // the vendor is read, so failing before it links makes no twin.
       const unplaced: string[] = [];
@@ -5110,164 +5333,59 @@ export async function runOnce<E extends SettingsDeclaration>(
           done.add(id);
           continue;
         }
+        const told = kind.link === undefined || agreement.link !== undefined;
         if (agreement.stateBy === "cascade" && item.state !== "trashed") {
-          // Out of another row's trash, which never reached the vendor, so
-          // there is nothing for it to remake.
-          const returned: Agreement = {
-            ...agreement,
-            state: agreedState(item.state),
-          };
-          Reflect.deleteProperty(returned, "stateBy");
-          Reflect.deleteProperty(returned, "stateAt");
-          store.set(id, returned);
+          if (
+            connector.remake !== undefined &&
+            told &&
+            item.state === "active" &&
+            forRow(kind, item).twoWay
+          )
+            cascaded.push(id);
+          else returned(id);
           continue;
         }
-        const told = kind.link === undefined || agreement.link !== undefined;
         const restored =
           told && item.state === "active" && agreement.state !== "active";
         if (connector.remake !== undefined && restored) {
-          if (setup.fenced?.() === true || setup.signal.aborted) {
-            throw new Stopped();
-          }
-          const placing = new Set(
-            connections
-              .typesFrom(kind.type)
-              .filter((type) => connections.mirrored(kind, type)),
+          const outcome = await offerRemake(kind, item, agreement, false);
+          outcomes.set(id, outcome);
+          if (outcome !== "kept") done.add(id);
+        }
+      }
+      if (cascaded.length > 0) {
+        const above = await connections.above(cascaded);
+        const waiting = new Set(cascaded);
+        // Rows above first; a cycle, which no cascade makes, goes in order.
+        while (waiting.size > 0) {
+          const ready = [...waiting].filter(
+            (id) =>
+              ![...(above.get(id) ?? [])].some((over) => waiting.has(over)),
           );
-          const placed =
-            placing.size === 0
-              ? undefined
-              : await connections.changes(
-                  item,
-                  kind,
-                  agreement,
-                  (await connections.edgesOf([id])).get(id)?.edges ?? [],
-                  true,
-                );
-          const handed = Object.fromEntries(
-            Object.entries(placed?.connections ?? {}).filter(([type]) =>
-              placing.has(type),
-            ),
-          );
-          const edited = changedInMarfa(
-            agreement,
-            watchedFields(kind).filter(
-              (field) => !mirrors(kind, field, item.properties),
-            ),
-            item.properties,
-          );
-          const change = replayedStatus(
-            kind,
-            {
-              kind: "restored",
-              item,
-              changed: new Set(edited),
-              ...(Object.keys(handed).length > 0 && { connections: handed }),
-              ...(agreement.state !== "active" && { was: agreement.state }),
-              ...(agreement.attempted !== undefined && {
-                attempted: agreement.attempted,
-              }),
-              ...(agreement.refused !== undefined && {
-                refused: agreement.refused.change,
-              }),
-            },
-            item,
-            agreement,
-            true,
-          );
-          const unagreed = unagreedOf(kind, item, agreement);
-          if (unagreed !== undefined) Object.assign(change, { unagreed });
-          const placement = await connections.placementOf(
-            item,
-            kind,
-            agreement,
-          );
-          if (placement !== undefined) Object.assign(change, { placement });
-          if (placed?.unplaced === true) {
-            heldBack(id);
-            done.add(id);
-            continue;
-          }
-          if (!(await releaseRefused(change))) {
-            done.add(id);
-            continue;
-          }
-          if (refusedBefore(id, agreement, change)) {
-            done.add(id);
-            continue;
-          }
-          store.set(id, {
-            ...agreement,
-            attempted: agreement.attempted ?? clock.now().toISOString(),
-          });
-          await store.flush([id]);
-          let remade: boolean;
-          try {
-            remade = await invoke(change, "remake", () => callRemake(change));
-          } catch (error) {
-            if (error instanceof Declined) {
-              await decline(kind, item, [...change.changed], error);
-            } else if (error instanceof Unreachable) unreached(id, error);
-            else if (error instanceof Refused) refuse(id, change, error);
-            else throw error;
-            done.add(id);
-            continue;
-          }
-          const pending = outbound.get(id);
-          if (pending !== undefined) {
-            await completeIntent(pending);
-            done.add(id);
-            continue;
-          }
-          if (!remade) {
-            const kept = { ...(store.get(id) ?? agreement) };
-            Reflect.deleteProperty(kept, "attempted");
-            store.set(id, kept);
-          }
-          if (remade) {
-            pushed += 1;
-            // What was sent, never the server's answer, which can hold a
-            // person's edit made meanwhile.
-            const linked = store.get(id)?.link;
-            const side = sideOf(kind.fields, {
-              ...item.properties,
-              ...(kind.link !== undefined &&
-                linked !== undefined && { [kind.link]: linked }),
-            });
-            const status = kind.outboundStatusField;
-            const vendor = { ...side };
-            let paired = agreement.paired;
-            if (status !== undefined && paired !== undefined) {
-              if (change.changed.has(status)) {
-                const literal = literalOf(change.item.properties, status);
-                paired = { ...paired, row: literal, base: literal };
-                Reflect.deleteProperty(paired, "choice");
-              } else {
-                const prior = agreement.vendor[status];
-                if (prior === undefined) Reflect.deleteProperty(vendor, status);
-                else vendor[status] = prior;
-              }
+          for (const id of ready.length > 0 ? ready : [...waiting]) {
+            waiting.delete(id);
+            if (
+              [...(above.get(id) ?? [])].some(
+                (over) => outcomes.get(over) === "waits",
+              )
+            ) {
+              outcomes.set(id, "waits");
+              done.add(id);
+              continue;
             }
-            store.set(id, {
-              vendor,
-              marfa: side,
-              ...(paired !== undefined && { paired }),
-              state: "active",
-              ...(linked !== undefined && { link: linked }),
-              ...(agreement.file !== undefined && { file: agreement.file }),
-              ...(kind.connections.size > 0 && {
-                connections: Object.fromEntries(
-                  [...kind.connections].map((type) => [
-                    type,
-                    placing.has(type) ? (placed?.agreed[type] ?? []) : [],
-                  ]),
-                ),
-                waiting: { [connectionsKey]: clock.now().toISOString() },
-              }),
-            });
-            done.add(id);
+            const agreement = store.get(id);
+            const found = await find(id);
+            if (agreement === undefined || found === undefined) continue;
+            const item = byAgreedLink(found.spec, found.item, agreement);
+            const outcome = await offerRemake(
+              found.spec,
+              item,
+              agreement,
+              true,
+            );
+            outcomes.set(id, outcome);
+            if (outcome !== "kept") done.add(id);
           }
-          await finishOutbound(id);
         }
       }
       // Again while any lands, for a create naming a row made after it.

@@ -140,7 +140,7 @@ describe("a cascade", () => {
     expect([...(held.changes[0]?.changed ?? [])]).toEqual(["title"]);
   });
 
-  it("does not offer to remake a restored row whose cascade trash never reached the vendor, and only returns it", async () => {
+  it("only returns a row back from a cascade trash that the vendor still has", async () => {
     const held = vendor([one]);
     await harness.twoWay(held);
     const taken = harness.server.row("a:1");
@@ -158,10 +158,16 @@ describe("a cascade", () => {
     });
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
-    expect(held.remakes ?? []).toEqual([]);
+    expect(
+      held.remakes?.map(({ change }) => [change.item.id, change.was]),
+    ).toEqual([[taken.id, "trashed"]]);
     expect(held.changes).toEqual([]);
     expect(harness.agreement(taken.id)).toMatchObject({ state: "active" });
     expect(harness.agreement(taken.id)).not.toHaveProperty("stateBy");
+    held.remakes = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.remakes).toEqual([]);
+    expect(held.changes).toEqual([]);
   });
 
   it("offers to remake a restored row whose own trash reached the vendor", async () => {

@@ -243,6 +243,114 @@ describe("a trash of the series in Marfa", () => {
     expect(seriesOf(3)).toEqual(["a:1"]);
   });
 
+  it("offers each row it took to remake after the row above it, under that row's new link", async () => {
+    // Nested, and listed deepest first, so the order is the kit's own.
+    const held = calendar([exception(3, 2), exception(2, 1), series(1)]);
+    await harness.twoWay(held);
+    const ids = [1, 2, 3].map((n) => harness.server.row(`a:${String(n)}`).id);
+    harness.server.trash(ids[0] ?? "");
+    held.entries = [];
+    await harness.twoWay(held);
+    for (const id of ids.slice(1)) {
+      expect(harness.agreement(id)).toMatchObject({ stateBy: "cascade" });
+    }
+
+    harness.server.restore(ids[0] ?? "");
+    held.gone = new Map(ids.map((id, at) => [id, `again-${String(at + 1)}`]));
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const offered = (held.remakes ?? []).map(({ change }) => change);
+    expect(kinds(offered)).toEqual([
+      "restored a:1",
+      "restored a:2",
+      "restored a:3",
+    ]);
+    const above = offered.map((change) =>
+      change.connections?.["child-of"]?.added.map(
+        (row) => row.properties["vendor_id"],
+      ),
+    );
+    expect(above).toEqual([undefined, ["again-1"], ["again-2"]]);
+    expect(offered[1]?.was).toBe("trashed");
+    for (const [at, id] of ids.entries()) {
+      expect(harness.server.byId(id).properties["vendor_id"]).toBe(
+        `again-${String(at + 1)}`,
+      );
+      expect(harness.agreement(id)).toMatchObject({ state: "active" });
+      expect(harness.agreement(id)).not.toHaveProperty("stateBy");
+    }
+    // Nothing is carried as a restore: each was made again.
+    expect(held.changes.filter((change) => change.kind === "restored")).toEqual(
+      [],
+    );
+    held.remakes = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.remakes).toEqual([]);
+    expect(seriesOf(2)).toEqual(["a:1"]);
+    expect(seriesOf(3)).toEqual(["a:2"]);
+  });
+
+  it("returns a row it took that the vendor still has, carrying no restore of it", async () => {
+    const held = calendar([series(1), exception(2, 1), exception(3, 1)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    harness.server.trash(one.id);
+    held.entries = [exception(3, 1)];
+    await harness.twoWay(held);
+    harness.server.edit(three.id, { title: "Three, by a person" });
+
+    harness.server.restore(one.id);
+    held.gone = new Map([
+      [one.id, "again-1"],
+      [two.id, "again-2"],
+    ]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([
+      "restored a:1",
+      "restored a:2",
+      "restored a:3",
+    ]);
+    expect(harness.server.byId(three.id).properties["vendor_id"]).toBe("v3");
+    expect(harness.agreement(three.id)).toMatchObject({ state: "active" });
+    expect(harness.agreement(three.id)).not.toHaveProperty("stateBy");
+    expect(kinds(held.changes)).toEqual(["updated a:3"]);
+  });
+
+  it("waits to offer the rows it took until the row above them is made again", async () => {
+    const held = calendar([series(1), exception(2, 1)]);
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    harness.server.trash(one.id);
+    held.entries = [];
+    await harness.twoWay(held);
+
+    harness.server.restore(one.id);
+    held.gone = new Map([
+      [one.id, "again-1"],
+      [two.id, "again-2"],
+    ]);
+    held.unreachable = new Set([one.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([
+      "restored a:1",
+    ]);
+    expect(harness.agreement(two.id)).toMatchObject({ stateBy: "cascade" });
+
+    held.unreachable = undefined;
+    held.remakes = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(kinds((held.remakes ?? []).map(({ change }) => change))).toEqual([
+      "restored a:1",
+      "restored a:2",
+    ]);
+    expect(harness.server.byId(two.id).properties["vendor_id"]).toBe("again-2");
+  });
+
   it("carries no purge of the exceptions the trash took", async () => {
     const held = calendar([series(1), exception(2, 1)]);
     await harness.twoWay(held);
