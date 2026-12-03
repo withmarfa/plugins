@@ -155,6 +155,8 @@ export interface Vendor {
   /** Thrown once the row is linked, as a step after the create fails. */
   failAfterLink?: { id: string; error: Error } | undefined;
   remakeFail?: { id: string; error: Error } | undefined;
+  /** What a journaled remake acknowledges as the vendor's entry. */
+  remakeAnswer?: Entry | undefined;
   unreachable?: Set<string> | undefined;
   refused?: Map<string, string> | undefined;
   declined?: Set<string> | undefined;
@@ -407,7 +409,11 @@ export function twoWayConnector(held: Vendor) {
       held.duringRemake?.();
       await context.setLink(change.item, id);
       if (intent !== undefined)
-        await context.outbound.acknowledge(change.item.id, intent.token);
+        await context.outbound.acknowledge(
+          change.item.id,
+          intent.token,
+          held.remakeAnswer,
+        );
       return true;
     },
   });

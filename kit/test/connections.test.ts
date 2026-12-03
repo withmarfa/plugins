@@ -1678,7 +1678,7 @@ describe("a read-only connection type on a two-way kind", () => {
     ).toEqual([]);
   });
 
-  it("hands a remake only the rows that place it, where a two-way type is carried after", async () => {
+  it("hands a remake every row it connects to, and carries a two-way type again after", async () => {
     const held = mirrored([
       {
         ...entry(1, [2]),
@@ -1705,7 +1705,12 @@ describe("a read-only connection type on a two-way kind", () => {
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
     const handed = held.remakes?.[0]?.change.connections;
-    expect(Object.keys(handed ?? {})).toEqual(["test.blocks"]);
+    expect(
+      handed?.["test.blocks"]?.added.map((row) => row.properties["vendor_id"]),
+    ).toEqual(["v2"]);
+    expect(
+      handed?.["test.relates"]?.added.map((row) => row.properties["vendor_id"]),
+    ).toEqual(["v3"]);
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
     expect(

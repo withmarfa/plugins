@@ -223,6 +223,62 @@ export function withOriginalTags(entry: Entry, spec: Spec): Entry {
   };
 }
 
+/**
+ * The tags a row holds in Marfa that a vendor can be told of, as the choice
+ * reads them: those in the field the owner named, or the item's own, never
+ * the favorite or a conflicted copy. Empty where the choice carries no tags
+ * or the field is not a list of text.
+ */
+export function carriedTags(
+  read: { readonly raw: Item; readonly tags: readonly string[] },
+  choice: TagChoice,
+): string[] {
+  if (!tagsOn(choice)) return [];
+  const field = fieldOf(choice);
+  if (field === undefined)
+    return read.tags.filter(
+      (tag) => tag !== favoriteTag && tag !== conflictedCopyTag,
+    );
+  const value = read.raw.properties[field];
+  return Array.isArray(value) && value.every((tag) => typeof tag === "string")
+    ? value.filter((tag) => refusalOf(tag) === undefined)
+    : [];
+}
+
+/**
+ * The tags both sides hold once a remake made the row: the vendor's as its
+ * answer states them, else what the remake carried, and Marfa's as carried.
+ * A tag only one side holds is not agreed, so the next settle sends it
+ * again or lands it, and removes neither.
+ */
+export function remadeTags(
+  choice: TagChoice,
+  change: Pick<Change, "tags" | "favorite">,
+  answer: Entry | undefined,
+): AgreedTags {
+  const stated =
+    answer === undefined ? undefined : vendorTagsOf(answer, choice);
+  const sent = change.tags?.added ?? [];
+  const vendor = stated?.tags?.landable ?? new Set(sent);
+  const vendorFavorite = stated?.favorite ?? change.favorite;
+  const both = sent.filter((tag) => vendor.has(tag)).sort();
+  const differs =
+    (tagsOn(choice) &&
+      (both.length !== sent.length || both.length !== vendor.size)) ||
+    vendorFavorite !== change.favorite;
+  return {
+    epoch: epochOf(choice),
+    ...(tagsOn(choice) && { held: both }),
+    ...(choice.favorite &&
+      vendorFavorite === change.favorite &&
+      change.favorite !== undefined && { favorite: change.favorite }),
+    ...(differs && {
+      seen: seenOf(tagsOn(choice) ? vendor : undefined, vendorFavorite),
+      due: true,
+    }),
+  };
+}
+
 /** The first hundred tags of the vendor's that Marfa would take, as a
  *  preview shows them. */
 export function shownTags(vendor: VendorTags): string[] {
@@ -1012,21 +1068,38 @@ export class TagSync {
   private put(id: string, tags: AgreedTags): boolean {
     const agreement = this.host.store.get(id);
     if (agreement === undefined) return false;
-    let next = tags;
-    if (!fits({ ...agreement, tags: next }) && next.held !== undefined) {
-      const { held, ...rest } = next;
-      next = { ...rest, marks: held.map((tag) => mark(tag)).sort() };
-    }
-    if (!fits({ ...agreement, tags: next }) && next.seen !== undefined) {
-      next = { ...next };
-      delete next.seen;
-      this.host.condition(
-        `tags-unkept:${id}`,
-        `the vendor's tags on ${id} are too many to keep until they are settled, so they are settled when the vendor next sends ${id}`,
-      );
-    }
-    if (!fits({ ...agreement, tags: next })) return false;
-    this.host.store.set(id, { ...agreement, tags: next });
+    const next = fitTags(id, agreement, tags, (key, message) => {
+      this.host.condition(key, message);
+    });
+    if (next === undefined) return false;
+    this.host.store.set(id, next);
     return true;
   }
+}
+
+/** The agreement with the row's agreed tags, by mark where it could not
+ *  hold them whole, and without what the vendor said where even that does
+ *  not fit. Undefined where nothing fits. */
+export function fitTags(
+  id: string,
+  agreement: Agreement,
+  tags: AgreedTags,
+  condition: (key: string, message: string) => void,
+): Agreement | undefined {
+  let next = tags;
+  if (!fits({ ...agreement, tags: next }) && next.held !== undefined) {
+    const { held, ...rest } = next;
+    next = { ...rest, marks: held.map((tag) => mark(tag)).sort() };
+  }
+  if (!fits({ ...agreement, tags: next }) && next.seen !== undefined) {
+    next = { ...next };
+    delete next.seen;
+    condition(
+      `tags-unkept:${id}`,
+      `the vendor's tags on ${id} are too many to keep until they are settled, so they are settled when the vendor next sends ${id}`,
+    );
+  }
+  return fits({ ...agreement, tags: next })
+    ? { ...agreement, tags: next }
+    : undefined;
 }

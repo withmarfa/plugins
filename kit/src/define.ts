@@ -518,14 +518,16 @@ export interface Change {
    * The tags added and removed in Marfa since the vendor last had them,
    * where the kind declares `tags`. Apply each to the vendor's own list,
    * never replace it with Marfa's. Sent in a change of its own, with
-   * `changed` empty.
+   * `changed` empty. A remake carries every tag the row holds as `added`,
+   * for the vendor's new object to be made with them.
    */
   readonly tags?: {
     readonly added: readonly string[];
     readonly removed: readonly string[];
   };
   /** The favorite as Marfa now holds it, where it changed there since the
-   *  vendor last had it. */
+   *  vendor last had it. A remake carries it where the kind declares
+   *  `favorite`, for the vendor's new object to be made with it. */
   readonly favorite?: boolean;
 }
 
@@ -726,9 +728,9 @@ export interface Kind {
    * them, putting back a change made in Marfa. Every field of a kind not
    * carried back is read-only, and so is the link. It may also name
    * connection types from the kind's rows, such as the project an issue
-   * sits in: mirrored the same way, but handed to a create and to
-   * `remake`, which they place, and a create waits until the vendor has
-   * been told about each of their targets.
+   * sits in: mirrored the same way, but handed to a create, which they
+   * place, and a create waits until the vendor has been told about each of
+   * their targets. `remake` is handed every connection.
    */
   readonly readOnly?: readonly string[];
   /**
@@ -940,7 +942,11 @@ export interface Connector<
    * `change.attempted` says when it was first asked; a remake the vendor did
    * not take throws `Unreachable` or `Refused` as `onChange` does, and one
    * that is not to be made throws `Declined`, leaving the row restored in
-   * Marfa alone.
+   * Marfa alone. `change.connections` holds every connection the row has,
+   * and `change.tags` and `change.favorite` what it holds of them. A row
+   * that comes back from another row's trash is offered after each row
+   * above it, with `change.was` set to `trashed`; answering `false` returns
+   * it to active and carries no restore.
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
   /**
