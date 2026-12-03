@@ -23,9 +23,9 @@ export const thumbnailAimBytes = 8 * 1024;
 /** The long side, in pixels, of a thumbnail of a larger picture. */
 export const thumbnailLongSide = 256;
 
-/** The pixel limit bounds the RGBA output to 48 MB. Decoders also allocate
- *  working memory, which can exceed the size of the output: the worst case,
- *  a JPEG at this limit, peaks near 0.6 GB resident. */
+/** The most pixels a picture may have: 25 million, which covers a 24-megapixel
+ *  phone photo. Decoders allocate working memory far beyond the picture's own
+ *  size; the kit's README gives the peak measured at this limit. */
 export const maxThumbnailPixels = 25_000_000;
 
 /**
