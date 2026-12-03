@@ -71,6 +71,13 @@ describe("a thumbnail from each kind of picture", () => {
     near(pixel(thumbnail, 96, 72), [250, 20, 20, 255], 45);
   });
 
+  it("makes a thumbnail from a 12-megapixel phone photo, 4032 by 3024", async () => {
+    const thumbnail = await made(jpeg(scene(4032, 3024)));
+    expect(thumbnail.mime_type).toBe("image/jpeg");
+    expect([thumbnail.width, thumbnail.height]).toEqual([256, 192]);
+    near(pixel(thumbnail, 96, 72), [250, 20, 20, 255], 45);
+  }, 60_000);
+
   it("makes a JPEG from an opaque PNG, on the tall side as well", async () => {
     const thumbnail = await made(png(scene(300, 900)));
     expect(thumbnail.mime_type).toBe("image/jpeg");
@@ -385,16 +392,30 @@ describe("what is refused, and why", () => {
       Buffer.from([8, 6, 0, 0, 0]),
     );
 
-  it("refuses a picture above 12 million pixels from its header, without decoding it", async () => {
-    expect(maxThumbnailPixels).toBe(12_000_000);
-    expect(await refusal(claims(4001, 3000))).toBe("too_large_dimensions");
-    expect(await refusal(claims(5000, 5000))).toBe("too_large_dimensions");
+  it("refuses a picture above 25 million pixels from its header, without decoding it", async () => {
+    expect(maxThumbnailPixels).toBe(25_000_000);
+    expect(await refusal(claims(5001, 5000))).toBe("too_large_dimensions");
+    expect(await refusal(claims(8000, 4000))).toBe("too_large_dimensions");
     expect(await refusal(claims(60_000, 60_000))).toBe("too_large_dimensions");
   });
 
-  it("does not refuse a picture of exactly 12 million pixels for its size", async () => {
+  it("refuses a JPEG that claims more than 25 million pixels, whatever its data", async () => {
+    // The size lives in the frame header: width and height follow the
+    // precision byte of the first start-of-frame marker.
+    const bytes = jpeg(scene(16, 16));
+    const frame = bytes.findIndex(
+      (byte, at) => byte === 0xff && bytes[at + 1] === 0xc0,
+    );
+    expect(frame).toBeGreaterThan(0);
+    const view = new DataView(bytes.buffer, bytes.byteOffset);
+    view.setUint16(frame + 5, 5001);
+    view.setUint16(frame + 7, 5000);
+    expect(await refusal(bytes)).toBe("too_large_dimensions");
+  });
+
+  it("does not refuse a picture of exactly 25 million pixels for its size", async () => {
     // The header is good and the pixels are missing, so it is read, and fails there.
-    expect(await refusal(claims(4000, 3000))).toBe("undecodable");
+    expect(await refusal(claims(5000, 5000))).toBe("undecodable");
   });
 
   it("refuses an SVG, and a page that holds one", async () => {
@@ -451,6 +472,32 @@ describe("what is refused, and why", () => {
       const cut = bytes.slice(0, Math.floor(bytes.length * 0.6));
       expect(await refusal(cut), name).toBe("undecodable");
     }
+  });
+
+  it("refuses a JPEG damaged in the middle, which its decoder would repair with grey", async () => {
+    const bytes = jpeg(scene(400, 300));
+    const middle = Math.floor(bytes.length / 2);
+    for (let at = 0; at < 40; at += 1) bytes[middle + at] = 0xff - at;
+    expect(await refusal(bytes)).toBe("undecodable");
+  });
+
+  it("reads a JPEG after a refusal and beside others at the same time", async () => {
+    const good = jpeg(halves(120, 60, [255, 0, 0, 255], [0, 0, 255, 255]), 95);
+    const cut = good.slice(0, Math.floor(good.length * 0.6));
+    const shape = async (bytes: Uint8Array): Promise<string> => {
+      const result = await makeThumbnail(bytes);
+      return result.ok
+        ? `${String(result.width)} by ${String(result.height)}`
+        : result.reason;
+    };
+    expect(
+      await Promise.all([
+        shape(cut),
+        shape(good),
+        shape(cut),
+        shape(withOrientation(good, 6)),
+      ]),
+    ).toEqual(["undecodable", "120 by 60", "undecodable", "60 by 120"]);
   });
 
   it("refuses an animated WebP, which its decoder does not read, and does not crash", async () => {
