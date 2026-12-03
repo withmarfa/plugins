@@ -100,6 +100,9 @@ export interface AgreedTags {
   /** Marks of changes the vendor did not take, not sent again while they
    *  stand. */
   untaken?: string[];
+  /** A mark of the tags `original_values` holds as the row was last
+   *  settled, the vendor's tags Marfa left out; absent for none. */
+  left?: string;
   /** What the vendor last said it holds, kept until both sides hold it. */
   seen?: { tags?: string[]; favorite?: boolean };
   /** Work on the row's tags waits for a later run. */

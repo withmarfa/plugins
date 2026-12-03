@@ -397,6 +397,56 @@ it("keeps every tag past Marfa's hundred in original_values", async () => {
   );
 });
 
+it("keeps in original_values each vendor tag the person's own tags leave no room for", async () => {
+  const held = bookmarks({ one: [] });
+  held.kindType = {
+    ...linkedType,
+    fields: { ...linkedType.fields, original_values: { type: "object" } },
+  };
+  held.kindFields = [...testFields, "original_values"];
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const originals = (): unknown =>
+    (
+      harness.server.row("one").properties["original_values"] as
+        { tags?: string[] } | undefined
+    )?.tags;
+
+  // The person holds three tags of their own; the service then holds 98.
+  harness.server.setTags(row.id, ["p1", "p2", "p3"]);
+  const service = Array.from({ length: 98 }, (_, at) => `t${String(at)}`);
+  thing(held, "one").tags = [...service];
+  expect(await harness.twoWay(held)).toBe(0);
+  const landed = harness.server.tags.get(row.id) ?? [];
+  expect(landed).toHaveLength(100);
+  expect(landed).not.toContain("t97");
+  expect(raised("tags-cap:")).toHaveLength(1);
+  expect(originals()).toEqual(["t97"]);
+  // Nothing at the vendor was removed for want of room.
+  expect(thing(held, "one").tags).toContain("t97");
+
+  // The vendor now holds the person's tags too; once it has said so, a run
+  // that changes nothing keeps original_values, with no write and nothing
+  // put back.
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(originals()).toEqual(["t97"]);
+  const version = harness.server.row("one").version;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(originals()).toEqual(["t97"]);
+  expect(harness.server.row("one").version).toBe(version);
+  expect(raised("put-back:")).toEqual([]);
+
+  // The person removes one of theirs: the left-out tag lands, and
+  // original_values no longer holds it.
+  harness.server.setTags(
+    row.id,
+    landed.filter((tag) => tag !== "p1"),
+  );
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.tags.get(row.id)).toContain("t97");
+  expect(originals()).toBeUndefined();
+});
+
 it("reads no item singly for its tags on a full read that changed nothing", async () => {
   const held = bookmarks(
     Object.fromEntries(
