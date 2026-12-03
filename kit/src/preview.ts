@@ -20,7 +20,13 @@ import {
 } from "./mapping.js";
 import { Refusal, type Marfa, type Preview } from "./marfa.js";
 import { describe } from "./run.js";
-import { favoriteTag, tagChoiceOf, vendorTagsOf } from "./tags.js";
+import {
+  favoriteTag,
+  shownTags,
+  tagChoiceOf,
+  tagCount,
+  vendorTagsOf,
+} from "./tags.js";
 
 /** What Marfa holds of a preview's answer, in bytes of JSON. */
 const resultLimit = 65_536;
@@ -191,30 +197,35 @@ function unreachable(error: unknown, what: string): unknown {
   return error;
 }
 
-/** The tags an entry would land with, where its kind carries them. */
+/** The tags an entry would land with, where its kind carries them: the
+ *  first hundred Marfa takes, and the favorite where room is left. An item
+ *  shows the tags it holds. */
 function withTags(
   result: PreviewResult,
   kind: Kind,
   mapping: KindMapping,
-  entry: Entry | undefined,
+  from: { entry: Entry } | { tags: readonly string[] },
 ): PreviewResult {
-  const choice = tagChoiceOf(kind, mapping);
-  const vendor =
-    entry === undefined || choice === undefined
-      ? undefined
-      : vendorTagsOf(entry, choice);
-  if (choice === undefined || vendor === undefined) return result;
-  const tags = [...vendor.landable];
+  const choice = tagChoiceOf(kind, mapping, 0);
+  if (choice === undefined) return result;
+  if ("tags" in from)
+    return { ...result, tags: [...from.tags] } as PreviewResult;
+  const vendor = vendorTagsOf(from.entry, choice);
+  if (vendor === undefined) return result;
   const favorite = vendor.favorite === true ? [favoriteTag] : [];
   if (typeof choice.tags === "object")
     return {
       ...result,
-      properties: { ...result.properties, [choice.tags.field]: tags },
+      properties: {
+        ...result.properties,
+        [choice.tags.field]: [...(vendor.tags?.landable ?? [])],
+      },
       ...(favorite.length > 0 && { tags: favorite }),
     };
+  const tags = choice.tags === "marfa" ? shownTags(vendor) : [];
   return {
     ...result,
-    tags: [...(choice.tags === "marfa" ? tags : []), ...favorite],
+    tags: [...tags, ...(tags.length < tagCount ? favorite : [])],
   } as PreviewResult;
 }
 
@@ -283,18 +294,20 @@ export async function answerPreviews<E extends SettingsDeclaration>(
     );
   };
 
-  const itemOf = async (id: string): Promise<Item> => {
-    let item: Item | undefined;
+  const itemOf = async (
+    id: string,
+  ): Promise<{ item: Item; tags: readonly string[] }> => {
+    let read: { item: Item; tags: readonly string[] } | undefined;
     try {
-      item = await marfa.item(id);
+      read = await marfa.tagged(id);
     } catch (error) {
       throw unreachable(error, "the item");
     }
-    if (item === undefined)
+    if (read === undefined)
       throw new Unrenderable("the item is gone, or is in the bin");
-    if (item.source !== connector.source)
+    if (read.item.source !== connector.source)
       throw new Unrenderable("the item is not one this connector wrote");
-    return item;
+    return read;
   };
 
   const render = async (preview: Preview): Promise<PreviewResult> => {
@@ -306,8 +319,9 @@ export async function answerPreviews<E extends SettingsDeclaration>(
     const held: KindMapping = mapping.kinds[preview.kind] ?? {};
     const chosen: KindMapping = preview.mapping ?? held;
     const target = await typeOf(chosen.target_type ?? own.id);
-    const item =
+    const read =
       preview.item_id === null ? undefined : await itemOf(preview.item_id);
+    const item = read?.item;
     let from: Parameters<typeof previewOf>[0]["from"];
     let named: string | null = null;
     if (item === undefined) from = { entry: await entryOf(kind) };
@@ -364,7 +378,11 @@ export async function answerPreviews<E extends SettingsDeclaration>(
       named === null ? result : { ...result, source_item: named },
       kind,
       chosen,
-      "entry" in from ? from.entry : undefined,
+      read !== undefined
+        ? { tags: read.tags }
+        : "entry" in from
+          ? { entry: from.entry }
+          : { tags: [] },
     );
     const bytes = Buffer.byteLength(JSON.stringify(rendered));
     if (bytes > resultLimit)

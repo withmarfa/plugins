@@ -290,3 +290,33 @@ describe("a mapping preview", () => {
     expect(reads).toBe(2);
   });
 });
+
+describe("a mapping preview of a kind that carries tags", () => {
+  it("of a recent entry shows only the tags Marfa would take", async () => {
+    const many = Array.from({ length: 103 }, (_, at) => `t${String(at)}`);
+    const tagged: Entry = {
+      ...one,
+      tags: [...many, "favorite"],
+      favorite: true,
+    };
+    const held = onceOnly([tagged]);
+    held.tagKind = { tags: true, favorite: true };
+    const preview = ask();
+    expect(await harness.once(held)).toBe(exitCode.stopped);
+    const result = answered(preview.id).result as { tags?: string[] } | null;
+    expect(result?.tags).toEqual(many.slice(0, 100));
+  });
+
+  it("of a named item shows the tags it holds", async () => {
+    const held = vendor([{ ...one, tags: ["a"], favorite: false }]);
+    held.tagKind = { tags: true, favorite: true };
+    expect(await harness.once(held)).toBe(exitCode.stopped);
+    const row = harness.server.row("a:1");
+    harness.server.setTags(row.id, ["a", "mine", "favorite"]);
+
+    const preview = ask({ item_id: row.id });
+    expect(await harness.once(held)).toBe(exitCode.stopped);
+    const result = answered(preview.id).result as { tags?: string[] } | null;
+    expect(result?.tags).toEqual(["a", "mine", "favorite"]);
+  });
+});
