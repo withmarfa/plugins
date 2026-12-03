@@ -4,14 +4,16 @@ Reference for developers who build a connector on the kit. To start a connector,
 
 ## Package
 
-The package is private to the workspace and ships its built `dist/` only. It has four entry points:
+The package is private to the workspace and ships its built `dist/` only. It has six entry points:
 
-| Import                          | Holds                                                                                                                                                                                                                                 |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@withmarfa/connector`          | `defineConnector`, `main`, `exitCode`, the errors `Unreachable`, `Refused`, `Declined`, `LinkTaken` and `SettingsRefused`, `verifyHmac`, `rowId`, `carriedTypes`, `edgeTypesOf`, `shippedConnection` and the types of the definition. |
-| `@withmarfa/connector/markdown` | `htmlToMarkdown`, `markdownToHtml`, `NotConvertible`, `withinLimits`.                                                                                                                                                                 |
-| `@withmarfa/connector/pictures` | `fetchPicture`.                                                                                                                                                                                                                       |
-| `@withmarfa/connector/network`  | `privateHostSet` and the address guard `fetchPicture` uses.                                                                                                                                                                           |
+| Import                            | Holds                                                                                                                                                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@withmarfa/connector`            | `defineConnector`, `main`, `exitCode`, the errors `Unreachable`, `Refused`, `Declined`, `LinkTaken` and `SettingsRefused`, `verifyHmac`, `rowId`, `carriedTypes`, `edgeTypesOf`, `shippedConnection` and the types of the definition. |
+| `@withmarfa/connector/markdown`   | `htmlToMarkdown`, `markdownToHtml`, `NotConvertible`, `withinLimits`.                                                                                                                                                                 |
+| `@withmarfa/connector/pictures`   | `fetchPicture`.                                                                                                                                                                                                                       |
+| `@withmarfa/connector/network`    | `privateHostSet` and the address guard `fetchPicture` uses.                                                                                                                                                                           |
+| `@withmarfa/connector/pacer`      | `Pacer`, which paces requests to one vendor.                                                                                                                                                                                          |
+| `@withmarfa/connector/thumbnails` | `makeThumbnail`, `thumbnailFromAddress` and `thumbnailKey`, which make a small picture for a `thumbnail` field.                                                                                                                       |
 
 A connector imports only the package. The one exception is `kit/test/scripted-server.js`, a test helper that nothing built into the connector reaches.
 
@@ -542,3 +544,27 @@ A connector runs under the connector host. A release of this repository installs
 - It reads the size from those bytes, and refuses a picture one pixel wide or high, a picture that claims more than 100 million pixels, and the counting pixels of known trackers.
 - The reason is one of `invalid_address`, `not_https`, `private_address`, `tracker`, `too_many_redirects`, `bad_status`, `too_large`, `timed_out`, `fetch_failed`, `not_a_picture`, `svg`, `one_pixel` and `too_large_dimensions`. A connector keeps the code, not the words.
 - The function throws only when the `signal` it is given aborts.
+
+## Making thumbnails
+
+`makeThumbnail` from `@withmarfa/connector/thumbnails` makes a small picture from a bigger one, as the data URI a Marfa `thumbnail` field takes. It returns `{ ok: true, uri, mime_type, byte_length, width, height }` or `{ ok: false, reason }`.
+
+```ts
+const result = await makeThumbnail(picture.bytes);
+if (result.ok) properties.thumbnail = result.uri;
+```
+
+- **What it reads.** JPEG, PNG, GIF and WebP, by the first bytes. A GIF gives its first frame. An animated WebP is not read. A JPEG is turned upright from its Exif orientation.
+- **What it makes.** A JPEG, or a PNG when the picture has something clear in it and the PNG fits. The long side is about 256 pixels, and a picture smaller than that keeps its size. It aims at 8 KiB, steps the JPEG's quality down and then its size, and stops at the first result under 16 KiB, the most a `thumbnail` field holds. `maxBytes` lowers that limit and never raises it.
+- **A transparent picture.** A PNG when that fits under the limit. Otherwise the picture is laid on white and made a JPEG, since a JPEG has no transparency.
+- **What it refuses.** The `reason` is `not_a_picture`, `svg`, `one_pixel`, `unsupported_type` (HEIC and AVIF), `too_large_dimensions` (more than 25 million pixels, read from the header before anything is decoded), `undecodable` (a damaged file, or a feature the decoder lacks) or `does_not_fit` (a `maxBytes` that no step reaches). A connector keeps the code, not the words.
+- **What it costs.** Decoding holds the picture as 8-bit RGBA, 100 MB for 25 million pixels, plus the decoder's own memory. A 25-megapixel JPEG peaks near 1 GB of memory, a PNG near 0.5 GB and a WebP near 0.35 GB, almost all of it outside the connector's 512 MB heap, which holds JavaScript objects and not these buffers. The decoders are JavaScript and one WebAssembly module, carried inside the connector's bundle: nothing is read from the disk, and no process or worker starts. A connector that does not import this module does not carry them.
+- **It throws** only for a `maxBytes` that is not a positive whole number.
+
+`thumbnailFromAddress` fetches the picture with `fetchPicture` and makes its thumbnail in one step. It takes the options `picture` (the `fetchPicture` options) and `maxBytes`, and it gives the refusals of both steps, with `status` for a `bad_status`.
+
+A thumbnail is worth making again only when the picture changes, and a vendor changes a picture's address when it does. `thumbnailKey(address)` is a short key of an address, the same for the same address. Keep the key in the connector's state, and pass `since: { key, uri }` with the thumbnail the row holds now (`held` gives it as `properties.thumbnail`). When the key is the address's and the row holds a `uri`, `thumbnailFromAddress` fetches nothing and returns `{ ok: true, changed: false, key, uri }`. Otherwise it returns the new thumbnail with `changed: true`, the `key` to keep and the picture's final `url`. Either way `uri` is what the entry's `thumbnail` property takes.
+
+- **Put the thumbnail in every entry.** An entry that leaves `thumbnail` out clears it on the next run, even when `derive` wrote it, so a connector that makes a thumbnail only when the address changes sends the kept `uri` in the entries between.
+- **Keep a refusal that will come again.** `svg`, `unsupported_type`, `too_large_dimensions`, `undecodable`, `not_a_picture`, `one_pixel` and `does_not_fit` come again for the same address. Keep the key with the reason and do not ask again until the address changes. `bad_status`, `timed_out` and `fetch_failed` may pass, so keep nothing for them.
+- **The key starts `thumb1:`.** A change in how the kit makes thumbnails changes the number, and every thumbnail is made again once.
