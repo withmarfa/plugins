@@ -344,6 +344,43 @@ describe("a 429", () => {
     expect(waits).toEqual([iso(10_000)]);
   });
 
+  it("keeps Retry-After over a later reset when the same 429 says none are left", async () => {
+    const { waits, sent } = await retried({
+      "retry-after": "10",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": "60",
+    });
+    expect(waits).toEqual([iso(10_000)]);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("does not hold the next request to the reset a 429's Retry-After came before", async () => {
+    const clock = new TestClock();
+    const paced = pacer(clock);
+    const calls = vendor(
+      answer(429, {
+        "retry-after": "10",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": "60",
+      }),
+      answer(200),
+      answer(200),
+    );
+    const waits: string[] = [];
+    const call = {
+      signal: new AbortController().signal,
+      waitUntil: (retryAt: string) => {
+        waits.push(retryAt);
+        clock.mono = Date.parse(retryAt) - start;
+        return Promise.resolve();
+      },
+    };
+    await paced.run(calls.attempt(clock), call);
+    await paced.run(calls.attempt(clock), call);
+    expect(waits).toEqual([iso(10_000)]);
+    expect(calls.sent).toEqual([0, 10_000, 10_000]);
+  });
+
   it("falls back to the reset header, in Unix seconds, when Retry-After is missing or unusable", async () => {
     expect(
       (await retried({ "x-ratelimit-reset": epoch(33_000) })).waits,

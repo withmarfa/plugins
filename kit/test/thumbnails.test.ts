@@ -385,15 +385,16 @@ describe("what is refused, and why", () => {
       Buffer.from([8, 6, 0, 0, 0]),
     );
 
-  it("refuses a picture above 25 million pixels from its header, without decoding it", async () => {
-    expect(maxThumbnailPixels).toBe(25_000_000);
-    expect(await refusal(claims(5001, 5000))).toBe("too_large_dimensions");
+  it("refuses a picture above 12 million pixels from its header, without decoding it", async () => {
+    expect(maxThumbnailPixels).toBe(12_000_000);
+    expect(await refusal(claims(4001, 3000))).toBe("too_large_dimensions");
+    expect(await refusal(claims(5000, 5000))).toBe("too_large_dimensions");
     expect(await refusal(claims(60_000, 60_000))).toBe("too_large_dimensions");
   });
 
-  it("does not refuse a picture of exactly 25 million pixels for its size", async () => {
+  it("does not refuse a picture of exactly 12 million pixels for its size", async () => {
     // The header is good and the pixels are missing, so it is read, and fails there.
-    expect(await refusal(claims(5000, 5000))).toBe("undecodable");
+    expect(await refusal(claims(4000, 3000))).toBe("undecodable");
   });
 
   it("refuses an SVG, and a page that holds one", async () => {
@@ -479,6 +480,8 @@ describe("the key that says when to make a thumbnail again", () => {
 
 describe("a thumbnail from an address", () => {
   const source = jpeg(scene(800, 600));
+  /** A thumbnail the kit made, as a row holds it. */
+  const kept = async (): Promise<string> => (await made(source)).uri;
   const picture = (bytes: Uint8Array, url: string): Picture => ({
     ok: true,
     bytes,
@@ -522,11 +525,97 @@ describe("a thumbnail from an address", () => {
       return Promise.resolve(picture(source, "https://img.example/a.jpg"));
     });
     const key = thumbnailKey("https://img.example/a.jpg");
-    const uri = "data:image/jpeg;base64,/9j/kept";
+    const uri = await kept();
     expect(
       await fromAddress("https://img.example/a.jpg", { since: { key, uri } }),
     ).toEqual({ ok: true, changed: false, key, uri });
     expect(fetched).toBe(0);
+  });
+
+  describe("a thumbnail the row holds that the limits refuse", () => {
+    const address = "https://img.example/a.jpg";
+    const key = thumbnailKey(address);
+    const counting = () => {
+      const count = { fetched: 0 };
+      const fromAddress = thumbnailFetcher(() => {
+        count.fetched += 1;
+        return Promise.resolve(picture(source, address));
+      });
+      return { count, fromAddress };
+    };
+    /** A data URI of `mime` over `length` bytes that start with `lead`. */
+    const dataUri = (mime: string, lead: number[], length: number): string => {
+      const bytes = new Uint8Array(length);
+      bytes.set(lead);
+      return `data:${mime};base64,${Buffer.from(bytes).toString("base64")}`;
+    };
+    const pngLead = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+    it("is made again when it is over the caller's maxBytes", async () => {
+      const uri = await kept();
+      const size = open(uri).bytes.length;
+      expect(size).toBeGreaterThan(250);
+      const { count, fromAddress } = counting();
+      const result = await fromAddress(address, {
+        since: { key, uri },
+        maxBytes: 250,
+      });
+      expect(count.fetched).toBe(1);
+      // Made again, so it fits the limit, or refused for it, never the held one.
+      if (result.ok) {
+        expect(result.changed).toBe(true);
+        if (result.changed) expect(result.byte_length).toBeLessThanOrEqual(250);
+      } else expect(result.reason).toBe("does_not_fit");
+    });
+
+    it("is still kept when it fits the caller's maxBytes", async () => {
+      const uri = await kept();
+      const { count, fromAddress } = counting();
+      const result = await fromAddress(address, {
+        since: { key, uri },
+        maxBytes: open(uri).bytes.length,
+      });
+      expect(count.fetched).toBe(0);
+      expect(result).toEqual({ ok: true, changed: false, key, uri });
+    });
+
+    it("is made again when it is over 16 KiB decoded, whatever limit the caller gives", async () => {
+      const uri = dataUri("image/png", pngLead, 20_480);
+      for (const options of [{}, { maxBytes: 100_000 }]) {
+        const { count, fromAddress } = counting();
+        const result = await fromAddress(address, {
+          since: { key, uri },
+          ...options,
+        });
+        expect(count.fetched).toBe(1);
+        if (!result.ok || !result.changed) throw new Error("not made again");
+        expect(result.byte_length).toBeLessThanOrEqual(maxThumbnailBytes);
+      }
+    });
+
+    it.each([
+      ["not a data URI", "https://img.example/thumb.jpg"],
+      ["a type Marfa does not take", dataUri("image/gif", [0x47, 0x49], 100)],
+      ["base64 that is not canonical", "data:image/jpeg;base64,/9j/ka=="],
+      ["a JPEG without a JPEG's first bytes", dataUri("image/jpeg", [1], 100)],
+      ["a PNG without a PNG's first bytes", dataUri("image/png", [0xff], 100)],
+      ["a WebP without a WebP's first bytes", dataUri("image/webp", [], 100)],
+      ["a URI with nothing after the comma", "data:image/png;base64,"],
+    ])("is made again when it is %s", async (_name, uri) => {
+      const { count, fromAddress } = counting();
+      const result = await fromAddress(address, { since: { key, uri } });
+      expect(count.fetched).toBe(1);
+      expect(result.ok && result.changed).toBe(true);
+    });
+
+    it("is kept when it is a WebP with a WebP's first bytes", async () => {
+      const lead = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50];
+      const uri = dataUri("image/webp", lead, 100);
+      const { count, fromAddress } = counting();
+      const result = await fromAddress(address, { since: { key, uri } });
+      expect(count.fetched).toBe(0);
+      expect(result).toEqual({ ok: true, changed: false, key, uri });
+    });
   });
 
   it("makes the thumbnail again when the address has changed, and when the row holds none", async () => {
@@ -535,7 +624,7 @@ describe("a thumbnail from an address", () => {
       fetched += 1;
       return Promise.resolve(picture(source, "https://img.example/a.jpg"));
     });
-    const uri = "data:image/jpeg;base64,/9j/kept";
+    const uri = await kept();
     const changed = await fromAddress("https://img.example/a.jpg", {
       since: { key: thumbnailKey("https://img.example/old.jpg"), uri },
     });

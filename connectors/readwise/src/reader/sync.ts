@@ -286,7 +286,7 @@ export async function sync(
       config.readerBase,
       context.env.readwise_access_token,
       context.signal,
-      { now, waitUntil: (until) => context.waitUntil(until) },
+      { waitUntil: (until) => context.waitUntil(until) },
     );
   const exportClient =
     options.exportClient ??
@@ -294,7 +294,7 @@ export async function sync(
       config.exportBase,
       context.env.readwise_access_token,
       context.signal,
-      { now, waitUntil: (until) => context.waitUntil(until) },
+      { waitUntil: (until) => context.waitUntil(until) },
     );
   const setting = config.pictures;
   const content: ContentWork = options.content ?? {

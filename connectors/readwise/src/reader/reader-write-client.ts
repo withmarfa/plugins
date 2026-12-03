@@ -1,4 +1,5 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
+import { pacerFor, type Budget } from "../pacing.js";
 import { ReaderClient, endpoint } from "../readwise.js";
 export type ReaderBody = Record<string, string | string[]>;
 export interface ReaderWriter extends ReaderClient {
@@ -6,6 +7,14 @@ export interface ReaderWriter extends ReaderClient {
   update(id: string, body: ReaderBody): Promise<void>;
   delete(id: string): Promise<void>;
 }
+type Method = "POST" | "PATCH" | "DELETE";
+
+const budgets: Record<Method, Budget> = {
+  POST: "save",
+  PATCH: "update",
+  DELETE: "delete",
+};
+
 export class ReaderWriteRefused extends Refused {}
 export class ReaderWriteClient extends ReaderClient {
   private readonly writeBase: string;
@@ -32,49 +41,49 @@ export class ReaderWriteClient extends ReaderClient {
     );
   }
   private async write(
-    method: string,
+    method: Method,
     path: string,
     body?: ReaderBody,
     id?: string,
   ): Promise<string> {
     let response: Response;
     try {
-      response = await fetch(new URL(path, this.writeBase), {
-        method,
-        headers: {
-          Authorization: `Token ${this.accessToken}`,
-          Accept: "application/json",
-          ...(body !== undefined && { "Content-Type": "application/json" }),
+      response = await pacerFor(this.accessToken, budgets[method]).run(
+        async () => {
+          try {
+            return await fetch(new URL(path, this.writeBase), {
+              method,
+              headers: {
+                Authorization: `Token ${this.accessToken}`,
+                Accept: "application/json",
+                ...(body !== undefined && {
+                  "Content-Type": "application/json",
+                }),
+              },
+              ...(body !== undefined && { body: JSON.stringify(body) }),
+              redirect: "manual",
+              signal: AbortSignal.any([this.stop, AbortSignal.timeout(30_000)]),
+            });
+          } catch {
+            throw new Unreachable(
+              "Reader write response was lost; the durable intent is retained",
+            );
+          }
         },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        redirect: "manual",
-        signal: AbortSignal.any([this.stop, AbortSignal.timeout(30_000)]),
-      });
-    } catch {
-      throw new Unreachable(
-        "Reader write response was lost; the durable intent is retained",
+        { signal: this.stop },
       );
-    }
-    if (response.status === 429) {
-      await response.body?.cancel();
-      const guidance = response.headers.get("Retry-After");
-      const now = Date.now();
-      const until =
-        guidance !== null && /^\d+(?:\.\d+)?$/.test(guidance)
-          ? now + Number(guidance) * 1000
-          : guidance?.endsWith("GMT")
-            ? Date.parse(guidance)
-            : NaN;
-      if (!Number.isFinite(until) || until < now || until > 8.64e15)
-        throw new Unreachable(
-          "Reader rate limit has missing or invalid Retry-After guidance",
-          { scope: "Reader", retryAt: new Date(now + 60000).toISOString() },
-        );
-      throw new Unreachable("Reader rate limit", {
-        scope: "Reader",
-        retryAt: new Date(until).toISOString(),
-        requestNotApplied: true,
-      });
+    } catch (error) {
+      if (
+        error instanceof Unreachable &&
+        error.requestNotApplied === true &&
+        error.retryAt !== undefined
+      )
+        throw new Unreachable("Reader rate limit", {
+          scope: "Reader",
+          retryAt: error.retryAt,
+          requestNotApplied: true,
+        });
+      throw error;
     }
     if (method === "DELETE" && [204, 404].includes(response.status)) {
       await response.body?.cancel();

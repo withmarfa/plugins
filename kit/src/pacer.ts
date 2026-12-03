@@ -137,9 +137,15 @@ export class Pacer {
     for (;;) {
       await this.permit(call);
       const response = await attempt();
-      this.observe(response.headers);
-      if (response.status !== 429) return response;
+      if (response.status !== 429) {
+        this.observe(response.headers);
+        return response;
+      }
       await response.body?.cancel().catch(() => undefined);
+      // The 429's own guidance replaces any count read before it: a count of
+      // none left would otherwise hold the pause to the reset, past a
+      // shorter Retry-After.
+      this.observed = undefined;
       this.pause(this.retryAt(response.headers));
     }
   }

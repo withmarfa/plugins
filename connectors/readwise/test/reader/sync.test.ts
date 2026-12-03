@@ -1404,6 +1404,9 @@ it.each(["resume", "checkpoint failure", "cancellation"] as const)(
     const clock = vi
       .spyOn(performance, "now")
       .mockImplementation(() => (monotonic += 60_001));
+    // The pacer dates a deadline by the wall clock.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(stamp));
     try {
       const run = sync(f.context, {
         content: f.content,
@@ -1433,6 +1436,7 @@ it.each(["resume", "checkpoint failure", "cancellation"] as const)(
       }
       expect(waitUntil).toHaveBeenCalledTimes(1);
     } finally {
+      vi.useRealTimers();
       clock.mockRestore();
       http.closeAllConnections();
       await new Promise<void>((resolve) =>

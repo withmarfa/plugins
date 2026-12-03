@@ -137,15 +137,23 @@ it("waits through an external token consumer's 429 and retries the same inventor
   expect(f.attempts.filter((cursor) => cursor === null)).toHaveLength(1);
 });
 
-it("fails without resuming when throttling has invalid Retry-After guidance", async () => {
+it("waits the default and retries the same inventory cursor when throttling has no usable Retry-After", async () => {
   const f = fixture(2100);
-  f.consumeElsewhere(20, "invalid");
-  const context = { waitUntil: vi.fn(() => Promise.resolve()) };
-  await expect(completeInventory(f.reader(), context)).rejects.toThrow(
-    "Retry-After",
+  f.consumeElsewhere(10, "invalid");
+  const context = {
+    waitUntil: vi.fn(async (until: string) => {
+      await new Promise<void>((resolve) =>
+        setTimeout(resolve, Date.parse(until) - Date.now()),
+      );
+    }),
+  };
+  const work = completeInventory(f.reader(), context);
+  const [result] = await Promise.all([work, vi.runAllTimersAsync()]);
+  expect(result).toHaveLength(2100);
+  expect(context.waitUntil).toHaveBeenCalledExactlyOnceWith(
+    "2026-10-15T00:01:00.000Z",
   );
-  expect(context.waitUntil).not.toHaveBeenCalled();
-  expect(f.cursors).toHaveLength(0);
+  expect(f.attempts.slice(9, 12)).toEqual(["900", "1000", "1000"]);
 });
 
 it.each([
