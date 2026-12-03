@@ -95,7 +95,7 @@ export async function proveKeys(
     );
 
     await check(
-      "keys: a key the API mints, not the connector's host, is refused at start with exit 3, since it writes under a source of its own",
+      "keys: a key the API mints, not the connector's host, is refused at start with exit 3, since Marfa registers a connector only on the key its host minted, and the kit says how to get that key",
       async () => {
         const other = await mintKey({
           label: "proof-inbound-other",
@@ -111,15 +111,16 @@ export async function proveKeys(
         const { code, output } = await runner(other.key).once();
         if (
           code !== 3 ||
+          !output.includes("403 plugin_install_required") ||
           !output.includes(
-            "own source proof-inbound-other, not the connector's",
+            "Marfa will not register this connector: MARFA_API_KEY is not the key a connector host minted for the proof-inbound plugin's connector",
           )
         ) {
           throw new Error(`exited ${String(code)}: ${output}`);
         }
         const line = output
           .split("\n")
-          .find((one) => one.includes("own source proof-inbound-other"));
+          .find((one) => one.includes("Marfa will not register"));
         return `exited 3: ${String(line).slice(0, 300)}`;
       },
     );

@@ -19,6 +19,7 @@ import {
   trash,
   type Item,
 } from "./connector.js";
+import type { ProofServer } from "./server.js";
 import { TodoistStub } from "./todoist-stub.js";
 
 async function asTask(
@@ -37,6 +38,7 @@ export async function proveTodoist(
   marfa: MarfaClient,
   url: string,
   manager: MarfaClient,
+  updateKey: ProofServer["updateKey"],
 ): Promise<void> {
   const todoist = await new TodoistStub("todoist-proof-token").start();
   const account = todoist.account;
@@ -965,34 +967,25 @@ export async function proveTodoist(
     );
 
     await check(
-      "todoist: a key holding permissions beside its type, among them schema.write, is refused at start with exit 3, before it checks the type or writes a row, naming every one",
+      "todoist: the host's key widened with permissions beside its type, among them schema.write, is refused at start with exit 3, before it checks the type or writes a row, naming every one",
       async () => {
-        const { data: wide, error } = await marfa.POST("/keys", {
-          body: {
-            label: "todoist-wide",
-            source: "todoist-wide",
-            type_permissions: { "todoist.task": "write" },
-            default_tier: "feed",
-            permissions: [
-              "schema.write",
-              "keys.mint",
-              "items.purge",
-              "webhooks.manage",
-              "config.manage",
-              "audit.read",
-              "grants.manage",
-            ],
-          },
+        // Widening a key takes the local authority, as the server's own
+        // console does; Marfa registers a connector only on its host's key.
+        await updateKey(key.id, {
+          permissions: [
+            "schema.write",
+            "keys.mint",
+            "items.purge",
+            "webhooks.manage",
+            "config.manage",
+            "audit.read",
+            "grants.manage",
+          ],
         });
-        if (wide === undefined)
-          throw new Error(`the wide key was refused: ${JSON.stringify(error)}`);
         const before = await rows();
         const sent = todoist.commands().length;
-        const refused = new ConnectorUnderProof("todoist", url, wide.key, {
-          todoist_api_token: "todoist-proof-token",
-          todoist_api_url: todoist.url,
-        });
-        const { code, output } = await refused.once();
+        const { code, output } = await runner.once();
+        await updateKey(key.id, { permissions: [] });
         const changed = moved(before, await rows());
         const named = output.slice(output.indexOf("is refused:"));
         if (
@@ -1012,7 +1005,12 @@ export async function proveTodoist(
         const line = output
           .split("\n")
           .find((l) => l.includes("holds more than"));
-        return `exit 3, nothing written or sent, while the key its host minted runs: ${String(line).slice(0, 300)}`;
+        const restored = await runner.once();
+        if (restored.code !== 0)
+          throw new Error(
+            `put back, exited ${String(restored.code)}: ${restored.output.slice(-400)}`,
+          );
+        return `exit 3, nothing written or sent; put back, the key starts again: ${String(line).slice(0, 300)}`;
       },
     );
   } finally {

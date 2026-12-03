@@ -58,17 +58,17 @@ interface Context {
 // compile, and `scripts/test/proof-shards.test.ts` refuses a `prove` function
 // that no runner calls.
 const runners: Record<GroupName, (c: Context) => Promise<void>> = {
-  adoption: (c) => proveAdoption(c.url, c.marfa, c.manager, c.mintKey),
+  adoption: (c) => proveAdoption(c.url, c.marfa, c.manager),
   rss: (c) => proveRss(c.marfa, c.url, c.manager),
   readwise: (c) => proveReadwise(c.marfa, c.url),
-  todoist: (c) => proveTodoist(c.marfa, c.url, c.manager),
+  todoist: (c) => proveTodoist(c.marfa, c.url, c.manager, c.updateKey),
   inbound: (c) => proveInbound(c.marfa, c.url, c.manager),
   keys: (c) => proveKeys(c.marfa, c.url, c.manager, c.mintKey, c.updateKey),
-  tracker: (c) => proveTracker(c.marfa, c.url, c.manager),
+  tracker: (c) => proveTracker(c.marfa, c.url, c.manager, c.updateKey),
   github: (c) => proveGitHub(c.marfa, c.url, c.manager),
   "github-coverage": (c) => proveGitHubCoverage(c.url, c.manager, c.mintKey),
   "github-relations": (c) => proveGitHubRelations(c.url),
-  "connection-evolution": (c) => proveConnectionEvolution(c.url, c.mintKey),
+  "connection-evolution": (c) => proveConnectionEvolution(c.url),
   "github-pulls": (c) => proveGitHubPullRequests(c.url),
   "parent-of": (c) => proveParentOf(c.url, c.mintKey),
   checkpoint: (c) => proveCheckpoint(c.marfa, c.url),

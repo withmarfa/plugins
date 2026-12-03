@@ -590,4 +590,24 @@ describe("--once", () => {
     expect(await harness.once(vendor([entry]))).toBe(1);
     expect(harness.server.rows).toEqual([]);
   });
+
+  it("answers 3 when the server registers only a key a connector host minted, saying how to get one, having written nothing", async () => {
+    harness.server.refuseNext(
+      "POST /connectors",
+      403,
+      "plugin_install_required",
+      "A connector registers only through a plugin install.",
+    );
+    expect(await harness.once(vendor([entry]))).toBe(3);
+    const said = harness.lines.join("\n");
+    expect(said).toContain(
+      "Marfa will not register this connector: MARFA_API_KEY is not the key a connector host minted for the test plugin's connector, or the plugin no longer holds it. Install the plugin, assign its connector to a host, and start the connector with the key the host mints",
+    );
+    expect(said).toContain("403 plugin_install_required");
+    expect(harness.server.rows).toEqual([]);
+
+    // The witness: once the server registers the key, the same run writes.
+    expect(await harness.once(vendor([entry]))).toBe(0);
+    expect(harness.server.rows).toHaveLength(1);
+  });
 });

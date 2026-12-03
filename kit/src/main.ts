@@ -338,6 +338,15 @@ async function registerAndCheck<E extends SettingsDeclaration>(
     id = await marfa.register(connector.name, connector.description, readOnly);
   } catch (error) {
     // The registration is the connector's own door, so a 403 there is the key.
+    if (
+      error instanceof Refusal &&
+      error.status === 403 &&
+      error.code === "plugin_install_required"
+    ) {
+      return {
+        refusal: `${unregisteredProblem(connector)} (${describe(error)})`,
+      };
+    }
     if (error instanceof Refusal && error.status === 403) {
       return {
         refusal: `could not start: the server will not register this connector (${describe(error)}). MARFA_API_KEY must be the key a connector host minted for the connector itself, not an app's or a session's.`,
@@ -750,6 +759,14 @@ async function started<E extends SettingsDeclaration>(
 /** Why a session ended that no run mends. */
 type Halt =
   Ended | "settings" | "unhosted" | "definition" | "keyRefused" | "paused";
+
+/** Said when the registration answers that only the key a connector host
+ *  minted for an installed plugin's connector registers. */
+function unregisteredProblem(
+  connector: Pick<Connector, "name" | "readme">,
+): string {
+  return `Marfa will not register this connector: MARFA_API_KEY is not the key a connector host minted for the ${connector.name} plugin's connector, or the plugin no longer holds it. Install the plugin, assign its connector to a host, and start the connector with the key the host mints, as ${keyGuide(connector)} says.`;
+}
 
 /** Said when the settings door answers that this key is not the one a
  *  connector host minted for the plugin's connector. */

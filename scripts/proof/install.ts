@@ -22,9 +22,9 @@ export function rememberInstaller(url: string, key: string): void {
   installers.set(url, key);
 }
 
-/** The `connector` section of a connector of the proof's own that declares
- *  settings, which only a plugin's connector can be given: Marfa holds them
- *  and a key its host mints reads them. */
+/** The `connector` section of a connector of the proof's own: Marfa
+ *  registers a connector only on the key a connector host mints for an
+ *  installed plugin's connector, and gives settings only to that key. */
 function connectorSection(connector: Connector): Record<string, unknown> {
   const edgeTypes = [...edgeTypesOf(connector.connections ?? [])];
   return {
@@ -66,9 +66,7 @@ async function folderOf(connector: Connector, into: string): Promise<string> {
       mark: connector.mark ?? "lucide:box",
       maker: connector.maker ?? "WithMarfa",
       marfa: marfaRelease,
-      ...((connector.settings ?? []).length > 0 && {
-        connector: connectorSection(connector),
-      }),
+      connector: connectorSection(connector),
     }),
   );
   for (const kind of connector.types) {

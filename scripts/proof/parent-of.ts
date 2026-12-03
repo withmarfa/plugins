@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import { ConnectorUnderProof, restore, rowsOf, trash } from "./connector.js";
+import { connectorKey } from "./host.js";
 import type { ProofServer } from "./server.js";
 
 type Events = [string, string?][];
@@ -26,13 +27,8 @@ export async function proveParentOf(
     async () => {
       const source = "proof-parent-of",
         type = "proof.parent.event";
-      const key = await mintKey({
-        label: "parent-of proof",
-        source,
-        type_permissions: { [type]: "write" },
-        edge_permissions: { "parent-of": "write" },
-        default_tier: "feed",
-      });
+      const entry = resolve(import.meta.dirname, "parent-of-connector.js");
+      const key = await connectorKey(url, source, entry);
       const marfa = createClient({ baseUrl: url, credential: key.key });
       const directory = await mkdtemp(join(tmpdir(), "proof-parent-of-"));
       const journal = join(directory, "journal");
@@ -43,7 +39,7 @@ export async function proveParentOf(
           url,
           key.key,
           { PROOF_JOURNAL: journal },
-          resolve(import.meta.dirname, "parent-of-connector.js"),
+          entry,
         );
         const run = async (events: Events) => {
           const result = await runner.run(["--once"], {

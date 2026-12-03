@@ -16,6 +16,7 @@ import {
   trash,
   purge,
 } from "./connector.js";
+import { connectorKey } from "./host.js";
 import { ProofServer } from "./server.js";
 import type { Action } from "./checkpoint-connector.js";
 
@@ -223,32 +224,18 @@ export class Proxy {
     res.end(bytes);
   }
 }
-async function setup(
-  marfa: MarfaClient,
-  url: string,
-  control: Control,
-  proxy?: Proxy,
-) {
-  const minted = await marfa.POST("/keys", {
-    body: {
-      label: "Checkpoint proof",
-      source,
-      type_permissions: { [issue]: "write", [comment]: "write" },
-      edge_permissions: { [related]: "write" },
-      default_tier: "feed",
-    },
-  });
-  if (minted.data === undefined) throw new Error("checkpoint key refused");
-  const own = createClient({ baseUrl: url, credential: minted.data.key });
+async function setup(url: string, control: Control, proxy?: Proxy) {
+  const minted = await connectorKey(url, "proof-checkpoint", entry);
+  const own = createClient({ baseUrl: url, credential: minted.key });
   const connector = new ConnectorUnderProof(
     "proof-checkpoint",
     proxy?.url ?? url,
-    minted.data.key,
+    minted.key,
     { PROOF_CONTROL_URL: control.url },
     entry,
     url,
   );
-  const registered = async () => registration(own, minted.data.id);
+  const registered = async () => registration(own, minted.id);
   const state = async () => {
     const { data } = await own.GET("/connectors/{id}/state", {
       params: { path: { id: (await registered()).id } },
@@ -286,7 +273,7 @@ export async function proveCheckpoint(
   const proxy = new Proxy(url);
   await proxy.start();
   try {
-    const test = await setup(marfa, url, control, proxy);
+    const test = await setup(url, control, proxy);
     await check(
       "kit checkpoints: completed rows, edges and missing targets precede progress and survive a later failure and restart",
       async () => {
@@ -676,7 +663,7 @@ export async function proveCheckpoint(
         });
         proxy = new Proxy(booted.url);
         await proxy.start();
-        const test = await setup(marfa, booted.url, control, proxy);
+        const test = await setup(booted.url, control, proxy);
         for (const [index, cut] of [
           "connection-drain",
           "agreement-batch",

@@ -6,12 +6,9 @@ import { join } from "node:path";
 import { check } from "./check.js";
 import { installPlugin, olderVersion } from "./install.js";
 import { ConnectorUnderProof, item, rowsOf } from "./connector.js";
-import type { ProofServer } from "./server.js";
+import { connectorKey } from "./host.js";
 
-export async function proveConnectionEvolution(
-  url: string,
-  mintKey: ProofServer["mintKey"],
-): Promise<void> {
+export async function proveConnectionEvolution(url: string): Promise<void> {
   await check(
     "a plugin update widens the stored connection endpoints, the connector starts only once it has, and no existing item or edge changes",
     async () => {
@@ -19,12 +16,14 @@ export async function proveConnectionEvolution(
         type = "proof.evolution.entry",
         extra = "proof.evolution.extra",
         connection = "proof.evolution.in-repository";
-      const key = await mintKey({
-        label: "Connection evolution proof",
-        source,
-        type_permissions: { [type]: "write", [extra]: "write" },
-        edge_permissions: { [connection]: "write" },
-        default_tier: "feed",
+      const entry = resolve(
+        import.meta.dirname,
+        "connection-evolution-connector.js",
+      );
+      // The plugin as it was, and as the update makes it, which admits the
+      // second source.
+      const key = await connectorKey(url, source, entry, {
+        version: olderVersion,
       });
       const client = createClient({ baseUrl: url, credential: key.key });
       const runner = new ConnectorUnderProof(
@@ -32,16 +31,9 @@ export async function proveConnectionEvolution(
         url,
         key.key,
         {},
-        resolve(import.meta.dirname, "connection-evolution-connector.js"),
+        entry,
         false,
       );
-      const entry = resolve(
-        import.meta.dirname,
-        "connection-evolution-connector.js",
-      );
-      // The plugin as it was, and as the update makes it, which admits the
-      // second source.
-      await installPlugin(url, source, entry, { version: olderVersion });
       const run = async (mode: "original" | "widened") =>
         runner.run(["--once"], { PROOF_EVOLUTION: mode });
       const initial = await run("original");

@@ -20,6 +20,7 @@ import {
   type Item,
 } from "./connector.js";
 import { connectorKey } from "./host.js";
+import type { ProofServer } from "./server.js";
 import { pixel, Tracker } from "./tracker-stub.js";
 
 const entry = resolve(import.meta.dirname, "tracker-connector.js");
@@ -29,29 +30,6 @@ const source = "proof-tracker";
 interface Minted {
   id: string;
   key: string;
-}
-
-async function mintWithConnections(
-  mint: (body: Record<string, unknown>) => Promise<Minted>,
-  label: string,
-  keySource: string,
-  edges: boolean,
-): Promise<Minted> {
-  return mint({
-    label,
-    source: keySource,
-    type_permissions: {
-      "proof.issue": "write",
-      "proof.attachment": "write",
-    },
-    ...(edges && {
-      edge_permissions: {
-        "proof.sub-issue": "write",
-        "attached-to": "write",
-      },
-    }),
-    default_tier: "feed",
-  });
 }
 
 async function targets(
@@ -95,15 +73,8 @@ export async function proveTracker(
   marfa: MarfaClient,
   url: string,
   manager: MarfaClient,
+  updateKey: ProofServer["updateKey"],
 ): Promise<void> {
-  const viaMarfa = async (body: Record<string, unknown>): Promise<Minted> => {
-    const { data, error } = await marfa.POST("/keys", {
-      body: body as never,
-    });
-    if (data === undefined)
-      throw new Error(`the key was refused: ${JSON.stringify(error)}`);
-    return data;
-  };
   const tracker = await new Tracker().start();
   try {
     const parent = tracker.add("Parent");
@@ -513,26 +484,26 @@ export async function proveTracker(
     );
 
     await check(
-      "tracker: a key that may not write its connection types is refused at start with exit 3",
+      "tracker: the host's key narrowed so it may not write its connection types is refused at start with exit 3, and starts once put back",
       async () => {
-        const narrow = await mintWithConnections(
-          viaMarfa,
-          `${source}-narrow`,
-          `${source}-narrow`,
-          false,
-        );
-        const refused = await new ConnectorUnderProof(
-          source,
-          url,
-          narrow.key,
-          env,
-          entry,
-        ).once();
-        const error = (await lastRun(manager, narrow.id)).error ?? "";
-        if (refused.code !== 3 || !error.includes("may not write edge")) {
-          throw new Error(`exit ${String(refused.code)}, ${error}`);
+        const edges = { "proof.sub-issue": "write", "attached-to": "write" };
+        // Narrowing a key takes the local authority, as the server's own
+        // console does; Marfa registers a connector only on its host's key.
+        await updateKey(key.id, { edge_permissions: {} });
+        const refused = await runner.once();
+        const error = (await lastRun(manager, key.id)).error ?? "";
+        await updateKey(key.id, { edge_permissions: edges });
+        const restored = await runner.once();
+        if (
+          refused.code !== 3 ||
+          !error.includes("may not write edge") ||
+          restored.code !== 0
+        ) {
+          throw new Error(
+            `exit ${String(refused.code)}, ${error}; put back, exit ${String(restored.code)}: ${restored.output.slice(-400)}`,
+          );
         }
-        return error.slice(error.indexOf("may not write"));
+        return `${error.slice(error.indexOf("may not write"))}; put back, exit 0`;
       },
     );
 

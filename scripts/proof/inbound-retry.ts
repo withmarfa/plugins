@@ -9,7 +9,7 @@ import type { RetryConfig } from "./inbound-retry-connector.js";
 import { ConnectorUnderProof, registration, rowsOf } from "./connector.js";
 import { Proxy } from "./checkpoint.js";
 import { check } from "./check.js";
-import { installPlugin } from "./install.js";
+import { connectorKey } from "./host.js";
 function required<T>(value: T | undefined): T {
   assert.ok(value !== undefined);
   return value;
@@ -115,30 +115,17 @@ class Fixture {
   async start() {
     await this.control.start();
     await this.proxy.start();
-    const key = required(
-      (
-        await this.admin.POST("/keys", {
-          body: {
-            label: "Owned retry proof",
-            source: this.source,
-            type_permissions: { [this.type]: "write" },
-            edge_permissions: { [this.related]: "write" },
-            default_tier: "feed",
-          },
-        })
-      ).data,
-    );
-    this.keyId = key.id;
-    this.own = createClient({ baseUrl: this.url, credential: key.key });
     const entry = resolve(import.meta.dirname, "inbound-retry-connector.js");
     // The plugin holds the title as long as the fixture starts it, which an
     // operator's repair of the schema later lengthens.
-    await installPlugin(this.url, this.source, entry, {
+    const key = await connectorKey(this.url, this.source, entry, {
       env: {
         PROOF_SOURCE: this.source,
         PROOF_MAX_LENGTH: String(this.control.config.maxLength),
       },
     });
+    this.keyId = key.id;
+    this.own = createClient({ baseUrl: this.url, credential: key.key });
     this.child = new ConnectorUnderProof(
       this.source,
       this.proxy.url,
