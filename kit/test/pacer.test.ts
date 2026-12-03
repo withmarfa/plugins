@@ -55,18 +55,19 @@ const settle = async (): Promise<void> => {
 
 /** Wakes timers one after another until nothing waits and the work is done. */
 async function drain<T>(clock: TestClock, work: Promise<T>): Promise<T> {
-  const state = { done: false };
+  let done = false;
+  const finishedYet = (): boolean => done;
   const finished = work.finally(() => {
-    state.done = true;
+    done = true;
   });
   // Observed so that a rejection is never unhandled while timers are woken.
   finished.catch(() => undefined);
   for (;;) {
     await settle();
-    if (state.done) break;
+    if (finishedYet()) break;
     if (!clock.tick()) {
       await settle();
-      if (state.done) break;
+      if (finishedYet()) break;
       throw new Error("the work waits on nothing the test can wake");
     }
   }
