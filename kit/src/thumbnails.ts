@@ -23,9 +23,10 @@ export const thumbnailAimBytes = 8 * 1024;
 /** The long side, in pixels, of a thumbnail of a larger picture. */
 export const thumbnailLongSide = 256;
 
-/** The pixel limit bounds the RGBA output to 100 MB. Decoders also allocate
- *  working memory, which can exceed the size of the output. */
-export const maxThumbnailPixels = 25_000_000;
+/** The pixel limit bounds the RGBA output to 48 MB. Decoders also allocate
+ *  working memory, which can exceed the size of the output: the worst case,
+ *  a JPEG at this limit, peaks near 0.5 GB resident. */
+export const maxThumbnailPixels = 12_000_000;
 
 /**
  * Why a thumbnail was not made. A code is stable: a connector may keep it.
@@ -507,6 +508,38 @@ function lowered(limit: number | undefined): number {
   return Math.min(limit, maxThumbnailBytes);
 }
 
+const signatures: Record<string, (bytes: Uint8Array) => boolean> = {
+  "image/png": (bytes) =>
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every(
+      (byte, at) => bytes[at] === byte,
+    ),
+  "image/jpeg": (bytes) =>
+    bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+  "image/webp": (bytes) =>
+    new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF" &&
+    new TextDecoder().decode(bytes.subarray(8, 12)) === "WEBP",
+};
+
+/** Whether a thumbnail a row holds is one Marfa's `thumbnail` field takes
+ *  and the caller's limit allows: a PNG, JPEG or WebP data URI of canonical
+ *  base64, with that format's first bytes, of at most `cap` bytes decoded. */
+function holdsThumbnail(uri: string, cap: number): boolean {
+  const found =
+    /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})$/.exec(uri);
+  const mime = found?.[1];
+  const text = found?.[2];
+  if (mime === undefined || text === undefined || text.length === 0)
+    return false;
+  // Four characters hold at most three bytes: refuse before decoding.
+  if ((text.length / 4) * 3 > cap + 2) return false;
+  const bytes = Buffer.from(text, "base64");
+  return (
+    bytes.length <= cap &&
+    bytes.toString("base64") === text &&
+    signatures[mime]?.(bytes) === true
+  );
+}
+
 /**
  * Makes a small picture from a bigger one: a data URI that Marfa's
  * `thumbnail` field takes, of at most 16 KiB. It reads JPEG, PNG, GIF (the
@@ -518,7 +551,8 @@ function lowered(limit: number | undefined): number {
  *
  * It returns why it made nothing, and throws only for a limit that is not a
  * positive whole number. It reads no file and starts no process or worker.
- * A 25-megapixel JPEG can take about 1 GB of resident memory to decode.
+ * A JPEG at the pixel limit can take about 0.5 GB of resident memory to
+ * decode.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
@@ -581,8 +615,8 @@ export function thumbnailKey(address: string): string {
 export interface ThumbnailKept {
   /** The key `thumbnailFromAddress` gave with it. */
   readonly key: string;
-  /** The thumbnail the row holds now. Without it the thumbnail is made
-   *  again, since there is none to keep. */
+  /** The thumbnail the row holds now. Without it, or when it is not one
+   *  Marfa takes within the limit, the thumbnail is made again. */
   readonly uri?: string | undefined;
 }
 
@@ -590,7 +624,8 @@ export interface ThumbnailFromAddressOptions extends ThumbnailOptions {
   /** Limits of the picture's fetch: the signal, the time and the size. */
   readonly picture?: PictureOptions;
   /** What was kept of the last thumbnail. When its key is the address's and
-   *  it holds the `uri`, nothing is fetched and that `uri` is the result. */
+   *  it holds a `uri` that Marfa takes and `maxBytes` allows, nothing is
+   *  fetched and that `uri` is the result; any other `uri` is made again. */
   readonly since?: ThumbnailKept;
 }
 
@@ -628,7 +663,12 @@ export function thumbnailFetcher(
   return async (address, options = {}) => {
     const key = thumbnailKey(address);
     const kept = options.since;
-    if (kept?.key === key && kept.uri !== undefined) {
+    const cap = lowered(options.maxBytes);
+    if (
+      kept?.key === key &&
+      kept.uri !== undefined &&
+      holdsThumbnail(kept.uri, cap)
+    ) {
       return { ok: true, changed: false, key, uri: kept.uri };
     }
     const picture = await fetch(address, options.picture);
@@ -650,6 +690,6 @@ export function thumbnailFetcher(
  * thumbnail in one step. It gives `fetchPicture`'s refusals and
  * `makeThumbnail`'s, and throws as they do. With `since` set to what the
  * connector kept, it fetches nothing when the address has not changed and the
- * row still holds the thumbnail.
+ * row still holds a thumbnail that fits the limit.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
