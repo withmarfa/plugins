@@ -63,6 +63,7 @@ import {
   connectKey,
   Declined,
   LinkTaken,
+  ownersItem,
   Refused,
   Rows,
   Stopped,
@@ -72,6 +73,7 @@ import {
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
 import { Holds, type Settling } from "./holds.js";
+import { OwnerLinks } from "./owner-links.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -107,6 +109,7 @@ import {
   purgeBytes,
   purgeOf,
   purgeRefusalLimit,
+  stateBytes,
   type Purge,
 } from "./store.js";
 import {
@@ -363,6 +366,20 @@ export function specsOf<E extends SettingsDeclaration>(
           ),
           ...(unfit.size > 0 && { unfit }),
           ...(off !== undefined && { off, owned: false }),
+          ...(off === undefined &&
+            plan !== undefined &&
+            planned !== undefined &&
+            planned.target !== kind.type.id && {
+              ownerItems: {
+                // Only a run that carries the kind back keeps the owner's edits.
+                sync:
+                  twoWay &&
+                  kind.direction === "both" &&
+                  planned.mapped?.owner_items === true,
+                servedAs: (id: string) => plan.map.servedAs(id),
+                linkHeld: new Map<string, string>(),
+              },
+            }),
           ...(mapped !== undefined && { fieldMap: mapped }),
           ...(off === undefined &&
             tagged(kind, planned?.mapped, plan?.version ?? 0)),
@@ -1803,9 +1820,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   const watching = [...specs.values()]
     .filter((spec) => spec.off === undefined)
     .map((spec) => spec.type);
-  const watched = watching.flatMap(
-    (type) => applied.plan?.map.reads(type) ?? [type],
-  );
+  // A kind whose owner's items newly sync is not followed, so its target is
+  // read whole once and the owner's items there are found.
+  const watched = [
+    ...watching.flatMap((type) => applied.plan?.map.reads(type) ?? [type]),
+    ...[...specs.values()]
+      .filter((spec) => spec.ownerItems?.sync === true)
+      .map((spec) => `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`),
+  ];
   const raised = new Map<string, string>(applied.conditions);
   if (applied.plan !== undefined)
     applied.plan.map.raise = (key, message) => raised.set(key, message);
@@ -1895,6 +1917,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
+  const ownerLinks = new OwnerLinks(stored.ownerLinks);
   const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
     (kind) => kind.fields?.statusField() !== undefined,
   );
@@ -2277,6 +2300,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           hooks,
           setup.keyId,
           ownKeys,
+          ownerLinks,
         ),
       },
     ]),
@@ -2747,24 +2771,30 @@ export async function runOnce<E extends SettingsDeclaration>(
       state,
       options?.edges === true,
     );
-    return found
+    const listed = found.filter(
+      (row) =>
+        row.type === type &&
+        (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
+        (state === "any" || row.state === "active") &&
+        (options?.includeUnlinked === true ||
+          (spec.link === undefined ||
+          (state === "any" && row.source === spec.source)
+            ? row.source === spec.source
+            : rows.linkOf(row.properties) !== undefined)),
+    );
+    // Every row is indexed before any is answered, so an owner's item whose
+    // link a row of the connector holds is found whatever the listing order.
+    for (const row of listed) {
+      // The rows index holds the row as a write reads it, without edges.
+      const bare = { ...row };
+      delete bare.edges;
+      rows.adopt(bare);
+    }
+    return listed
       .filter(
-        (row) =>
-          row.type === type &&
-          (state === "any" || row.state === "active") &&
-          (options?.includeUnlinked === true ||
-            (spec.link === undefined ||
-            (state === "any" && row.source === spec.source)
-              ? row.source === spec.source
-              : rows.linkOf(row.properties) !== undefined)),
+        (row) => forRow(spec, row).owned !== false || !ownersItem(spec, row),
       )
-      .map((row) => {
-        // The rows index holds the row as a write reads it, without edges.
-        const bare = { ...row };
-        delete bare.edges;
-        rows.adopt(bare);
-        return structuredClone(row);
-      });
+      .map((row) => structuredClone(row));
   };
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
@@ -3047,52 +3077,58 @@ export async function runOnce<E extends SettingsDeclaration>(
   );
   let overflowed = stored.relinked?.overflowed === true;
   let overflowing = false;
+  // The owner's links take what room the rest of the state leaves.
+  const withOwnerLinks = (rest: Kept): Kept => {
+    const { ownerLinks: kept } = ownerLinks.kept(stateBytes(rest));
+    return kept === undefined ? rest : { ...rest, ownerLinks: kept };
+  };
   const envelope = (
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
-  ): Kept => ({
-    ...statusRecovery,
-    ...holds.kept(),
-    ...(ownKeys.length > 0 && { ownKeys }),
-    ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-    ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
-    ...(purged.size > 0 && { purges: keepPurges() }),
-    ...(inbound.length > 0 && { inbound }),
-    state: vendorState,
-    conditions: Object.fromEntries(
-      [
-        ...[
-          ...Object.entries(acknowledged.conditions),
-          ...[...raised].map(
-            ([key, message]) =>
-              [
-                logger.redact(key),
-                cap(logger.redact(message), conditionCap),
-              ] as const,
-          ),
-        ]
-          .reduce(
-            (map, [key, message]) => map.set(key, message),
-            new Map<string, string>(),
-          )
-          .entries(),
-      ].slice(0, keptConditions),
-    ),
-    ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
-    ...(acknowledged.watched !== undefined && {
-      watched: acknowledged.watched,
-    }),
-    ...(keptMapping !== undefined && { mapping: keptMapping }),
-    ...(keptLanded !== undefined && { landed: keptLanded }),
-    ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
-    ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-    ...((relinked.size > 0 || overflowed) && {
-      relinked: {
-        rows: Object.fromEntries(relinked),
-        ...(overflowed && { overflowed: true as const }),
-      },
-    }),
-  });
+  ): Kept =>
+    withOwnerLinks({
+      ...statusRecovery,
+      ...holds.kept(),
+      ...(ownKeys.length > 0 && { ownKeys }),
+      ...(outboundRetryAt !== undefined && { outboundRetryAt }),
+      ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
+      ...(purged.size > 0 && { purges: keepPurges() }),
+      ...(inbound.length > 0 && { inbound }),
+      state: vendorState,
+      conditions: Object.fromEntries(
+        [
+          ...[
+            ...Object.entries(acknowledged.conditions),
+            ...[...raised].map(
+              ([key, message]) =>
+                [
+                  logger.redact(key),
+                  cap(logger.redact(message), conditionCap),
+                ] as const,
+            ),
+          ]
+            .reduce(
+              (map, [key, message]) => map.set(key, message),
+              new Map<string, string>(),
+            )
+            .entries(),
+        ].slice(0, keptConditions),
+      ),
+      ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
+      ...(acknowledged.watched !== undefined && {
+        watched: acknowledged.watched,
+      }),
+      ...(keptMapping !== undefined && { mapping: keptMapping }),
+      ...(keptLanded !== undefined && { landed: keptLanded }),
+      ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
+      ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+      ...((relinked.size > 0 || overflowed) && {
+        relinked: {
+          rows: Object.fromEntries(relinked),
+          ...(overflowed && { overflowed: true as const }),
+        },
+      }),
+    });
   const saveOutbound = async (): Promise<void> => {
     check();
     if (outboundBusy)
@@ -4718,6 +4754,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    const byType = new Map<string, Item[]>();
+    for (const seen of read.rows.values()) {
+      const last = seen.frames.at(-1)?.item;
+      if (last === undefined) continue;
+      const items = byType.get(last.type);
+      if (items === undefined) byType.set(last.type, [last]);
+      else items.push(last);
+    }
+    for (const [type, items] of byType) await lane(type).rows.vetOwners(items);
     for (const [id, seen] of read.rows) {
       const last = seen.frames.at(-1)?.item;
       if (last === undefined) continue;
@@ -4731,6 +4776,21 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = relinked.get(id);
         relinked.delete(id);
         const own = rows.linkOf(last.properties);
+        if (ownersItem(spec, last) && own !== undefined) {
+          if (await rows.heldElsewhere(id, own)) continue;
+          // Kept the newest, so the vendor's copy is known as the owner's
+          // whatever was given up before.
+          ownerLinks.add(spec.type, own);
+        } else if (own !== undefined) {
+          const owner = await rows.ownerNaming(id, own);
+          if (owner !== undefined) {
+            raised.set(
+              `purge-owner-link:${id}`,
+              `the purge of ${id} is not carried, since ${owner}, one of the owner's items, also names the link ${own}; the vendor's item is kept and ${owner} syncs with it`,
+            );
+            continue;
+          }
+        }
         const pending = outbound.get(id);
         const keep =
           kind.policy !== undefined || connector.preflight !== undefined;
@@ -5502,9 +5562,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (spec !== undefined && !forRow(spec, item).twoWay) {
           raised.set(
             `purge-pending:${item.id}`,
-            spec.off === undefined
-              ? `the purge of ${item.id} is retained while its kind has no write authority`
-              : `the purge of ${item.id} is retained while ${spec.off}`,
+            spec.off !== undefined
+              ? `the purge of ${item.id} is retained while ${spec.off}`
+              : ownersItem(spec, item)
+                ? `the purge of ${item.id}, one of the owner's items, is retained while the owner's items of its kind do not sync`
+                : `the purge of ${item.id} is retained while its kind has no write authority`,
           );
           continue;
         }
@@ -5622,6 +5684,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${String(ids.size)} ${ids.size === 1 ? "change waits" : "changes wait"}: ${message}`,
     );
   }
+  const ownersCopies = all.reduce((sum, rows) => sum + rows.ownersCopies, 0);
+  if (ownersCopies > 0) {
+    raised.set(
+      "owner-items-copies",
+      `${String(ownersCopies)} ${ownersCopies === 1 ? "entry is the vendor's copy" : "entries are the vendor's copies"} of the owner's items that Marfa no longer gives this connector, purged or no longer synced, so ${ownersCopies === 1 ? "it is" : "they are"} not written`,
+    );
+  }
   const remembered = all.reduce((sum, rows) => sum + rows.remembered, 0);
   if (remembered > 0) {
     raised.set(
@@ -5654,6 +5723,52 @@ export async function runOnce<E extends SettingsDeclaration>(
       raised.set(key, message);
   }
   const keptPurges = keepPurges(true);
+  const landed =
+    failure === undefined &&
+    held === 0 &&
+    (acknowledged.inbound ?? []).length === 0;
+  const closing: Kept = {
+    ...statusRecovery,
+    ...holds.kept(),
+    ...(ownKeys.length > 0 && { ownKeys }),
+    ...(outboundRetryAt !== undefined && { outboundRetryAt }),
+    ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
+    ...(acknowledged.inbound !== undefined && {
+      inbound: acknowledged.inbound,
+    }),
+    state: landed ? draft : acknowledged.state,
+    conditions: {},
+    ...(pastLog && read?.cursor !== undefined
+      ? { cursor: read.cursor, watched }
+      : {
+          ...(acknowledged.cursor !== undefined && {
+            cursor: acknowledged.cursor,
+          }),
+          ...(acknowledged.watched !== undefined && {
+            watched: acknowledged.watched,
+          }),
+        }),
+    ...(keptMapping !== undefined && { mapping: keptMapping }),
+    ...(keptLanded !== undefined && { landed: keptLanded }),
+    ...(keptLandedUnder !== undefined && {
+      landedUnder: keptLandedUnder,
+    }),
+    ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+    ...(keptPurges.length > 0 && { purges: keptPurges }),
+    ...((relinked.size > 0 || overflowed) && {
+      relinked: {
+        rows: Object.fromEntries(relinked),
+        ...(overflowed && { overflowed: true as const }),
+      },
+    }),
+  };
+  const linksKept = ownerLinks.kept(stateBytes(closing));
+  if (linksKept.givenUp > 0) {
+    raised.set(
+      "owner-links-given-up",
+      `${String(linksKept.givenUp)} of the oldest links of the owner's items were given up, since the state has room for no more: the vendor's copies of those items may be written as this connector's rows`,
+    );
+  }
   // Kept redacted, key and message, since the conditions are kept on the
   // instance as they stand.
   const redacted = new Map(
@@ -5696,10 +5811,6 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   for (const message of standing.values()) logger.warn(message);
 
-  const landed =
-    failure === undefined &&
-    held === 0 &&
-    (acknowledged.inbound ?? []).length === 0;
   const marking = failure === undefined && !setup.signal.aborted;
   // A delivery is processed once its run ends without error; a write it
   // held is re-read by the next scheduled run's full read, so it need not wait.
@@ -5730,44 +5841,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   ) {
     try {
       await store.save({
-        ...statusRecovery,
-        ...holds.kept(),
-        ...(ownKeys.length > 0 && { ownKeys }),
-        ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-        ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
-        ...(acknowledged.inbound !== undefined && {
-          inbound: acknowledged.inbound,
+        ...closing,
+        ...(linksKept.ownerLinks !== undefined && {
+          ownerLinks: linksKept.ownerLinks,
         }),
-        state: landed ? draft : acknowledged.state,
         conditions: Object.fromEntries(
           [
             ...[...standing].filter(([key]) => !shown.has(key)),
             ...[...standing].filter(([key]) => shown.has(key)),
           ].slice(0, keptConditions),
         ),
-        ...(pastLog && read?.cursor !== undefined
-          ? { cursor: read.cursor, watched }
-          : {
-              ...(acknowledged.cursor !== undefined && {
-                cursor: acknowledged.cursor,
-              }),
-              ...(acknowledged.watched !== undefined && {
-                watched: acknowledged.watched,
-              }),
-            }),
-        ...(keptMapping !== undefined && { mapping: keptMapping }),
-        ...(keptLanded !== undefined && { landed: keptLanded }),
-        ...(keptLandedUnder !== undefined && {
-          landedUnder: keptLandedUnder,
-        }),
-        ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-        ...(keptPurges.length > 0 && { purges: keptPurges }),
-        ...((relinked.size > 0 || overflowed) && {
-          relinked: {
-            rows: Object.fromEntries(relinked),
-            ...(overflowed && { overflowed: true as const }),
-          },
-        }),
       });
       saved = true;
     } catch (error) {

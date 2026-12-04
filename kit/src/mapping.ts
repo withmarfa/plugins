@@ -572,6 +572,10 @@ export class TypeMap {
   heldLink(target: string): string | undefined {
     return this.held.get(target);
   }
+
+  servedAs(id: string): string | undefined {
+    return this.served.get(id);
+  }
 }
 
 function takes(

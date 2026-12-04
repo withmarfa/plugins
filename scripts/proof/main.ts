@@ -28,6 +28,7 @@ import { proveGitHubPullRequests } from "./github-pulls.js";
 import { proveInbound } from "./inbound.js";
 import { proveParentOf } from "./parent-of.js";
 import { proveKeys } from "./keys.js";
+import { proveOwnerItems } from "./owner-items.js";
 import { proveRaindrop } from "./raindrop.js";
 import { proveReadwise } from "./readwise.js";
 import { proveReadwiseWithReader } from "./readwise-with-reader.js";
@@ -84,6 +85,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   control: (c) => proveControl(c.url),
   "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
   "todoist-mapping": (c) => proveTodoistMapping(c.marfa, c.url, c.manager),
+  "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),
   "readwise-with-reader": (c) =>
     proveReadwiseWithReader(c.marfa, c.url, c.mintKey),
   sandbox: (c) => proveSandbox(c.url, c.manager),

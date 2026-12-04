@@ -35,6 +35,7 @@ import {
   type Tombstone,
 } from "./marfa.js";
 import { fits, type Store } from "./store.js";
+import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant } from "./values.js";
 
@@ -132,6 +133,24 @@ export interface Spec {
   readonly statusField?: string;
   readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
+  // Only for a kind mapped onto another type, where the owner's items may sit.
+  readonly ownerItems?: {
+    readonly sync: boolean;
+    readonly servedAs: (id: string) => string | undefined;
+    // Each owner's item whose link another row also holds, by the other row.
+    readonly linkHeld: Map<string, string>;
+  };
+}
+
+// An item on the kind's target whose source no connector holds. A row of
+// another source on the kind's own type stays the connector's, as before any
+// mapping; one whose type was not read is taken as the owner's.
+export function ownersItem(kind: Spec, item: Item): boolean {
+  return (
+    kind.ownerItems !== undefined &&
+    item.source !== kind.source &&
+    kind.ownerItems.servedAs(item.id) !== kind.type
+  );
 }
 
 export function suspended(
@@ -152,6 +171,33 @@ export function forRow(
   archiving?: Archiving,
 ): Spec {
   if (kind.off !== undefined) return kind;
+  const owners = item !== undefined && ownersItem(kind, item);
+  if (
+    owners &&
+    (kind.ownerItems?.sync !== true || kind.ownerItems.linkHeld.has(item.id))
+  )
+    return { ...kind, owned: false, twoWay: false };
+  const spec = forRowOf(kind, item, entry, archiving);
+  if (!owners) return spec;
+  // The owner's values stand where nothing was agreed, as a person made them,
+  // and in every field the vendor or the mapping alone would fill.
+  return {
+    ...spec,
+    fields: spec.fields.filter(
+      (field) =>
+        field === spec.link ||
+        !(spec.readOnly.has(field) || spec.derived.has(field)),
+    ),
+    firstAgreement: spec.firstAgreement ?? "preserve",
+  };
+}
+
+function forRowOf(
+  kind: Spec,
+  item: Item | undefined,
+  entry: Entry | undefined,
+  archiving: Archiving | undefined,
+): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
   const policy = kind.policy?.(item, entry, archiving);
@@ -352,6 +398,7 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  ownersCopies = 0;
   revived = 0;
   private batch = batch();
   private readonly buried = new Map<string, Tombstone>();
@@ -383,6 +430,7 @@ export class Rows {
     private readonly hooks: Hooks,
     private readonly keyId: string,
     private readonly ownKeys: readonly string[],
+    private readonly ownerLinks?: OwnerLinks,
   ) {}
 
   private count(id: string, state: Counted): void {
@@ -613,6 +661,11 @@ export class Rows {
         // changes it after that.
         this.counts.skipped += 1;
         this.remembered += 1;
+        continue;
+      }
+      if (value !== undefined && this.ownerLinks?.has(this.kind.type, value)) {
+        this.counts.skipped += 1;
+        this.ownersCopies += 1;
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
@@ -948,11 +1001,13 @@ export class Rows {
     entry: Entry,
     row: Item,
     agreement: Agreement | undefined,
-    fields = this.kind.fields,
+    fields?: readonly string[],
   ): Merged {
     const kind = forRow(this.kind, row, entry);
     const merged = merge({
-      fields,
+      fields: (fields ?? kind.fields).filter((field) =>
+        kind.fields.includes(field),
+      ),
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
@@ -1206,7 +1261,10 @@ export class Rows {
     });
     await this.store.fetch(rows.map((row) => row.id));
     for (const first of rows) {
-      if (forRow(this.kind, first).owned === false) {
+      if (
+        forRow(this.kind, first).owned === false ||
+        ownersItem(this.kind, first)
+      ) {
         this.hooks.omitted?.();
         continue;
       }
@@ -1477,6 +1535,7 @@ export class Rows {
       const found: string[] = [];
       for (const field of fields) {
         if (
+          !kind.fields.includes(field) ||
           kind.observed?.has(field) ||
           (mirroredOnly && !mirrors(kind, field, row.properties))
         )
@@ -1612,10 +1671,11 @@ export class Rows {
       if (kind.owned === false) return;
       const eligible = fields.filter(
         (field) =>
-          !recovering ||
-          mark(held(row.properties, field)) ===
-            mark(held(captured.properties, field)) ||
-          mark(held(row.properties, field)) === mark(held(said, field)),
+          kind.fields.includes(field) &&
+          (!recovering ||
+            mark(held(row.properties, field)) ===
+              mark(held(captured.properties, field)) ||
+            mark(held(row.properties, field)) === mark(held(said, field))),
       );
       // Recovery may see an answer already applied before an agreement ACK was
       // lost.
@@ -1867,14 +1927,21 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
+    // Asks even where a row of the connector already holds the link.
+    always?: boolean;
   }): Promise<void> {
+    // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
       prefix: string,
       values: readonly string[] = [],
       held: ReadonlyMap<string, string>,
     ) =>
       [...new Set(values)].filter(
-        (value) => !held.has(value) && !this.asked.has(`${prefix}${value}`),
+        (value) =>
+          !this.asked.has(`${prefix}${value}`) &&
+          (named.always === true ||
+            !held.has(value) ||
+            this.ownersHold(held.get(value))),
       );
     const learn = (
       prefix: string,
@@ -1918,13 +1985,81 @@ export class Rows {
     // A row relinked gives up the value it carried, or an entry under the
     // old value would still find it.
     const before = this.linkByRow.get(item.id);
-    if (before !== undefined && before !== value) this.byLink.delete(before);
-    if (value !== undefined) {
-      this.byLink.set(value, item.id);
-      this.linkByRow.set(item.id, value);
-    } else {
-      this.linkByRow.delete(item.id);
+    if (before !== undefined && before !== value) {
+      if (this.byLink.get(before) === item.id) this.byLink.delete(before);
+      this.kind.ownerItems?.linkHeld.delete(item.id);
     }
+    if (value === undefined) {
+      this.linkByRow.delete(item.id);
+      return;
+    }
+    this.linkByRow.set(item.id, value);
+    const holder = this.byLink.get(value);
+    const other =
+      holder === undefined || holder === item.id ? undefined : holder;
+    const shared = this.kind.ownerItems;
+    if (shared !== undefined && ownersItem(this.kind, item)) {
+      if (other === undefined) {
+        if (shared.sync) this.ownerLinks?.add(this.kind.type, value);
+        this.byLink.set(value, item.id);
+        return;
+      }
+      // Neither of two owner's items naming one link is the vendor's copy's.
+      this.heldBoth(item.id, value, other);
+      if (this.ownersHold(other)) this.heldBoth(other, value, item.id);
+      else this.ownerLinks?.delete(this.kind.type, value);
+      return;
+    }
+    if (other !== undefined && this.ownersHold(other)) {
+      this.heldBoth(other, value, item.id);
+      this.ownerLinks?.delete(this.kind.type, value);
+    }
+    this.byLink.set(value, item.id);
+  }
+
+  private ownersHold(id: string | undefined): boolean {
+    const row = id === undefined ? undefined : this.byId.get(id);
+    return row !== undefined && ownersItem(this.kind, row);
+  }
+
+  private heldBoth(id: string, link: string, other: string): void {
+    const held = this.kind.ownerItems?.linkHeld;
+    if (held === undefined || held.get(id) === other) return;
+    held.set(id, other);
+    this.hooks.condition(
+      `owner-item-link-held:${id}`,
+      `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another. If ${other} is purged, the vendor's item is kept and ${id} syncs with it`,
+    );
+  }
+
+  async heldElsewhere(id: string, link: string): Promise<boolean> {
+    await this.know({ links: [link] });
+    const holder = this.byLink.get(link);
+    return (
+      this.kind.ownerItems?.linkHeld.has(id) === true ||
+      (holder !== undefined && holder !== id)
+    );
+  }
+
+  async ownerNaming(id: string, link: string): Promise<string | undefined> {
+    const shared = this.kind.ownerItems;
+    if (shared?.sync !== true) return undefined;
+    await this.know({ links: [link], always: true });
+    const holder = this.byLink.get(link);
+    if (holder !== undefined && holder !== id && this.ownersHold(holder))
+      return holder;
+    for (const owner of shared.linkHeld.keys()) {
+      if (owner !== id && this.linkByRow.get(owner) === link) return owner;
+    }
+    return undefined;
+  }
+
+  async vetOwners(items: readonly Item[]): Promise<void> {
+    const links = items.flatMap((item) => {
+      const link = this.linkOf(item.properties);
+      return link !== undefined && ownersItem(this.kind, item) ? [link] : [];
+    });
+    if (links.length > 0) await this.know({ links });
   }
 
   private async settle(
