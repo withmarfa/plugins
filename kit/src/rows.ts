@@ -173,10 +173,18 @@ export function forRow(
   if (owners && kind.ownerItems?.sync !== true)
     return { ...kind, owned: false, twoWay: false };
   const spec = forRowOf(kind, item, entry, archiving);
-  // The owner's values stand where nothing was agreed, as a person made them.
-  return owners && spec.firstAgreement === undefined
-    ? { ...spec, firstAgreement: "preserve" }
-    : spec;
+  if (!owners) return spec;
+  // The owner's values stand where nothing was agreed, as a person made them,
+  // and in every field the vendor or the mapping alone would fill.
+  return {
+    ...spec,
+    fields: spec.fields.filter(
+      (field) =>
+        field === spec.link ||
+        !(spec.readOnly.has(field) || spec.derived.has(field)),
+    ),
+    firstAgreement: spec.firstAgreement ?? "preserve",
+  };
 }
 
 function forRowOf(
@@ -988,11 +996,13 @@ export class Rows {
     entry: Entry,
     row: Item,
     agreement: Agreement | undefined,
-    fields = this.kind.fields,
+    fields?: readonly string[],
   ): Merged {
     const kind = forRow(this.kind, row, entry);
     const merged = merge({
-      fields,
+      fields: (fields ?? kind.fields).filter((field) =>
+        kind.fields.includes(field),
+      ),
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
@@ -1246,7 +1256,10 @@ export class Rows {
     });
     await this.store.fetch(rows.map((row) => row.id));
     for (const first of rows) {
-      if (forRow(this.kind, first).owned === false) {
+      if (
+        forRow(this.kind, first).owned === false ||
+        ownersItem(this.kind, first)
+      ) {
         this.hooks.omitted?.();
         continue;
       }
@@ -1517,6 +1530,7 @@ export class Rows {
       const found: string[] = [];
       for (const field of fields) {
         if (
+          !kind.fields.includes(field) ||
           kind.observed?.has(field) ||
           (mirroredOnly && !mirrors(kind, field, row.properties))
         )
@@ -1652,10 +1666,11 @@ export class Rows {
       if (kind.owned === false) return;
       const eligible = fields.filter(
         (field) =>
-          !recovering ||
-          mark(held(row.properties, field)) ===
-            mark(held(captured.properties, field)) ||
-          mark(held(row.properties, field)) === mark(held(said, field)),
+          kind.fields.includes(field) &&
+          (!recovering ||
+            mark(held(row.properties, field)) ===
+              mark(held(captured.properties, field)) ||
+            mark(held(row.properties, field)) === mark(held(said, field))),
       );
       // Recovery may see an answer already applied before an agreement ACK was
       // lost.

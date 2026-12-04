@@ -370,7 +370,7 @@ export function specsOf<E extends SettingsDeclaration>(
             planned !== undefined &&
             planned.target !== kind.type.id && {
               ownerItems: {
-                // Carried back in full, or the owner's edits would be lost.
+                // Only a run that carries the kind back keeps the owner's edits.
                 sync:
                   twoWay &&
                   kind.direction === "both" &&

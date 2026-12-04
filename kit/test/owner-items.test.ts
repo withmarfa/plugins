@@ -16,7 +16,11 @@ beforeEach(async () => {
   harness.server.installType({
     id: "common.ticket",
     label: "Ticket",
-    fields: { title: { type: "string" }, note: { type: "string" } },
+    fields: {
+      title: { type: "string" },
+      note: { type: "string" },
+      label: { type: "string" },
+    },
   });
   harness.server.installType({
     id: "common.ticket.task",
@@ -433,6 +437,50 @@ describe("the owner's items of a kind's target", () => {
     expect(harness.server.byId(mine.id).properties["title"]).toBe("Mine");
     expect(serviceItem(held, "v1")?.properties["title"]).toBe("Mine");
     expect(connectorRows()).toEqual([]);
+  });
+
+  it("keep their own values in the fields the vendor alone says or the mapping fills", async () => {
+    mapTo(true);
+    const kind = harness.server.mapping.kinds["entry"];
+    if (kind === undefined) throw new Error("no kind mapped");
+    kind.fields = {
+      title: { from: "title" },
+      note: { from: "note" },
+      label: { fixed: "Imported" },
+    };
+    const mine = harness.server.insert(
+      undefined,
+      { title: "Mine", note: "My note", label: "My label" },
+      target,
+      owner,
+    );
+    const held = service();
+    held.readOnly = ["note"];
+    await runs(held);
+    expect(held.made).toEqual([mine.id]);
+    expect(harness.server.byId(mine.id).properties).toEqual({
+      title: "Mine",
+      note: "My note",
+      label: "My label",
+      vendor_id: "s1",
+    });
+
+    harness.server.edit(mine.id, { label: "Relabeled", note: "Noted" });
+    const copy = serviceItem(held, "s1");
+    if (copy === undefined) throw new Error("the service lost the copy");
+    changeAt(held, copy, { title: "Retitled", note: "Their note" }, at());
+    await runs(held);
+    expect(harness.server.byId(mine.id).properties).toEqual({
+      title: "Retitled",
+      note: "Noted",
+      label: "Relabeled",
+      vendor_id: "s1",
+    });
+
+    // The witness: the connector's own row takes both from the mapping and
+    // the vendor.
+    const theirsRow = harness.server.rows.find((row) => row.source === "test");
+    expect(theirsRow?.properties).toMatchObject({ label: "Imported" });
   });
 
   it.each([["in"], ["out"], [undefined]] as const)(
