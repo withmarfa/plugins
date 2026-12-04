@@ -21,15 +21,15 @@ import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
 
 // A transfer gives an issue a new node, number and address and keeps its comments. The old address answering 301 to the new issue is the proof; titles are never matched.
-// GitHub documents the 301, the kept comments, the `TransferredEvent` and the `issues.transferred` delivery (docs.github.com "Transferring an issue to another repository", REST "Get an issue", GraphQL schema, read 2026-12-04).
-// Not documented, so assumed and guarded: that the issue and its comment copies get new nodes and the comments keep their old times, and that the new issue shows before its `TransferredEvent`, so a possible mid-transfer issue is not written until known.
+// Live check, 2026-12-04, three transfers between private repositories: the new issue keeps its `created_at` and answers at once, and the target's issue list omits it for several seconds more. Its comments are copied a moment after, with new ids and node ids and the old `created_at`, `updated_at` and text. The `TransferredEvent` (REST timeline and GraphQL alike) shows 3 to 15 seconds after, as the old issue address turns from 200 to 301 and an old comment address from 200 to 404, never 301. Old node ids no longer resolve in GraphQL.
+// Not seen: the event before the 301, a lag past `transferWindow`, and whether the copies keep their author (one account made every item). Those stay guarded.
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
   "linked" | "known" | "log"
 >;
 
-// How long GitHub may take to record a transfer on the new issue's timeline: an issue Marfa has no row for, changed within it and made earlier, with no transfer on its timeline, waits for the next run.
+// How long GitHub may take to record a transfer on the new issue's timeline (15 seconds at most in the live check): an issue Marfa has no row for, changed within it and made earlier, with no transfer on its timeline, waits for the next run.
 export const transferWindow = 2 * 60 * 1000;
 
 export interface Address {
@@ -185,7 +185,7 @@ export async function movedFrom(
   return { moves, waiting };
 }
 
-// GitHub records the transfer about when it sends `opened`, so the timeline may lack it.
+// The new issue shows seconds before its timeline records the transfer, so a delivery may name it first.
 export async function movedNamed(
   context: Pick<RunContext<SettingsDeclaration>, "inspect">,
   unseen: readonly string[],
@@ -371,7 +371,7 @@ export async function withMovedComments(
   });
 }
 
-// A transfer is assumed to keep the comments' old times, so no listing of what changed since names them.
+// The copies keep their old times (live check, 2026-12-04), so no listing of what changed since names them.
 export async function commentsOf(
   octokit: Client,
   issue: Issue,

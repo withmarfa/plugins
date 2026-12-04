@@ -553,9 +553,10 @@ export class GitHubStub {
     );
   }
 
-  // A transfer makes a new issue (new id, node and number; old times, author, text and comment copies) and the old node stops resolving: its comments answer 404 and its address 301.
-  // GitHub documents the 301, the `TransferredEvent` and the `issues.transferred` delivery (read 2026-12-04); the copies' new nodes and old times and the lag below are assumed.
-  // `lagging` hides the TransferredEvent until `settleTransfers`; `late` also keeps the old issue as it was; `late` with `showing` shows the event while the old issue still answers 200.
+  // A transfer makes a new issue (new id, node and number; old created_at, author, text and comment copies) and the old node stops resolving: its comments answer 404 and its address 301.
+  // Seen on 2026-12-04 in three live transfers: the new issue answers at once, its comment copies a moment later (new ids and nodes, old created_at and updated_at), and 3 to 15 seconds on the `TransferredEvent`, as the old issue turns from 200 to 301 and its comments from 200 to 404.
+  // Not seen, so modeled as guards: a lag past the connector's window, the event before the 301, and the copies' author (one account made every item).
+  // `lagging` hides the TransferredEvent until `settleTransfers`; `late` also keeps the old issue as it was and copies the comments only at `settleTransfers`; `late` with `showing` shows the event while the old issue still answers 200.
   transfer(
     issue: Issue,
     target: Repository,
@@ -591,15 +592,7 @@ export class GitHubStub {
     const copied = this.comments.filter(
       (one) => one.issue === issue.node && one.deleted !== true,
     );
-    for (const comment of copied) {
-      const copy = this.ids++;
-      this.comments.push({
-        ...comment,
-        id: copy,
-        node: `IC_${String(copy)}`,
-        issue: made.node,
-      });
-    }
+    if (options.late !== true) this.copy(copied, made);
     for (const other of this.issues) {
       if (other.parent === issue.node) other.parent = made.node;
       other.blocked_by = other.blocked_by.map((one) =>
@@ -620,6 +613,18 @@ export class GitHubStub {
     return made;
   }
 
+  private copy(comments: Comment[], to: Issue): void {
+    for (const comment of comments) {
+      const id = this.ids++;
+      this.comments.push({
+        ...comment,
+        id,
+        node: `IC_${String(id)}`,
+        issue: to.node,
+      });
+    }
+  }
+
   private leave(from: Issue, to: Issue, comments: Comment[]): void {
     from.movedTo = to.node;
     for (const comment of comments) comment.deleted = true;
@@ -627,6 +632,7 @@ export class GitHubStub {
 
   settleTransfers(): void {
     for (const one of this.unsettled.splice(0)) {
+      this.copy(one.comments, one.to);
       this.leave(one.from, one.to, one.comments);
     }
     for (const one of this.issues) {
