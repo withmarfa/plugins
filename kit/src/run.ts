@@ -2617,8 +2617,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A kind that holds its archives counts every one this run reports, a retry's
   // included, among the rows a run for deliveries may archive. Only what writes
-  // no archive goes to `archive` at once: a key that run did not read, or a
-  // retry whose row is no longer active, which it settles in its scope.
+  // no archive goes to `archive` at once: a key that run did not read, which it
+  // refuses, or a retry whose row is no longer active, which it settles in its scope.
   const archiveRows = async (type: string, keys: readonly string[]) => {
     const { rows, spec } = lane(type);
     if (!holds.holdsArchives(type)) return rows.archive(keys);

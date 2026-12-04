@@ -1095,7 +1095,8 @@ export async function rowThumbnail(
  * The order rows take turns in: every key once, from the first after `cursor`
  * round to the last up to it. A connector with more rows than turns keeps the
  * last key tried as `cursor` and passes it back next run, so every row has a
- * turn within a few runs. An unknown `cursor` (a gone row) starts at the first key.
+ * turn within a few runs. `cursor` may be the key of a row that has gone; anything
+ * other than a string is no cursor, and the turns start at the first key.
  */
 export function thumbnailTurns(
   ids: Iterable<string>,

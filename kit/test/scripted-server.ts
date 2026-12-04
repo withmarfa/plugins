@@ -2285,8 +2285,8 @@ export class ScriptedServer {
       }
       // Newest first. Pages are cut from every edge of the type, then edges the
       // key may not read are dropped whatever the target, so a page can be
-      // short or empty with a cursor (`edges/read-list-withheld`, `edges/read-
-      // list-short`).
+      // short or empty with a cursor (`edges/read-list-withheld`,
+      // `edges/read-list-short`).
       const all = this.edges
         .filter((edge) => types.length === 0 || types.includes(edge.edge_type))
         .reverse();

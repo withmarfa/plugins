@@ -65,7 +65,8 @@ export type SettingKind = "text" | "number" | "boolean" | "choice";
 /**
  * A setting as the plugin's manifest declares it. `name` matches
  * `^[a-z][a-z0-9_]*$`, at most 64 characters; `label` is 1 to 100. A secret is
- * `text` with no `default`. `choices` only for `choice`. A required setting
+ * `text` with no `default`, and is kept out of every log line and report.
+ * `choices` only for `choice`. A required setting
  * fails the start when unset.
  */
 export interface Setting {
@@ -215,7 +216,7 @@ export interface Log {
    * its check without raising it clears it.
    */
   condition(key: string, message: string): void;
-  /** Keeps conditions whose checks this run skipped, by key or literal prefix; `exceptKeys` subtracts from prefix matches only. */
+  /** Keeps conditions whose checks this run skipped, by key or literal prefix; `exceptKeys` subtracts from prefix matches only. Raises nothing. */
   unreached(selectors: {
     keys?: readonly string[];
     prefixes?: readonly string[];
@@ -236,7 +237,8 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Aborts on a stop, or when the run's hold can no longer be trusted (five
    * sixths of the hold window after the last renewal, possibly one second).
    * Hand it to every vendor call: one that ignores it can outlast the hold, and
-   * what it did at the vendor cannot be fenced or undone.
+   * what it did at the vendor cannot be fenced or undone, though later writes to
+   * Marfa are refused.
    */
   readonly signal: AbortSignal;
   readonly state: State;
@@ -272,7 +274,8 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Rows connected to the target that the vendor has been told about; empty
    * where Marfa lacks the target; a binned target still answers. `rows: "all"`
-   * answers every active connected row, whoever wrote it. Connections a run
+   * answers every active connected row, whoever wrote it and whether or not this
+   * process holds an agreement for it. Connections a run
    * names are written when it ends, so they show from the next run, and a row
    * this run moves elsewhere is left out now.
    */
@@ -292,7 +295,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
    * have an agreement: active, archived or trashed, never missing, purged or
-   * unagreed. Proves an imported identity, not that the vendor still has it.
+   * manually assigned without an agreement. Proves an imported identity, not that the vendor still has it.
    */
   readonly known: (
     type: string,
@@ -383,7 +386,8 @@ export interface Change {
   readonly changed: ReadonlySet<string>;
   /**
    * When a create, remake, or trash or purge overtaking one whose answer was
-   * lost (or a trash of a row whose create got no link) was first sent, so the
+   * lost (or a trash of a row whose create got no link, carried with none even
+   * if the row has one since) was first sent, so the
    * vendor may hold what it made: look there before making another, or delete
    * it. It may be long ago, so a match can belong to another row, which
    * `setLink` refuses.
@@ -559,7 +563,7 @@ export interface Kind {
   /**
    * Synchronous row ownership and field rules, re-evaluated on each concurrency
    * retry. `entry` is set for inbound writes, creates included; `item` is absent
-   * for a new row; `archiving` only when about to archive. Unspecified rules keep
+   * for a new row; `archiving` only when about to archive, a retry included. Unspecified rules keep
    * the type defaults; the link stays mirrored.
    */
   readonly policy?:
@@ -692,7 +696,7 @@ export interface Connector<
    * there was nothing to send, never a refusal. Otherwise throw:
    * - `Unreachable` for a failure that may pass (rate limit, server error, no
    *   answer): nothing is agreed and it is sent again next run; changes sharing
-   *   a `scope` raise one condition between them.
+   *   a `scope` raise one condition between them, saying how many wait.
    * - `Refused` for one that will not (a value the vendor rejects): a condition
    *   names the row and reason; the same change is not resent, a different one
    *   is. A refused trash waits for the row's restore, a refused purge is asked
