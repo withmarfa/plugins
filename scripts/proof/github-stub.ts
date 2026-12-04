@@ -80,7 +80,7 @@ export interface Issue {
   closed_by?: string | null;
   pull?: boolean;
   deleted?: boolean;
-  // On the issue a transfer left behind: the node of the issue it became, which the old node no longer resolves to.
+  // On the issue a transfer left behind: the node of the issue it became, which the old node does not resolve to.
   movedTo?: string;
   // On the issue a transfer made: the repository it came from; while `late`, its timeline lacks the TransferredEvent.
   transferred?: { from: string; at: string; late?: boolean };

@@ -51,7 +51,32 @@ A connector's process exits `0` once stopped cleanly, `1` for any other failure,
 
 - Public prose (README, docs, issues, pull requests) follows the Google developer documentation style guide, in American English, with docs organized by Diátaxis: tutorials, how-to guides, reference and explanation kept apart.
 - A change that a reader of Marfa's docs would notice opens an issue on withmarfa/docs saying what changed, why and for whom; it does not edit the docs.
-- Code comments follow the language's own conventions and survive only if they explain a why the code cannot; when in doubt, they go.
+
+## Comments
+
+The code is the source of truth. Code that reads well matters more than explanation around it. A comment says only what the code cannot, and when in doubt, it goes.
+
+A comment stays for these four reasons only, each in as few lines as it needs:
+
+1. **A constraint from outside:** Node and its permission flags, the macOS and Linux sandbox, a vendor API (Todoist, GitHub, Readwise, Raindrop and the like), a library or a protocol. Check the claim for the version in use (`pnpm-lock.yaml`, `host/node.json`, the vendor's current documentation or a quick run) before you write it, and name the version or link the source. A claim that cannot be settled cheaply is not written, unless it guards working code. Then one line says what not to replace that code with, and the claim goes to an issue.
+2. **A trap the code cannot carry:** an ordering, a race, a guard, a wait or a fallback that a competent agent reading only the code would "fix" and break. Try a name, a type, an assertion or a test first. In tests, this includes why a wait, a fixed clock, a retry or a stub's shape is needed, and the witness of a test that asserts absence.
+3. **The kit's exported docs:** the exports listed in `kit/package.json` are the public API for connector authors. Each doc is a one-line summary, then a refusal, an error or a non-obvious condition the author needs. Not how the kit does it. Internal items get no doc comment; a trap there is a plain `//` line.
+4. **A comment a tool requires,** such as a lint or `@ts-expect-error` reason, a license header, or the tag after a pinned action in a workflow (`uses: x@<sha> # v4.2.0`).
+
+Everything else has a better home, and one fact lives in one place:
+
+| What                                                      | Where                                |
+| --------------------------------------------------------- | ------------------------------------ |
+| What the code does                                        | The code: names, types and structure |
+| What must stay true                                       | A type, an assertion or a test       |
+| What a connector author can rely on                       | The kit's doc comments               |
+| Why it was built, and what is left to do                  | The issue                            |
+| How a change was made, and a reviewer's question answered | The pull request and its commits     |
+| A convention or trap across the repository                | This file                            |
+
+So never: narration or restating, history ("previously", "no longer", "used to"), our issue numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text repeated between a type and its members or across files. Generated files, such as `connectors/*/plugin/`, are never edited by hand: change their source and run `pnpm connectors:generate`.
+
+`scripts/check-comments.ts` runs in `Checks` on a pull request and fails a change whose added whole-line comments name one of our issues or pull requests, hold a `TODO` or `FIXME`, say "previously", "used to be" or "no longer", or carry a doc paragraph of more than four prose lines. It skips generated and vendored files, Markdown and agent files, and it does not read a trailing comment. It cannot judge the rest of this section, so review does.
 
 ## In force
 
@@ -88,5 +113,6 @@ Report only a real problem: one that breaks the issue's acceptance criteria, a r
 - **Real conditions.** Real clocks and dates, number ranges across languages and SQLite, runtime limits, slow or absent peers, untidy input, other platforms and file systems. One bad item, slow peer or hiccup stays contained and never takes down the batch, the folder or the job.
 - **Nothing leaves by default.** A change that makes anything leave the owner's machine with no destination set, or that adds a vendor name, token, setting or dependency to shipped code outside the vendor check's allowlist, is a defect.
 - **Flaky tests.** An unexplained flaky test is a finding: reproduce it, or say exactly why it cannot recur.
+- **Comments.** A comment that [Comments](#comments) bans, or an explanation added to answer a review (the answer belongs in the pull request), is a finding. So is a cut comment that guarded a trap or an outside constraint, and a kit doc that loses a refusal or a condition a connector author needs.
 
 Mark a finding blocking when it changes how Marfa behaves or breaks a criterion or rule, and a quick fix when it is a name, a stale reference or a wrong count. Keep a problem that was there before the change apart from findings against it, and list it only if it is clearly wrong and would keep coming up.

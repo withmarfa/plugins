@@ -96,7 +96,7 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     ],
     [/^host\//, ["code", "tests", "proof"]],
     [
-      /^scripts\/(test\/|no-skipped-tests\.ts$|retried-tests\.ts$|check-pr-description\.ts$|connector-plugins\.ts$)/,
+      /^scripts\/(test\/|no-skipped-tests\.ts$|retried-tests\.ts$|check-pr-description\.ts$|check-comments\.ts$|connector-plugins\.ts$)/,
       ["code", "tests"],
     ],
     // The check reads the plugins, and the proof builds and installs them,

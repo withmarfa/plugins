@@ -151,11 +151,9 @@ function picture(): Buffer {
   ]);
 }
 
-/** Serves pictures over https from this machine with a certificate made for
- *  the run. The connector cannot read that file: its operating-system sandbox
- *  allows only the system's certificate files, so the run that fetches from
- *  here is told not to verify the certificate (`NODE_TLS_REJECT_UNAUTHORIZED`)
- *  and no flag of production is widened. */
+// Serves pictures over https with a certificate made for the run. The connector's sandbox allows only the
+// system's certificate files, so the run that fetches from here sets `NODE_TLS_REJECT_UNAUTHORIZED=0`
+// and no flag of production is widened.
 function servePictures(): Promise<{
   origin: string;
   asked: string[];

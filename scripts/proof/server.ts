@@ -312,7 +312,7 @@ export class ProofServer {
   private async down(): Promise<void> {
     const pid = this.child?.pid;
     if (pid !== undefined && alive(pid)) {
-      // The children are found first, since an orphan can no longer be.
+      // The children are found first, since an orphan cannot be found afterwards.
       const family = [...(await descendants(pid)), pid];
       for (const signal of ["SIGTERM", "SIGKILL"] as const) {
         for (const one of family) {

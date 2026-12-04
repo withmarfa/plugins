@@ -88,7 +88,7 @@ function shippedCode(path: string): boolean {
   return !/\.md$|^LICENSE$|^\.(claude|agents|codex|githooks)\//.test(path);
 }
 
-// A path that no longer exists fails the check, so the list cannot go stale.
+// A path that does not exist fails the check, so the list cannot go stale.
 const vendorAllowlist: Readonly<Record<string, string>> = {};
 
 function vendorHits(
