@@ -22,9 +22,10 @@ export interface AccessToken {
 const refusedMark = Symbol.for("@withmarfa/connector/access-token-refused");
 
 /**
- * What `accessToken` throws when Marfa will not give the sign-in token. The
- * owner mends all but `connector_sign_in_unavailable`, which passes: ask again
- * after `retryAt`. `connector_sign_in_not_declared` is the definition's fault.
+ * What `accessToken` throws when Marfa will not give the sign-in token. Only
+ * `connector_sign_in_unavailable` passes: ask again after `retryAt`. The owner
+ * mends the sign-in codes, and `connector_sign_in_not_declared` is the
+ * definition's fault.
  */
 export class AccessTokenRefused extends Error {
   override name = "AccessTokenRefused";
