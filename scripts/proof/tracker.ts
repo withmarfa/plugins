@@ -14,6 +14,7 @@ import {
   purge,
   registration,
   restore,
+  revisionOf,
   rowsOf,
   trash,
   typeHeld,
@@ -639,7 +640,10 @@ export async function proveTracker(
           const deleted = await marfa.DELETE("/types/{id}", {
             params: {
               path: { id: "proof.attachment" },
-              query: { force: true },
+              query: {
+                force: true,
+                revision: await revisionOf(marfa, "proof.attachment"),
+              },
             },
           });
           if (!deleted.response.ok) {

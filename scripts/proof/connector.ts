@@ -311,6 +311,15 @@ export async function typeHeld(marfa: MarfaClient, id: string) {
   throw new Error(`the type ${id} was refused: ${JSON.stringify(error)}`);
 }
 
+export async function revisionOf(marfa: MarfaClient, id: string) {
+  const { data, error } = await marfa.GET("/types/{id}", {
+    params: { path: { id } },
+  });
+  if (data === undefined)
+    throw new Error(`the type ${id} was refused: ${JSON.stringify(error)}`);
+  return data.revision;
+}
+
 export async function installedAsKindOf(
   marfa: MarfaClient,
   type: string,
