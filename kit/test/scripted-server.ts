@@ -1110,10 +1110,13 @@ export class ScriptedServer {
   /**
    * A stale `PATCH ?conflict=auto` colliding on a `keep_both_copies` property
    * (`versions/copy-written`): the losing value goes on a new row of the
-   * original's type and source, no natural key or link, tagged `conflicted-copy`
-   * and joined by one `derived-from` edge, with none of the original's other edges
-   * (`versions/copy-edges-own`; a test needing one draws it). `winning` is
-   * written to the original after the copy's events.
+   * original's type and source, no natural key or link, tagged
+   * `conflicted-copy` and joined by one `derived-from` edge.
+   *
+   * None of the original's other edges is copied (`versions/copy-edges-own`; a
+   * test needing one draws it).
+   *
+   * `winning` is written to the original after the copy's events.
    */
   conflictedCopy(
     id: string,

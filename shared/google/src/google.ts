@@ -25,9 +25,10 @@ import { largest, readText, send } from "./token.js";
 /**
  * What a run hands a Google connector. A run's context also has `forScope`,
  * `held` and `hints`, with which the first run keeps the account; `onChange`,
- * `remake` and `preflight` only check against an account a run kept. A context
- * from `forScope` has `held` without `forScope`, cannot keep the account, and
- * is refused.
+ * `remake` and `preflight` only check against an account a run kept.
+ *
+ * A context from `forScope` has `held` without `forScope`, cannot keep the
+ * account, and is refused.
  */
 export interface GoogleContext {
   readonly env: Readonly<Record<string, string | undefined>>;

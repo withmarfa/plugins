@@ -1538,18 +1538,22 @@ interface Deleting {
 
 /**
  * The events a batch of changes would delete in Google, by calendar, every
- * calendar included, so a confirmation names the whole batch. A calendar
- * with no more than `deleteLimit` deletes cannot be held, so it is not read:
- * its deletes are the rows named, and its size is their count. On a larger
- * calendar, only a delete Marfa
- * would send counts: a row Marfa may not change, or one on a calendar Google
- * answers the account no longer has, or one it can only read, sends none,
- * and neither does an event Google no longer holds, such as one a create
- * that got no answer never made, nor one `deleteEvent` would decline as
- * Google holds it now, such as one that gained a guest since Marfa read it.
- * A calendar one listing left out is counted
- * while Google still has it, since the delete is sent then. An event named
- * by both a trash and a purge is one delete.
+ * calendar included, so a confirmation names the whole batch.
+ *
+ * A calendar with no more than `deleteLimit` deletes cannot be held, so it is
+ * not read: its deletes are the rows named, and its size is their count.
+ *
+ * On a larger calendar, only a delete Marfa would send counts. None is sent for:
+ * - a row Marfa may not change, or one on a calendar Google answers the
+ *   account no longer has, or one it can only read;
+ * - an event Google no longer holds, such as one a create that got no answer
+ *   never made;
+ * - an event `deleteEvent` would decline as Google holds it now, such as one
+ *   that gained a guest since Marfa read it.
+ *
+ * A calendar one listing left out is counted while Google still has it, since
+ * the delete is sent then. An event named by both a trash and a purge is one
+ * delete.
  */
 async function deleting(
   changes: readonly Change[],
