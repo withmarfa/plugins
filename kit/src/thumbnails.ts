@@ -37,10 +37,9 @@ export const thumbnailLongSide = 256;
 export const maxThumbnailPixels = 25_000_000;
 
 /**
- * The most pixels for a CMYK or YCCK JPEG, which `jpeg-js` decodes in memory
- * that running out of kills the process. `jpeg-js` 0.4.4 peaked at 13 bytes a
- * pixel, 208 MB at this cap, under `--max-old-space-size=512` (measured on
- * Node 26.13.1).
+ * The most pixels for a CMYK or YCCK JPEG, which `jpeg-js` decodes in the
+ * heap, where running out ends the process. `jpeg-js` 0.4.4 peaked at 13 bytes
+ * a pixel, 208 MB at this cap, under `--max-old-space-size=512` (Node 26.13.1).
  */
 export const maxInkJpegPixels = 16_000_000;
 

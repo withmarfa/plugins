@@ -147,7 +147,7 @@ export class CalendarApi {
 
   // 409 `duplicate` where the calendar already holds the id
   // (developers.google.com/workspace/calendar/api/guides/errors, read 2026-12-04).
-  // Deleted events stay readable, so a deleted id is taken to answer 409 too; no page says so.
+  // `get` returns a deleted event until Google drops it, so a deleted id is taken to answer 409 too; no page says so.
   // The create's own id is how a lost answer is found again: do not replace it with an id Google makes.
   async insert(calendarId: string, event: Json): Promise<Json> {
     const made = await this.write(

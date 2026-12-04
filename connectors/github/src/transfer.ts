@@ -21,8 +21,8 @@ import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
 
 // A transfer gives an issue a new node, number and address and keeps its comments. The old address answering 301 to the new issue is the proof; titles are never matched.
-// GitHub documents both, with the `TransferredEvent` and the `issues.transferred` delivery (docs.github.com "Transferring an issue to another repository", REST "Get an issue", GraphQL schema, read 2026-12-04).
-// Not documented, so assumed and guarded: that the comment copies get new nodes and keep their old times, and that the new issue shows before its `TransferredEvent`, so a possible mid-transfer issue is not written until known.
+// GitHub documents the 301, the kept comments, the `TransferredEvent` and the `issues.transferred` delivery (docs.github.com "Transferring an issue to another repository", REST "Get an issue", GraphQL schema, read 2026-12-04).
+// Not documented, so assumed and guarded: that the issue and its comment copies get new nodes and the comments keep their old times, and that the new issue shows before its `TransferredEvent`, so a possible mid-transfer issue is not written until known.
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
@@ -371,7 +371,7 @@ export async function withMovedComments(
   });
 }
 
-// The copies of a transfer keep the old times, so no listing of what changed since names them.
+// A transfer is assumed to keep the comments' old times, so no listing of what changed since names them.
 export async function commentsOf(
   octokit: Client,
   issue: Issue,
