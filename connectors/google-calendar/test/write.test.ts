@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-// The built kit, the same one the connector imports, so the errors it throws
-// are the classes the run checks for.
 import { mark } from "../../../kit/src/agreement.js";
 import { start } from "../../../kit/dist/main.js";
 import { Harness } from "../../../kit/test/harness.js";
@@ -78,7 +76,6 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
   const built = connector({
     endpoints: { ...google.endpoints, api: calendar.url },
   });
-  // The plugin's types are installed, as the kit never registers them.
   server.install(built);
   return start(
     built,
@@ -91,8 +88,6 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
   );
 }
 
-/** Runs the connector on its schedule, makes `change` once the first run is
- *  over, and waits for the run the next look starts, which must succeed. */
 async function looked(change: () => void): Promise<void> {
   const built = connector({
     endpoints: { ...google.endpoints, api: calendar.url },
@@ -192,8 +187,6 @@ function conditions(): Record<string, string> {
   return harness.problems();
 }
 
-/** The value the held condition asks google_calendar_confirm_deletes to
- *  take. */
 function confirmation(): string {
   const held = conditions()["deletes-held"] ?? "";
   const value = /google_calendar_confirm_deletes=(\S+) for one run/.exec(
@@ -539,7 +532,6 @@ describe("an event made in Marfa", () => {
     expect(writes()).toHaveLength(2);
     expect(eventRows()).toEqual([one.id]);
 
-    // The kit settles the create as it was sent before it carries the edit.
     await landed();
     expect(writes().map((call) => `${call.method} ${call.path}`)).toEqual([
       `POST ${eventPath(me)}`,
@@ -719,7 +711,6 @@ describe("an edit made in Marfa", () => {
     const before = progress();
 
     await looked(() => {
-      // Something new at Google, so a saved token would differ.
       calendar.put(
         me,
         timed("e2", "Later", "2026-11-03T12:00:00Z", "2026-11-03T13:00:00Z"),
@@ -1372,8 +1363,6 @@ describe("a trash, restore and purge", () => {
     ]);
   });
 
-  /** One listing of the account's calendars leaves out the team calendar,
-   *  which Google still has. */
   function unlistTeam(): void {
     const entry = calendar.calendars.find((one) => one["id"] === team);
     if (entry === undefined) throw new Error("no team calendar");
@@ -1422,7 +1411,6 @@ describe("a trash, restore and purge", () => {
       unlistTeam();
       const asked = (call: Call) =>
         call.method === "GET" && call.path === calendarEntryPath(team);
-      // Both the read and the delete ask about the calendar.
       calendar.failNext(asked, 503);
       calendar.failNext(asked, 503);
 
@@ -1449,7 +1437,6 @@ describe("a trash, restore and purge", () => {
 });
 
 describe("a trash or purge before a lost create is settled", () => {
-  /** A row made in Marfa whose create Google made, with the answer lost. */
   async function lost(): Promise<{ one: Row; id: string }> {
     await landed();
     const one = made(planning);
@@ -1461,7 +1448,6 @@ describe("a trash or purge before a lost create is settled", () => {
     return { one, id };
   }
 
-  /** A row made in Marfa whose create never reached Google. */
   async function failed(): Promise<{ one: Row; id: string }> {
     await landed();
     const one = made(planning);
@@ -1537,8 +1523,6 @@ describe("a trash or purge before a lost create is settled", () => {
     expect(server.connectorState?.["outbound"]).toBeUndefined();
     expect(conditions()).toEqual({});
 
-    // The read takes an event under that id as any other once nothing is
-    // making it.
     calendar.put(
       me,
       timed(
@@ -2037,8 +2021,6 @@ describe("a series", () => {
     ["answers it as deleted", false],
   ] as const;
 
-  /** A series trashed and carried, then restored with its recurrence, and
-   *  any other field given, changed before the next run, which carries all. */
   async function restoredWith(
     getsCancelled: boolean,
     lines: string[],
@@ -2708,7 +2690,6 @@ describe("a series", () => {
   it("refuses a changed occurrence of an all-day series whose original start is not midnight in the series' zone", async () => {
     calendar.put(team, daily);
     await landed();
-    // Midnight in UTC is 4 or 5 p.m. the day before in Los Angeles.
     const one = madeUnder(row(`${team}/daily`), {
       title: "Offsite",
       starts_at: "2026-11-02T08:00:00Z",
@@ -2761,7 +2742,6 @@ describe("a series", () => {
       end: { date: "2026-10-27", timeZone: tokyo },
     });
     await landed();
-    // Midnight of 2 November in Tokyo, which is still 1 November in London.
     madeUnder(row(`${me}/daily`), {
       title: "Offsite",
       starts_at: "2026-11-01T15:00:00Z",
@@ -2877,7 +2857,6 @@ describe("a series", () => {
     calendar.put(me, series);
     await landed();
     const parent = row(`${me}/weekly`);
-    // Changed in Google after the read, so no row in Marfa says so.
     calendar.put(me, {
       ...occurrence("2033-10-31T10:00:00Z"),
       summary: "Planning with Kim",
@@ -3273,12 +3252,10 @@ describe("the safety stop", () => {
         { email: "kim@example.com" },
       ],
     };
-    // Guests added in Google after the read, so the rows still say editable.
     for (let n = 0; n < 6; n += 1) {
       const id = `e${String(n)}`;
       calendar.put(me, { ...calendar.event(me, id), ...kim });
     }
-    // Series whose changed occurrence gained a guest in Google.
     for (let n = 6; n < 11; n += 1) {
       const id = `e${String(n)}`;
       calendar.put(me, {

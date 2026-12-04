@@ -42,38 +42,22 @@ import { makeThumbnails } from "./thumbnails.js";
 
 interface FeedState {
   validators?: Validators;
-  /** The key of the address the validators belong to. */
   address?: string;
-  /** The key the feed's rows were last written under. */
   key?: string;
-  /** Keys its rows were written under before, newest first: a row in the bin
-   *  or purged stays under one, so every read names them. */
   was?: string[];
-  /** Earlier keys another saved feed also wrote under, whose rows are left
-   *  where they are rather than handed to either. */
   shared?: string[];
   unkeyed?: number;
   dropped?: number;
   unconverted?: number;
   substituted?: number;
   late?: number;
-  /** The `renderVersion` its entries were last written under: validators
-   *  from an older one are not sent, so the feed is read whole. */
   render?: number;
   declared?: string;
-  /** When it left rss_feeds, for a feed kept only so its earlier keys are
-   *  named again if it returns. */
   left?: string;
-  /** Set when its address answered 410: it is not read again while its
-   *  `address` stays the one that answered. */
   gone?: true;
-  /** Set when its address answers with a permanent redirect, which is
-   *  followed. */
   moved?: true;
 }
 
-/** Feeds kept after leaving the list, newest first; one leaves only by the
- *  owner's edit, so this holds a long history of them. */
 const maxDeparted = 100;
 
 const thumbnailField = "thumbnail";
@@ -105,8 +89,6 @@ function refusal(error: unknown): string | undefined {
   return undefined;
 }
 
-/** The connector for the settings a run reads, which the kit builds again at
- *  the start of each run. */
 export function connector() {
   return defineConnector({
     name: "rss",
@@ -122,10 +104,8 @@ export function connector() {
       {
         name: "entry",
         direction: "in",
-        // Imported JSON widens every string, so its field types read as
-        // `string` here; the check on start holds the file to the server's.
+        // Imported JSON widens every string; the check on start holds the file to the server's.
         type: rssEntry as TypeDefinition,
-        // The thumbnail is the core bookmark's own, which the entry inherits.
         fields: [...entryFields, manifestField, thumbnailField],
         readOnly: [manifestField, thumbnailField],
         derived: [manifestField, thumbnailField],
@@ -168,10 +148,7 @@ export function connector() {
         }
       }
 
-      // A feed renamed, or named for the first time, in the same edit finds
-      // its rows by its address; one moved under its name keeps its key. A
-      // feed that left the list is found again by its key alone: another
-      // account can be read at the same address.
+      // A feed renamed in the same edit finds its rows by its address; one that left the list is found again by its key alone, since another account can be read at the same address.
       const previous = (feed: Feed): { held: FeedState; id?: string } => {
         const own = known[feed.key];
         if (own !== undefined) {
@@ -198,9 +175,7 @@ export function connector() {
       };
       const records = new Map(feeds.map((feed) => [feed, previous(feed)]));
 
-      // Rows are moved from an earlier key only when this feed alone held it:
-      // never from a key another listed feed now owns, nor one another saved
-      // feed also wrote under.
+      // Rows move from an earlier key only when this feed alone held it.
       const sharedWith = (key: string, id: string | undefined): boolean =>
         configured.has(key) ||
         [...(holders.get(key) ?? [])].some((holder) => holder !== id);
@@ -347,7 +322,6 @@ export function connector() {
         }
         let fetched;
         try {
-          // Rows not yet under this key are read whole, so they move now.
           fetched = await fetchFeed(
             feed,
             held.address === feed.address &&
@@ -439,9 +413,7 @@ export function connector() {
         kept[feed.key] = now;
         raise(feed, now);
         signal.throwIfAborted();
-        // Each feed is a scope of its own, so its reading progress is saved
-        // once its entries are acknowledged and a refused entry in one feed
-        // holds back that feed alone.
+        // Each feed is a scope of its own, so a refused entry in one feed holds back that feed alone.
         const written = carrying(
           was.length === 0
             ? parsed.entries
@@ -476,8 +448,6 @@ export function connector() {
       }
       state.set("feeds", { ...kept, ...Object.fromEntries(departed) });
       if (thumbnails) {
-        // A thumbnail that cannot be made leaves the entry without one, and
-        // is no condition: the entry is what it was.
         try {
           const done = await makeThumbnails(context, {
             privateHosts: allowed,

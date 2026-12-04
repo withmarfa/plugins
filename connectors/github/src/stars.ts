@@ -23,19 +23,12 @@ type Context = Pick<
   "held" | "inspect" | "upsert" | "archive" | "derive" | "log" | "signal"
 >;
 
-/** The saved state: the repositories the last complete listing lacked, which
- *  GitHub's offset paging can do to a star that is still there when a star
- *  removed meanwhile shifts the pages, with the setting of the token that
- *  listed them, since two tokens do not list the same stars. A scheduled run
- *  that lists no stars clears it, so the two listings that settle a lost star
- *  are always consecutive. */
+// GitHub pages stars by offset, so a star removed while the listing is read shifts the rest and one still there is missed:
+// a mark or row is lost only when two consecutive complete listings lack it, so a scheduled run that lists none clears this.
 const missedKey = "stars-missed";
 
-/** The condition for rows kept because GitHub would not say the repository is
- *  gone. */
 export const starsKept = "stars-kept";
 
-/** The most repositories one condition names. */
 const namedAtMost = 10;
 
 interface Star {
@@ -43,11 +36,9 @@ interface Star {
   readonly at: string;
 }
 
-/** The only media type that gives the time each star was made. */
+// The only media type that gives the time each star was made.
 const starMedia = "application/vnd.github.star+json" as const;
 
-/** Every star of the person the token belongs to, or an error: a listing
- *  that stops partway is never a list of what they starred. */
 async function listStars(octokit: Client): Promise<Map<string, Star>> {
   const listing = (await octokit.paginate({
     method: "GET",
@@ -82,9 +73,6 @@ function whyNot(error: unknown, reading: string): string {
     : `GitHub answered ${String(code)}`;
 }
 
-/** Whether a row is kept for its star alone, which a lost star may archive.
- *  A row another process syncs, and one no run has said of, is only ever
- *  unmarked. */
 function starOnly(row: Item | undefined): boolean {
   return row?.properties["synced"] === false;
 }
@@ -96,18 +84,13 @@ function marked(row: Item | undefined): boolean {
   );
 }
 
-/** The token a run lists stars with. The notifications token is a classic
- *  token without `repo`, which lists public stars only, so what it does not
- *  list proves nothing of a private repository. */
+// The notifications token is a classic token without `repo`: it lists public stars only, so what it lacks proves nothing of a private repository.
 export interface Reader {
   readonly octokit: Client;
-  /** The setting that holds the token, for what is said of it. */
   readonly name: string;
   readonly publicOnly: boolean;
 }
 
-/** The repositories the last listing lacked, or none where another token
- *  made that listing. */
 function missedOf(value: unknown, by: string): Set<string> {
   if (typeof value !== "object" || value === null) return new Set();
   const { by: was, nodes } = value as { by?: unknown; nodes?: unknown };
@@ -118,43 +101,19 @@ function missedOf(value: unknown, by: string): Set<string> {
   );
 }
 
-/**
- * What a run knows of the person's stars. A scheduled run with a token lists
- * them; any other run, and one whose listing failed, takes each repository's
- * mark from the row it last wrote, so a read that did not happen never
- * changes a mark.
- *
- * GitHub pages the listing by offset, so a star removed while it is read
- * shifts the rest and one still there is missed. A repository loses its mark
- * or its row only when two consecutive complete listings both lack it.
- */
 export class Stars {
   private constructor(
-    /** The stars GitHub listed this run, by repository node; absent where
-     *  none was listed. */
     private readonly read: ReadonlyMap<string, Star> | undefined,
-    /** The repository rows held, by node; empty where nothing needs them. */
     private readonly rows: ReadonlyMap<string, Item>,
-    /** The marked repositories the last complete listing lacked. */
     private readonly missed: ReadonlySet<string>,
     private readonly reader: Reader | undefined,
     private readonly state: State,
-    /** Whether this process holds the star fields, which github_stars
-     *  turns off. */
     private readonly holds: boolean,
   ) {}
 
-  /** The repositories a run saw private, which a token that lists public
-   *  stars only cannot say are unstarred. */
   private readonly shielded = new Set<string>();
 
-  /**
-   * The held rows are read only to carry marks no listing gave: where a token
-   * is set and the listing failed or was not asked for, and where it
-   * succeeded, since the rows tell a star missed once from one never made. A
-   * run without a token carries no marks. `listing` is whether the run would
-   * list the stars: a scheduled run with github_stars on.
-   */
+  // Held rows are read only to carry marks no listing gave; a run without a token carries none.
   static async open(
     context: Context,
     state: State,
@@ -195,12 +154,10 @@ export class Stars {
     );
   }
 
-  /** Whether this run listed the stars. */
   get listed(): boolean {
     return this.read !== undefined;
   }
 
-  /** The marked repositories this listing lacks. */
   private lacking(): Set<string> {
     const lacking = new Set<string>();
     if (this.read === undefined) return lacking;
@@ -209,9 +166,6 @@ export class Stars {
     return lacking;
   }
 
-  /** The repository as its row should say it: marked from the listing, or
-   *  as the row last said, until a second listing lacks it. A process that
-   *  holds no star field sends none. */
   mark(repository: RestRepository): RestRepository {
     if (!this.holds) return repository;
     const node = repository.node_id;
@@ -236,29 +190,11 @@ export class Stars {
     };
   }
 
-  /** Whether the repository is starred as far as is known, which keeps its
-   *  row when it leaves the sync: whether it is archived is settled after. */
   starred(node: string): boolean {
     return this.read?.has(node) === true || marked(this.rows.get(node));
   }
 
-  /**
-   * After a scheduled run has read the repositories it syncs: brings in each
-   * starred repository nothing else lists, as a repository row and no more,
-   * and settles the rows a lost star leaves, once two listings in a row have
-   * lacked the star. `listed` repositories were written by their own read. A
-   * row kept for a repository that is read some other way, such as one
-   * paused, only loses its mark, as does one whose row does not say it is
-   * kept for its star alone, since another process may sync it under the
-   * same source. A star-only row nothing keeps is archived, only when
-   * `complete` says every listing of the run answered, since one that did not
-   * may be why a repository is missing, only after GitHub's own read of the
-   * repository shows it is not hidden by an owner that refuses the token, and
-   * only if its row, read again just before, still says it is star-only.
-   *
-   * A starred row that does not say it is star-only takes only its marks
-   * from this run, so the fields its own process writes are left to it.
-   */
+  // A star-only row nothing keeps is archived only when every listing of the run answered, after GitHub's own read shows an owner is not hiding it from the token, and only if its row, read again just before, is still star-only.
   async settle(
     context: Context,
     where: {
@@ -308,7 +244,7 @@ export class Stars {
       } else if (!this.missed.has(node)) {
         unresolved.add(node);
       } else if (where.listed.has(node)) {
-        // Unmarked by its own read, which carried the second miss.
+        // Unmarked by its own read.
       } else if (kept && !publicOnly) {
         unmarked.push(node);
       } else if (kept || where.complete) {
@@ -367,8 +303,6 @@ export class Stars {
       });
   }
 
-  /** Why the repository's row must stay, or nothing where the token's own
-   *  read shows the repository gone, or open to it and not starred. */
   private async refused(
     context: Context,
     name: string,

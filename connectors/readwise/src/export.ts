@@ -155,7 +155,6 @@ export function parsePage(value: unknown): ExportPage {
   return { ...page, nextPageCursor: cursor } as unknown as ExportPage;
 }
 
-/** Metadata and overflow writes must use the same export identity evidence. */
 export function readerExportPassage(
   sources: readonly Source[],
   expected: {

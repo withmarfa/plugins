@@ -9,7 +9,6 @@ import {
   type Covers,
 } from "../src/thumbnails.js";
 
-/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
 const uri = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
 
 const good = "https://good.example/cover.jpg";
@@ -37,12 +36,10 @@ describe("the turns of the cover pass", () => {
     async (refused) => {
       const waiting = (): Covers["waiting"] => {
         const map: Covers["waiting"] = new Map();
-        // Each refused cover has a host of its own, so no host is left alone.
         for (let n = 0; n < refused; n += 1)
           map.set(String(1_000_000 + n), {
             address: `https://h${String(n)}.example/cover.svg`,
           });
-        // The newest bookmark has the largest id.
         map.set("9999999", { address: good });
         return map;
       };

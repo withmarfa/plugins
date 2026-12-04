@@ -20,25 +20,15 @@ import {
 import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
 
-/**
- * A transfer gives an issue a new node, number and address, and copies its
- * comments with new nodes and the old times. The Marfa row is the same item,
- * so each place that meets the new issue names the old node in `movedFrom`.
- * Nothing is matched by title: the old address answering 301 to the new
- * issue is the proof.
- *
- * GitHub shows the new issue before it records the transfer, so an issue that
- * may be mid-transfer is not written until it is known to be one or not.
- */
+// A transfer gives an issue a new node, number and address, and copies its comments with new nodes and the old times.
+// The old address answering 301 to the new issue is the proof; titles are never matched.
+// GitHub shows the new issue before it records the transfer, so a possible mid-transfer issue is not written until known.
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
   "linked" | "known" | "log"
 >;
 
-/** How long GitHub may take to record a transfer on the new issue's
- *  timeline. An issue Marfa has no row for, changed within it and made
- *  earlier than it, with no transfer on its timeline, waits for the next run. */
 export const transferWindow = 2 * 60 * 1000;
 
 export interface Address {
@@ -80,7 +70,6 @@ function addressOf(location: string | undefined): Address | undefined {
       };
 }
 
-/** What the issue's own address says, asked without following a move. */
 export async function askIssue(
   octokit: Client,
   owner: string,
@@ -115,8 +104,6 @@ export async function askIssue(
   }
 }
 
-/** Whether GitHub changed the issue lately, though it was made well before:
- *  what a transfer does, and an edit to an old issue does too. */
 function mayBeMoving(issue: Issue, now: number): boolean {
   const changed = Date.parse(issue.updatedAt);
   const made = Date.parse(issue.createdAt);
@@ -128,16 +115,7 @@ function mayBeMoving(issue: Issue, now: number): boolean {
   );
 }
 
-/** For the issues Marfa has no row for, by the transfer each carries from the
- *  query that read it, so none is asked about again: the old row of each that was
- *  transferred from a repository whose rows it holds, by the issue's creation
- *  time, which a transfer keeps, and then the old address's answer; and those
- *  that may be mid-transfer, which are not written yet: one with no transfer
- *  on its timeline, and one whose timeline shows a transfer from a repository
- *  Marfa holds rows for but whose old address has not yet answered with a
- *  move. An issue that has waited a full window since `firstSeen` is no longer
- *  held back, so a busy issue cannot wait for ever. Title and text are not
- *  used: either may have been edited on one side only. */
+// An issue held a full window since `firstSeen` is released, so a busy issue cannot wait for ever.
 export async function movedFrom(
   context: Context,
   octokit: Client,
@@ -204,12 +182,7 @@ export async function movedFrom(
   return { moves, waiting };
 }
 
-/** The old row of each new issue a delivery names together with the old
- *  issue, where the timeline has no transfer event yet: GitHub records it
- *  about when it sends `opened`, so it can be missing. The old address
- *  answering 301 to the new issue is the proof, as for `movedFrom`. An issue
- *  Marfa already has a row for is not a move: that is a duplicate, which
- *  `follow` finds from the old row's side. */
+// GitHub records the transfer about when it sends `opened`, so the timeline may lack it.
 export async function movedNamed(
   context: Pick<RunContext<SettingsDeclaration>, "inspect">,
   unseen: readonly string[],
@@ -271,15 +244,6 @@ export function withMoves(
   });
 }
 
-/** Names, on the comments of moved issues, the rows they replace. The copies
- *  keep author, time and text, so those find each one. A row whose text was
- *  edited in Marfa is found by author and time where, once every exact match
- *  is made, it is the only row and the copy the only copy left with that
- *  author and time, so the order of the copies does not matter. A copy that
- *  has no match becomes a row of its own. Where the copy already has a row of
- *  its own as well as the row it replaces, both are kept and a `duplicate:`
- *  condition names them. The rows a copy replaces hang on the issue's own
- *  node unless `oldThreads` says another, as for an issue held twice. */
 export async function withMovedComments(
   context: Context,
   entries: readonly Entry[],
@@ -303,7 +267,6 @@ export async function withMovedComments(
       type: issueType,
       id: issue,
     });
-    // A row already under a copy's own node is that copy's.
     for (const row of rows) {
       const link = linkOf(row);
       if (link !== undefined && own.has(link)) copied.set(link, row);
@@ -342,9 +305,7 @@ export async function withMovedComments(
     );
     if (exact !== undefined) take(entry, issue, exact);
   }
-  // Edited text: by author and time, where exactly one row and one copy of
-  // that author and time are left. With more of either, which is which is a
-  // guess.
+  // With more than one row or copy of an author and time, which is which is a guess.
   const groups = new Map<
     string,
     { entries: [Entry, string][]; rows: Item[] }
@@ -405,8 +366,6 @@ export async function withMovedComments(
   });
 }
 
-/** Every comment of an issue: the copies of a transfer keep the old times, so
- *  no listing of what changed since names them. */
 export async function commentsOf(
   octokit: Client,
   issue: Issue,
@@ -428,9 +387,7 @@ export async function commentsOf(
   }));
 }
 
-/** The entries for the comments of issues just rekeyed, each named for the
- *  row it replaces. Written after the issues are, so the rows are found
- *  under the new node. */
+// Written after the issues, so the rows are found under the new node.
 export async function movedComments(
   context: Context,
   octokit: Client,
@@ -450,9 +407,6 @@ export async function movedComments(
   );
 }
 
-/** Raises a condition for each comment of a transferred issue that is a row of
- *  its own and also copies a comment row the old issue's row holds. Writes
- *  nothing. */
 export async function duplicateComments(
   context: Context,
   octokit: Client,
@@ -472,7 +426,6 @@ export async function duplicateComments(
 }
 
 export interface Follower {
-  /** Repositories whose issues the connector writes. */
   synced: ReadonlySet<string>;
   entry: (found: { issue: Issue; relations: Relations }) => Entry;
   hidden: (repository: string) => boolean;
@@ -483,16 +436,9 @@ export type Followed =
   | { kind: "duplicate"; other: Item; issue: Issue }
   | { kind: "away"; why: string };
 
-/** The reason an issue moved out of what the connector reads, for the
- *  condition that says its row is archived. */
 export const unreadable = "a repository the App cannot read";
 
-/** The entry for the issue an old address now leads to, naming the old row,
- *  where Marfa holds it. A different row that already holds the new issue's
- *  node means the new issue was written before the move was known, which the
- *  wait for the transfer record is meant to prevent: neither row is touched.
- *  Otherwise where the new issue is, so the caller archives the old row:
- *  unreadable, outside the sync, or not the same issue. */
+// A different row already holding the new node means the new issue was written before the move was known: neither row is touched.
 export async function follow(
   context: Pick<RunContext<SettingsDeclaration>, "inspect">,
   octokit: Client,

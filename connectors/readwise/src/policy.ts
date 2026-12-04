@@ -14,15 +14,8 @@ export interface PolicyConfig {
   inboundOnly: boolean;
 }
 
-/**
- * With Reader off, nothing is carried. A row Reader does not manage is the
- * export's. With Reader on, Reader owns its verified rows and explicit
- * creates; the export still writes the rest, but only while writing or
- * archiving one, so none of them is ever carried to Reader, and each of
- * their fields mirrors the export. The exception is a row whose export entry
- * came from Reader (`fromReader`), which Reader takes over: its fields Reader
- * can edit keep a change made in Marfa, so Reader's takeover keeps it too.
- */
+// With Reader on, Reader owns its verified rows and explicit creates; the export writes the rest only while writing or archiving one, never carried to Reader.
+// A row whose export entry came from Reader takes over: its editable fields keep a change made in Marfa.
 export function rowPolicy(
   type: string,
   config: PolicyConfig | undefined,

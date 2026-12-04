@@ -9,39 +9,26 @@ import {
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 
-/** Covers fetched at once. */
 const pool = 4;
-/** The most covers a run asks for, so a first read of a large library shares
- *  its time with the rest of the run. */
 export const coversPerRun = 500;
-/** Failures that may pass, from one host, before it is left alone this run. */
 const hostFailures = 3;
 
 export interface Cover {
   readonly id: string;
   readonly entry: Entry;
-  /** In Trash: a thumbnail is kept, never made. */
   readonly trashed: boolean;
 }
 
-/** What one run keeps of the covers: the refusals, the cursor of the turns,
- *  and the covers it listed that are still to be made. */
 export interface Covers {
   readonly make: typeof thumbnailFromAddress;
   readonly signal: AbortSignal;
   readonly now: () => Date;
   readonly refusals: ThumbnailRefusals;
-  /** The bookmark the last turn was given to, kept for the next run. */
   cursor: string | undefined;
-  /** By bookmark: the cover's address and the thumbnail the row holds. */
   readonly waiting: Map<string, { address: string; thumbnail?: string }>;
 }
 
-/**
- * Puts in each bookmark's entry the thumbnail its row holds while it was made
- * from the entry's `image_url`, since an entry without one clears it, and
- * keeps each cover without its thumbnail to be made after the read.
- */
+// An entry without `image_url` clears the thumbnail, so each entry carries the one its row holds.
 export function heldThumbnails(
   covers: Covers,
   list: readonly Cover[],
@@ -67,14 +54,6 @@ export function heldThumbnails(
   });
 }
 
-/**
- * Makes the thumbnails of the covers the read kept waiting, in the kit's
- * turns from the cursor, so covers behind many that are refused still have
- * their turn, and hands each one made to `write` with the address it was
- * made from, to write only to a row that still holds it. A cover is not fetched
- * where a refusal is kept for its address, or the run's budget, or its
- * host's, is spent. One that cannot give a thumbnail raises no condition.
- */
 export async function makeThumbnails(
   covers: Covers,
   write: (id: string, uri: string, address: string) => Promise<void>,

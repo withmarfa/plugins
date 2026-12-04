@@ -164,7 +164,6 @@ it.each(["same bytes", "changed bytes"])(
         content_key: digest(latest),
         blob_ref: `sha256:${digest(latest)}`,
       });
-      // Fresh preservation still replaces the value held before.
       incoming = file("2026-01-03T00:00:00Z", "<html>third</html>");
       await once();
       expect(server.row(fileId).properties).toMatchObject({

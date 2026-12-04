@@ -122,11 +122,8 @@ function appOf(values: {
 
 type Settings = Readonly<Partial<SettingValues<typeof githubSettings>>>;
 
-/** The connector for the settings a run reads, which the kit builds again at
- *  the start of each run. With none, it is in its widest shape. */
 export function connector(settings: Settings = {}) {
-  // A process that reads no stars holds no star field, so it never writes or
-  // puts back the marks another process sets on the rows it syncs.
+  // A process that reads no stars holds no star field, so it never puts back the marks another process sets.
   const starFields =
     settings.github_stars === false ? [] : ["starred", "starred_at"];
   return defineConnector<typeof githubSettings>({
@@ -159,10 +156,7 @@ export function connector(settings: Settings = {}) {
         ],
         readOnly: [...starFields, "synced"],
         derived: [...starFields, "synced"],
-        // Nothing turns a synced row into a star-only one: a star-only write,
-        // or one process putting back what it last wrote, leaves `synced`
-        // alone, and a row another process has marked synced since this one
-        // agreed on it is not this one's to archive.
+        // A row another process has marked synced is not this one's to archive.
         policy: (item, entry, archiving) =>
           item?.properties["synced"] !== true
             ? {}
@@ -461,8 +455,6 @@ export function connector(settings: Settings = {}) {
         from_type_constraints: [issueType],
         to_type_constraints: [issueType],
       },
-      // Retired (see `retired`): cleared on every row written with them, so one synced before
-      // holds only `about` and `comments-on`.
       {
         id: references,
         cardinality: "many-to-many",

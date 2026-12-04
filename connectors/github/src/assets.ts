@@ -147,7 +147,7 @@ function media(prefix: Uint8Array, declared: string | null): string {
     ? mime
     : "application/octet-stream";
 }
-/** Signed storage requests carry no API credentials, even across redirects. */
+// Signed storage requests carry no API credentials, even across redirects.
 export async function openAsset(
   value: string,
   signal: AbortSignal,

@@ -73,8 +73,7 @@ export interface TaskArgs {
   description: string;
   priority: number;
   due: Due | null;
-  // Absent where the row holds none; null in a diff where the row ended it.
-  // Todoist takes it as the due's text, never as a field of its own.
+  // Todoist takes a recurrence as the due's text, never as a field of its own.
   recurrence_text?: string | null;
 }
 
@@ -85,15 +84,12 @@ interface Due {
   timezone?: string;
 }
 
-/** A due as sent: a recurrence sent alone is dated by Todoist. */
 type SentDue = Omit<Due, "date"> & { date?: string };
 
 export function argsOf(item: Item, timeZone: string): TaskArgs {
   const p = item.properties;
   return {
     content: typeof p["title"] === "string" ? p["title"] : "",
-    // An empty description clears Todoist's, as an absent one on the row
-    // is a description the row does not have.
     description: typeof p["description"] === "string" ? p["description"] : "",
     priority: priorityFor(p["priority"]),
     due: dueFor(p["due_at"], p["precision"], timeZone),
@@ -141,8 +137,7 @@ export function differing(
   return out;
 }
 
-// A date Todoist holds, as `dueFor` words one: Todoist answers a time with
-// fractions of a second, which a date sent never carries.
+// Todoist answers a time with fractions of a second, which a date sent never carries.
 function heldDue(due: TodoistItem["due"]): Due | null {
   if (typeof due?.date !== "string") return null;
   return {
@@ -151,9 +146,7 @@ function heldDue(due: TodoistItem["due"]): Due | null {
   };
 }
 
-// Todoist reads a recurrence's text on the date sent with it as its next
-// occurrence, and a date alone as a task due once (seen live in October
-// 2026), so an ended recurrence leaves the task due once on its date.
+// Todoist reads a recurrence's text on the date sent with it as its next occurrence, and a date alone as a task due once (observed October 2026).
 function recurring(
   due: SentDue | null,
   recurrence_text: string | null,
@@ -171,8 +164,6 @@ function recurring(
   };
 }
 
-// What `item_add` and `item_update` take: the recurrence goes as the due's
-// text.
 function sendable(
   { recurrence_text, ...args }: Partial<TaskArgs>,
   lang: string | undefined,
@@ -195,11 +186,7 @@ function placeOf(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-// The one place `item_move` takes: the section when the row changed it and
-// names one, whose project the task takes; else a project, whose root the
-// task goes to, from a changed project or from a cleared section in the
-// project the task is in. A project the row does not change is the task's
-// own, so a stale one on the row never moves it back.
+// `item_move` takes the section when the row changed it, else a project, whose root the task goes to. A project the row does not change is the task's own, so a stale one never moves it back.
 export function destination(
   item: Item,
   task: TodoistItem,
@@ -237,7 +224,6 @@ function userFor(
   return asked;
 }
 
-/** Asked only for a recurrence the row sets, from the sync where it can be. */
 type Lang = () => Promise<string | undefined>;
 
 function langFor(context: WatchContext<OutboundSettings>, todoist: Door): Lang {
@@ -387,7 +373,6 @@ async function carried(
   const lang = langFor(context, todoist);
   let taskId = linkOf(item);
 
-  // A create's tags go with it, as its labels.
   if (change.tags !== undefined && kind !== "created") {
     if (taskId !== undefined)
       await tagged(item, kind, change.tags, taskId, todoist);
@@ -463,11 +448,6 @@ async function carried(
   );
 }
 
-/**
- * Applies the tags added and removed in Marfa to the labels the task holds
- * now, one at a time, so a label a person gave the task in Todoist since is
- * kept. Nothing is sent where the task already holds the result.
- */
 async function tagged(
   item: Item,
   kind: Change["kind"],
@@ -518,7 +498,6 @@ async function remade(
   const todoist = new Door(base, context.env.todoist_api_token, context.signal);
   const found = await todoist.task(taskId);
   if (found === "forbidden" || found === "unknown") {
-    // Todoist answers a task of a deleted project as one it never had.
     if (found === "unknown") {
       await declineShelved(
         item.properties["project_id"],
@@ -598,7 +577,6 @@ function shelved(change: Change, message: string): Error {
     : new Refused(message);
 }
 
-// The project's name where Todoist still answers for it, else its id.
 async function archivedProject(
   projectId: string,
   todoist: Door,
@@ -628,8 +606,6 @@ async function held(
     throw new Refused(unreached(taskId, task));
   }
   if (task === "deleted") {
-    // An archive owes a deleted task nothing; the sync that brings the
-    // deletion archives the row of any other change.
     if (kind === "archived") return undefined;
     throw new Refused(`Todoist deleted task ${taskId}`);
   }

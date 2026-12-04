@@ -22,16 +22,12 @@ import { maxThumbnailsPerRun } from "../src/thumbnails.js";
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
-/** A picture the kit can make a thumbnail of, and one it cannot decode. */
 const picture = (width: number): Buffer =>
   Buffer.from(jpeg(scene(width, Math.round(width * 0.75))));
 const notDecodable = Buffer.concat([
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
   Buffer.alloc(60, 1),
 ]);
-
-// ---- A local HTTPS server for the pictures, with a certificate made for
-// the run. ----
 
 const directory = mkdtempSync(join(tmpdir(), "rss-thumbnails-"));
 execFileSync(
@@ -116,7 +112,6 @@ describe("the thumbnail of an entry", () => {
       types: ["rss.entry", "rss.picture"],
       edges: ["attached-to"],
     }).start();
-    // The picture kind ships off and these tests leave it so.
     marfa.mapping.version = 1;
     feeds = createHttp((req, res) => {
       const path = new URL(req.url ?? "/", "http://feeds.test").pathname;
@@ -174,7 +169,6 @@ describe("the thumbnail of an entry", () => {
   };
   const thumbnailOf = (entryId: string): unknown =>
     entry(entryId).properties["thumbnail"];
-  /** A condition a run raised: a warning in its output. */
   const warnings = (output: string): string[] =>
     output.split("\n").filter((line) => line.includes(" warn "));
 
@@ -311,7 +305,6 @@ describe("the thumbnail of an entry", () => {
     expect(thumbnailOf("e2")).toBeUndefined();
     expect(asked.sort()).toEqual(["/bad.jpg", "/svg.svg"]);
 
-    // It is a good picture now, and the connector does not look again.
     pictures["/bad.jpg"] = { body: picture(900) };
     asked = [];
     const second = await once();
@@ -321,7 +314,6 @@ describe("the thumbnail of an entry", () => {
     expect(asked).toEqual([]);
     expect(thumbnailOf("e1")).toBeUndefined();
 
-    // A new address is tried.
     pictures["/better.jpg"] = { body: picture(900) };
     documents["/one.json"] = [
       { id: "e1", title: "One", image: at("/better.jpg") },
@@ -365,7 +357,6 @@ describe("the thumbnail of an entry", () => {
     expect(thumbnailOf("e2")).toBeUndefined();
     expect(entry("e1").properties["title"]).toBe("One");
 
-    // The next run leaves them to wait, even though both are good now.
     pictures["/cover.jpg"] = { body: picture(800) };
     pictures["/busy.jpg"] = { body: picture(500) };
     asked = [];
@@ -375,7 +366,6 @@ describe("the thumbnail of an entry", () => {
     expect(asked).toEqual([]);
     expect(thumbnailOf("e1")).toBeUndefined();
 
-    // A new address is tried at once.
     pictures["/new.jpg"] = { body: picture(700) };
     documents["/one.json"] = [
       { id: "e1", title: "One", image: at("/new.jpg") },
@@ -402,7 +392,6 @@ describe("the thumbnail of an entry", () => {
     const behind = paths.filter((path) => !tried.has(path));
     expect(behind).toHaveLength(3);
 
-    // Those that failed still fail; the three behind them are good.
     for (const path of behind) pictures[path] = { body: picture(400) };
     asked = [];
     const second = await once();

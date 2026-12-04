@@ -26,7 +26,6 @@ export function list(from: Json | undefined, key: string): unknown[] {
   return Array.isArray(value) ? (value as unknown[]) : [];
 }
 
-/** Every page of a listing: its items, and the token the last page ends with. */
 export interface Listing {
   readonly items: Json[];
   readonly syncToken: string | undefined;
@@ -34,7 +33,6 @@ export interface Listing {
 
 const mostPages = 10_000;
 
-/** Google's Calendar API, within the sign-in's token and time limit. */
 export class CalendarApi {
   constructor(
     private readonly google: Google,
@@ -74,7 +72,6 @@ export class CalendarApi {
     throw new GoogleError("Google kept answering pages", "passing");
   }
 
-  /** Every calendar of the account, hidden ones too. */
   calendars(): Promise<Listing> {
     return this.pages("/users/me/calendarList", {
       showHidden: "true",
@@ -82,8 +79,6 @@ export class CalendarApi {
     });
   }
 
-  /** One calendar of the account's list, or `"gone"` where Google says it
-   *  is no longer on it. */
   async calendar(calendarId: string): Promise<Json | "gone"> {
     try {
       return await this.get(
@@ -96,9 +91,8 @@ export class CalendarApi {
     }
   }
 
-  /** The events of a calendar, whole or since the sync token. Deleted ones
-   *  are always asked for: a read since a token must have them. A token
-   *  Google no longer holds answers 410, which throws. */
+  // Deleted events are always asked for: a read since a sync token must have them.
+  // A token Google no longer holds answers 410, which throws.
   events(calendarId: string, syncToken?: string): Promise<Listing> {
     return this.pages(`/calendars/${encodeURIComponent(calendarId)}/events`, {
       singleEvents: "false",
@@ -108,8 +102,6 @@ export class CalendarApi {
     });
   }
 
-  /** One event, or `"gone"` where Google says it is deleted or was never
-   *  there. */
   async event(calendarId: string, eventId: string): Promise<Json | "gone"> {
     try {
       return await this.get(
@@ -153,8 +145,7 @@ export class CalendarApi {
       : `${events}/${encodeURIComponent(eventId)}`;
   }
 
-  /** Makes an event under the id given, which Google answers 409 where the
-   *  calendar already holds it, deleted or not. */
+  // The create's own id is how a lost answer is found again: do not replace it with an id Google makes.
   async insert(calendarId: string, event: Json): Promise<Json> {
     const made = await this.write(
       "POST",
@@ -168,8 +159,6 @@ export class CalendarApi {
     return made;
   }
 
-  /** Changes the fields named, and only those, while the event is still at
-   *  `etag`; Google answers 412 where it changed since. */
   async patch(
     calendarId: string,
     eventId: string,
@@ -189,8 +178,6 @@ export class CalendarApi {
     return changed;
   }
 
-  /** Deletes an event while it is still at `etag`. One Google no longer has
-   *  is already deleted. */
   async remove(
     calendarId: string,
     eventId: string,
@@ -209,8 +196,6 @@ export class CalendarApi {
     }
   }
 
-  /** Moves an event to another calendar, keeping its id, while it is still
-   *  at `etag`; Google answers 412 where it changed since. */
   async move(
     calendarId: string,
     eventId: string,
@@ -230,8 +215,6 @@ export class CalendarApi {
     return moved;
   }
 
-  /** The occurrences of a series that began at `originalStart`, cancelled
-   *  ones included. */
   async occurrence(
     calendarId: string,
     seriesId: string,
@@ -249,9 +232,6 @@ export class CalendarApi {
     }
   }
 
-  /** Every event of a calendar, with the changed and cancelled occurrences
-   *  of its series, in whatever year they fall, and only the fields that say
-   *  whether Marfa may change one: none for a calendar Google no longer has. */
   async inventory(calendarId: string): Promise<Json[]> {
     try {
       const { items } = await this.pages(this.eventPath(calendarId), {
@@ -268,7 +248,6 @@ export class CalendarApi {
     }
   }
 
-  /** The cancelled occurrences of a series between two moments. */
   async cancelled(
     calendarId: string,
     seriesId: string,
@@ -300,7 +279,6 @@ export function isGone(error: unknown): boolean {
   );
 }
 
-/** Google no longer holds the sync token. */
 export function tokenExpired(error: unknown): boolean {
   return error instanceof GoogleError && error.status === 410;
 }

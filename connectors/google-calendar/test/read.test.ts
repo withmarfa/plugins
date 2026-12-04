@@ -169,7 +169,6 @@ function eventCalls(): Call[] {
   return calendar.calls.filter((call) => call.path.includes("/events"));
 }
 
-/** The reads of every event row Marfa holds. */
 function heldReads(): number {
   return server.requests.filter(
     (request) =>
@@ -581,7 +580,6 @@ describe("a first read", () => {
       { email: "b@example.com", response: "tentative" },
       { name: "Typo" },
     ]);
-    // The guests keep what attendees has no place for.
     expect(properties["guests"]).toMatchObject([
       { email: "a@example.com" },
       { name: "Room only", resource: true },
@@ -923,7 +921,6 @@ describe("a later run", () => {
       state: { calendars: Record<string, { token?: string; shape: string }> };
     };
     const held = kept.state.calendars[me];
-    // The shape the version before this one stored for this calendar.
     expect(held).toBeDefined();
     if (held !== undefined) held.shape = "cc2307c264e49b2c";
     calendar.calls.length = 0;

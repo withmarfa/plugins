@@ -57,21 +57,14 @@ type Scope = Pick<
   | "inspect"
 >;
 
-/** What one read shares between its pages: the copies and files it queues,
- *  and the covers it keeps for the thumbnails made after it. */
 interface Shared {
   readonly account: string;
   readonly files: Files;
-  /** Absent where the bookmark's `thumbnail` field is not written. */
   readonly covers: Covers | undefined;
-  /** Set for a read of only the rows Marfa named, which queues no copy or
-   *  file. */
   readonly hinted: boolean;
-  /** What creates still waiting may have made, which the read leaves out. */
   readonly unclaimed: Unclaimed;
 }
 
-/** The one read scope, so every write and checkpoint is in order. */
 export const scopeName = "library";
 const progressKey = "library";
 
@@ -81,8 +74,6 @@ export const unsettledKey = "sweep-unsettled";
 export const parentMissingKey = (id: string): string =>
   `collection-parent-missing:${id}`;
 
-/** Whether Raindrop refused this one thing, as a 403 on a bookmark it does
- *  not let the token read is, rather than failed. */
 function refusedOne(error: unknown): error is RaindropFailed {
   return (
     error instanceof RaindropFailed &&
@@ -102,37 +93,27 @@ function readOf(at: Date, stats: RaindropStats): Read {
   };
 }
 
-/** How far before the last read a read of what changed reaches back, for
- *  clocks that differ and a change Raindrop listed late. */
+// Clocks differ and Raindrop may list a change late.
 export const overlap = 10 * 60 * 1000;
 
-/** The most times a read of what changed reads again because Raindrop
- *  changed while it read. */
 export const maxChangedPasses = 3;
 
-/** The time a read of what changed reads back to: the earlier of when the
- *  last read started and Raindrop's last change then, less `overlap`. */
 export function cutoffOf(last: Read): number {
   const at = Date.parse(last.at);
   const changed = last.changed === null ? Number.NaN : Date.parse(last.changed);
   return (Number.isNaN(changed) ? at : Math.min(at, changed)) - overlap;
 }
 
-/** The bookmarks a read listed, each with the highlights it listed. */
 type Listed = Map<string, Set<string>>;
 
 export interface ReadOptions {
   readonly client: RaindropClient;
   readonly now: () => Date;
   readonly thumbnail: typeof thumbnailFromAddress;
-  /** The API's address and the largest copy or file to keep. */
   readonly apiUrl: string;
   readonly maxBytes: number;
 }
 
-/** The fields each kind is written with now: a change in them, such as a
- *  kind turned on, is read in full, since a read of what changed would bring
- *  them only onto the bookmarks Raindrop changed. */
 function markOf(written: (type: string) => readonly string[]): string {
   return JSON.stringify(
     [bookmarkType, collectionType, highlightType, copyType, fileType].map(
@@ -141,11 +122,6 @@ function markOf(written: (type: string) => readonly string[]): string {
   );
 }
 
-/**
- * One whole read: the account, every collection, then the bookmarks that
- * changed, or every bookmark when a sweep is due, and then the copies and
- * files that wait to be fetched.
- */
 export async function read(
   context: Pick<
     RunContext<SettingsDeclaration>,
@@ -221,9 +197,6 @@ export async function read(
   });
 }
 
-/** The collections, then the bookmarks that changed, or every bookmark when
- *  a sweep is due. Answers whether the read finished, so the copies and files
- *  that wait may be fetched. */
 async function readLibrary(
   context: Pick<RunContext<SettingsDeclaration>, "log" | "written">,
   scope: Scope,
@@ -249,16 +222,13 @@ async function readLibrary(
     progress.swept === undefined ||
     progress.mark !== mark ||
     started.getTime() - Date.parse(progress.swept) >= day ||
-    // The copies and files kept waiting are done, and more wait unlisted.
     shared.files.drained ||
-    // A bookmark deleted for good leaves no trace a read of changes finds.
     (last !== undefined && stats.all + stats.trash < last.all + last.trash);
   // With no read to reach back to, everything is read.
   if (due || last === undefined) {
     const resumed = progress.sweep !== undefined;
     const finished = await sweep(scope, options, shared, progress, stats, mark);
-    // A sweep taken up where an earlier run stopped did not list the pages
-    // before it, so what those pages raised stands.
+    // A sweep taken up where an earlier run stopped did not list the pages before it, so what those pages raised stands.
     if (!finished || resumed) Files.unreached(context.log);
     if (!finished) return false;
   } else {
@@ -276,9 +246,7 @@ async function readLibrary(
         cutoffOf(last),
         stats,
       );
-      // Measured from the stats it began with, so a bookmark deleted for
-      // good while it read still makes the next run sweep. One Raindrop
-      // changed under every time leaves the last read where it was.
+      // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep.
       await save(
         scope,
         settled ? { ...progress, read: readOf(started, stats) } : progress,
@@ -289,11 +257,6 @@ async function readLibrary(
   return true;
 }
 
-/**
- * Makes the thumbnails of the covers the read listed without one, and saves
- * the refusals and the cursor with the progress the read saved. A thumbnail
- * that cannot be made leaves the bookmark without one and is no condition.
- */
 async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
   const { covers } = shared;
   if (covers === undefined || covers.waiting.size === 0) return;
@@ -331,7 +294,6 @@ async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
   }
 }
 
-/** What the progress keeps of the covers. */
 function coversOf(covers: Covers | undefined): Partial<Progress> {
   if (covers === undefined) return {};
   return {
@@ -342,8 +304,6 @@ function coversOf(covers: Covers | undefined): Partial<Progress> {
   };
 }
 
-/** Saves `progress` with what the read shares: the queue of copies and files
- *  and what it keeps of the covers. */
 async function save(
   scope: Scope,
   progress: Progress,
@@ -363,16 +323,7 @@ async function save(
   }
 }
 
-/**
- * Reads what changed since `cutoff`: each of all bookmarks and Trash from
- * the bookmark changed last, a page at a time, until a page ends with one
- * changed before `cutoff`. Raindrop lists a change there at once, where its
- * search lags by minutes. A change during the read moves bookmarks between
- * pages, which can leave one out, so a read during which `/user/stats`
- * moved is read again, up to `maxChangedPasses`, writing only what is new
- * or changed since it was listed. Answers whether one read began and ended
- * with the same stats.
- */
+// A change during the read moves bookmarks between pages, which can leave one out, so a read during which `/user/stats` moved is read again, up to `maxChangedPasses`.
 async function readChanged(
   scope: Scope,
   client: RaindropClient,
@@ -424,13 +375,6 @@ async function readChanged(
   return settled;
 }
 
-/**
- * Reads only the rows Marfa named, such as those whose change it just
- * carried: each bookmark and collection by its id, and each highlight
- * through its bookmark. It takes no checkpoint and moves no cursor, since
- * the rest was not read, and archives only a named row Raindrop no longer
- * has.
- */
 async function readHinted(
   scope: Scope,
   client: RaindropClient,
@@ -451,7 +395,6 @@ async function readHinted(
       continue;
     }
     if (shared.unclaimed.collection(collection)) continue;
-    // Raindrop named the parent, so it is taken as there.
     const parent = collection.parent?.$id;
     const present = new Set(typeof parent === "number" ? [parent] : []);
     found.push(
@@ -503,8 +446,6 @@ async function readHinted(
   await settleHighlights(scope, listed, new Set(gone), bookmarks);
 }
 
-/** What `get` answers, or `null` where Raindrop refused that one thing,
- *  which is then left as Marfa holds it. */
 async function oneOf<T>(
   scope: Scope,
   kind: string,
@@ -522,8 +463,6 @@ async function oneOf<T>(
   }
 }
 
-/** Every collection, whole. One neither listing names is archived once
- *  Raindrop answers that it has no such collection. */
 async function readCollections(
   scope: Scope,
   client: RaindropClient,
@@ -585,11 +524,6 @@ async function readCollections(
   if (failed !== undefined) throw failed;
 }
 
-/**
- * Writes one page of bookmarks with their highlights, leaving out any
- * `seen` holds already, and adds each to `seen` and `listed`. A bookmark in
- * Trash is archived.
- */
 async function write(
   scope: Scope,
   shared: Shared,
@@ -657,8 +591,6 @@ async function write(
   }
 }
 
-/** The collection each of these bookmarks in Trash was in, as its row
- *  holds it, by the bookmark's id. */
 async function heldCollections(
   scope: Scope,
   ids: readonly string[],
@@ -676,7 +608,6 @@ async function heldCollections(
   return held;
 }
 
-/** The bookmarks' entries, each with the thumbnail of its cover. */
 async function withThumbnails(
   scope: Scope,
   shared: Shared,
@@ -712,11 +643,6 @@ async function withThumbnails(
   return bookmarks.map((one) => byId.get(one.id) ?? one.entry);
 }
 
-/**
- * Archives each highlight whose bookmark this read listed without it, since
- * a listed bookmark carries all its highlights, and each highlight of a
- * bookmark in `gone`.
- */
 async function settleHighlights(
   scope: Scope,
   listed: Listed,
@@ -747,16 +673,11 @@ async function settleHighlights(
   if (archive.length > 0) await scope.archive(highlightType.id, archive);
 }
 
-/** The most held bookmarks a sweep keeps to ask about; past it, the sweep
- *  asks about these and leaves the rest to the next. */
 export const maxCandidates = 10_000;
 
-/** The most passes a sweep makes before it gives up on one during which
- *  nothing changed. */
 export const maxPasses = 3;
 
-/** The most bookmarks a run asks about after passes that did not add up,
- *  whose shifted pages can leave out bookmarks Raindrop still holds. */
+// Passes that did not add up have shifted pages that can leave out bookmarks Raindrop still holds.
 export const unsettledAsks = 100;
 
 function fresh(at: Date, stats: RaindropStats, pass: number): Sweep {
@@ -770,18 +691,13 @@ function fresh(at: Date, stats: RaindropStats, pass: number): Sweep {
   };
 }
 
-/** A held bookmark as a sweep weighs it. */
 interface HeldBookmark {
   readonly id: string;
   readonly active: boolean;
   readonly space: number;
-  /** When it was saved, in milliseconds, or `Infinity` where its row says
-   *  not, so it is weighed only once its space is read to the end. */
   readonly saved: number;
 }
 
-/** What a sweep reads of Marfa once a run: the held bookmarks of each space,
- *  oldest first, and the active highlights of each bookmark. */
 interface Ledger {
   readonly spaces: ReadonlyMap<number, readonly HeldBookmark[]>;
   readonly highlights: Map<string, Set<string>>;
@@ -826,9 +742,6 @@ async function ledgerOf(scope: Scope): Promise<Ledger> {
   return { spaces, highlights };
 }
 
-/** Archives the highlights `ledger` holds active for each bookmark in
- *  `listed` that its listing left out, and every one of each bookmark in
- *  `gone`. */
 async function settle(
   scope: Scope,
   ledger: Ledger,
@@ -854,18 +767,7 @@ async function settle(
   if (archive.length > 0) await scope.archive(highlightType.id, archive);
 }
 
-/**
- * Reads every bookmark, in Trash too, oldest first, saving its place after
- * each page and taking it up a page early after a stop. Each page settles
- * its bookmarks' highlights at once. A held bookmark the listing passed
- * without naming is kept to ask about, and archived where Raindrop answers
- * that it has none, which proves it gone whatever the pass found. A pass
- * during which `/user/stats` moved, or whose count differs from it, is read
- * again, up to `maxPasses`, and only one that adds up finishes the sweep.
- * After one that adds up, every kept bookmark is asked about; after one
- * that does not, at most `unsettledAsks` in the run. A pass taken up after
- * a stop is measured from the stats at this run's start.
- */
+// A held bookmark the listing passed without naming is asked about and archived where Raindrop answers it has none. A pass during which `/user/stats` moved, or whose count differs from it, is read again.
 async function sweep(
   scope: Scope,
   { client, now }: ReadOptions,
@@ -876,12 +778,9 @@ async function sweep(
 ): Promise<boolean> {
   let current = progress.sweep ?? fresh(now(), stats, 0);
   let resumed = progress.sweep !== undefined;
-  // What the settle check compares against: the pass's start, or for a pass
-  // taken up after a stop, this run's start.
   let baseline: Read = resumed ? readOf(now(), stats) : current.started;
   let asks = unsettledAsks;
   const goneAll = new Set<string>();
-  // This sweep offers every copy and file again.
   if (!resumed) shared.files.relist();
   const ledger = await ledgerOf(scope);
   let candidates = unpack(current.candidates);
@@ -897,8 +796,6 @@ async function sweep(
     if (candidates.size < maxCandidates) candidates.add(Number(id));
     else more = true;
   };
-  /** Asks Raindrop about each of `ids`, archives each it has not got and
-   *  writes each it has; answers the failure that stopped it, if any. */
   const ask = async (ids: readonly number[]): Promise<Error | undefined> => {
     const gone: string[] = [];
     const answered: RaindropBookmark[] = [];
@@ -935,7 +832,6 @@ async function sweep(
     }
     return failed;
   };
-  /** Saves where the sweep is and throws `failed`. */
   const stop = async (failed: Error): Promise<never> => {
     keep();
     await save(scope, { ...progress, sweep: current }, shared);
@@ -1056,8 +952,6 @@ async function sweep(
 
   const failed = await ask([...candidates].sort((a, b) => a - b));
   if (shared.covers !== undefined) {
-    // What Marfa held when the sweep began and what it listed since, less
-    // what Raindrop deleted for good.
     const keep = new Set([
       ...[...ledger.spaces.values()].flatMap((list) =>
         list.map((one) => one.id),
@@ -1072,7 +966,6 @@ async function sweep(
     scope,
     {
       ...(progress.account !== undefined && { account: progress.account }),
-      // A sweep that kept only some of what it passed sweeps again.
       ...(!more && { swept: current.started.at }),
       read: current.started,
       mark,

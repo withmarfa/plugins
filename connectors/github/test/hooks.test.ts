@@ -905,9 +905,7 @@ describe("a run for deliveries", () => {
       const reads = marfa.requests.filter(
         (one) => one.method === "GET" && one.path.startsWith("/items"),
       );
-      // Ten, whether the repository holds 8 discussions or 30: only the named
-      // discussion's comments are read, with one more read for their replies,
-      // never every comment row or every discussion's.
+      // Ten whether the repository holds 8 discussions or 30: only the named discussion's comments are read.
       expect(reads.length).toBeLessThanOrEqual(11);
       expect(
         reads.filter((one) => one.query.get("filter")?.includes("comments-on")),
@@ -1154,7 +1152,6 @@ describe("a run for deliveries", () => {
       deliver("ping", {});
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       other.installation = 99;
-      // Every token is minted afresh, as once the cached ones expire.
       github.revokeAfter = 0;
       marfa.edit(row(there.node).id, { title: "There, edited" });
       marfa.edit(row(here.node).id, { title: "Here, edited" });

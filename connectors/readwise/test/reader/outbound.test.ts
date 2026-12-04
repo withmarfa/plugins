@@ -288,18 +288,15 @@ function context(propagatePurge = false) {
     value,
     state,
     intent: () => intent,
-    /** Reader proved the last request never applied, as a 429 does. */
     notApplied: () => {
       if (intent) intent = { ...intent, requestNotApplied: true };
     },
-    /** The row is restored: the create comes back as it was journaled. */
     rewind: (saved: OutboundIntent) => {
       intent = structuredClone(saved);
     },
     forget: () => {
       intent = undefined;
     },
-    /** What the next sync keeps of a pending claim. */
     sync: () => {
       const request = intent?.request as Record<string, unknown> | undefined;
       if (
@@ -415,10 +412,8 @@ it("serves a tag change that comes outside a batch with the context it was given
   ).rejects.toThrow("batch preflight");
 });
 const cover = "https://example.com/cover.png";
-/** The thumbnail the source holds, made from its picture. */
 const heldThumbnail = await thumbnailFrom(cover);
 
-/** A change of the source that carries the picture and thumbnail it holds. */
 function pictured(base: Change): Change {
   return {
     ...base,
@@ -1016,7 +1011,6 @@ it("waits for durable Retry-After permission before resuming a throttled purge p
     expect(Date.parse(until)).toBeGreaterThanOrEqual(before + 60_000);
     expect(writes).toHaveLength(0);
     throttle = undefined;
-    // The durable wait ends at the deadline.
     vi.setSystemTime(Date.parse(until));
     return Promise.resolve();
   });
@@ -1094,7 +1088,6 @@ async function lostCreate(
   await expect(onChange(made, c.value)).rejects.toThrow();
   loseCreate = false;
 }
-/** A claim is acknowledged on the run after the sync keeps it. */
 async function claims(
   c: ReturnType<typeof context>,
   over: Change,
@@ -1297,8 +1290,6 @@ describe.each(["trashed", "purged"] as const)(
         source_url: "https://example.com/new",
         title: "Mine",
       });
-      // A lost answer and a request never sent look the same at Reader, so
-      // the one new match is claimed; Reader keeps it either way.
       await claims(c, overtaking(kind, made), "mine");
       expect(writes).toHaveLength(0);
       expect(rows.get("mine")?.title).toBe("Mine");

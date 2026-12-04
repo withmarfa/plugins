@@ -51,8 +51,6 @@ beforeEach(async () => {
 afterEach(async () => {
   const sent = todoist.commands();
   for (const command of sent) expect(command.uuid).toMatch(uuidShape);
-  // Args are left out: a create replayed after a failed run carries the row as
-  // it is by then.
   const what = (c: (typeof sent)[number]): string =>
     JSON.stringify([c.type, c.temp_id, c.args["id"]]);
   const byUuid = new Map(sent.map((c) => [c.uuid, what(c)]));
@@ -296,16 +294,12 @@ describe("the mapping back", () => {
       project_id: "p-work",
     });
     expect(move({}, "section_id")).toEqual({ project_id: "p-work" });
-    // A project changed to none and a section cleared agree with a section
-    // cleared alone: the task goes to the root of the project it is in.
     expect(move({}, "project_id", "section_id")).toEqual({
       project_id: "p-work",
     });
     expect(move({ project_id: "p-work" }, "project_id", "section_id")).toEqual({
       project_id: "p-work",
     });
-    // Already where the row says, or the row names no project, or nothing
-    // about the placing changed: no command.
     expect(
       move(
         { project_id: "p-work", section_id: "s-later" },
@@ -1885,8 +1879,6 @@ describe("labels, project and section changed in Marfa", () => {
     expect(todoist.tasks.get("a")?.labels).toEqual(["Home", "Work"]);
     expect(todoist.commands("item_move")).toEqual([]);
 
-    // A label a person gave the task in Todoist since is kept, not replaced
-    // by the list Marfa holds.
     todoist.edit("a", { labels: ["Home", "Work", "Errand"] });
     marfa.setTags(row.id, ["Work"]);
     await landed();
@@ -1894,11 +1886,8 @@ describe("labels, project and section changed in Marfa", () => {
       id: "a",
       labels: ["Work", "Errand"],
     });
-    // Todoist keeps its labels in order.
     expect(todoist.tasks.get("a")?.labels).toEqual(["Errand", "Work"]);
 
-    // A label added again after it was removed is a command of its own, not
-    // the first one's answer.
     marfa.setTags(row.id, ["Work", "Errand", "Home"]);
     await landed();
     expect(todoist.tasks.get("a")?.labels).toEqual(["Errand", "Home", "Work"]);
@@ -1916,7 +1905,6 @@ describe("labels, project and section changed in Marfa", () => {
     });
     expect(todoist.tasks.get("a")?.labels).toEqual([]);
 
-    // Todoist already dropped the label a person removed in Marfa.
     const other = await placed("b", { labels: ["Home"] });
     todoist.edit("b", { labels: [] });
     marfa.setTags(other.id, []);
@@ -1985,8 +1973,6 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-work",
       section_id: "s-later",
     });
-    // The row keeps naming the section it held, which is not in the new
-    // project, so the task goes to the project's root.
     marfa.edit(row.id, { project_id: "p-home" });
     await landed();
     expect(todoist.commands().map((c) => [c.type, c.args])).toEqual([
@@ -2167,7 +2153,6 @@ describe("labels, project and section changed in Marfa", () => {
     todoist.edit("a", { labels: ["Home", "Old", "Work"] });
     marfa.setTags(row.id, ["Old", "Errand"]);
     await landed();
-    // Marfa removed Home and added Errand; Todoist added Work.
     expect(todoist.commands("item_update").map((c) => c.args)).toEqual([
       { id: "a", labels: ["Old", "Work", "Errand"] },
     ]);
@@ -2246,8 +2231,6 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-work",
       content: "Task a, filed",
     });
-    // The edit is settled by now, so the change that remains is the move
-    // alone, tried once more; the refusal then stands.
     await landed();
     await landed();
     expect(todoist.commands("item_move")).toHaveLength(2);
@@ -2636,8 +2619,6 @@ describe("a recurrence", () => {
   });
 
   it("is kept on a row that does not hold it yet when another field changes", async () => {
-    // As a row read before the field existed: Todoist's task repeats, the row
-    // has never held it, and only its title changes.
     const row = await placed("r", {
       due: { ...daily, string: "Oct 5", is_recurring: false },
     });
@@ -2787,7 +2768,6 @@ describe("a recurrence", () => {
       const row = await placed("r", {
         due: { ...daily, string: "Oct 5", is_recurring: false },
       });
-      // As a state kept before the connector held them.
       const stored = structuredClone(marfa.states.get("todoist") ?? {});
       const kept = stored["state"] as Record<string, unknown>;
       delete kept["lang"];
@@ -2832,8 +2812,6 @@ describe("a recurrence", () => {
     expect(summary()).toContain(
       `the change to ${row.id} was refused, so it waits until the row changes in Marfa: Todoist could not read the recurrence "zzqx blorp", so task r keeps repeating "every day"`,
     );
-    // The row keeps the words the person gave, named by the condition, and the
-    // next reads send nothing more.
     await landed();
     await landed();
     expect(todoist.commands("item_update")).toHaveLength(2);
@@ -3112,7 +3090,6 @@ describe("a row made in Marfa", () => {
     expect(todoist.tasks.get(madeId)?.labels).toEqual(["Home"]);
     await landed();
     await landed();
-    // Made with them, so no label change follows.
     expect(todoist.commands("item_update")).toEqual([]);
     expect(todoist.tasks.get(madeId)?.labels).toEqual(["Home"]);
     expect(marfa.tags.get(row.id)).toEqual(["Home"]);

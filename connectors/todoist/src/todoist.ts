@@ -2,11 +2,7 @@ import { recurrenceRules } from "./recurrence.js";
 import { createHash } from "node:crypto";
 import type { Entry } from "@withmarfa/connector";
 
-/**
- * A task as the Sync API answers it. The API sends every item whole, a
- * delta included, so a field an item leaves out is one the task does not
- * have, and is cleared.
- */
+// The Sync API sends every item whole, a delta included, so a field an item leaves out is one the task does not have, and is cleared.
 export interface TodoistItem {
   id: string;
   content: string;
@@ -41,7 +37,6 @@ export interface TodoistProject {
 
 export interface SyncAnswer {
   sync_token: string;
-  /** Todoist may answer a delta with every active task, deletions left out. */
   full_sync?: boolean;
   items: TodoistItem[];
   projects?: TodoistProject[];
@@ -62,11 +57,6 @@ const rateLimitWaits = 5;
 const serverErrorRetries = 3;
 const commandResends = 5;
 
-/**
- * Todoist did not answer in a way that holds: no answer, a server error
- * past its retries, or a wait longer than a run holds. Sending again later
- * may land.
- */
 export class Unanswered extends Error {
   override name = "Unanswered";
 }
@@ -196,7 +186,6 @@ export async function sync(
   return (await response.json()) as SyncAnswer;
 }
 
-/** Every project the account holds, from a full sync of projects alone. */
 export async function projects(
   base: string,
   token: string,
@@ -221,10 +210,6 @@ export async function projects(
   return ((await response.json()) as SyncAnswer).projects;
 }
 
-/**
- * The project ids a full list names as in use, or `undefined` for a list
- * that cannot be whole: every account has its Inbox.
- */
 export function inUse(
   list: readonly TodoistProject[] | undefined,
 ): Set<string> | undefined {
@@ -287,10 +272,6 @@ export async function user(
   return ((await response.json()) as SyncAnswer).user;
 }
 
-/**
- * Todoist takes a window of up to three months on its completed tasks;
- * twelve weeks fits inside any three months.
- */
 const completedWindowMs = 84 * 86_400_000;
 
 export async function completed(
@@ -359,7 +340,7 @@ export function describeError(error: CommandError): string {
   return `${error.error ?? "an error without a message"}${code}`;
 }
 
-// A resent batch is safe: Todoist runs a command uuid it has seen only once.
+// A resent batch reuses its command uuids: do not give a resend fresh ones.
 export async function send(
   base: string,
   token: string,
@@ -435,7 +416,6 @@ export async function getTask(
   return found.is_deleted === true ? "deleted" : found;
 }
 
-// Laid out as a UUID, the form Todoist's documentation shows for command ids.
 export function uuidFor(...parts: readonly string[]): string {
   const digest = createHash("sha1").update(parts.join("\u0000")).digest("hex");
   const variant = ((parseInt(digest[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
@@ -492,11 +472,6 @@ function wallTimeAt(at: number, timeZone: string): string {
   return `${read["year"] ?? ""}-${read["month"] ?? ""}-${read["day"] ?? ""}T${read["hour"] ?? ""}:${read["minute"] ?? ""}:${read["second"] ?? ""}`;
 }
 
-/**
- * An instant as the floating time Todoist writes, the wall time it shows in
- * the zone, or `undefined` where the clocks going back show that wall time
- * twice, so a floating time could not say which.
- */
 export function floatingTime(
   instant: string,
   timeZone: string,
@@ -516,11 +491,7 @@ export function floatingTime(
   return wall;
 }
 
-/**
- * The account a token belongs to, from the Sync API's own `user`. Not an
- * item's `user_id`, which names the task's owner, who in a shared project
- * need not be this account.
- */
+// From the Sync API's `user`, not an item's `user_id`, which names the task's owner, who in a shared project need not be this account.
 export function accountOf(user: SyncAnswer["user"]): string | undefined {
   const id = user?.id;
   if (typeof id !== "string") return undefined;
@@ -568,21 +539,12 @@ const dueLangs: ReadonlyMap<string, string> = new Map([
   ["zh_TW", "tw"],
 ]);
 
-/**
- * The `lang` to send a due's text with: the language the account sets for
- * date recognition, else its own, worded as a due words it. None where a due
- * has no word for it, so Todoist reads the text by the account's settings.
- */
 export function langOf(user: SyncAnswer["user"]): string | undefined {
   const set = user?.features?.dateist_lang;
   const lang = typeof set === "string" && set !== "" ? set : user?.lang;
   return typeof lang === "string" ? dueLangs.get(lang) : undefined;
 }
 
-/**
- * A recurring due's own words. Todoist words a one-off's date too, and keeps
- * text it could not read as a recurrence on a one-off.
- */
 export function recurrenceTextOf(due: TodoistItem["due"]): string | undefined {
   return due?.is_recurring === true &&
     typeof due.string === "string" &&
@@ -745,13 +707,7 @@ export const taskFields = [
   "recurrence_text",
 ] as const;
 
-/**
- * Names what a sync reads and the kit writes, so a run that reads or writes a
- * new field or resource syncs in full once and fills the rows it already
- * holds. The fields written are those declared less any the kit leaves out
- * while the key may not add them to the type, so lifting that narrowing
- * changes the shape.
- */
+// A run that reads or writes a new field or resource syncs in full once and fills the rows it already holds.
 export function readShape(written: readonly string[]): string {
   return createHash("sha256")
     .update(JSON.stringify({ fields: written, resources: syncResources }))

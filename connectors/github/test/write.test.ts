@@ -676,7 +676,6 @@ describe("a row made in Marfa", () => {
     });
     await ok();
     const original = row(issue.node);
-    // Marfa copies the original's repository edge to the copy it writes.
     const copy = marfa.conflictedCopy(original.id, { body: "Theirs" });
     marfa.drawEdge(copy.id, row(repository.node).id, "github.in-repository");
 

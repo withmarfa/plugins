@@ -11,22 +11,15 @@ import { parseFeed, parseJsonFeed } from "feedsmith";
 import { DomUtils, ElementType, parseDocument } from "htmlparser2";
 import { getFeed } from "./fetch.js";
 
-/** Past it a feed is skipped: its entries would be a run's worth of writes. */
 export const maxFeedEntries = 5000;
 
-/** Parsing holds an object per element, so their count, more than the
- *  bytes, sets the memory a feed takes; the largest real feeds hold about
- *  200,000. */
+// Parsing holds an object per element, so their count, more than the bytes, sets the memory a feed takes.
 export const maxFeedElements = 300_000;
 
-/** Parsing holds an object per attribute as well, and a feed of few elements
- *  can carry millions of them, so their count is bounded too; the largest real
- *  feeds hold well under a third of it. */
+// Parsing holds an object per attribute too, and a feed of few elements can carry millions of them.
 export const maxFeedAttributes = 1_000_000;
 
-/** What a read may hand back, serialized: about three times the largest real
- *  feed checked. A value every entry repeats, such as the feed's title,
- *  counts once per entry, as it is written once per row. */
+// What a read may hand back, serialized. A value every entry repeats, such as the feed's title, counts once per entry.
 export const maxResultChars = 32 * 1024 * 1024;
 
 export class TooManyEntries extends Error {
@@ -41,16 +34,7 @@ export class TooManyAttributes extends Error {
   override name = "TooManyAttributes";
 }
 
-/**
- * A cheap refusal before the parse: counts each `<` that opens an element or a
- * `<!` declaration, and as entries those whose local name is `item` or
- * `entry` in any case, and as the attributes of a tag the more of its quoted
- * values and its runs of space followed by something other than its end, so
- * that a name with no value, one with no quotes and values with no space
- * between them each count: the count only has to be no lower than what the
- * parser builds. Comments, CDATA, the doctype, processing instructions and
- * end tags are passed over.
- */
+// A cheap refusal before the parse. The count only has to be no lower than what the parser builds, so a name with no value, one with no quotes and values with no space between them each count.
 function countTags(text: string): void {
   const name = /[^\s/>]*/y;
   const tagEnd = /["'>]/g;
@@ -124,14 +108,9 @@ function countTags(text: string): void {
 }
 
 export interface Feed {
-  /** Its place in rss_feeds, counted from 1, by which a condition names it
-   *  where its address may not go. */
   position: number;
   url: string;
-  /** What its entries are keyed by: its name in rss_feeds, else its address.
-   *  Owned by the configuration, never by what the feed says of itself. */
   key: string;
-  /** The key of its address, which its validators belong to. */
   address: string;
 }
 
@@ -162,11 +141,6 @@ function isAddress(value: string): boolean {
   }
 }
 
-/**
- * Each entry is an address, or `name=address`: a feed named keeps its
- * entries when its address moves or a token in it rotates. Two spellings of
- * one unnamed address are one feed, read once.
- */
 export function feedList(value: string): Feed[] {
   const parts = value.split(/\s+/).filter((part) => part !== "");
   const read = parts.map((part, at) => {
@@ -265,7 +239,6 @@ export function decodeFeed(
   return new TextDecoder("utf-8").decode(bytes);
 }
 
-/** Hosts the owner allows to resolve to this machine or a private network, from `rss_private_hosts`. */
 export function privateHosts(value: string | undefined): Set<string> {
   return privateHostSet(value, "rss_private_hosts");
 }
@@ -450,15 +423,11 @@ type Picture = ReturnType<typeof DomUtils.getElementsByTagName>[number];
 
 interface Reading {
   plain: string | undefined;
-  /** Whether it holds an element, so is HTML and not text. */
   marked: boolean;
-  /** Whether it shows nothing: no text, and no element but tracking pixels
-   *  and wrappers that hold nothing. */
   empty: boolean;
   pictures: Picture[];
 }
 
-// Elements that show nothing of their own.
 const wrappers = new Set(["br", "div", "p", "span", "wbr"]);
 
 function readingOf(markup: string | undefined): Reading | undefined {
@@ -508,13 +477,10 @@ function isTiny(picture: Picture): boolean {
 
 interface Counted {
   url: string;
-  /** What the picture says of itself: its title, else its alt. */
   caption: string | undefined;
 }
 
-// The first picture whose address is an http or https link once resolved
-// against the entry's base, so a data: URI or a link relative to the fetch
-// path is passed over, and which does not declare itself a pixel.
+// The first picture whose address is an http or https link once resolved against the entry's base.
 function countedPicture(
   reading: Reading | undefined,
   base: Base,
@@ -531,10 +497,8 @@ function countedPicture(
 }
 
 interface Summary {
-  /** What the feed's summary or description says, in HTML or plain text. */
   value: string | undefined;
-  /** Whether the value may hold markup: an Atom summary of type `text` may
-   *  not, and an RSS description may. */
+  // An Atom summary of type `text` may not hold markup, and an RSS description may.
   html: boolean;
 }
 
@@ -545,10 +509,7 @@ interface Written {
 }
 
 interface Images {
-  /** An image the entry names as its own: an enclosure, or a JSON Feed's
-   *  `image`. */
   enclosure: string | undefined;
-  /** What `media:thumbnail` offers, used where nothing else gives a picture. */
   thumbnail: string | undefined;
 }
 
@@ -561,9 +522,6 @@ interface Media extends Thumbnails {
   groups?: (Thumbnails & { contents?: Thumbnails[] })[];
 }
 
-// The first `media:thumbnail` that is an http or https link once resolved
-// and does not declare itself a pixel, looked for where the entry names one,
-// then in its media groups and media contents.
 function thumbnailOf(media: Media | undefined, base: Base): string | undefined {
   const places = [
     media,
@@ -583,18 +541,9 @@ function thumbnailOf(media: Media | undefined, base: Base): string | undefined {
   return undefined;
 }
 
-/**
- * What this connector writes for an entry's markup. Raise it when a change
- * to how `body` is rendered should reach entries already stored: a feed is
- * then read whole once, though its server says it has not changed.
- */
+// Raise it when a change to how `body` is rendered should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
 export const renderVersion = 1;
 
-/** What a feed's conversions may take, added up. One conversion is bounded by
- *  the kit's limits on length, elements and depth, so this holds a feed of
- *  many large entries to a share of the time its parse may take. Once it is
- *  spent, an entry with markup is not written this run, so the next run reads
- *  the feed again, and the rest of the feed is read. */
 export const conversionBudgetMs = 12_000;
 
 interface Converting {
@@ -602,20 +551,11 @@ interface Converting {
   readonly budget: number;
 }
 
-/** What converting one piece of markup came to: its Markdown, or why there is
- *  none. */
 interface Converted {
   readonly markdown: string | undefined;
   readonly failure: "refused" | "late" | undefined;
 }
 
-/**
- * Converts markup to the Markdown a body holds. Links and pictures resolve
- * against the entry's base, so one relative to the fetch path, where a
- * private feed may carry its token, is left out as the entry's other links
- * are. Markup the converter refuses has no Markdown, and markup that comes
- * after the feed's budget is spent is not converted at all.
- */
 function markdownOf(
   markup: string | undefined,
   base: Base,
@@ -643,14 +583,6 @@ function markdownOf(
   }
 }
 
-/**
- * A feed's content is its content element where it has one, else its
- * summary where that holds markup. Both are written as Markdown where they
- * are HTML, and as they are where they are text. The description is the
- * summary as plain text, or for a summary that is only a picture, that
- * picture's caption. Returns `"late"` for an entry whose markup came after
- * the feed's budget was spent.
- */
 function contentOf(
   summary: Summary,
   content: string | undefined,
@@ -710,25 +642,15 @@ interface Counts {
   late: number;
 }
 
-/** Marfa's default cap on a string property: a longer one is refused, and
- *  the entry with it. */
 export const maxFieldLength = 100_000;
 
 export interface Read {
   entries: Entry[];
   unkeyed: number;
-  /** Values longer than Marfa takes, left out of their entries. */
   dropped: number;
-  /** Entries whose markup could not be converted, so they have no body. */
   unconverted: number;
-  /** Entries whose markup could not be converted, so they have the plain text
-   *  of their content for a body instead. */
   substituted: number;
-  /** Entries not written because the feed's conversion budget was spent
-   *  before their markup was reached. */
   late: number;
-  /** A hash of the id an Atom feed declares for itself, which identifies
-   *  nothing here and is compared only to say two feeds claim one id. */
   declared: string | undefined;
 }
 
@@ -748,8 +670,7 @@ export const entryFields = [
   "feed_hash",
 ] as const;
 
-/** The `xml:base` on an RSS 2.0 `<channel>`, which feedsmith does not read,
- *  taken from that start tag alone rather than a second parse of the feed. */
+// Taken from the start tag alone rather than a second parse of the feed.
 function channelBaseOf(text: string): string | undefined {
   const start = /<channel\b[^>]*>/.exec(text)?.[0];
   if (start === undefined) return undefined;

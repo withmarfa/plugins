@@ -85,8 +85,7 @@ interface Author {
   __typename: string;
 }
 
-/** A bot's login as REST writes it, with its suffix, which GraphQL leaves
- *  off, so a row reads the same whichever answered. */
+// REST writes a bot's login with its suffix, which GraphQL leaves off.
 export function loginOf(author: Author | null): string | null {
   if (author === null) return null;
   return author.__typename === "Bot" ? `${author.login}[bot]` : author.login;
@@ -201,7 +200,6 @@ function known<T extends { __typename: string }>(
   );
 }
 
-/** GraphQL names its enums in capitals; REST, which the rest follows, not. */
 export function reasonOf(value: string | null): string | null {
   return value === null ? null : value.toLowerCase();
 }
@@ -251,8 +249,6 @@ export async function issuesByNode(
   return found;
 }
 
-/** What else the relations query reads of an issue: the issues it blocks and
- *  those under it, and its transfer. */
 export interface Linked {
   blocking: string[];
   children: string[];
@@ -289,12 +285,6 @@ export async function relationsOf(
   return found;
 }
 
-/** The issue comments among the nodes, and the nodes that are not known to be
- *  gone: `refused`, which GitHub would not show the token (a discussion
- *  comment in a private repository, to a token without the Discussions
- *  permission), and `elsewhere`, which it showed as another kind of node (a
- *  discussion comment in a public repository, which any token reads). Both
- *  belong to a read of their discussion, not to this one. */
 export async function commentsByNode(
   octokit: Client,
   ids: readonly string[],
@@ -417,7 +407,6 @@ const mutations = {
   }`,
 };
 
-/** GraphQL's answers for what will not change by asking again. */
 export const refusedTypes: ReadonlySet<string> = new Set([
   "NOT_FOUND",
   "FORBIDDEN",
@@ -491,9 +480,6 @@ async function commentIsGone(octokit: Client, id: string): Promise<boolean> {
   );
 }
 
-/** GraphQL answers NOT_FOUND alike for a comment gone and for one it will
- *  not let the App touch, so it counts as gone only where the comment no
- *  longer reads in a repository that still does. */
 export async function deleteComment(
   octokit: Client,
   id: string,

@@ -47,7 +47,6 @@ quietRun({
     const issues = Array.from({ length: size }, () =>
       github.addIssue(repository),
     );
-    // A few relations, so the run asks Marfa what is held under them.
     for (const [at, issue] of issues.entries()) {
       if (at % 10 !== 1) continue;
       const other = issues[at - 1];

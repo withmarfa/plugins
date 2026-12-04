@@ -16,8 +16,6 @@ import {
 import { batches, query, reads, type Client } from "./github.js";
 import { loginOf } from "./graph.js";
 
-/** A comment cursor asked a little early, so a discussion GitHub shows late
- *  under an earlier time is still read; what comes again is unchanged. */
 const overlap = 5 * 60 * 1000;
 
 const discussionFields = `
@@ -36,9 +34,6 @@ const commentFields = `
 
 const whereFields = "discussion { id repository { id nameWithOwner } }";
 
-/** The first page of a discussion's comments, and of each comment's replies,
- *  asked with the discussion itself so a read is one request where they fit.
- *  Less than GitHub allows keeps the query's cost down; the rest is paged. */
 const commentsFirst = 20;
 const repliesFirst = 10;
 const inlineComments = `comments(first: ${String(commentsFirst)}) {
@@ -151,9 +146,6 @@ function advance(
   return cursor;
 }
 
-/** Why GitHub will not show the App or token a repository's Discussions: the
- *  installation does not hold the permission, or its answer names the
- *  repository as unreadable. Anything else is no refusal and is thrown on. */
 export class DiscussionsRefused extends Error {
   override name = "DiscussionsRefused";
 }
@@ -176,7 +168,6 @@ export function discussionsRefusal(error: unknown): string | undefined {
 
 interface Read {
   found: Discussion[];
-  /** The first page of each one's comments, where they were asked for. */
   first: Map<string, Page<GraphComment>>;
 }
 
@@ -240,10 +231,6 @@ export async function discussionCommentsByNode(
   return found;
 }
 
-/** Every top-level comment and reply of a discussion, parents before their
- *  replies; none where GitHub no longer shows the discussion. Where the first
- *  page of comments came with the discussion, it is read from there and only
- *  what lies beyond it is asked for. */
 export async function commentsOf(
   octokit: Client,
   discussion: { node: string; repository: Repository },
@@ -301,9 +288,6 @@ export async function commentsOf(
   }
 }
 
-/** A repository's discussions, newest change first, down to `since` where
- *  one is given, each with the first page of its comments. A repository
- *  with Discussions turned off lists none. */
 export async function listDiscussions(
   octokit: Client,
   owner: string,
@@ -355,8 +339,6 @@ export async function listDiscussions(
   }
 }
 
-/** Whether a repository has Discussions turned on, asked with the token that
- *  reads them. False where GitHub does not show the repository to it. */
 async function discussionsOn(
   octokit: Client,
   fullName: string,
@@ -445,7 +427,6 @@ const mutations = {
 
 type Closing = "RESOLVED" | "OUTDATED" | "DUPLICATE";
 
-/** A create is never retried blind: one that landed would be made twice. */
 const once = { request: { retries: 0 } };
 
 export async function createDiscussion(
@@ -525,9 +506,7 @@ export async function updateDiscussionComment(
   return answered(answer.updateDiscussionComment.comment);
 }
 
-/** GraphQL answers NOT_FOUND alike for a comment gone and for one it will
- *  not let the App touch, so it counts as gone only where the comment no
- *  longer reads in a repository that still does. */
+// GraphQL answers NOT_FOUND alike for a gone comment and one the App may not touch: gone only where the comment no longer reads in a repository that still does.
 export async function deleteDiscussionComment(
   octokit: Client,
   id: string,
@@ -553,7 +532,6 @@ type Reading = Pick<
   "upsert" | "linked" | "linkedEach" | "archive" | "log" | "hints"
 >;
 
-/** The links of the comments and replies Marfa holds under a discussion. */
 async function heldComments(
   context: Pick<Reading, "linked" | "linkedEach">,
   discussion: string,
@@ -579,9 +557,7 @@ async function heldComments(
   return held;
 }
 
-/** The discussions Marfa holds in a repository, each with the links of the
- *  comments and replies it holds under it. Rows written by this run have no
- *  connection yet, so this is read before anything is written. */
+// Read before anything is written: rows written by this run have no connection yet.
 export async function heldIn(
   context: Pick<Reading, "linked" | "linkedEach">,
   node: string,
@@ -625,8 +601,6 @@ async function write(
   );
 }
 
-/** The comments held under discussions that were read in full, which that
- *  read did not return, each with its discussion. */
 function absentFrom(
   held: ReadonlyMap<string, readonly string[]>,
   comments: ReadonlyMap<string, readonly DiscussionComment[]>,
@@ -640,9 +614,7 @@ function absentFrom(
   return absent;
 }
 
-/** Those of these comments that a lookup by their own node does not find
- *  either. A comment that was deleted but has replies is returned, blank, and
- *  is not among them. */
+// A comment deleted but with replies is returned, blank, so is not among them.
 async function confirmedGone(
   octokit: Client,
   absent: readonly string[],
@@ -661,13 +633,7 @@ async function missingComments(
   return confirmedGone(octokit, [...absentFrom(held, comments).keys()]);
 }
 
-/** Reads a repository's discussions with every comment and reply, and writes
- *  them. Down to the saved time it lists only what changed; a first read and
- *  the daily check list them all, which also archives what GitHub no longer
- *  returns, a discussion or a comment, once a lookup by its own node agrees.
- *  An edit to a comment does not move its discussion's time, so only that
- *  full read and a delivery find the edit on a discussion otherwise quiet.
- *  Returns the time the next read lists down to. */
+// An edit to a comment does not move its discussion's time, so only the full read and a delivery find it.
 export async function syncDiscussions(
   context: Reading,
   octokit: Client,
@@ -743,20 +709,6 @@ async function archiveGone(
   }
 }
 
-/** The discussions a delivery named, read in full where GitHub shows them in
- *  a synced repository. Each one read in full also has archived the comments
- *  the delivery named that Marfa holds and it no longer returns, if a lookup
- *  by the comment's own node agrees. A discussion GitHub shows nowhere, with
- *  nothing deferred and its repository still reading, is archived if Marfa
- *  holds no comment under it; one that does is left to the daily check.
- *  Nothing is archived while the repository has Discussions turned off, nor
- *  once any lookup was refused: the discussion may be there, and the
- *  scheduled read says the refusal for the repository.
- *
- *  Returns the discussions not shown yet because a limit deferred the look,
- *  and the comments the delivery named that this read dealt with: read in
- *  full, confirmed gone, or left on purpose to the daily check. A caller
- *  must not judge those as issue comments. */
 export async function readNamedDiscussions(
   context: Reading,
   ids: ReadonlySet<string>,
@@ -778,9 +730,6 @@ export async function readNamedDiscussions(
     for (const link of links) if (named.has(link)) handled.add(link);
   };
   const switches = new Map<string, boolean>();
-  // A repository is judged by what its discussions leave out only while
-  // GitHub says it has Discussions on; a repository it does not show is not
-  // proven on.
   const switchedOn = async (
     octokit: Client,
     fullName: string,
@@ -889,10 +838,7 @@ export async function readNamedDiscussions(
       if (discussionsRefusal(error) === undefined) throw error;
       continue;
     }
-    // A run for deliveries archives only what a delivery named, and a
-    // discussion's own delivery names none of its comments. Archiving the
-    // discussion alone would leave them out of the daily check's sight, so a
-    // discussion with any waits for that check, which archives both.
+    // A delivery archives only what it named and names none of a discussion's comments: a discussion with any waits for the daily check.
     await context.archive(
       discussionType,
       gone.filter((link) => (held.get(link) ?? []).length === 0),

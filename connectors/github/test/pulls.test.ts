@@ -174,7 +174,6 @@ describe("pull request reading", () => {
     expect(row(ready.node).properties["status"]).toBe("open");
     expect(row(ready.node).properties).not.toHaveProperty("pr_state");
     expect(row(ready.node).properties).not.toHaveProperty("draft");
-    // A row from before the status carried both words.
     marfa.edit(row(ready.node).id, { pr_state: "open", draft: false });
     github.edit(ready, { title: "Touched" });
     await ok();
@@ -330,7 +329,6 @@ describe("pull request reading", () => {
       expect(row(second.node).state).toBe("active");
       expect(row(first.node).properties["checks"] ?? null).toBeNull();
       expect(Object.keys(problems())).toContain("checks-unreadable");
-      // Two lists (open, then closed) ask once; the refusal turns it off.
       expect(queries()).toBe(1);
 
       github.personalChecksError = undefined;

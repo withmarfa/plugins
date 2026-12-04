@@ -75,7 +75,7 @@ function mime(bytes: Uint8Array, declared: string | null): string {
     ? type
     : "application/octet-stream";
 }
-/** Storage never receives API authorization, cookies, referrers, or automatically followed redirects. */
+// Storage never receives API authorization, cookies, referrers or followed redirects.
 export async function download(
   value: string,
   signal: AbortSignal,
@@ -205,7 +205,6 @@ export interface Resource {
   kind: ResourceKind;
   status: "kept" | "pending" | "unavailable" | "deliberately-unkept";
   reason?: string;
-  /** The HTTP status of a picture's refused answer, beside `bad_status`. */
   httpStatus?: number;
   fileKey?: string;
   maxBytes?: number;
@@ -222,18 +221,9 @@ export interface ContentPlan {
   resources: Resource[];
   files: ContentFile[];
 }
-/** At most this many picture addresses of one document are fetched, in the
- *  order they come; the rest are counted and not fetched. */
 export const maxPicturesPerDocument = 50;
-/** A longer picture address is not read from a document. */
 const maxPictureAddressLength = 2048;
-/**
- * The web addresses of the pictures a document's HTML draws, then its
- * `image_url`, each once in the URL parser's standard form: an `img`'s `src`,
- * or its `data-src` where it has no `src`. `srcset` candidates are not
- * pictures to save, since a reader draws `src`. Only `https` and `http`
- * addresses count, and an image on Readwise storage keeps its own path.
- */
+// `srcset` candidates are not saved: a reader draws `src`.
 export function pictureAddresses(
   html: string,
   image: string | null | undefined,
@@ -263,8 +253,6 @@ export function pictureAddresses(
   if (image) take(image);
   return [...found];
 }
-/** The resource id of a picture: its whole address, so two addresses that
- *  differ only in the query are two pictures. */
 export const pictureResourceId = (address: string): string =>
   `picture:${digest(address)}`;
 function imageUrls(html: string): string[] {
@@ -292,12 +280,6 @@ function imageUrls(html: string): string[] {
   visit(parse(html));
   return found;
 }
-/**
- * With `pictures`, each picture address of the document is a resource of its
- * own, an `https` one a file to keep and an `http` one not kept; without it,
- * a picture on another website is one deliberately unkept image resource per
- * origin and path.
- */
 export function contentPlan(
   canonical: string,
   row: ReaderDocument,
@@ -351,7 +333,7 @@ export function contentPlan(
       const url = new URL(value);
       identity = url.origin + url.pathname;
     } catch {
-      /* Relative and inline images remain explicitly unkept. */
+      // Relative and inline images stay unkept.
     }
     urls.set(`image:${digest(identity)}`, { value, kind: "image" });
   }

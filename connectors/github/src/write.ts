@@ -58,8 +58,6 @@ import { everywhere, unsettle } from "./unsettled.js";
 
 export type Context = WatchContext<SettingsDeclaration>;
 
-/** A try's time asked early by as far as the connector lets GitHub's clock
- *  be from ours, and a little more. */
 export const margin = (skewAtMost + 5 * 60) * 1000;
 
 function wanted(value: unknown): {
@@ -99,8 +97,6 @@ function entries(value: unknown): Record<string, unknown>[] {
     : [];
 }
 
-/** Whether a stored `assignees` value holds only entries, the core shape. A
- *  bare string, or a value that is no list, is not that. */
 export function assigneesReadable(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   return (
@@ -111,12 +107,7 @@ export function assigneesReadable(value: unknown): boolean {
   );
 }
 
-/** The logins an item's `assignees` entries name. An entry with no `name`, or
- *  one that is not an entry at all, is not one GitHub can be asked to assign,
- *  and it is said once. A create (`creating`) sends the names it has. An
- *  update sends none of the list when any entry is unreadable, and gives
- *  `undefined`: a list sent without that person would unassign them at
- *  GitHub. */
+// An update sends none of the list when any entry is unreadable: a list sent without that person would unassign them at GitHub.
 function logins(
   context: Context,
   item: Item,
@@ -189,8 +180,6 @@ export function unreachable(error: unknown): string | undefined {
   return undefined;
 }
 
-/** Throws what GitHub's answer makes of a write it did not take: a wait
- *  for what can pass, a refusal for what will not. */
 export async function refusedOrWaits(
   error: unknown,
   octokit: Client,
@@ -211,10 +200,7 @@ export async function refusedOrWaits(
   throw new Refused(`GitHub refused ${what}: ${why}`);
 }
 
-/** A create GitHub may have made, found by its mark. Whatever stops the
- *  look, or where nothing is listed yet, the create waits, and the
- *  repository it may be in is not read this run, so what it made is never
- *  read in as a row of its own; the next run looks again before sending. */
+// Where the look is stopped, the create waits and its repository is not read this run, so what it made is never read as a row of its own.
 export async function looking<T>(
   context: Context,
   item: Item,
@@ -258,9 +244,6 @@ export function linkRefused(error: unknown): never {
   throw error;
 }
 
-/** The repositories the App reads, which a change may be placed in or
- *  resolved against. One that left the installation but is kept for its
- *  clean-up is not among them: the App can no longer reach it. */
 export function allKept(context: Context): Record<string, Kept> {
   const value = context.state.get("repositories");
   return typeof value === "object" && value !== null
@@ -272,8 +255,7 @@ export function allKept(context: Context): Record<string, Kept> {
     : {};
 }
 
-/** An answer names every field the vendor holds, or the next read takes the
- *  missing one for the vendor's change. */
+// An answer names every field the vendor holds, or the next read takes the missing one for a vendor change.
 function answerOf(context: Context, comment: Comment): Entry {
   return commentEntry(
     comment,
@@ -288,11 +270,6 @@ function paused(node: string, kept: Kept): Unreachable {
   );
 }
 
-/** A token that looks things up across the repositories the connector
- *  holds under an installation, paused ones too, reading only. Where one
- *  has no id recorded yet, or GitHub refuses to name one, it reaches the
- *  whole installation instead: it only finds where a node sits, and
- *  `placeIn` refuses anything the connector does not sync. */
 export function looker(
   context: Context,
   app: App,
@@ -316,9 +293,6 @@ export function looker(
   );
 }
 
-/** A token for one write, naming by id only the repositories it touches
- *  that are synced and not paused, so a stale or refused repository holds
- *  up only the writes that touch it. */
 function writer(
   context: Context,
   app: App,
@@ -357,8 +331,6 @@ export interface Place {
   readonly repository: { readonly node: string; readonly name: string };
 }
 
-/** Where a write lands: a repository GitHub named, which the connector syncs
- *  and has not paused, or the write waits. */
 export function placeIn(
   context: Context,
   app: App,
@@ -382,8 +354,6 @@ export function placeIn(
   };
 }
 
-/** Asked of each installation the sync uses, as a node it cannot see
- *  answers nothing; one that refuses the App is passed over. */
 export async function seek<T>(
   context: Context,
   app: App,
@@ -406,9 +376,6 @@ export async function seek<T>(
   return undefined;
 }
 
-/** The issue an agreed node id is now, wherever GitHub says it sits, so a
- *  renamed or transferred repository, or a reused name, cannot misroute a
- *  write, and a row's own fields never choose its target. */
 async function issueAt(
   context: Context,
   app: App,
@@ -480,16 +447,7 @@ export async function repositoryAt(
   return placeIn(context, app, found, access);
 }
 
-/** Tells a target GitHub dropped from one out of the App's reach. A node
- *  that shows under no installation is in none of the synced repositories
- *  once each of them, asked by its own node, still reads; while any does
- *  not, the target may be there, and the change waits. No row's text takes
- *  part, so neither an edited row nor a reused name can settle a change.
- *  `kind` is what the target is: an issue is hidden by its repository's
- *  Issues switch, a discussion by its Discussions switch. A change that
- *  has no agreed placement, such as a new comment, names the repository of
- *  the thread it goes into by its full name, `thread`, so that switch is
- *  judged too. */
+// A node under no installation counts as gone only once every synced repository, asked by its own node, still reads; no row's text takes part.
 export async function goneOrWaits(
   context: Context,
   app: App,
@@ -552,8 +510,6 @@ export async function goneOrWaits(
       { scope: `${kind}-off:${node}` },
     );
   }
-  // Settled, unlike a refusal: the App can no longer find the target, which
-  // is no fault of the change, and the daily check or a delivery archives it.
   context.log.condition(
     `target-gone:${item.id}`,
     `GitHub no longer shows what ${item.id} is linked to in any repository the connector syncs, so the change to it is not sent`,
@@ -581,7 +537,6 @@ function none(): Related {
   return { added: new Map(), removed: new Map() };
 }
 
-/** Includes the relations this carry made, whatever a lagging read says. */
 async function answerIssue(
   context: Context,
   octokit: Client,
@@ -719,8 +674,7 @@ async function relations(
   return related;
 }
 
-/** Names an assignee GitHub dropped without a word, as it does one who
- *  cannot be assigned. */
+// GitHub drops an assignee who cannot be assigned without a word.
 function dropped(
   context: Context,
   item: Item,
@@ -880,12 +834,8 @@ async function carryIssue(
     if (named !== undefined) patch["assignees"] = named;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
-  // A restore is its own transition. It may reopen from the row's status
-  // even when that status did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
   const state = wanted(item.properties["status"]);
-  // A close reason is copied only when status itself is still to send.
-  // Coming back from the bin still reopens a row whose status is open.
   if (
     change.changed.has("status") ||
     (fromBin &&
@@ -899,7 +849,6 @@ async function carryIssue(
       (state.state === "closed" && reason !== state.state_reason);
     if (moving) Object.assign(patch, state);
   }
-  // A trash only closes an open issue, as not planned: GitHub keeps it.
   if (binned && issue.open) {
     Object.assign(patch, { state: "closed", state_reason: "not_planned" });
   }

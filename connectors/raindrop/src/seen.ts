@@ -1,17 +1,9 @@
 import { deflateSync, inflateSync } from "node:zlib";
 
-/**
- * The most a packed set may take in the connector's state. The state holds
- * 512 KiB in all, and the rest of what it keeps is small.
- */
+// The state holds 512 KiB in all.
 export const maxPackedLength = 384 * 1024;
 
-/**
- * A set of Raindrop's numeric ids, kept compactly: sorted, each written as
- * its distance from the one before in base-128 varints, deflated, then
- * base64. A library of 100,000 bookmarks takes a few hundred kilobytes at
- * most. `undefined` where the set is too large to keep.
- */
+// Sorted ids as base-128 varint distances, deflated, then base64. `undefined` where the set is too large to keep.
 export function pack(ids: ReadonlySet<number>): string | undefined {
   const sorted = [...ids].filter((id) => Number.isSafeInteger(id) && id >= 0);
   sorted.sort((a, b) => a - b);
@@ -30,7 +22,6 @@ export function pack(ids: ReadonlySet<number>): string | undefined {
   return packed.length > maxPackedLength ? undefined : packed;
 }
 
-/** The set `pack` made, or an empty one from anything else. */
 export function unpack(value: unknown): Set<number> {
   const ids = new Set<number>();
   if (typeof value !== "string" || value.length > maxPackedLength) return ids;

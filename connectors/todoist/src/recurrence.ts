@@ -23,8 +23,6 @@ const dayNames: ReadonlyMap<string, number> = new Map([
   ["saturday", 6],
 ]);
 
-/** Separates named weekdays in a due string whose whitespace is already one
- *  space wide, so no alternative repeats and each position costs a constant. */
 const dayBreak = / ?, ?| and | ?& ?/;
 
 interface Wall {
@@ -65,9 +63,7 @@ function wallIn(at: number, timeZone: string): Wall | undefined {
   }
 }
 
-/** Whether the zone keeps one offset from UTC across the year of the instant
- *  and the next, sampled on the first of every month, so a rule that advances
- *  in UTC keeps the wall time. */
+// Whether the zone keeps one offset from UTC, so a rule that advances in UTC keeps the wall time.
 function steady(at: number, timeZone: string): boolean {
   const year = new Date(at).getUTCFullYear();
   const offsets = new Set<number>();
@@ -81,7 +77,6 @@ function steady(at: number, timeZone: string): boolean {
   return offsets.size === 1;
 }
 
-/** The minutes after midnight a trailing `at 2pm` or `at 14:00` names. */
 function clock(
   hour: string,
   minute: string | undefined,
@@ -109,20 +104,8 @@ function weekdays(list: string): number[] | undefined {
   return new Set(found).size === found.length ? found : undefined;
 }
 
-/**
- * A recurring due as the RFC 5545 lines of a task's `recurrence`, where they
- * state the repeat exactly, and `undefined` where they cannot.
- *
- * A task's rule starts at its `due_at` and advances in UTC, so a repeat is
- * stated only when the due's wall-clock time and day hold in UTC: the zone it
- * is said in keeps one offset from UTC, and a rule naming a weekday or a day
- * of the month falls on that day in UTC as it does there. Todoist words the
- * repeat in the account's language, and only English is read, in the forms
- * Todoist writes most: every day, N days, weekday, week, N weeks, named
- * weekdays, month, N months, the Nth or last day of the month, year, N years,
- * each with an optional `at` time. A repeat counted from completion (`every!`),
- * one with a start or an end, and any other wording is not stated.
- */
+// Stated only when the due's wall-clock time and day hold in UTC, since a task's rule starts at its `due_at` and advances in UTC.
+// Todoist words the repeat in the account's language and only English is read.
 export function recurrenceRules(
   due: TodoistItem["due"],
   dueAt: string | undefined,
@@ -148,7 +131,6 @@ export function recurrenceRules(
   if (wall === undefined || utc === undefined || !steady(at, zone)) {
     return undefined;
   }
-  // One space between words, so every later pattern sees single spaces.
   let words = due.string.trim().toLowerCase().split(/\s+/).join(" ");
   const atIndex = words.lastIndexOf(" at ");
   if (atIndex >= 0) {
@@ -161,7 +143,6 @@ export function recurrenceRules(
       words = words.slice(0, atIndex);
     }
   }
-  // The day a wall-clock day falls on in UTC: -1, 0 or 1 days earlier or later.
   const shift = Math.round(
     (Date.UTC(utc.year, utc.month - 1, utc.day) -
       Date.UTC(wall.year, wall.month - 1, wall.day)) /

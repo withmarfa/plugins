@@ -33,7 +33,6 @@ const fileOf = (id: number) => find(`file:${String(id)}`);
 const hashOf = (bytes: Buffer): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-/** The bytes Marfa holds for a row of a file kind. */
 function storedBytes(key: string): Buffer | undefined {
   const ref = rowOf(key).properties["blob_ref"];
   return typeof ref === "string" ? w.marfa.blobs.get(ref)?.bytes : undefined;
@@ -224,7 +223,6 @@ describe("a permanent copy", () => {
     expect(copyOf(one._id)).toBeUndefined();
     const first = w.raindrop.storageRequests.length;
     await ok();
-    // Not yet due.
     expect(w.raindrop.storageRequests).toHaveLength(first);
     w.harness.clock.advance(31 * 60 * 1000);
     await ok();
@@ -428,7 +426,6 @@ describe("copies and files Marfa already holds", () => {
         .filter((one) => /"(copy|file):\d|files:/.test(one));
     expect(writes(0, marfa).length).toBeGreaterThan(0);
     expect(writes(marfa)).toEqual([]);
-    // The 30 bookmarks alone are written again, and no copy or file.
     expect(w.harness.lastRun().summary).toMatch(/unchanged 30,/);
   });
 });

@@ -116,7 +116,6 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         state: {
           get: (key) => structuredClone(state.get(key)),
           checkpoint: (key, value) => {
-            // As the kit refuses it on a run a change in Marfa started.
             if (context.hints !== undefined)
               throw new Error("checkpoint requires an active full vendor read");
             const vendorState = Object.fromEntries(
@@ -415,7 +414,6 @@ describe("Reader upgrade to display fields and kinds", () => {
       unknown
     >;
     expect(listing["completed"]).toBeDefined();
-    // The checkpoint and rows an earlier release left: its types hashed differently.
     f.states.get("reader-list")?.set("listing", {
       ...listing,
       fingerprint: "an earlier release",
@@ -468,7 +466,6 @@ describe("Reader upgrade to display fields and kinds", () => {
     expect(written.get("one:reader-document:doc")).not.toHaveProperty(
       "reader_image_url",
     );
-    // Without a type change, the next run reads only what changed.
     await f.run();
     expect(f.requests.at(-1)?.updatedAfter).toBeDefined();
   });

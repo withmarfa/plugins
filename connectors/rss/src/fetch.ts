@@ -13,15 +13,11 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 const fetchTimeoutMs = 60_000;
 
-/** Applied to the bytes on the wire and again to the bytes they decompress
- *  to, so a compressed bomb stops where a plain body would. Large podcast
- *  feeds run to about 20 MiB. */
+// Applied to the bytes on the wire and to the decompressed bytes, so a compressed bomb stops where a plain body would.
 export const maxFeedBytes = 24 * 1024 * 1024;
 
 export const maxRedirects = 5;
 
-/** A product token and where to read about it, as sites ask of a crawler.
- *  It carries no version: a version exists only as a git tag. */
 export const userAgent = "MarfaRSS (+https://github.com/withmarfa/plugins)";
 
 export class TooLarge extends Error {
@@ -50,10 +46,7 @@ const plainly: Record<string, string> = {
     "its certificate is not one this machine trusts",
 };
 
-/**
- * Why a feed could not be fetched, in plain words, from the error's code,
- * never its message, which a transport may write the address into.
- */
+// From the error's code, never its message, which a transport may write the address into.
 export function failureOf(error: unknown): string {
   for (
     let at: unknown = error, depth = 0;
@@ -154,24 +147,14 @@ async function bodyOf(
 export interface Answer {
   status: number;
   headers: IncomingMessage["headers"];
-  /** Only on a 200. */
   bytes?: Uint8Array;
-  /** Where the answer came from, after any redirects. */
   url: string;
-  /** Whether the feed's own address answered with a permanent redirect. */
   moved: boolean;
 }
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 const permanent = new Set([301, 308]);
 
-/**
- * Follows redirects by hand, checking every hop, the first among them: a host
- * that resolves to this machine or a private network is refused unless the
- * owner named it in `privateHosts`, or listed the feed by a private address
- * itself. The credentials a listed address carries go to its own origin
- * alone.
- */
 export async function getFeed(
   configured: string,
   headers: Readonly<Record<string, string>>,
@@ -180,7 +163,6 @@ export async function getFeed(
 ): Promise<Answer> {
   const signal = AbortSignal.any([outer, AbortSignal.timeout(fetchTimeoutMs)]);
   const start = new URL(configured);
-  // Sent as the Basic authorization the address's userinfo stands for.
   const credentials =
     start.username !== "" || start.password !== ""
       ? `Basic ${Buffer.from(`${decodeURIComponent(start.username)}:${decodeURIComponent(start.password)}`).toString("base64")}`

@@ -19,11 +19,9 @@ import { fixture, readerOn } from "./support.js";
 type Make = NonNullable<Parameters<typeof makeThumbnails>[1]["make"]>;
 type Held = Awaited<ReturnType<Parameters<typeof heldSources>[0]["held"]>>;
 
-/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
 const uri = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
 
 const cover = "https://127.0.0.1:9/cover.jpg";
-/** By address: a thumbnail made from it, as a row holds it. */
 const from: Record<string, string> = Object.fromEntries(
   await Promise.all(
     [
@@ -164,7 +162,6 @@ describe("the thumbnail pass", () => {
     );
     expect(first.derived).toEqual([]);
 
-    // The next run asks again for none of them.
     asked.length = 0;
     const second = await pass(rows, make);
     const next = await makeThumbnails(second.context, {
@@ -176,7 +173,6 @@ describe("the thumbnail pass", () => {
     expect(asked).toEqual([]);
     expect(next.refused).toBe(4);
 
-    // After the wait it asks again only for those that may pass.
     const third = await pass(rows, make);
     await makeThumbnails(third.context, {
       rows: third.sources,
@@ -189,7 +185,6 @@ describe("the thumbnail pass", () => {
       "https://a.test/drop",
     ]);
 
-    // A new address for a refused source is tried.
     asked.length = 0;
     const other = await pass(
       [row("1", { image_url: "https://a.test/other" }), ...rows.slice(1)],
@@ -467,8 +462,6 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
       refusals: {},
       make,
     });
-    // The archived one is not made; the changed one is made anew; the kept
-    // one carried its thumbnail through the write.
     expect(done.made).toBe(1);
     expect(run.derived).toEqual([
       { keys: ["primary:source:changed"], values: { thumbnail: uri } },
@@ -490,7 +483,6 @@ describe("a run with thumbnails", () => {
     await made.once();
     const source = made.marfa.row("primary:source:1");
     expect(source.properties["image_url"]).toBe(cover);
-    // As the pass of an earlier run left it.
     source.properties["thumbnail"] = from[cover];
     return { ...made, book };
   }
@@ -609,7 +601,6 @@ describe("the turns of the thumbnail pass", () => {
       ...Array.from({ length: refused }, (_, n) =>
         row(String(n), { image_url: `https://a.test/${String(n)}.svg` }),
       ),
-      // A new source lands at the end.
       row("good", { image_url: good }),
     ];
     const { context, derived, sources } = await pass(held, make);
@@ -700,7 +691,6 @@ describe("a thumbnail and the picture it was made from", () => {
         height: 3,
       });
     };
-    // A person changed the image in Marfa after the thumbnail was made.
     const { context, sources } = await pass(
       [row("1", { image_url: now, thumbnail: stale })],
       make,

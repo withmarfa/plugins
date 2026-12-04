@@ -43,12 +43,10 @@ export function connector() {
       {
         name: "task",
         direction: "both",
-        // Imported JSON widens every string, so its field types read as
-        // `string` here; the check on start holds the file to the server's.
+        // Imported JSON widens every string; the check on start holds the file to the server's.
         type: todoistTask as TypeDefinition,
         fields: taskFields,
-        // The labels are Marfa tags now; `labels` stays declared, as a
-        // published type never narrows, and is cleared on the next write.
+        // `labels` stays declared, as a published type never narrows, and is cleared on the next write.
         retired: ["labels"],
         tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
@@ -120,10 +118,7 @@ export function connector() {
         answer = {
           ...full,
           items: [...byId.values()],
-          // The delta's token, older than the full sync's: a change that
-          // landed between the two requests comes back in the next delta
-          // rather than being skipped, and what comes back again is unchanged.
-          // A completion landing between the two comes back in the next delta.
+          // The delta's token is older than the full sync's: a change that landed between the two requests comes back in the next delta.
           sync_token: answer.sync_token,
         };
       }
@@ -210,7 +205,6 @@ export function connector() {
       );
       state.set("account", account);
       if (named !== undefined) state.set("timezone", named);
-      // The user comes with a delta only when it changed.
       if (answer.user !== undefined) state.set("lang", langOf(answer.user));
       // A run a change started, with the state lost, archives only what it was
       // handed: the next scheduled run syncs in full again.
@@ -353,7 +347,6 @@ function unanswered(
 /** Well inside Todoist's 1000 requests in 15 minutes. */
 const asksPerRun = 200;
 const writtenEvery = 50;
-/** Well inside what the instance keeps as a connector's state. */
 const heldAtMost = 2000;
 
 interface Unheard {
@@ -380,7 +373,6 @@ function unansweredOf(value: unknown): Unheard[] {
     : [];
 }
 
-/** The ids not asked about, and those Todoist did not answer. */
 async function askAbout(
   ids: readonly string[],
   context: {

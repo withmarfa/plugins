@@ -52,8 +52,6 @@ afterEach(async () => {
   await github.stop();
 });
 
-/** Runs setup, answering what it logged and the commands it printed on
- *  standard output. */
 function setup(
   env: Record<string, unknown>,
   seen: (line: string) => void,
@@ -329,7 +327,6 @@ describe("setup", () => {
     });
     await visited;
     expect(finished.code).toBe(0);
-    // issue is read-only but comment is still carried, so issues:write is needed.
     expect(manifest).toMatchObject({
       default_permissions: { issues: "write", metadata: "read" },
     });

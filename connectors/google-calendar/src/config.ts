@@ -8,18 +8,13 @@ export const source = "google-calendar";
 export const calendarType = calendarDefinition.id;
 export const eventType = eventDefinition.id;
 
-/** An event on a calendar. It orphans, so trashing a calendar in Marfa takes
- *  none of its events with it, and changing it moves the event. */
 export const inCalendar = "google.calendar.in-calendar";
-/** The instance's own `parent-of`, read from the exception's side. */
 export const childOf = "child-of";
 
 export const eventsScope = "https://www.googleapis.com/auth/calendar.events";
 export const calendarListScope =
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly";
 export const scopes = [eventsScope, calendarListScope] as const;
-/** What the connector signs in for: the rows of these types under `source`
- *  hold the account in their `source_id`. */
 export const needs = {
   plugin: name,
   source,
@@ -42,8 +37,6 @@ export const settings = [
   },
 ] as const satisfies SettingsDeclaration;
 
-/** The event fields Google holds that Marfa never changes there: they are
- *  put back where a person changes them. */
 export const eventReadOnly = [
   "original_starts_at",
   "url",
@@ -61,17 +54,12 @@ export const eventReadOnly = [
   childOf,
 ] as const;
 
-/** Facts about an event that are not something done to it. */
 export const eventDerived = ["etag", "editable", "uneditable_reason"] as const;
 
-/** The safety stop on deleting: a batch of trashes and purges is held when
- *  it would delete more than this many events of one calendar, and more than
- *  a quarter of the events it holds. */
 export const deleteLimit = 10;
 
-/** Google's calendar of contacts' birthdays, which is not a calendar of
- *  events a person made. Written in parts so that the tree check for personal
- *  addresses does not read Google's fixed id as one. */
+// Google's contacts-birthdays calendar, which is not a calendar of events a person made.
+// Written in parts so the tree check for personal addresses does not read its fixed id as one.
 export const birthdays =
   "addressbook#contacts" + "@group.v.calendar.google.com";
 

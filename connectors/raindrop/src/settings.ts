@@ -2,7 +2,6 @@ import type { SettingsDeclaration } from "@withmarfa/connector";
 
 const defaultApiUrl = "https://api.raindrop.io/rest/v1/";
 const defaultRequestsPerMinute = 60;
-/** 300 MiB, as large as Raindrop lets a Pro account upload. */
 const defaultFileMaxBytes = 314_572_800;
 
 export const settings = [

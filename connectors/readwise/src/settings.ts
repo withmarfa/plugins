@@ -1,11 +1,6 @@
 import type { SettingsDeclaration } from "@withmarfa/connector";
 
-/**
- * The defaults are the addresses and the size the code falls back to where a
- * setting is not set. Writes to Reader use the `readwise_reader_*` settings
- * only while `readwise_reader` is on. The Reader API address is also used to
- * refresh a row Reader managed before that setting was turned off.
- */
+// Defaults are what the code falls back to where a setting is unset. The Reader API address also refreshes a row Reader managed before the setting was turned off.
 export const settings = [
   {
     name: "readwise_account",

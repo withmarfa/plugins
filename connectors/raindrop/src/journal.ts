@@ -7,13 +7,7 @@ import type {
 
 export type Kind = "bookmark" | "collection" | "highlight";
 
-/**
- * A create kept in the outbound journal before it is sent, with what
- * Raindrop already held that the create could be taken for, read just
- * before it is kept: the bookmarks at its address, the collections of its
- * title under its parent, or the highlights of its bookmark. A create whose
- * answer was lost made only what is new since, so no clock is compared.
- */
+// A create whose answer was lost made only what is new since this snapshot, so no clock is compared.
 export type Making =
   | {
       op: "create";
@@ -35,7 +29,6 @@ export type Making =
       before: string[];
     };
 
-/** The delete of what a create made, under a trash that overtook it. */
 export interface Undoing {
   op: "delete";
   kind: Kind;
@@ -45,9 +38,7 @@ export interface Undoing {
 
 export type Request = Making | Undoing;
 
-/** The request a journal entry holds, or `undefined` where it is not one
- *  this connector keeps: a create without what was there before could take
- *  the owner's own for what it made. */
+// A create without what was there before could take the owner's own for what it made.
 export function requestOf(value: JsonValue): Request | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return undefined;
@@ -86,9 +77,6 @@ export function highlightsMadeBy(
   );
 }
 
-/** Whether a kept create may have made a bookmark: one Raindrop did not
- *  hold before at the address it sent, with the title it sent where it
- *  sent one. */
 export function bookmarkMadeBy(
   request: Extract<Making, { kind: "bookmark" }>,
   bookmark: RaindropBookmark,
@@ -101,14 +89,12 @@ export function bookmarkMadeBy(
   );
 }
 
-/** The parent a collection create sent, if any. */
 function parentSent(
   request: Extract<Making, { kind: "collection" }>,
 ): number | undefined {
   return (request.body["parent"] as { $id?: number } | undefined)?.$id;
 }
 
-/** Whether a collection has the title and parent a create sends. */
 export function sameCollection(
   collection: RaindropCollection,
   title: JsonValue | undefined,
@@ -120,8 +106,6 @@ export function sameCollection(
   );
 }
 
-/** Whether a kept create may have made a collection: one Raindrop did not
- *  hold before, of the title it sent, under the parent it sent. */
 export function collectionMadeBy(
   request: Extract<Making, { kind: "collection" }>,
   collection: RaindropCollection,
@@ -132,13 +116,7 @@ export function collectionMadeBy(
   );
 }
 
-/**
- * What the creates still waiting in the journal may have made, which a read
- * leaves out: the create links its own row to it, and a read that wrote it
- * first would make a second row the link could not then be set on. A
- * create Raindrop refused with a 429 made nothing; what an overtaken create
- * made is named by its delete.
- */
+// A read leaves these out: the create links its own row to what it made, and a read that wrote it first would make a second row. A create refused with 429 made nothing.
 export class Unclaimed {
   private readonly bookmarks: Extract<Making, { kind: "bookmark" }>[] = [];
   private readonly collections: Extract<Making, { kind: "collection" }>[] = [];
@@ -190,7 +168,6 @@ export class Unclaimed {
     );
   }
 
-  /** The highlights of a bookmark a waiting create may have made. */
   highlightsOf(bookmark: RaindropBookmark): Set<string> {
     const ids = new Set(this.undone.get("highlight") ?? []);
     for (const request of this.highlights.get(String(bookmark._id)) ?? []) {

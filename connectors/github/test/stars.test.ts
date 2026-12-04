@@ -44,8 +44,6 @@ const connections = [
 let key: string;
 let marfa: ScriptedServer;
 let github: GitHubStub;
-/** The repositories the token lists as the person's own; any other it
- *  reaches only as a star. */
 const reach = new Set<string>();
 
 beforeAll(() => {
@@ -135,7 +133,6 @@ function unlist(repository: Repository): void {
   github.personalRepositories = new Set(reach);
 }
 
-/** A repository the person has starred and no token collaborates on. */
 function starOnly(name: string, fields: Partial<Repository> = {}) {
   const repository = github.addRepository(name, { private: false, ...fields });
   github.star(repository);
@@ -168,7 +165,6 @@ describe("starred repositories", () => {
     const at = repositoryRow(tracker).properties["starred_at"];
     expect(repositoryRow(starred).properties["starred"]).toBe(true);
 
-    // Another process owns these stars now: this one's token lists none of them.
     github.unstar(starred);
     github.unstar(tracker);
     const before = marfa.log.length;
@@ -191,14 +187,11 @@ describe("starred repositories", () => {
   });
 
   it("only unmarks a repository another process syncs, and archives only a row nothing syncs", async () => {
-    // Process B syncs the organization with its own token and reads no stars;
-    // process A reads the person's stars, each on a key of the source.
     const other = "github_pat_withmarfa_12345678";
     const synced = github.addRepository("org/x", { private: false });
     const issue = github.addIssue(synced);
     const own = github.addRepository("someone/own");
     const only = starOnly("someone/only");
-    // Star-only under A first, then taken up by B.
     const later = starOnly("org/later");
     github.star(synced);
     const bSyncs = [synced];
@@ -496,8 +489,6 @@ describe("starred repositories", () => {
     await sync();
     expect(repositoryRow(gone).state).toBe("active");
 
-    // The failed listing broke the run of complete ones, so this is the
-    // first miss again, and the next is the second.
     github.starsFailAt = undefined;
     await sync();
     expect(repositoryRow(gone).state).toBe("active");
@@ -651,7 +642,6 @@ describe("starred repositories", () => {
     expect(repositoryRow(tracker).id).toBe(id);
     expect(repositoryRow(tracker).state).toBe("active");
     expect(repositoryRow(tracker).properties["starred"]).toBe(true);
-    // Another process may still sync it, so the row keeps saying it is synced.
     expect(repositoryRow(tracker).properties["synced"]).toBe(true);
 
     github.unstar(tracker);
@@ -784,7 +774,6 @@ describe("starred repositories", () => {
 
 describe("stars read with the notifications token", () => {
   const classic = "ghp_classic_notifications_12345678";
-  /** No installation of the App reaches it, so it is a star and nothing else. */
   const elsewhere = { installation: 99 };
 
   beforeEach(() => {
@@ -859,8 +848,6 @@ describe("stars read with the notifications token", () => {
     await sync();
     expect(repositoryRow(secretOnly).properties["starred"]).toBe(true);
     expect(repositoryRow(secretSynced).properties["starred"]).toBe(true);
-    // The person's rows now come from the App, which still reaches
-    // one of them; the other is a star and nothing else.
     secretOnly.installation = 99;
 
     for (let at = 0; at < 4; at += 1) await syncWithClassic();

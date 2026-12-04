@@ -144,7 +144,6 @@ async function write(
       try {
         return await operation();
       } catch (error) {
-        // The row is held for an unsettled Reader write, so the export reads it again next run.
         if (error instanceof HeldRow) {
           failures.push(error);
           return undefined;
@@ -280,8 +279,6 @@ export async function sync(
     reader?: ReaderReader;
     now?: () => number;
     maxPages?: number;
-    /** Set when Reader runs too: its listing keeps the rows it manages
-     *  current, so the export leaves their refresh to it. */
     readerListing?: boolean;
     pictures?: PictureListing;
     held?: Held;

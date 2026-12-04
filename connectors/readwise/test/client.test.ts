@@ -88,7 +88,6 @@ describe("Readwise GET client", () => {
     let sent = 0;
     const base = await server((_, response) => {
       sent += 1;
-      // The pacer corrects a date by the answer's own `Date`.
       response
         .writeHead(429, {
           Date: "Wed, 14 Oct 2026 00:00:00 GMT",

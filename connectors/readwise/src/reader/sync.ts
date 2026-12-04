@@ -236,7 +236,6 @@ export async function sync(
     exportClient?: ExportClient;
     now?: () => number;
     maxPages?: number;
-    /** Picture work's fetch and clock; for tests. */
     pictures?: Pick<Parameters<typeof drainPictures>[3], "fetch" | "budget">;
   } = {},
 ): Promise<void> {
@@ -298,7 +297,6 @@ export async function sync(
       context.signal,
       { waitUntil: (until) => context.waitUntil(until) },
     );
-  // Pictures are a kind of their own, which ships off.
   const pictures = context.written(readerPictureType.id).length > 0;
   const content: ContentWork = options.content ?? {
     enqueue: enqueueContent,
@@ -433,7 +431,6 @@ export async function sync(
           document.category === "highlight"
             ? mapReaderHighlight(config.account, document, enrichment)
             : mapReaderSource(config.account, document, enrichment);
-        // The kit keeps this row for a Reader write not yet settled.
         if (waiting.entry(mapped.entry)) {
           pending.add(document.id);
           for (const note of notes.get(document.id) ?? []) pending.add(note.id);
@@ -643,7 +640,6 @@ export async function sync(
           contain(error, key);
           continue;
         }
-        // A surviving feed item is out of scope, never a confirmed deletion.
       }
       current.remaining = current.remaining.filter(
         (candidate) => candidate !== key,
@@ -867,11 +863,6 @@ export async function sync(
       "Reader listing has more pages; the next run resumes its saved cursor",
     );
   };
-  /**
-   * A run a change in Marfa started reads each Reader document the kit named,
-   * so the kit can send what changed over what Reader holds, and saves no
-   * progress: the kit refuses it, and the scheduled run lists Reader whole.
-   */
   const lookup = async (): Promise<void> => {
     // Reading a highlight's export identity needs the export client, which
     // only the scheduled run's preparation hands over, and that saves.
@@ -903,8 +894,6 @@ export async function sync(
       return;
     }
     await list();
-    // Picture work has its own queue and limits, after the listing and
-    // content work.
     if (pictures)
       await drainPictures(context, reader, pictureScope.state, {
         account: config.account,

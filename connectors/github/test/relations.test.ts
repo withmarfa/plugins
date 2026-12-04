@@ -251,7 +251,6 @@ describe("related and duplicate issues", () => {
     expect(a.relates_to).toEqual([b.node]);
     expect(b.relates_to).toEqual([a.node]);
     const writes = github.writes().length;
-    // Every invocation starts a new connector process with its saved state.
     await once();
     expect(links(low.node, "github.relates-to")).toEqual([high.node]);
     expect(links(high.node, "github.relates-to")).toEqual([]);

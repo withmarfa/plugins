@@ -17,8 +17,6 @@ export const apiVersion = "2026-03-10";
 const Client = Octokit.plugin(paginateRest, throttling, retry);
 export type Client = InstanceType<typeof Client>;
 
-/** Where a client sends its requests, and the least time it leaves between
- *  two writes; absent, the throttling library's own spacing applies. */
 export interface Origin {
   readonly base: string;
   readonly spacingMs?: number | undefined;
@@ -39,8 +37,7 @@ export class PermissionRequired extends Error {
 
 const longestSpacing = 60_000;
 
-/** Reads `github_request_spacing_ms`, which is for a stub of the API: against
- *  GitHub's own address a spacing below GitHub's minimum would be accepted. */
+// For a stub of the API: against GitHub's own address a spacing below its minimum would be accepted.
 export function spacingOf(values: {
   readonly github_request_spacing_ms?: number | undefined;
   readonly github_api_url?: string | undefined;
@@ -65,9 +62,6 @@ let spaced:
   | { ms: number; write: Bottleneck.Group; notifications: Bottleneck.Group }
   | undefined;
 
-// The throttle plugin spaces writes, GraphQL requests and the writes that
-// notify someone by whole seconds, through limiters it shares across clients.
-// A setting replaces them with limiters of its own, shared the same way.
 function spacing(ms: number | undefined) {
   if (ms === undefined) return {};
   if (spaced?.ms !== ms) {
@@ -215,12 +209,7 @@ function counted(octokit: Client, key: string, guard: boolean): Client {
   return octokit;
 }
 
-/** What an installation token is minted for: `list` reads only which
- *  repositories the installation holds; `read` reaches issues and pull
- *  requests, and `write` carries only issues and their comments. The two
- *  Discussions accesses and `contents`, which reads repository files, are
- *  separate so an installation that has not yet accepted one of those
- *  permissions still mints every other token. */
+// Discussions and contents are separate so an installation that has not accepted one still mints every other token.
 export type Access =
   "list" | "read" | "write" | "discussions" | "discussions-write" | "contents";
 
@@ -239,22 +228,14 @@ const permissions = {
   contents: { contents: "read", metadata: "read" },
 } as const;
 
-/** GitHub's cap on the repositories one token can name. */
 export const namedAtMost = 500;
 
 export interface Reach {
   readonly access: Access;
-  /** Past GitHub's cap, or absent, the token reaches every repository of
-   *  the installation. */
   readonly repositoryIds?: readonly number[];
-  /** For a read token that only finds where a node sits: where GitHub
-   *  refuses to name a repository, as one taken from the installation since
-   *  it was recorded, the installation's whole reach instead. */
   readonly orWhole?: boolean;
 }
 
-/** How far apart this machine's clock and GitHub's may be before the
- *  connector stops signing rather than trust its correction. */
 export const skewAtMost = 10 * 60;
 
 export class ClockSkew extends Error {
@@ -267,9 +248,7 @@ export class ClockSkew extends Error {
 }
 
 interface Signer {
-  /** Installation tokens, kept for their hour across runs. */
   readonly cache: TokenCache;
-  /** Seconds GitHub's clock runs ahead of ours, as its answers showed. */
   skew: number;
 }
 
@@ -296,8 +275,6 @@ class TokenCache {
 
 const signers = new Map<string, Signer>();
 
-/** One per App and process, so what it learns of GitHub's clock and the
- *  tokens it mints are kept between runs. */
 function signerOf(app: App): Signer {
   const key = `${app.base} ${app.appId}`;
   let signer = signers.get(key);
@@ -308,7 +285,6 @@ function signerOf(app: App): Signer {
   return signer;
 }
 
-/** Mints under the run's own signal, from the App's shared cache. */
 function minterOf(app: App, signal: AbortSignal) {
   const signer = signerOf(app);
   return createAppAuth({
@@ -324,8 +300,6 @@ function adopt(signer: Signer, skew: number): void {
   signer.skew = skew;
 }
 
-/** Signs with what GitHub's clock is known to say; `timeDifference` is the
- *  library's own reading of it, where its hook retried a refused JWT. */
 function jwtOf(app: App, signer: () => Signer) {
   return async (appId: string | number, timeDifference?: number) => {
     if (timeDifference !== undefined) adopt(signer(), timeDifference);
@@ -338,8 +312,6 @@ function jwtOf(app: App, signer: () => Signer) {
   };
 }
 
-/** How far GitHub's clock runs ahead of ours, where it refused a JWT for
- *  its times. */
 function skewOf(error: unknown): number | undefined {
   if (!(error instanceof RequestError) || error.status !== 401) return;
   if (!/'(?:Expiration time|Issued at)' claim/.test(error.message)) return;
@@ -605,8 +577,6 @@ export async function unlessUnchanged(
   }
 }
 
-/** GraphQL's answer where some nodes are gone: the rest, and nulls for
- *  those, rather than a failure. */
 export async function query(
   octokit: Client,
   text: string,
@@ -625,13 +595,8 @@ export async function query(
   }
 }
 
-/** GraphQL's answer to a query of `nodes(ids:)`, in the order asked, with null
- *  for a node that is gone and for a node GitHub refuses the token with
- *  FORBIDDEN, as it does a private repository's Discussions node asked for by
- *  a token without the Discussions permission. A node refused, at any path
- *  under it, is named in `refused` and its data is nulled, so it is never
- *  taken for gone or read in part. A refusal that names no node, such as one
- *  for the whole query, still throws, as does any other error. */
+// FORBIDDEN for a node (a private repository's Discussions node, without the permission) is named in `refused` and nulled, never taken for gone.
+// A refusal naming no node still throws.
 export async function queryNodes(
   octokit: Client,
   text: string,

@@ -97,7 +97,6 @@ function fixture(size: number) {
       state: {
         get: (key) => structuredClone(kept.get(key)),
         checkpoint: (key, value) => {
-          // As the kit refuses it on a run a change in Marfa started.
           if (context.hints !== undefined)
             throw new Error("checkpoint requires an active full vendor read");
           kept.set(key, structuredClone(value));
@@ -467,8 +466,6 @@ it("refreshes only managed identities and their known notes from a validated lis
 
 async function readerPendingFixture(size: number) {
   const f = fixture(size);
-  // Reader lists nothing, so a run retries what is pending and works the
-  // queue, and what it reads of a document is a lookup.
   const listed = f.reader.page.bind(f.reader);
   f.reader.page = (query) =>
     query?.id

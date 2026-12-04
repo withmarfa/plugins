@@ -47,8 +47,6 @@ import { iso } from "./time.js";
 export type Context = RunContext<typeof settings>;
 type Scoped = ScopedRunContext<typeof settings>;
 
-/** Bumped when the way events are read changes, so that every calendar is
- *  read whole once more. */
 const version = 2;
 const day = 86_400_000;
 const horizonYears = 5;
@@ -56,7 +54,6 @@ const horizonYears = 5;
 interface Progress {
   token?: string;
   shape: string;
-  /** Events still to read after their calendar's sync token advances. */
   deferred?: string[];
 }
 
@@ -85,12 +82,6 @@ function linkIn(item: Item): string | undefined {
   return typeof link === "string" ? link : undefined;
 }
 
-/**
- * The account's events as Marfa holds them, by calendar, read once in a run
- * and only where a step needs every row of a calendar: a whole read, a
- * series that is gone and a calendar that leaves the list. A read since a
- * sync token that meets none of those reads no rows.
- */
 class Holdings {
   private rows: Promise<Map<string, Item[]>> | undefined;
 
@@ -115,7 +106,6 @@ class Holdings {
   }
 }
 
-/** The prefixes of the conditions a read raises. */
 export const calendarChecks = [
   "calendar-refused:",
   "calendar-unconfirmed:",
@@ -125,7 +115,6 @@ export const calendarChecks = [
   "read-only-calendar-unknown:",
 ] as const;
 
-/** Keeps the conditions of a calendar whose events this run did not read. */
 function unreachedCalendar(context: Pick<Context, "log">, id: string): void {
   context.log.unreached({
     keys: [
@@ -138,10 +127,7 @@ function unreachedCalendar(context: Pick<Context, "log">, id: string): void {
 }
 
 interface Listed {
-  /** The calendars to read: those the account owns or writes to, and the
-   *  read-only ones the connector is told to read. */
   readonly chosen: Map<string, CalendarInfo>;
-  /** Every calendar the list holds, whether read or not. */
   readonly onList: Set<string>;
 }
 
@@ -189,17 +175,11 @@ export interface Reading {
   readonly now: () => number;
 }
 
-/** What one run shares between its calendars. */
 interface Run extends Reading {
   readonly holdings: Holdings;
-  /** The calendars Marfa held rows or progress for when the run began: the
-   *  only ones an event can have moved from. */
   readonly before: ReadonlySet<string>;
-  /** Links a row was moved from during this run, so one move is not used
-   *  twice. */
   readonly claimed: Set<string>;
-  /** A row Marfa refuses is kept for a retry, and the calendar's token still
-   *  advances; the retry asks Google for the event again once it is due. */
+  // A row Marfa refuses is kept for a retry and the token still advances; the retry asks Google again once due.
   readonly retry: { retry: { mode: "refetch"; context: string } };
 }
 
@@ -225,7 +205,6 @@ async function save(
   }
 }
 
-/** The link a retry record names, from its link or its `source_id`. */
 function refusedLink(record: PendingInbound): string {
   const { link, sourceId } = record.identity;
   if (link !== undefined) return link;
@@ -233,14 +212,12 @@ function refusedLink(record: PendingInbound): string {
   return at === -1 ? sourceId : sourceId.slice(at + 1);
 }
 
-/** Reads the account's calendars and their events into Marfa. */
 export async function readCalendars(reading: Reading): Promise<void> {
   const { context, api, access } = reading;
   const { log } = context;
   const listed = await api.calendars();
   const { chosen, onList } = selection(listed.items, reading.named, context);
   if (!access.has(eventsScope)) {
-    // Without the events permission only the calendars themselves are read.
     log.unreached({
       prefixes: calendarChecks.filter(
         (one) => one !== "read-only-calendar-unknown:",
@@ -334,7 +311,6 @@ export async function readCalendars(reading: Reading): Promise<void> {
   }
 }
 
-/** Archives a calendar the connector no longer reads, with its events. */
 async function leave(run: Run, id: string): Promise<void> {
   const { context } = run;
   const scoped = context.forScope(`calendar:${id}`, run.retry);
@@ -344,7 +320,6 @@ async function leave(run: Run, id: string): Promise<void> {
       return link === undefined ? [] : [link];
     }),
   );
-  // A row kept for a retry settles with the archive.
   for (const { record } of scoped.refusals.pending()) {
     if (record.identity.type === eventType) links.add(refusedLink(record));
   }
@@ -372,7 +347,6 @@ function shapeOf(context: Context, calendar: CalendarInfo): string {
 
 interface Plan {
   readonly entries: Entry[];
-  /** The event id of each entry, by its link. */
   readonly ids: Map<string, string>;
   readonly archive: Set<string>;
   readonly skipped: string[];
@@ -415,8 +389,6 @@ async function syncCalendar(
     ),
   );
   const gone = new Set<string>();
-  // The listing and these individual reads can advance independently.
-  // A single lookup answers every reason for checking an unlisted event.
   const deferred = new Set(kept?.deferred);
   const lookups = new Set(deferred);
   if (whole) {
@@ -509,7 +481,6 @@ async function syncCalendar(
   });
 }
 
-/** The active rows Marfa holds under these links, by link. */
 async function rowsOf(
   scoped: Scoped,
   links: readonly string[],
@@ -526,8 +497,6 @@ async function rowsOf(
   );
 }
 
-/** Whether a row Marfa holds or held under one of these links, in any state,
- *  was a series. */
 async function maybeSeries(
   scoped: Scoped,
   links: readonly string[],
@@ -546,13 +515,6 @@ function recurrenceOf(row: Item | undefined): string[] {
     : [];
 }
 
-/**
- * The events of a calendar whose rows a write from Marfa still settles: an
- * event it is making, which it links to its row, or deletes once the row is
- * trashed or purged, and an occurrence a changed occurrence made in Marfa
- * changes, which Google holds as it was, cancelled or not, until the change
- * lands. The read leaves their rows alone until then.
- */
 function waitingOn(context: Context, calendarId: string): Set<string> {
   const ids = new Set<string>();
   for (const intent of context.pendingOutbound()) {
@@ -563,7 +525,6 @@ function waitingOn(context: Context, calendarId: string): Set<string> {
   return ids;
 }
 
-/** The cancelled occurrences of the series `id` among Google's events. */
 function cancellationsOf(items: readonly Json[], id: string): Cancellation[] {
   return items.flatMap((raw) => {
     const event = eventOf(raw);
@@ -620,7 +581,6 @@ async function planEvents(
 
   for (const event of byId.values()) {
     if (waiting.has(event.id)) {
-      // Its series still takes Google's word on the occurrence.
       if (event.recurringEventId !== undefined) {
         add(
           event.status === "cancelled" ? cancelled : restored,
@@ -696,9 +656,7 @@ async function planEvents(
     const seen = cancelled.get(id) ?? [];
     let all: Cancellation[] = seen;
     if (run.context.hints !== undefined) {
-      // The row may hold the edit this run is to send, so no cancellation is
-      // carried over from it: Google is asked for those of every year, once
-      // for the calendar, and a whole read has seen them already.
+      // The row may hold the edit this run sends, so no cancellation is carried over from it: Google is asked for those of every year, once per calendar.
       if (!whole) {
         inventory ??= await api.inventory(calendar.id);
         all = [...seen, ...cancellationsOf(inventory, id)];
@@ -736,10 +694,7 @@ async function planEvents(
   }
   for (const event of others) push(event);
   for (const id of dropped) plan.archive.add(linkOf(calendar.id, id));
-  // A series that is gone takes its changed occurrences with it. Google's
-  // cancellation carries no rule, so the row says which was a series, in
-  // whatever state the person left it, or the retry of a series Marfa
-  // refused, which has none. A purged row no longer says, so it may have been.
+  // A series that is gone takes its changed occurrences with it. Google's cancellation carries no rule, so the row says which was a series, in any state, or a purged row may have been.
   const droppedLinks = [...dropped].map((id) => linkOf(calendar.id, id));
   const refused = new Set(
     scoped.refusals.pending().map(({ record }) => refusedLink(record)),
@@ -759,12 +714,6 @@ async function planEvents(
   return plan;
 }
 
-/**
- * Marks each new entry that Google moved from another calendar with the link
- * it was known by there, so the row keeps its identity: Marfa holds a row for
- * the same event id on a calendar read before this run, and Google no longer
- * has the event there. A calendar that refuses the question is not a move.
- */
 async function withMoves(
   run: Run,
   scoped: Scoped,

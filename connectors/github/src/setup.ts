@@ -21,8 +21,7 @@ export interface SetupEnv {
   readonly github_app_name?: string | undefined;
 }
 
-/** The App's name unless the setup names another; GitHub holds each
- *  name once, so a second person's setup names its own. */
+// GitHub holds each App name once.
 export const defaultName = "Marfa";
 
 interface Conversion {
@@ -33,7 +32,6 @@ interface Conversion {
   webhook_secret: string | null;
 }
 
-/** The webhook events the connector reads; installations come unasked. */
 export const events = [
   "issues",
   "issue_comment",
@@ -49,8 +47,6 @@ export const events = [
   "status",
 ];
 
-/** The public address's own path, a prefix the instance sits behind, kept
- *  before the endpoint's. */
 export function hookUrl(publicUrl: string, path: string): string {
   const address = new URL(publicUrl);
   address.pathname = `${address.pathname.replace(/\/+$/, "")}${path}`;
@@ -75,7 +71,6 @@ export function readOnly(value: string | undefined, kind?: string): boolean {
   if (value === "true") return true;
   const kinds = value.split(",").map((one) => one.trim());
   const unknown = kinds.filter((one) => !kindsOf.includes(one));
-  // Only the whole-value check refuses; `carries` asks per kind before the settings are checked.
   if (kind === undefined && unknown.length > 0)
     throw new Error(
       `github_read_only holds an unknown kind (${unknown.join(", ")}); use true, false, or a comma-separated list of ${kindsOf.join(", ")}`,
@@ -90,7 +85,6 @@ export function manifest(options: {
   callback: string;
   hook: string;
   active: boolean;
-  /** Whether issues and their comments are read only. */
   readOnly: boolean;
   discussionsReadOnly: boolean;
 }): Record<string, unknown> {
@@ -271,7 +265,7 @@ export async function setUp<E extends SettingsDeclaration>(
   try {
     local.onward(install);
   } catch {
-    // The browser is told setup is done; the address is logged below.
+    // The address is logged below.
   }
   log.info(
     `GitHub made the App ${conversion.slug}; install it on the repositories to sync at ${install}`,

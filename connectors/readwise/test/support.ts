@@ -31,8 +31,6 @@ export async function fixture(
     await marfa.stop();
     await vendor.close();
   });
-  // One document saved in Reader, with one highlight, as both the export and
-  // Reader list it, and one book only the export knows.
   vendor.sources.push(
     {
       user_book_id: 1,

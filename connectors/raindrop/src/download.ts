@@ -9,19 +9,14 @@ import {
   RefusedAddress,
 } from "@withmarfa/connector/network";
 
-/** The wait for a storage host's answer to begin. */
 const headerMs = 30_000;
-/** How long a body may go without a byte before it is given up. */
 const idleMs = 60_000;
 const maxRedirects = 3;
 
-/** The file is larger than the limit, by what the host declared or by what
- *  it sent. */
 export class TooLarge extends Error {
   override name = "TooLarge";
 }
 
-/** The storage host refused the address, as an expired signature is. */
 export class StorageRefused extends Error {
   override name = "StorageRefused";
   constructor(readonly status: number) {
@@ -29,8 +24,7 @@ export class StorageRefused extends Error {
   }
 }
 
-/** The storage host did not answer as a file is fetched. The message holds
- *  no address, which is signed. */
+// The message holds no address, which is signed.
 export class StorageFailed extends Error {
   override name = "StorageFailed";
 }
@@ -38,13 +32,6 @@ export class StorageFailed extends Error {
 const local = (url: URL): boolean =>
   ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 
-/**
- * The address to fetch a file from, or `undefined` for one it must not be
- * fetched from: not an address, with credentials, not https (http only
- * between two addresses on this machine, which a test's stand-in is), or a
- * private network's literal address. `api` is the address the API is
- * reached at.
- */
 export function acceptable(link: string, api: string): URL | undefined {
   let url: URL;
   let base: URL;
@@ -65,7 +52,6 @@ export function acceptable(link: string, api: string): URL | undefined {
 
 export interface Fetched {
   readonly body: ReadableStream<Uint8Array>;
-  /** The `Content-Type` the host sent, without parameters, if any. */
   readonly type: string | undefined;
 }
 
@@ -75,7 +61,6 @@ export interface DownloadOptions {
   readonly signal: AbortSignal;
   readonly headerMs?: number;
   readonly idleMs?: number;
-  /** Told why a body ended with an error, once the caller has it. */
   readonly onError?: (error: Error) => void;
 }
 
@@ -100,13 +85,6 @@ function get(
   });
 }
 
-/**
- * Starts the fetch of a file from `link`, which is not Raindrop's and gets
- * no token. It follows a few redirects, each checked as the link is, and
- * connects to each https host only where its name resolves to no private or
- * local address. The body is a stream that ends with an error once it holds
- * more than `max` bytes, or goes `idleMs` without one.
- */
 export async function download(
   link: string,
   options: DownloadOptions,
@@ -120,7 +98,6 @@ export async function download(
     }, options.headerMs ?? headerMs);
     let response: IncomingMessage;
     try {
-      // Plain http reaches only this machine, for a test's stand-in.
       const lookup =
         at.protocol === "https:"
           ? guardHost(hostOf(at), false, hop)
@@ -164,10 +141,6 @@ export async function download(
   }
 }
 
-/**
- * The body of an answer that is a file, ended with an error as `download`'s
- * is. A declared length over the limit is refused before a byte is read.
- */
 export async function received(
   response: Response,
   options: DownloadOptions,
@@ -200,8 +173,6 @@ async function kept(
   };
 }
 
-/** The media type of a `Content-Type` value, lowercase and without its
- *  parameters, or `undefined` for one that is not a type. */
 export function typeOf(value: string | null): string | undefined {
   const type = value?.split(";")[0]?.trim().toLowerCase();
   return type !== undefined &&
@@ -210,8 +181,6 @@ export function typeOf(value: string | null): string | undefined {
     : undefined;
 }
 
-/** `body` as it is read, ended with an error past `max` bytes or after
- *  `idle` milliseconds without any. */
 export function limited(
   body: ReadableStream<Uint8Array>,
   max: number,

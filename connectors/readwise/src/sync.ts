@@ -23,12 +23,7 @@ import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
 
 type Context = RunContext<typeof settings> & ReadContext & ReaderContext;
 
-/**
- * Reads the export, then, with Reader on, Reader's documents. Reader reads
- * even when the export fails, since the two answer from separate APIs, and
- * the first failure is the run's. `fromReader` gains the source ID of each
- * export entry from Reader, whose row Reader takes over.
- */
+// Reader reads even when the export fails, since the two answer from separate APIs; the first failure is the run's.
 export async function sync(
   context: Context,
   fromReader?: Set<string>,
@@ -52,10 +47,6 @@ export async function sync(
   if (rows !== undefined) await thumbnailPass(context, rows);
 }
 
-/**
- * A thumbnail that cannot be made leaves the source without one and is no
- * condition: the source is what it was.
- */
 async function thumbnailPass(
   context: Context,
   rows: SourceRows,
@@ -81,11 +72,6 @@ async function thumbnailPass(
   }
 }
 
-/**
- * A scope refused its progress because the kit holds every entry of a type
- * for a create whose answer was lost: say that, and how it settles, in place
- * of the kit's reason.
- */
 function explained(context: Context, held: Held, error: unknown): unknown {
   if (
     !held.unlinkedCreate ||
@@ -107,8 +93,6 @@ async function read(
     await exportSync(context, { held });
     return;
   }
-  // Pictures are a kind of their own, which ships off: with it off none is
-  // listed, fetched or saved.
   const pictures =
     context.written(readerPictureType.id).length > 0
       ? pictureListing(context.forScope("reader-pictures").state)

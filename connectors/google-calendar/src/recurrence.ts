@@ -1,7 +1,5 @@
 import { compact, wallClockToInstant } from "./time.js";
 
-/** One occurrence of a series that is not held: a moment for a timed series,
- *  a calendar date for an all-day one. */
 export type Cancellation =
   | { readonly kind: "instant"; readonly ms: number }
   | { readonly kind: "day"; readonly day: string };
@@ -10,9 +8,6 @@ const line = /^EXDATE((?:;[^:;]*)*):(.*)$/is;
 const dateOnly = /^(\d{4})(\d{2})(\d{2})$/;
 const dateTime = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/;
 
-/** The occurrences a recurrence's `EXDATE` lines already remove, read as
- *  Marfa reads them: an instant as it is, a zoneless time in the series'
- *  zone, and a date as that day. A line that cannot be read removes none. */
 export function removed(
   lines: readonly string[],
   zone: string,
@@ -72,14 +67,8 @@ export function removed(
   return { instants, days };
 }
 
-/**
- * Google's own `EXDATE` lines are kept as they came, and the occurrences it
- * cancelled by name, which a series does not list, follow in one line of
- * their own: an `EXDATE` in UTC for a timed series, since an instant is exact
- * across a clock change, and `EXDATE;VALUE=DATE` for an all-day one. Nothing
- * Google's lines already remove is added again, and the added dates are in
- * order, so the same cancellations always give the same lines.
- */
+// Google's own `EXDATE` lines are kept as they came; the occurrences it cancelled by name follow in one line of their own,
+// in UTC for a timed series (an instant is exact across a clock change) and `EXDATE;VALUE=DATE` for an all-day one, in order.
 export function withCancellations(
   lines: readonly string[],
   cancelled: readonly Cancellation[],
@@ -114,11 +103,6 @@ export function withCancellations(
   return [...lines, ...added];
 }
 
-/**
- * What a series' recurrence removes beyond Google's own lines, which this
- * connector added earlier, so a cancellation outside the window a later read
- * asks Google about is not lost when the lines are made again.
- */
 export function carried(
   before: readonly string[],
   own: readonly string[],
@@ -139,10 +123,6 @@ export function carried(
 
 const idSuffix = /_(\d{8}T\d{6}Z|\d{8})$/;
 
-/**
- * The occurrence a cancelled or restored instance stands for: its original
- * start where Google states it, else the moment its id ends with.
- */
 export function cancellationOf(event: {
   readonly id: string;
   readonly originalStartTime:
@@ -187,7 +167,6 @@ export function cancellationOf(event: {
   };
 }
 
-/** The key a cancellation is compared and deduplicated by. */
 export function keyOf(one: Cancellation): string {
   return one.kind === "instant" ? `t${String(one.ms)}` : `d${one.day}`;
 }

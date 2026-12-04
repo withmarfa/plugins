@@ -256,7 +256,6 @@ describe("a personal access token", () => {
       repo: "tracker",
     });
     expect(seen).toContain(personalToken);
-    // The repository was reachable without an installation token.
     expect(
       github.asked.find((one) => one.path === "/repos/someone/tracker")?.status,
     ).toBe(200);
@@ -382,7 +381,6 @@ describe("a personal access token", () => {
 });
 
 describe("the spacing between writes", () => {
-  // A write the stub refuses still passes through the throttle first.
   async function between(spacingMs: number | undefined): Promise<number> {
     const arrived: number[] = [];
     github.onAsked = () => arrived.push(Date.now());

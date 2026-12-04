@@ -114,7 +114,6 @@ function saved(): Saved {
   if (state?.notifications === undefined) throw new Error("No saved progress");
   return state.notifications;
 }
-/** Moves the saved moments back, as time passing would. */
 function age(seconds: number, field: "polled" | "checked"): void {
   const progress = saved();
   progress[field] = new Date(
@@ -232,8 +231,7 @@ describe("notifications", () => {
       number: issue.number,
     });
     const onlyIssues = await counted();
-    // The witness: each thread of another kind makes the listing read that
-    // kind's rows, and only that kind's.
+    // The witness: each thread of another kind makes the listing read only that kind's rows.
     github.notifications.add(repo, {
       type: "PullRequest",
       title: pr.title,
@@ -267,7 +265,6 @@ describe("notifications", () => {
     expect(links(thread.id, "about").sort()).toEqual(
       [issue.node, other.node].sort(),
     );
-    // The thread changes, and a day on it is read whole again.
     github.notifications.change(thread, { unread: false });
     await ok();
     age(25 * 60 * 60, "checked");
@@ -296,7 +293,6 @@ describe("notifications", () => {
     expect(links(thread.id, "about")).toEqual([]);
     const issue = github.addIssue(repo, { title: "Not synced yet" });
     expect(issue.number).toBe(1);
-    // The listing is unchanged, so it is not read and nothing is connected.
     await ok();
     expect(listings().map((one) => one.status)).toEqual([200, 304]);
     expect(row(issue.node).type).toBe("github.issue");
@@ -401,7 +397,6 @@ describe("notifications", () => {
     await ok();
     const versions = marfa.rows.map((one) => one.version);
     const edgeIds = marfa.edges.map((one) => one.id);
-    // A day on, the listing is read whole again whatever it last said.
     age(25 * 60 * 60, "checked");
     await ok();
     expect(listings().map((one) => one.status)).toEqual([200, 200]);
@@ -500,7 +495,6 @@ describe("notifications", () => {
           "notifications",
         );
       expect(JSON.stringify(conditions())).not.toContain(token);
-      // The other kinds went on, and the thread already held was kept.
       expect(row(issue.node).properties["title"]).toBe("Renamed on GitHub");
       expect(
         marfa.rows.filter((one) => one.type === "github.issue"),
@@ -580,14 +574,12 @@ describe("notifications", () => {
     expect(held().map((one) => one.properties["github_id"])).toEqual([
       inside.id,
     ]);
-    // Nothing changed on GitHub, yet the wider setting reads what it left out.
     await ok({ github_repositories: "someone/*, stranger/public" });
     expect(
       held()
         .map((one) => one.properties["github_id"])
         .sort(),
     ).toEqual([inside.id, outside.id, elsewhere.id].sort());
-    // Narrowed again, what was read is left as it is, not archived.
     await ok({ github_repositories: "someone/tracker" });
     expect(held().every((one) => one.state === "active")).toBe(true);
     expect(held()).toHaveLength(3);
@@ -632,22 +624,18 @@ describe("notifications", () => {
       number: 2,
     });
     await ok();
-    // A 304 says nothing about what is missing.
     await ok();
     expect(listings().map((one) => one.status)).toEqual([200, 304]);
     expect(row(gone.id).state).toBe("active");
     github.notifications.remove(gone);
     await ok();
-    // One listing without it is no proof: it may have been skipped.
     expect(row(gone.id).state).toBe("active");
     expect(saved().missing).toEqual([gone.id]);
-    // While a thread is missing, the next listing is read whole, 304 or not.
     await ok();
     expect(listings().map((one) => one.status)).toEqual([200, 304, 200, 200]);
     expect(row(gone.id).state).toBe("archived");
     expect(row(kept.id).state).toBe("active");
     expect(saved().missing).toEqual([]);
-    // It comes back as the same row when GitHub lists it again.
     github.notifications.threads.push(gone);
     github.notifications.change(gone, { unread: true });
     await ok();
@@ -711,7 +699,6 @@ describe("notifications", () => {
     expect(row(moved.id).state).toBe("active");
     expect(row(moved.id).properties["unread"]).toBe(true);
     expect(saved().missing).toEqual([moved.id]);
-    // The next listing is whole and finds it: it is no longer missing.
     await ok();
     expect(row(moved.id).state).toBe("active");
     expect(row(moved.id).properties["unread"]).toBe(false);
@@ -760,7 +747,6 @@ describe("notifications", () => {
     const repo = github.addRepository("someone/tracker");
     github.addIssue(repo);
     github.notifications.add(repo, { type: "Issue", title: "T", number: 1 });
-    // The first time Marfa is asked for rows after GitHub's listing was read.
     const before = listings().length;
     let armed = false;
     marfa.beforeAnswer = (request) => {
