@@ -410,6 +410,7 @@ export class ReaderIdentities {
     const held = previous.filter(matching);
     if (held.length === 0) this.bridge.aliases[key] = [...previous, value];
     else if (value.observed !== undefined) {
+      // Parent and status are observations, not identity: a later walk replaces old evidence, and disagreeing observations in one walk stay a conflict.
       const current = held.filter((alias) => alias.observed === value.observed);
       const retained = previous.filter((alias) => !matching(alias));
       this.bridge.aliases[key] = [

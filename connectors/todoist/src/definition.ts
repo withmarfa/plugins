@@ -205,6 +205,7 @@ export function connector() {
       );
       state.set("account", account);
       if (named !== undefined) state.set("timezone", named);
+      // Todoist sends the user with a delta only when it changed.
       if (answer.user !== undefined) state.set("lang", langOf(answer.user));
       // A run a change started, with the state lost, archives only what it was
       // handed: the next scheduled run syncs in full again.
@@ -347,6 +348,7 @@ function unanswered(
 /** Well inside Todoist's 1000 requests in 15 minutes. */
 const asksPerRun = 200;
 const writtenEvery = 50;
+// Well inside what the instance keeps as a connector's state.
 const heldAtMost = 2000;
 
 interface Unheard {

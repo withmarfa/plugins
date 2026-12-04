@@ -36,6 +36,7 @@ export const pictureKind: Kind = {
 export const maxPicturesPerEntry = 20;
 export const maxPicturesPerRun = 100;
 export const maxBytesPerRun = 200 * 1024 * 1024;
+// A fetch that has begun may take up to 30 seconds more.
 export const maxPassMs = 10 * 60 * 1000;
 export const maxAttempts = 3;
 export const maxAddressLength = 2048;
@@ -236,6 +237,7 @@ export function wrote(
   }
 }
 
+// A write of an entry clears what it leaves out, so each entry carries what its row holds. The thumbnail goes only to an entry whose image is the address it was made from.
 export function carrying(
   entries: readonly Entry[],
   kept: ReadonlyMap<string, Kept>,
@@ -320,6 +322,7 @@ export async function savePictures(
     ).length;
   }
 
+  // The kit brings back the pictures this connector archived when the entry is written again, and leaves the ones a person or anything else archived.
   const revival: string[] = [];
   let limit: string | undefined;
   let bytes = 0;
@@ -360,6 +363,7 @@ export async function savePictures(
       } else open.push(address);
     }
 
+    // A picture removed in Marfa is not saved again for this entry, and one already held is not fetched again.
     const ids = new Map(open.map((a) => [a, pictureId(entry.id, a)]));
     const missing = [...ids.values()].filter((id) => !pictures.has(id));
     const purged = new Set(

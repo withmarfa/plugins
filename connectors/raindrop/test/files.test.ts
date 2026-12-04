@@ -223,6 +223,7 @@ describe("a permanent copy", () => {
     expect(copyOf(one._id)).toBeUndefined();
     const first = w.raindrop.storageRequests.length;
     await ok();
+    // Not yet due.
     expect(w.raindrop.storageRequests).toHaveLength(first);
     w.harness.clock.advance(31 * 60 * 1000);
     await ok();
@@ -426,6 +427,7 @@ describe("copies and files Marfa already holds", () => {
         .filter((one) => /"(copy|file):\d|files:/.test(one));
     expect(writes(0, marfa).length).toBeGreaterThan(0);
     expect(writes(marfa)).toEqual([]);
+    // The 30 bookmarks alone are written again, and no copy or file.
     expect(w.harness.lastRun().summary).toMatch(/unchanged 30,/);
   });
 });

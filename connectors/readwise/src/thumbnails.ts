@@ -18,6 +18,7 @@ import { sourceType } from "./types.js";
 export const thumbnailField = "thumbnail";
 
 export const maxThumbnailsPerRun = 50;
+// A fetch that has begun may take up to 30 seconds more.
 export const maxThumbnailMs = 5 * 60 * 1000;
 
 type Context = Pick<RunContext<SettingsDeclaration>, "derive" | "signal">;
@@ -70,7 +71,7 @@ export async function heldSources(
   return rows;
 }
 
-// A write clears what it leaves out, so a row has the image and thumbnail its entry carried.
+// A write clears what it leaves out, so a row has the image and thumbnail its entry carried. A row in the bin stays there; one archived is restored by a write of its entry.
 function wrote(rows: SourceRows, written: readonly Entry[]): void {
   for (const entry of written) {
     const canonical = entry.properties["canonical_key"];
@@ -166,6 +167,7 @@ export async function makeThumbnails(
   if (typeof options.cursor === "string") result.cursor = options.cursor;
   const seen = new Set<string>();
   let attempted = 0;
+  // Each row is held under two keys.
   const byId = new Map<string, SourceRow>();
   for (const row of options.rows.values()) byId.set(row.id, row);
   // Each run starts after the source the last one ended on, so sources behind many refused still have their turn.
@@ -175,6 +177,7 @@ export async function makeThumbnails(
     const { image, thumbnail } = row;
     if (heldThumbnail(image, thumbnail) !== undefined) continue;
     seen.add(id);
+    // A refusal is kept for a source in the bin or archived too, which brings no new look when it comes back.
     if (thumbnailRefused(id, image, refusals, now)) {
       result.refused += 1;
       continue;

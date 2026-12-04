@@ -350,7 +350,7 @@ function statusOf(item: Item): string {
   );
 }
 
-// Anything but an authorised exact word is confirmed: a create and a cancelled event coming back still say so.
+// Anything but an authorized exact word is confirmed: a create and a cancelled event coming back still say so.
 function sentStatus(item: Item, changed: ReadonlySet<string>): string {
   return changed.has("status") ? statusOf(item) : "confirmed";
 }
@@ -870,6 +870,7 @@ async function insertOnce(
       : undefined,
     token,
   });
+  // Before changing the request, find out whether the previous attempt landed.
   let found =
     status !== making.body["status"] || making.patch !== undefined
       ? await session.api.event(calendarId, eventId)
@@ -1024,6 +1025,7 @@ async function update(
   );
   let plan: SeriesPlan | undefined;
   if (rulesChanged(change, event)) {
+    // Decided before anything is sent, so a declined change sends nothing.
     plan = await checkedPlan(item, event, parts, zone, from, session);
     if (plan.lines !== undefined) fields["recurrence"] = plan.lines;
     cancelled = plan.cancelled;
@@ -1394,6 +1396,7 @@ async function remade(
         return splitAgain(change, parts, calendar, session, context, writing);
       }
       if (!isGone(error)) throw error;
+      // The id is gone for good, so the event is made anew under the row's.
       await make(
         change,
         makingFor(item, calendar, change.changed),
@@ -1510,6 +1513,7 @@ async function splitAgain(
 }
 
 // Google's id for the later part of a split series: the first part's id, `_R` and when the split begins.
+// An id given at a create takes no `_`, so no event this connector makes has one.
 const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 
 // Narrow on purpose: a 400 for any other event is a refusal, since making it anew would drop what Google holds of it.

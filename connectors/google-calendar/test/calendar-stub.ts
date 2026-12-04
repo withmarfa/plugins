@@ -28,8 +28,10 @@ interface Failure {
 export class CalendarStub {
   readonly calls: Call[] = [];
   calendars: Json[] = [];
+  // On the account's list, though one listing leaves them out.
   unlisted: Json[] = [];
   pageSize = 2500;
+  // Google may answer a `GET` for a cancelled event as cancelled, or `410`.
   getsCancelled = false;
   private readonly stores = new Map<string, Map<string, Stored>>();
   private readonly expired = new Map<string, number>();
@@ -146,6 +148,7 @@ export class CalendarStub {
     });
   }
 
+  // Time passes in Google, so the next change is later than one made in Marfa meanwhile.
   advance(seconds: number): void {
     this.clock += seconds;
   }
@@ -162,10 +165,12 @@ export class CalendarStub {
     });
   }
 
+  // As Google forgets a deletion old enough that no token reaches it.
   forget(calendar: string, id: string): void {
     this.store(calendar).delete(id);
   }
 
+  // A token given before now is no longer held.
   expire(calendar: string): void {
     this.expired.set(calendar, this.clock);
     this.clock += 1;
@@ -379,6 +384,7 @@ export class CalendarStub {
     return event === undefined ? undefined : { event, version: 0 };
   }
 
+  // Google makes up an occurrence from its series, which holds no instance until it is changed.
   private virtual(store: Map<string, Stored>, id: string): Json | undefined {
     const at = id.lastIndexOf("_");
     if (at <= 0) return undefined;
@@ -528,6 +534,7 @@ function refusal(
   ];
 }
 
+// As Google takes a patch: a nested object is merged, an array replaces, `null` clears.
 function merged(held: Json, patch: Json): Json {
   const out: Json = { ...held };
   for (const [key, value] of Object.entries(patch)) {

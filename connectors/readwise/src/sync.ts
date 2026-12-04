@@ -47,6 +47,7 @@ export async function sync(
   if (rows !== undefined) await thumbnailPass(context, rows);
 }
 
+// A thumbnail that cannot be made leaves the source as it was and is no condition.
 async function thumbnailPass(
   context: Context,
   rows: SourceRows,

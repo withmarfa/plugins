@@ -13,13 +13,13 @@ import { getFeed } from "./fetch.js";
 
 export const maxFeedEntries = 5000;
 
-// Parsing holds an object per element, so their count, more than the bytes, sets the memory a feed takes.
+// Parsing holds an object per element, so their count, more than the bytes, sets the memory a feed takes; the largest real feeds hold about 200,000.
 export const maxFeedElements = 300_000;
 
-// Parsing holds an object per attribute too, and a feed of few elements can carry millions of them.
+// Parsing holds an object per attribute too, and a feed of few elements can carry millions of them; the largest real feeds hold well under a third of this.
 export const maxFeedAttributes = 1_000_000;
 
-// What a read may hand back, serialized. A value every entry repeats, such as the feed's title, counts once per entry.
+// What a read may hand back, serialized: about three times the largest real feed checked. A value every entry repeats, such as the feed's title, counts once per entry.
 export const maxResultChars = 32 * 1024 * 1024;
 
 export class TooManyEntries extends Error {
@@ -480,7 +480,7 @@ interface Counted {
   caption: string | undefined;
 }
 
-// The first picture whose address is an http or https link once resolved against the entry's base.
+// The first picture whose address is an http or https link once resolved against the entry's base: one relative to the fetch path, where a private feed may carry its token, is passed over.
 function countedPicture(
   reading: Reading | undefined,
   base: Base,
@@ -544,6 +544,7 @@ function thumbnailOf(media: Media | undefined, base: Base): string | undefined {
 // Raise it when a change to how `body` is rendered should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
 export const renderVersion = 1;
 
+// Added up over a feed's conversions, so a feed of many large entries is held to a share of the time its parse may take. Once spent, an entry with markup is not written this run and the next run reads the feed again.
 export const conversionBudgetMs = 12_000;
 
 interface Converting {
@@ -556,6 +557,7 @@ interface Converted {
   readonly failure: "refused" | "late" | undefined;
 }
 
+// Links and pictures resolve against the entry's base, so one relative to the fetch path, where a private feed may carry its token, is left out.
 function markdownOf(
   markup: string | undefined,
   base: Base,
@@ -642,6 +644,7 @@ interface Counts {
   late: number;
 }
 
+// Marfa's default cap on a string property: a longer one is refused, and the entry with it.
 export const maxFieldLength = 100_000;
 
 export interface Read {

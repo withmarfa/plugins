@@ -580,6 +580,7 @@ describe("a first read", () => {
       { email: "b@example.com", response: "tentative" },
       { name: "Typo" },
     ]);
+    // The guests keep what attendees has no place for.
     expect(properties["guests"]).toMatchObject([
       { email: "a@example.com" },
       { name: "Room only", resource: true },
@@ -922,6 +923,7 @@ describe("a later run", () => {
     };
     const held = kept.state.calendars[me];
     expect(held).toBeDefined();
+    // The shape the version before this one stored for this calendar.
     if (held !== undefined) held.shape = "cc2307c264e49b2c";
     calendar.calls.length = 0;
 

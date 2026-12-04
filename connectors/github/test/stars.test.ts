@@ -187,6 +187,7 @@ describe("starred repositories", () => {
   });
 
   it("only unmarks a repository another process syncs, and archives only a row nothing syncs", async () => {
+    // Process B syncs the organization with its own token and reads no stars; process A reads the person's stars, each on a key of the source.
     const other = "github_pat_withmarfa_12345678";
     const synced = github.addRepository("org/x", { private: false });
     const issue = github.addIssue(synced);
@@ -489,6 +490,7 @@ describe("starred repositories", () => {
     await sync();
     expect(repositoryRow(gone).state).toBe("active");
 
+    // The failed listing broke the run of complete ones, so this is the first miss again, and the next is the second.
     github.starsFailAt = undefined;
     await sync();
     expect(repositoryRow(gone).state).toBe("active");
@@ -848,6 +850,7 @@ describe("stars read with the notifications token", () => {
     await sync();
     expect(repositoryRow(secretOnly).properties["starred"]).toBe(true);
     expect(repositoryRow(secretSynced).properties["starred"]).toBe(true);
+    // The person's rows now come from the App, which still reaches one of them; the other is a star and nothing else.
     secretOnly.installation = 99;
 
     for (let at = 0; at < 4; at += 1) await syncWithClassic();

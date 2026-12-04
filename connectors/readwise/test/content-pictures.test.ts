@@ -45,6 +45,7 @@ const job = (id: string, revision = "r1"): ContentJob => ({
 const pictureKey = (id: string, address: string) =>
   `${key(id)}:content:${pictureResourceId(address)}`;
 
+// A connection a run names lands only when the run ends.
 function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
   const rows = new Map<string, Item>();
   const landed = new Map<string, string[]>();
@@ -434,6 +435,7 @@ describe("Reader pictures on other websites", () => {
     ).toBe("accounted");
     expect(contentQueue(m.checkpoint("reader"))).toEqual([]);
     expect(m.fetch).toHaveBeenCalledTimes(4);
+    // Once the run's limit is reached, no document waiting for pictures is asked for.
     expect(m.reader.calls - calls).toBeLessThanOrEqual(3);
   });
 

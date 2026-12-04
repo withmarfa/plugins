@@ -13,7 +13,7 @@ import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
 const fetchTimeoutMs = 60_000;
 
-// Applied to the bytes on the wire and to the decompressed bytes, so a compressed bomb stops where a plain body would.
+// Applied to the bytes on the wire and to the decompressed bytes, so a compressed bomb stops where a plain body would. Large podcast feeds run to about 20 MiB.
 export const maxFeedBytes = 24 * 1024 * 1024;
 
 export const maxRedirects = 5;
@@ -155,6 +155,7 @@ export interface Answer {
 const redirects = new Set([301, 302, 303, 307, 308]);
 const permanent = new Set([301, 308]);
 
+// Follows redirects by hand so every hop, the first included, is checked against the private hosts; the credentials a listed address carries go to its own origin alone.
 export async function getFeed(
   configured: string,
   headers: Readonly<Record<string, string>>,

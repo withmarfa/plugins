@@ -37,6 +37,7 @@ export interface TodoistProject {
 
 export interface SyncAnswer {
   sync_token: string;
+  // Todoist may answer a delta with every active task, deletions left out.
   full_sync?: boolean;
   items: TodoistItem[];
   projects?: TodoistProject[];
@@ -272,6 +273,7 @@ export async function user(
   return ((await response.json()) as SyncAnswer).user;
 }
 
+// Todoist takes a window of up to three months on its completed tasks; twelve weeks fits inside any three months.
 const completedWindowMs = 84 * 86_400_000;
 
 export async function completed(

@@ -23,6 +23,7 @@ const dayNames: ReadonlyMap<string, number> = new Map([
   ["saturday", 6],
 ]);
 
+// Applied to whitespace already one space wide, so no alternative repeats and each position costs a constant.
 const dayBreak = / ?, ?| and | ?& ?/;
 
 interface Wall {
@@ -131,6 +132,7 @@ export function recurrenceRules(
   if (wall === undefined || utc === undefined || !steady(at, zone)) {
     return undefined;
   }
+  // One space between words, so every later pattern sees single spaces.
   let words = due.string.trim().toLowerCase().split(/\s+/).join(" ");
   const atIndex = words.lastIndexOf(" at ");
   if (atIndex >= 0) {

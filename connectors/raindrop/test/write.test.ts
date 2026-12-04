@@ -125,6 +125,7 @@ describe("a bookmark made in Marfa", () => {
     expect(made?.title).toBe("Parsed https://example.org/b");
     await ok();
     await ok();
+    // Made with them, so no tag write follows and nothing moves in Marfa.
     expect(sent("PUT", /^raindrops?\//)).toEqual([]);
     expect([...(w.marfa.tags.get(row.id) ?? [])].sort()).toEqual([
       "favorite",
@@ -155,6 +156,7 @@ describe("a create whose answer was lost", () => {
     expect(w.marfa.byId(row.id).properties["raindrop_id"]).toBeUndefined();
     await ok();
     expect(sent("POST", "raindrop")).toHaveLength(1);
+    // Once to read what was there before the create, once to look for it.
     expect(sent("POST", "import/url/exists")).toHaveLength(2);
     expect(w.raindrop.bookmarks.size).toBe(1);
     const [made] = [...w.raindrop.bookmarks.values()];
@@ -167,6 +169,7 @@ describe("a create whose answer was lost", () => {
     ).toHaveLength(1);
   });
 
+  // Sets Raindrop's clock so the next thing it makes is stamped `skew` from Marfa's clock.
   function skewed(skew: number): void {
     const now = w.harness.clock.now().getTime();
     // The stub moves its clock a minute on before each thing it makes.
@@ -232,6 +235,7 @@ describe("a create whose answer was lost", () => {
     expect(w.raindrop.bookmarks.size).toBe(0);
     w.harness.clock.advance(120_000);
     await ok();
+    // Each send reads what is there before it, and nothing looks for what the refused one made.
     expect(sent("POST", "import/url/exists")).toHaveLength(2);
     expect(sent("GET", /^raindrop\//)).toHaveLength(0);
     expect(sent("POST", "raindrop")).toHaveLength(2);
@@ -270,6 +274,7 @@ describe("a create whose answer was lost", () => {
       title: "Kept",
     });
     await run();
+    // The read before sending again fails, so nothing is sent.
     w.raindrop.refuse(/^POST import\/url\/exists$/, 503);
     w.harness.clock.advance(120_000);
     await run();
@@ -349,6 +354,7 @@ describe("an edit made in Marfa", () => {
   it("applies tags to Raindrop's own list and sends the favorite as important", async () => {
     const one = w.raindrop.bookmark("One", { tags: ["a", "b"] });
     await ok();
+    // Raindrop gains a tag Marfa has not read yet.
     w.raindrop.bookmarks.get(one._id)?.tags.push("d");
     const row = bookmarkRow(one._id);
     w.marfa.setTags(row.id, ["b", "c", "favorite"]);
@@ -639,6 +645,7 @@ describe("a large batch of deletes", () => {
     expect(await run()).not.toBe(0);
     expect(problems()["deletes-held"]).toContain("24 by trash");
     const trashes = confirmation();
+    // The same purges, now deleting for good, are another batch.
     expect(
       await run({
         raindrop_confirm_deletes: trashes,

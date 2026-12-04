@@ -3,6 +3,7 @@
 const rss = (channel) =>
   `<?xml version="1.0"?><rss version="2.0"><channel>${channel}</channel></rss>`;
 
+// Few elements, each with thousands of attributes: under the element and entry counts, far over the attribute count.
 export function heavyDocument() {
   const attributes = Array.from({ length: 4000 }, (_, at) => `a${at}="v"`).join(
     " ",
@@ -13,6 +14,7 @@ export function heavyDocument() {
   );
 }
 
+// A channel title under the field cap, which every one of thousands of small entries carries.
 export function sharedDocument() {
   const items = Array.from(
     { length: 4000 },

@@ -39,6 +39,7 @@ interface Plan {
   id: string;
   body: ReaderBody;
   updates: ReaderBody;
+  // Whether the create made the document, so a trash or purge that overtakes the rest claims it; one Reader held before is the person's.
   made?: boolean;
 }
 interface Settlement {
@@ -261,6 +262,7 @@ function validateBaseline(
   )
     throw new Refused("invalid saved Reader create baseline");
 }
+// No filtered or partial listing can prove a deletion cascade or a new identity.
 export async function completeInventory(
   reader: ReaderReader,
   context?: Pick<Context, "waitUntil">,
@@ -392,6 +394,7 @@ function answer(
   // Reader does not hold, so the answer says Reader holds the other one and
   // the kit does not send it again while Marfa keeps it.
   if (change.favorite !== undefined) result.entry.favorite = !change.favorite;
+  // The answer is what the row holds, so it carries the thumbnail the row holds while the picture is the one it was made from.
   const held = change.item.properties;
   const picture = result.entry.properties["image_url"];
   const thumbnail =
@@ -409,6 +412,7 @@ function answer(
   );
   return result.entry;
 }
+// One tag at a time, so a tag only Reader holds stays; undefined when Reader already holds the result.
 function tagsAfter(
   row: ReaderDocument,
   change: Change,
@@ -528,6 +532,7 @@ async function madeBy(
     );
   return matches[0]?.id;
 }
+// A trash or purge that overtakes a pending create never deletes at Reader: it claims what the create made. The next sync keeps the claim, so the step is acknowledged on the run after it.
 async function settle(
   held: OutboundIntent,
   client: ReaderWriteClient,
@@ -627,6 +632,7 @@ async function performChange(
         : "Reader does not own this row or its explicit create request",
     );
   if (change.kind === "purged" && !config.propagatePurge) return;
+  // A change of tags or favorite alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
   if (
     approved.get(context) === undefined &&
     change.kind === "updated" &&
@@ -662,6 +668,7 @@ async function performChange(
           }
         : { url: string(props["url"]) };
       validateBody(request, highlight ? "highlight-create" : "source-create");
+      // A row restored after its create was overtaken takes back the object it claimed, so nothing is made twice.
       const adopted =
         claimed === undefined ? undefined : await client.document(claimed);
       if (
@@ -738,6 +745,7 @@ async function performChange(
           "Reader update target is missing; it is never recreated",
         );
       if (before !== undefined) assertKind(change, before);
+      // A document already moved out of Reader's archive stays where it is.
       if (
         change.kind === "restored" &&
         before !== undefined &&
@@ -749,6 +757,7 @@ async function performChange(
           ? tagsAfter(before, change)
           : undefined;
       if (tags !== undefined) updates["tags"] = [...tags];
+      // Nothing to send. A tag or favorite change is answered with what Reader holds, so the kit does not take it for done.
       if (change.kind !== "purged" && Object.keys(updates).length === 0)
         return before !== undefined &&
           (change.tags !== undefined || change.favorite !== undefined)
@@ -809,6 +818,7 @@ async function performChange(
         );
       readerId = matches[0]?.id ?? "";
     } else readerId = await client.save(operation.body);
+    // The answer is journaled, so a trash that overtakes what follows knows which highlight the create made.
     held = await context.outbound.advance(change.item.id, held.token, {
       request: json({ ...operation, id: readerId }),
       baseline: held.baseline,
@@ -875,6 +885,7 @@ async function performChange(
         id: readerId,
         body: operation.updates,
         updates: {},
+        // Not one Reader held before, nor one found after Reader proved the earlier save never applied.
         made:
           !object(previous) &&
           Array.isArray(ids) &&

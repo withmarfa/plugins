@@ -112,6 +112,7 @@ describe("the thumbnail of an entry", () => {
       types: ["rss.entry", "rss.picture"],
       edges: ["attached-to"],
     }).start();
+    // The picture kind ships off and these tests leave it so.
     marfa.mapping.version = 1;
     feeds = createHttp((req, res) => {
       const path = new URL(req.url ?? "/", "http://feeds.test").pathname;
@@ -305,6 +306,7 @@ describe("the thumbnail of an entry", () => {
     expect(thumbnailOf("e2")).toBeUndefined();
     expect(asked.sort()).toEqual(["/bad.jpg", "/svg.svg"]);
 
+    // It is a good picture now, and the connector does not look again.
     pictures["/bad.jpg"] = { body: picture(900) };
     asked = [];
     const second = await once();
@@ -357,6 +359,7 @@ describe("the thumbnail of an entry", () => {
     expect(thumbnailOf("e2")).toBeUndefined();
     expect(entry("e1").properties["title"]).toBe("One");
 
+    // The next run leaves them to wait, even though both are good now.
     pictures["/cover.jpg"] = { body: picture(800) };
     pictures["/busy.jpg"] = { body: picture(500) };
     asked = [];
@@ -392,6 +395,7 @@ describe("the thumbnail of an entry", () => {
     const behind = paths.filter((path) => !tried.has(path));
     expect(behind).toHaveLength(3);
 
+    // Those that failed still fail; the three behind them are good.
     for (const path of behind) pictures[path] = { body: picture(400) };
     asked = [];
     const second = await once();

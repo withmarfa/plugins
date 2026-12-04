@@ -154,6 +154,7 @@ function fileEntry(
     },
   };
 }
+// Ordinary entries must carry the last attachment accounting, not clear it.
 export async function fileNotes(
   context: Pick<Context, "inspect" | "known">,
   type: string,
@@ -309,6 +310,7 @@ export interface Repository {
   name: string;
   private: boolean;
 }
+// Only stable parent identities and safe outcomes survive a signed URL's lifetime.
 export async function preserveFiles(
   context: Context,
   client: Client,

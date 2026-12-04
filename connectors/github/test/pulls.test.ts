@@ -329,6 +329,7 @@ describe("pull request reading", () => {
       expect(row(second.node).state).toBe("active");
       expect(row(first.node).properties["checks"] ?? null).toBeNull();
       expect(Object.keys(problems())).toContain("checks-unreadable");
+      // Two lists (open, then closed) ask once; the refusal turns it off.
       expect(queries()).toBe(1);
 
       github.personalChecksError = undefined;

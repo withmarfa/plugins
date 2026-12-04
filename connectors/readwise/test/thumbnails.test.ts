@@ -162,6 +162,7 @@ describe("the thumbnail pass", () => {
     );
     expect(first.derived).toEqual([]);
 
+    // The next run asks again for none of them.
     asked.length = 0;
     const second = await pass(rows, make);
     const next = await makeThumbnails(second.context, {
@@ -173,6 +174,7 @@ describe("the thumbnail pass", () => {
     expect(asked).toEqual([]);
     expect(next.refused).toBe(4);
 
+    // After the wait it asks again only for those that may pass.
     const third = await pass(rows, make);
     await makeThumbnails(third.context, {
       rows: third.sources,

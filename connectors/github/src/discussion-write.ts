@@ -85,6 +85,7 @@ function commentAnswer(context: Context, comment: DiscussionComment): Entry {
   );
 }
 
+// Where one installation refused the App Discussions, the node may be there, so the change waits.
 async function seekIn<T>(
   context: Context,
   app: App,
@@ -505,6 +506,7 @@ async function createComment(
     change.connections?.[commentsOn]?.added[0] ??
     change.placement?.[commentsOn]?.[0];
   const hostNode = thread === undefined ? undefined : text(thread, "github_id");
+  // A reply comments on its parent comment, so the discussion is the one GitHub holds that comment in.
   const discussionNode =
     thread?.type === commentType && hostNode !== undefined
       ? (await commentAt(context, app, thread, hostNode))?.comment.discussion

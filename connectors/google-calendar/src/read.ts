@@ -47,6 +47,7 @@ import { iso } from "./time.js";
 export type Context = RunContext<typeof settings>;
 type Scoped = ScopedRunContext<typeof settings>;
 
+// Bumped when the way events are read changes, so every calendar is read whole once more.
 const version = 2;
 const day = 86_400_000;
 const horizonYears = 5;
@@ -320,6 +321,7 @@ async function leave(run: Run, id: string): Promise<void> {
       return link === undefined ? [] : [link];
     }),
   );
+  // A row kept for a retry settles with the archive.
   for (const { record } of scoped.refusals.pending()) {
     if (record.identity.type === eventType) links.add(refusedLink(record));
   }
@@ -389,6 +391,8 @@ async function syncCalendar(
     ),
   );
   const gone = new Set<string>();
+  // The listing and these individual reads can advance independently.
+  // A single lookup answers every reason for checking an unlisted event.
   const deferred = new Set(kept?.deferred);
   const lookups = new Set(deferred);
   if (whole) {
@@ -581,6 +585,7 @@ async function planEvents(
 
   for (const event of byId.values()) {
     if (waiting.has(event.id)) {
+      // Its series still takes Google's word on the occurrence.
       if (event.recurringEventId !== undefined) {
         add(
           event.status === "cancelled" ? cancelled : restored,

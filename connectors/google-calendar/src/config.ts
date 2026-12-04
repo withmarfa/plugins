@@ -8,6 +8,7 @@ export const source = "google-calendar";
 export const calendarType = calendarDefinition.id;
 export const eventType = eventDefinition.id;
 
+// Orphans, so trashing a calendar in Marfa takes none of its events with it.
 export const inCalendar = "google.calendar.in-calendar";
 export const childOf = "child-of";
 
@@ -37,6 +38,7 @@ export const settings = [
   },
 ] as const satisfies SettingsDeclaration;
 
+// Fields Google holds that Marfa never changes there: they are put back where a person changes them.
 export const eventReadOnly = [
   "original_starts_at",
   "url",
@@ -56,6 +58,7 @@ export const eventReadOnly = [
 
 export const eventDerived = ["etag", "editable", "uneditable_reason"] as const;
 
+// A batch of trashes and purges is held when it would delete more than this many events of one calendar and over a quarter of what it holds.
 export const deleteLimit = 10;
 
 // Google's contacts-birthdays calendar, which is not a calendar of events a person made.

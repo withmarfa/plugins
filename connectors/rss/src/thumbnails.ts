@@ -12,6 +12,7 @@ import { privateHostsFor, type Kept } from "./pictures.js";
 import rssEntry from "./rss.entry.json" with { type: "json" };
 
 export const maxThumbnailsPerRun = 50;
+// A fetch that has begun may take up to 30 seconds more.
 export const maxThumbnailMs = 5 * 60 * 1000;
 
 type Context = Pick<RunContext<SettingsDeclaration>, "derive" | "signal">;
@@ -50,6 +51,7 @@ export async function makeThumbnails(
     if (held === undefined || image === undefined) continue;
     if (heldThumbnail(image, held.thumbnail) !== undefined) continue;
     seen.add(id);
+    // A refusal is kept for an entry in the bin or archived too, which brings no new look when it comes back.
     if (thumbnailRefused(id, image, refusals, now)) {
       result.refused += 1;
       continue;

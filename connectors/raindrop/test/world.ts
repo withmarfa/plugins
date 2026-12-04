@@ -20,6 +20,7 @@ export const types = [
   "raindrop.copy",
   "raindrop.file",
 ];
+// The instance edge types the connector writes: its `child-of` is the shipped `parent-of` read from the child.
 export const edges = [
   "in-collection",
   "parent-of",
@@ -99,6 +100,7 @@ export async function world(options: WorldOptions = {}): Promise<World> {
   ): Promise<number> => {
     const built = connector({
       now: () => harness.clock.now(),
+      // The pacer counts its waits on the harness's clock.
       clock: {
         now: () => harness.clock.now().getTime(),
         wall: () => harness.clock.now().getTime(),

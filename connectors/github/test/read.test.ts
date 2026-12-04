@@ -121,6 +121,7 @@ function forgetPrivate(): void {
     Reflect.deleteProperty(one, "private");
 }
 
+// GitHub's hour is spent by the first repository's read, though the installation's repositories were listed before it.
 function spendAtRead(): void {
   github.onAsked = (one) => {
     if (one.path.startsWith("/repos/")) github.exhaust("core");
@@ -231,6 +232,7 @@ describe("a first sync", () => {
         if (one.path !== "/repos/someone/second/issues") return;
         reported = github.asked.indexOf(one);
       }
+      // From the second repository's listing on, each request is counted and its answer says `left`.
       github.budget("core").remaining = left + 1;
     };
     const output = await ok();
@@ -288,6 +290,7 @@ describe("a first sync", () => {
       const empty = github.addRepository("someone/empty");
       github.addIssue(first);
       github.addIssue(second);
+      // The first GraphQL request is counted, so its answer says `left`.
       github.budget("graphql").remaining = left + 1;
       const output = await ok();
       const queries = github.asked.filter(
@@ -706,6 +709,7 @@ describe("a run after", () => {
     expect(listings.length).toBeGreaterThan(0);
     expect(listings.every((one) => one.status === 304)).toBe(true);
     expect(listings.length).toBeGreaterThan(1);
+    // A 304 to an authorized request spends none of the hour's budget.
     expect(new Set(listings.map((one) => one.remaining)).size).toBe(1);
     expect(
       github.asked.slice(asked).some((one) => one.path === "/graphql"),

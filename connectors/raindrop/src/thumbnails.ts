@@ -10,7 +10,9 @@ import {
 } from "@withmarfa/connector/thumbnails";
 
 const pool = 4;
+// So a first read of a large library shares its time with the rest of the run.
 export const coversPerRun = 500;
+// Failures that may pass, from one host, before it is left alone this run.
 const hostFailures = 3;
 
 export interface Cover {

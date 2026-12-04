@@ -507,6 +507,7 @@ describe("with Reader on", () => {
     marfa.purge("primary:highlight:21");
     await once();
     expect(vendor.writes).toEqual([]);
+    // The export mirrors its own rows, so it puts the title back, and it refuses no change, since none is ever offered to Reader.
     expect(
       Object.keys(marfa.problems.get("readwise") ?? {}).map(
         (key) => key.split(":")[0],

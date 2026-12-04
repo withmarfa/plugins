@@ -34,12 +34,15 @@ import { pack, unpack } from "./seen.js";
 // Written after the metadata, so a file that will not load never holds back the read's progress.
 export const filesScope = "files";
 
+// So the request budget is shared with the next read; the queue holds the rest.
 export const maxLoadsPerRun = 40;
 export const maxBytesPerRun = 1024 ** 3;
 export const maxJobsPerRun = 200;
+// Past it the next sweep finds the rest.
 export const maxQueued = 5000;
 const maxRetries = 500;
 
+// A job past this asks Raindrop for its bookmark when it comes.
 const keptDescriptions = 2000;
 const halfHour = 30 * 60 * 1000;
 const day = 24 * 60 * 60 * 1000;
@@ -90,6 +93,7 @@ const megabytes = (bytes: number): string =>
 const keyOf = (kind: Kind, id: number): string =>
   kind === "copy" ? copyKey(String(id)) : fileKey(String(id));
 
+// Times are compared as instants, since Marfa may write one another way.
 function same(held: unknown, written: unknown): boolean {
   if (held === written) return true;
   return (
@@ -113,6 +117,7 @@ const none: FileSource = {
   load: () => Promise.reject(new Error("not loaded")),
 };
 
+// Every request for bytes is made inside the entry's `load`, so the kit asks for it only where the bytes changed, and a kind turned off asks for nothing.
 export class Files {
   private readonly queues: Record<Kind, Set<number>>;
   private retries: Map<string, Retry>;
@@ -240,6 +245,7 @@ export class Files {
       const plan = this.plan(item, scope.log);
       for (const kind of ["copy", "file"] as const) {
         if (plan[kind]) wanted[kind].push(item);
+        // Raindrop no longer offers it; what Marfa holds stays.
         else if (this.queues[kind].delete(item._id)) this.dirty = true;
       }
     }
@@ -303,7 +309,7 @@ export class Files {
     log.unreached({ prefixes: [copyLargePrefix, fileLargePrefix] });
   }
 
-  // A scope whose entry could not be loaded does not advance, so one that failed never holds back the next.
+  // A scope whose entry could not be loaded does not advance, so one that failed never holds back the next. The state that says what is done is saved by the next scope that advances, or by the last, which holds no row.
   async process(
     open: (name: string) => FilesScope,
     checkpoint: (
@@ -329,6 +335,7 @@ export class Files {
       .slice(0, maxJobsPerRun);
     const last = open(filesScope);
     this.log = last.log;
+    // The read saved what it queued.
     this.dirty = false;
     for (const { kind, id } of due) {
       if (meter.loads >= maxLoadsPerRun || meter.bytes >= maxBytesPerRun) break;

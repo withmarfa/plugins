@@ -73,6 +73,7 @@ function whyNot(error: unknown, reading: string): string {
     : `GitHub answered ${String(code)}`;
 }
 
+// A row another process syncs, and one no run has said of, is only ever unmarked.
 function starOnly(row: Item | undefined): boolean {
   return row?.properties["synced"] === false;
 }
@@ -111,6 +112,7 @@ export class Stars {
     private readonly holds: boolean,
   ) {}
 
+  // Repositories a run saw private, which a token that lists public stars only cannot say are unstarred.
   private readonly shielded = new Set<string>();
 
   // Held rows are read only to carry marks no listing gave; a run without a token carries none.

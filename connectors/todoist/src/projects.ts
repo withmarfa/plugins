@@ -53,6 +53,7 @@ export async function followProjects(
         if (prior.has(project.id)) gone.add(project.id);
       } else now.add(project.id);
     }
+    // A task of a project the delta did not name and the run does not hold is in one the account joined or made without a record here.
     const strays = answer.items.some(
       (item) =>
         item.is_deleted !== true &&

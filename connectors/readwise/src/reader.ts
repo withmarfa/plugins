@@ -279,6 +279,7 @@ function mapped(
   enrichment: ReaderEnrichment,
 ): ReaderMapping {
   const canonical = readerIdentity(account, kind, row.id);
+  // Export-only fields survive Reader refreshes; Reader's own fields are replaced below.
   const old = enrichment.properties ?? {};
   const kept = Object.fromEntries(
     Object.entries(old).filter(
@@ -441,6 +442,7 @@ export function mapReaderHighlight(
   return mapped(account, row, "highlight", enrichment);
 }
 
+// Both connectors fingerprint the same content work, independent of fetch options.
 export function readerContentRevision(
   document: ReaderDocument,
   notes: readonly ReaderDocument[] = [],

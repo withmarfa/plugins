@@ -480,6 +480,7 @@ async function commentIsGone(octokit: Client, id: string): Promise<boolean> {
   );
 }
 
+// GraphQL answers NOT_FOUND alike for a gone comment and one the App may not touch: gone only where the comment no longer reads in a repository that still does.
 export async function deleteComment(
   octokit: Client,
   id: string,

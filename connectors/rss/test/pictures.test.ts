@@ -464,6 +464,7 @@ describe("the pictures an entry points to", () => {
     }));
     const result = await once();
     expect(result.code).toBe(0);
+    // Each entry's first picture is asked for once more, for its thumbnail.
     expect(asked).toHaveLength(maxPicturesPerRun + entries);
     const saved = marfa.rows.filter((row) => row.type === "rss.picture");
     expect(saved).toHaveLength(maxPicturesPerRun);
@@ -704,6 +705,7 @@ describe("the pictures an entry points to", () => {
     pictures["/b.png"] = { body: png(2) };
     asked = [];
     expect((await once()).code).toBe(0);
+    // The stopped run kept no mark of the entry's thumbnail, so it is asked for again before the picture.
     expect(asked).toEqual(["/a.png", "/b.png"]);
     expect(rows()).toHaveLength(2);
     expect(filesOf("e1")).toHaveLength(2);
@@ -765,6 +767,7 @@ describe("the pictures an entry points to", () => {
       [at("/gone.png")]: "bad_status",
     });
 
+    // It is there now, and the connector does not look until the text changes.
     pictures["/gone.png"] = { body: png(1) };
     asked = [];
     expect((await once()).code).toBe(0);
@@ -836,6 +839,7 @@ describe("the pictures an entry points to", () => {
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
+    // The server says to slow down when the connector reads its pictures.
     marfa.refuseWhere(
       "GET /items",
       (request) => request.query.get("type") === "rss.picture",
@@ -844,6 +848,7 @@ describe("the pictures an entry points to", () => {
     );
     asked = [];
     const refused = await once();
+    // The feeds are not failed, the new entry is written, and no picture is fetched or changed; the new entry's thumbnail is the one ask.
     expect(refused.code).toBe(0);
     expect(refused.output).toContain(
       "the pictures could not be saved this run",
@@ -908,6 +913,7 @@ describe("the pictures an entry points to", () => {
     expect(manifest("e2").not_kept).toEqual({
       [at("/b.png")]: "private_address",
     });
+    // The first feed's thumbnail and picture; the second feed's host is not one it may fetch from, so nothing of it is asked for.
     expect(asked).toEqual(["/a.png", "/a.png"]);
   });
 });

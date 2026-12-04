@@ -58,6 +58,7 @@ import { everywhere, unsettle } from "./unsettled.js";
 
 export type Context = WatchContext<SettingsDeclaration>;
 
+// A try's time asked early by as far as the connector lets GitHub's clock be from ours, and a little more.
 export const margin = (skewAtMost + 5 * 60) * 1000;
 
 function wanted(value: unknown): {
@@ -244,6 +245,7 @@ export function linkRefused(error: unknown): never {
   throw error;
 }
 
+// One that left the installation but is kept for its clean-up is not among them: the App can no longer reach it.
 export function allKept(context: Context): Record<string, Kept> {
   const value = context.state.get("repositories");
   return typeof value === "object" && value !== null
@@ -270,6 +272,7 @@ function paused(node: string, kept: Kept): Unreachable {
   );
 }
 
+// Reads only. Where no id is recorded yet, or GitHub refuses to name one, it reaches the whole installation: it only finds where a node sits, and `placeIn` refuses anything the connector does not sync.
 export function looker(
   context: Context,
   app: App,
@@ -293,6 +296,7 @@ export function looker(
   );
 }
 
+// Names by id only the repositories it touches that are synced and not paused, so a stale or refused repository holds up only the writes that touch it.
 function writer(
   context: Context,
   app: App,
@@ -354,6 +358,7 @@ export function placeIn(
   };
 }
 
+// A node an installation cannot see answers nothing; one that refuses the App is passed over.
 export async function seek<T>(
   context: Context,
   app: App,
@@ -376,6 +381,7 @@ export async function seek<T>(
   return undefined;
 }
 
+// Resolved by the agreed node id wherever GitHub says it sits, so a renamed or transferred repository, or a reused name, cannot misroute a write.
 async function issueAt(
   context: Context,
   app: App,
@@ -510,6 +516,7 @@ export async function goneOrWaits(
       { scope: `${kind}-off:${node}` },
     );
   }
+  // Settled, unlike a refusal: the App can no longer find the target, which is no fault of the change.
   context.log.condition(
     `target-gone:${item.id}`,
     `GitHub no longer shows what ${item.id} is linked to in any repository the connector syncs, so the change to it is not sent`,
@@ -537,6 +544,7 @@ function none(): Related {
   return { added: new Map(), removed: new Map() };
 }
 
+// Includes the relations this carry made, whatever a lagging read says.
 async function answerIssue(
   context: Context,
   octokit: Client,
@@ -834,8 +842,10 @@ async function carryIssue(
     if (named !== undefined) patch["assignees"] = named;
   }
   const binned = change.kind === "trashed" || change.kind === "purged";
+  // A restore is its own transition: it may reopen from the row's status even when that did not change in this run.
   const fromBin = change.kind === "restored" && change.was === "trashed";
   const state = wanted(item.properties["status"]);
+  // A close reason is copied only when status itself is still to send; coming back from the bin still reopens a row whose status is open.
   if (
     change.changed.has("status") ||
     (fromBin &&
@@ -849,6 +859,7 @@ async function carryIssue(
       (state.state === "closed" && reason !== state.state_reason);
     if (moving) Object.assign(patch, state);
   }
+  // A trash only closes an open issue, as not planned: GitHub keeps it.
   if (binned && issue.open) {
     Object.assign(patch, { state: "closed", state_reason: "not_planned" });
   }

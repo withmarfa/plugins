@@ -37,6 +37,7 @@ export type Context = Pick<
   RunContext<SettingsDeclaration>,
   "known" | "signal" | "log"
 > & {
+  // Without it, no picture is proven attached to its document, so none is listed as kept.
   linked?: RunContext<SettingsDeclaration>["linked"];
   inspect(
     type: string,
@@ -145,6 +146,7 @@ export async function fileEvidence(
   };
   for (let offset = 0; offset < files.length; offset += 100) {
     const keys = files.slice(offset, offset + 100).map((file) => file.sourceId);
+    // The files hold pictures saved as files before the kind existed; a kind that is off is not read.
     const types = options.pictures
       ? [readerFileType.id, readerPictureType.id]
       : [readerFileType.id];
@@ -361,6 +363,7 @@ async function preserve(
     sourceId: parent.source_id ?? job.canonical,
     properties: enrichment,
   });
+  // Each picture address is looked for whatever the setting, so a manifest either connector writes lists a picture Marfa holds as kept.
   const whole = contentPlan(job.canonical, row, mapped.textFiles, {
     pictures: true,
   });
@@ -369,6 +372,7 @@ async function preserve(
     agreements: true,
     pictures: fetching,
   });
+  // With nothing held and nothing to fetch, the plan is the one made without pictures, so the manifest does not change.
   const plan =
     fetching ||
     whole.files.some(

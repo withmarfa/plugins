@@ -30,6 +30,7 @@ type Context = Pick<
 >;
 
 export interface FilesEntry {
+  // As owner/name, lowercase, since GitHub's names ignore case.
   readonly repository: string;
   readonly paths: readonly string[];
 }
@@ -74,6 +75,7 @@ export function filesOf(value: string | undefined): FilesEntry[] {
   }));
 }
 
+// A body this long is not a note, and the instance caps a request well above it.
 export const sizeAtMost = 512 * 1024;
 
 const generic = new Set(["readme", "index", "skill", "agents", "claude"]);
@@ -202,6 +204,7 @@ export interface Synced {
 export interface FilesRun {
   readonly synced: ReadonlyMap<string, Synced>;
   readonly paused: ReadonlySet<string>;
+  // Without every listing answering, a repository missing from it may still be there.
   readonly complete: boolean;
   readonly reached: (...keys: string[]) => void;
   readonly waiting: (name: string) => void;
@@ -321,6 +324,7 @@ async function syncRepositoryFiles(
         size: typeof one.size === "number" ? one.size : 0,
       });
   }
+  // A path the tree does not hold is missing, unless a cut tree left it out.
   const roots = paths.filter((path) => trees.has(path) || blobs.has(path));
   const missing = truncated
     ? []
@@ -352,6 +356,7 @@ async function syncRepositoryFiles(
     new Map([...byPath].filter(([, row]) => row.state === "active"));
   const heldFiles = active(everyFile);
   const heldDirectories = active(everyDirectory);
+  // A skipped file keeps its row, so the directory holding it stays too.
   const included = new Set<string>();
   for (const path of [
     ...chosen.keys(),
@@ -373,6 +378,7 @@ async function syncRepositoryFiles(
     `${base}/tree/${encoded(branch)}/${encoded(path)}`;
   const kept = (path: string) =>
     roots.some((root) => within(path, root)) && !truncated;
+  // A file in neither the tree's choice nor its skipped list is gone.
   const vanished = [...heldFiles.keys()].filter(
     (path) => kept(path) && !chosen.has(path) && !skippedPaths.has(path),
   );
@@ -381,6 +387,7 @@ async function syncRepositoryFiles(
       path,
       sha: heldFiles.get(path)?.properties["blob_sha"],
     })),
+    // A path with a row in any state takes its own row back, not another's.
     [...chosen.values()].filter((blob) => !everyFile.has(blob.path)),
   );
   const directoryMoves = pairDirectoryMoves(
@@ -393,6 +400,7 @@ async function syncRepositoryFiles(
   for (const blob of chosen.values()) {
     const row = everyFile.get(blob.path);
     const url = fileUrl(blob.path);
+    // A row in the bin takes no entry, so its blob is not read.
     if (
       row?.state === "trashed" ||
       (row?.state === "active" &&
@@ -422,6 +430,7 @@ async function syncRepositoryFiles(
       }
     } catch (error) {
       if (context.signal.aborted || rateLimited(error)) throw error;
+      // Read again next run, so nothing is archived while it is unread.
       complete = false;
       skip(
         blob.path,
@@ -532,6 +541,7 @@ async function syncRepositoryFiles(
     : undefined;
 }
 
+// Where several share contents, they pair in path order.
 function pairMoves(
   vanished: readonly { path: string; sha: unknown }[],
   arrived: readonly Blob[],

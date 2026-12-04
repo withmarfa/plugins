@@ -192,6 +192,7 @@ describe("tags and favorites of rows Reader manages", () => {
 
   it("sends nothing for a tag Reader already holds", async () => {
     const { marfa, vendor, once } = await managed();
+    // Reader added the tag itself, as Marfa was adding it.
     const document = vendor.documents.get("hi-1");
     if (document !== undefined)
       document.tags = {

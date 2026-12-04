@@ -103,6 +103,7 @@ describe("Reader GET transport", () => {
     await expect(limited.document("missing")).rejects.toMatchObject({
       until: "1970-01-01T00:01:00.000Z",
     });
+    // The pause holds the token's next request, which is never sent.
     await expect(limited.document("missing")).rejects.toBeInstanceOf(
       RateLimited,
     );

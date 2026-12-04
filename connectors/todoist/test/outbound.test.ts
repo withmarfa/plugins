@@ -51,6 +51,7 @@ beforeEach(async () => {
 afterEach(async () => {
   const sent = todoist.commands();
   for (const command of sent) expect(command.uuid).toMatch(uuidShape);
+  // Args are left out: a create replayed after a failed run carries the row as it is by then.
   const what = (c: (typeof sent)[number]): string =>
     JSON.stringify([c.type, c.temp_id, c.args["id"]]);
   const byUuid = new Map(sent.map((c) => [c.uuid, what(c)]));
@@ -2231,6 +2232,7 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-work",
       content: "Task a, filed",
     });
+    // The edit is settled by now, so the change that remains is the move alone, tried once more; the refusal then stands.
     await landed();
     await landed();
     expect(todoist.commands("item_move")).toHaveLength(2);

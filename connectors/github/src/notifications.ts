@@ -38,6 +38,7 @@ const checkEvery = 24 * 60 * 60 * 1000;
 /** GitHub's page size for this listing is at most 50. */
 const perPage = 50;
 
+// No listing GitHub keeps is this long; a `Link` that never ends is.
 const pagesAtMost = 2000;
 
 // A listing sorted by its last change moves while paged and can skip a live thread, so a thread is archived only once the next listing lacks it too.
@@ -303,6 +304,7 @@ export async function readNotifications(
   reached(...conditionKeys);
   const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
   const checked = kept === undefined ? NaN : Date.parse(kept.checked);
+  // A thread missing from the last listing is confirmed or cleared by the next one, so while any is, the listing is read whole.
   const since =
     kept?.modified !== undefined &&
     kept.key === key &&

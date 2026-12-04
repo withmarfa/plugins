@@ -14,6 +14,7 @@ const timeoutMs = 30_000;
 export interface RaindropUser {
   _id: number;
   fullName?: string;
+  // Permanent copies need a Pro account.
   pro?: boolean;
   groups?: { title?: string; collections?: number[] }[];
 }
@@ -135,6 +136,7 @@ export class RaindropClient {
   }
 
   // A 401, or a 403 on the account, is the token refused, which stops the run; a 403 on anything else is that one thing refused.
+  // `whole` limits the whole answer, body included, to the time; otherwise only the wait for the answer's headers, for a body that is a file.
   private async send(
     url: URL,
     accept: string,
@@ -272,6 +274,7 @@ export class RaindropClient {
       : (itemOf(answer, path) as unknown as RaindropBookmark);
   }
 
+  // Moves a bookmark to Trash, or deletes one already there for good.
   async deleteBookmark(id: string): Promise<boolean> {
     const answer = await this.write(
       "DELETE",
@@ -280,6 +283,7 @@ export class RaindropClient {
     return answer !== undefined;
   }
 
+  // Nested collections' bookmarks are left out.
   async moveAll(from: number, to: number): Promise<number> {
     if (!Number.isSafeInteger(from) || from <= 0) {
       throw new Error(`${String(from)} is not a collection of the account`);
@@ -338,6 +342,7 @@ export class RaindropClient {
       : (itemOf(answer, path) as unknown as RaindropCollection);
   }
 
+  // Deletes the collections nested in it too.
   async deleteCollection(id: string): Promise<boolean> {
     const answer = await this.write(
       "DELETE",

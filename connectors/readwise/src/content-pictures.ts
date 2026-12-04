@@ -36,6 +36,7 @@ import type { ReaderReader } from "./reader-client.js";
 
 export const maxPicturesPerRun = 100;
 export const maxPictureBytesPerRun = 200 * 1024 * 1024;
+// A fetch that has begun may take up to 30 seconds more.
 export const maxPicturePassMs = 10 * 60 * 1000;
 export const maxPictureAttempts = 3;
 export const maxPictureJobs = 256;
@@ -94,6 +95,7 @@ interface PictureJob {
   canonical: string;
   type: string;
   attempts?: Record<string, number>;
+  // Listed as kept only once Marfa shows the pictures attached.
   saved?: true;
   failures?: number;
   due?: number;
@@ -102,6 +104,7 @@ interface PictureState {
   on: boolean;
   queue: PictureJob[];
   refused: Record<string, string>;
+  // The last canonical key handed to the queue while documents kept before the kind was on, or left when the queue was full, are gone over again.
   backfill?: string;
 }
 const pictureKeyOf = (address: string): string => digest(address).slice(0, 24);
@@ -221,6 +224,7 @@ export async function admitPictures(
   if (changed) await savePictureState(state, saved);
 }
 
+// Records the kind as off, so turning it on again goes over the documents kept meanwhile.
 export async function pausePictures(state: CheckpointState): Promise<void> {
   if (state.get(stateKey) === undefined) return;
   let saved: PictureState;
@@ -501,6 +505,7 @@ async function picturesOf(
   return { job: undefined, read: true, left: 0 };
 }
 
+// Only while it is still the accounted manifest of that revision, and only when its bytes change.
 async function rewrite(
   context: PictureContext,
   job: PictureJob,

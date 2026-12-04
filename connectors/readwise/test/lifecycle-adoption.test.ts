@@ -209,6 +209,7 @@ it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
       const active = loneHolder
         ? undefined
         : structuredClone(server.row("sample:highlight:42"));
+      // A refused highlight leaves every highlight's agreement as it was.
       const highlightAgreements = () =>
         [...server.agreements]
           .filter(([id]) => server.byId(id).type === highlightType.id)

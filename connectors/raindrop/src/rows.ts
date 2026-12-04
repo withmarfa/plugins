@@ -187,6 +187,7 @@ export function nameOf(bookmark: RaindropBookmark): string {
   return text(bookmark.title) ?? text(bookmark.link) ?? "a bookmark";
 }
 
+// The bytes change when Raindrop makes the copy again, or when its size does.
 export function copyBytesKey(bookmark: RaindropBookmark): string {
   return `${bookmark.cache?.created ?? ""}:${String(bookmark.cache?.size ?? "")}`;
 }

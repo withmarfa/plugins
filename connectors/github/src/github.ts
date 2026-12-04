@@ -62,6 +62,8 @@ let spaced:
   | { ms: number; write: Bottleneck.Group; notifications: Bottleneck.Group }
   | undefined;
 
+// The throttle plugin spaces writes, GraphQL requests and writes that notify someone by whole seconds, through limiters shared across clients.
+// A setting replaces them with limiters of its own, shared the same way.
 function spacing(ms: number | undefined) {
   if (ms === undefined) return {};
   if (spaced?.ms !== ms) {
@@ -228,6 +230,7 @@ const permissions = {
   contents: { contents: "read", metadata: "read" },
 } as const;
 
+// GitHub's cap on the repositories one token can name.
 export const namedAtMost = 500;
 
 export interface Reach {
@@ -300,6 +303,7 @@ function adopt(signer: Signer, skew: number): void {
   signer.skew = skew;
 }
 
+// `timeDifference` is the library's own reading of GitHub's clock, where its hook retried a refused JWT.
 function jwtOf(app: App, signer: () => Signer) {
   return async (appId: string | number, timeDifference?: number) => {
     if (timeDifference !== undefined) adopt(signer(), timeDifference);
@@ -577,6 +581,7 @@ export async function unlessUnchanged(
   }
 }
 
+// Where some nodes are gone, GraphQL answers the rest and nulls for those, not a failure.
 export async function query(
   octokit: Client,
   text: string,

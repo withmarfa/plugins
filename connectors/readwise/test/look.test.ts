@@ -112,6 +112,7 @@ it("sends an edit made in Marfa within a look, which succeeds and keeps no read 
   await looked(() => {
     before = progress();
     requests = vendor.requests.length;
+    // Something new in Reader, so a saved listing would differ.
     vendor.documents.set("doc-2", {
       id: "doc-2",
       category: "article",

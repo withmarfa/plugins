@@ -161,6 +161,7 @@ beforeEach(async () => {
         res.writeHead(body).end();
         return;
       }
+      // A full sync lists the Inbox, where every task here is, unless an answer names its own projects; a delta names none that changed.
       const whole = syncToken === "*" || body.full_sync === true;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(

@@ -29,6 +29,7 @@ type Context = Pick<
   "linked" | "known" | "log"
 >;
 
+// How long GitHub may take to record a transfer on the new issue's timeline: an issue Marfa has no row for, changed within it and made earlier, with no transfer on its timeline, waits for the next run.
 export const transferWindow = 2 * 60 * 1000;
 
 export interface Address {
@@ -104,6 +105,7 @@ export async function askIssue(
   }
 }
 
+// A transfer changes the issue lately though it was made well before; an edit to an old issue does too.
 function mayBeMoving(issue: Issue, now: number): boolean {
   const changed = Date.parse(issue.updatedAt);
   const made = Date.parse(issue.createdAt);
@@ -116,6 +118,7 @@ function mayBeMoving(issue: Issue, now: number): boolean {
 }
 
 // An issue held a full window since `firstSeen` is released, so a busy issue cannot wait for ever.
+// Title and text are not used: either may have been edited on one side only.
 export async function movedFrom(
   context: Context,
   octokit: Client,
@@ -244,6 +247,7 @@ export function withMoves(
   });
 }
 
+// The copies keep author, time and text, so those find each one. A row edited in Marfa is found by author and time only once every exact match is made, so the order of the copies does not matter.
 export async function withMovedComments(
   context: Context,
   entries: readonly Entry[],
@@ -267,6 +271,7 @@ export async function withMovedComments(
       type: issueType,
       id: issue,
     });
+    // A row already under a copy's own node is that copy's.
     for (const row of rows) {
       const link = linkOf(row);
       if (link !== undefined && own.has(link)) copied.set(link, row);
@@ -366,6 +371,7 @@ export async function withMovedComments(
   });
 }
 
+// The copies of a transfer keep the old times, so no listing of what changed since names them.
 export async function commentsOf(
   octokit: Client,
   issue: Issue,

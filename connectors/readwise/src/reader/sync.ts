@@ -635,6 +635,7 @@ export async function sync(
       if (row?.state === "active" && scoped) {
         try {
           const answer = await get(idFromKey(config.account, key));
+          // An answer means the item survives: it is out of scope, never a confirmed deletion.
           if (answer === undefined) current.confirmed.push(key);
         } catch (error) {
           contain(error, key);
@@ -863,6 +864,7 @@ export async function sync(
       "Reader listing has more pages; the next run resumes its saved cursor",
     );
   };
+  // Reads each Reader document the kit named, so the kit can send what changed over what Reader holds. It saves no progress: the kit refuses it, and the scheduled run lists Reader whole.
   const lookup = async (): Promise<void> => {
     // Reading a highlight's export identity needs the export client, which
     // only the scheduled run's preparation hands over, and that saves.
@@ -894,6 +896,7 @@ export async function sync(
       return;
     }
     await list();
+    // Picture work has its own queue and limits, after the listing and content work.
     if (pictures)
       await drainPictures(context, reader, pictureScope.state, {
         account: config.account,

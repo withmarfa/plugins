@@ -1547,6 +1547,7 @@ describe("feeds as they are found in the wild", () => {
     expect(property(entries[0], "body")).toBe(
       "Manuals are long.\n\n![A manual](https://blog.example.org/media/manual.jpg)\n\nRead the [post](https://blog.example.org/manual).",
     );
+    // A tracking pixel is not the entry's image, and an xhtml content is kept as the body.
     expect(property(entries[1], "image_url")).toBeUndefined();
     expect(property(entries[1], "body")).toContain("*xhtml*");
     expect(property(entries[1], "author")).toBe("Guest Writer");
@@ -1602,8 +1603,11 @@ describe("feeds as they are found in the wild", () => {
       "https://news.example.org/videos/abc123?at_medium=RSS&at_campaign=rss",
     );
     expect(entries.map((entry) => property(entry, "image_url"))).toEqual([
+      // The thumbnail, where nothing else gives a picture.
       "https://img.example.org/standard/240/abc123.jpg",
+      // The content picture, before the thumbnail.
       "https://img.example.org/inline/def456.jpg",
+      // The first thumbnail is a pixel, so the second.
       "https://img.example.org/standard/240/ghi789.jpg",
     ]);
     expect(property(entries[1], "author")).toBe("Staff Reporter");
@@ -1906,6 +1910,7 @@ describe("fetching a feed", () => {
     }
   });
 
+  // A fresh process, so its high-water marks start clean.
   async function measured(document: string): Promise<{
     outcome: string;
     rssMiB: number;

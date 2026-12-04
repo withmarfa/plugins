@@ -4,6 +4,7 @@ const key = "unsettled";
 
 export const everywhere = "*";
 
+// A repository where a create GitHub may have made waits to be found by its mark is not read this run, so what it made is never read in as a row of its own.
 export function unsettle(state: State, node: string): void {
   const held = state.get(key);
   const nodes = Array.isArray(held)

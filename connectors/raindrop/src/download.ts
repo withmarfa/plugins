@@ -32,6 +32,7 @@ export class StorageFailed extends Error {
 const local = (url: URL): boolean =>
   ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 
+// Not https is refused, except between two addresses on this machine, which a test's stand-in is.
 export function acceptable(link: string, api: string): URL | undefined {
   let url: URL;
   let base: URL;
@@ -98,6 +99,7 @@ export async function download(
     }, options.headerMs ?? headerMs);
     let response: IncomingMessage;
     try {
+      // Plain http reaches only this machine, for a test's stand-in.
       const lookup =
         at.protocol === "https:"
           ? guardHost(hostOf(at), false, hop)

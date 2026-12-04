@@ -73,7 +73,7 @@ export interface TaskArgs {
   description: string;
   priority: number;
   due: Due | null;
-  // Todoist takes a recurrence as the due's text, never as a field of its own.
+  // Absent where the row holds none; null in a diff where the row ended it. Todoist takes it as the due's text, never as a field of its own.
   recurrence_text?: string | null;
 }
 
@@ -84,12 +84,14 @@ interface Due {
   timezone?: string;
 }
 
+// A recurrence sent alone is dated by Todoist.
 type SentDue = Omit<Due, "date"> & { date?: string };
 
 export function argsOf(item: Item, timeZone: string): TaskArgs {
   const p = item.properties;
   return {
     content: typeof p["title"] === "string" ? p["title"] : "",
+    // An empty description clears Todoist's.
     description: typeof p["description"] === "string" ? p["description"] : "",
     priority: priorityFor(p["priority"]),
     due: dueFor(p["due_at"], p["precision"], timeZone),
@@ -373,6 +375,7 @@ async function carried(
   const lang = langFor(context, todoist);
   let taskId = linkOf(item);
 
+  // A create carries its tags in its own command, as its labels.
   if (change.tags !== undefined && kind !== "created") {
     if (taskId !== undefined)
       await tagged(item, kind, change.tags, taskId, todoist);
@@ -498,6 +501,7 @@ async function remade(
   const todoist = new Door(base, context.env.todoist_api_token, context.signal);
   const found = await todoist.task(taskId);
   if (found === "forbidden" || found === "unknown") {
+    // Todoist answers a task of a deleted project as one it never had.
     if (found === "unknown") {
       await declineShelved(
         item.properties["project_id"],
@@ -606,6 +610,7 @@ async function held(
     throw new Refused(unreached(taskId, task));
   }
   if (task === "deleted") {
+    // An archive owes a deleted task nothing; the sync that brings the deletion archives the row of any other change.
     if (kind === "archived") return undefined;
     throw new Refused(`Todoist deleted task ${taskId}`);
   }

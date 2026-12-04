@@ -7,6 +7,7 @@ export function markOf(rowId: string): string {
   return `<!-- marfa:${digest.slice(0, 16)} -->`;
 }
 
+// A mark quoted anywhere else names nothing.
 export function markedFor(body: string, rowId: string): boolean {
   return body.trimEnd().endsWith(markOf(rowId));
 }
@@ -201,6 +202,7 @@ export function statusOf(open: boolean, reason: string | null): string {
   return reason === "not_planned" ? "canceled" : "completed";
 }
 
+// `synced` false keeps a repository only for its star, which lets a run that reads stars tell a row another process syncs from one it may archive.
 export function repositoryEntry(
   repository: RestRepository,
   synced: boolean,
@@ -344,6 +346,7 @@ export function prStatusOf(
   return prState;
 }
 
+// Known, so a write never clears a summary GitHub refused this run.
 export type CheckedPullRequest = PullRequest & { checks: CheckCounts | null };
 
 export function pullRequestEntry(

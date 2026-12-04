@@ -25,6 +25,7 @@ const rowOf = (key: string) => {
 describe("pacing the requests", () => {
   it("keeps to the requests a minute it is given, waiting for the budget", async () => {
     w.raindrop.bookmark("One");
+    // A read of one bookmark makes seven requests.
     const running = w.begin({ raindrop_requests_per_minute: 5 });
     // The clock stands still, so the sixth request waits out the whole minute.
     await w.harness.clock.sleeping(60_001);

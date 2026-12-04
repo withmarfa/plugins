@@ -68,6 +68,7 @@ describe("matching the comments of a moved issue", () => {
   ])(
     "leaves both unmatched where two copies share one row's author and time: %s",
     async (_, reversed) => {
+      // One edited row, and two copies by the same author in the same second: either copy could be its.
       const held = [
         item({ github_id: "C1", body: "First, edited", from: "alice" }, at),
       ];

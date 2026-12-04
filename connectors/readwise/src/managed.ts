@@ -290,6 +290,7 @@ export class SharedRows {
     if (exportEntry !== undefined) {
       const { original_values: refused, ...exported } = exportEntry.properties;
       Object.assign(properties, exported);
+      // The export's refused values replace its earlier ones: a field it now refuses no longer holds the value it sent before.
       if (typeof refused === "object" && refused !== null) {
         for (const field of Object.keys(refused))
           Reflect.deleteProperty(properties, field);
@@ -301,6 +302,7 @@ export class SharedRows {
       ...(current.source_id ? { sourceId: current.source_id } : {}),
       properties,
     };
+    // An export key and passage never replace Reader's established canonical fields.
     if (type === "readwise.highlight" && exportEntry !== undefined)
       enrichment.properties["readwise_text"] = exportEntry.properties["text"];
     const mapped =
@@ -377,6 +379,7 @@ export class SharedRows {
       isReaderManaged("readwise.highlight", held.properties, this.account)
     )
       return this.managed("readwise.highlight", held, entry);
+    // A non-adopted highlight can reference an already adopted parent.
     if (source.source === "reader" && source.external_id) {
       const parent = await this.context.inspect("readwise.source", {
         links: [readerIdentity(this.account, "document", source.external_id)],

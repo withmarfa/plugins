@@ -113,6 +113,7 @@ export function connector() {
         from_type_constraints: [highlightType.id],
         to_type_constraints: [sourceType.id],
       },
+      // Retired: cleared on every highlight written, so one synced before holds only `excerpt-of`.
       {
         id: "references",
         cardinality: "many-to-many",

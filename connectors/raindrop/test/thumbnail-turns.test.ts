@@ -36,10 +36,12 @@ describe("the turns of the cover pass", () => {
     async (refused) => {
       const waiting = (): Covers["waiting"] => {
         const map: Covers["waiting"] = new Map();
+        // Each refused cover has a host of its own, so no host is left alone.
         for (let n = 0; n < refused; n += 1)
           map.set(String(1_000_000 + n), {
             address: `https://h${String(n)}.example/cover.svg`,
           });
+        // The newest bookmark has the largest id.
         map.set("9999999", { address: good });
         return map;
       };

@@ -4,6 +4,7 @@ import { readerIdentity } from "../readwise.js";
 // Marfa cannot link a row in the bin or keep a tombstone for a purged row never linked, so the connector keeps the claim:
 // the import skips what is claimed and a restored row takes its object back.
 export const claimsKey = "claims";
+// Past this, the oldest settled claim is dropped, so settling never waits on room.
 export const claimLimit = 1000;
 
 export function readClaims(value: unknown): Map<string, string> {

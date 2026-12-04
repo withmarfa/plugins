@@ -16,6 +16,7 @@ import {
 import { batches, query, reads, type Client } from "./github.js";
 import { loginOf } from "./graph.js";
 
+// Asked a little early, so a discussion GitHub shows late under an earlier time is still read.
 const overlap = 5 * 60 * 1000;
 
 const discussionFields = `
@@ -34,6 +35,7 @@ const commentFields = `
 
 const whereFields = "discussion { id repository { id nameWithOwner } }";
 
+// Asked with the discussion so a read is one request where they fit; fewer than GitHub allows keeps the query's cost down.
 const commentsFirst = 20;
 const repliesFirst = 10;
 const inlineComments = `comments(first: ${String(commentsFirst)}) {
@@ -339,6 +341,7 @@ export async function listDiscussions(
   }
 }
 
+// False where GitHub does not show the repository to the token.
 async function discussionsOn(
   octokit: Client,
   fullName: string,
@@ -427,6 +430,7 @@ const mutations = {
 
 type Closing = "RESOLVED" | "OUTDATED" | "DUPLICATE";
 
+// A create is never retried blind: one that landed would be made twice.
 const once = { request: { retries: 0 } };
 
 export async function createDiscussion(
@@ -730,6 +734,7 @@ export async function readNamedDiscussions(
     for (const link of links) if (named.has(link)) handled.add(link);
   };
   const switches = new Map<string, boolean>();
+  // A repository is judged by what its discussions leave out only while GitHub says it has Discussions on.
   const switchedOn = async (
     octokit: Client,
     fullName: string,

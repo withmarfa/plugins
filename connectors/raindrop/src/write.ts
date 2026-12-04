@@ -56,14 +56,17 @@ export interface Writing {
   readonly pacerFor: (perMinute: number) => Pacer;
 }
 
+// The most characters Raindrop keeps in each bookmark field.
 export const limits = { title: 1000, excerpt: 10_000, note: 10_000 } as const;
 
+// Tags Marfa keeps for itself, never sent to Raindrop as tags and never removed from it.
 const ownTags = new Set(["favorite", "conflicted-copy"]);
 
 interface Session {
   readonly client: RaindropClient;
   user(): Promise<RaindropUser>;
   account(): Promise<string>;
+  // Throws where the token's account differs from the one the connector keeps, so no write reaches the wrong account.
   checked(): Promise<string>;
   collections(): Promise<readonly RaindropCollection[]>;
   forget(): void;
@@ -426,6 +429,7 @@ function highlightMade(
   return { id: made._id, entry };
 }
 
+// Each is matched to the request as it was kept when sent, never to the row as it is now, and only one Raindrop did not hold before the create counts.
 async function candidates(request: Making, session: Session): Promise<Made[]> {
   const { client } = session;
   const account = await session.account();
@@ -543,6 +547,7 @@ function unsure(
   );
 }
 
+// Raindrop's own Trash keeps a bookmark it deleted, so the next read brings it in as an archived row.
 async function overtaken(
   held: OutboundIntent,
   change: Change,
@@ -849,7 +854,7 @@ function modifiedOf(answer: Record<string, unknown> | undefined): number {
   return typeof modified === "number" ? modified : 0;
 }
 
-// Tags only added go with update-many, which appends them. A removal reads the list just before writing it back, since it may hold tags Marfa has not read yet.
+// Tags only added go with update-many, which appends them. A removal reads the list just before writing it back, since it may hold tags Marfa has not read yet, then reads it again to check.
 async function carryTags(
   item: Item,
   link: string,
@@ -1115,7 +1120,7 @@ async function leftIn(
   );
 }
 
-// Raindrop's own delete sends nested bookmarks to Trash, so each is emptied into Unsorted first and the whole checked empty just before the delete.
+// Raindrop's own delete sends nested bookmarks to Trash, so each is emptied into Unsorted first and the whole checked empty just before the delete. A bookmark moved in between still goes to Trash, where it is kept.
 async function deleteCollection(
   item: Item,
   id: number,
@@ -1277,6 +1282,7 @@ interface Planned {
   readonly bookmark?: { readonly link: string; readonly purge: boolean };
 }
 
+// More than this many, and more than a quarter of a whole, is held.
 const holdLimit = 20;
 
 async function counts(
@@ -1292,6 +1298,7 @@ async function counts(
   return { all: count(0), unsorted: count(unsorted), trash: count(trash) };
 }
 
+// Counts what Raindrop holds now: a bookmark already in Trash counts only where a purge deletes it for good, one Raindrop no longer has not at all, and a collection with every collection nested in it. A bookmark Raindrop answers 403 for counts in the library as a whole.
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];
@@ -1381,6 +1388,7 @@ export async function preflight(
     (sum, one) => sum + 1 + (one.delete.takes?.length ?? 0),
     0,
   );
+  // No whole can be over the limit, so nothing is read.
   if (most <= holdLimit) {
     if (planned.length > 0) {
       context.holdDeletes({
@@ -1408,6 +1416,7 @@ export async function preflight(
     try {
       found = await client.bookmark(one.bookmark.link);
     } catch (error) {
+      // Raindrop refused this one bookmark: it counts in the library, and its own carry is refused.
       if (!(error instanceof RaindropFailed && error.status === 403)) {
         throw error;
       }

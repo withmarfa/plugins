@@ -44,6 +44,7 @@ interface FeedState {
   validators?: Validators;
   address?: string;
   key?: string;
+  // A row in the bin or purged stays under an earlier key, so every read names them.
   was?: string[];
   shared?: string[];
   unkeyed?: number;
@@ -51,9 +52,11 @@ interface FeedState {
   unconverted?: number;
   substituted?: number;
   late?: number;
+  // Validators from an older `renderVersion` are not sent, so the feed is read whole.
   render?: number;
   declared?: string;
   left?: string;
+  // Its address answered 410: it is not read again while `address` stays the one that answered.
   gone?: true;
   moved?: true;
 }
@@ -322,6 +325,7 @@ export function connector() {
         }
         let fetched;
         try {
+          // Rows not yet under this key are read whole, so they move now.
           fetched = await fetchFeed(
             feed,
             held.address === feed.address &&
@@ -448,6 +452,7 @@ export function connector() {
       }
       state.set("feeds", { ...kept, ...Object.fromEntries(departed) });
       if (thumbnails) {
+        // A thumbnail that cannot be made leaves the entry as it was and is no condition.
         try {
           const done = await makeThumbnails(context, {
             privateHosts: allowed,

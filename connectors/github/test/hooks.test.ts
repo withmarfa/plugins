@@ -1152,6 +1152,7 @@ describe("a run for deliveries", () => {
       deliver("ping", {});
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       other.installation = 99;
+      // Every token is minted afresh, as once the cached ones expire.
       github.revokeAfter = 0;
       marfa.edit(row(there.node).id, { title: "There, edited" });
       marfa.edit(row(here.node).id, { title: "Here, edited" });

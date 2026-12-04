@@ -116,6 +116,7 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
         state: {
           get: (key) => structuredClone(state.get(key)),
           checkpoint: (key, value) => {
+            // As the kit refuses it on a run a change in Marfa started.
             if (context.hints !== undefined)
               throw new Error("checkpoint requires an active full vendor read");
             const vendorState = Object.fromEntries(

@@ -196,6 +196,7 @@ describe("a read of what changed", () => {
     await ok();
     expect(bookmarkRow(b).state).toBe("archived");
     expect(bookmarkRow(b).properties["in_trash"]).toBe(true);
+    // Raindrop no longer names the collection of a bookmark in Trash, so the row keeps it.
     expect(collectionOf(b)).toEqual([String(box._id)]);
     const before = w.raindrop.requests.length;
     w.raindrop.edit(a._id, { title: "A, again" });
@@ -547,6 +548,7 @@ describe("the sweep", () => {
     expect(wrongly).toEqual([]);
     expect(bookmarks()).toHaveLength(122);
     expect(new Set(bookmarks().map((one) => one.source_id)).size).toBe(122);
+    // Listed before it was deleted: the pass is read again, since Raindrop changed during it.
     expect(bookmarkRow(early).state).toBe("archived");
     expect(bookmarks().filter((one) => one.state === "active")).toHaveLength(
       118,
@@ -601,6 +603,7 @@ describe("the sweep", () => {
     await ok();
     const [gone] = all.slice(500) as [StubBookmark];
     w.raindrop.remove(gone._id);
+    // During each pass, a bookmark on a page it already read is deleted for good, which moves every later bookmark back a place.
     const deleted: StubBookmark[] = [];
     w.raindrop.beforePage = (space, page) => {
       if (space !== 0 || page !== 10) return;
@@ -614,6 +617,7 @@ describe("the sweep", () => {
     expect(deleted).toHaveLength(3);
     expect(w.harness.problems()).toHaveProperty("sweep-unsettled");
     expect(bookmarkRow(gone).state).toBe("archived");
+    // Each was listed before it was deleted, and passed by the next pass.
     expect(deleted.slice(0, 2).map((one) => bookmarkRow(one).state)).toEqual([
       "archived",
       "archived",

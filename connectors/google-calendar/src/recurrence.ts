@@ -103,6 +103,7 @@ export function withCancellations(
   return [...lines, ...added];
 }
 
+// Lines this connector added earlier: a cancellation outside the window a later read asks Google about is not lost when the lines are made again.
 export function carried(
   before: readonly string[],
   own: readonly string[],
@@ -121,6 +122,7 @@ export function carried(
   ];
 }
 
+// An occurrence's id ends in its start.
 const idSuffix = /_(\d{8}T\d{6}Z|\d{8})$/;
 
 export function cancellationOf(event: {

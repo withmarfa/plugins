@@ -455,6 +455,7 @@ export function connector(settings: Settings = {}) {
         from_type_constraints: [issueType],
         to_type_constraints: [issueType],
       },
+      // Retired: cleared on every row written with them, so one synced before holds only `about` and `comments-on`.
       {
         id: references,
         cardinality: "many-to-many",

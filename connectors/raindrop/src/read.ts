@@ -114,6 +114,7 @@ export interface ReadOptions {
   readonly maxBytes: number;
 }
 
+// A change in the fields written, such as a kind turned on, is read in full, since a read of what changed would bring them only onto the bookmarks Raindrop changed.
 function markOf(written: (type: string) => readonly string[]): string {
   return JSON.stringify(
     [bookmarkType, collectionType, highlightType, copyType, fileType].map(
@@ -222,7 +223,9 @@ async function readLibrary(
     progress.swept === undefined ||
     progress.mark !== mark ||
     started.getTime() - Date.parse(progress.swept) >= day ||
+    // The copies and files kept waiting are done, and more wait unlisted.
     shared.files.drained ||
+    // A bookmark deleted for good leaves no trace a read of changes finds.
     (last !== undefined && stats.all + stats.trash < last.all + last.trash);
   // With no read to reach back to, everything is read.
   if (due || last === undefined) {
@@ -246,7 +249,7 @@ async function readLibrary(
         cutoffOf(last),
         stats,
       );
-      // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep.
+      // Measured from the stats it began with, so a bookmark deleted for good while it read still makes the next run sweep. One Raindrop changed under every time leaves the last read where it was.
       await save(
         scope,
         settled ? { ...progress, read: readOf(started, stats) } : progress,
@@ -260,6 +263,7 @@ async function readLibrary(
 async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
   const { covers } = shared;
   if (covers === undefined || covers.waiting.size === 0) return;
+  // A thumbnail that cannot be made leaves the bookmark without one and is no condition.
   try {
     const done = await makeThumbnails(covers, (id, uri, address) =>
       scope.derive(
@@ -375,6 +379,7 @@ async function readChanged(
   return settled;
 }
 
+// Takes no checkpoint and moves no cursor, since the rest was not read; archives only a named row Raindrop no longer has.
 async function readHinted(
   scope: Scope,
   client: RaindropClient,
@@ -395,6 +400,7 @@ async function readHinted(
       continue;
     }
     if (shared.unclaimed.collection(collection)) continue;
+    // Raindrop named the parent, so it is taken as there.
     const parent = collection.parent?.$id;
     const present = new Set(typeof parent === "number" ? [parent] : []);
     found.push(
@@ -673,6 +679,7 @@ async function settleHighlights(
   if (archive.length > 0) await scope.archive(highlightType.id, archive);
 }
 
+// Past it, the sweep asks about these and leaves the rest to the next.
 export const maxCandidates = 10_000;
 
 export const maxPasses = 3;
@@ -695,6 +702,7 @@ interface HeldBookmark {
   readonly id: string;
   readonly active: boolean;
   readonly space: number;
+  // `Infinity` where its row says not, so it is weighed only once its space is read to the end.
   readonly saved: number;
 }
 
@@ -778,9 +786,11 @@ async function sweep(
 ): Promise<boolean> {
   let current = progress.sweep ?? fresh(now(), stats, 0);
   let resumed = progress.sweep !== undefined;
+  // What the settle check compares against: the pass's start, or for a pass taken up after a stop, this run's start.
   let baseline: Read = resumed ? readOf(now(), stats) : current.started;
   let asks = unsettledAsks;
   const goneAll = new Set<string>();
+  // This sweep offers every copy and file again.
   if (!resumed) shared.files.relist();
   const ledger = await ledgerOf(scope);
   let candidates = unpack(current.candidates);
@@ -966,6 +976,7 @@ async function sweep(
     scope,
     {
       ...(progress.account !== undefined && { account: progress.account }),
+      // A sweep that kept only some of what it passed sweeps again.
       ...(!more && { swept: current.started.at }),
       read: current.started,
       mark,

@@ -288,6 +288,7 @@ function context(propagatePurge = false) {
     value,
     state,
     intent: () => intent,
+    /** Reader proved the last request never applied, as a 429 does. */
     notApplied: () => {
       if (intent) intent = { ...intent, requestNotApplied: true };
     },
@@ -1011,6 +1012,7 @@ it("waits for durable Retry-After permission before resuming a throttled purge p
     expect(Date.parse(until)).toBeGreaterThanOrEqual(before + 60_000);
     expect(writes).toHaveLength(0);
     throttle = undefined;
+    // The durable wait ends at the deadline.
     vi.setSystemTime(Date.parse(until));
     return Promise.resolve();
   });
@@ -1290,6 +1292,7 @@ describe.each(["trashed", "purged"] as const)(
         source_url: "https://example.com/new",
         title: "Mine",
       });
+      // A lost answer and a request never sent look the same at Reader, so the one new match is claimed; Reader keeps it either way.
       await claims(c, overtaking(kind, made), "mine");
       expect(writes).toHaveLength(0);
       expect(rows.get("mine")?.title).toBe("Mine");
