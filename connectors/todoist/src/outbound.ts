@@ -4,6 +4,8 @@ import {
   Refused,
   Unreachable,
   type Change,
+  type JsonValue,
+  type OutboundIntent,
   type SettingsDeclaration,
   type Item,
   type WatchContext,
@@ -352,7 +354,12 @@ export function carry(
   context: WatchContext<OutboundSettings>,
   base: string,
 ): Promise<undefined> {
-  return delivering(() => carried(change, context, base));
+  return delivering(async () => {
+    if (context.outbound.get(change.item.id)?.acknowledged === true) return;
+    await carried(change, context, base);
+    await settled(change.item.id, context);
+    return undefined;
+  });
 }
 
 export function remake(
@@ -360,7 +367,25 @@ export function remake(
   context: WatchContext<OutboundSettings>,
   base: string,
 ): Promise<boolean> {
-  return delivering(() => remade(change, context, base));
+  return delivering(async () => {
+    if (context.outbound.get(change.item.id)?.acknowledged === true) {
+      return true;
+    }
+    const made = await remade(change, context, base);
+    await settled(change.item.id, context);
+    return made;
+  });
+}
+
+// A create kept in the journal is settled once everything the row asked of the task has landed, so a run that stops half way sends the same create again.
+async function settled(
+  id: string,
+  context: WatchContext<OutboundSettings>,
+): Promise<void> {
+  const held = context.outbound.get(id);
+  if (held !== undefined && !held.acknowledged) {
+    await context.outbound.acknowledge(id, held.token);
+  }
 }
 
 async function carried(
@@ -373,7 +398,9 @@ async function carried(
   const todoist = new Door(base, env.todoist_api_token, signal);
   const timeZone = await timeZoneFor(context, todoist);
   const lang = langFor(context, todoist);
-  let taskId = linkOf(item);
+  // A create kept in the journal is sent again as it was kept, whatever the row holds now.
+  let taskId =
+    context.outbound.get(item.id) === undefined ? linkOf(item) : undefined;
 
   // A create carries its tags in its own command, as its labels.
   if (change.tags !== undefined && kind !== "created") {
@@ -395,24 +422,19 @@ async function carried(
   // its completion is part of that create, not a status riding on a later edit.
   const statusChanged = change.changed.has("status");
   let made = false;
+  const deleting = kind === "trashed" || kind === "purged";
   if (taskId === undefined) {
-    if (kind === "trashed" || kind === "purged") return;
-    taskId = await add(
-      item,
-      timeZone,
-      lang,
-      todoist,
-      context,
-      change.refused,
-      undefined,
-      change.tags?.added,
-    );
+    // A trash over a create that may have been sent deletes what it made.
+    if (deleting && context.outbound.get(item.id) === undefined) return;
+    taskId = await add(change, timeZone, lang, todoist, context, undefined, {
+      link: !deleting,
+    });
     changed = new Set();
     made = true;
   }
   const unfinished = change.made !== undefined;
 
-  if (kind === "trashed" || kind === "purged") {
+  if (deleting) {
     // A trash deletes: closing a recurring task would move it to its next
     // occurrence. The id is per row and task so a purge resends the same
     // delete, while a task made again after a restore gets its own.
@@ -496,10 +518,11 @@ async function remade(
   base: string,
 ): Promise<boolean> {
   const { item } = change;
+  const sent = context.outbound.get(item.id) !== undefined;
   const taskId = linkOf(item);
   if (taskId === undefined) return false;
   const todoist = new Door(base, context.env.todoist_api_token, context.signal);
-  const found = await todoist.task(taskId);
+  const found = sent ? "deleted" : await todoist.task(taskId);
   if (found === "forbidden" || found === "unknown") {
     // Todoist answers a task of a deleted project as one it never had.
     if (found === "unknown") {
@@ -519,16 +542,7 @@ async function remade(
   }
   const timeZone = await timeZoneFor(context, todoist);
   const lang = langFor(context, todoist);
-  const made = await add(
-    item,
-    timeZone,
-    lang,
-    todoist,
-    context,
-    change.refused,
-    taskId,
-    change.tags?.added,
-  );
+  const made = await add(change, timeZone, lang, todoist, context, taskId);
   const task = await held(made, change.kind, todoist);
   if (task === undefined) return true;
   await sync(
@@ -762,16 +776,42 @@ function moved(date: string, have: TodoistItem["due"], timeZone: string): Due {
   };
 }
 
-async function add(
-  item: Item,
+interface Adding {
+  op: "add";
+  uuid: string;
+  temp_id: string;
+  args: Record<string, JsonValue>;
+}
+
+function addingOf(value: JsonValue): Adding | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const { op, uuid, temp_id, args } = value as Readonly<
+    Record<string, JsonValue>
+  >;
+  return op === "add" &&
+    typeof uuid === "string" &&
+    typeof temp_id === "string" &&
+    typeof args === "object" &&
+    args !== null &&
+    !Array.isArray(args)
+    ? { op, uuid, temp_id, args: args as Record<string, JsonValue> }
+    : undefined;
+}
+
+export function createUnanswered(intent: OutboundIntent): boolean {
+  return !intent.acknowledged && addingOf(intent.request) !== undefined;
+}
+
+async function adding(
+  change: Change,
   timeZone: string,
   lang: Lang,
-  todoist: Door,
-  context: WatchContext<OutboundSettings>,
-  refused: string | undefined,
-  replacing?: string,
-  labels?: readonly string[],
-): Promise<string> {
+  replacing: string | undefined,
+): Promise<Adding> {
+  const { item, refused } = change;
+  const labels = change.tags?.added;
   // `again` makes a restore a new create, not the first create's answer
   // again, and a create after a refused one a new command, since the refused
   // one made nothing.
@@ -779,8 +819,6 @@ async function add(
     ...(replacing === undefined ? [] : [replacing]),
     ...(refused === undefined ? [] : [refused]),
   ];
-  const uuid = uuidFor(item.id, "item_add", ...again);
-  let tempId = uuidFor(item.id, "temp_id", ...again);
   const p = item.properties;
   const wanted = argsOf(item, timeZone);
   const args = sendable(
@@ -788,61 +826,105 @@ async function add(
     wanted.recurrence_text === undefined ? undefined : await lang(),
     null,
   );
-  const where = {
-    ...(typeof p["project_id"] === "string" && {
-      project_id: p["project_id"],
-    }),
-    ...(typeof p["section_id"] === "string" && {
-      section_id: p["section_id"],
-    }),
-  };
-  let answer = await todoist.send([
-    {
-      type: "item_add",
-      uuid,
-      temp_id: tempId,
-      args: {
+  return {
+    op: "add",
+    uuid: uuidFor(item.id, "item_add", ...again),
+    temp_id: uuidFor(item.id, "temp_id", ...again),
+    args: JSON.parse(
+      JSON.stringify({
         ...args,
-        ...where,
+        ...(typeof p["project_id"] === "string" && {
+          project_id: p["project_id"],
+        }),
+        ...(typeof p["section_id"] === "string" && {
+          section_id: p["section_id"],
+        }),
         ...(labels !== undefined && labels.length > 0 && { labels }),
-      },
-    },
-  ]);
-  let status = answer.sync_status[uuid];
-  if (status !== "ok" && isProjectGone(status)) {
-    // Made in the Inbox rather than not at all, under ids of its own, apart
-    // from the refused command's. Todoist makes a task whose section is gone
-    // at its project's root, so only a project gone is refused.
-    const inboxUuid = uuidFor(item.id, "item_add", ...again, "inbox");
-    const inboxTemp = uuidFor(item.id, "temp_id", ...again, "inbox");
-    answer = await todoist.send([
+      }),
+    ) as Record<string, JsonValue>,
+  };
+}
+
+// Made in the Inbox rather than not at all, under ids of its own, apart from the refused command's. Todoist makes a task whose section is gone at its project's root, so only a project gone is refused.
+function inInbox(sent: Adding): Adding {
+  const args = Object.fromEntries(
+    Object.entries(sent.args).filter(
+      ([name]) => name !== "project_id" && name !== "section_id",
+    ),
+  );
+  return {
+    op: "add",
+    uuid: uuidFor(sent.uuid, "inbox"),
+    temp_id: uuidFor(sent.temp_id, "inbox"),
+    args,
+  };
+}
+
+// Todoist skips a command whose uuid a successful command already used, for at least 14 days, and still maps its temp_id (Sync API, Command UUID, read 2026-12-04), so the create kept in the journal is sent as it was kept until Todoist names the task it made.
+async function add(
+  change: Change,
+  timeZone: string,
+  lang: Lang,
+  todoist: Door,
+  context: WatchContext<OutboundSettings>,
+  replacing: string | undefined,
+  { link = true }: { link?: boolean } = {},
+): Promise<string> {
+  const { item } = change;
+  const held =
+    context.outbound.get(item.id) ??
+    (await context.outbound.save(change, {
+      request: (await adding(
+        change,
+        timeZone,
+        lang,
+        replacing,
+      )) as unknown as JsonValue,
+      baseline: null,
+    }));
+  let sending = addingOf(held.request);
+  if (sending === undefined) {
+    throw new Refused(
+      `The write kept for task ${item.id} is not one this connector makes`,
+    );
+  }
+  let token = held.token;
+  for (;;) {
+    const answer = await todoist.send([
       {
         type: "item_add",
-        uuid: inboxUuid,
-        temp_id: inboxTemp,
-        args: {
-          ...args,
-          ...(labels !== undefined && labels.length > 0 && { labels }),
-        },
+        uuid: sending.uuid,
+        temp_id: sending.temp_id,
+        args: sending.args,
       },
     ]);
-    status = answer.sync_status[inboxUuid];
-    tempId = inboxTemp;
-  }
-  if (status !== "ok") {
-    if (isProjectArchived(status) && where.project_id !== undefined) {
-      throw await archivedProject(where.project_id, todoist, context.signal);
+    const status = answer.sync_status[sending.uuid];
+    if (status === "ok") {
+      const taskId = answer.temp_id_mapping?.[sending.temp_id];
+      if (taskId === undefined) {
+        throw new Refused(
+          "Todoist took the create without naming the task it made; link the row to its task by hand",
+        );
+      }
+      if (link) await context.setLink(item, taskId);
+      return taskId;
+    }
+    const projectId = sending.args["project_id"];
+    if (isProjectGone(status) && projectId !== undefined) {
+      sending = inInbox(sending);
+      token = (
+        await context.outbound.advance(item.id, token, {
+          request: sending as unknown as JsonValue,
+          baseline: null,
+        })
+      ).token;
+      continue;
+    }
+    if (isProjectArchived(status) && typeof projectId === "string") {
+      throw await archivedProject(projectId, todoist, context.signal);
     }
     throw notTaken(status, "creating a task");
   }
-  const taskId = answer.temp_id_mapping?.[tempId];
-  if (taskId === undefined) {
-    throw new Refused(
-      "Todoist took the create without naming the task it made; link the row to its task by hand",
-    );
-  }
-  await context.setLink(item, taskId);
-  return taskId;
 }
 
 class Door {

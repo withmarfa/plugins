@@ -12,6 +12,12 @@ Reads the tasks of one Todoist account into Marfa through the Sync API, and carr
 
 A task's Todoist labels are its Marfa tags, in both directions. A tag added or removed in Marfa is added to or removed from the task's current labels one at a time, so a label someone gave the task in Todoist since is kept. Marfa refuses a few tags (`favorite`, `conflicted-copy`, a blank name, `.`, `..`, and names over 128 characters); a label with one of those names stays in Todoist and is left out of Marfa. The old `labels` field is no longer written: the next write of each task clears it, whatever you choose for `tags` in the mapping. With the default, `tags: marfa`, each label reaches Marfa as a tag, so nothing is lost. If you map `tags` to `none`, the old `labels` values are cleared and kept nowhere in Marfa: they stay in Todoist only. If you map `tags` to a field, the tags go to that field and `labels` is still cleared. A task you make in Marfa is made in Todoist with its tags as its labels, and a task you restore from the bin in Marfa is made again with the tags it holds.
 
+## When Todoist's answer to a create is lost
+
+A task you make in Marfa is sent to Todoist as a command with a `uuid` and a `temp_id`. The connector saves both in its outbound journal before it sends the command. If the connection drops before the answer arrives, the next run sends the saved command again. Todoist skips a command whose `uuid` it already ran and answers with the task it made, so the row is linked to that task and no second task is made. Todoist keeps a `uuid` for at least 14 days, so a command sent again after longer than that can make a second task.
+
+While a create has no answer, the connector does not read Todoist in full, because a task made by the lost command cannot yet be told from one made in Todoist. The run reports the condition `create-unanswered`, and the next run reads Todoist once the task is linked. A change you make to the row after a failed create reaches Todoist one run later.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install todoist`.

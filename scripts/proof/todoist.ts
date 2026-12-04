@@ -435,6 +435,45 @@ export async function proveTodoist(
     );
 
     await check(
+      "todoist: a create whose answer was lost is sent again with the same uuid and temp_id, links the task Todoist made and leaves no second task or row",
+      async () => {
+        const created = await create(marfa, "todoist.task", {
+          title: "Answer lost",
+          status: "not_started",
+        });
+        const tasksBefore = todoist.tasks.size;
+        todoist.loseAnswer("item_add");
+        await runOnce();
+        const unlinked = (await item(marfa, created.id)).properties[
+          "todoist_id"
+        ];
+        await runOnce();
+        const linked = await item(marfa, created.id);
+        const taskId = linked.properties["todoist_id"];
+        const adds = todoist
+          .commands("item_add")
+          .filter((command) => command.args["content"] === "Answer lost");
+        const twins = [...(await rows()).values()].filter(
+          (r) => r.properties["title"] === "Answer lost",
+        );
+        if (
+          unlinked !== undefined ||
+          adds.length !== 2 ||
+          adds[1]?.uuid !== adds[0]?.uuid ||
+          adds[1]?.temp_id !== adds[0]?.temp_id ||
+          todoist.tasks.size !== tasksBefore + 1 ||
+          typeof taskId !== "string" ||
+          twins.length !== 0
+        ) {
+          throw new Error(
+            `the first run left todoist_id ${String(unlinked)}; item_add sent ${String(adds.length)} times; Todoist holds ${String(todoist.tasks.size - tasksBefore)} new tasks; the row carries ${String(taskId)}; the connector holds ${String(twins.length)} rows of its own for the title`,
+          );
+        }
+        return `the first run's answer was lost after Todoist made ${taskId}; the next run sent the same uuid ${String(adds[0]?.uuid)} and temp_id ${String(adds[0]?.temp_id)}, linked the row to ${taskId}, and Todoist holds one new task and the connector wrote no row of its own for it`;
+      },
+    );
+
+    await check(
       "todoist: a conflict is won by the later change, and the loser is named in the run: Marfa's edit over an earlier one in Todoist",
       async () => {
         const before = await row("a");

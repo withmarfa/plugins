@@ -4,7 +4,13 @@ import {
   type Log,
   type TypeDefinition,
 } from "@withmarfa/connector";
-import { carry, readOnly, remake, outboundSettings } from "./outbound.js";
+import {
+  carry,
+  createUnanswered,
+  readOnly,
+  remake,
+  outboundSettings,
+} from "./outbound.js";
 import { followProjects, knowing, placedIn } from "./projects.js";
 import {
   accountOf,
@@ -64,6 +70,7 @@ export function connector() {
       archive,
       held,
       written,
+      pendingOutbound,
     }) {
       const base = env.todoist_api_url;
       const keptAccount = state.get("account");
@@ -92,6 +99,18 @@ export function connector() {
           );
         await upsert(taskType, found);
         await archive(taskType, gone);
+        return;
+      }
+      if (pendingOutbound().some(createUnanswered)) {
+        // Todoist names no uuid on a task, so the one a create may have made cannot be told from the owner's: the sync token stays, and the next run reads once the create is linked.
+        log.unreached({
+          keys: ["completed-forbidden", "projects-unlisted", "timezone-none"],
+          prefixes: ["task-unanswered:", "timezone-unknown:", "unasked"],
+        });
+        log.condition(
+          "create-unanswered",
+          "Todoist has not answered a create, so no task is read until the next run links the task it made",
+        );
         return;
       }
       const shape = readShape(written(taskType));
