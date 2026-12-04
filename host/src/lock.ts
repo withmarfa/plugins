@@ -48,7 +48,7 @@ export function thisBoot(wall: () => number = Date.now): string | number {
   return bootId ?? Math.round(wall() - uptime() * 1000);
 }
 
-/** Two start times this close are one boot: they differ by rounding and drift. */
+// Two start times this close are one boot: they differ by rounding and drift.
 const bootTolerance = 10_000;
 
 function sameBoot(a: string | number, b: string | number): boolean {

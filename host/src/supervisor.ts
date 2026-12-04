@@ -150,6 +150,7 @@ interface Slot {
   running?: Running | undefined;
   hold?: Hold | undefined;
   restartAt?: number | undefined;
+  // Exited 0 by itself, as a connector that read a pause does: it starts again only once a later look shows it not paused.
   pausedOn?: number | undefined;
   crashes: number;
   lastExit?: (Exit & { on: number }) | undefined;
@@ -548,6 +549,7 @@ export class Supervisor {
     await this.start(slot, file, code, request);
   }
 
+  // One running is woken once, so its next run start reads the pause and it stops itself after the run under way.
   private async pause(
     slot: Slot,
     entry: Assigned,
@@ -585,6 +587,7 @@ export class Supervisor {
     );
   }
 
+  // The restart waits for another look, since Marfa can pause or remove the connector during the check.
   private async checkFence(
     slot: Slot,
     running: Running,
@@ -635,6 +638,7 @@ export class Supervisor {
     return true;
   }
 
+  // The request stays pending until the signal is sent: each step tries again, and a start acts on it first.
   private wakeFor(slot: Slot, request: string, now: number): void {
     if (!this.wake(slot, now)) return;
     slot.actedRequest = request;
@@ -936,6 +940,7 @@ export class Supervisor {
     this.kick(slot);
   }
 
+  // A connector that failed before its key registered has no registration to report on, so the host registers with that key, as the kit does.
   private async reportPending(slot: Slot): Promise<void> {
     const pending = slot.pending;
     if (pending === undefined || slot.seenAt <= pending.at) return;

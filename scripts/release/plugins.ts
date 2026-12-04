@@ -114,6 +114,7 @@ export function marfaProgram(base: string = root): string {
   return join(base, "vendor/marfa/marfa");
 }
 
+// A name is the script's to choose, never the shell's: an inherited telemetry setting would make a throwaway run report.
 function inherited(name: string): boolean {
   return name.startsWith("MARFA_") || name.startsWith("OTEL_");
 }

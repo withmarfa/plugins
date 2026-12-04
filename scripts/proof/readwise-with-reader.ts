@@ -621,6 +621,7 @@ export async function proveReadwiseWithReader(
         const { runner, item, saves, imported } = await overtaken("overtrash", {
           readwise_reader_propagate_purge: true,
         });
+        // The first run claims the document, its sync keeps the claim and the second settles the trash; the third finds nothing to do.
         await runner.once();
         await once(runner);
         await once(runner);

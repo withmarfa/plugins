@@ -862,6 +862,7 @@ export async function proveCheckpoint(
           assert.equal(typeof old, "string");
           if (typeof old !== "string") throw new Error("no old hold process");
           const id = (await test.registered()).id;
+          // Exercise the server's fence too, after the successor's release, not only the old kit's local expiry timer.
           const staleState = await test.own.PUT("/connectors/{id}/state", {
             params: { path: { id } },
             body: {

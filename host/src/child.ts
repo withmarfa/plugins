@@ -23,6 +23,7 @@ export function childEnvironment(
     MARFA_API_URL: origin,
     MARFA_API_KEY: key,
   };
+  // Telemetry settings pass only when the host itself was told where to send them.
   const telemetry = (host["OTEL_EXPORTER_OTLP_ENDPOINT"] ?? "") !== "";
   for (const [name, value] of Object.entries(host)) {
     if (value === undefined) continue;

@@ -21,6 +21,7 @@ function valid(sequence: unknown): sequence is number {
 export function readMintRecord(path: string): MintRecord | undefined {
   const text = readIfThere(path);
   if (text === undefined) return undefined;
+  // An earlier release wrote only the version, with no sequence: read it as sequence 0, not as a lost record.
   if (/^\d+\.\d+\.\d+$/.test(text)) return { version: text, start_sequence: 0 };
   let record: Partial<MintRecord> | null;
   try {

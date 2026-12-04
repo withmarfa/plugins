@@ -314,6 +314,7 @@ export async function proveInboundRetry(
               fixture.good,
               { source_id: "bad", properties: { title: "Bad" } },
             ];
+          // Without a retry capability, two rows refused with one code fail the run as systemic; with one, the journal takes them.
           if (kind === "systemic") delete fixture.control.config.mode;
           if (kind === "systemic" || kind === "all-refused")
             fixture.control.config.entries = [

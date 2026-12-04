@@ -29,6 +29,7 @@ export interface LaunchInput {
   mode?: "off";
 }
 
+// A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
 const probed = new Map<string, Promise<void>>();
 
 export async function launchConnector(input: LaunchInput): Promise<Launched> {

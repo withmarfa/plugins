@@ -4,6 +4,8 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { maxHeapMb } from "@withmarfa/connector-host/permission-flags";
 
+// The RSS connector parses a feed in one thread, so these read the largest documents its limits admit under the host's heap cap (`maxHeapMb`).
+
 const run = promisify(execFile);
 const measure = resolve(
   import.meta.dirname,

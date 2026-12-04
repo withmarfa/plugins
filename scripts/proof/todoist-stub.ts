@@ -61,6 +61,7 @@ type CommandStatus = "ok" | Record<string, unknown>;
 export class TodoistStub {
   projects: Set<string> | undefined;
   sections: Map<string, string> | undefined;
+  // Called as each request arrives, before the stub answers it, so a test can have Todoist change between the connector's reading and its writing.
   before: ((request: ReceivedRequest) => void) | undefined;
   readonly tasks = new Map<string, StubTask>();
   readonly received: ReceivedRequest[] = [];

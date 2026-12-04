@@ -32,6 +32,7 @@ export class ConnectorSandbox {
     },
   ) {}
 
+  // No answer is kept: what the sandbox needs from the machine can change either way. Starts at one time share a probe.
   decide(): Promise<Decision> {
     this.pending ??= this.probe().finally(() => {
       this.pending = undefined;

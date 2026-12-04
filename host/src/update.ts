@@ -19,6 +19,7 @@ import { readIfThere, writeWhole } from "./files.js";
 import { Home } from "./home.js";
 import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
 
+// Defined by the release build (`bundleHost`); absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY: string | undefined;
 
 export function pluginsRepository(): string | undefined {
@@ -65,6 +66,7 @@ export const deadlines: Deadlines = {
   archiveTotalMs: 10 * 60_000,
 };
 
+// Every installer stages in a folder of its own in `versions/`; only the holder of `update.lock` moves a copy into place, switches `current` and prunes.
 const lockWaitMs = 60_000;
 
 export function hostPlatform(

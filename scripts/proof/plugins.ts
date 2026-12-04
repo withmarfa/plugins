@@ -27,6 +27,7 @@ import { build } from "../release/release.ts";
 
 type Fields = Record<string, { type: "string" }>;
 
+// This proof installs plugins from an index. The release job verifies both compiled Linux launchers in the archives it publishes.
 const hostParts = { launcher: Buffer.from("plugin proof fixture\n") };
 
 async function writeSource(

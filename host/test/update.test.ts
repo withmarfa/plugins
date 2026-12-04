@@ -48,6 +48,7 @@ function sha256(bytes: Buffer): string {
 }
 
 interface Route {
+  // 0 never answers.
   status: number;
   body?: Buffer;
   location?: string;

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+// The patch comes from a job that ran code fetched from the network, so a path that holds a newline must not get past the check.
+
 const SCRIPT = resolve(import.meta.dirname, "..", "only-staged-paths.sh");
 const folders: string[] = [];
 

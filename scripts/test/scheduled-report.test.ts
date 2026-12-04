@@ -18,6 +18,7 @@ const WORKFLOWS = join(ROOT, ".github", "workflows");
 const SCRIPT = join(ROOT, "scripts", "report-scheduled-failure.sh");
 
 const REPORT = "report-failure";
+// Reported through code scanning alerts, not an issue.
 const NOT_REPORTED = new Set(["codeql.yml"]);
 
 interface Step {

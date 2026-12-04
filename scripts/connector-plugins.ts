@@ -13,10 +13,12 @@ import {
   type Connector,
 } from "@withmarfa/connector";
 
+// The first Marfa release that takes `tags` and `favorite` on a kind, `enabled` in a kind's default mapping, and a thumbnail on `core.bookmark`.
 export const marfaRelease = "0.0.123";
 
 export const pluginFolder = "plugin";
 
+// The limits `marfa plugins check` holds a plugin's description, a type's description and its guidance to.
 const longest = { description: 300, guidance: 1000 };
 
 type Settings = Readonly<Record<string, string | number | boolean | undefined>>;

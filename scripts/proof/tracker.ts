@@ -487,6 +487,7 @@ export async function proveTracker(
       "tracker: the host's key narrowed so it may not write its connection types is refused at start with exit 3, and starts once put back",
       async () => {
         const edges = { "proof.sub-issue": "write", "attached-to": "write" };
+        // Narrowing a key takes local authority, as the server's own console does; Marfa registers a connector only on its host's key.
         await updateKey(key.id, { edge_permissions: {} });
         const refused = await runner.once();
         const error = (await lastRun(manager, key.id)).error ?? "";

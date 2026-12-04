@@ -36,8 +36,7 @@ const run = promisify(execFile);
 const root = resolve(import.meta.dirname, "../../..");
 const pinFile = join(root, "host", "node.json");
 
-/** Waits for `done`, polling each second; the host asks Marfa every minute,
- *  so a change reaches it within about that. */
+// The host asks Marfa every minute, so a change reaches it within about that.
 async function until(
   done: () => boolean | Promise<boolean>,
   said: () => string,

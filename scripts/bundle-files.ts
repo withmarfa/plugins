@@ -2,11 +2,9 @@
 import { readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-/** The file name of a connector's bundle at a version. */
 export const bundleName = (plugin: string, version: string): string =>
   `${plugin}-${version}.connector.mjs`;
 
-/** The bundle of `plugin` in `folder`, whatever version it was built at. */
 export function bundleIn(folder: string, plugin: string): string {
   const found = readdirSync(folder).filter(
     (name) =>

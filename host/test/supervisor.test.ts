@@ -815,6 +815,7 @@ describe("the connector host's supervisor", () => {
 
   it("does not start a connector that exits 0 by itself again until a look shows it not paused", async () => {
     const { api, server, step, poll, starts, clock, supervisor } = supervised();
+    // What a connector does when its run start reads a pause the host has not seen yet.
     const code = server.serve("rss-1", connectorCode({ exit: 0 }));
     api.connectors = [assigned("rss", "0.0.1", code)];
     await step();

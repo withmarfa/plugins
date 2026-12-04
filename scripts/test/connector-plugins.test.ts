@@ -564,6 +564,7 @@ describe("the plugins the real connectors are published as", () => {
     }
   });
 
+  // Each connector's edge types are found in its definition's connections and every `connections` an entry of its `run` names: the key a host mints for it writes these and no others.
   it.each([
     [
       "github",

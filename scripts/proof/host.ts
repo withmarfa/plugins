@@ -107,6 +107,7 @@ export async function connectorKey(
   };
 }
 
+// Each setting not named in `values` is set back to none, so what one run was given never reaches another.
 export async function setSettings(
   url: string,
   plugin: string,
@@ -143,6 +144,7 @@ export async function setSettings(
     );
 }
 
+// Item rows stay, so groups sharing a source see the rows an earlier group wrote.
 export async function freshConnectorKey(
   url: string,
   plugin: string,

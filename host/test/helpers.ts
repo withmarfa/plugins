@@ -85,6 +85,7 @@ export class CodeServer {
   readonly files = new Map<string, Buffer>();
   readonly redirects = new Map<string, string>();
   readonly asked: string[] = [];
+  // Chunks the last answer handed out, so a test can see a fetch was cut.
   handedOut = 0;
 
   serve(
@@ -217,8 +218,7 @@ export class ScriptedApi implements HostApi {
   }
 }
 
-/** The wall clock and the monotonic clock, which move together unless the
- *  wall clock is set or the machine sleeps. */
+// The wall and monotonic clocks move together unless the wall clock is set or the machine sleeps.
 export class FakeClock {
   at = Date.parse("2026-11-23T09:00:00Z");
   ticks = 1_000_000;
@@ -233,6 +233,7 @@ export class FakeClock {
   }
 }
 
+// With a mode, each connector runs in that mode for real. With a deciding function, each runs outside the sandbox whatever it answers, so the test needs none.
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
   decision?: Mode | (() => Promise<Decision>),
@@ -288,8 +289,7 @@ export function supervised(
       .split("\n")
       .filter((line) => line.startsWith("START "))
       .map((line) => JSON.parse(line.slice(6)) as StartLine);
-  /** How many times `plugin` was started, counted as it is spawned, so a
-   *  start not yet seen by `starts` still counts. */
+  // Counted as it is spawned, so a start not yet seen by `starts` still counts.
   const spawned = (plugin: string): number =>
     lines.filter((line) => line.startsWith(`${plugin}: started version`))
       .length;

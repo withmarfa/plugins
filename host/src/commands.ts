@@ -179,6 +179,7 @@ export interface RunOptions {
   stopped: Promise<void>;
   transport?: Transport;
   send?: typeof fetch;
+  // Fetches a release; Marfa is asked with `send`.
   fetch?: typeof fetch;
   tickMs?: number;
   version?: string;

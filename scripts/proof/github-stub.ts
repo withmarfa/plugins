@@ -222,6 +222,7 @@ export class GitHubStub {
   discussionComments: DiscussionComment[] = [];
   discussionPageSize = 50;
   personalNoDiscussions = false;
+  // Refuses the personal token each pull request's check rollup with this GraphQL error type (GitHub answers FORBIDDEN to a token with no Checks permission); the rest of the answer stands, with each rollup null and one error at its path.
   personalChecksError: string | undefined;
   checksRefused = new Set<number>();
   pullsForbidden = new Set<string>();
@@ -235,11 +236,13 @@ export class GitHubStub {
   appWebhookSecret: string | null = "stub-webhook-secret-from-github";
   echoCredentials = false;
   readFailure: string | undefined;
+  // Runs as each request arrives, before it is counted or answered, so a test can change the world at a chosen request.
   onAsked: ((asked: Asked) => void) | undefined;
   appId = 12345;
   appClientId = "Iv1.test";
   appSlug = "marfa";
   loseNextCreate = false;
+  // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
   writesLimited:
     { left: number; status: 403 | 429; title?: string } | undefined;
@@ -1046,6 +1049,7 @@ export class GitHubStub {
         .split(",")
         .map((one) => one.trim().replace(/^W\//, ""));
       if (held.includes("*") || held.includes(etag)) {
+        // An authorized request answered 304 costs nothing against the limit.
         if (req.headers.authorization !== undefined) budget.remaining += 1;
         send(304, undefined, { etag });
         return;

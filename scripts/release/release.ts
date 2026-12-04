@@ -94,6 +94,7 @@ interface Manifest {
   connector?: Record<string, unknown>;
 }
 
+// A connector's code is built first and named on a copy of the plugin, never on the plugin in the repository.
 async function bundlePlugin(
   plugin: Plugin,
   version: string,

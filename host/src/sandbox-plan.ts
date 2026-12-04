@@ -8,10 +8,11 @@ export type SandboxMode = "on" | "off" | "plain";
 // connector can use up what the host needs to check it, such as ports.
 export class SandboxUnavailable extends Error {}
 
+// The launcher's exit for a machine it cannot work on, a code Node does not use.
 const launcherUnavailable = 69;
 
 // `sandbox-exec` inside a sandbox, or on a macOS its profile does not fit.
-//  Its exit codes do not tell either from a lack of descriptors or memory.
+// Its exit codes do not tell either from a lack of descriptors or memory.
 const macosUnavailable =
   /^sandbox-exec: (sandbox_apply: Operation not permitted$|unbound variable: .* at <input string>)/m;
 

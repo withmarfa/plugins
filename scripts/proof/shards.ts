@@ -1,6 +1,7 @@
 // A group belongs to exactly one shard, the same one in every process: the split depends only on the names and the weights below.
 // A group with no `seconds` is weighed at `unmeasuredSeconds`.
 
+// `shared` is the server a shard's groups share. `own` is a server of its own, empty at the start, for a group that needs a source or fixture no other group holds or that installs what another group's connector registers. `hooks` is `own` built with test hooks, for a group that arms a fault.
 export type Instance = "shared" | "own" | "hooks";
 
 export interface Group {

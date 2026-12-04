@@ -91,8 +91,7 @@ function recordingService(
   };
 }
 
-/** A monotonic clock that moves ten seconds each time it is read, so a wait
- *  for the folder runs out after a few tries. */
+// A monotonic clock that moves ten seconds each time it is read, so a wait for the folder runs out after a few tries.
 function leaping(): { monotonic: () => number } {
   let at = 0;
   return { monotonic: () => (at += 10_000) };

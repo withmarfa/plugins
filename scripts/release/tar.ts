@@ -2,7 +2,7 @@
 import { crc32, deflateRawSync } from "node:zlib";
 
 export interface TarFile {
-  /** Path inside the archive, with `/` separators and no leading slash. */
+  // Inside the archive, with `/` separators and no leading slash.
   path: string;
   bytes: Buffer;
   mode: number;

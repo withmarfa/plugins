@@ -47,6 +47,7 @@ export async function probeOperatingSystem(node: string): Promise<void> {
   try {
     await exercise(realNode, root, socketPath, peers, servers);
   } catch (error) {
+    // Both folders are new each time, so strip them: a repeated reason is then logged once.
     if (error instanceof Error)
       error.message = error.message
         .replaceAll(root, "")

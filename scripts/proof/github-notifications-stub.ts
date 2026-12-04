@@ -42,8 +42,7 @@ export class NotificationsStub {
   private modified = Math.floor(Date.now() / 1000) * 1000;
   private ids = 26_000_000_000;
 
-  /** The listing changes at least a second after its last change, so a client
-   *  holding the last `Last-Modified` always sees a later change as one. */
+  // At least a second after the last change, so a client holding the last `Last-Modified` always sees a later change as one.
   private touch(): string {
     this.modified = Math.max(
       this.modified + 1000,

@@ -19,6 +19,7 @@ export interface Fetched {
   discard(): Promise<void>;
 }
 
+// Follows no redirect: `CodeStore` follows each one itself, over https only.
 export type Transport = (url: URL, signal: AbortSignal) => Promise<Fetched>;
 
 export const httpsTransport: Transport = async (url, signal) => {

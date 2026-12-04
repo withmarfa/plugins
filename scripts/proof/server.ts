@@ -33,9 +33,7 @@ export interface Booted {
   server: string;
 }
 
-/** A name is the proof's to choose, never the shell's: the server warns of a
- *  `MARFA_` name it does not know, and an inherited telemetry setting would
- *  make a throwaway instance report. */
+// A name is the proof's to choose, never the shell's: the server warns of a `MARFA_` name it does not know, and an inherited telemetry setting would make a throwaway instance report.
 function inherited(name: string): boolean {
   return (
     name.startsWith("MARFA_") ||
@@ -242,6 +240,7 @@ export class ProofServer {
       throw new Error("the owner claim returned no owner");
   }
 
+  // Fixture provisioning uses the server's private control socket; connector and public proof requests use the published SDK.
   async mintKey(body: Record<string, unknown>): Promise<Minted> {
     const minted = (await this.overSocket("POST", "/keys", body)) as Minted;
     if (typeof minted.id !== "string" || typeof minted.key !== "string")

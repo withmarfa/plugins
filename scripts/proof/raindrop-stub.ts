@@ -112,7 +112,9 @@ export class RaindropStub {
   ];
   readonly requests: StubRequest[] = [];
   userId = account;
+  // Called before a page of bookmarks is answered, to change the library while it is read.
   beforePage: ((space: number, page: number) => void) | undefined;
+  // Called before each request is answered, to change the library between two requests, as another device does.
   beforeRequest: ((method: string, path: string) => void) | undefined;
   // A probe on 3 December 2026 found `search` left out a bookmark made 200 seconds before, which the plain listing showed at once.
   private searchIndex = new Map<number, StubBookmark>();
