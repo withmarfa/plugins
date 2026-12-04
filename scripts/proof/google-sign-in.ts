@@ -75,12 +75,12 @@ class Google {
     if (this.ended || sent.get("refresh_token") !== this.issued) {
       return [400, { error: "invalid_grant" }];
     }
-    // Under the five minutes Marfa keeps a token for, so every run asks Google and an ended grant shows at once.
+    // Marfa refuses a token with under five minutes to live and keeps one only while more than five minutes remain, so this one is asked for again within seconds.
     return [
       200,
       {
         access_token: `ya29.proof-${String(this.tokens.length)}`,
-        expires_in: 240,
+        expires_in: 302,
         scope: ["openid", ...calendarScopes].join(" "),
       },
     ];
@@ -227,6 +227,7 @@ export async function proveGoogleSignIn(
       "google-calendar: once Google ends the grant, the connector stops with exit 4 and a condition to sign in again, which a new sign-in mends",
       async () => {
         google.ended = true;
+        await new Promise((done) => setTimeout(done, 2500));
         const ran = await connector.once();
         const said =
           (await registration(owner, key.id)).problems["google:reconnect"] ??
