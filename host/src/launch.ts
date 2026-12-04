@@ -12,7 +12,6 @@ export interface Exit {
 
 export interface Launched {
   readonly pid: number | undefined;
-  /** The executable `spawn` was given. */
   readonly launch: string;
   readonly stdout: Readable | null;
   readonly stderr: Readable | null;
@@ -22,26 +21,17 @@ export interface Launched {
 
 export interface LaunchInput {
   node: string;
-  /** The code file. A path through a symlink is made real before the start. */
   file: string;
-  /** Node's arguments, the script included. */
   args: readonly string[];
   env: Record<string, string>;
   cwd?: string;
   stdio?: StdioOptions;
-  /** Skips the probe and starts with the fallback. */
   mode?: "off";
 }
 
-/** A proof is one short run that fails without the sandbox, so it probes
- *  once. The host probes for each start. */
+// A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
 const probed = new Map<string, Promise<void>>();
 
-/**
- * Starts one connector for the proof. Resolves once the process is spawned. An
- * explicit `off` does not probe. Without `--permission` the call is not
- * sandboxed.
- */
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
   let mode: SandboxMode;
   if (input.mode === "off") mode = "off";
@@ -78,7 +68,6 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
   };
 }
 
-/** The host and the proof both spawn the executable recorded on status. */
 export function startConnector(input: LaunchInput, mode: SandboxMode) {
   const node = realpathSync(input.node);
   const file = realpathSync(input.file);
@@ -102,7 +91,6 @@ export function startConnector(input: LaunchInput, mode: SandboxMode) {
   return { child, launch: plan.executable };
 }
 
-/** The script and any read of it name the real path, never a symlink. */
 function realArguments(args: readonly string[], file: string): string[] {
   const next = [...args];
   const script = next.findIndex((arg) => !arg.startsWith("-"));

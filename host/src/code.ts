@@ -12,17 +12,14 @@ import { join } from "node:path";
 import type { Code } from "./marfa.js";
 import { safeDigest, type Home } from "./home.js";
 
-/** One answer to a GET, before its body is read. */
 export interface Fetched {
   status: number;
-  /** The `Location` header, for a redirect. */
   location: string | null;
   body: AsyncIterable<Uint8Array> | null;
-  /** Drops the rest of the body. */
   discard(): Promise<void>;
 }
 
-/** Sends one GET and follows no redirect. */
+// Follows no redirect: `CodeStore` follows each one itself, over https only.
 export type Transport = (url: URL, signal: AbortSignal) => Promise<Fetched>;
 
 export const httpsTransport: Transport = async (url, signal) => {
@@ -38,7 +35,6 @@ export const httpsTransport: Transport = async (url, signal) => {
   };
 };
 
-/** Why a connector's code could not be had, in plain words. */
 export class CodeRefused extends Error {
   override name = "CodeRefused";
 }
@@ -71,10 +67,6 @@ async function digestOf(path: string): Promise<string | undefined> {
   return hash.digest("hex");
 }
 
-/**
- * The code files of each connector, `connectors/<plugin>/code/<sha256>.mjs`.
- * A file is kept only once its bytes hash to the digest it is named by.
- */
 export class CodeStore {
   constructor(
     private readonly home: Home,
@@ -82,8 +74,6 @@ export class CodeStore {
     private readonly timeoutMs = 10 * 60_000,
   ) {}
 
-  /** The path of `plugin`'s code, fetched and checked first unless a file
-   *  with that digest is already here. `stop` ends a fetch under way. */
   async ensure(
     plugin: string,
     code: Code,
@@ -169,7 +159,6 @@ export class CodeStore {
     }
   }
 
-  /** Deletes every code file of `plugin` but the one named `keep`. */
   async prune(plugin: string, keep: string | undefined): Promise<void> {
     let names: string[];
     try {

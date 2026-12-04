@@ -1,7 +1,4 @@
 #!/bin/sh
-# Compiles the Linux launcher for this machine, as the release does, into
-# $CARGO_TARGET_DIR/<target>/release/sandbox. The tests, the proof and the
-# bundles job call this. The release compiles both Linux architectures itself.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
 sh "$root/scripts/release/rust-toolchain.sh"

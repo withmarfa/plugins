@@ -1,7 +1,6 @@
 import { defineConnector, main, type Entry } from "@withmarfa/connector";
 import { isProgram } from "./program.js";
 
-/** Where the proof tells the connector what to do. */
 const controlUrl = process.env["PROOF_CONTROL_URL"] ?? "";
 
 export interface Action {

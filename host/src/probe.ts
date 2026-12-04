@@ -22,8 +22,6 @@ import { launcherFor } from "./sandbox-paths.js";
 
 const probeMs = 20_000;
 
-/** What the probe's program says it could do. Each reach is `open` or the
- *  error it got. */
 interface ProbeLine {
   signal?: string;
   socket?: string;
@@ -33,11 +31,9 @@ interface ProbeLine {
   cwd?: string;
 }
 
-/**
- * Throws unless this Node can run a connector inside the operating-system
- * sandbox: `SandboxUnavailable` when it cannot, and any other error when this
- * check cannot tell. It starts a program exactly as a connector is started.
- */
+// Throws unless this Node can run a connector inside the operating-system
+// sandbox: `SandboxUnavailable` when it cannot, and any other error when this
+// check cannot tell. It starts a program exactly as a connector is started.
 export async function probeOperatingSystem(node: string): Promise<void> {
   const realNode = realpathSync(node);
   if (launcherFor(realNode) === undefined)
@@ -51,7 +47,7 @@ export async function probeOperatingSystem(node: string): Promise<void> {
   try {
     await exercise(realNode, root, socketPath, peers, servers);
   } catch (error) {
-    // Both folders are new each time, and a repeated reason is logged once.
+    // Both folders are new each time, so strip them: a repeated reason is then logged once.
     if (error instanceof Error)
       error.message = error.message
         .replaceAll(root, "")
@@ -126,8 +122,6 @@ async function exercise(
   });
 }
 
-/** Throws unless the operating system refused each thing it denies. An error
- *  that is no refusal shows neither that it does nor that it does not. */
 export function checkContained(line: ProbeLine): void {
   const refused = ["EPERM", "EACCES"];
   const reaches: [string, string | undefined, string[]][] = [
@@ -199,8 +193,6 @@ function plain(node: string, args: string[]): ConnectorPlan {
   });
 }
 
-/** Listens at a Unix socket's path, or on a free port for `0`. Answers the
- *  port. */
 function listen(servers: Server[], at: string | number): Promise<number> {
   const server = createServer((socket) => {
     socket.end();
@@ -219,7 +211,6 @@ function listen(servers: Server[], at: string | number): Promise<number> {
   });
 }
 
-/** What the probe's program printed. Throws why it printed nothing. */
 async function runPlan(
   plan: ConnectorPlan,
   env: Record<string, string>,

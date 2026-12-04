@@ -157,7 +157,6 @@ class Fixture {
     const fixture = new Fixture(source, url, key.id, key.key);
     await fixture.control.start();
     await fixture.proxy.start();
-    // Each fixture uses its own real source/key and connector process.
     fixture.connector = new ConnectorUnderProof(
       source,
       fixture.proxy.url,

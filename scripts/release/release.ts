@@ -1,20 +1,8 @@
-/**
- * Builds and publishes a release: the bundle of every plugin at the release's
- * version, each connector's code, the connector host for every platform,
- * `install-host.sh`, `plugins.json` and a checksums file. A release is made
- * from a version tag, `v<version>`, and the same build runs on a laptop.
- *
- *   node --experimental-strip-types scripts/release/release.ts build --version 0.0.13 --out <folder>
- *   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
- *   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> [--dry-run]
- *
- * `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and
- * `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no
- * checkout. A dry run builds or checks everything and publishes nothing.
- * Publishing creates a draft, uploads every asset and then publishes it, so
- * the release is never left without its files and an immutable release can
- * take them.
- */
+//   node --experimental-strip-types scripts/release/release.ts build --version 0.0.13 --out <folder>
+//   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
+//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> [--dry-run]
+// `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no checkout.
+// Publishing creates a draft, uploads every asset and then publishes it, so the release is never left without its files and an immutable release can take them.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -62,7 +50,6 @@ export function versionOfTag(tag: string): string {
 const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-/** `<sha256>  <name>` for every file of `dir` but the checksums file, as `shasum -c` reads it. */
 async function checksumLines(dir: string): Promise<string[]> {
   const lines: string[] = [];
   for (const name of (await readdir(dir)).sort()) {
@@ -72,11 +59,6 @@ async function checksumLines(dir: string): Promise<string[]> {
   return lines;
 }
 
-/**
- * Checks what `marfa plugins index` wrote against the files beside it: one
- * entry per plugin, each bundle there with the SHA-256 the index lists and the
- * release's version.
- */
 async function verifyIndex(
   out: string,
   version: string,
@@ -112,10 +94,7 @@ interface Manifest {
   connector?: Record<string, unknown>;
 }
 
-/**
- * Bundles one plugin. A connector's code is built first and named on a copy
- * of the plugin, never on the plugin in the repository.
- */
+// A connector's code is built first and named on a copy of the plugin, never on the plugin in the repository.
 async function bundlePlugin(
   plugin: Plugin,
   version: string,
@@ -190,11 +169,6 @@ async function bundlePlugin(
     throw new Error("the build failed", { cause: failure });
 }
 
-/**
- * Builds every plugin of `base` at `version` into the empty folder `out`, and
- * answers the names of the files written. Fails, writing nothing it would
- * publish, when a plugin does not pass its check.
- */
 export async function build(
   version: string,
   out: string,
@@ -265,7 +239,6 @@ function gh(program: string, args: readonly string[]): Promise<Ran> {
   });
 }
 
-/** What the release of `tag` is: none, a draft, published, or unknown. */
 async function releaseState(
   tag: string,
   program: string,
@@ -288,12 +261,10 @@ async function releaseState(
   return { unknown: `gh printed ${ran.stdout.trim()}` };
 }
 
-/**
- * Fails when a published release exists for `tag`, or when the release
- * cannot be asked about: nothing is published on a guess. A draft was never
- * public, so it does not block: with `deleteDrafts`, which needs a token that
- * may write, it is deleted, as a run that was stopped halfway leaves one.
- */
+// Fails when a published release exists for `tag`, or when the release
+// cannot be asked about: nothing is published on a guess. A draft was never
+// public, so it does not block: with `deleteDrafts`, which needs a token that
+// may write, it is deleted, as a run that was stopped halfway leaves one.
 export async function assertAbsent(
   tag: string,
   program = "gh",
@@ -324,10 +295,6 @@ export async function assertAbsent(
   throw new Error(`drafts for ${tag} are still there after deleting five`);
 }
 
-/**
- * After a failed step, deletes the release of `tag` only while it is still
- * a draft, and says what it is now.
- */
 async function withdraw(tag: string, program: string): Promise<string> {
   const state = await releaseState(tag, program);
   if (state === "draft") {
@@ -343,10 +310,6 @@ async function withdraw(tag: string, program: string): Promise<string> {
   return `${tag} was left as it is, since it could not be read (${state.unknown})`;
 }
 
-/**
- * Fails unless `version` is later than every plugin the latest release lists,
- * so a release marked latest never moves an installed plugin back.
- */
 export function assertNewer(
   version: string,
   published: PublishedIndex | undefined,
@@ -360,15 +323,6 @@ export function assertNewer(
   }
 }
 
-/**
- * Publishes the files of `dir` as the release of `tag`, marked latest, after
- * checking that they are the ones `build` wrote (their checksums), that no
- * release exists for the tag, and that the tag is later than the latest
- * release. The release is created as a draft, the assets are uploaded, and
- * only then is it published, so a failed upload leaves nothing published.
- * After a failure the release is deleted only while it is still a draft. A
- * dry run does the checks and creates nothing.
- */
 export async function publish(
   tag: string,
   dir: string,

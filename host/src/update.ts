@@ -1,13 +1,3 @@
-/**
- * Installs a newer release of the host beside the one that is running, then
- * points `current` at it. A failed download or checksum changes nothing.
- * `run` asks once a day; `update` asks when someone runs it, and still asks
- * when the daily check is off.
- *
- * Every installer stages into a folder of its own in `versions/`, and only
- * the holder of `update.lock` moves a staged copy into place, switches
- * `current` and prunes.
- */
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -29,11 +19,9 @@ import { readIfThere, writeWhole } from "./files.js";
 import { Home } from "./home.js";
 import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
 
-/** Written in by the release build: the repository the release came from. */
+// Defined by the release build (`bundleHost`); absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY: string | undefined;
 
-/** The repository a released host updates from, or none for a copy built
- *  outside a release. */
 export function pluginsRepository(): string | undefined {
   return typeof MARFA_PLUGINS_REPOSITORY === "string"
     ? MARFA_PLUGINS_REPOSITORY
@@ -66,7 +54,6 @@ export class UpdateRefused extends Error {
 export type UpdateOutcome =
   { kind: "stay" } | { kind: "updated"; version: string };
 
-/** How long each fetch may take: to its answer's first byte, and whole. */
 export interface Deadlines {
   firstByteMs: number;
   totalMs: number;
@@ -79,7 +66,7 @@ export const deadlines: Deadlines = {
   archiveTotalMs: 10 * 60_000,
 };
 
-/** How long an installer waits for another to finish moving its copy in. */
+// Every installer stages in a folder of its own in `versions/`; only the holder of `update.lock` moves a copy into place, switches `current` and prunes.
 const lockWaitMs = 60_000;
 
 export function hostPlatform(
@@ -110,10 +97,6 @@ function real(path: string): string | undefined {
   }
 }
 
-/**
- * The release this file is, when it is `<root>/versions/<version>/lib/host.mjs`
- * of this host's own folder; otherwise none.
- */
 export function installedVersion(
   root: string,
   moduleUrl: string,
@@ -144,7 +127,6 @@ export function compareVersions(left: string, right: string): number {
   return 0;
 }
 
-/** The version `current` names, when it is a link at `versions/<version>`. */
 export function currentVersion(root: string): string | undefined {
   try {
     const target = readlinkSync(join(root, "current"));
@@ -154,16 +136,11 @@ export function currentVersion(root: string): string | undefined {
   }
 }
 
-/** Whether `current` names a release other than the one this process is. */
 export function currentPointsElsewhere(root: string, version: string): boolean {
   const current = currentVersion(root);
   return current !== undefined && current !== version;
 }
 
-/**
- * Whether `host.json` turns the daily check off. Anything but `false`,
- * including a file that is not there, leaves it on.
- */
 export function updatesOff(root: string): boolean {
   const text = readIfThere(join(root, "host.json"));
   if (text === undefined) return false;
@@ -174,11 +151,7 @@ export function updatesOff(root: string): boolean {
   }
 }
 
-/**
- * Points `current` at `versions/<version>`: a new link renamed over the old
- * one. `rename` replaces a link and never follows it, where `mv` onto a link
- * to a folder moves into that folder.
- */
+// `rename` replaces a link and never follows it, where `mv` onto a link to a folder moves into that folder.
 function switchCurrent(root: string, version: string): void {
   const next = join(root, `.current-${randomBytes(6).toString("hex")}`);
   symlinkSync(join("versions", version), next);
@@ -190,19 +163,14 @@ function switchCurrent(root: string, version: string): void {
   }
 }
 
-/** `.<version>.aside`: an installed copy moved aside while it is replaced. */
 const asideName = /^\.(\d+\.\d+\.\d+)\.aside$/;
-/** `.discard-<random>`: a copy moved out of the way to be deleted. */
 const discardName = /^\.discard-[0-9a-f]+$/;
-/** `.stage-<pid>-<random>`: the folder one installer stages into. */
 const stageName = /^\.stage-(\d+)-/;
 
-/** A name in `dir` that no release, copy set aside or other discard holds. */
 function discardPath(dir: string): string {
   return join(dir, `.discard-${randomBytes(6).toString("hex")}`);
 }
 
-/** Deletes `path` in place; one that will not go is left for the next `recover`. */
 function remove(path: string): void {
   try {
     rmSync(path, { recursive: true, force: true });
@@ -211,11 +179,7 @@ function remove(path: string): void {
   }
 }
 
-/**
- * Renames `path` to a discard name, then deletes it, so a delete that stops
- * part way never leaves a partial copy under a name `recover` puts back. One
- * that cannot be renamed stays whole where it is.
- */
+// A delete that stops part way must not leave a partial copy under a name `recover` puts back, so rename first.
 function discard(dir: string, path: string): void {
   const going = discardPath(dir);
   try {
@@ -226,13 +190,7 @@ function discard(dir: string, path: string): void {
   remove(going);
 }
 
-/**
- * What a stopped installer left, cleared under the update lock. Only a
- * rename puts a tree at `versions/<version>` or at a copy set aside, so one
- * there is whole: a copy set aside goes when one is there and goes back when
- * none is. A copy to discard goes, and a staging folder goes once the process
- * that made it is gone.
- */
+// Only a rename puts a tree at `versions/<version>`, so one there is whole.
 function recover(dir: string): void {
   const names = readdirSync(dir);
   for (const name of names) {
@@ -252,12 +210,6 @@ function recover(dir: string): void {
   }
 }
 
-/**
- * Deletes every installed release but the two newest, the one `current`
- * names, the ones in `keep` and the one a live `run` holds `run.lock` for.
- * Only finished copies are named `<version>`, so a folder another installer
- * stages into is never touched.
- */
 function pruneVersions(root: string, keep: (string | undefined)[]): void {
   const dir = join(root, "versions");
   const names = readdirSync(dir).filter((name) => semver.test(name));
@@ -284,7 +236,6 @@ function said(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Takes `update.lock`, waiting on the monotonic clock while another holds it. */
 async function updateLock(
   root: string,
   waitMs: number,
@@ -310,21 +261,13 @@ interface Placing {
   root: string;
   version: string;
   stage: string;
-  /** Keeps this release, which the process runs. */
   running?: string | undefined;
-  /** Leaves `current` alone when it already names this release or a later one. */
   onlyNewer?: boolean;
   lockWaitMs?: number;
   signal?: AbortSignal | undefined;
 }
 
-/**
- * Moves a finished staged copy to `versions/<version>` and points `current`
- * at it, under the update lock. A copy already there is moved aside first
- * and put back if anything after fails. Each step that changes the tree at
- * `versions/<version>` is one rename, so a stop at any point leaves a whole
- * copy there or none. Answers the release `current` names afterwards.
- */
+// Each step that changes `versions/<version>` is one rename, so a stop leaves a whole copy there or none.
 async function placeRelease(placing: Placing): Promise<string> {
   const { root, version, stage } = placing;
   const dir = join(root, "versions");
@@ -372,7 +315,6 @@ async function placeRelease(placing: Placing): Promise<string> {
   }
 }
 
-/** The parts of a release a staged copy must hold. */
 const releaseFiles = [
   "bin/marfa-connector-host",
   "lib/node",
@@ -386,11 +328,6 @@ function assertWhole(stage: string, what: string): void {
       throw refuse(`${what} has no ${relative}.`);
 }
 
-/**
- * What `install-host.sh` runs from the copy it staged: puts that copy in
- * place as `version` and points `current` at it. The copy must be staged in
- * this host's own `versions/` folder.
- */
 export async function activateRelease(
   root: string,
   version: string,
@@ -414,7 +351,6 @@ export async function activateRelease(
   await placeRelease({ root, version, stage, lockWaitMs: wait });
 }
 
-/** `url` fetched within its deadlines, or a refusal saying why not. */
 async function fetchWithin(
   url: string,
   get: typeof fetch,
@@ -475,16 +411,11 @@ export interface UpdateRequest {
   repository?: string | undefined;
   origin?: string;
   fetch?: typeof fetch;
-  /** Stops every fetch and the unpacking, changing nothing. */
   signal?: AbortSignal;
   deadlines?: Partial<Deadlines>;
   lockWaitMs?: number;
 }
 
-/**
- * Downloads the newest release when it is newer than `version`, checks it,
- * stages it in a folder of its own and puts it in place.
- */
 export async function updateRelease(
   request: UpdateRequest,
 ): Promise<UpdateOutcome> {
@@ -593,11 +524,7 @@ export interface DailyRequest extends UpdateRequest {
   now?: number;
 }
 
-/**
- * The check `run` makes: nothing, when it is turned off or it has already
- * happened today, and otherwise the same install `update` makes. A failure
- * leaves no record, so the next process tries again.
- */
+// A failure leaves no record, so the next process tries again.
 export async function dailyUpdate(
   request: DailyRequest,
 ): Promise<UpdateOutcome> {

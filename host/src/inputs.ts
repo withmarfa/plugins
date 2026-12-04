@@ -4,18 +4,15 @@ import { promisify } from "node:util";
 import { launcherFor } from "./sandbox-paths.js";
 import { startFailure } from "./sandbox-plan.js";
 
-/** The files a sandboxed start was given, as they were then and are now. */
 export interface Inputs {
   readonly taken: string;
   now(): string;
 }
 
-/**
- * A Landlock rule holds the file found at the start, not its path. Once
- * another is renamed over it, or a link on the way leads elsewhere, the
- * connector is refused the new one. It can still read one written in place,
- * which matters only for `shaping`, the file the rules are made from.
- */
+// A Landlock rule holds the file found at the start, not its path. Once
+// another is renamed over it, or a link on the way leads elsewhere, the
+// connector is refused the new one. It can still read one written in place,
+// which matters only for `shaping`, the file the rules are made from.
 export function takeInputs(
   paths: readonly string[],
   shaping = "/etc/nsswitch.conf",
@@ -38,10 +35,6 @@ function identity(path: string, written: boolean): string {
   }
 }
 
-/**
- * The paths the Linux launcher makes its rules from, which it answers only
- * when it could set them up. macOS's profile names paths, so it has none.
- */
 export async function inputPaths(node: string): Promise<string[]> {
   const launcher = launcherFor(node);
   if (process.platform !== "linux" || launcher === undefined) return [];

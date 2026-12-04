@@ -6,8 +6,6 @@ const source = "proof-parent-of";
 const type = "proof.parent.event";
 const journal = process.env["PROOF_JOURNAL"] ?? "";
 
-/** The calendar's occurrences, as `id:series` pairs; no series is a plain
- *  event or a series itself. */
 function entries(): Entry[] {
   const held = JSON.parse(process.env["PROOF_EVENTS"] ?? "[]") as [
     string,

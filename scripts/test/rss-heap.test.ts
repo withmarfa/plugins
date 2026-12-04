@@ -1,15 +1,10 @@
-/**
- * The RSS connector parses a feed in the one thread, so what bounds it is the
- * size, the element, attribute and entry counts and the cap on what it reads
- * to, and the heap cap every bundle runs under (`host/src/permission-flags.ts`)
- * stands above them. These tests read the largest documents those counts admit
- * under that cap, from the connector as built.
- */
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { maxHeapMb } from "@withmarfa/connector-host/permission-flags";
+
+// The RSS connector parses a feed in one thread, so these read the largest documents its limits admit under the host's heap cap (`maxHeapMb`).
 
 const run = promisify(execFile);
 const measure = resolve(

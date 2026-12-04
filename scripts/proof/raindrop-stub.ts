@@ -53,27 +53,21 @@ export interface StubRequest {
   method: string;
   path: string;
   query: Record<string, string>;
-  /** The JSON a write sent. */
   body?: unknown;
 }
 
-/** A request to the stand-in for Raindrop's storage, where copies are kept. */
 export interface StubStorageRequest {
   path: string;
-  /** The `Authorization` header as sent, which a storage host must not get. */
   authorization: string | undefined;
 }
 
-/** What a cover address answers: a status and a body, or nothing at all. */
 export interface StubCover {
   status?: number;
   type?: string;
   body?: Buffer;
-  /** Never answers, as a host that times out does not. */
   hang?: boolean;
 }
 
-/** A PNG of one color, `width` by `height`, for a cover. */
 export function png(width = 8, height = 8, shade = 200): Buffer {
   const chunk = (name: string, data: Buffer): Buffer => {
     const out = Buffer.alloc(12 + data.length);
@@ -107,17 +101,7 @@ interface Refusal {
 
 const account = 4_100_001;
 
-/**
- * Raindrop's REST API as the connector reads it, from what a probe of a real
- * account found on 3 December 2026: `/collections` lists top-level
- * collections, `/collections/childrens` every collection with `parent` null
- * at the top, `/raindrop/{id}` answers 404 `{"result":false,"status":404}`
- * for a bookmark deleted for good and 200 in collection -99 for one in
- * Trash, `/user/stats` counts both and moves `changedBookmarksDate` on every
- * change, and `/raindrops/{0 or -99}?sort=-lastUpdate` lists a bookmark just
- * made, edited or moved to Trash first, at once, while `search` lags. The
- * stub also models rate limits and 429 responses.
- */
+// Raindrop's REST API as the connector reads it, from a probe of a real account on 3 December 2026: `/collections` lists top-level collections, `/collections/childrens` every collection (`parent` null at the top), `/raindrop/{id}` answers 404 for a bookmark deleted for good and 200 in collection -99 for one in Trash, `/user/stats` counts both and moves `changedBookmarksDate` on every change, and `/raindrops/{0 or -99}?sort=-lastUpdate` lists a changed bookmark first at once while `search` lags.
 export class RaindropStub {
   readonly account = account;
   url = "";
@@ -127,40 +111,23 @@ export class RaindropStub {
     { title: "My collections", collections: [] },
   ];
   readonly requests: StubRequest[] = [];
-  /** The account `/user` names; another one plays a token for a second account. */
   userId = account;
-  /** Called before a page of bookmarks is answered, to change the library
-   *  while it is read. */
+  // Called before a page of bookmarks is answered, to change the library while it is read.
   beforePage: ((space: number, page: number) => void) | undefined;
-  /** Called before each request to the API is answered, to change the
-   *  library between two requests of the connector, as another device does. */
+  // Called before each request is answered, to change the library between two requests, as another device does.
   beforeRequest: ((method: string, path: string) => void) | undefined;
-  /** What `search` finds, as the index last caught up by `indexSearch`
-   *  held it. A probe on 3 December 2026 found Raindrop's search left out a
-   *  bookmark made 200 seconds before, which the plain listing showed at
-   *  once. */
+  // A probe on 3 December 2026 found `search` left out a bookmark made 200 seconds before, which the plain listing showed at once.
   private searchIndex = new Map<number, StubBookmark>();
-  /** Bookmarks `/user/stats` counts that no listing returns, as a listing
-   *  that comes back short does. */
   hidden = new Set<number>();
-  /** The bytes of each bookmark's permanent copy, as storage holds them. */
   copies = new Map<number, Buffer>();
-  /** The bytes of each uploaded file, as `/raindrop/{id}/file` answers them. */
   uploads = new Map<number, Buffer>();
-  /** What each cover address, by its path under `/cover/`, answers. */
   covers = new Map<string, StubCover>();
   readonly coverRequests: string[] = [];
   readonly storageRequests: StubStorageRequest[] = [];
-  /** Whether `/user` says the account is Pro, which permanent copies need. */
   pro = true;
-  /** Answers `/raindrop/{id}/file` with a redirect to storage. */
   redirectUploads = false;
-  /** The time the stub says it is, in the `Date` header and the default
-   *  `x-ratelimit-reset`: a test sets its own clock's. */
   wall: () => number = () => Date.now();
-  /** What `x-ratelimit-*` say on every answer, else a roomy budget. */
   rate: { limit: number; remaining: number; reset: number } | undefined;
-  /** Collections `/collection/{id}` answers for that no listing returns. */
   unlisted = new Set<number>();
   private readonly http: Server;
   private readonly refusals: Refusal[] = [];
@@ -170,8 +137,6 @@ export class RaindropStub {
   }[] = [];
   private readonly torn: { match: RegExp; times: number }[] = [];
   private readonly lost: { match: RegExp; times: number }[] = [];
-  /** Bookmarks `PUT /raindrops/{id}` leaves where they are, as a move that
-   *  stops part way does. */
   stuck = new Set<number>();
   private links = 0;
   private clock = Date.now();
@@ -321,8 +286,6 @@ export class RaindropStub {
     });
   }
 
-  /** Answers the next `times` requests whose path and query, or
-   *  `METHOD path`, match with `status`, and `body` where given. */
   refuse(
     match: RegExp,
     status: number,
@@ -339,28 +302,22 @@ export class RaindropStub {
     });
   }
 
-  /** Applies the next `times` writes whose `METHOD path` matches and drops
-   *  the connection before answering, as a lost answer does. */
   lose(match: RegExp, times = 1): void {
     this.lost.push({ match, times });
   }
 
-  /** The writes sent, as `METHOD path`. */
   writes(): string[] {
     return this.requests
       .filter((one) => one.method !== "GET")
       .map((one) => `${one.method} ${one.path}`);
   }
 
-  /** Leaves the next request that matches unanswered, and resolves once it
-   *  arrives. */
   hold(match: RegExp): Promise<void> {
     return new Promise((reached) => {
       this.held.push({ match, reached });
     });
   }
 
-  /** The bookmark pages read, as `space:page`. */
   pages(): string[] {
     return this.requests
       .filter((one) => one.path.startsWith("raindrops/"))
@@ -370,25 +327,19 @@ export class RaindropStub {
       );
   }
 
-  /** The address a copy of bookmark `id` is fetched from, which changes on
-   *  each ask as a signed address does. */
   private storageLink(origin: string, id: string): string {
     this.links += 1;
     return `${origin}/storage/copy/${id}?sig=${String(this.links)}`;
   }
 
-  /** Where `link` leads: the address of a cover named `name`. */
   coverUrl(name: string): string {
     return `${this.url.replace(/rest\/v1\/$/, "")}cover/${name}`;
   }
 
-  /** Makes the next `times` storage requests that match send half the body
-   *  and drop the connection. */
   tear(match: RegExp, times = 1): void {
     this.torn.push({ match, times });
   }
 
-  /** Gives a bookmark a ready permanent copy of `bytes`. */
   copy(id: number, bytes: Buffer, created?: string): void {
     this.copies.set(id, bytes);
     const at = created ?? this.tick();
@@ -397,7 +348,6 @@ export class RaindropStub {
     });
   }
 
-  /** Makes a bookmark an uploaded file of `bytes`. */
   upload(
     id: number,
     name: string,
@@ -487,14 +437,12 @@ export class RaindropStub {
     return this.changed;
   }
 
-  /** Catches the search index up with the library. */
   indexSearch(): void {
     this.searchIndex = new Map(
       [...this.bookmarks].map(([id, one]) => [id, structuredClone(one)]),
     );
   }
 
-  /** Moves the stub's clock to `at`, for what it stamps next. */
   setClock(at: string): void {
     this.clock = Date.parse(at);
   }
@@ -579,14 +527,11 @@ export class RaindropStub {
     this.move(id, -99);
   }
 
-  /** Deletes a bookmark for good, as emptying Trash does. */
   remove(id: number): void {
     this.bookmarks.delete(id);
     this.tick();
   }
 
-  /** Deletes a collection and those nested in it, sending their bookmarks to
-   *  Trash, as `DELETE /collection/{id}` does. */
   removeCollection(id: number): void {
     const doomed = new Set([id]);
     for (let grew = true; grew;) {
@@ -618,7 +563,6 @@ export class RaindropStub {
     return found;
   }
 
-  /** A collection and every collection nested in it, listed or not. */
   private nestedIn(id: number): Set<number> {
     const found = new Set([id]);
     for (let grew = true; grew;) {
@@ -780,7 +724,6 @@ export class RaindropStub {
     send(404, missing);
   }
 
-  /** A collection as Raindrop answers it, with how many bookmarks it holds. */
   private counted(
     collection: StubCollection,
   ): StubCollection & { count: number } {
@@ -792,8 +735,6 @@ export class RaindropStub {
     };
   }
 
-  /** What Raindrop does with a write, as the docs and a probe of a real
-   *  account describe it. */
   private change(
     method: string,
     path: string,
@@ -942,8 +883,6 @@ export class RaindropStub {
     send(404, missing);
   }
 
-  /** Applies a bookmark's fields as `POST /raindrop` and `PUT /raindrop/{id}`
-   *  take them. */
   private apply(found: StubBookmark, fields: Record<string, unknown>): void {
     const at = this.tick();
     for (const key of ["link", "title", "excerpt", "note", "cover"] as const) {

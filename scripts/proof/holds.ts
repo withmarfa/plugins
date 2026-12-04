@@ -115,7 +115,6 @@ export async function proveHolds(
         const seeded = await run({ held: library, gone: [], size: 100 });
         assert.equal(seeded.code, 0, seeded.output);
         const rows = await rowsOf(marfa, holdsType, name);
-        // Two trashed and one purged, each taking ten children with it.
         for (const [at, one] of ["e100", "e101", "e102"].entries()) {
           const row = rows.get(one);
           assert.ok(row);

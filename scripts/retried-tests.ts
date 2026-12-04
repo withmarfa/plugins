@@ -1,11 +1,7 @@
 import { appendFileSync } from "node:fs";
 import type { Reporter, TestModule } from "vitest/node";
 
-/**
- * Lists the tests that failed and then passed on a retry, in the job summary
- * and as a warning, so a retry never hides a flaky test. A test that failed
- * every attempt fails the run as Vitest reports it.
- */
+// Lists a test that failed and then passed on a retry, so a retry never hides a flaky test.
 export class RetriedTests implements Reporter {
   onTestRunEnd(testModules: readonly TestModule[]): void {
     const retried = testModules.flatMap((module) =>

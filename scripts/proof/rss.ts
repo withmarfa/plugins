@@ -39,9 +39,7 @@ interface Feed {
   etag: string;
   encoding?: string;
   redirect?: string;
-  /** Called on a request it never answers. */
   hang?: () => void;
-  /** Counts each request it holds, and answers it once `open` settles. */
   gate?: { entered: number; open: Promise<void> };
 }
 
@@ -123,7 +121,6 @@ export async function serveFeeds(): Promise<{
   };
 }
 
-/** A 64 by 64 picture that decodes, as an owner's feed would serve one. */
 function picture(): Buffer {
   const width = 64;
   const height = 64;
@@ -154,11 +151,9 @@ function picture(): Buffer {
   ]);
 }
 
-/** Serves pictures over https from this machine with a certificate made for
- *  the run. The connector cannot read that file: its operating-system sandbox
- *  allows only the system's certificate files, so the run that fetches from
- *  here is told not to verify the certificate (`NODE_TLS_REJECT_UNAUTHORIZED`)
- *  and no flag of production is widened. */
+// Serves pictures over https with a certificate made for the run. The connector's sandbox allows only the
+// system's certificate files, so the run that fetches from here sets `NODE_TLS_REJECT_UNAUTHORIZED=0`
+// and no flag of production is widened.
 function servePictures(): Promise<{
   origin: string;
   asked: string[];

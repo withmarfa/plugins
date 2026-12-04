@@ -1,8 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Budget, Repository } from "./github-stub.js";
 
-/** What a thread concerns. GitHub names the subject by its API address, which
- *  the stub builds from these. */
 export interface Subject {
   type: string;
   title: string;
@@ -33,31 +31,18 @@ const paths: Record<string, string> = {
   Commit: "commits",
 };
 
-/** GitHub's notifications for the person a classic token names. They answer
- *  only a classic token with the `notifications` scope, say when they last
- *  changed, and say how often they may be polled. */
 export class NotificationsStub {
-  /** The classic token the listing accepts. */
   token: string | undefined;
-  /** The scopes that token holds, as `X-OAuth-Scopes` says. */
   scopes = ["notifications"];
-  /** `X-Poll-Interval`; GitHub sends 60 and may raise it under load. */
   pollInterval: number | undefined = 60;
-  /** GitHub's page size for this listing is at most 50. */
   pageSize = 50;
-  /** Answers the next listings with this status and message, as GitHub does
-   *  for a request it will not take. */
   failing: { status: number; message: string; page?: number } | undefined;
   threads: Thread[] = [];
-  /** Runs once, after the listing answers this page: a thread that changes
-   *  between one page and the next moves to the front of a listing sorted by
-   *  its last change, past a page already read. */
   afterPage: { page: number; run: () => void } | undefined;
   private modified = Math.floor(Date.now() / 1000) * 1000;
   private ids = 26_000_000_000;
 
-  /** The listing changes at least a second after its last change, so a client
-   *  holding the last `Last-Modified` always sees a later change as one. */
+  // At least a second after the last change, so a client holding the last `Last-Modified` always sees a later change as one.
   private touch(): string {
     this.modified = Math.max(
       this.modified + 1000,
@@ -93,7 +78,6 @@ export class NotificationsStub {
     Object.assign(thread, fields, { updated_at: this.touch() });
   }
 
-  /** GitHub no longer lists a thread marked done, or one older than it keeps. */
   remove(thread: Thread): void {
     this.threads = this.threads.filter((one) => one !== thread);
     this.touch();
@@ -182,8 +166,6 @@ export class NotificationsStub {
       return;
     }
     const since = Date.parse(req.headers["if-modified-since"] ?? "");
-    // As GitHub does for every page of the listing, and without spending the
-    // limit.
     if (!Number.isNaN(since) && since >= this.modified) {
       send(304, undefined, headers);
       return;

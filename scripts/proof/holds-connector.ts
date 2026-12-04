@@ -4,8 +4,6 @@ import { isProgram } from "./program.js";
 
 export const holdsType = "proof.holds.entry";
 
-/** What the vendor holds this run, which the proof names as JSON: the
- *  entries it lists, those it reports gone, and how many it holds in all. */
 export interface HeldVendor {
   held: string[];
   gone: string[];
@@ -15,7 +13,6 @@ export interface HeldVendor {
 const vendor = (): HeldVendor =>
   JSON.parse(process.env["PROOF_HOLDS_VENDOR"] ?? "{}") as HeldVendor;
 
-/** Where the connector notes each read and each delete, for the proof. */
 const note = (line: string): Promise<void> =>
   appendFile(process.env["PROOF_HOLDS_LOG"] ?? "", `${line}\n`);
 

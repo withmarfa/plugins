@@ -1,17 +1,10 @@
-/**
- * Where a connector's bundle is: its file name at a version, and the one
- * bundle of a connector in a folder, by its real path, since the permission
- * flags (`host/src/permission-flags.ts`) refuse a bundle reached through a
- * link.
- */
+// A bundle is found by its real path, since the permission flags (`host/src/permission-flags.ts`) refuse a bundle reached through a link.
 import { readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-/** The file name of a connector's bundle at a version. */
 export const bundleName = (plugin: string, version: string): string =>
   `${plugin}-${version}.connector.mjs`;
 
-/** The bundle of `plugin` in `folder`, whatever version it was built at. */
 export function bundleIn(folder: string, plugin: string): string {
   const found = readdirSync(folder).filter(
     (name) =>

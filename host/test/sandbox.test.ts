@@ -3,8 +3,6 @@ import { checkContained } from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
 
-/** A sandbox whose probe works, or fails, as `outcomes` say in turn, and
- *  what it logged. */
 function probing(...outcomes: ("works" | Error)[]) {
   const lines: string[] = [];
   const seen = { probes: 0 };

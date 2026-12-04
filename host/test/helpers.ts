@@ -37,12 +37,10 @@ export function sha256(text: string | Buffer): string {
   return createHash("sha256").update(text).digest("hex");
 }
 
-/**
- * A connector's code for the tests: it says how it started on standard
- * output, then serves until `SIGTERM`, or exits with `exit` after writing
- * `error` to standard error. `stops-when-woken` is a connector that finds
- * itself paused at the run the wake signal starts: it exits 0 then.
- */
+// A connector's code for the tests: it says how it started on standard
+// output, then serves until `SIGTERM`, or exits with `exit` after writing
+// `error` to standard error. `stops-when-woken` is a connector that finds
+// itself paused at the run the wake signal starts: it exits 0 then.
 export function connectorCode(
   behavior:
     | { exit: number; error?: string }
@@ -83,15 +81,13 @@ process.exit(${String(behavior.exit)});
 `;
 }
 
-/** Serves code files by address, as a transport the code store uses. */
 export class CodeServer {
   readonly files = new Map<string, Buffer>();
   readonly redirects = new Map<string, string>();
   readonly asked: string[] = [];
-  /** Chunks the last answer handed out, so a test can see a fetch was cut. */
+  // Chunks the last answer handed out, so a test can see a fetch was cut.
   handedOut = 0;
 
-  /** Serves `text` at an address, answering the `code` a plugin names. */
   serve(
     name: string,
     text: string,
@@ -135,7 +131,6 @@ export class CodeServer {
   };
 }
 
-/** One connector as `GET /connector-hosts/self` answers it. */
 export function assigned(
   plugin: string,
   version: string,
@@ -163,10 +158,8 @@ export function assigned(
   };
 }
 
-/** The host's doors, played by the test. */
 export class ScriptedApi implements HostApi {
   connectors: Assigned[] = [];
-  /** Answered to `self` instead of the connectors, while set. */
   answer: SelfAnswer | undefined;
   mintAnswer: Minted | undefined;
   readonly keys: string[] = [];
@@ -225,8 +218,7 @@ export class ScriptedApi implements HostApi {
   }
 }
 
-/** The wall clock and the monotonic clock, which move together unless the
- *  wall clock is set or the machine sleeps. */
+// The wall and monotonic clocks move together unless the wall clock is set or the machine sleeps.
 export class FakeClock {
   at = Date.parse("2026-11-23T09:00:00Z");
   ticks = 1_000_000;
@@ -236,17 +228,12 @@ export class FakeClock {
     this.at += ms;
     this.ticks += ms;
   }
-  /** The wall clock alone moves, as when it is set. */
   set(ms: number): void {
     this.at += ms;
   }
 }
 
-/**
- * A supervisor over a fresh folder, running real processes. With a mode, each
- * one runs in that mode for real. With a function that decides, each one runs
- * outside the sandbox whatever it answers, so the test needs none.
- */
+// With a mode, each connector runs in that mode for real. With a deciding function, each runs outside the sandbox whatever it answers, so the test needs none.
 export function supervised(
   env: NodeJS.ProcessEnv = { PATH: process.env["PATH"] },
   decision?: Mode | (() => Promise<Decision>),
@@ -288,25 +275,21 @@ export function supervised(
     stopGraceMs: 5000,
   });
   cleanups.push(() => supervisor.stop());
-  /** One step, then every connector's work done. */
   const step = async (): Promise<"running" | "unlinked"> => {
     const result = await supervisor.step();
     await supervisor.settled();
     return result;
   };
-  /** The clock moved to the next poll, then one step. */
   const poll = async (): Promise<"running" | "unlinked"> => {
     clock.advance(pollMs);
     return step();
   };
-  /** What each start of `plugin` printed, in order. */
   const starts = (plugin: string): StartLine[] =>
     logOf(home, plugin)
       .split("\n")
       .filter((line) => line.startsWith("START "))
       .map((line) => JSON.parse(line.slice(6)) as StartLine);
-  /** How many times `plugin` was started, counted as it is spawned, so a
-   *  start not yet seen by `starts` still counts. */
+  // Counted as it is spawned, so a start not yet seen by `starts` still counts.
   const spawned = (plugin: string): number =>
     lines.filter((line) => line.startsWith(`${plugin}: started version`))
       .length;
@@ -340,7 +323,6 @@ export function logOf(home: Home, plugin: string): string {
   }
 }
 
-/** Every byte of every file under `folder`. */
 export function everyFile(folder: string): string {
   let text = "";
   for (const entry of readdirSync(folder, {
@@ -353,7 +335,6 @@ export function everyFile(folder: string): string {
   return text;
 }
 
-/** Waits until `done` holds, or fails after the test's own timeout. */
 export async function until(
   done: () => boolean | Promise<boolean>,
   said = "the condition never held",
@@ -365,7 +346,6 @@ export async function until(
   throw new Error(said);
 }
 
-/** A fetch that answers as Marfa does, with the contract header. */
 export function marfaAnswer(status: number, body?: unknown): Response {
   return new Response(body === undefined ? null : JSON.stringify(body), {
     status,

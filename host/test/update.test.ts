@@ -48,7 +48,7 @@ function sha256(bytes: Buffer): string {
 }
 
 interface Route {
-  /** 0 never answers. */
+  // 0 never answers.
   status: number;
   body?: Buffer;
   location?: string;
@@ -179,7 +179,6 @@ function linked(): Home {
   return home;
 }
 
-/** Staging folders, set-aside copies and new links an update left behind. */
 function leftovers(root: string): string[] {
   const dir = join(root, "versions");
   return [
@@ -525,7 +524,6 @@ describe("run and a newer release", () => {
 
 type Server = Awaited<ReturnType<typeof listen>>;
 
-/** Serves `version` as the latest release, with its archive and checksums. */
 function serveRelease(server: Server, version: string, platform: string): void {
   const packed = archiveFor(version, platform);
   const prefix = `/${repo}`;
@@ -547,7 +545,6 @@ function serveRelease(server: Server, version: string, platform: string): void {
   });
 }
 
-/** A release's own files, as `install-host.sh` stages them. */
 function stageRelease(root: string, name: string, marker: string): string {
   const stage = join(root, "versions", name);
   mkdirSync(join(stage, "bin"), { recursive: true });
@@ -767,7 +764,6 @@ describe("one update at a time", () => {
   });
 });
 
-/** Puts the copy staged at `stage` in place as `version`. */
 function activate(root: string, version: string, stage: string): Promise<void> {
   return activateRelease(
     root,

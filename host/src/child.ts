@@ -4,23 +4,16 @@ import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
 import type { Mode } from "./sandbox.js";
 
-/** The arguments a connector's process starts with. */
 export function childArguments(file: string): string[] {
   return [...permissionFlags(file), file, "--every", "15m"];
 }
 
-/**
- * The signal that wakes a connector for a run now. Not `SIGUSR1`: under the
- * permission model Node creates no listener for it, so it never arrives.
- */
+// The signal that wakes a connector for a run now. Not `SIGUSR1`: under the
+// permission model Node creates no listener for it, so it never arrives.
 export const wakeSignal = "SIGUSR2";
 
 const passed = ["PATH", "HOME", "TZ", "LANG"];
 
-/**
- * The whole environment a connector's process gets. Telemetry settings pass
- * only when the host itself was told where to send them.
- */
 export function childEnvironment(
   host: NodeJS.ProcessEnv,
   origin: string,
@@ -30,6 +23,7 @@ export function childEnvironment(
     MARFA_API_URL: origin,
     MARFA_API_KEY: key,
   };
+  // Telemetry settings pass only when the host itself was told where to send them.
   const telemetry = (host["OTEL_EXPORTER_OTLP_ENDPOINT"] ?? "") !== "";
   for (const [name, value] of Object.entries(host)) {
     if (value === undefined) continue;
@@ -49,15 +43,12 @@ export interface Exit {
   signal: NodeJS.Signals | null;
 }
 
-/** A connector's running process. */
 export interface Child {
   readonly pid: number | undefined;
-  /** The executable `spawn` was given. Absent when the host did not record one. */
   readonly launch?: string;
   readonly sandboxed?: boolean;
   signal(signal: NodeJS.Signals): void;
   readonly exited: Promise<Exit>;
-  /** The last line it wrote to standard error. */
   lastError(): string | undefined;
 }
 
@@ -65,11 +56,9 @@ export type Spawn = (
   plugin: string,
   file: string,
   env: Record<string, string>,
-  /** Absent, the process starts outside the sandbox with no mode to report. */
   mode?: Mode,
 ) => Child;
 
-/** Starts the connector, writing what it says to `log`. */
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,

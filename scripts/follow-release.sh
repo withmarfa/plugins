@@ -31,7 +31,6 @@ die() {
 sha='^[0-9a-f]{40}$'
 semver='^[0-9]+\.[0-9]+\.[0-9]+$'
 
-# True when $1 is a lower version than $2.
 older() {
   [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" == "$1" ]]
 }

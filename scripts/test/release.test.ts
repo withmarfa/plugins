@@ -185,7 +185,6 @@ describe("publishing", () => {
   let log: string;
   let state: string;
 
-  /** What the release of the tag is, as the fake `gh` answers. */
   function fakeGh(view: "absent" | "draft" | "published" | "error"): void {
     writeFileSync(state, `${view}\n`);
   }

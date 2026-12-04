@@ -20,8 +20,6 @@ export async function proveConnectionEvolution(url: string): Promise<void> {
         import.meta.dirname,
         "connection-evolution-connector.js",
       );
-      // The plugin as it was, and as the update makes it, which admits the
-      // second source.
       const key = await connectorKey(url, source, entry, {
         version: olderVersion,
       });

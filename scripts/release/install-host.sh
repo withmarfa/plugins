@@ -1,6 +1,4 @@
 #!/bin/sh
-# Installs the Marfa connector host from one release and links this machine.
-#
 # The version and the repository are written in when the release is built, so
 # a script fetched from releases/latest never downloads another tag's files.
 # MARFA_CONNECTOR_HOST_RELEASE_BASE replaces the download address, for tests
@@ -18,7 +16,6 @@ fail() {
   exit 1
 }
 
-# Anything after the link is passed to `install`, such as --no-service.
 if [ $# -lt 1 ] || [ -z "$1" ]; then
   fail "Give the one-time link from \`marfa hosts add\`. The command is: curl -fsSL https://github.com/${REPOSITORY}/releases/latest/download/install-host.sh | sh -s -- '<link>'"
 fi

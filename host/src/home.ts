@@ -1,9 +1,5 @@
 import { join } from "node:path";
 
-/**
- * The folder the host keeps everything in: `MARFA_CONNECTOR_HOST_HOME` when
- * set, else the platform's place for an app's data.
- */
 export function homeFolder(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
@@ -27,8 +23,6 @@ export function homeFolder(
 const pluginName = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const digest = /^[0-9a-f]{64}$/;
 
-/** Whether `name` is a plugin's name, lowercase words and numbers joined by
- *  hyphens, and so can name a folder of its own. */
 export function safePluginName(name: string): boolean {
   return name.length <= 128 && pluginName.test(name);
 }
@@ -37,7 +31,6 @@ export function safeDigest(sha256: string): boolean {
   return digest.test(sha256);
 }
 
-/** Where each file lives inside the host's folder. */
 export class Home {
   constructor(readonly root: string) {}
 
@@ -79,7 +72,6 @@ export class Home {
     return join(this.connector(plugin), "key");
   }
 
-  /** The key's plugin version and the last durably reserved launch sequence. */
   minted(plugin: string): string {
     return join(this.connector(plugin), "minted");
   }

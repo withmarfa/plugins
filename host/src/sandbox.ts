@@ -9,23 +9,18 @@ export const sandboxWarning =
 
 export type Mode = "on" | "off";
 
-/** How one start runs. While it is `unknown`, the connector is not started. */
 export interface Decision {
   mode: Mode | "unknown";
-  /** What the sandbox is given, while the mode is `on`. */
   inputs?: Inputs;
 }
 
-/** What a decision asks of this machine, which a test plays. */
 export interface Machine {
   inputPaths(node: string): Promise<string[]>;
-  /** Throws unless the sandbox works. */
   probe(node: string): Promise<void>;
 }
 
 export class ConnectorSandbox {
   private pending: Promise<Decision> | undefined;
-  /** What was last logged: why the mode was not `on`. */
   private said: string | undefined;
 
   constructor(
@@ -37,10 +32,7 @@ export class ConnectorSandbox {
     },
   ) {}
 
-  /**
-   * Probes for each start and keeps no answer, since what the sandbox needs
-   * from the machine can change either way. Starts at one time share a probe.
-   */
+  // No answer is kept: what the sandbox needs from the machine can change either way. Starts at one time share a probe.
   decide(): Promise<Decision> {
     this.pending ??= this.probe().finally(() => {
       this.pending = undefined;
@@ -63,8 +55,6 @@ export class ConnectorSandbox {
     }
   }
 
-  /** Logs a reason once for as long as it stays, whatever process ID or
-   *  other number it holds. */
   private say(mode: Decision["mode"], reason?: string): void {
     const before = this.said;
     this.said =

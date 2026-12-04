@@ -26,8 +26,6 @@ export interface Installation {
   login: string;
   suspended?: boolean;
   lost?: boolean;
-  /** Answers 404 to a token that asks for Discussions, as GitHub does for a
-   *  token it will not mint, while every other token still mints. */
   discussionsLost?: boolean;
 }
 
@@ -41,23 +39,16 @@ export interface Repository {
   private: boolean;
   archived: boolean;
   updated_at: string;
-  // Answers 404 though listed, as a repository GitHub hides does.
   hidden?: boolean;
   issuesOff?: boolean;
   discussionsOff?: boolean;
-  /** Category names, in the order GitHub lists them. */
   categories?: string[];
-  /** The default branch, `main` where unset. */
   branch?: string;
-  /** The files on the default branch, by path, as their bytes or text. */
   files?: Map<string, string | Buffer>;
-  /** Answers the recursive tree truncated, as GitHub does past its limit. */
   treeTruncated?: boolean;
-  /** Answers every Git database read of the repository with this status. */
   contentsRefused?: number;
 }
 
-/** Git's object ID for a blob of these bytes. */
 export function blobSha(content: string | Buffer): string {
   const bytes = typeof content === "string" ? Buffer.from(content) : content;
   return createHash("sha1")
@@ -89,19 +80,14 @@ export interface Issue {
   closed_by?: string | null;
   pull?: boolean;
   deleted?: boolean;
-  // Set on the issue a transfer left behind: the node of the issue it
-  // became. The old node no longer resolves and its address answers 301.
+  // On the issue a transfer left behind: the node of the issue it became, which the old node does not resolve to.
   movedTo?: string;
-  // Set on the issue a transfer made: the repository it came from. While
-  // `late`, its timeline does not yet show the TransferredEvent, which GitHub
-  // records about when it sends `issues.opened` for the new issue.
+  // On the issue a transfer made: the repository it came from; while `late`, its timeline lacks the TransferredEvent.
   transferred?: { from: string; at: string; late?: boolean };
   app?: boolean;
   unlisted?: number;
 }
 
-/** A check run or commit status on a pull request's head commit, with the
- *  fields GitHub's StatusCheckRollup shows of it. */
 export interface Check {
   id: string;
   kind: "check_run" | "status";
@@ -126,9 +112,7 @@ export interface PullRequest extends Issue {
     check_runs: Record<string, number>;
     statuses: Record<string, number>;
   } | null;
-  /** The checks the rollup lists, when it has any. */
   check_list?: Check[];
-  /** GitHub answers with no head commit at all, as it can for a moment. */
   no_commit?: boolean;
 }
 
@@ -170,15 +154,12 @@ export interface DiscussionComment {
   id: number;
   node: string;
   discussion: string;
-  /** The node of the comment this one answers; absent for a top-level one. */
   parent: string | null;
   body: string;
   user: string;
   created_at: string;
   updated_at: string;
-  /** Gone outright, as a deleted comment with no replies is. */
   deleted?: boolean;
-  /** Deleted but kept as an empty shell for its replies, as GitHub does. */
   blanked?: boolean;
   app?: boolean;
   unlisted?: number;
@@ -186,8 +167,6 @@ export interface DiscussionComment {
 
 type Access = "read" | "write";
 
-/** What an installation token reaches: its repositories by node, or every
- *  one of its installation's where unnarrowed, and its permissions. */
 interface Grant {
   installation: number;
   repositories: Set<string> | undefined;
@@ -198,11 +177,9 @@ const defaultCategories = ["General", "Ideas", "Q&A"];
 
 export type Resource = "core" | "graphql";
 
-/** One hourly budget, as GitHub keeps one for each installation and API. */
 export interface Budget {
   limit: number;
   remaining: number;
-  /** UTC epoch seconds at which the window ends and the budget is whole. */
   reset: number;
 }
 
@@ -213,35 +190,22 @@ export interface Asked {
   body?: unknown;
   status: number;
   version: string | undefined;
-  /** What the answer said was left of the budget it counted against. */
   remaining?: number;
-  /** Whether the answer refused the request for a rate limit. */
   limited?: boolean;
-  /** Which of the person's tokens signed the request, if one did. */
   by?: "personal" | "classic";
 }
 
-// GitHub's clock keeps to real time, as the connector compares it with the
-// machine's, and moves a second at every write, so `updated_at` orders them.
+// A second at every write, so `updated_at` orders them.
 export class GitHubStub {
   url = "";
-  /** The settings that point a connector at this stub, with no pause between
-   *  its writes, which a stub has no use for. */
   get settings(): Record<string, string | number> {
     return { github_api_url: this.url, github_request_spacing_ms: 0 };
   }
   personalToken: string | undefined;
   personalRepositories: ReadonlySet<string> | undefined;
   personalDenied = new Map<string, string>();
-  /** The person's stars by repository node, with when each was made; the
-   *  personal token lists them. Only a private one the token reaches shows. */
   stars = new Map<string, string>();
-  /** Answers the star listing's page this number with the status, as a
-   *  listing GitHub fails partway does. */
   starsFailAt: { page: number; status: number } | undefined;
-  /** Repositories whose owner refuses the personal token, by node, with the
-   *  status a read of one answers: GitHub leaves their stars out of the
-   *  listing and says nothing. */
   personalRefused = new Map<string, number>();
   relationsRefused = false;
   relatedPageSize = 100;
@@ -251,73 +215,43 @@ export class GitHubStub {
   pulls: PullRequest[] = [];
   pullPageSize = 100;
   closingPageSize = 100;
-  /** How many checks one page of a rollup holds. */
   checkPageSize = 100;
   missingPullRepository = false;
   comments: Comment[] = [];
   discussions: Discussion[] = [];
   discussionComments: DiscussionComment[] = [];
-  /** How many comments or replies one page of a discussion holds. */
   discussionPageSize = 50;
-  /** Answers every Discussions query of the personal token as refused. */
   personalNoDiscussions = false;
-  /** Refuses the personal token the check rollup of each pull request a
-   *  query asks it for, with this GraphQL error type: FORBIDDEN is what GitHub
-   *  answers a token that has no Checks permission. As GitHub does, the rest
-   *  of the answer stands, with each rollup null and one error at its path. */
+  // Refuses the personal token each pull request's check rollup with this GraphQL error type (GitHub answers FORBIDDEN to a token with no Checks permission); the rest of the answer stands, with each rollup null and one error at its path.
   personalChecksError: string | undefined;
-  /** Installations whose tokens GitHub refuses the check rollup with
-   *  FORBIDDEN, as for `personalChecksError`. */
   checksRefused = new Set<number>();
-  /** Pull requests GitHub refuses whole, by node, with FORBIDDEN at the
-   *  node's own path in a query of `nodes(ids:)`. */
   pullsForbidden = new Set<string>();
-  /** Repositories, by node, whose pull request listing GitHub answers with
-   *  FORBIDDEN at `repository` and no repository. */
   pullRepositoriesForbidden = new Set<string>();
-  /** Refuses the personal token every Git database read, as a fine-grained
-   *  token without Contents. */
   personalNoContents = false;
-  /** Answers every Discussions query of the App as FORBIDDEN, though its
-   *  token mints: the installation holds the permission, GitHub still says no. */
   discussionsForbidden = false;
-  /** Shows a discussion by its node though its repository turned Discussions
-   *  off, as GitHub may: it does not say. */
   discussionsOffStillShown = false;
   asked: Asked[] = [];
   manifestCode: string | undefined = "manifest-code";
-  /** The App's private key. GitHub holds its public half to check the App's
-   *  JWT, and refuses every JWT until a test names the key. */
   appPem = "";
   appWebhookSecret: string | null = "stub-webhook-secret-from-github";
   echoCredentials = false;
   readFailure: string | undefined;
-  /** Runs as each request arrives, before it is counted or answered, so a
-   *  test can change the world, such as a budget, at a chosen request. */
+  // Runs as each request arrives, before it is counted or answered, so a test can change the world at a chosen request.
   onAsked: ((asked: Asked) => void) | undefined;
   appId = 12345;
   appClientId = "Iv1.test";
   appSlug = "marfa";
   loseNextCreate = false;
-  // With `loseNextCreate`, what the create made is missing from the next
-  // listing, as one GitHub has not indexed yet.
+  // With `loseNextCreate`, what the create made is missing from the next listing, as one GitHub has not indexed yet.
   listLate = false;
-  // GitHub answers either limit with 403 or 429; the stub pairs each status
-  // with one limit's message.
   writesLimited:
     { left: number; status: 403 | 429; title?: string } | undefined;
   mutationsLimited = 0;
-  // GraphQL errors of a type GitHub gives for a passing fault.
   mutationsFailing = 0;
-  // Answers this many listings of a repository's issues or an issue's
-  // comments 404, as a repository GitHub hides for a moment.
   listingsFailing = 0;
   pullListsRefused = new Set<string>();
-  // GitHub answers NOT_FOUND to a delete it will not do, as for one gone.
   deletesRefused = false;
   hook: Record<string, unknown> | undefined;
-  /** The person's notifications, which only a classic token reads and which
-   *  have a budget of their own, as the person's do. */
   readonly notifications = new NotificationsStub();
   appPermissions: Record<string, Access> = {
     issues: "write",
@@ -328,15 +262,12 @@ export class GitHubStub {
     discussions: "write",
     contents: "read",
   };
-  /** Seconds GitHub's clock runs ahead of this machine's. */
   clockAhead = 0;
-  /** Requests the tokens answer before GitHub revokes every one of them. */
   revokeAfter: number | undefined;
   private grants = new Map<string, Grant>();
   private budgets = new Map<string, Budget>();
   private server: Server | undefined;
   private clock = Math.floor(Date.now() / 1000) * 1000;
-  /** How far behind the machine's clock GitHub's own runs, in milliseconds. */
   private behind = 0;
   private ids = 1000;
   private tokens = 0;
@@ -363,21 +294,16 @@ export class GitHubStub {
     });
   }
 
-  /** A second on from the last, and never behind the machine's own time less
-   *  `behind`, so a long run does not leave what is made far in the past. */
   now(): string {
     this.clock = Math.max(this.clock + 1000, this.wall());
     return new Date(this.clock).toISOString().replace(/\.\d{3}Z$/, "Z");
   }
 
-  /** GitHub's own clock, which every answer's Date header tells, run this
-   *  far behind the machine's. */
   runBehind(milliseconds: number): void {
     this.behind = milliseconds;
     this.clock = this.wall();
   }
 
-  /** GitHub's time, never before a time it has already given. */
   private current(): number {
     this.clock = Math.max(this.clock, this.wall());
     return this.clock;
@@ -393,8 +319,6 @@ export class GitHubStub {
       .replace(/\.\d{3}Z$/, "Z");
   }
 
-  /** The budget an installation has for an API (installation 0 is the App
-   *  itself, which signs with a JWT), whole until requests spend it. */
   budget(resource: Resource, installation = 1): Budget {
     const key = `${String(installation)} ${resource}`;
     let held = this.budgets.get(key);
@@ -405,12 +329,10 @@ export class GitHubStub {
     return held;
   }
 
-  /** Spends the budget, as GitHub does when a client has used it all. */
   exhaust(resource: Resource, installation = 1): void {
     this.budget(resource, installation).remaining = 0;
   }
 
-  /** Makes the budget whole again, in a fresh hour. */
   refill(resource: Resource, installation = 1): void {
     const held = this.budget(resource, installation);
     held.remaining = held.limit;
@@ -442,7 +364,6 @@ export class GitHubStub {
     return made;
   }
 
-  /** Stars the repository for the person, at the stub's next second. */
   star(repository: Repository, at = this.now()): void {
     this.stars.set(repository.node, at);
   }
@@ -522,7 +443,6 @@ export class GitHubStub {
       updated_at: at,
     };
     this.comments.push(made);
-    // A new comment moves its issue's time, as GitHub's does.
     issue.updated_at = at;
     return made;
   }
@@ -570,8 +490,7 @@ export class GitHubStub {
     return made;
   }
 
-  /** A new comment does not move its discussion's time here: GitHub does not
-   *  say that it does, and the connector must not depend on it. */
+  // A new comment does not move its discussion time here: the connector must not depend on it.
   addDiscussionComment(
     discussion: Discussion,
     body: string,
@@ -603,8 +522,6 @@ export class GitHubStub {
     Object.assign(discussion, fields, { updated_at: this.now() });
   }
 
-  /** Removes a comment as GitHub does: outright when nothing answers it,
-   *  else as a blank shell its replies hang from. */
   removeDiscussionComment(comment: DiscussionComment): void {
     const answered = this.discussionComments.some(
       (one) => one.parent === comment.node && one.deleted !== true,
@@ -636,16 +553,8 @@ export class GitHubStub {
     );
   }
 
-  /** Transfers an issue as GitHub does: the new issue has a new id, node and
-   *  number, keeps the old one's times, author and text, and gets copies of
-   *  its comments with new ids and the old times. The old node stops
-   *  resolving, its comments answer 404 and its address answers 301, with an
-   *  empty Location where the asker cannot read the target. With `lagging`,
-   *  the new issue's timeline lacks the TransferredEvent until
-   *  `settleTransfers`. With `late`, the old issue also stays as it was, as
-   *  GitHub's does for a moment: the transfer has not settled. With `late`
-   *  and `showing`, the TransferredEvent is already there while the old
-   *  issue still answers 200: the other order GitHub can show them in. */
+  // A transfer makes a new issue (new id, node and number; old times, author, text and comment copies) and the old node stops resolving: its comments answer 404 and its address 301.
+  // `lagging` hides the TransferredEvent until `settleTransfers`; `late` also keeps the old issue as it was; `late` with `showing` shows the event while the old issue still answers 200.
   transfer(
     issue: Issue,
     target: Repository,
@@ -690,7 +599,6 @@ export class GitHubStub {
         issue: made.node,
       });
     }
-    // What pointed at the old issue points at the new one.
     for (const other of this.issues) {
       if (other.parent === issue.node) other.parent = made.node;
       other.blocked_by = other.blocked_by.map((one) =>
@@ -711,14 +619,11 @@ export class GitHubStub {
     return made;
   }
 
-  /** The old issue stops resolving and its comments are gone. */
   private leave(from: Issue, to: Issue, comments: Comment[]): void {
     from.movedTo = to.node;
     for (const comment of comments) comment.deleted = true;
   }
 
-  /** Settles every transfer made `late` and shows the TransferredEvent of
-   *  every transfer made `late` or `lagging`. */
   settleTransfers(): void {
     for (const one of this.unsettled.splice(0)) {
       this.leave(one.from, one.to, one.comments);
@@ -728,10 +633,7 @@ export class GitHubStub {
     }
   }
 
-  /** The two deliveries GitHub sends for a transfer, in the order it sends
-   *  them: `issues.opened` in the target, then `issues.transferred` in the
-   *  source. The installation gets only the first where the source lies
-   *  outside it, and only the second where the target does. */
+  // Deliveries for a transfer: `issues.opened` in the target, then `issues.transferred` in the source. The installation gets only the first where the source lies outside it, and only the second where the target does.
   transferDeliveries(
     from: Issue,
     to: Issue,
@@ -763,7 +665,6 @@ export class GitHubStub {
     };
   }
 
-  /** Counts a listing against what is still to be left out of them. */
   private listed(one: { unlisted?: number }): boolean {
     if ((one.unlisted ?? 0) <= 0) return true;
     one.unlisted = (one.unlisted ?? 0) - 1;
@@ -857,7 +758,6 @@ export class GitHubStub {
     };
   }
 
-  /** The token's installation, unless GitHub has lost it. */
   private installationOf(req: IncomingMessage): Installation | undefined {
     const grant = this.grantOf(req);
     return this.installations.find(
@@ -903,8 +803,6 @@ export class GitHubStub {
     return held === "write" || held === wanted;
   }
 
-  /** The classic token the notifications use, which reads public repositories
-   *  and the person's stars of them, and private ones only with `repo`. */
   private isClassic(req: IncomingMessage): boolean {
     return (
       this.notifications.token !== undefined &&
@@ -923,9 +821,6 @@ export class GitHubStub {
     );
   }
 
-  /** Why GitHub would refuse the App's JWT, if it would: it checks the
-   *  signature against the App's public key, then judges the claims by its
-   *  own clock. */
   private jwtRefusal(req: IncomingMessage): string | undefined {
     const undecodable = "A JSON web token could not be decoded";
     const jwt = /^bearer (\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
@@ -1076,7 +971,6 @@ export class GitHubStub {
     const path = url.pathname;
     const resource: Resource = path === "/graphql" ? "graphql" : "core";
     const asApp = path === "/app" || path.startsWith("/app/");
-    // The App signs with a JWT and has a budget of its own.
     const budget = this.budget(
       resource,
       this.notifications.handles(path)
@@ -1108,10 +1002,7 @@ export class GitHubStub {
       });
       res.end(data === undefined ? undefined : JSON.stringify(data));
     };
-    // GitHub's primary limit is a 403 on REST and an error under a 200 on
-    // GraphQL, and a secondary limit comes with the seconds to wait. The
-    // documentation does not name the GraphQL error's type; the connector
-    // reads `RATE_LIMITED`.
+    // Primary limit: 403 on REST, a 200 with a `RATE_LIMITED` error on GraphQL. A secondary limit carries the seconds to wait.
     const limit = (secondary: boolean, status: 403 | 429 = 403): void => {
       asked.limited = true;
       const headers = secondary ? { "retry-after": "1" } : {};
@@ -1144,9 +1035,7 @@ export class GitHubStub {
       const size = Number(url.searchParams.get("per_page") ?? "30");
       const at = Number(url.searchParams.get("page") ?? "1");
       const slice = all.slice((at - 1) * size, at * size);
-      // The page and the media type change GitHub's ETag as its documentation
-      // says. A probe with user tokens, not installation tokens, showed that
-      // the scheme word changes it too and that the token does not.
+      // The page and the media type change the ETag as GitHub documents. A probe with user tokens showed the scheme word changes it too and the token does not.
       const etag = `"${createHash("sha256")
         .update(
           JSON.stringify([
@@ -1273,7 +1162,6 @@ export class GitHubStub {
         return;
       }
     }
-    // A refused request is not counted, and a spent budget refuses the rest.
     if (!(budget.remaining > 0)) {
       limit(false);
       return;
@@ -1446,7 +1334,6 @@ export class GitHubStub {
         });
         return;
       }
-      // Any token reads a public repository.
       const repository =
         named !== undefined &&
         named.hidden !== true &&
@@ -1558,8 +1445,7 @@ export class GitHubStub {
       }
       const since = url.searchParams.get("since");
       const sort = url.searchParams.get("sort") ?? "created";
-      // Observed against GitHub, which honors direction though its
-      // documentation says it is ignored without sort.
+      // Honors `direction` without `sort`; observed, not documented.
       const direction = url.searchParams.get("direction") === "desc" ? -1 : 1;
       const all = this.comments
         .filter((one) => {
@@ -1647,7 +1533,6 @@ export class GitHubStub {
       } else if (issue.movedTo !== undefined) {
         const next = this.issues.find((one) => one.node === issue.movedTo);
         const home = next === undefined ? undefined : this.repositoryOf(next);
-        // The address of a repository the asker cannot read is left out.
         const open = home !== undefined && this.visible(req, home.node);
         send(
           301,
@@ -1727,7 +1612,6 @@ export class GitHubStub {
   ): boolean {
     const fields = (body ?? {}) as Record<string, unknown>;
     const bot = `${this.appSlug}[bot]`;
-    // GitHub refuses writes to an archived repository, and a label past 50.
     const refused = (repository: Repository | undefined): boolean => {
       if (repository?.archived === true) {
         send(403, { message: "Repository was archived so is read-only." });
@@ -1802,7 +1686,6 @@ export class GitHubStub {
         next.labels = fields["labels"] as string[];
       }
       if (Array.isArray(fields["assignees"])) {
-        // GitHub drops a login it cannot assign, without a word.
         next.assignees = (fields["assignees"] as string[]).filter(
           (login) => login !== "nobody-here",
         );
@@ -2404,7 +2287,6 @@ export class GitHubStub {
     return false;
   }
 
-  /** GraphQL names a bot by its login without the suffix REST gives it. */
   private author(login: string): { login: string; __typename: string } {
     return login.endsWith("[bot]")
       ? { login: login.slice(0, -"[bot]".length), __typename: "Bot" }
@@ -2480,8 +2362,6 @@ export class GitHubStub {
     };
   }
 
-  /** The issue's TransferredEvent, once GitHub has recorded it; its origin is
-   *  null where the token cannot see that repository. */
   private transferEvents(
     issue: Issue,
     sees: (repository: Repository) => boolean,
@@ -2571,7 +2451,6 @@ export class GitHubStub {
           endCursor: String(after + this.closingPageSize),
         },
       },
-      // GraphQL answers only the fields asked for.
       ...(withCommits && {
         commits: {
           nodes:
@@ -2635,7 +2514,6 @@ export class GitHubStub {
         : this.checksRefused.has(this.installationOf(req)?.id ?? -1)
           ? "FORBIDDEN"
           : undefined;
-    /** Nulls each pull request's rollup the token is refused, naming it. */
     const refuseChecks = (pulls: unknown[], at: unknown[]): void => {
       if (checksRefusal === undefined) return;
       pulls.forEach((one, index) => {
@@ -2667,12 +2545,7 @@ export class GitHubStub {
     const answer = (data: unknown): void => {
       send(200, errors.length === 0 ? { data } : { data, errors });
     };
-    // A token without the Discussions permission is refused a private
-    // repository's Discussions node with FORBIDDEN for that node alone,
-    // whatever the query names of it, and the rest of the batch is answered.
-    // Any other token, and any token in a public repository, is shown the node
-    // under its own type, which a query that names only other types matches
-    // nothing of.
+    // A token without the Discussions permission is refused a private repository's Discussions node with FORBIDDEN for that node alone, and the rest of the batch is answered. Any other token is shown the node under its own type.
     const discussionKind = (
       id: string,
     ): { type: string; private: boolean } | undefined => {
@@ -2727,10 +2600,8 @@ export class GitHubStub {
       const issue = this.issue(id);
       return issue === undefined ||
         issue.deleted === true ||
-        // Whether GitHub shows an issue whose repository turned issues off
-        // is not documented; the stand-in takes the stricter answer.
+        // Undocumented whether an issue shows when its repository turned issues off; the stub takes the stricter answer.
         this.repositoryOf(issue).issuesOff === true ||
-        // GitHub shows an App a public repository's issues, installed or not.
         (!this.visible(req, issue.repository) &&
           this.repositoryOf(issue).private)
         ? undefined

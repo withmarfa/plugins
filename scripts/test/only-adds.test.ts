@@ -13,7 +13,6 @@ import {
 
 const servers: Server[] = [];
 
-/** A release address that answers each path as `files` says: a body, or a status. */
 async function release(
   files: Record<string, string | number>,
 ): Promise<string> {

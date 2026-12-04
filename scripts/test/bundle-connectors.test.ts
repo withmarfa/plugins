@@ -1,9 +1,3 @@
-/**
- * `scripts/bundle-connectors.ts` turns a built connector into one file that
- * runs on the Node the host carries with nothing beside it. Each test makes a
- * small repository in a temporary folder, bundles its connector and runs the
- * bundle as the host will: under the permission flags, from an empty folder.
- */
 import { execFile } from "node:child_process";
 import {
   mkdir,
@@ -53,11 +47,6 @@ async function scratch(): Promise<string> {
   return folder;
 }
 
-/**
- * A repository holding the connector `c`, built: its `dist/main.js` and what
- * else is given, by path from the repository. MiniJinja is installed in it,
- * as the real one is.
- */
 async function repository(files: Record<string, string>): Promise<string> {
   const base = await scratch();
   const all: Record<string, string> = {
@@ -91,8 +80,6 @@ async function bundled(
   return { file: made.file, text: await readFile(made.file, "utf8") };
 }
 
-/** The static imports at the head of a bundle that name more than a built-in
- *  module of Node: what the bundle would read from `node_modules`. */
 function importsOf(text: string): string[] {
   const found: string[] = [];
   for (const line of text.split("\n")) {
@@ -105,7 +92,6 @@ function importsOf(text: string): string[] {
   return found;
 }
 
-/** Runs a bundle as the host will, and gives what it printed. */
 async function started(
   bundle: string,
   options: { flags?: string[]; env?: Record<string, string> } = {},
@@ -272,7 +258,6 @@ describe("a worker", () => {
 });
 
 describe("SQLite and FFI", () => {
-  // Each way a bundle can reach a built-in module, printing what it got.
   const reach = [
     'import { createRequire } from "node:module";',
     "const require = createRequire(import.meta.url);",
@@ -484,7 +469,6 @@ describe("the kit's thumbnails", () => {
     }
     expect([made["webp"]?.width, made["webp"]?.height]).toEqual([256, 192]);
     expect([made["cmyk"]?.width, made["cmyk"]?.height]).toEqual([120, 60]);
-    // The bundle reads nothing from node_modules, and carries the codecs.
     expect(importsOf(text)).toEqual([]);
     for (const wasm of ["webp_dec", "mozjpeg_dec", "mozjpeg_enc"]) {
       expect(text, wasm).toContain(`${wasm}.wasm`);
@@ -509,7 +493,6 @@ describe("the connectors of this repository, built", () => {
       expect(printed, bundle).toContain("MARFA_API_URL");
       expect(importsOf(await readFile(bundle, "utf8")), bundle).toEqual([]);
     }
-    // The kit's telemetry is in each bundle, behind its dynamic import.
     expect(await readFile(bundles[0] ?? "", "utf8")).toContain(
       "OTEL_EXPORTER_OTLP_ENDPOINT",
     );

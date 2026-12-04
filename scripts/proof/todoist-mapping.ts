@@ -13,14 +13,6 @@ import { TodoistStub } from "./todoist-stub.js";
 
 const target = "common.ticket.task";
 
-/**
- * Todoist's one kind under the owner's mapping: turned off, it writes
- * nothing, and turned on again it takes up what it missed; mapped onto the
- * Tickets plugin's `common.ticket.task`, the rows it wrote before keep
- * a rewrite moves the rows it wrote before onto the target, where they keep
- * syncing, and a new task lands with a templated title and an overridden
- * status word.
- */
 export async function proveTodoistMapping(
   marfa: MarfaClient,
   url: string,

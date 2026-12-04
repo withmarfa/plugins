@@ -1,7 +1,3 @@
-/**
- * `scripts/node-pin.ts` fetches the Node archive the connector host carries
- * and refuses it unless it is the one `host/node.json` pins.
- */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -43,7 +39,6 @@ async function scratch(): Promise<string> {
 const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-/** An archive laid out as Node's are, with more in it than the host keeps. */
 async function archiveOf(platform: string, version: string): Promise<Buffer> {
   const folder = await scratch();
   const top = join(folder, `node-v${version}-${platform}`);

@@ -24,16 +24,9 @@ const calendarScopes = [
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 ];
 
-/**
- * Stands in for Google: the provider a sign-in exchanges its code with, which
- * the `sign-in-provider` fault points Marfa at, and the token, userinfo and
- * calendar list the connector reaches, which `PROOF_GOOGLE_URL` points it at.
- */
 class Google {
   readonly tokens: URLSearchParams[] = [];
-  /** The refresh token the sign-in was given. */
   issued: string | undefined;
-  /** Whether Google has ended the grant. */
   ended = false;
   url = "";
   private server: Server | undefined;
@@ -103,14 +96,6 @@ async function form(request: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
-/**
- * Google Calendar signs in through Marfa: the instance installs the manifest's
- * `sign_in`, `marfa plugins sign-in` through a stand-in provider keeps the
- * token as the connector's secret, and the connector, which stops with exit 4
- * before that, runs on the token and stops with exit 4 again once Google ends
- * it. Needs a server built with test hooks, whose `sign-in-provider` fault
- * points the sign-in at the stand-in.
- */
 export async function proveGoogleSignIn(
   url: string,
   armFault: ProofServer["armFault"],

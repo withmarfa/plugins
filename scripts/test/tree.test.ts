@@ -47,11 +47,6 @@ const machineDetails = [
 ];
 const address = /\b[a-z0-9][\w.+-]*@([\w-]+\.)+[a-z]{2,}/gi;
 
-/**
- * A home directory, a per-user temporary path, a machine's mDNS or tailnet
- * name, or a mail address outside the reserved example domains. The
- * forge's SSH user is nobody's address.
- */
 function personalDetail(text: string): string | undefined {
   for (const pattern of machineDetails) {
     const found = pattern.exec(text);
@@ -71,7 +66,6 @@ function buildOutput(path: string): boolean {
   return path.split("/").includes("dist") || path.endsWith(".tsbuildinfo");
 }
 
-/** Files that bind a checkout to one person's secrets workspace. */
 function secretsBinding(path: string): boolean {
   return basename(path) === ".infisical.json";
 }
@@ -90,20 +84,13 @@ const vendorName = ["post", "hog"].join("");
 const vendorKey = ["phc", ""].join("_");
 const vendorPattern = new RegExp(`${vendorName}|${vendorKey}`, "i");
 
-/** Documentation and instructions for agents are not shipped code. */
 function shippedCode(path: string): boolean {
   return !/\.md$|^LICENSE$|^\.(claude|agents|codex|githooks)\//.test(path);
 }
 
-/**
- * Exact paths that may name the analytics vendor, each with its reason. A
- * path that no longer exists fails the check, so the list cannot go stale.
- */
+// A path that does not exist fails the check, so the list cannot go stale.
 const vendorAllowlist: Readonly<Record<string, string>> = {};
 
-/** The files of shipped code that name the analytics vendor or carry its
- *  project key, in their path or their text, outside the allowlist. A vendor
- *  SDK in a manifest or a lockfile is found the same way: by its name. */
 function vendorHits(
   files: readonly { path: string; text: string }[],
 ): string[] {
@@ -117,7 +104,6 @@ function vendorHits(
     .map((file) => file.path);
 }
 
-/** `uses:` references that name a tag or branch where a commit belongs. */
 function unpinnedActions(workflow: string): string[] {
   return [...workflow.matchAll(/^\s*-?\s*uses:\s*(\S+)(.*)$/gm)].flatMap(
     ([, reference = "", rest = ""]) =>
@@ -127,7 +113,6 @@ function unpinnedActions(workflow: string): string[] {
   );
 }
 
-/** Where `vitest.config.ts` looks for tests: under a `test/` directory. */
 function strayTest(path: string): boolean {
   return (
     /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) &&

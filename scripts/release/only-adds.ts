@@ -1,24 +1,13 @@
-/**
- * What a plugin owes the versions already published: a newer version may only
- * add to its types. Marfa's server holds that rule (`plugins/update-only-adds`,
- * answering `409 plugin_narrows`); this module only asks it, by installing the
- * latest published bundle of a plugin into a server and then the bundle built
- * from the source at the next version.
- *
- * The release address is one variable, `MARFA_PLUGINS_URL`, the one the
- * `marfa` command line reads to install by name, so a test points both at a
- * local server.
- */
+// Marfa's server holds the rule that a newer version of a plugin may only add to its types (`plugins/update-only-adds`, answering `409 plugin_narrows`); this module only asks it, by installing the latest published bundle into a server and then the bundle built from the source at the next version.
+// `MARFA_PLUGINS_URL` is the release address the `marfa` command line reads to install by name, so a test points both at a local server.
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { root, runMarfa, type Plugin } from "./plugins.ts";
 
-/** Where the latest published release of the plugins repository serves its files. */
 export const latestRelease =
   "https://github.com/withmarfa/plugins/releases/latest/download";
 
-/** The release to compare with: `MARFA_PLUGINS_URL`, or the latest published. */
 export function releaseAddress(): string {
   const named = process.env["MARFA_PLUGINS_URL"];
   return (named === undefined || named === "" ? latestRelease : named).replace(
@@ -42,16 +31,13 @@ export interface Index {
 
 export interface Fetching {
   fetch?: typeof fetch;
-  /** Tries before a network error or a 5xx counts. */
   attempts?: number;
   retryDelayMs?: number;
 }
 
-/**
- * A file of a release, or `undefined` when the release answers 404 for it: no
- * release yet, or a release without the file. Any other failure throws, naming
- * the address, so an unreadable release is never taken for an empty one.
- */
+// A file of a release, or `undefined` when the release answers 404 for it: no
+// release yet, or a release without the file. Any other failure throws, naming
+// the address, so an unreadable release is never taken for an empty one.
 async function fetchFile(
   address: string,
   { fetch: get = fetch, attempts = 3, retryDelayMs = 1000 }: Fetching,
@@ -75,9 +61,6 @@ async function fetchFile(
   throw new Error(`${address} could not be read: ${last}`);
 }
 
-/**
- * The index of the release at `address`, or `undefined` when it has none.
- */
 export async function readPublished(
   address: string = releaseAddress(),
   fetching: Fetching = {},
@@ -99,7 +82,6 @@ export async function readPublished(
   return index as Index;
 }
 
-/** The bundle an index entry lists, checked against the SHA-256 the index gives. */
 export async function readBundle(
   address: string,
   entry: IndexEntry,
@@ -119,7 +101,6 @@ export async function readBundle(
   return bytes;
 }
 
-/** Below zero when `a` is earlier than `b`, zero when equal, above zero when later. */
 export function compareVersions(a: string, b: string): number {
   const parts = (version: string): number[] => {
     const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
@@ -136,7 +117,6 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-/** `1.2.3` is followed by `1.2.4`. */
 export function nextVersion(version: string): string {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   if (
@@ -149,7 +129,6 @@ export function nextVersion(version: string): string {
   return `${match[1]}.${match[2]}.${String(Number(match[3]) + 1)}`;
 }
 
-/** What the server answered to an install, or why it refused. */
 export class InstallRefused extends Error {
   readonly plugin: string;
   readonly code: string;
@@ -163,13 +142,11 @@ export class InstallRefused extends Error {
   }
 }
 
-/** The server and key a plugin is installed into, as the `marfa` command line reads them. */
 export interface Target {
   url: string;
   key: string;
 }
 
-/** The error object `--json` ends stderr with, which the server's refusal fills. */
 function refusal(stderr: string): {
   code?: string;
   message?: string;
@@ -202,11 +179,6 @@ function refusal(stderr: string): {
   }
 }
 
-/**
- * Installs `nameOrPath` (a bundle file, a source folder or a name) as `plugin`
- * into the server. Answers the server's answer; a refusal throws
- * `InstallRefused`, naming the plugin and carrying `details.changes`.
- */
 export async function install(
   plugin: string,
   nameOrPath: string,
@@ -241,7 +213,6 @@ export async function install(
   return { outcome: answer.outcome, version: answer.version };
 }
 
-/** Builds the bundle of a source folder at `version` in `out`, answering its path. */
 export async function bundle(
   folder: string,
   version: string,
@@ -270,13 +241,6 @@ export async function bundle(
   return join(out, `${name}.plugin.json`);
 }
 
-/**
- * Proves one plugin of the source against `published`, the index of the
- * latest release (or `undefined` for none). When the index lists it, installs
- * that bundle, then the source at the next version, so a version that narrows
- * is refused by the server and fails here; otherwise installs the source
- * alone. Answers a line saying which.
- */
 export async function proveAgainstPublished(
   plugin: Plugin,
   published: Index | undefined,

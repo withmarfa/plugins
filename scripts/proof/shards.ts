@@ -1,54 +1,22 @@
-/**
- * The proof is a list of groups, each a function of `scripts/proof/` that
- * makes its statements against a booted server, and a CI run splits the list
- * into shards that each boot a server of their own. This file is the list's
- * data and the split, with nothing that boots or runs.
- *
- * A group belongs to exactly one shard, and it is the same one in every
- * process: the split depends only on the names and the weights below. A group
- * with no `seconds` is weighed at `unmeasuredSeconds`, so adding one needs
- * nothing more than its entry here and its runner in `main.ts`.
- */
+// A group belongs to exactly one shard, the same one in every process: the split depends only on the names and the weights below.
+// A group with no `seconds` is weighed at `unmeasuredSeconds`.
 
-/** Where a group makes its statements. */
-export type Instance =
-  /** The server the groups of a shard share. */
-  | "shared"
-  /**
-   * A server of its own, empty when the group starts: for a group that needs
-   * a source or a fixture no other group has held, or that installs what
-   * another group's connector registers.
-   */
-  | "own"
-  /**
-   * A server of its own, empty when the group starts and built with test
-   * hooks, for a group that arms a fault, such as the address a connector's
-   * sign-in reaches its provider at.
-   */
-  | "hooks";
+// `shared` is the server a shard's groups share. `own` is a server of its own, empty at the start, for a group that needs a source or fixture no other group holds or that installs what another group's connector registers. `hooks` is `own` built with test hooks, for a group that arms a fault.
+export type Instance = "shared" | "own" | "hooks";
 
 export interface Group {
   name: string;
   instance: Instance;
-  /** The statements the group makes, which `main.ts` checks after it runs. */
   statements: number;
-  /**
-   * Seconds the group took in the CI run of 31 October 2026, 18:12 UTC, for
-   * the split to weigh; refresh it when a group's time changes a lot.
-   */
+  // Seconds the group took in the CI run of 31 October 2026, 18:12 UTC; refresh it when a time changes a lot.
   seconds?: number;
 }
 
-/** What a shard that boots the shared server states before any group. */
 export const setupStatements = 3;
 
-/**
- * Seconds a group with no measured time is weighed at: more than most, so an
- * unmeasured group does not crowd a shard the measured ones already fill.
- */
+// More than most, so an unmeasured group does not crowd a shard the measured ones already fill.
 export const unmeasuredSeconds = 60;
 
-/** In the order the groups run within a shard. */
 export const GROUPS = [
   { name: "adoption", instance: "shared", statements: 3, seconds: 2 },
   { name: "rss", instance: "shared", statements: 15, seconds: 98 },
@@ -92,7 +60,6 @@ export const GROUPS = [
 
 export type GroupName = (typeof GROUPS)[number]["name"];
 
-/** The groups of shard `index` (from 1) of `count`, in the order they run. */
 export function shardOf<T extends { name: string; seconds?: number }>(
   groups: readonly T[],
   index: number,
@@ -123,7 +90,6 @@ export function shardOf<T extends { name: string; seconds?: number }>(
   return groups.filter((group) => mine.has(group.name));
 }
 
-/** `2/3` is shard 2 of 3. */
 export function parseShard(text: string): { index: number; count: number } {
   const match = /^([1-9][0-9]*)\/([1-9][0-9]*)$/.exec(text);
   if (match?.[1] === undefined || match[2] === undefined) {

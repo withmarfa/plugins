@@ -116,8 +116,6 @@ class Fixture {
     await this.control.start();
     await this.proxy.start();
     const entry = resolve(import.meta.dirname, "inbound-retry-connector.js");
-    // The plugin holds the title as long as the fixture starts it, which an
-    // operator's repair of the schema later lengthens.
     const key = await connectorKey(this.url, this.source, entry, {
       env: {
         PROOF_SOURCE: this.source,
@@ -316,8 +314,7 @@ export async function proveInboundRetry(
               fixture.good,
               { source_id: "bad", properties: { title: "Bad" } },
             ];
-          // Without a retry capability, two rows refused with one code fail
-          // the run as systemic; with one, the journal takes them.
+          // Without a retry capability, two rows refused with one code fail the run as systemic; with one, the journal takes them.
           if (kind === "systemic") delete fixture.control.config.mode;
           if (kind === "systemic" || kind === "all-refused")
             fixture.control.config.entries = [

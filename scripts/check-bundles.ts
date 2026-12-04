@@ -1,11 +1,5 @@
-/**
- * Runs each connector bundle in a folder as the connector host will: under the
- * permission flags, from an empty folder with no `node_modules` anywhere on
- * its path, with `--help`. A bundle that needs anything it was not given,
- * a file beside it, a dependency or a permission, fails here.
- *
- *   node --experimental-strip-types scripts/check-bundles.ts <folder of bundles>
- */
+// Runs each connector bundle in a folder as the connector host will: under the permission flags, with `--help`, from an empty folder with no `node_modules` anywhere on its path. A bundle that needs anything it was not given fails here.
+//   node --experimental-strip-types scripts/check-bundles.ts <folder of bundles>
 import type { Readable } from "node:stream";
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,16 +24,9 @@ function textOf(stream: Readable | null): Promise<string> {
 
 export interface Helped {
   bundle: string;
-  /** What it printed, whether on the standard output or the error output,
-   *  where the kit prints its help and Node its warnings. */
   printed: string;
 }
 
-/**
- * What `bundle --help` prints under the permission flags, from an empty folder
- * with an empty environment. Rejects
- * when the bundle exits with anything but 0.
- */
 export async function helpOf(
   bundle: string,
   node = process.execPath,
@@ -70,7 +57,6 @@ export async function helpOf(
   }
 }
 
-/** The bundles in `folder`. */
 export async function bundlesIn(folder: string): Promise<string[]> {
   return (await readdir(folder))
     .filter((name) => name.endsWith(".connector.mjs"))

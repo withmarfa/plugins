@@ -23,8 +23,6 @@ const type = "proof.control.note";
 const definition = resolve(import.meta.dirname, "control-connector.js");
 const program = resolve(import.meta.dirname, "control-connector-main.js");
 
-/** The connector as its host runs it: a long-lived process on a key the host
- *  minted, which the host wakes with `SIGUSR2`. */
 class Running {
   private output = "";
   private readonly exited: Promise<number | null>;
@@ -36,7 +34,6 @@ class Running {
     this.exited = this.launched.exited.then((exit) => exit.code);
   }
 
-  /** How many times the log has said `text`. */
   count(text: string): number {
     return this.output.split(text).length - 1;
   }
@@ -45,7 +42,6 @@ class Running {
     return this.output;
   }
 
-  /** Waits until the log has said `text` `times` times. */
   async said(text: string, times = 1): Promise<void> {
     await until(
       () => this.count(text) >= times,
@@ -53,7 +49,6 @@ class Running {
     );
   }
 
-  /** The exit code, once the process has ended by itself. */
   async ended(): Promise<number | null> {
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<never>((_, fail) => {
@@ -68,7 +63,6 @@ class Running {
     }
   }
 
-  /** What the host sends a sleeping connector for run now. */
   wake(): void {
     this.launched.kill("SIGUSR2");
   }
@@ -111,15 +105,6 @@ async function until(
   throw new Error(typeof said === "string" ? said : said());
 }
 
-/**
- * What the owner asks of a plugin's connector through the command line: pause
- * and resume it, ask it to run now, and ask how a kind would land. A connector
- * on a key its host minted, woken by the host's `SIGUSR2`, skips a paused run,
- * reports nothing and exits 0, runs on a request and clears it by naming it, and
- * answers a mapping preview at a run's start, writing nothing and never saving
- * the draft. Needs a server built with test hooks only for the group's own
- * instance.
- */
 export async function proveControl(url: string): Promise<void> {
   const asOwner = { MARFA_API_URL: url, MARFA_API_KEY: installerKeyAt(url) };
   const owner = createClient({ baseUrl: url, credential: installerKeyAt(url) });
@@ -201,7 +186,6 @@ export async function proveControl(url: string): Promise<void> {
           throw new Error(
             `resume ${String(resumed.code)}, run ${String(asked.code)}, request ${String(waiting)}`,
           );
-        // What the host does on the look that shows it resumed.
         running = await startRunning(url, key.key, bundle, notesUrl);
         await until(
           async () => (await status()).run_requested_at === null,

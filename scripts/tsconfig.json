@@ -8,6 +8,7 @@
     "proof",
     "bundle-connectors.ts",
     "check-bundles.ts",
+    "check-comments.ts",
     "check-plugins.ts",
     "connector-plugins.ts",
     "node-pin.ts",

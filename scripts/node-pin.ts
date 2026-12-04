@@ -1,21 +1,7 @@
-/**
- * The Node release the connector host carries, pinned in `host/node.json` by
- * version and, for each platform, the SHA-256 of the official archive. This
- * module reads the pin, fetches an archive and refuses it unless its SHA-256
- * matches, keeps only `bin/node` and the license, and on macOS checks the
- * signature the Node.js Foundation gave `node`. It also writes a pin for a
- * newer release from that release's `SHASUMS256.txt`, after checking the
- * signature on it against the Node.js release keys.
- *
- *   node --experimental-strip-types scripts/node-pin.ts fetch <platform> --out <folder>
- *   node --experimental-strip-types scripts/node-pin.ts update <version>
- *   node --experimental-strip-types scripts/node-pin.ts verify
- *
- * `fetch` leaves `bin/node` and `LICENSE` in the folder. `update` rewrites
- * `host/node.json` for a release of the same major version, and `verify`
- * checks that the pin holds what the release's signed `SHASUMS256.txt` says.
- * Both need `gpg`.
- */
+// The Node release the connector host carries, pinned in `host/node.json` by version and the SHA-256 of each official archive. `update` and `verify` need `gpg`.
+//   node --experimental-strip-types scripts/node-pin.ts fetch <platform> --out <folder>
+//   node --experimental-strip-types scripts/node-pin.ts update <version>   (a release of the same major version)
+//   node --experimental-strip-types scripts/node-pin.ts verify
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -45,14 +31,11 @@ export const pinPath = join(root, "host", "node.json");
 
 export const distribution = "https://nodejs.org/dist";
 
-/** The Developer ID team that signs the `node` the Node.js Foundation ships. */
 export const macTeam = "HX7739G8FX";
 
-/**
- * The Node.js releasers' keys, as the Release keys section of nodejs/node's
- * README lists them. A signature counts only from a key whose primary
- * fingerprint is here, whatever key a download claims to be.
- */
+// The Node.js releasers' keys, as the Release keys section of nodejs/node's
+// README lists them. A signature counts only from a key whose primary
+// fingerprint is here, whatever key a download claims to be.
 export const releaseKeys = [
   "5BE8A3F6C8A5C01D106C0AD820B1A390B168D356",
   "DD792F5973C6DE52C432CBDAC77ABFA00DDBF2B7",
@@ -82,8 +65,6 @@ export function platformOf(name: string): Platform {
   return found;
 }
 
-/** The pin in `text`, refused unless it holds a version and, for every
- *  platform, the file that release names and a SHA-256. */
 export function parsePin(text: string): Pin {
   const value = JSON.parse(text) as Partial<Pin> | null;
   const version = value?.version;
@@ -116,7 +97,6 @@ export async function readPin(path = pinPath): Promise<Pin> {
   return parsePin(await readFile(path, "utf8"));
 }
 
-/** The pin's version as the target esbuild takes, such as `node26.13.1`. */
 export function nodeTarget(pin: Pin): string {
   return `node${pin.version}`;
 }
@@ -133,7 +113,6 @@ export function archiveAddress(
   return `${base}/v${pin.version}/${pin.platforms[platform].file}`;
 }
 
-/** Throws unless the archive's SHA-256 is the one the pin holds for it. */
 export function checkArchive(
   bytes: Uint8Array,
   platform: Platform,
@@ -155,10 +134,6 @@ type Run = (
 
 const run: Run = (file, args) => execFile(file, [...args]);
 
-/**
- * Checks the signature on a macOS `node`: it must verify strictly, name the
- * Node.js Foundation's Developer ID team and carry the hardened runtime.
- */
 export async function checkMacSignature(
   node: string,
   exec: Run = run,
@@ -177,8 +152,6 @@ export async function checkMacSignature(
   }
 }
 
-/** Unpacks `bin/node` and `LICENSE` of the archive into `out`, and nothing
- *  else of it. */
 export async function extract(
   archive: Uint8Array,
   platform: Platform,
@@ -210,7 +183,6 @@ export async function extract(
 export interface Fetching {
   fetch?: typeof fetch;
   exec?: Run;
-  /** Whether this machine can check a macOS signature. */
   mac?: boolean;
 }
 
@@ -225,12 +197,6 @@ async function download(
   return new Uint8Array(await answer.arrayBuffer());
 }
 
-/**
- * Fetches the pinned archive for `platform` and leaves `bin/node` and
- * `LICENSE` in `out`. Nothing is unpacked unless the archive's SHA-256 is the
- * pin's, and for a macOS platform, on macOS, `node` must carry the
- * Foundation's signature. Answers whether the signature was checked.
- */
 export async function fetchNode(
   platform: string,
   out: string,
@@ -250,10 +216,6 @@ export async function fetchNode(
   return { ...made, signed };
 }
 
-/**
- * The SHA-256 each file of a release has, from the text of its
- * `SHASUMS256.txt`.
- */
 export function parseShasums(text: string): Map<string, string> {
   const found = new Map<string, string>();
   for (const line of text.split("\n")) {
@@ -265,7 +227,6 @@ export function parseShasums(text: string): Map<string, string> {
   return found;
 }
 
-/** The text a clear-signed message holds, as a reader of it gets it. */
 export function clearSignedText(signed: string): string {
   const start = signed.indexOf("\n\n");
   const end = signed.indexOf("\n-----BEGIN PGP SIGNATURE-----");
@@ -283,11 +244,6 @@ export function clearSignedText(signed: string): string {
     .join("\n");
 }
 
-/**
- * The text of a clear-signed `SHASUMS256.txt.asc`, once a key in `trusted`
- * has signed it. `keys` holds each trusted key by its fingerprint; a key that
- * is not the one its fingerprint names is refused.
- */
 export async function verifiedShasums(
   signed: string,
   keys: ReadonlyMap<string, string>,
@@ -343,7 +299,6 @@ export async function verifiedShasums(
   }
 }
 
-/** The pin for `version`, from that release's signed `SHASUMS256.txt`. */
 export async function pinFor(
   version: string,
   { fetch: get = fetch, exec = run }: Fetching = {},

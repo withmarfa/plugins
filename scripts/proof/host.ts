@@ -4,8 +4,6 @@ import { installPlugin, type InstallOptions } from "./install.js";
 export const reportedSandboxWarning =
   "At its last reported start, this connector ran without the operating-system sandbox. The host's usual limits still applied.";
 
-/** The key that holds `connectors.manage`, by the address of the server it
- *  belongs to: the owner's reach, which makes the host and sets settings. */
 const managers = new Map<string, MarfaClient>();
 const managerKeys = new Map<string, string>();
 const hosts = new Map<string, Promise<string>>();
@@ -15,7 +13,6 @@ export function rememberManager(url: string, key: string): void {
   managerKeys.set(url, key);
 }
 
-/** The key itself, for a `marfa` command run as the owner. */
 export function managerKeyAt(url: string): string {
   const key = managerKeys.get(url);
   if (key === undefined) throw new Error(`no key manages connectors at ${url}`);
@@ -29,15 +26,12 @@ function managerAt(url: string): MarfaClient {
   return manager;
 }
 
-/** A request sent with no credential, as a host redeeming its link sends. */
 const uncredentialed: typeof fetch = (input, init) => {
   const request = new Request(input, init);
   request.headers.delete("authorization");
   return fetch(request);
 };
 
-/** The proof's one connector host at `url`, made and linked as an owner makes
- *  one: `POST /connector-hosts`, then the link's code redeemed. */
 export function hostKeyAt(url: string): Promise<string> {
   let host = hosts.get(url);
   if (host === undefined) {
@@ -72,11 +66,7 @@ export interface ConnectorKey {
   source: string;
 }
 
-/**
- * The key a connector host mints for `plugin`'s connector at `url`, with the
- * plugin installed and its connector assigned to the proof's host first.
- * Each call mints again, which revokes the key minted before.
- */
+// Each call mints again, which revokes the key minted before.
 export async function connectorKey(
   url: string,
   plugin: string,
@@ -117,13 +107,7 @@ export async function connectorKey(
   };
 }
 
-/**
- * Sets every setting `plugin`'s connector declares through the owner's door,
- * `PATCH /plugins/{name}/connector/settings`: each to its value in `values`,
- * and each not named there back to none, so what one run was given never
- * reaches another. A plugin with no connector, or one that declares no
- * setting, is left as it is.
- */
+// Each setting not named in `values` is set back to none, so what one run was given never reaches another.
 export async function setSettings(
   url: string,
   plugin: string,
@@ -160,12 +144,7 @@ export async function setSettings(
     );
 }
 
-/**
- * A key minted as `connectorKey` mints it, for a connector that starts
- * afresh: the source's state, problems and agreements are cleared first, as
- * an owner resetting the connector clears them. Item rows stay, so groups
- * sharing a source see the rows an earlier group wrote.
- */
+// Item rows stay, so groups sharing a source see the rows an earlier group wrote.
 export async function freshConnectorKey(
   url: string,
   plugin: string,

@@ -48,8 +48,7 @@ export async function proveKeys(
         if (current.data === undefined)
           throw new Error("the boot key is not readable");
         const elsewhere = current.data.source;
-        // Widening a key takes the local authority, as the server's own
-        // console does.
+        // Widening a key takes local authority (the control socket), as the server's own console does.
         await updateKey(minted.id, {
           metadata_permissions: { types: "read" },
           sources: [elsewhere],

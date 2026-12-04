@@ -24,7 +24,6 @@ import {
 
 const root = resolve(import.meta.dirname, "../..");
 
-/** True for a run that Dependabot starts, which every job a pull request can start skips. */
 const held =
   "github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'";
 
@@ -696,7 +695,6 @@ describe("each job reads its answer", () => {
       "pnpm typecheck",
       "pnpm lint",
     ]);
-    // The tests moved to their own job, which Checks no longer holds.
     expect(commands("checks")).not.toContain("pnpm test");
   });
 
@@ -829,10 +827,7 @@ function parseJobs() {
   ).jobs;
 }
 
-/**
- * Whether a workflow's `paths` filter pattern matches a path, as Actions reads
- * it: `**` crosses folders, and `**` followed by a slash matches none too.
- */
+// `**` crosses folders, and `**` followed by a slash matches none too.
 function filterMatches(pattern: string, path: string): boolean {
   const source = pattern
     .split("**/")
@@ -881,7 +876,6 @@ describe("a run that Dependabot starts", () => {
 
   it("skips every job a pull request can start, in every workflow but the description check", () => {
     const workflows = readdirSync(join(root, ".github", "workflows")).filter(
-      // The description check already skips a bot's pull request.
       (name) =>
         name !== "pr-description.yml" &&
         read(name).on.pull_request !== undefined,
@@ -889,7 +883,6 @@ describe("a run that Dependabot starts", () => {
     expect(workflows.sort()).toEqual(["audit.yml", "ci.yml", "codeql.yml"]);
     for (const workflow of workflows) {
       for (const [id, job] of Object.entries(read(workflow).jobs)) {
-        // Only a schedule starts this one.
         if (id === "report-failure") {
           expect(job.if).toContain("github.event_name == 'schedule'");
           continue;
@@ -980,7 +973,6 @@ describe("the classifier as CI runs it", () => {
   const bin = join(directory, "bin");
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: directory, encoding: "utf8" }).trim();
-  /** Writes each path (a `from=>to` pair moves one) and commits, returning the commit. */
   const commit = (message: string, ...paths: string[]) => {
     for (const path of paths) {
       const [from, to] = path.split("=>");

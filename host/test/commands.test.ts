@@ -53,13 +53,10 @@ const redeemed = (key = "marfa_k1_host_secret") =>
     key_id: "key-1",
   });
 
-/** A folder that does not exist yet, as before a first install. */
 function freshHome(): Home {
   return new Home(join(scratch(), "Connector Host"));
 }
 
-/** A service that records what it was asked, and loads nothing. Its
- *  process is `pid`, and stopping it runs `stopped`. */
 function recordingService(
   folder: string,
   pid?: number,
@@ -94,14 +91,12 @@ function recordingService(
   };
 }
 
-/** A monotonic clock that moves ten seconds each time it is read, so a wait
- *  for the folder runs out after a few tries. */
+// A monotonic clock that moves ten seconds each time it is read, so a wait for the folder runs out after a few tries.
 function leaping(): { monotonic: () => number } {
   let at = 0;
   return { monotonic: () => (at += 10_000) };
 }
 
-/** Holds the folder's run lock as a running `run` does, in this process. */
 function holdLock(home: Home): () => void {
   mkdirSync(home.root, { recursive: true });
   const taken = takeLock(home.lock);
@@ -434,7 +429,6 @@ describe("turning the daily update check off and on", () => {
   });
 });
 
-/** A linked host's folder. */
 async function linked(): Promise<Home> {
   const home = freshHome();
   await install(

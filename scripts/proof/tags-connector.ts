@@ -11,8 +11,6 @@ const source = "proof-tags";
 export const bookmarkType = "proof.tags.bookmark";
 export const clipType = "proof.tags.clip";
 
-/** What the proof's service holds: each kind's things by ID, with the tags
- *  and favorite a person set on them there. */
 export interface Held {
   bookmark: Record<string, { tags: string[]; favorite: boolean }>;
   clip: Record<string, { tags: string[]; favorite: boolean }>;
@@ -34,9 +32,7 @@ function entries(kind: keyof Held): Entry[] {
   }));
 }
 
-/** Applies a change to the service's own list, tag by tag, as a connector
- *  must; `PROOF_STOP_ON_CHANGE` ends the process first, as a stop between
- *  Marfa's write and the agreement would. */
+// `PROOF_STOP_ON_CHANGE` ends the process before the agreement, as a stop between Marfa's write and the agreement would.
 function apply(change: Change): void {
   appendFileSync(
     journal,

@@ -1,11 +1,3 @@
-/**
- * A scheduled run that fails opens one issue, and each failure after it
- * comments on that issue instead of opening another. The job that does it,
- * `report-failure`, is the last job of every scheduled workflow but CodeQL's
- * (whose findings are code scanning alerts), runs only for a schedule, and
- * calls `scripts/report-scheduled-failure.sh`. The script is run here against
- * a stand-in for `gh`; nothing in these tests reaches GitHub.
- */
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -26,7 +18,7 @@ const WORKFLOWS = join(ROOT, ".github", "workflows");
 const SCRIPT = join(ROOT, "scripts", "report-scheduled-failure.sh");
 
 const REPORT = "report-failure";
-/** Reported through code scanning alerts, not an issue. */
+// Reported through code scanning alerts, not an issue.
 const NOT_REPORTED = new Set(["codeql.yml"]);
 
 interface Step {
@@ -145,10 +137,6 @@ describe("scripts/report-scheduled-failure.sh", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  /**
-   * A stand-in for `gh` that records each call on a line of its own, keeps
-   * the body file `issue create` is given, and answers what the test sets.
-   */
   function fakeGh(name: string): { bin: string; dir: string } {
     const dir = join(scratch, name);
     const bin = join(dir, "bin");
@@ -252,7 +240,6 @@ describe("scripts/report-scheduled-failure.sh", () => {
     expect(creates[0]).toContain("--label needs-triage");
     expect(creates[0]).toContain("--label ci");
     expect(result.calls.filter(isCall("issue comment"))).toEqual([]);
-    // The sections of an issue, in order, for an engineer who knows nothing else.
     const headings = [...result.body.matchAll(/^## (.+)$/gm)].map((m) => m[1]);
     expect(headings).toEqual([
       "Summary",
@@ -267,7 +254,6 @@ describe("scripts/report-scheduled-failure.sh", () => {
     expect(result.body).toContain("0123456789abcdef0123456789abcdef01234567");
     expect(result.body).toContain("- Dependency audit");
     expect(result.body).toContain("- Second failing job");
-    // Only a job that failed is named.
     expect(result.body).not.toContain("Distance from main");
     expect(result.body).not.toContain("Skipped job");
     expect(result.body).toContain("The scheduled run passes.");

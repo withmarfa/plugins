@@ -24,61 +24,41 @@ import type { ConnectorSandbox, Mode } from "./sandbox.js";
 const second = 1000;
 const minute = 60 * second;
 
-/** How often the host asks Marfa what it runs. */
 export const pollMs = minute;
 
-/** The first wait after a failed poll, which doubles up to five minutes. */
 const pollRetryMs = 10 * second;
 const longestPollRetryMs = 5 * minute;
 
-/** The first wait before a crashed connector starts again, which doubles up
- *  to five minutes, and how long it must run for the count to start over. */
 const restartMs = 5 * second;
 const longestRestartMs = 5 * minute;
 const healthyMs = 10 * minute;
 
-/** How long a connector that exited `4` waits before it tries again with no
- *  sign from Marfa, which says nothing when its settings change. */
+// Marfa gives no sign when a connector's settings change.
 const settingsRetryMs = 30 * minute;
 
-/** The first wait after a fetch of code failed, which doubles up to an hour. */
 const codeRetryMs = minute;
 const longestCodeRetryMs = 60 * minute;
 
-/** How far the wall clock may part from the monotonic clock between two
- *  looks before the host takes it as sleep or a clock that was set. */
 const jumpMs = 30 * second;
 
-/** The first wait before the host checks the sandbox again when it could not
- *  tell whether it works, which doubles up to five minutes. */
 const uncheckedRetryMs = 5 * second;
 const longestUncheckedRetryMs = 5 * minute;
 
-/** The first wait before the host checks whether a connector that runs
- *  without the sandbox could start in it, which doubles up to an hour. */
 const fenceCheckMs = minute;
 const longestFenceCheckMs = 60 * minute;
 
-/** How long after its start a connector is not signalled: until the kit
- *  listens for the wake signal, the signal ends the process. A run asked for
- *  then waits, and is signalled once this is over. */
+// Until the kit listens for the wake signal, the signal ends the process.
 const settlingMs = 5 * second;
 
-/** How long the files a connector's sandbox was given must stay as they are,
- *  once one is replaced, before it starts again on the new ones. A network
- *  that comes up can replace them several times. */
+// A network that comes up can replace the files several times.
 const replacedMs = 5 * second;
 
-/** The least time between two of those restarts, which doubles up to 15
- *  minutes, and how long without one for the count to start over. */
 const replacedAgainMs = minute;
 const longestReplacedAgainMs = 15 * minute;
 const replacedResetMs = 60 * minute;
 
-/** How long a connector has to stop after `SIGTERM` before `SIGKILL`. */
 export const stopGraceMs = 30 * second;
 
-/** The longest error a run report takes. */
 const reportCap = 2000;
 
 function doubling(first: number, longest: number, count: number): number {
@@ -97,8 +77,6 @@ const exitMeaning: Record<number, string> = {
   4: "a setting is missing or not one it can use",
 };
 
-/** The types a connector brings in and takes no edits back for, which the
- *  kit registers as read only: those of its `in` kinds. */
 function readOnlyTypes(entry: Assigned): string[] {
   return [
     ...new Set(
@@ -120,25 +98,20 @@ const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
 const fenceReason = "the operating-system sandbox can start again";
 
-/** Why a connector that has stopped does not start again. */
 type Hold =
-  /** Exit 2: until Marfa holds another version, bundle or code. */
   | {
       kind: "definition";
       version: string;
       fingerprint: string;
       sha256: string;
     }
-  /** Exit 3 after a key minted for an exit 3: until Marfa holds another
-   *  version or bundle, or the key it answers for changes. */
+  // Exit 3 after a key minted for an exit 3.
   | {
       kind: "key";
       version: string;
       fingerprint: string;
       keyMinted: boolean;
     }
-  /** Exit 4: until the owner asks for a run, the version changes, or the
-   *  wait is over. */
   | { kind: "settings"; version: string; until: number };
 
 // Every wait below is timed on the monotonic clock, which no setting of the
@@ -149,18 +122,12 @@ interface Running {
   version: string;
   sha256: string;
   startedAt: number;
-  /** The wall clock at the start, for `status`. */
   startedOn: number;
   stopping: boolean;
-  /** The wake signal was sent for the pause the owner holds now. */
   pauseWoken: boolean;
-  /** It runs without the sandbox, which a later check found can start. */
   fence?: boolean;
-  /** When to check that. */
   fenceCheckAt?: number | undefined;
-  /** What its sandbox was given. */
   inputs?: Inputs | undefined;
-  /** What stands in place of the inputs, and since when. */
   replaced?: { inputs: string; since: number } | undefined;
 }
 
@@ -178,43 +145,31 @@ interface Slot {
     attemptedAt?: number;
   };
   reservationFailed?: boolean;
-  /** When the poll that gave `entry` was answered. */
   seenAt: number;
   removed: boolean;
   running?: Running | undefined;
   hold?: Hold | undefined;
   restartAt?: number | undefined;
-  /** It exited 0 by itself, as a connector that read a pause does, on the
-   *  look answered at this time: it starts again only once a later look shows
-   *  it not paused. */
+  // Exited 0 by itself, as a connector that read a pause does: it starts again only once a later look shows it not paused.
   pausedOn?: number | undefined;
   crashes: number;
-  /** The wall clock at the last exit, for `status`. */
   lastExit?: (Exit & { on: number }) | undefined;
-  /** The next start mints, since the last child exited `3`. */
+  // The next start mints, since the last child exited `3`.
   mintFor3: boolean;
-  /** The key on disk was minted because a child exited `3`. */
+  // The key on disk was minted because a child exited `3`.
   mintedFor3: boolean;
-  /** The run request the host last acted on. */
   actedRequest?: string | undefined;
   codeFailures: number;
   codeRetryAt?: number | undefined;
   codeError?: string | undefined;
-  /** The checks since it last started in the sandbox. */
   fenceChecks: number;
-  /** The restarts because a file its sandbox was given was replaced, and
-   *  when the last was. */
   replacements?: { count: number; at: number };
-  /** How many times in a row the host could not check the sandbox, so did
-   *  not start it, and when it checks again. */
   unchecked: number;
   uncheckedUntil?: number | undefined;
-  /** The version whose missing code the log already named. */
   noCodeVersion?: string | undefined;
-  /** A non-zero exit not yet weighed against `registration_id`. */
+  // A non-zero exit not yet weighed against `registration_id`.
   pending?:
     (Exit & { at: number; on: number; line: string | undefined }) | undefined;
-  /** The last failure the host reported for the connector. */
   reported?: string | undefined;
   busy: boolean;
   again: boolean;
@@ -225,10 +180,8 @@ export interface ConnectorStatus {
   plugin: string;
   version: string;
   state: "running" | "stopped";
-  /** Why it is not running, or what it is doing. */
   detail: string;
   pid?: number;
-  /** The executable the host spawned. `ps` shows the program it became. */
   launch?: string;
   sandboxed?: boolean;
   since?: string;
@@ -248,27 +201,16 @@ export interface SupervisorOptions {
   code: CodeStore;
   home: Home;
   spawn: Spawn;
-  /** Set by `run`. Unit tests that inject their own `spawn` leave it unset. */
   sandbox?: Pick<ConnectorSandbox, "decide">;
   log: Log;
   origin: string;
-  /** The host's own environment, which a connector's is drawn from. */
   env: NodeJS.ProcessEnv;
-  /** The wall clock. */
   now?: () => number;
-  /** A clock in milliseconds that only moves forward, at the pace of time
-   *  awake. */
   monotonic?: () => number;
   pollMs?: number;
   stopGraceMs?: number;
 }
 
-/**
- * Runs each connector `GET /connector-hosts/self` assigns to this host as a
- * process of its own, on a key minted for it, and follows what Marfa and the
- * process's exit code say. Each connector's work is done one step at a time,
- * so a slow fetch or stop for one holds up no other.
- */
 export class Supervisor {
   private readonly slots = new Map<string, Slot>();
   private readonly wall: () => number;
@@ -278,13 +220,11 @@ export class Supervisor {
   private nextPollAt = 0;
   private pollFailures = 0;
   private lastStep: { wall: number; monotonic: number } | undefined;
-  /** The wall clock at the last answer, for `status`. */
   private polledAt: number | undefined;
   private pollError: string | undefined;
   private firstPoll = true;
   private stopping = false;
   private unlinked = false;
-  /** Aborted by `stop`, which ends every fetch of code under way. */
   private readonly halt = new AbortController();
   private readonly skipped = new Set<string>();
 
@@ -299,12 +239,6 @@ export class Supervisor {
     this.options.log(line);
   }
 
-  /**
-   * One turn of the loop: notices a jump of the wall clock either way, as
-   * after sleep or when the clock is set, polls when due, and moves each
-   * connector on. Answers `unlinked` once Marfa refused the host's key and
-   * every connector is stopped.
-   */
   async step(): Promise<"running" | "unlinked"> {
     if (this.unlinked) return "unlinked";
     const now = this.now();
@@ -328,7 +262,6 @@ export class Supervisor {
     return "running";
   }
 
-  /** Waits until no connector has work under way. */
   async settled(): Promise<void> {
     for (;;) {
       const busy = [...this.slots.values()].filter((slot) => slot.busy);
@@ -408,8 +341,6 @@ export class Supervisor {
     return "ok";
   }
 
-  /** Deletes the folder of each connector this host holds files for and
-   *  Marfa no longer assigns to it. */
   private async forgetUnassigned(seen: ReadonlySet<string>): Promise<void> {
     let names: string[];
     try {
@@ -438,8 +369,6 @@ export class Supervisor {
     await rm(this.options.home.connectors, { recursive: true, force: true });
   }
 
-  /** Stops every connector: `SIGTERM`, then `SIGKILL` for any still running
-   *  after the grace period. */
   async stop(): Promise<void> {
     this.stopping = true;
     this.halt.abort();
@@ -521,7 +450,6 @@ export class Supervisor {
     }
   }
 
-  /** Moves one connector towards what Marfa says it should be. */
   private async drive(slot: Slot): Promise<void> {
     if (this.stopping) return;
     const { plugin } = slot;
@@ -621,9 +549,7 @@ export class Supervisor {
     await this.start(slot, file, code, request);
   }
 
-  /** A paused connector is not started. One running is woken once, so its
-   *  next run start reads the pause and it stops itself after the run under
-   *  way; only another version or code stops it from here. */
+  // One running is woken once, so its next run start reads the pause and it stops itself after the run under way.
   private async pause(
     slot: Slot,
     entry: Assigned,
@@ -661,9 +587,7 @@ export class Supervisor {
     );
   }
 
-  /** Checks, when due, whether a connector that runs without the sandbox
-   *  could start in it. The restart waits for another look, since Marfa can
-   *  pause or remove the connector during the check. */
+  // The restart waits for another look, since Marfa can pause or remove the connector during the check.
   private async checkFence(
     slot: Slot,
     running: Running,
@@ -683,15 +607,11 @@ export class Supervisor {
     return doubling(fenceCheckMs, longestFenceCheckMs, slot.fenceChecks + 1);
   }
 
-  /** How many restarts for a replaced file still count. */
   private replacements(slot: Slot, now: number): number {
     const { count, at } = slot.replacements ?? { count: 0, at: now };
     return now - at < replacedResetMs ? count : 0;
   }
 
-  /** Whether a file the connector's sandbox was given has been replaced,
-   *  nothing has changed since for long enough to start it again, and the
-   *  last such restart was long enough ago. */
   private inputsReplaced(slot: Slot, running: Running, now: number): boolean {
     if (running.inputs === undefined) return false;
     const inputs = running.inputs.now();
@@ -710,8 +630,6 @@ export class Supervisor {
     );
   }
 
-  /** Sends the wake signal to a running connector past its first moments,
-   *  answering whether it was sent. */
   private wake(slot: Slot, now: number): boolean {
     const running = slot.running;
     if (running === undefined || running.stopping) return false;
@@ -720,9 +638,7 @@ export class Supervisor {
     return true;
   }
 
-  /** Wakes the running connector for the owner's run request, which stays
-   *  pending until the signal is sent: each step tries it again, and a start
-   *  first acts on it. */
+  // The request stays pending until the signal is sent: each step tries again, and a start acts on it first.
   private wakeFor(slot: Slot, request: string, now: number): void {
     if (!this.wake(slot, now)) return;
     slot.actedRequest = request;
@@ -782,8 +698,6 @@ export class Supervisor {
     }
   }
 
-  /** Mints a key when one of the three causes calls for it, then starts the
-   *  connector's process. */
   private async start(
     slot: Slot,
     file: string,
@@ -1026,11 +940,7 @@ export class Supervisor {
     this.kick(slot);
   }
 
-  /**
-   * A connector whose process failed before its key registered has no
-   * registration to report on, so the host registers with that key, as the
-   * kit does, and reports the failure once.
-   */
+  // A connector that failed before its key registered has no registration to report on, so the host registers with that key, as the kit does.
   private async reportPending(slot: Slot): Promise<void> {
     const pending = slot.pending;
     if (pending === undefined || slot.seenAt <= pending.at) return;
@@ -1088,12 +998,11 @@ export class Supervisor {
     }
   }
 
-  /** What `status` shows: no key, ever. */
+  // No key, ever.
   status(): HostStatus {
     const iso = (ms: number): string => new Date(ms).toISOString();
     const now = this.now();
     const wall = this.wall();
-    /** A deadline on the monotonic clock, dated on the wall clock. */
     const dated = (deadline: number): number => wall + (deadline - now);
     const connectors = [...this.slots.values()]
       .filter((slot) => !slot.removed)

@@ -196,7 +196,6 @@ export async function proveGitHubPullRequests(url: string): Promise<void> {
         const [first, second, third] = checked.check_list ?? [];
         if (first === undefined || second === undefined || third === undefined)
           throw new Error("the stub lost its checks");
-        // Short names only from here: the long one is no longer listed.
         checked.check_list = [{ ...first, conclusion: "FAILURE" }, third];
         github.edit(checked, { title: "Retitled" });
         await run();

@@ -24,15 +24,11 @@ afterEach(async () => {
 });
 
 interface Fake {
-  /** The connector's fields beside the ones every plugin needs. */
   extra?: string;
-  /** Left out of the definition, to see it refused. */
   leaving?: string[];
-  /** The guidance files to write, by type id; none writes one per type. */
   guidance?: Record<string, string>;
 }
 
-/** The connector's built definition as a script writes it for the fake. */
 function definition(name: string, fake: Fake = {}): string {
   let fields: Record<string, string> = {
     name: `"${name}"`,
@@ -55,8 +51,6 @@ function definition(name: string, fake: Fake = {}): string {
   return `export function connector(settings) { return { ${body}${fake.extra === undefined ? "" : `, ${fake.extra}`} }; }`;
 }
 
-/** A repository holding only the built definitions given, by folder name,
- *  each with the guidance of its one type. */
 async function repository(
   folders: Record<string, [string, Fake?]>,
 ): Promise<string> {
@@ -83,7 +77,6 @@ async function written(place: string): Promise<Map<string, string>> {
   return made.write;
 }
 
-/** Every file under `folder`, by its path from there. */
 async function tree(folder: string): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   for (const entry of await readdir(folder, {
@@ -492,7 +485,6 @@ describe("the generated plugin folder of each connector", () => {
 });
 
 describe("the plugins the real connectors are published as", () => {
-  /** What the definition generates, with the guidance written beside it. */
   const folderOf = async (name: string) => {
     const base = `connectors/${name}/plugin/`;
     const found = new Map<string, string>();
@@ -572,9 +564,7 @@ describe("the plugins the real connectors are published as", () => {
     }
   });
 
-  // What each connector writes, found by reading its definition's connections
-  // and every `connections` an entry of its `run` names: the key a host mints
-  // for it writes these edge types and no others.
+  // Each connector's edge types are found in its definition's connections and every `connections` an entry of its `run` names: the key a host mints for it writes these and no others.
   it.each([
     [
       "github",
@@ -604,7 +594,6 @@ describe("the plugins the real connectors are published as", () => {
     expect(manifest(folder.get("plugin.json")).connector.edge_types).toEqual(
       expected,
     );
-    // An edge type of its own is a file; one Marfa ships is not.
     const own = [...folder.keys()]
       .filter((path) => path.startsWith("edge-types/"))
       .map((path) => path.slice("edge-types/".length, -".json".length))

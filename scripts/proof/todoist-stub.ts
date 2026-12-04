@@ -60,18 +60,13 @@ type CommandStatus = "ok" | Record<string, unknown>;
 // comes back on the next sync.
 export class TodoistStub {
   projects: Set<string> | undefined;
-  // Each section's project, so a move into a section lands in its project.
   sections: Map<string, string> | undefined;
-  // Called as each request arrives, before the stub answers it, so a test can
-  // have Todoist change between the connector's reading and its writing: what
-  // the hook changes is what the answer then shows.
+  // Called as each request arrives, before the stub answers it, so a test can have Todoist change between the connector's reading and its writing.
   before: ((request: ReceivedRequest) => void) | undefined;
   readonly tasks = new Map<string, StubTask>();
   readonly received: ReceivedRequest[] = [];
   account = "1001";
   timezone: string | null = "Europe/London";
-  // The account's language, none where the user answers none, and the
-  // language it sets for date recognition instead, as Todoist words them.
   lang: string | null = "en";
   dateistLang: string | null = null;
   private userSeq = 0;
@@ -180,7 +175,6 @@ export class TodoistStub {
     return this.edit(id, { is_deleted: true });
   }
 
-  /** The project, made on first naming, as a task naming it makes it. */
   project(id: string): StubProject {
     let found = this.held.get(id);
     if (found === undefined) {
@@ -239,7 +233,6 @@ export class TodoistStub {
     this.userSeq = this.seq;
   }
 
-  /** The account changes the language it words dates in. */
   speak(lang: string | null, dateistLang: string | null = null): void {
     this.lang = lang;
     this.dateistLang = dateistLang;
@@ -408,11 +401,6 @@ export class TodoistStub {
     };
   }
 
-  /**
-   * The tasks completed between `since` and `until`, both required and at
-   * most three months apart, newest completion first, `limit` to a page
-   * (50 unless named, at most 200) and the next page by `next_cursor`.
-   */
   private completedPage(query: URLSearchParams): [number, unknown] {
     const since = Date.parse(query.get("since") ?? "");
     const until = Date.parse(query.get("until") ?? "");
@@ -733,21 +721,7 @@ export class TodoistStub {
   }
 }
 
-/**
- * A due as Todoist answers it, seen live in October 2026: a date alone makes a
- * task due once, a recurring one included, with the date as its text; a
- * recurrence's text sent with a date keeps the recurrence and takes the date
- * as its next occurrence, whatever day it falls on, and keeps a whole day or
- * a time as sent whatever the recurrence names; text created without a date
- * is due at its first occurrence, today for "every day"; text sent with a
- * date that Todoist cannot read is kept as a one-off's text, and the same
- * text sent alone is refused; the language is the one sent, or the
- * account's; a time fixed in UTC takes the zone sent with it, or the
- * account's, and a floating one none. The stub reads as a recurrence only
- * "every" or "after" with more text after it, where Todoist parses the text,
- * refuses any other text sent alone, and dates a recurrence sent alone today
- * in the account's zone.
- */
+// A due as Todoist answers it, seen live in October 2026; the rules are the code below.
 function dueOf(
   sent: Record<string, unknown>,
   zone: string | null,

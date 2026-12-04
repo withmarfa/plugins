@@ -1,11 +1,4 @@
-/**
- * The connector host a release carries: one archive per platform, and the
- * script that installs it. An archive holds a small shell program, the Node
- * `host/node.json` pins, the host bundled into one file,
- * the Linux launcher on Linux, and the licences.
- * The shell program is what a service runs, so an update moves `current` and
- * leaves the service file alone.
- */
+// The shell program in an archive is what a service runs, so an update moves `current` and leaves the service file alone.
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,17 +18,14 @@ import { tarGz, type TarFile } from "./tar.ts";
 
 export const installHostName = "install-host.sh";
 
-/** The directory an archive unpacks, and the name of the program inside it. */
 export const archiveDirectory = "marfa-connector-host";
 
 export function hostArchiveName(version: string, platform: string): string {
   return `${archiveDirectory}-${version}-${platform}.tar.gz`;
 }
 
-/**
- * Follows this file when it is a symlink, then changes to its real directory,
- * so `current` resolves before `../lib` is read.
- */
+// Follows this file when it is a symlink, then changes to its real directory,
+// so `current` resolves before `../lib` is read.
 export const wrapperScript = [
   "#!/bin/sh",
   "set -eu",
@@ -53,10 +43,6 @@ export const wrapperScript = [
   "",
 ].join("\n");
 
-/**
- * `bin/node` and `LICENSE` for `platform`, from `MARFA_NODE_CACHE` when that
- * directory already holds the pin's archive, and fetched otherwise.
- */
 export async function nodeFor(
   platform: Platform,
   pin?: Pin,
@@ -81,10 +67,6 @@ export async function nodeFor(
   return { node: fetched.node, license: fetched.license };
 }
 
-/**
- * The host as one ECMAScript module, with its dependencies inside, and the
- * repository it updates from written in.
- */
 export async function bundleHost(file: string, repo: string): Promise<void> {
   const pin = await readPin();
   await mkdir(dirname(file), { recursive: true });
@@ -124,7 +106,6 @@ function quote(value: string): string {
   return `'${value}'`;
 }
 
-/** `install-host.sh` with this release's version and repository filled in. */
 export async function renderInstallHost(
   version: string,
   repo: string,
@@ -145,17 +126,12 @@ export async function renderInstallHost(
   return rendered;
 }
 
-/** What a test hands `build` instead of fetching Node and bundling the host. */
 export interface ReleaseParts {
   node?: (platform: Platform) => Promise<{ node: string; license: string }>;
   bundleHost?: (file: string, repo: string) => Promise<void>;
-  /** Stand-in bytes for `lib/sandbox`. Omitted, the release compiles it. */
   launcher?: Buffer;
 }
 
-/**
- * Writes one archive per platform, and `install-host.sh`, into `out`.
- */
 export async function writeHostRelease(
   version: string,
   out: string,

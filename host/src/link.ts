@@ -1,15 +1,12 @@
-/** A one-time link that cannot be used, with the reason in plain words. */
 export class LinkRefused extends Error {
   override name = "LinkRefused";
 }
 
 const loopback = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/**
- * The instance and the code a one-time link holds: `<origin>/connect#<code>`.
- * An `http` link is taken only for this machine, since the host's key and
- * every connector key cross it.
- */
+// The instance and the code a one-time link holds: `<origin>/connect#<code>`.
+// An `http` link is taken only for this machine, since the host's key and
+// every connector key cross it.
 export function parseLink(text: string): { origin: string; code: string } {
   let url: URL;
   try {

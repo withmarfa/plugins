@@ -1,13 +1,8 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 
-/** The most a log file holds before it becomes the one older file. */
 export const logCap = 4 * 1024 * 1024;
 
-/**
- * A log file of at most `cap` bytes, with one older file beside it as
- * `<name>.1`, which each turn replaces.
- */
 export class CappedLog {
   private size: number | undefined;
 
@@ -35,7 +30,6 @@ export class CappedLog {
   }
 }
 
-/** The host's own log: one line each, with the time. */
 export type Log = (line: string) => void;
 
 export function hostLog(file: CappedLog, echo?: (line: string) => void): Log {

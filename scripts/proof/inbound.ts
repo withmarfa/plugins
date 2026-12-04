@@ -521,8 +521,6 @@ async function endpointsOf(own: MarfaClient, connectorId: string) {
   return data.data;
 }
 
-/** Runs what setup printed as an owner would, piped to `sh` where `marfa`
- *  is signed in with `connectors.manage`. */
 async function runPrinted(url: string, printed: string): Promise<string> {
   const program = marfaProgram();
   return new Promise((done, fail) => {
