@@ -2028,7 +2028,6 @@ export class Rows {
     );
   }
 
-  /** Whether a row other than `id` holds `link`, once Marfa was asked. */
   async heldElsewhere(id: string, link: string): Promise<boolean> {
     await this.know({ links: [link] });
     const holder = this.byLink.get(link);
@@ -2038,8 +2037,6 @@ export class Rows {
     );
   }
 
-  /** Looks up the links of the owner's items, so one whose link another row
-   *  holds is found before it is carried. */
   async vetOwners(items: readonly Item[]): Promise<void> {
     const links = items.flatMap((item) => {
       const link = this.linkOf(item.properties);

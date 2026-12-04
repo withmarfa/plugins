@@ -4757,8 +4757,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     const byType = new Map<string, Item[]>();
     for (const seen of read.rows.values()) {
       const last = seen.frames.at(-1)?.item;
-      if (last !== undefined)
-        byType.set(last.type, [...(byType.get(last.type) ?? []), last]);
+      if (last === undefined) continue;
+      const items = byType.get(last.type);
+      if (items === undefined) byType.set(last.type, [last]);
+      else items.push(last);
     }
     for (const [type, items] of byType) await lane(type).rows.vetOwners(items);
     for (const [id, seen] of read.rows) {
