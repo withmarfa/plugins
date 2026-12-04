@@ -76,7 +76,7 @@ Everything else has a better home, and one fact lives in one place:
 
 So never: narration or restating, history ("previously", "no longer", "used to"), our issue numbers, people, `TODO` or `FIXME` (file an issue), a paragraph where one line does, or text repeated between a type and its members or across files. Generated files, such as `connectors/*/plugin/`, are never edited by hand: change their source and run `pnpm connectors:generate`.
 
-`scripts/check-comments.ts` runs in `Checks` on a pull request and fails a change whose added whole-line comments name one of our issues or pull requests, hold a `TODO` or `FIXME`, say "previously", "used to be" or "no longer", or carry a doc paragraph of more than four prose lines. It skips generated and vendored files, Markdown and agent files, and it does not read a trailing comment. It cannot judge the rest of this section, so review does.
+`scripts/check-comments.ts` runs in `Checks` on a pull request and fails a change whose added whole-line comments name one of our issues or pull requests, hold a `TODO` or `FIXME`, say "previously" or "used to be", or carry a doc paragraph of more than four prose lines. It skips generated and vendored files, Markdown and agent files, and it does not read a trailing comment. It cannot judge the rest of this section, so review does.
 
 ## In force
 

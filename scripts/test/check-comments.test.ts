@@ -144,7 +144,12 @@ const cases: [string, string, string, string[]][] = [
   ["a lower-case todo word", "a.ts", "@@ a todo list", []],
   ["the word previously", "a.ts", "@@ Previously this did x", ["a.ts:1"]],
   ["used to be", "a.sh", "% used to be slower", ["a.sh:1"]],
-  ["no longer", "a.ts", "@@ no longer needed", ["a.ts:1"]],
+  [
+    "no longer, which also states a present fact",
+    "a.ts",
+    "@@ Google no longer accepts the grant",
+    [],
+  ],
   ["a shebang", "a.sh", "%!/usr/bin/env bash", []],
   ["a trailing comment", "a.ts", "const x = 1 @@ TODO", []],
   [

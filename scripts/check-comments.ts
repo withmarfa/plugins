@@ -50,7 +50,7 @@ function namesOurIssue(text: string): boolean {
   return false;
 }
 
-const history = /(^|[^a-z])(previously|used to be|no longer)([^a-z]|$)/;
+const history = /(^|[^a-z])(previously|used to be)([^a-z]|$)/;
 
 // Returns [line, reason] pairs for the lines in `added` (a Set, or null for every line).
 export function check(
