@@ -85,6 +85,8 @@ export class TodoistStub {
     string,
     { status: CommandStatus | "nothing"; times: number }
   >();
+  private readonly lost = new Map<string, number>();
+  private losing = false;
   private made = 0;
   private readonly held = new Map<string, StubProject>();
   private readonly projectChanged = new Map<string, number>();
@@ -107,6 +109,9 @@ export class TodoistStub {
               ...headers,
             });
             res.end(body === undefined ? "" : JSON.stringify(body));
+          },
+          () => {
+            req.socket.destroy();
           },
         );
       });
@@ -260,6 +265,11 @@ export class TodoistStub {
     this.scripted.set(type, { status, times });
   }
 
+  // Todoist runs the command and remembers its uuid, but the connection drops before the connector reads the answer.
+  loseAnswer(type: string, times = 1): void {
+    this.lost.set(type, times);
+  }
+
   answerNothing(type: string): void {
     this.scripted.set(type, { status: "nothing", times: 1 });
   }
@@ -293,6 +303,7 @@ export class TodoistStub {
       body?: unknown,
       headers?: Record<string, string>,
     ) => void,
+    drop: () => void,
   ): void {
     const asked = new URL(url, "http://stub");
     const path = asked.pathname;
@@ -355,7 +366,13 @@ export class TodoistStub {
       return;
     }
     if (record.commands !== undefined) {
-      reply(200, this.run(record.commands));
+      const answered = this.run(record.commands);
+      if (this.losing) {
+        this.losing = false;
+        drop();
+        return;
+      }
+      reply(200, answered);
       return;
     }
     if (record.syncToken !== undefined) {
@@ -475,6 +492,11 @@ export class TodoistStub {
         continue;
       }
       const { status, made } = this.apply(command);
+      const losses = this.lost.get(command.type) ?? 0;
+      if (losses > 0) {
+        this.lost.set(command.type, losses - 1);
+        this.losing = true;
+      }
       let mapped: [string, string] | undefined;
       if (made !== undefined && command.temp_id !== undefined) {
         mapped = [command.temp_id, made];

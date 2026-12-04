@@ -75,16 +75,13 @@ class Google {
     if (this.ended || sent.get("refresh_token") !== this.issued) {
       return [400, { error: "invalid_grant" }];
     }
-    const payload = Buffer.from(
-      JSON.stringify({ sub: "proof-account" }),
-    ).toString("base64url");
+    // Marfa refuses a token with under five minutes to live and keeps one only while more than five minutes remain, so this one is asked for again within seconds.
     return [
       200,
       {
         access_token: `ya29.proof-${String(this.tokens.length)}`,
-        expires_in: 3599,
+        expires_in: 302,
         scope: ["openid", ...calendarScopes].join(" "),
-        id_token: `e30.${payload}.signature`,
       },
     ];
   }
@@ -203,7 +200,7 @@ export async function proveGoogleSignIn(
       },
     );
     await check(
-      "google-calendar: the connector then exchanges the kept token at Google and runs, never putting the token in its log",
+      "google-calendar: the connector then asks Marfa for an access token, which Marfa exchanges at Google for the kept refresh token, and runs, never holding or logging the refresh token",
       async () => {
         const before = google.tokens.length;
         const ran = await connector.once();
@@ -216,19 +213,21 @@ export async function proveGoogleSignIn(
           ran.code !== 0 ||
           used !== google.issued ||
           run?.outcome !== "succeeded" ||
-          ran.output.includes(google.issued ?? "no token")
+          ran.output.includes(google.issued ?? "no token") ||
+          ran.output.includes("ya29.proof-")
         ) {
           throw new Error(
             `exit ${String(ran.code)}, exchanged ${String(used)}, run ${String(run?.outcome)}\n${ran.output}`,
           );
         }
-        return `exit 0, the run succeeded on the token the sign-in kept`;
+        return `exit 0, Marfa exchanged the token the sign-in kept and the run succeeded`;
       },
     );
     await check(
       "google-calendar: once Google ends the grant, the connector stops with exit 4 and a condition to sign in again, which a new sign-in mends",
       async () => {
         google.ended = true;
+        await new Promise((done) => setTimeout(done, 2500));
         const ran = await connector.once();
         const said =
           (await registration(owner, key.id)).problems["google:reconnect"] ??

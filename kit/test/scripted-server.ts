@@ -435,6 +435,15 @@ export class ScriptedServer {
    *  door; others get `404`. */
   hosted = true;
   settingsReads = 0;
+  accessTokenCalls = 0;
+  /** What `POST /connectors/{id}/access-token` answers; unset, a token that lasts an hour. */
+  accessToken:
+    | (() => {
+        status: number;
+        body: unknown;
+        headers?: Record<string, string>;
+      })
+    | undefined;
   readOnlyTypes: string[] = [];
   registered: { name: unknown; description: unknown; at: string } | undefined;
   requests: Request[] = [];
@@ -1614,6 +1623,31 @@ export class ScriptedServer {
         }),
         missing: this.missing,
       });
+      return;
+    }
+    if (
+      method === "POST" &&
+      parts[0] === "connectors" &&
+      parts[2] === "access-token" &&
+      parts.length === 3
+    ) {
+      if (!this.hosted) {
+        refuse(404, "connector_not_found");
+        return;
+      }
+      this.accessTokenCalls += 1;
+      const answer = this.accessToken?.() ?? {
+        status: 200,
+        body: {
+          access_token: `ya29.scripted-token-${String(this.accessTokenCalls)}`,
+          expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+          scopes: [],
+        },
+      };
+      for (const [name, value] of Object.entries(answer.headers ?? {})) {
+        res.setHeader(name, value);
+      }
+      send(answer.status, answer.body);
       return;
     }
     if (method === "GET" && url.pathname === "/connectors") {

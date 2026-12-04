@@ -1111,6 +1111,7 @@ async function serve<E extends SettingsDeclaration>(
       connector: setup.connector,
       values: setup.values,
       marfa,
+      connectorId: setup.connectorId,
       plugin: setup.plugin ?? connector.name,
       logger,
       signal: lasting,

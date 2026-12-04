@@ -21,7 +21,7 @@ export const GROUPS = [
   { name: "adoption", instance: "shared", statements: 3, seconds: 2 },
   { name: "rss", instance: "shared", statements: 15, seconds: 98 },
   { name: "readwise", instance: "shared", statements: 8, seconds: 2 },
-  { name: "todoist", instance: "shared", statements: 33, seconds: 11 },
+  { name: "todoist", instance: "shared", statements: 34, seconds: 11 },
   { name: "inbound", instance: "shared", statements: 12, seconds: 5 },
   { name: "keys", instance: "shared", statements: 7, seconds: 1 },
   { name: "tracker", instance: "shared", statements: 18, seconds: 15 },

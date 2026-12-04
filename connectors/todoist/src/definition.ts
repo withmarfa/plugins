@@ -4,7 +4,13 @@ import {
   type Log,
   type TypeDefinition,
 } from "@withmarfa/connector";
-import { carry, readOnly, remake, outboundSettings } from "./outbound.js";
+import {
+  carry,
+  createUnanswered,
+  readOnly,
+  remake,
+  outboundSettings,
+} from "./outbound.js";
 import { followProjects, knowing, placedIn } from "./projects.js";
 import {
   accountOf,
@@ -64,6 +70,7 @@ export function connector() {
       archive,
       held,
       written,
+      pendingOutbound,
     }) {
       const base = env.todoist_api_url;
       const keptAccount = state.get("account");
@@ -93,6 +100,43 @@ export function connector() {
         await upsert(taskType, found);
         await archive(taskType, gone);
         return;
+      }
+      const unlinked = pendingOutbound().filter(createUnanswered);
+      const retrying = unlinked.filter((intent) => intent.suspended !== true);
+      if (unlinked.length > retrying.length) {
+        // The kit skips every task of the type while it keeps a create unreplayed, and a read would still move the sync token past them.
+        holdReading(log);
+        log.condition(
+          "create-suspended",
+          readOnly(env)
+            ? "Todoist has not answered a create and Read only keeps it from being sent again, so no task is read: turn Read only off to settle it"
+            : "Todoist has not answered a create and it is kept without being sent again, so no task is read until it is settled: the condition naming the row says why",
+        );
+        return;
+      }
+      if (retrying.length === 0) {
+        state.set("create_deferred_since", undefined);
+      } else {
+        // Todoist names no uuid on a task, so the one a create made cannot be told from the owner's: the sync token stays until the create is linked.
+        const now = Date.now();
+        const first = deferredSince(state.get("create_deferred_since"));
+        if (first === undefined || now - first < uuidMemoryMs) {
+          if (first === undefined) {
+            state.set("create_deferred_since", new Date(now).toISOString());
+          }
+          holdReading(log);
+          log.condition(
+            "create-unanswered",
+            "Todoist has not answered a create, so no task is read until the next run links the task it made",
+          );
+          return;
+        }
+        for (const { change } of retrying) {
+          log.condition(
+            `create-unanswered-expired:${change.item.id}`,
+            `Todoist did not answer the create for ${change.item.id} within the ${String(uuidMemoryDays)} days it remembers a command's uuid, so tasks are read again, and a task that create made may be read as a second row`,
+          );
+        }
       }
       const shape = readShape(written(taskType));
       const saved = state.get("sync_token");
@@ -326,6 +370,21 @@ function completedForbidden(log: Log): void {
     "completed-forbidden",
     "Todoist refused to list the account's completed tasks, so a task completed while the connector was not following is read as open until Todoist next sends it",
   );
+}
+
+const uuidMemoryDays = 14;
+const uuidMemoryMs = uuidMemoryDays * 24 * 60 * 60 * 1000;
+
+function deferredSince(value: unknown): number | undefined {
+  const at = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isNaN(at) ? undefined : at;
+}
+
+function holdReading(log: Log): void {
+  log.unreached({
+    keys: ["completed-forbidden", "projects-unlisted", "timezone-none"],
+    prefixes: ["task-unanswered:", "timezone-unknown:", "unasked"],
+  });
 }
 
 function projectsOf(value: unknown): Set<string> | undefined {

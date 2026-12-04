@@ -1,26 +1,21 @@
 import {
   SettingsRefused,
   Unreachable,
+  type AccessToken,
   type Log,
   type Secret,
   type State,
 } from "@withmarfa/connector";
-import {
-  accountCondition,
-  endsCondition,
-  newTokenCondition,
-  scopeCondition,
-  signInCondition,
-} from "./conditions.js";
+import { accountCondition, scopeCondition } from "./conditions.js";
 import {
   settings,
   trusts,
   type GoogleOptions,
   type Settings,
 } from "./endpoints.js";
-import { classify, GoogleError, type Condition } from "./errors.js";
-import { grantFor, type Credentials, type Grant } from "./grant.js";
-import { largest, readText, send } from "./token.js";
+import { classify, GoogleError } from "./errors.js";
+import { grantFor, type Grant } from "./grant.js";
+import { largest, readText, send } from "./http.js";
 
 /**
  * What a run hands a Google connector. A run's context also has `forScope`,
@@ -31,7 +26,7 @@ import { largest, readText, send } from "./token.js";
  * account, and is refused.
  */
 export interface GoogleContext {
-  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly accessToken: () => Promise<AccessToken>;
   readonly signal: AbortSignal;
   readonly state: Pick<State, "get">;
   readonly log: Pick<Log, "info" | "warn" | "condition">;
@@ -153,28 +148,14 @@ export function connectGoogle(
       "connectGoogle takes the run's own context, not one from forScope, which cannot keep the Google account",
     );
   }
-  const clientId = context.env["google_client_id"];
-  const clientSecret = context.env["google_client_secret"];
-  const refreshToken = context.env["google_refresh_token"];
-  if (clientId === undefined || clientSecret === undefined) {
-    throw new Error(
-      "a Google connector needs google_client_id and google_client_secret set in Marfa",
-    );
-  }
-  if (refreshToken === undefined) {
-    const condition = signInCondition(plugin);
-    context.log.condition(condition.key, condition.message);
-    throw new SettingsRefused(condition.message);
-  }
   const used = settings(plugin, options);
-  const credentials: Credentials = { clientId, clientSecret, refreshToken };
   return new Google(
     context,
     source,
     [...new Set(scopes)],
     [...new Set(types)],
     used,
-    grantFor(credentials, used),
+    grantFor(used),
   );
 }
 
@@ -200,9 +181,6 @@ export class Google {
     const { grant, context } = this;
     await this.guarded(() => grant.token(this));
     const account = await this.account();
-    for (const notice of this.notices()) {
-      context.log.condition(notice.key, notice.message);
-    }
     const missing = missingScopes(grant.scopes, this.wanted);
     for (const scope of missing) {
       const condition = scopeCondition(this.settings.plugin, scope);
@@ -242,6 +220,10 @@ export class Google {
    */
   async json(input: string | URL, init: RequestInit = {}): Promise<unknown> {
     return this.parsed(await this.fetch(input, init));
+  }
+
+  get accessToken(): () => Promise<AccessToken> {
+    return this.context.accessToken;
   }
 
   get signal(): AbortSignal {
@@ -368,16 +350,6 @@ export class Google {
     return sub;
   }
 
-  private notices(): Condition[] {
-    const notices: Condition[] = [];
-    const { plugin } = this.settings;
-    if (this.grant.reissued) notices.push(newTokenCondition(plugin));
-    if (this.grant.endsAt !== undefined) {
-      notices.push(endsCondition(plugin, new Date(this.grant.endsAt)));
-    }
-    return notices;
-  }
-
   // Raises the condition of an error that carries one, then rethrows it. One
   // only the owner can mend (a refused token or client, a grant for another
   // account) is rethrown as `SettingsRefused`, so the connector stops until they
@@ -394,7 +366,8 @@ export class Google {
       }
       if (
         error instanceof GoogleError &&
-        (error.kind === "reconnect" ||
+        (error.kind === "sign-in" ||
+          error.kind === "reconnect" ||
           error.kind === "client" ||
           error.kind === "account")
       ) {

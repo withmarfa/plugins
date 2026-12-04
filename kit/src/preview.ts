@@ -1,3 +1,4 @@
+import { accessTokenOf } from "./access-token.js";
 import type {
   Connector,
   Entry,
@@ -39,6 +40,7 @@ export interface PreviewWork<E extends SettingsDeclaration> {
   readonly connector: Connector<E>;
   readonly values: SettingValues<E>;
   readonly marfa: Marfa;
+  readonly connectorId: string;
   readonly plugin: string;
   readonly logger: Logger;
   readonly signal: AbortSignal;
@@ -115,6 +117,16 @@ async function recentEntries<E extends SettingsDeclaration>(
       Promise.reject(
         new Error(`the vendor asked the connector to wait until ${retryAt}`),
       ),
+    accessToken: async () => {
+      const held = await accessTokenOf(
+        work.marfa,
+        work.connectorId,
+        signal,
+        () => new Date(),
+      );
+      keepSecret(logger, held.token);
+      return held;
+    },
     pendingOutbound: () => [],
     upsert: (type: string, entries: readonly Entry[]): Promise<void> => {
       if (!wanted.has(type) || found.has(type)) return Promise.resolve();

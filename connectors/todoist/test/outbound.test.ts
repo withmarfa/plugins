@@ -51,7 +51,7 @@ beforeEach(async () => {
 afterEach(async () => {
   const sent = todoist.commands();
   for (const command of sent) expect(command.uuid).toMatch(uuidShape);
-  // Args are left out: a create replayed after a failed run carries the row as it is by then.
+  // Args are left out: an update sent again after a failed run carries only what still differs.
   const what = (c: (typeof sent)[number]): string =>
     JSON.stringify([c.type, c.temp_id, c.args["id"]]);
   const byUuid = new Map(sent.map((c) => [c.uuid, what(c)]));
@@ -81,6 +81,14 @@ async function once(
     const failed = error as { code: number; stderr: string };
     return { code: failed.code, output: failed.stderr };
   }
+}
+
+/** The connector's wall clock runs this many days ahead of the stubs'. */
+function clockAhead(days: number): Record<string, unknown> {
+  return {
+    NODE_OPTIONS: `--import=${resolve(import.meta.dirname, "fixtures/clock-ahead.js")}`,
+    TODOIST_TEST_DAYS_AHEAD: String(days),
+  };
 }
 
 async function landed(): Promise<string> {
@@ -398,6 +406,99 @@ describe("a row Todoist has not been told about", () => {
     expect(adds[1]?.temp_id).toBe(adds[0]?.temp_id);
     expect([...todoist.tasks.keys()]).toEqual(["seed", "made-1"]);
     expect(marfa.byId(one.id).properties["todoist_id"]).toBe("made-1");
+  });
+
+  it("links the task Todoist made when its answer was lost, and holds no second row for it", async () => {
+    todoist.put(todoist.task("seed"));
+    const one = personsRow({ title: "One", status: "not_started" });
+    todoist.loseAnswer("item_add");
+    await once();
+    expect([...todoist.tasks.keys()]).toEqual(["seed", "made-1"]);
+    expect(marfa.byId(one.id).properties["todoist_id"]).toBeUndefined();
+
+    await landed();
+    const adds = todoist.commands("item_add");
+    expect(adds).toHaveLength(2);
+    expect(adds[1]?.uuid).toBe(adds[0]?.uuid);
+    expect(adds[1]?.temp_id).toBe(adds[0]?.temp_id);
+    expect([...todoist.tasks.keys()]).toEqual(["seed", "made-1"]);
+    expect(marfa.byId(one.id).properties["todoist_id"]).toBe("made-1");
+    const ofTask = marfa.rows.filter((row) => row.type === "todoist.task");
+    expect(ofTask.map((row) => row.properties["title"]).sort()).toEqual([
+      "One",
+      "Task seed",
+    ]);
+  });
+
+  it("reads no task while a create stays unanswered, until Todoist's 14 days of remembering its uuid have passed", async () => {
+    todoist.put(todoist.task("seed"));
+    const one = personsRow({ title: "One", status: "not_started" });
+    todoist.loseAnswer("item_add");
+    await once();
+    // Todoist keeps refusing the commands, so the create is never answered.
+    for (let at = 0; at < 20; at += 1) {
+      todoist.refuseNext(503, {
+        when: (request) => request.commands !== undefined,
+      });
+    }
+    const syncs = (): number =>
+      todoist.received.filter((r) => r.resources?.includes("items")).length;
+
+    const first = syncs();
+    await once();
+    expect(syncs()).toBe(first);
+    expect(summary()).toContain("has not answered a create");
+
+    const soon = clockAhead(13);
+    expect((await once(soon)).code).toBe(0);
+    expect(syncs()).toBe(first);
+    expect(summary()).toContain("has not answered a create");
+    expect(marfa.byId(one.id).properties["todoist_id"]).toBeUndefined();
+
+    const late = clockAhead(15);
+    const { code, output } = await once(late);
+    expect(code, output).toBe(0);
+    expect(syncs()).toBeGreaterThan(first);
+    expect(summary()).not.toContain("has not answered a create");
+    expect(summary()).toContain(
+      `Todoist did not answer the create for ${one.id} within the 14 days it remembers`,
+    );
+  });
+
+  it("links the task made again for a restored row when the answer was lost, and holds no second task", async () => {
+    const row = await synced("a", "Task a to come back");
+    marfa.trash(row.id);
+    await landed();
+    marfa.restore(row.id);
+    todoist.loseAnswer("item_add");
+    await once();
+    expect(todoist.commands("item_add")).toHaveLength(1);
+
+    await landed();
+    const adds = todoist.commands("item_add");
+    expect(adds).toHaveLength(2);
+    expect(adds[1]?.uuid).toBe(adds[0]?.uuid);
+    const made = [...todoist.tasks.keys()].filter((id) =>
+      id.startsWith("made-"),
+    );
+    expect(made).toHaveLength(1);
+    expect(marfa.byId(row.id).properties["todoist_id"]).toBe(made[0]);
+    expect(marfa.byId(row.id).state).toBe("active");
+  });
+
+  it("deletes the task Todoist made when the row is trashed before the lost answer was settled", async () => {
+    todoist.put(todoist.task("seed"));
+    const one = personsRow({ title: "One", status: "not_started" });
+    todoist.loseAnswer("item_add");
+    await once();
+    marfa.trash(one.id);
+    await landed();
+    expect(todoist.commands("item_add")).toHaveLength(2);
+    expect(todoist.commands("item_delete").map((c) => c.args["id"])).toEqual([
+      "made-1",
+    ]);
+    expect(todoist.tasks.get("made-1")?.is_deleted).toBe(true);
+    expect(marfa.byId(one.id).properties["todoist_id"]).toBeUndefined();
   });
 
   it("carries nothing for a row trashed or archived before Todoist knew it", async () => {
@@ -1846,6 +1947,7 @@ describe("one change, two commands", () => {
     expect((await once()).code).not.toBe(0);
     marfa.edit(one.id, { title: "One, edited before the replay" });
     await landed();
+    await landed();
     const adds = todoist.commands("item_add");
     expect(adds).toHaveLength(2);
     expect(adds[1]?.uuid).toBe(adds[0]?.uuid);
@@ -2372,7 +2474,7 @@ describe("labels, project and section changed in Marfa", () => {
       section_id: null,
       checked: true,
     });
-    expect(todoist.commands("item_move")).toHaveLength(1);
+    expect(todoist.commands("item_move")).toEqual([]);
     expect(summary()).not.toContain("refused");
   });
 
@@ -2415,6 +2517,7 @@ describe("labels, project and section changed in Marfa", () => {
 
     marfa.edit(row.id, { project_id: "p-home", title: "Filed, renamed" });
     await landed();
+    await landed();
     expect(todoist.tasks.get("made-1")).toMatchObject({
       project_id: "p-home",
       content: "Filed, renamed",
@@ -2439,6 +2542,7 @@ describe("labels, project and section changed in Marfa", () => {
     await landed();
 
     marfa.edit(row.id, { recurrence_text: "every week" });
+    await landed();
     await landed();
     expect(todoist.tasks.get("made-1")?.due).toMatchObject({
       string: "every week",
@@ -3261,6 +3365,38 @@ describe("a full sync", () => {
 });
 
 describe("read only", () => {
+  it("reads no task while Read only keeps a lost create from being sent again, however long, and loses none once it is off", async () => {
+    todoist.put(todoist.task("seed"));
+    const one = personsRow({ title: "One", status: "not_started" });
+    todoist.loseAnswer("item_add");
+    await once();
+    expect(todoist.tasks.has("made-1")).toBe(true);
+    const reads = (): number =>
+      todoist.received.filter((r) => r.resources?.includes("items")).length;
+    const before = reads();
+
+    for (const days of [0, 15]) {
+      const { code, output } = await once({
+        todoist_read_only: true,
+        ...clockAhead(days),
+      });
+      expect(code, output).toBe(0);
+      expect(reads()).toBe(before);
+      expect(summary()).toContain("Read only keeps it from being sent again");
+    }
+    expect(todoist.commands("item_add")).toHaveLength(1);
+
+    await landed();
+    expect(todoist.commands("item_add")).toHaveLength(2);
+    expect(marfa.byId(one.id).properties["todoist_id"]).toBe("made-1");
+    expect(marfa.row(`${todoist.account}:seed`).properties["title"]).toBe(
+      "Task seed",
+    );
+    expect(
+      marfa.rows.filter((row) => row.type === "todoist.task"),
+    ).toHaveLength(2);
+  });
+
   it("carries nothing to Todoist, and puts back an edit made in Marfa", async () => {
     const row = await synced("a");
     marfa.edit(row.id, { title: "From Marfa" });

@@ -27,6 +27,17 @@ export function clientCondition(plugin: string, code: string): Condition {
   };
 }
 
+export function clientSettingsCondition(names: readonly string[]): Condition {
+  const named =
+    names.length === 0
+      ? "google_client_id and google_client_secret"
+      : names.join(" and ");
+  return {
+    key: "google:client-settings",
+    message: `Marfa has no value it can read for ${named}, so it cannot ask Google for an access token. Set ${named}. Until they are set, this connector makes no Google calls.`,
+  };
+}
+
 export function scopeCondition(plugin: string, scope: string): Condition {
   return {
     key: `google:scope:${scope}`,
@@ -37,25 +48,6 @@ export function scopeCondition(plugin: string, scope: string): Condition {
 export function accountCondition(plugin: string): Condition {
   return {
     key: "google:account",
-    message: `The rows of this connector came from a different Google account than the one google_refresh_token now signs in to, so nothing was read or written. Sign in with the original account, using ${signIn(plugin)}, or give the other account its own Marfa instance.`,
-  };
-}
-
-export function newTokenCondition(plugin: string): Condition {
-  return {
-    key: "google:refresh-token-changed",
-    message: `Google issued this connector a new refresh token, which it keeps in memory only. Before it restarts, sign in again with ${signIn(plugin)}; the token it started with may stop working.`,
-  };
-}
-
-export function when(at: Date): string {
-  const iso = at.toISOString();
-  return `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;
-}
-
-export function endsCondition(plugin: string, endsAt: Date): Condition {
-  return {
-    key: "google:refresh-token-expires",
-    message: `The Google account granted time-based access, which ends on ${when(endsAt)}, after which this connector can no longer read Google. Before then, sign in again with ${signIn(plugin)} and choose ongoing access on Google's consent screen.`,
+    message: `The rows of this connector came from a different Google account than the one this connector now signs in to, so nothing was read or written. Sign in with the original account, using ${signIn(plugin)}, or give the other account its own Marfa instance.`,
   };
 }

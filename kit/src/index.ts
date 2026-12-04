@@ -48,6 +48,11 @@ export { type DeleteBatch, type Deleting, type DeletingFrom } from "./holds.js";
 export { main } from "./main.js";
 export { exitCode } from "./exit.js";
 export { SettingsRefused } from "./environment.js";
+export {
+  AccessTokenRefused,
+  accessTokenRefused,
+  type AccessToken,
+} from "./access-token.js";
 export { carriedTypes } from "./run.js";
 export { edgeTypesOf, shippedConnection } from "./shipped.js";
 export { Declined, LinkTaken, Refused, Unreachable } from "./rows.js";

@@ -6,7 +6,6 @@ import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
 import {
   clientSettings,
-  freshToken,
   GoogleStub,
 } from "../../../shared/google/test/stub.js";
 import {
@@ -40,6 +39,9 @@ beforeEach(async () => {
   }).start();
   harness = new Harness(server);
   google = await new GoogleStub().start();
+  server.accessToken = () => google.door();
+  // Near its end, so each run asks Marfa again and sees a changed account or scope.
+  google.expiresIn = 30;
   google.scope = `openid ${eventsScope} ${calendarListScope}`;
   calendar = await new CalendarStub().start();
   calendar.calendars = [
@@ -83,7 +85,6 @@ async function once(settings: Record<string, unknown> = {}): Promise<number> {
     built,
     harness.runtime(["--once"], {
       ...clientSettings,
-      google_refresh_token: freshToken(),
       google_calendar_read_only_calendars: holidays,
       ...settings,
     }),
@@ -98,7 +99,6 @@ async function looked(change: () => void): Promise<void> {
     built,
     harness.runtime(["--every", "1h", "--look-every", "5s"], {
       ...clientSettings,
-      google_refresh_token: freshToken(),
       google_calendar_read_only_calendars: holidays,
     }),
   );

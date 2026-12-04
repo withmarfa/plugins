@@ -2,8 +2,9 @@ import type { SettingsDeclaration, SignIn } from "@withmarfa/connector";
 
 /**
  * What every Google connector declares in its `settings`, spread beside its
- * own. The client is the owner's own Web application client. The refresh token
- * is set by `marfa plugins sign-in`, not by hand, so it is not required to start.
+ * own. The client is the owner's own Web application client. Marfa reads the
+ * client and keeps the refresh token that `marfa plugins sign-in` sets, so the
+ * connector reads none of the three.
  */
 export const googleSettings = [
   {

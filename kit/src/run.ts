@@ -137,6 +137,7 @@ import {
   remadeTags,
 } from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
+import { accessTokenOf } from "./access-token.js";
 import {
   captureChange,
   restoreChange,
@@ -2449,10 +2450,26 @@ export async function runOnce<E extends SettingsDeclaration>(
     ];
   };
   const off = (type: string): boolean => lane(type).spec.off !== undefined;
+  const accessToken: RunContext<E>["accessToken"] = async () => {
+    check();
+    const held = await accessTokenOf(
+      setup.marfa,
+      setup.connectorId,
+      setup.signal,
+      () => setup.clock.now(),
+    );
+    secret(held.token);
+    return held;
+  };
   const pendingOutbound: RunContext<E>["pendingOutbound"] = () =>
     [...outbound.values()]
       .filter((record) => record.rejected === undefined)
-      .map(publicIntent);
+      .map((record) => ({
+        ...publicIntent(record),
+        ...(suspendedOutbound.has(record.change.item.id) && {
+          suspended: true as const,
+        }),
+      }));
   const waitUntil: RunContext<E>["waitUntil"] = async (retryAt) => {
     check();
     const delay = new Unreachable("vendor rate limit", { retryAt });
@@ -2521,6 +2538,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   });
   const context: RunContext<E> = {
     waitUntil,
+    accessToken,
     pendingOutbound,
     env,
     signal: setup.signal,
@@ -2557,6 +2575,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       scopes.set(name, scope);
       const scoped: ScopedRunContext<E> = {
         waitUntil,
+        accessToken,
         pendingOutbound,
         refusals: {
           pending: () =>
@@ -2838,6 +2857,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     signal: setup.signal,
     state,
     waitUntil,
+    accessToken,
     outbound: {
       get: (id) => {
         const record = outbound.get(id);

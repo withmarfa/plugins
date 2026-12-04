@@ -6,7 +6,6 @@ if (base === undefined) throw new Error("PROOF_GOOGLE_URL is not set");
 await main(
   connector({
     endpoints: {
-      token: `${base}/token`,
       userinfo: `${base}/userinfo`,
       api: base,
     },
