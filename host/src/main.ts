@@ -171,7 +171,6 @@ async function main(args: string[]): Promise<number> {
       return 0;
     }
     case "activate": {
-      // What install-host.sh runs from the copy it staged.
       if (!known([], 1)) return 2;
       const version = operands[0];
       if (version === undefined) {

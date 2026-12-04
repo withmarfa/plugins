@@ -12,10 +12,6 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-/**
- * Writes `text` to `path` whole or not at all: to a file beside it, made with
- * `mode` before a byte is written, then renamed over it.
- */
 export function writeWhole(path: string, text: string, mode = 0o644): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = join(
@@ -39,12 +35,10 @@ export function writeWhole(path: string, text: string, mode = 0o644): void {
   }
 }
 
-/** A key, readable by the user alone. */
 export function writeSecret(path: string, text: string): void {
   writeWhole(path, text, 0o600);
 }
 
-/** The file's text, or `undefined` when there is none. */
 export function readIfThere(path: string): string | undefined {
   try {
     return readFileSync(path, "utf8");

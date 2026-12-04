@@ -36,9 +36,6 @@ export interface ReaderFixtureSource {
     is_deleted?: boolean;
   }[];
 }
-/** With `incremental`, a listing that names `updatedAfter` leaves out what
- *  was last updated before it, as Readwise's does; a source or document
- *  without `updated_at` is always listed. `token` is the one it accepts. */
 export async function readwiseVendor({
   incremental = false,
   token = "reader-fixture-token",

@@ -1,7 +1,6 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createClient, type paths } from "@withmarfa/client";
 
-/** A key the control socket minted, with its secret. */
 export type Minted =
   paths["/keys"]["post"]["responses"]["201"]["content"]["application/json"];
 import { request } from "node:http";
@@ -17,27 +16,20 @@ const run = promisify(execFile);
 
 const root = resolve(import.meta.dirname, "../../..");
 
-/** Where `scripts/monorepo.sh` leaves the pinned release's `marfa-server`. */
 const release = join(root, "vendor/marfa-server");
-/** Where `scripts/monorepo.sh hooks` leaves a `marfa-server` built from the
- *  pinned commit with test hooks, which a release is built without. */
 const hooked = join(root, "vendor/marfa-server-hooks");
 
-/** The throwaway owner of every proof instance, which is gone with it. */
 const owner = {
   username: "proof-owner",
   password: "throwaway-proof-owner-password",
 };
 
-/** How often the proof looks at what enrichment writes while it waits for it
- *  to settle. */
 export const enrichmentPollMs = 1000;
 
 export interface Booted {
   url: string;
   key: string;
   managementKey: string;
-  /** What the server program says it is, and whether it is the pinned one. */
   server: string;
 }
 
@@ -75,10 +67,7 @@ function alive(pid: number): boolean {
 }
 
 export class ProofServer {
-  /** `connectorHoldMs` shortens the window a connector's hold lasts, which only
-   *  a server built with test hooks allows; the released one refuses to start
-   *  asked for it. `hooks` boots the server with test hooks and no tuning, for
-   *  a proof that arms a fault. */
+  // The released server refuses to start with `connectorHoldMs`; `hooks` boots the server with test hooks and no tuning.
   constructor(
     private readonly connectorHoldMs?: number,
     private readonly hooks = connectorHoldMs !== undefined,
@@ -155,11 +144,6 @@ export class ProofServer {
     };
   }
 
-  /** The `marfa-server` to boot: the one `MARFA_SERVER_BIN` names, or the
-   *  pinned release's, which `scripts/monorepo.sh` fetched. A server that
-   *  shortens the connector hold needs test hooks, so it is the one
-   *  `MARFA_HOOKS_SERVER_BIN` names, or the build `scripts/monorepo.sh hooks`
-   *  made. */
   private async program(): Promise<string> {
     const hooks = this.hooks;
     const named =
@@ -241,7 +225,6 @@ export class ProofServer {
     return url;
   }
 
-  /** The server's own words, with any setup proof left out. */
   private log(): string {
     return this.output.replace(
       /(setup|recovery) code: [A-Z2-7-]+/g,
@@ -259,8 +242,6 @@ export class ProofServer {
       throw new Error("the owner claim returned no owner");
   }
 
-  // Fixture provisioning uses the server's private control socket. All
-  // connector and public proof requests still use the published SDK.
   async mintKey(body: Record<string, unknown>): Promise<Minted> {
     const minted = (await this.overSocket("POST", "/keys", body)) as Minted;
     if (typeof minted.id !== "string" || typeof minted.key !== "string")
@@ -272,9 +253,6 @@ export class ProofServer {
     await this.overSocket("PATCH", `/keys/${encodeURIComponent(id)}`, body);
   }
 
-  /** Arms a fault of a server built with test hooks, such as
-   *  `sign-in-provider`, which points a connector's sign-in at an address of
-   *  the proof's own. */
   async armFault(name: string, arg: string): Promise<void> {
     await this.overSocket("PUT", "/_control/test/faults", { name, arg });
   }
@@ -326,14 +304,11 @@ export class ProofServer {
     });
   }
 
-  /** Safe to call more than once, and after a boot that failed. */
   stop(): Promise<void> {
     this.stopped ??= this.down();
     return this.stopped;
   }
 
-  /** Ends the server this proof started, by its process ID and its children's,
-   *  and removes its folders. */
   private async down(): Promise<void> {
     const pid = this.child?.pid;
     if (pid !== undefined && alive(pid)) {

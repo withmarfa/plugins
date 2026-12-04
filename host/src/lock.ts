@@ -14,7 +14,6 @@ import {
 import { uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-/** Whether a process with this ID is alive. */
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -24,8 +23,6 @@ export function alive(pid: number): boolean {
   }
 }
 
-/** The system's own name for this boot, read once: it holds for as long as
- *  the process does. */
 let bootId: string | undefined | null = null;
 
 function systemBootId(): string | undefined {
@@ -45,12 +42,7 @@ function systemBootId(): string | undefined {
   }
 }
 
-/**
- * What tells this boot from another: the boot ID on Linux and the boot
- * session UUID on macOS, which no step of the wall clock moves. Elsewhere,
- * or when the system will not say, the time the system started, worked out
- * from `wall`, serves as a fallback that a step of the clock moves.
- */
+// The boot ID on Linux and the boot session UUID on macOS, which no step of the wall clock moves; elsewhere the start time worked out from `wall`, which one does move.
 export function thisBoot(wall: () => number = Date.now): string | number {
   if (bootId === null) bootId = systemBootId();
   return bootId ?? Math.round(wall() - uptime() * 1000);
@@ -65,16 +57,13 @@ function sameBoot(a: string | number, b: string | number): boolean {
   return a === b;
 }
 
-/** How long a lock that cannot be read is taken to be one being written. */
 const unreadableHeldMs = 5_000;
 
-/** How long a takeover may hold its own lock before another clears it. */
 const takeoverHeldMs = 10_000;
 
 interface Written {
   pid: number;
   boot: string | number;
-  /** The release the holder runs, when it is one. */
   version?: string;
 }
 
@@ -135,7 +124,6 @@ function look(path: string, wall: () => number): Seen {
   return { kind: "stale", ino };
 }
 
-/** The process that holds the lock at `path`, if one does and is alive. */
 export function holder(
   path: string,
   wall: () => number = Date.now,
@@ -144,8 +132,6 @@ export function holder(
   return seen.kind === "live" ? seen.pid : undefined;
 }
 
-/** The release the process that holds the lock at `path` runs, when it is
- *  alive and wrote one. */
 export function heldVersion(
   path: string,
   wall: () => number = Date.now,
@@ -154,8 +140,7 @@ export function heldVersion(
   return seen.kind === "live" ? seen.version : undefined;
 }
 
-/** Puts a file holding `text` at `path`, failing with `EEXIST` when one is
- *  there: written whole beside it first, then linked into place. */
+// Written whole beside `path`, then linked into place, so no reader sees part of it.
 function place(path: string, text: string): boolean {
   const temporary = join(
     dirname(path),
@@ -187,15 +172,7 @@ export interface Lock {
   release(): void;
 }
 
-/**
- * Takes the lock at `path` for this process, so two `run` processes never
- * share one folder. A lock left by a process that is gone, or written in
- * another boot, is taken over; only one process at a time may take one over,
- * under a lock of its own, so none removes a lock another just took. Answers
- * the process that holds it otherwise: `undefined` while its lock is still
- * being written. `version`, the release this process runs, is written in the
- * lock, so no update deletes it while the lock is held.
- */
+// Only one process at a time may take over a stale lock, under a lock of its own, so none removes a lock another just took.
 export function takeLock(
   path: string,
   wall: () => number = Date.now,

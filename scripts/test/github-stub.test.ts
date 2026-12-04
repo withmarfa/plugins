@@ -34,7 +34,6 @@ function base64url(value: unknown): string {
   return Buffer.from(JSON.stringify(value)).toString("base64url");
 }
 
-/** A JWT as GitHub documents it, with whichever claims a test bends. */
 function jwt(
   claims: Record<string, unknown> = {},
   options: { key?: string; alg?: string } = {},

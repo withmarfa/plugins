@@ -1,7 +1,3 @@
-/**
- * `scripts/follow-node.sh` decides when the host moves to a newer Node
- * release. `.github/workflows/follow-node.yml` calls it.
- */
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";

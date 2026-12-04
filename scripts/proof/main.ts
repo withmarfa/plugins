@@ -47,7 +47,6 @@ import {
   type GroupName,
 } from "./shards.js";
 
-/** What a group is given: a booted server and the ways to reach it. */
 interface Context {
   url: string;
   marfa: MarfaClient;
@@ -92,11 +91,6 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   tags: (c) => proveTags(c.url, c.marfa),
 };
 
-/**
- * `--shard 2/3` runs the second of three shards, and `--group plugins` runs
- * that one group, which is how a release proves its plugins; no argument runs
- * every group.
- */
 function chosen(): Group[] {
   const named = process.argv.indexOf("--group");
   if (named !== -1) {

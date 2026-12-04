@@ -1,29 +1,6 @@
-/**
- * Bundles each connector into one file, `<plugin>-<version>.connector.mjs`,
- * that the connector host runs with the Node it carries: the kit and every
- * dependency are inside, and nothing is read from `node_modules` or from the
- * disk beside it at run time.
- *
- *   node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.13 --out <folder> [--connector rss]
- *
- * Run `pnpm build` first: a bundle is made from what the build left in each
- * connector's `dist/`. The connectors are the folders `connectors/<name>/`
- * that hold a generated `plugin/plugin.json`, so a folder of leftover build
- * output is none. The target is the Node release `host/node.json` pins.
- *
- * Three things a bundle cannot leave to the disk are carried in it:
- * MiniJinja's WebAssembly, which its Node entry reads from a file beside
- * itself, the WebAssembly of the kit's picture codecs (the WebP decoder and
- * the JPEG decoder and encoder), which the kit reads from their packages on
- * the disk when it is not bundled, and the kit's telemetry,
- * which stays behind its dynamic `import()` and runs only when
- * `OTEL_EXPORTER_OTLP_ENDPOINT` is set. A build is refused, naming what
- * it found, when a dependency is a native add-on, calls `require` with an
- * argument esbuild cannot resolve, or finds files by its own location unless
- * that use is listed in `reviewedReads`, and when the code of the repository
- * itself imports a module the permission flags refuse a connector: the file
- * system, the operating system's folders, a child process or a worker.
- */
+// Bundles each connector into one file, `<plugin>-<version>.connector.mjs`, that the connector host runs on its pinned Node with nothing read from `node_modules` or the disk beside it.
+//   node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.13 --out <folder> [--connector rss]
+// Run `pnpm build` first: a bundle is made from each connector's `dist/`. A build is refused, naming what it found, when a dependency is a native add-on, calls `require` with an argument esbuild cannot resolve, or finds files by its own location unless listed in `reviewedReads`, and when the repository's own code imports a module the permission flags refuse.
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -39,10 +16,8 @@ export interface Bundled {
   bytes: number;
 }
 
-/**
- * What a dependency does by its own location and was reviewed: each is code
- * the bundle never reaches.
- */
+// What a dependency does by its own location and was reviewed: each is code
+// the bundle never reaches.
 export const reviewedReads: readonly { input: RegExp; why: string }[] = [
   {
     input: /\/minijinja-js\/dist\/wasm\/minijinja_js\.js$/,
@@ -65,8 +40,6 @@ export const reviewedReads: readonly { input: RegExp; why: string }[] = [
 const besideItself =
   /__dirname|__filename|import\.meta\.(?:url|dirname|filename)/;
 
-/** The modules the permission flags leave a connector no use of: it writes no
- *  file, starts no process and no worker, and uses neither SQLite nor FFI. */
 const refusedModules = new Set([
   "node:fs",
   "node:fs/promises",
@@ -80,10 +53,6 @@ const refusedModules = new Set([
 const nativeAddOns =
   /\bprocess\.dlopen\b|\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:bindings|node-gyp-build|prebuild-install|node-pre-gyp)\//;
 
-/**
- * MiniJinja's Node entry reads its WebAssembly from a file beside it. The
- * bundle takes the entry that initializes from bytes, and carries them.
- */
 function minijinja(): Plugin {
   return {
     name: "minijinja-wasm",
@@ -107,11 +76,6 @@ function minijinja(): Plugin {
   };
 }
 
-/**
- * The kit's picture codecs need their WebAssembly as bytes. Out of a bundle
- * the kit reads them from the packages on the disk (`kit/src/codec-wasm.ts`);
- * the bundle takes a module that carries them.
- */
 function codecWasm(): Plugin {
   const carried = [
     ["webpDecoderWasm", "@jsquash/webp/codec/dec/webp_dec.wasm"],
@@ -146,8 +110,6 @@ function codecWasm(): Plugin {
   };
 }
 
-/** Refuses a native add-on, which a bundle cannot carry and the permission
- *  model does not let a connector load. */
 function noAddOns(): Plugin {
   return {
     name: "no-native-add-ons",
@@ -208,8 +170,6 @@ async function bundle(
   return { code, inputs: result.metafile.inputs };
 }
 
-/** What a dependency's code does that a bundle cannot keep working, as a
- *  message, or nothing. */
 export async function refusals(
   inputs: Metafile["inputs"],
   base = root,
@@ -242,7 +202,6 @@ export async function refusals(
   return found;
 }
 
-/** The connectors of `base`: the folders that hold a generated plugin. */
 export async function connectorsOf(base = root): Promise<string[]> {
   const found: string[] = [];
   for (const entry of await readdir(join(base, "connectors"), {
@@ -260,10 +219,6 @@ export async function connectorsOf(base = root): Promise<string[]> {
   return found.sort();
 }
 
-/**
- * Bundles one connector of the repository at `base`, built, at `version` into
- * `out`; the connector's entry is its `dist/main.js`.
- */
 export async function bundleConnector(
   plugin: string,
   version: string,

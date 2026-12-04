@@ -141,7 +141,6 @@ describe("a program under the profile and a live process of the same user", () =
       )
     ).stdout.trim();
 
-  /** What `use` answers about a live target, and what the target saw. */
   const withTarget = async (
     use: (pid: string) => Promise<string>,
   ): Promise<{ answer: string; target: string }> => {

@@ -53,8 +53,6 @@ it("builds and runs once copied to a connector's place", async () => {
   await new Promise<void>((done) => vendor.listen(0, "127.0.0.1", done));
   try {
     const copied = await copiedConnector(place);
-    // The plugin folder the copy generates is what an owner installs, and the
-    // connector registers no type of its own.
     const made = await plan(place);
     for (const [path, text] of made.write) {
       if (/\/plugin\/types\/[^/]+\.json$/.test(path)) {
@@ -71,8 +69,6 @@ it("builds and runs once copied to a connector's place", async () => {
       }),
     });
     expect(marfa.requestsTo("POST", "/types")).toEqual([]);
-    // Copying the template into connectors/ is all it takes to have a plugin
-    // folder generated, with the guidance the template brings.
     expect(made.missing).toEqual([]);
     expect([...made.write.keys()]).toEqual([
       "connectors/copied/plugin/plugin.json",

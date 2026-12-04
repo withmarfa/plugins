@@ -7,10 +7,8 @@ import { installedVersion } from "./update.js";
 export const launchdLabel = "so.marfa.connector-host";
 export const systemdUnit = "marfa-connector-host.service";
 
-/** How the service starts the host: the program and its arguments. */
 export interface Program {
   args: string[];
-  /** Set for the service only where the person set it. */
   home: string | undefined;
 }
 
@@ -22,21 +20,10 @@ function xml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
-/**
- * Exit code `run` returns after `current` names a newer release. `KeepAlive`
- * restarts only a non-zero exit, and systemd's `Restart=on-failure` does the
- * same, so the service starts the new build. A clean stop stays 0, and a
- * removed host is not restarted.
- */
+// `KeepAlive` and systemd's `Restart=on-failure` restart only a non-zero exit: an update restarts the host, a clean stop does not.
 export const updateExit = 75;
 
-/**
- * The program the service runs: the `current` link, never one version's
- * path, so an update does not rewrite the service file. The link's target
- * is a shell script. It starts the Node beside it, and `run` listens for
- * `SIGUSR1` itself. Refused for a copy that is not a release installed in
- * the host's folder, since `current` would name nothing that starts.
- */
+// The `current` link, never one version's path, so an update does not rewrite the service file.
 export function installedProgram(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -53,7 +40,6 @@ export function installedProgram(
   };
 }
 
-/** The LaunchAgent that keeps `run` going on macOS. */
 export function launchAgent(program: Program): string {
   const strings = (values: string[]): string =>
     values.map((value) => `    <string>${xml(value)}</string>`).join("\n");
@@ -92,7 +78,6 @@ ${environment}  <key>RunAtLoad</key>
 `;
 }
 
-/** One argument as systemd reads `ExecStart`, quoted. */
 function quoted(value: string): string {
   return `"${value
     .replaceAll("\\", "\\\\")
@@ -101,7 +86,6 @@ function quoted(value: string): string {
     .replaceAll("$", "$$$$")}"`;
 }
 
-/** The systemd user unit that keeps `run` going on Linux. */
 export function systemdService(program: Program): string {
   const environment =
     program.home === undefined
@@ -122,7 +106,6 @@ WantedBy=default.target
 `;
 }
 
-/** Runs `file` and answers what it printed; throws when it fails. */
 export type Exec = (file: string, args: string[]) => string;
 
 const exec: Exec = (file, args) =>
@@ -131,7 +114,6 @@ const exec: Exec = (file, args) =>
     stdio: ["ignore", "pipe", "ignore"],
   });
 
-/** A failure the person mends with the command it names. */
 export class ServiceRefused extends Error {
   override name = "ServiceRefused";
 }
@@ -140,17 +122,14 @@ function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-/** One argument for a POSIX shell, quoted. */
 function shellQuoted(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-/** Times `launchctl bootstrap` is tried: launchd can refuse it for a moment
- *  just after `bootout`, with "Bootstrap failed: 5: Input/output error". */
+// launchd can refuse `bootstrap` for a moment just after `bootout`, with "Bootstrap failed: 5: Input/output error".
 const bootstrapTries = 5;
 const bootstrapWaitMs = 1_000;
 
-/** Runs `file`, answering whether it succeeded. */
 function tried(run: Exec, file: string, args: string[]): boolean {
   try {
     run(file, args);
@@ -160,21 +139,14 @@ function tried(run: Exec, file: string, args: string[]): boolean {
   }
 }
 
-/** Where the service file is, and how it is loaded and unloaded. */
 export interface Service {
   file: string;
-  /** Refuses where this machine cannot run the service at all. `install`
-   *  asks before it spends the one-time link. */
+  // `install` asks before it spends the one-time link.
   check(): void;
-  /** Writes the file and (re)starts the service. */
   install(program: Program): string[];
-  /** Stops the service, keeping its file. */
   stop(): void;
-  /** Starts the service again from its file, after `stop`. */
   start(): void;
-  /** Stops the service and removes its file. */
   remove(): void;
-  /** The process the service runs now, if it runs one. */
   pid(): number | undefined;
 }
 

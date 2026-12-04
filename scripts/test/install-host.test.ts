@@ -100,11 +100,7 @@ async function uname(flag: string): Promise<string> {
   });
 }
 
-/**
- * Writes a stand-in release into `base`: the host itself, and a `node` that
- * logs its arguments and runs only `activate` on this Node, so `install`
- * links nothing.
- */
+// A stand-in release whose `node` logs its arguments and runs only `activate`, so `install` links nothing.
 async function standIn(
   base: string,
   platform: string,

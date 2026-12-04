@@ -50,7 +50,6 @@ async function until(
   throw new Error(said());
 }
 
-/** Stage and activate this platform's release archive in the proof's own home. */
 async function archiveHost(work: string, home: string): Promise<string> {
   const version = "0.0.1";
   const platform = platformOf(`${process.platform}-${process.arch}`);
@@ -79,9 +78,7 @@ async function archiveHost(work: string, home: string): Promise<string> {
   return join(home, "current", "bin", archiveDirectory);
 }
 
-/** A certificate for 127.0.0.1 that the host trusts through
- *  `NODE_EXTRA_CA_CERTS`, so the code is fetched over https as a release's
- *  would be. */
+// The host trusts this certificate through `NODE_EXTRA_CA_CERTS`, so the code is fetched over https as a release's would be.
 async function certificate(
   work: string,
 ): Promise<{ key: string; cert: string }> {
@@ -109,7 +106,6 @@ async function certificate(
   return { key, cert };
 }
 
-/** Serves one file over https, counting the requests for it. */
 async function serveCode(
   tls: { key: string; cert: string },
   code: Buffer,
@@ -140,7 +136,6 @@ async function serveCode(
   };
 }
 
-/** `marfa-connector-host` run as its own process, as an owner runs it. */
 class Host {
   private output = "";
   private child: ChildProcess | undefined;
@@ -171,7 +166,6 @@ class Host {
     );
   }
 
-  /** What the service runs, started by `under` when there is one. */
   start(extra: Record<string, string> = {}, under: string[] = []): void {
     const [executable, ...args] = [...under, this.program, "run"];
     const child = spawn(executable, args, {
@@ -195,7 +189,6 @@ class Host {
     return this.output;
   }
 
-  /** The process `status` says runs `plugin`'s connector, if one does. */
   async connectorPid(plugin: string): Promise<number | undefined> {
     const { stdout } = await this.command(["status"]);
     const found = new RegExp(
@@ -222,14 +215,6 @@ function alive(pid: number): boolean {
   }
 }
 
-/**
- * The connector host program end to end: an owner makes a host, the program
- * installs from its one-time link and runs, fetches the RSS connector's code
- * over https from the address its plugin names, checks its SHA-256, mints the
- * connector's key and starts it under the permission model; the connector
- * runs and reports. The owner's run now wakes it, pause lets the run under way finish and the connector stop itself, and taking
- * the assignment away deletes its key and code. Runs no service.
- */
 export async function proveConnectorHost(
   url: string,
   marfa: MarfaClient,

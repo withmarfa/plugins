@@ -1,15 +1,10 @@
-/**
- * A ustar archive, gzipped, that two builds of the same files share byte for
- * byte. The system tar on macOS cannot sort names, and gzip stores a
- * modification time, so an archive it writes changes between machines.
- */
+// The system tar on macOS cannot sort names, and gzip stores a modification time, so an archive it writes changes between machines.
 import { crc32, deflateRawSync } from "node:zlib";
 
 export interface TarFile {
   /** Path inside the archive, with `/` separators and no leading slash. */
   path: string;
   bytes: Buffer;
-  /** Permission bits, such as `0o755` for a program. */
   mode: number;
 }
 
@@ -64,10 +59,6 @@ function parents(path: string): string[] {
   return found;
 }
 
-/**
- * The gzip of a ustar archive of `files`: names sorted, modification time 0,
- * and no owner or group name. Directory entries are added for every parent.
- */
 export function tarGz(files: readonly TarFile[]): Buffer {
   const directories = new Set<string>();
   for (const file of files) {

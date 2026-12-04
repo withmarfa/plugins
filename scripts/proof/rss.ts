@@ -39,9 +39,7 @@ interface Feed {
   etag: string;
   encoding?: string;
   redirect?: string;
-  /** Called on a request it never answers. */
   hang?: () => void;
-  /** Counts each request it holds, and answers it once `open` settles. */
   gate?: { entered: number; open: Promise<void> };
 }
 
@@ -123,7 +121,6 @@ export async function serveFeeds(): Promise<{
   };
 }
 
-/** A 64 by 64 picture that decodes, as an owner's feed would serve one. */
 function picture(): Buffer {
   const width = 64;
   const height = 64;

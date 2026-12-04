@@ -931,8 +931,6 @@ export async function proveGitHubCoverage(
         throw new Error(`coverage state refused: ${JSON.stringify(error)}`);
       return { ...(data.state as CoverageEnvelope), problems: data.problems };
     };
-    // The first installation's REST budget runs out as a repository's issues
-    // are listed, the way GitHub's does once a client has spent its hour.
     const spendAtListing = (name: string): void => {
       github.onAsked = (request) => {
         if (request.path === `/repos/${name}/issues`) github.exhaust("core", 1);

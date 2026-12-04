@@ -2,7 +2,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** A repository-shaped folder to put plugin source folders in. */
 export async function emptyTree(): Promise<string> {
   return mkdtemp(join(tmpdir(), "plugins-fixture-"));
 }
@@ -13,14 +12,11 @@ export async function remove(folder: string): Promise<void> {
 
 export interface Fixture {
   name?: string;
-  /** Extra keys of `plugin.json`, such as the `version` a check refuses. */
   manifest?: Record<string, unknown>;
-  /** The file name, without `.json`, and the definition it holds. */
   types?: Record<string, Record<string, unknown>>;
   guidance?: Record<string, string>;
 }
 
-/** A well-formed type of the given id. */
 export function widget(id: string): Record<string, unknown> {
   return {
     id,
@@ -30,10 +26,6 @@ export function widget(id: string): Record<string, unknown> {
   };
 }
 
-/**
- * Writes a plugin's source folder at `folder` under `base` (`types/tickets`,
- * `connectors/todoist/plugin`) and answers its path.
- */
 export async function writePlugin(
   base: string,
   folder: string,

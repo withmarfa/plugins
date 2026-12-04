@@ -208,8 +208,6 @@ export async function proveReadwise(
         highlight.is_favorite = true;
         highlight.updated_at = new Date().toISOString();
         const imported = await row("proof:highlight:42");
-        // As the earlier release left the row: its tags and favorite are
-        // properties, and Marfa holds none.
         await setTags(marfa, imported.id, []);
         await edit(marfa, await row("proof:highlight:42"), {
           tags: ["reading", "quoted"],

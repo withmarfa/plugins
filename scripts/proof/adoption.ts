@@ -61,11 +61,7 @@ export async function proveAdoption(
     ).data,
   );
   const entry = resolve(import.meta.dirname, "adoption-connector.js");
-  // What the plugin's install gave the child, which an operator's change
-  // carries so it stays.
   const guidance = "A type the proof's own connector writes.";
-  // The plugin installs the child as the proof holds it, refinements and
-  // policies included, and the statements below change it as an operator.
   const key = await connectorKey(url, source, entry, {
     edit: (folder) =>
       writeFile(
@@ -81,7 +77,6 @@ export async function proveAdoption(
       key.key,
       { PROOF_MODE: mode, PROOF_ADDITION: String(addition) },
       entry,
-      // The proof holds the type itself, as the plugin's install leaves it.
       false,
     ).once();
   const normalized = () =>
@@ -122,8 +117,6 @@ export async function proveAdoption(
         Object.keys((await registration(own, key.id)).problems),
         ["plugin-types"],
       );
-      // The plugin's update adds the optional field, which the server allows
-      // beside the policies and version the type already holds.
       const updated = stored();
       assert.ok(
         (
@@ -300,7 +293,6 @@ export async function proveAdoption(
         (await own.GET("/connectors/{id}/state", { params })).data?.problems,
         opaque,
       );
-      // Minting the connector's key again revokes the one before.
       const successor = await connectorKey(url, source, entry);
       const fresh = createClient({ baseUrl: url, credential: successor.key });
       const registered = await fresh.POST("/connectors", {

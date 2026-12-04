@@ -23,11 +23,7 @@ import {
 
 const root = resolve(import.meta.dirname, "../../..");
 
-/**
- * The arguments that run a bundle as its host does. Node has had the
- * `--allow-net` the permission flags need from version 25, so an older Node
- * runs the bundle without them, and outside the sandbox.
- */
+// `--allow-net` exists from Node 25 (v25.0.0); an older Node runs the bundle without the permission flags, outside the sandbox.
 export function bundleArguments(
   bundle: string,
   args: readonly string[],
@@ -37,14 +33,7 @@ export function bundleArguments(
   return [...(major >= 25 ? permissionFlags(bundle) : []), bundle, ...args];
 }
 
-/**
- * The arguments `node` is started with for the connector built at `entry`.
- * The connector runs from its `dist/` as built; when `PROOF_BUNDLES` names a
- * folder of bundles (`scripts/bundle-connectors.ts`), a connector of the
- * repository runs from its bundle instead, under the permission flags its
- * host gives it, so the proof shows the same behavior from the bundle. A
- * connector of the proof's own always runs as built.
- */
+// When `PROOF_BUNDLES` names a folder of bundles (`scripts/bundle-connectors.ts`), a connector of the repository runs from its bundle under its host's permission flags, so the proof shows the same behavior from the bundle. A connector of the proof's own always runs as built.
 export function startOf(entry: string, args: readonly string[]): string[] {
   if (entry.endsWith(".connector.mjs")) return bundleArguments(entry, args);
   const bundles = process.env["PROOF_BUNDLES"];
@@ -58,7 +47,6 @@ export function startOf(entry: string, args: readonly string[]): string[] {
   return [...permissionFlags(bundle), bundle, ...args];
 }
 
-/** Starts a connector the way the host does, through the one launch function. */
 export async function launchProof(input: {
   entry: string;
   args: readonly string[];
@@ -100,10 +88,7 @@ function collect(stream: Readable | null): Promise<string> {
 
 export type Item = components["schemas"]["Item"];
 
-/** What a run is given: each name in lowercase is a setting, set in Marfa
- *  through the owner's door before the run, as the connector reads every
- *  setting; each in capitals is a variable of the process, which only a
- *  connector of the proof's own reads, for what the proof tells it. */
+// A lowercase name is a setting, set in Marfa through the owner's door before the run; a name in capitals is a process variable, read only by a connector of the proof's own.
 export type Given = Readonly<Record<string, unknown>>;
 
 function settingsOf(given: Given): Record<string, unknown> {
@@ -122,8 +107,6 @@ function variablesOf(given: Given): Record<string, string> {
 
 export class ConnectorUnderProof {
   private readonly entry: string;
-  /** The proof's own entry, for a connector it defines; none for one the
-   *  repository ships, whose plugin is its generated folder. */
   private readonly own: string | undefined;
 
   constructor(
@@ -132,28 +115,20 @@ export class ConnectorUnderProof {
     private readonly key: string,
     private readonly given: Given,
     entry?: string,
-    /** The address of the instance that holds the plugin, where a proxy
-     *  stands between the connector and it; `false` where the proof holds
-     *  the connector's types itself. */
     private readonly installAt: string | false = url,
   ) {
     this.own = entry;
     this.entry = entry ?? join(root, "connectors", name, "dist/main.js");
   }
 
-  /** The plugin's types and connection types installed, as an owner's
-   *  `marfa plugins install` leaves them, which the kit never registers, and
-   *  its connector's settings set as this run is given them. */
   private async prepare(given: Given): Promise<void> {
     if (this.installAt !== false)
       await installPlugin(this.installAt, this.name, this.own);
     const settings = settingsOf(given);
-    // A connector of the proof's own given no setting declares none.
     if (this.own !== undefined && Object.keys(settings).length === 0) return;
     await setSettings(this.installAt || this.url, this.name, settings);
   }
 
-  /** The plugin installed again, after its types were deleted. */
   reinstall(): Promise<void> {
     if (this.installAt === false) return Promise.resolve();
     return reinstallPlugin(this.installAt, this.name, this.own);
@@ -172,7 +147,6 @@ export class ConnectorUnderProof {
     };
   }
 
-  /** A run told to stop once `until` says so, as a stop or a reboot would. */
   async stopped(
     args: readonly string[],
     until: () => Promise<void>,
@@ -195,9 +169,6 @@ export class ConnectorUnderProof {
     return { code: exit.code, output };
   }
 
-  /** One run, given what the runner was made with and `more` over it. The
-   *  log is `output`, and what the connector prints on standard output,
-   *  which only setup does, is `printed`. */
   async run(
     args: readonly string[],
     more: Given = {},
@@ -220,8 +191,6 @@ export class ConnectorUnderProof {
   }
 }
 
-/** The types of a shipped connector's kinds and its edge types, as its
- *  plugin's folder names them. */
 async function reachOf(
   plugin: string,
 ): Promise<{ types: string[]; edges: string[] }> {
@@ -237,14 +206,7 @@ async function reachOf(
   };
 }
 
-/**
- * The key the proof's connector host mints for `plugin`'s connector, checked
- * as the template's README says it is made: the connector's source as its
- * own, write on the types of its kinds and on its edge types, and nothing
- * else. A shipped connector's are read from its plugin's folder; one of the
- * proof's own names them. The group starts afresh, as `freshConnectorKey`
- * says.
- */
+// Checked as the template's README says the key is made: the connector's source as its own, write on its kinds' types and its edge types, and nothing else.
 export async function hostMintedKey(
   url: string,
   plugin: string,
@@ -349,8 +311,6 @@ export async function typeHeld(marfa: MarfaClient, id: string) {
   throw new Error(`the type ${id} was refused: ${JSON.stringify(error)}`);
 }
 
-/** The type as the plugin's install left it, a kind of `parent`, holding every
- *  field of the rows written to it. */
 export async function installedAsKindOf(
   marfa: MarfaClient,
   type: string,
@@ -567,7 +527,6 @@ export async function item(marfa: MarfaClient, id: string): Promise<Item> {
   return data.item;
 }
 
-/** A row's tags, sorted. */
 export async function tagsOf(
   marfa: MarfaClient,
   id: string,
@@ -580,7 +539,6 @@ export async function tagsOf(
   return [...data.metadata.tags].sort();
 }
 
-/** Writes a row's tags as a person does, replacing the list. */
 export async function setTags(
   marfa: MarfaClient,
   id: string,

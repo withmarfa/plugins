@@ -1,9 +1,4 @@
-/**
- * Where a connector's bundle is: its file name at a version, and the one
- * bundle of a connector in a folder, by its real path, since the permission
- * flags (`host/src/permission-flags.ts`) refuse a bundle reached through a
- * link.
- */
+// A bundle is found by its real path, since the permission flags (`host/src/permission-flags.ts`) refuse a bundle reached through a link.
 import { readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 

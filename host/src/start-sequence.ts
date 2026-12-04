@@ -15,15 +15,12 @@ function valid(sequence: unknown): sequence is number {
   );
 }
 
-/**
- * Answers nothing for a record that is lost, which one that cannot be parsed
- * or holds the wrong fields is too: it would never mend itself. A file that
- * cannot be read throws, since what it holds may be whole.
- */
+// Answers nothing for a record that is lost, which one that cannot be parsed
+// or holds the wrong fields is too: it would never mend itself. A file that
+// cannot be read throws, since what it holds may be whole.
 export function readMintRecord(path: string): MintRecord | undefined {
   const text = readIfThere(path);
   if (text === undefined) return undefined;
-  // Previous releases recorded only the version and never sent a sequenced report.
   if (/^\d+\.\d+\.\d+$/.test(text)) return { version: text, start_sequence: 0 };
   let record: Partial<MintRecord> | null;
   try {

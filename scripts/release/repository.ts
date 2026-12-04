@@ -1,10 +1,4 @@
-/**
- * The repository a release is published to. A connector's code address and
- * the install script are written from it, and the build writes it into the
- * host's bundle, which updates from it, so a fork's release updates from the
- * fork. `GH_REPO` overrides it where `gh` has no checkout, and must be
- * `owner/name`.
- */
+// A fork releases to itself and its host updates from itself. `GH_REPO` overrides it where `gh` has no checkout, and must be `owner/name`.
 const ownerAndName = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 export const defaultRepository = "withmarfa/plugins";
@@ -18,7 +12,6 @@ export function repository(env: NodeJS.ProcessEnv = process.env): string {
   return chosen;
 }
 
-/** The address of one file of the release `v<version>`. */
 export function downloadUrl(
   repo: string,
   version: string,

@@ -12,9 +12,6 @@ import { runMarfa } from "../release/plugins.ts";
 
 const root = resolve(import.meta.dirname, "../../..");
 
-/** The key that installs, by the address of the server it belongs to, which
- *  holds `schema.write`, `connectors.manage` and write on every type and edge
- *  type, and which no connector under proof ever runs on. */
 const installers = new Map<string, string>();
 const installed = new Set<string>();
 
@@ -22,9 +19,7 @@ export function rememberInstaller(url: string, key: string): void {
   installers.set(url, key);
 }
 
-/** The `connector` section of a connector of the proof's own: Marfa
- *  registers a connector only on the key a connector host mints for an
- *  installed plugin's connector, and gives settings only to that key. */
+// Marfa registers a connector only on the key a connector host mints for an installed plugin's connector, and gives settings only to that key.
 function connectorSection(connector: Connector): Record<string, unknown> {
   const edgeTypes = [...edgeTypesOf(connector.connections ?? [])];
   return {
@@ -51,10 +46,6 @@ function connectorSection(connector: Connector): Record<string, unknown> {
   };
 }
 
-/** Writes the folder of `connector`'s plugin as the generator writes a
- *  connector's: `plugin.json`, each kind's type in `types/` with its guidance
- *  beside it, and each connection type the instance does not ship in
- *  `edge-types/`. */
 async function folderOf(connector: Connector, into: string): Promise<string> {
   const folder = join(into, connector.name);
   await mkdir(join(folder, "types"), { recursive: true });
@@ -92,8 +83,6 @@ async function folderOf(connector: Connector, into: string): Promise<string> {
   return folder;
 }
 
-/** A connector the repository ships: its generated plugin folder, as a
- *  release publishes it. */
 async function shippedFolder(name: string, into: string): Promise<string> {
   const folder = join(into, name);
   await cp(join(root, "connectors", name, "plugin"), folder, {
@@ -131,34 +120,16 @@ async function definitionAt(
   return held.connector;
 }
 
-/** The version a plugin installs at, and the one the proof gives an older
- *  plugin. Both sit at or below the first release the repository makes, so a
- *  group that installs the same plugin at a later version is never refused for
- *  being older. */
+// Both versions sit at or below the first release the repository makes, so a group that installs the same plugin later is never refused for being older.
 const currentVersion = "0.0.1";
 export const olderVersion = "0.0.0";
 
-/** How a plugin is installed: at which version, and whether its folder is
- *  changed first, which is how the proof makes an older plugin. */
 export interface InstallOptions {
-  /** The current version, unless the proof says another. */
   version?: string;
-  /** Changes the folder before it is installed. */
   edit?: (folder: string) => Promise<void>;
-  /** What the connector's module reads from the environment where it is
-   *  imported to give its definition, which only a connector of the proof's
-   *  own does. */
   env?: Record<string, string>;
 }
 
-/**
- * Installs the plugin of a connector under proof into the instance at `url`
- * with `marfa plugins install <folder>`, so its types and connection types are
- * there when it starts: the kit registers none. A shipped connector is
- * installed from its generated folder, the proof's own from a folder made of
- * its definition the same way. Installing again at a higher version is the
- * update an owner makes, which may only add to the types.
- */
 export async function installPlugin(
   url: string,
   name: string,
@@ -192,7 +163,6 @@ export async function installPlugin(
   }
 }
 
-/** Installs the plugin again, as an owner does after its types were deleted. */
 export async function reinstallPlugin(
   url: string,
   name: string,
@@ -214,8 +184,6 @@ export async function reinstallPlugin(
   await installPlugin(url, name, entry);
 }
 
-/** Installs a family of common types from its folder under `types/`, as an
- *  owner's `marfa plugins install` does. */
 export async function installTypes(url: string, name: string): Promise<void> {
   const mark = `${url} types/${name}`;
   if (installed.has(mark)) return;
@@ -239,8 +207,6 @@ export async function installTypes(url: string, name: string): Promise<void> {
   installed.add(mark);
 }
 
-/** The key that installs at `url`, which may also save a mapping onto any
- *  type, since it holds write on every one. */
 export function installerKeyAt(url: string): string {
   const key = installers.get(url);
   if (key === undefined) throw new Error(`no key installs plugins at ${url}`);

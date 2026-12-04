@@ -17,19 +17,12 @@ import { png, RaindropStub, type StubBookmark } from "./raindrop-stub.js";
 
 const token = "raindrop-proof-token";
 
-/**
- * The Raindrop.io connector against a stand-in for Raindrop's REST API: a
- * first import stopped partway and taken up again, edits, moves, Trash and
- * deletions for good, a sweep while the library changes under it, changes
- * made in Marfa carried back, and a token for another account refused.
- */
 export async function proveRaindrop(
   marfa: MarfaClient,
   url: string,
 ): Promise<void> {
   const raindrop = await new RaindropStub(token).start();
   try {
-    // The shipped connector, reading covers from the stand-in over http.
     const entry = resolve(
       import.meta.dirname,
       "../../proof/raindrop-connector.ts",
@@ -254,7 +247,6 @@ export async function proveRaindrop(
     await check(
       "raindrop: a sweep while bookmarks are added, deleted and moved to Trash archives only what Raindrop says is gone or in Trash, and writes each bookmark once",
       async () => {
-        // A deletion lowers Raindrop's count, which starts a sweep.
         const first = must(library[6], "bookmark");
         raindrop.remove(first._id);
         const later = must(library[120], "bookmark");
@@ -443,8 +435,6 @@ export async function proveRaindrop(
       },
     );
 
-    // --- Changes made in Marfa, carried back to Raindrop ---------------------
-
     const item = async (id: string): Promise<Item> => {
       const { data, error } = await marfa.GET("/items/{id}", {
         params: { path: { id } },
@@ -494,7 +484,6 @@ export async function proveRaindrop(
       if (!response.ok)
         throw new Error(`the transition was refused: ${JSON.stringify(error)}`);
     };
-    /** The writes Raindrop was sent while `act` ran. */
     const sentDuring = async (act: () => Promise<void>): Promise<string[]> => {
       const before = raindrop.writes().length;
       await act();
@@ -671,7 +660,6 @@ export async function proveRaindrop(
         await transition(lostRow, "active");
         const remade = await sentDuring(once);
         const again = withLink(lost.link);
-        // It reads what Raindrop holds at the address, then makes it.
         if (
           remade.join() !== "POST import/url/exists,POST raindrop" ||
           again.length !== 1
@@ -735,7 +723,6 @@ export async function proveRaindrop(
         await once();
         await trash(marfa, row.id);
         const sent = await sentDuring(once);
-        // The next read brings the bookmarks the delete moved.
         await once();
         const insideRow = await bookmarkRow(inside);
         if (raindrop.collections.has(id))
@@ -866,7 +853,6 @@ export async function proveRaindrop(
         if (sent.length > 0) problems.push(`it sent ${sent.join(", ")}`);
         if (raindrop.bookmarks.get(quiet._id)?.title !== quiet.title)
           problems.push("Raindrop's title changed");
-        // Put back as Raindrop has it, so no later run carries it.
         await edit(marfa, await item(row.id), { title: quiet.title });
         const later = await sentDuring(once);
         if (later.length > 0)

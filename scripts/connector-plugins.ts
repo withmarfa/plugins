@@ -1,32 +1,8 @@
-/**
- * Writes `connectors/<name>/plugin/`, the folder of the plugin each connector
- * is published as, from the connector's own definition: the `connector()`
- * that its `src/definition.ts` exports, built to `dist/definition.js`. The
- * folder is the shape `types/tickets/` has and `marfa plugins check` reads:
- *
- *   plugin.json          the plugin's identity and its `connector` section
- *   types/<id>.json      each kind's type, in its widest shape
- *   types/<id>.md        its guidance, written by hand and read here
- *   edge-types/<id>.json each connection type the connector declares that
- *                        Marfa does not ship
- *
- * Nothing in the JSON is typed by hand, so a connector added to or removed
- * from `connectors/` changes the folders with no other edit. The guidance is
- * the one part written by hand: the script refuses a type with none, and a
- * guidance file with no type, and leaves the files as they are.
- *
- * The folder does not depend on who runs the script. A definition is built
- * from the settings it is given, and the script gives it the ones the
- * definition names as its `widest`, or none, so no variable of the caller's
- * environment reaches it, and a type that a setting changes is written in the
- * widest shape it takes: the key a host mints writes only the types of the
- * plugin's kinds.
- *
- *   node --experimental-strip-types scripts/connector-plugins.ts          writes the folders
- *   node --experimental-strip-types scripts/connector-plugins.ts --check  fails when one is out of date
- *
- * Run `pnpm build` first: the folders are read from what the build made.
- */
+// Writes `connectors/<name>/plugin/` from each connector's own definition (the `connector()` its `src/definition.ts` exports, built to `dist/definition.js`), in the shape `marfa plugins check` reads. The guidance in `types/<id>.md` is the one hand-written part: a type with none, or guidance with no type, fails and leaves the files as they are.
+// The output must not depend on who runs it: a definition is built with only the settings it names as `widest`, so no caller's environment reaches it and a type a setting changes is written in its widest shape.
+//   node --experimental-strip-types scripts/connector-plugins.ts          writes the folders
+//   node --experimental-strip-types scripts/connector-plugins.ts --check  fails when one is out of date
+// Run `pnpm build` first: the folders are read from what the build made.
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -37,24 +13,14 @@ import {
   type Connector,
 } from "@withmarfa/connector";
 
-/**
- * The oldest Marfa release the generated plugins work with: the first that
- * takes `tags` and `favorite` on a kind, `enabled` in a kind's default
- * mapping, and a thumbnail on `core.bookmark`.
- */
 export const marfaRelease = "0.0.123";
 
-/** Where a connector's folder is, from the connector's own. */
 export const pluginFolder = "plugin";
 
-/** The longest a plugin's description, a type's description and its guidance
- *  may be, as `marfa plugins check` holds them to. */
 const longest = { description: 300, guidance: 1000 };
 
 type Settings = Readonly<Record<string, string | number | boolean | undefined>>;
 
-/** A connector's definition: how to build it, and the settings that give it
- *  its widest shape. */
 interface Definition {
   build: (settings: Settings) => Connector;
   widest: Settings;
@@ -97,8 +63,6 @@ async function definitionOf(
   };
 }
 
-/** What stops a connector from being a plugin: every refusal is here, so the
- *  person who adds a connector hears of it from this script. */
 function problemsOf(connector: Connector): string[] {
   const problems: string[] = [];
   if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(connector.name)) {
@@ -123,7 +87,6 @@ function problemsOf(connector: Connector): string[] {
   return problems;
 }
 
-/** The `plugin.json` of the connector, with the section Marfa records. */
 function manifestOf(connector: Connector): Record<string, unknown> {
   const edgeTypes = [...edgeTypesOf(connector.connections ?? [])];
   return {
@@ -178,8 +141,6 @@ function manifestOf(connector: Connector): Record<string, unknown> {
   };
 }
 
-/** One connector's folder: each JSON file by its path inside the folder, and
- *  the type ids whose guidance the folder must hold. */
 export interface Folder {
   directory: string;
   json: Map<string, unknown>;
@@ -239,7 +200,6 @@ async function formatted(
   });
 }
 
-/** The files under `folder`, relative to it with forward slashes. */
 async function filesUnder(folder: string, inside = ""): Promise<string[]> {
   let entries;
   try {
@@ -257,16 +217,11 @@ async function filesUnder(folder: string, inside = ""): Promise<string[]> {
 }
 
 export interface Plan {
-  /** Each file to write, by its path from the repository root. */
   write: Map<string, string>;
-  /** Files in a generated folder that nothing generates: JSON no connector's
-   *  definition names. */
   extra: string[];
-  /** What is wrong with the guidance, which is written by hand. */
   missing: string[];
 }
 
-/** What the folders of every connector should hold, against what they hold. */
 export async function plan(root: string): Promise<Plan> {
   const write = new Map<string, string>();
   const extra: string[] = [];
@@ -306,7 +261,6 @@ export async function plan(root: string): Promise<Plan> {
   return { write, extra, missing };
 }
 
-/** The paths whose files differ from what the definitions give. */
 export async function stale(root: string, made: Plan): Promise<string[]> {
   const differing: string[] = [];
   for (const [path, text] of made.write) {

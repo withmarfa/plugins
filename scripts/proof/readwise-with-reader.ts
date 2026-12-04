@@ -13,17 +13,8 @@ import { enrichmentPollMs, type ProofServer } from "./server.js";
 import { freshConnectorKey, type ConnectorKey } from "./host.js";
 import { readwiseVendor } from "./readwise-vendor.js";
 
-/**
- * The file rows once the server's enrichment sweep has finished with them.
- * The sweep writes extracted text onto the file row of a page or a passage
- * some time after the connector wrote it, which moves the row's version, and
- * the sweep's own timing is not the proof's to fix. So the wait ends on what
- * the sweep leaves behind: every row of text or HTML has its `extracted_text`.
- * The sweep may also read the size of a picture, which says nothing so
- * plain, so after that no file row may change for three sweep intervals. A
- * snapshot then compares what the connector owns, and a version that still
- * moves afterward is the connector's own write.
- */
+// The sweep writes extracted text onto a file row some time after the connector wrote it, and its timing is not the proof's to fix, so the wait ends on what it leaves behind: every row of text or HTML has its `extracted_text`.
+// The sweep may also read a picture's size, so after that no file row may change for three sweep intervals; a version that still moves afterward is the connector's own write.
 async function settledFiles(admin: MarfaClient): Promise<Map<string, Item>> {
   const key = (rows: Map<string, Item>) =>
     JSON.stringify([...rows].map(([id, row]) => [id, row.version]));
@@ -82,7 +73,6 @@ export async function proveReadwiseWithReader(
       readwise_reader_api_url: `${vendor.base}/v3/`,
       readwise_reader: reader,
     });
-    // One registration, run with Reader off and then on.
     const exportOnly = new ConnectorUnderProof(
       "readwise",
       url,
@@ -334,7 +324,6 @@ export async function proveReadwiseWithReader(
       async () => {
         const highlight = await row("adoption:highlight:11");
         await patch(highlight, { note: "" });
-        // Tags are Marfa tags, taken away as a person takes them away.
         await setTags(admin, highlight.id, []);
         await once(reader);
         assert.equal(vendor.documents.get("hi-1")?.notes, "");
@@ -632,8 +621,6 @@ export async function proveReadwiseWithReader(
         const { runner, item, saves, imported } = await overtaken("overtrash", {
           readwise_reader_propagate_purge: true,
         });
-        // The first run claims the document, its sync keeps the claim and
-        // the second settles the trash; the third finds nothing to do.
         await runner.once();
         await once(runner);
         await once(runner);
@@ -876,8 +863,6 @@ export async function proveReadwiseWithReader(
         old.is_deleted = true;
         const writes = vendor.writes.length;
         await once(reader);
-        // The export's own tombstone archives the historical row, with its
-        // content, and Reader leaves it alone.
         const retired = await row("lifecycle:highlight:102");
         assert.equal(retired.id, historical.id);
         assert.equal(retired.state, "archived");

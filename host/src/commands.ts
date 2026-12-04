@@ -29,7 +29,6 @@ import {
   type UpdateOutcome,
 } from "./update.js";
 
-/** What `install` keeps of the host's identity. The key is kept apart. */
 export interface HostFile {
   origin: string;
   id: string;
@@ -49,7 +48,6 @@ export function readHost(home: Home): HostFile | undefined {
   return { origin: parsed.origin, id: parsed.id, name: parsed.name };
 }
 
-/** What a command prints, and the code it ends with. */
 export interface Io {
   out: (line: string) => void;
   err: (line: string) => void;
@@ -59,22 +57,14 @@ export class Refused extends Error {
   override name = "Refused";
 }
 
-/** How long a stopped service's `run` may take to end: its children's grace
- *  and some more. */
 const runEndsMs = 75_000;
 
-/** How `install` and `uninstall` wait for a stopped `run` to let the folder
- *  go: a clock that only moves forward, and how long. */
 export interface FolderWait {
   monotonic?: () => number;
   ms?: number;
 }
 
-/**
- * The `run` that uses the folder, which `service` would stop: refused when a
- * `run` it would not stop uses it, since that one would go on with the old
- * key or write into a folder that was removed.
- */
+// Refused when a `run` that a stopped service would not stop holds the folder: it would keep the old key or write into a removed folder.
 export function ownRun(
   home: Home,
   service: Service | undefined,
@@ -87,9 +77,6 @@ export function ownRun(
   return pid;
 }
 
-/** Takes the folder's run lock, waiting for a stopped `run` to let it go, so
- *  no `run` starts while the folder changes. `then` says what to run once
- *  the `run` that holds it is stopped. */
 async function folderLock(
   home: Home,
   wait: FolderWait,
@@ -108,8 +95,6 @@ async function folderLock(
   }
 }
 
-/** Removes the folders `mkdirSync` made, from `root` up to `made`, where
- *  nothing else was put in them. */
 function unmake(root: string, made: string | undefined): void {
   if (made === undefined) return;
   for (let folder = root; ; folder = dirname(folder)) {
@@ -122,14 +107,7 @@ function unmake(root: string, made: string | undefined): void {
   }
 }
 
-/**
- * Redeems the link, keeps the host's identity and key, and starts the
- * service. Redeeming ends the old key and gives the new one only in its
- * answer, so the link is redeemed only once this process holds the folder's
- * lock, with the service stopped: a failure before then leaves everything as
- * it was, the link unused. Linking again replaces the identity and forgets
- * every connector's key and code, which the new link made worthless.
- */
+// Redeeming ends the old key and gives the new one only in its answer, so redeem only once this process holds the folder's lock with the service stopped: a failure before then leaves the link unused.
 export async function install(
   home: Home,
   link: string,
@@ -198,27 +176,16 @@ export interface RunOptions {
   env: NodeJS.ProcessEnv;
   execPath: string;
   echo?: (line: string) => void;
-  /** Answers once the host is asked to stop. */
   stopped: Promise<void>;
   transport?: Transport;
   send?: typeof fetch;
-  /** Fetches a release. Marfa is asked with `send`. */
   fetch?: typeof fetch;
   tickMs?: number;
-  /** The release this process is, when it was installed as one. */
   version?: string;
-  /** The daily check. A release uses `dailyUpdate`. */
   maintain?: (version: string, signal: AbortSignal) => Promise<UpdateOutcome>;
-  /** How often `maintain` is started; a day unless a test says otherwise. */
   checkEveryMs?: number;
 }
 
-/**
- * Runs every connector Marfa assigns to the host until it is asked to stop,
- * or until Marfa refuses its key. The exit code is `0` either way, so the
- * service does not restart a host that was removed, or `updateExit` when
- * `current` names a newer release, so the service starts that one.
- */
 export async function run(options: RunOptions): Promise<number> {
   const { home } = options;
   const host = readHost(home);
@@ -355,10 +322,6 @@ export async function run(options: RunOptions): Promise<number> {
   }
 }
 
-/**
- * Turns the daily update check on or off in `host.json`, which `run` reads
- * at each check, so the service follows it without a restart.
- */
 export function setUpdates(home: Home, on: boolean, io: Io): void {
   const text = readIfThere(home.hostJson);
   if (text === undefined || readHost(home) === undefined)
@@ -388,7 +351,6 @@ function connectorLines(status: HostStatus): string[] {
   ]);
 }
 
-/** Prints the host and each connector it runs. Never prints a key. */
 export function status(home: Home, io: Io, service: Service | undefined): void {
   const host = readHost(home);
   if (host === undefined) {
@@ -422,7 +384,6 @@ export function status(home: Home, io: Io, service: Service | undefined): void {
   for (const line of connectorLines(current)) io.out(line);
 }
 
-/** Prints the host's log, or one connector's. */
 export function logs(home: Home, plugin: string | undefined, io: Io): void {
   const path = plugin === undefined ? home.hostLog : home.pluginLog(plugin);
   if (!existsSync(path)) {
@@ -436,12 +397,10 @@ export function logs(home: Home, plugin: string | undefined, io: Io): void {
   io.out(readFileSync(path, "utf8").replace(/\n$/, ""));
 }
 
-/** `~/.local/bin/marfa-connector-host`, the command the installer links. */
 export function commandLink(userHome: string): string {
   return join(userHome, ".local", "bin", "marfa-connector-host");
 }
 
-/** Whether `link` points at a file inside `root`, and not at another install. */
 function linkInside(link: string, root: string): boolean {
   let target: string;
   try {
@@ -454,10 +413,6 @@ function linkInside(link: string, root: string): boolean {
   return resolved === root || resolved.startsWith(prefix);
 }
 
-/**
- * What `uninstall` removes, said before it removes anything: the service,
- * the command when it points at this install, and the host's folder.
- */
 export function uninstallPlan(
   home: Home,
   service: Service | undefined,
@@ -477,8 +432,6 @@ export function uninstallPlan(
   ];
 }
 
-/** Stops the service, waits for its `run` to let the folder go, and only
- *  then removes the service's file and the folder. */
 export async function uninstall(
   home: Home,
   service: Service | undefined,

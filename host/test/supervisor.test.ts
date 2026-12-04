@@ -163,8 +163,6 @@ describe("the connector host's supervisor", () => {
   );
 
   describe("when a file the sandbox was given is replaced", () => {
-    /** A running connector whose sandbox was given a link to a file, whose
-     *  content shapes its rules when it is named `nsswitch.conf`. */
     const running = async (name = "resolv.conf") => {
       const folder = scratch();
       const link = join(folder, name);
@@ -344,13 +342,10 @@ describe("the connector host's supervisor", () => {
   });
 
   describe("while a connector runs without the sandbox", () => {
-    /** A running connector whose decisions are `modes` in turn, and the last
-     *  of them from then on. */
     const running = async (
       ...modes: ["on" | "off", ...("on" | "off" | "unknown")[]]
     ) => {
       const counted = { decisions: 0 };
-      /** Called as each decision is asked for. */
       const hooks: { deciding?: (() => Promise<void>) | undefined } = {};
       const host = supervised(undefined, async () => {
         const mode = modes[counted.decisions] ?? modes.at(-1) ?? "on";
@@ -766,7 +761,6 @@ describe("the connector host's supervisor", () => {
       detail: "paused by the owner; finishing the run under way",
       pid,
     });
-    // Each later look at the same pause sends nothing.
     await poll();
     await poll();
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -776,7 +770,6 @@ describe("the connector host's supervisor", () => {
       state: "running",
       pid,
     });
-    // Resumed and paused again, it is woken again.
     api.connectors = [assigned("rss", "0.0.1", code)];
     await poll();
     api.connectors = [assigned("rss", "0.0.1", code, { paused: true })];
@@ -811,7 +804,6 @@ describe("the connector host's supervisor", () => {
     });
     expect(logOf(home, "rss")).toContain("WOKEN");
     expect(logOf(home, "rss")).not.toContain("TERM");
-    // However many looks, and however long, it stays stopped.
     for (let look = 0; look < 12; look++) await poll();
     expect(spawned("rss")).toBe(1);
     expect(supervisor.status().connectors[0]?.nextStart).toBeUndefined();
@@ -823,8 +815,6 @@ describe("the connector host's supervisor", () => {
 
   it("does not start a connector that exits 0 by itself again until a look shows it not paused", async () => {
     const { api, server, step, poll, starts, clock, supervisor } = supervised();
-    // What a connector does when its run start reads a pause the host has
-    // not seen yet.
     const code = server.serve("rss-1", connectorCode({ exit: 0 }));
     api.connectors = [assigned("rss", "0.0.1", code)];
     await step();
@@ -845,7 +835,6 @@ describe("the connector host's supervisor", () => {
     api.connectors = [assigned("rss", "0.0.1", code)];
     await poll();
     await until(() => starts("rss").length === 2);
-    // A look that shows it not paused starts it at once, too.
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
     await poll();
     await until(() => starts("rss").length === 3);
@@ -864,7 +853,6 @@ describe("the connector host's supervisor", () => {
       await until(() => supervisor.status().connectors[0]?.state === "stopped");
       if (made < crashes) clock.advance(5 * minute);
     }
-    // Paused while it waits to start again: it is not started.
     api.connectors = [assigned("rss", "0.0.1", crash, { paused: true })];
     await poll();
     expect(starts("rss")).toHaveLength(crashes);
@@ -886,7 +874,6 @@ describe("the connector host's supervisor", () => {
     await poll();
     await until(() => logOf(home, "rss").includes("TERM"));
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
-    // The new version is not started while paused.
     await poll();
     expect(starts("rss")).toHaveLength(1);
   });
@@ -924,7 +911,6 @@ describe("the connector host's supervisor", () => {
     await step();
     await until(() => logOf(home, "rss").includes("WOKEN"));
     await until(() => starts("news").length === 2);
-    // The same request is acted on once.
     clock.advance(minute);
     await step();
     expect(logOf(home, "rss").split("WOKEN")).toHaveLength(2);
@@ -991,7 +977,6 @@ describe("the connector host's supervisor", () => {
       pid,
     });
     expect(supervisor.status().pollError).toBe("connect ECONNREFUSED");
-    // Marfa answering again puts the poll back on its minute.
     api.answer = undefined;
     clock.advance(5 * minute);
     await step();
@@ -1028,12 +1013,10 @@ describe("the connector host's supervisor", () => {
     await until(() => starts("rss").length === 1);
     expect(api.keys).toHaveLength(1);
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
-    // A plain restart mints nothing.
     clock.advance(10_000);
     await step();
     await until(() => starts("rss").length === 2);
     expect(api.keys).toHaveLength(1);
-    // Exit 3 mints once.
     const refused = server.serve("rss-2", connectorCode({ exit: 3 }));
     api.connectors = [assigned("rss", "0.0.2", refused)];
     clock.advance(minute);
@@ -1043,7 +1026,6 @@ describe("the connector host's supervisor", () => {
     expect(starts("rss").map((one) => one.key)).toEqual(
       [0, 0, 1, 2].map((at) => sha256(api.keys[at] ?? "")),
     );
-    // A second exit 3 on the key just minted for one holds it.
     await until(() => supervisor.status().connectors[0]?.state === "stopped");
     await step();
     clock.advance(60 * minute);
@@ -1053,8 +1035,6 @@ describe("the connector host's supervisor", () => {
     expect(supervisor.status().connectors[0]?.detail).toContain(
       "refused its key twice",
     );
-    // Marfa answering another key for it lets it start again on the key it
-    // holds, and a refusal of that is answered by one more mint, as at first.
     api.connectors = [assigned("rss", "0.0.2", refused, { key_minted: true })];
     clock.advance(minute);
     await step();
@@ -1263,7 +1243,6 @@ describe("the connector host's supervisor", () => {
     clock.advance(minute);
     await step();
     expect(api.polls).toBe(polls + 2);
-    // The next start it shows is on the wall clock as it now reads.
     await until(
       () => supervisor.status().connectors[1]?.nextStart !== undefined,
     );
@@ -1324,7 +1303,6 @@ describe("the connector host's supervisor", () => {
     await step();
     expect(woken()).toBe(1);
     await until(() => logOf(home, "rss").includes("WOKEN"));
-    // The request is acted on once.
     clock.advance(minute);
     await step();
     expect(woken()).toBe(1);

@@ -14,7 +14,6 @@ afterEach(() => {
   process.env["MARFA_SANDBOX_BIN"] = launcher;
 });
 
-/** A launcher that does what `script` says. */
 function standIn(script: string): void {
   const file = join(scratch(), "sandbox");
   writeFileSync(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });

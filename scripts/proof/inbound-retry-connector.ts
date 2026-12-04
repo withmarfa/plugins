@@ -16,8 +16,6 @@ const url = process.env["PROOF_CONTROL_URL"];
 const controlUrl = url ?? "";
 const program = isProgram(import.meta.url);
 if (program && url === undefined) throw new Error("no owned retry source");
-// Imported to read its definition, the connector holds only what the type
-// needs: the control address, and the longest title, are the proof's to say.
 const config: RetryConfig =
   program && url !== undefined
     ? ((await (await fetch(url)).json()) as RetryConfig)

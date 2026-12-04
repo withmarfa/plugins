@@ -11,7 +11,6 @@ import { describe, expect, it } from "vitest";
 import { holder, takeLock, thisBoot } from "../src/lock.js";
 import { scratch, until } from "./helpers.js";
 
-/** The lock as a `run` of another time wrote it. */
 function lockOf(pid: number, boot: string | number): string {
   return `${JSON.stringify({ pid, boot })}\n`;
 }
@@ -20,10 +19,6 @@ function held(taken: ReturnType<typeof takeLock>): boolean {
   return "lock" in taken;
 }
 
-/**
- * A process that waits for `go`, tries the lock at `lock` once, writes its
- * process ID into `won` when it took it, and holds it until `done`.
- */
 const contender = `
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

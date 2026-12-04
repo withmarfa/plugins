@@ -5,7 +5,6 @@ export type Self = components["schemas"]["ConnectorHostSelf"];
 export type Assigned = Self["connectors"][number];
 export type Code = components["schemas"]["PluginConnectorCode"];
 
-/** A call that got no answer, or one the host cannot act on now. */
 function failure(response: Response | undefined, error: unknown): string {
   if (response === undefined)
     return error instanceof Error ? error.message : String(error);
@@ -15,7 +14,6 @@ function failure(response: Response | undefined, error: unknown): string {
   return `${String(response.status)}${code}`;
 }
 
-/** What a door the host calls answered, made plain. */
 async function call<T>(
   send: () => Promise<{ data?: T; error?: unknown; response: Response }>,
 ): Promise<
@@ -35,7 +33,6 @@ async function call<T>(
   }
 }
 
-/** A request sent with no credential, as redeeming a link is. */
 const uncredentialed =
   (send: typeof fetch): typeof fetch =>
   (input, init) => {
@@ -53,7 +50,6 @@ export interface Redeemed {
   key: string;
 }
 
-/** Redeems a one-time link's code for the host's key (`plugins/redeem`). */
 export async function redeem(
   origin: string,
   code: string,
@@ -118,14 +114,10 @@ export interface StartFailure {
   error: string;
 }
 
-/** The doors a linked host uses. */
 export interface HostApi {
-  /** `GET /connector-hosts/self`. */
   self(): Promise<SelfAnswer>;
-  /** `POST /connector-hosts/self/connectors/{plugin}/key`. */
   mint(plugin: string): Promise<Minted>;
   connectorKeyId(credential: string, signal: AbortSignal): Promise<string>;
-  /** Reports the host's own observation, independently of registration. */
   reportSandbox(
     plugin: string,
     keyId: string,
@@ -133,8 +125,6 @@ export interface HostApi {
     sequence: number,
     signal?: AbortSignal,
   ): Promise<"accepted" | "conflict">;
-  /** Registers with the connector's own key, as the kit does, and reports
-   *  one failed run. */
   reportStartFailure(failure: StartFailure): Promise<void>;
 }
 

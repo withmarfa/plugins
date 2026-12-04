@@ -1,7 +1,3 @@
-/**
- * `scripts/follow-release.sh` decides when the connectors move to a marfa
- * release and writes the move. `.github/workflows/follow-releases.yml` calls it.
- */
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -35,7 +31,6 @@ function sh(args: string[], cwd = ROOT): { status: number; output: string } {
   }
 }
 
-/** A run that is behind a release and could move, changed by `over`. */
 function decide(over: Record<string, string> = {}): {
   status: number;
   output: string;
@@ -167,7 +162,6 @@ describe("scripts/follow-release.sh apply", () => {
       "",
     ].join("\n");
 
-  /** A copy of the script with the files it writes, in a folder of its own. */
   function checkout(name: string, kit = manifest("0.0.23")): string {
     const dir = join(scratch, name);
     mkdirSync(join(dir, "scripts"), { recursive: true });
@@ -180,7 +174,6 @@ describe("scripts/follow-release.sh apply", () => {
     writeFileSync(join(dir, "host", "package.json"), manifest("0.0.23"));
     return dir;
   }
-  /** Runs the copy in `dir`, which writes only inside it. */
   const apply = (dir: string, ...args: string[]): string =>
     execFileSync(
       "bash",

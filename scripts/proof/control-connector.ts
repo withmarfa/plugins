@@ -7,8 +7,6 @@ import {
 const source = "proof-control";
 const type = "proof.control.note";
 
-/** The notes the vendor holds, read again at the start of every run from
- *  `PROOF_ENTRIES_URL` on 127.0.0.1, as `[id, title, body]` triples. */
 async function entries(): Promise<Entry[]> {
   const url = process.env["PROOF_ENTRIES_URL"];
   if (url === undefined) return [];

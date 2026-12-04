@@ -92,7 +92,6 @@ export async function proveParentOf(
         assert.deepEqual(await seriesOf(id("e1")), [id("s")]);
         assert.deepEqual(await seriesOf(id("plain")), []);
 
-        // A second run changes nothing, and carries nothing back.
         const before = [...held.values()].map((row) => row.version);
         await run(events);
         held = await rows();
@@ -102,13 +101,11 @@ export async function proveParentOf(
         );
         assert.deepEqual(await carried(), []);
 
-        // An exception moves to another series, and the first is let go.
         await run([["e1", "t"], ["e2", "s"], ["plain"], ["s"], ["t"]]);
         assert.deepEqual(await seriesOf(id("e1")), [id("t")]);
         assert.deepEqual(await seriesOf(id("e2")), [id("s")]);
         assert.deepEqual(await carried(), []);
 
-        // A person removes one in Marfa: it is carried as the series removed.
         const edge = (await edgesFrom(marfa, id("s")))[0];
         assert.ok(edge);
         const removed = await marfa.DELETE("/edges/{id}", {
@@ -120,8 +117,6 @@ export async function proveParentOf(
           { kind: "updated", event: "e2", added: [], removed: ["s"] },
         ]);
 
-        // The series is trashed in Marfa, and the instance takes its
-        // exceptions with it: one trash is carried, and none of theirs.
         await trash(marfa, id("t"));
         assert.equal((await rows()).get("e1")?.state, "trashed");
         await run([["e1", "t"], ["e2", "s"], ["plain"], ["s"], ["t"]]);
@@ -129,8 +124,6 @@ export async function proveParentOf(
           { kind: "trashed", event: "t", added: [], removed: [] },
         ]);
 
-        // Restoring the series brings its exceptions back, carried as one
-        // restore.
         await restore(marfa, id("t"));
         assert.equal((await rows()).get("e1")?.state, "active");
         await run([["e1", "t"], ["e2", "s"], ["plain"], ["s"], ["t"]]);

@@ -1,20 +1,12 @@
-/**
- * Checks every plugin of this repository as installing it will: it runs
- * `marfa plugins check` on each source folder and fails, naming the folder,
- * when any is refused. A folder of `types/` that is no plugin fails too.
- *
- *   node --experimental-strip-types scripts/check-plugins.ts
- *
- * Run `scripts/monorepo.sh` first; `MARFA_BIN` names another `marfa`.
- */
+// Runs `marfa plugins check` on every plugin source folder, as installing will judge it, and fails naming each folder that is refused. A folder of `types/` that is no plugin fails too.
+//   node --experimental-strip-types scripts/check-plugins.ts
+// Run `scripts/monorepo.sh` first; `MARFA_BIN` names another `marfa`.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findPlugins, root, runMarfa } from "./release/plugins.ts";
 
 export interface Checked {
-  /** The folders that passed. */
   passed: string[];
-  /** The folders that did not, each with what was said of it. */
   failures: string[];
 }
 

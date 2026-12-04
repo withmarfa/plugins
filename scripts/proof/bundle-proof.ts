@@ -1,8 +1,4 @@
-/**
- * Bundles one proof connector into the single file a host runs, and refuses
- * it the same way the release bundler does. The release bundler's MiniJinja
- * plugin is private, so this copies that plugin.
- */
+// The release bundler's MiniJinja plugin is private, so this copies it.
 import { resolve } from "node:path";
 import { build, type Plugin } from "esbuild";
 import { refusals } from "../bundle-connectors.ts";
@@ -45,7 +41,6 @@ function noAddOns(): Plugin {
   };
 }
 
-/** Writes `entry` and everything it reaches into `out`, one file. */
 export async function bundleProof(entry: string, out: string): Promise<void> {
   const result = await build({
     entryPoints: [entry],

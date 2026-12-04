@@ -1,7 +1,5 @@
-/**
- * Keep the system bootstrap rules. Replace the import's file and outbound
- * grants, which include all of /usr/share and the system logging socket.
- */
+// Keep the system bootstrap rules. Replace the import's file and outbound
+// grants, which include all of /usr/share and the system logging socket.
 export function macosProfile(): string {
   return [
     "(version 1)",
@@ -38,5 +36,4 @@ export function macosProfile(): string {
   ].join("\n");
 }
 
-/** The working directory a sandboxed macOS connector starts in. */
 export const macosEmpty = "/private/var/empty";

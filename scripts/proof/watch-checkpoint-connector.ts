@@ -8,7 +8,6 @@ import {
 } from "@withmarfa/connector";
 import { isProgram } from "./program.js";
 
-/** Where the proof tells the connector what to do. */
 const controlUrl = process.env["PROOF_CONTROL_URL"] ?? "";
 
 const source = process.env["PROOF_SOURCE"] ?? "proof-watch";

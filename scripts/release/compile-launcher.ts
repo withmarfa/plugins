@@ -1,9 +1,4 @@
-/**
- * Compiles `host/sandbox` into the Linux launcher. A test passes stand-in
- * bytes instead, so the suite does not need Rust. The release build compiles
- * both Linux architectures here. The launcher is static, so it loads on any
- * distribution, whatever its C library.
- */
+// A test passes stand-in bytes instead, so the suite does not need Rust. The launcher is static, so it loads on any distribution.
 import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,7 +18,6 @@ const rustTarget = {
 
 export type LinuxPlatform = keyof typeof rustTarget;
 
-/** The compiled, static `sandbox` binary for one Linux platform. */
 export async function compileLauncher(
   platform: LinuxPlatform,
 ): Promise<Buffer> {

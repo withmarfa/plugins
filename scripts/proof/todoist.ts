@@ -959,7 +959,6 @@ export async function proveTodoist(
         const taskId = before.properties["todoist_id"];
         if (typeof taskId !== "string") throw new Error("the row has no task");
         todoist.sections = new Map([["s-home", "p-home"]]);
-        // A label a person gave the task in Todoist since is kept.
         todoist.edit(taskId, { labels: ["Home", "Kept"] });
         const sent = todoist.commands().length;
         await edit(marfa, before, {
@@ -1007,7 +1006,6 @@ export async function proveTodoist(
         );
         await runOnce();
         const old = await row("n");
-        // An earlier version's write: the labels as a field, and no tags.
         await setTags(marfa, old.id, []);
         await edit(marfa, await item(marfa, old.id), { labels: ["Old"] });
         todoist.edit("n", { labels: ["Book", "Room"] });

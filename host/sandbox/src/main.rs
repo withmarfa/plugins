@@ -22,12 +22,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// The exit code that tells the host to run connectors without the sandbox.
 const UNAVAILABLE: u8 = 69;
 
 #[derive(Debug, PartialEq)]
 struct Failure {
-    /// This machine cannot start the sandbox, and no connector can be why.
     unavailable: bool,
     message: String,
 }
@@ -71,8 +69,8 @@ mod linux {
     const READ_FILE: u64 = 1 << 2;
     const READ_DIR: u64 = 1 << 3;
     const RESOLVE_UNIX: u64 = 1 << 16;
-    /// From this ABI, Landlock refuses a Unix socket with a path unless a
-    /// rule allows it. Below it, the filter refuses every Unix socket.
+    // From this ABI, Landlock refuses a Unix socket with a path unless a
+    // rule allows it. Below it, the filter refuses every Unix socket.
     const UNIX_ABI: i32 = 9;
     const PATH_BENEATH: u32 = 1;
     const RULESET_VERSION: usize = 1;
@@ -132,10 +130,10 @@ mod linux {
     }
 
     impl Failure {
-        /// What a refused Landlock or seccomp call says. Only these errors
-        /// mean the kernel lacks or forbids it. A connector can bring about
-        /// others, such as `ENOMEM`, or `ENOTSUPP` when its sockets hold the
-        /// memory the kernel keeps for filters.
+        // What a refused Landlock or seccomp call says. Only these errors
+        // mean the kernel lacks or forbids it. A connector can bring about
+        // others, such as `ENOMEM`, or `ENOTSUPP` when its sockets hold the
+        // memory the kernel keeps for filters.
         fn of(what: &str, error: io::Error) -> Self {
             let unavailable = matches!(
                 error.raw_os_error(),
@@ -235,7 +233,6 @@ mod linux {
         Ok(abi as i32)
     }
 
-    /// What a connector's sandbox takes from this machine, besides its code.
     struct Inputs {
         libraries: Vec<PathBuf>,
         resolver: Resolver,
@@ -262,8 +259,6 @@ mod linux {
         }
     }
 
-    /// Prints each path a rule names, whether or not it exists now. A rule
-    /// holds the file found at the start, so one put in its place is refused.
     fn print_inputs(inputs: &Inputs) -> Result<(), String> {
         let mut out = io::stdout().lock();
         let resolver = &inputs.resolver;
@@ -280,9 +275,9 @@ mod linux {
         Ok(())
     }
 
-    /// The services glibc may ask for a hostname, in the order first named.
-    /// The answer a service gives decides whether the next is asked, so each
-    /// one has to work.
+    // The services glibc may ask for a hostname, in the order first named.
+    // The answer a service gives decides whether the next is asked, so each
+    // one has to work.
     fn host_services(nsswitch: &str) -> Result<Vec<String>, Failure> {
         let mut found: Vec<String> = Vec::new();
         for line in nsswitch.lines() {
@@ -321,17 +316,14 @@ mod linux {
         Ok(found)
     }
 
-    /// The library glibc loads for a service, unless it has it built in.
     fn module(service: &str) -> String {
         format!("libnss_{service}.so.2")
     }
 
-    /// What the machine's hostname lookups use besides libraries.
     #[derive(Debug, Default, PartialEq)]
     struct Resolver {
         files: Vec<&'static str>,
         sockets: Vec<&'static str>,
-        /// Whether a service reads this machine's addresses and routes.
         route: bool,
     }
 
@@ -385,9 +377,6 @@ mod linux {
         }
     }
 
-    /// The libraries Node and each service's module load, as this machine's
-    /// own loader finds them. It names a module that is missing only on
-    /// standard error, and tracing runs none of their code.
     fn shared_objects(node: &Path, services: &[String]) -> Result<Vec<PathBuf>, String> {
         let modules: Vec<String> = services.iter().map(|service| module(service)).collect();
         let output = std::process::Command::new(node)
@@ -550,7 +539,6 @@ mod linux {
         Err("could not start the connector".to_string())
     }
 
-    /// The sockets a connector may make besides Internet ones.
     #[derive(Clone, Copy)]
     struct Sockets {
         unix: bool,
@@ -627,8 +615,8 @@ mod linux {
         libc::sock_filter { code, jt, jf, k }
     }
 
-    /// Allows a call unless its second argument is one of `commands`. The
-    /// kernel reads that argument as 32 bits, so its high half is ignored.
+    // Allows a call unless its second argument is one of `commands`. The
+    // kernel reads that argument as 32 bits, so its high half is ignored.
     fn refuse_commands(number: i64, commands: &[u32]) -> Vec<libc::sock_filter> {
         let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
@@ -642,8 +630,8 @@ mod linux {
         finish(block)
     }
 
-    /// Allows `clone` to start a thread. The flags are its first argument,
-    /// and the kernel reads only their low half.
+    // Allows `clone` to start a thread. The flags are its first argument,
+    // and the kernel reads only their low half.
     fn threads_only() -> Vec<libc::sock_filter> {
         finish(vec![
             insn(BPF_JMP_JEQ_K, 0, 0, libc::SYS_clone as u32),
@@ -655,8 +643,8 @@ mod linux {
         ])
     }
 
-    /// `kill` and `tgkill` name this process. Scheduler calls also allow `0`,
-    /// which names the calling process. Any other argument is `EPERM`.
+    // `kill` and `tgkill` name this process. Scheduler calls also allow `0`,
+    // which names the calling process. Any other argument is `EPERM`.
     fn self_pid_block(number: i64, pid: u32, allow_zero: bool) -> Vec<libc::sock_filter> {
         let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
@@ -676,7 +664,6 @@ mod linux {
         finish(block)
     }
 
-    /// `which` is `PRIO_PROCESS` and `who` is `0` or this pid.
     fn priority_block(number: i64, pid: u32) -> Vec<libc::sock_filter> {
         let block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
@@ -695,7 +682,6 @@ mod linux {
         finish(block)
     }
 
-    /// Internet sockets, and the others `sockets` names.
     fn socket_family(number: i64, sockets: Sockets) -> Vec<libc::sock_filter> {
         let mut families = vec![libc::AF_INET as u32, libc::AF_INET6 as u32];
         if sockets.unix {
@@ -1011,7 +997,6 @@ mod linux {
             assert!(!Failure::from("could not open x".to_string()).unavailable);
         }
 
-        /// Runs `body` in a disposable process and answers its wait status.
         fn forked(body: impl FnOnce() -> bool) -> i32 {
             let child = unsafe { libc::fork() };
             assert!(child >= 0);
@@ -1025,8 +1010,6 @@ mod linux {
             status
         }
 
-        /// Asks for `target` as the owner of a socket, then makes the socket
-        /// readable. Answers whether the kernel took the owner.
         fn owner_signal(way: &str, target: i32, filtered: bool) -> bool {
             let mut ends = [0; 2];
             let pair =
@@ -1112,8 +1095,6 @@ mod linux {
             assert_eq!(choose(true), 0);
         }
 
-        /// The error the kernel or the filter gives `clone` for `flags`, or
-        /// 0 once it made a process. The child leaves at once.
         fn clone_error(number: i64, flags: i32) -> i32 {
             let made = unsafe { libc::syscall(number, flags as i64, 0, 0, 0, 0) };
             match made {

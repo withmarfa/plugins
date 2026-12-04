@@ -1,12 +1,7 @@
 import type { Picture, PictureOptions } from "@withmarfa/connector/pictures";
 import { readPicture } from "@withmarfa/connector/pictures";
 
-/**
- * A picture fetcher that reads over plain http, for a cover on the stand-in:
- * the kit's own refuses an address that is not https, as it should. It
- * answers as that one does: refusals as values, and `timed_out` when the
- * host does not answer in `timeoutMs`.
- */
+// The kit's own fetcher refuses an address that is not https, so this one reads plain http for a cover on the stand-in.
 export function stubPictures(
   timeoutMs = 1500,
 ): (address: string, options?: PictureOptions) => Promise<Picture> {

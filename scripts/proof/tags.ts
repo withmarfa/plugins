@@ -29,16 +29,7 @@ interface Carried {
 
 const sorted = (tags: readonly string[]): string[] => [...tags].sort();
 
-/**
- * A connector whose kinds bring tags and a favorite: they land as Marfa
- * tags, each side's additions and removals reach the other tag by tag, a run
- * stopped between Marfa's write and the agreement loses and doubles nothing,
- * a kind Marfa only reads keeps a tag a person added in Marfa, and the
- * owner's mapping keeps the tags out or in a field.
- *
- * It needs a server whose plugins may declare `tags` and `favorite` on a
- * kind; `MARFA_SERVER_BIN` names one before the pin reaches it.
- */
+// Needs a server whose plugins may declare `tags` and `favorite` on a kind; `MARFA_SERVER_BIN` names one before the pin reaches it.
 export async function proveTags(
   url: string,
   marfa: MarfaClient,

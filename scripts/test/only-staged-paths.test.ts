@@ -1,9 +1,3 @@
-/**
- * `scripts/only-staged-paths.sh` decides whether a patch applied by a
- * workflow touched only the paths that workflow may change. The patch comes
- * from a job that ran code fetched from the network, so what it names, a path
- * that holds a newline among it, must not get past.
- */
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +16,6 @@ function git(folder: string, ...args: string[]): void {
   execFileSync("git", args, { cwd: folder, stdio: "pipe" });
 }
 
-/** A repository holding `files`, committed. */
 function repository(files: Record<string, string>): string {
   const folder = mkdtempSync(join(tmpdir(), "staged-paths-"));
   folders.push(folder);
@@ -79,7 +72,6 @@ describe("scripts/only-staged-paths.sh", () => {
     git(folder, "add", "-A");
     const { status, output } = check(folder, ["host/node.json"]);
     expect(status).toBe(1);
-    // The path is named on one line, its newline written out.
     expect(output).toContain("pwn.yml");
     expect(
       output.split("\n").filter((line) => line.startsWith(".github")),

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { hostApi, redeem, RedeemRefused } from "../src/marfa.js";
 import { assigned, marfaAnswer } from "./helpers.js";
 
-/** A fetch that records each request and answers from `answers` in turn. */
 function recorder(...answers: Response[]) {
   const sent: {
     method: string;
