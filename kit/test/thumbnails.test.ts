@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { encode as encodePng } from "fast-png";
+import createJpegDecoder from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
 import jpegJs from "jpeg-js";
 import { describe, expect, it } from "vitest";
+import { jpegDecoderWasm } from "../src/codec-wasm.js";
 import type { Picture } from "../src/pictures.js";
 import {
   makeThumbnail,
@@ -601,6 +603,30 @@ describe("JPEGs as other encoders write them", () => {
     "refuses %s, whose data stops short or is coded in a way not read",
     async (name) => {
       expect(await refusal(picture(name))).toBe("undecodable");
+    },
+  );
+
+  it.each(["adobe-cmyk-halves.jpg", "adobe-ycck.jpg"])(
+    "refuses %s in the @jsquash/jpeg decoder, which is why jpeg-js reads four-ink JPEGs",
+    async (name) => {
+      const messages: string[] = [];
+      const decoder = await (
+        createJpegDecoder as unknown as (options: object) => Promise<{
+          decode(data: ArrayBuffer, preserveOrientation: boolean): unknown;
+        }>
+      )({
+        noInitialRun: true,
+        print: () => undefined,
+        printErr: (message: string) => messages.push(message),
+        wasmBinary: jpegDecoderWasm(),
+      });
+      const bytes = picture(name);
+      const data = bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ) as ArrayBuffer;
+      expect(() => decoder.decode(data, false)).toThrow();
+      expect(messages).toContain("Unsupported color conversion request");
     },
   );
 

@@ -2246,9 +2246,10 @@ async function readNamed(
             unseenComments,
           );
     if (issueRows.length === 0 && commentRows.length === 0) continue;
-    // A transfer copies a comment, so the old one is gone with the issue's
-    // old address answering 301. Ask it, so the row follows the copy before
-    // it is archived with an edit waiting.
+    // The old issue address answers 301 after a transfer, while the REST
+    // reference lists only 404 for a comment address (read 2026-12-04). Ask the
+    // issue, so the row follows the copy before it is archived with an edit
+    // waiting.
     const owners =
       commentRows.length === 0
         ? []

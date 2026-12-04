@@ -37,8 +37,9 @@ export const thumbnailLongSide = 256;
 export const maxThumbnailPixels = 25_000_000;
 
 /**
- * The most pixels for a CMYK or YCCK JPEG: `jpeg-js` keeps its coefficients in
- * the heap, an error no run can catch.
+ * The most pixels for a CMYK or YCCK JPEG, which `jpeg-js` decodes in the
+ * heap, where running out ends the process. `jpeg-js` 0.4.4 peaked at 13 bytes
+ * a pixel, 208 MB at this cap, under `--max-old-space-size=512` (Node 26.13.1).
  */
 export const maxInkJpegPixels = 16_000_000;
 
@@ -206,9 +207,11 @@ function jpegComponents(bytes: Uint8Array): number {
   return 0;
 }
 
-// mozjpeg as built cannot turn CMYK or YCCK into RGB, so `jpeg-js` reads them:
-// it turns the inks of an Adobe file into RGB and refuses four components with
-// no Adobe marker. Strict mode refuses a damaged file rather than repair it.
+// mozjpeg in `@jsquash/jpeg` 1.6.0 refuses CMYK and YCCK with "Unsupported
+// color conversion request" (libjpeg has no such conversion), so `jpeg-js`
+// reads them: it turns the inks of an Adobe file into RGB and refuses four
+// components with no Adobe marker. Strict mode refuses a damaged file rather
+// than repair it.
 function inkJpegSource(bytes: Uint8Array): Source {
   const { width, height, data } = jpegJs.decode(bytes, {
     useTArray: true,

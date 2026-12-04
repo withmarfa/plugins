@@ -125,6 +125,7 @@ describe("the connector host's supervisor", () => {
     ["missing its sequence", '{"version":"0.0.1"}'],
     ["holding a version that is no text", '{"version":1,"start_sequence":4}'],
     ["holding a negative sequence", '{"version":"0.0.1","start_sequence":-1}'],
+    ["only a version", "0.0.1"],
   ])(
     "takes a launch record that is %s as lost, and mints a key it reports with",
     async (_, text) => {
@@ -490,7 +491,7 @@ describe("the connector host's supervisor", () => {
     async (ownId) => {
       const { api, server, step, starts, home } = supervised(undefined, "off");
       writeSecret(home.key("rss"), "cached-test-token");
-      writeWhole(home.minted("rss"), "0.0.1");
+      writeWhole(home.minted("rss"), '{"version":"0.0.1","start_sequence":0}');
       const identity = vi.spyOn(api, "connectorKeyId").mockResolvedValue(ownId);
       api.connectors = [
         assigned("rss", "0.0.1", server.serve("rss", connectorCode()), {
@@ -515,7 +516,7 @@ describe("the connector host's supervisor", () => {
       "off",
     );
     writeSecret(home.key("rss"), "cached-token");
-    writeWhole(home.minted("rss"), "0.0.1");
+    writeWhole(home.minted("rss"), '{"version":"0.0.1","start_sequence":0}');
     vi.spyOn(api, "connectorKeyId").mockResolvedValue("cached-id");
     const entry = assigned(
       "rss",
