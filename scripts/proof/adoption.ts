@@ -6,7 +6,12 @@ import {
   type MarfaClient,
   type components,
 } from "@withmarfa/client";
-import { ConnectorUnderProof, registration, rowsOf } from "./connector.js";
+import {
+  ConnectorUnderProof,
+  registration,
+  revisionOf,
+  rowsOf,
+} from "./connector.js";
 import { check } from "./check.js";
 import { connectorKey } from "./host.js";
 
@@ -95,7 +100,11 @@ export async function proveAdoption(
         (
           await admin.PUT("/types/{id}", {
             params: { path: { id: child } },
-            body: { ...stored(true), guidance },
+            body: {
+              ...stored(true),
+              guidance,
+              revision: await revisionOf(admin, child),
+            },
           })
         ).data,
       );
@@ -106,7 +115,11 @@ export async function proveAdoption(
         (
           await admin.PUT("/types/{id}", {
             params: { path: { id: child } },
-            body: { ...stored(), guidance },
+            body: {
+              ...stored(),
+              guidance,
+              revision: await revisionOf(admin, child),
+            },
           })
         ).data,
       );
@@ -125,6 +138,7 @@ export async function proveAdoption(
             body: {
               ...updated,
               guidance,
+              revision: await revisionOf(admin, child),
               fields: { ...updated.fields, note: { type: "string" } },
             },
           })

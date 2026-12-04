@@ -25,6 +25,7 @@ const row = (sourceId = "one:source:7"): Item => ({
   updated_at: "2026-01-01T00:00:00Z",
   last_activity_at: "2026-01-01T00:00:00Z",
   trashed_at: null,
+  restored_at: null,
   read_only: false,
   web_url: "http://localhost:8600/i/item",
   app_url: "marfa://instance/item",

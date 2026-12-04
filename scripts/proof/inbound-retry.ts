@@ -6,7 +6,12 @@ import { resolve } from "node:path";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import type { Entry, PendingInbound } from "@withmarfa/connector";
 import type { RetryConfig } from "./inbound-retry-connector.js";
-import { ConnectorUnderProof, registration, rowsOf } from "./connector.js";
+import {
+  ConnectorUnderProof,
+  registration,
+  revisionOf,
+  rowsOf,
+} from "./connector.js";
 import { Proxy } from "./checkpoint.js";
 import { check } from "./check.js";
 import { connectorKey } from "./host.js";
@@ -182,6 +187,7 @@ class Fixture {
     const result = await this.admin.PUT("/types/{id}", {
       params: { path: { id: this.type } },
       body: {
+        revision: await revisionOf(this.admin, this.type),
         label: "Retry item",
         link_field: "vendor_id",
         fields: {
