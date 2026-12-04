@@ -376,6 +376,7 @@ export function specsOf<E extends SettingsDeclaration>(
                   kind.direction === "both" &&
                   planned.mapped?.owner_items === true,
                 servedAs: (id: string) => plan.map.servedAs(id),
+                linkHeld: new Map<string, string>(),
               },
             }),
           ...(mapped !== undefined && { fieldMap: mapped }),
@@ -2769,25 +2770,30 @@ export async function runOnce<E extends SettingsDeclaration>(
       state,
       options?.edges === true,
     );
-    return found
+    const listed = found.filter(
+      (row) =>
+        row.type === type &&
+        (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
+        (state === "any" || row.state === "active") &&
+        (options?.includeUnlinked === true ||
+          (spec.link === undefined ||
+          (state === "any" && row.source === spec.source)
+            ? row.source === spec.source
+            : rows.linkOf(row.properties) !== undefined)),
+    );
+    // Every row is indexed before any is answered, so an owner's item whose
+    // link a row of the connector holds is found whatever the listing order.
+    for (const row of listed) {
+      // The rows index holds the row as a write reads it, without edges.
+      const bare = { ...row };
+      delete bare.edges;
+      rows.adopt(bare);
+    }
+    return listed
       .filter(
-        (row) =>
-          row.type === type &&
-          (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
-          (state === "any" || row.state === "active") &&
-          (options?.includeUnlinked === true ||
-            (spec.link === undefined ||
-            (state === "any" && row.source === spec.source)
-              ? row.source === spec.source
-              : rows.linkOf(row.properties) !== undefined)),
+        (row) => forRow(spec, row).owned !== false || !ownersItem(spec, row),
       )
-      .map((row) => {
-        // The rows index holds the row as a write reads it, without edges.
-        const bare = { ...row };
-        delete bare.edges;
-        rows.adopt(bare);
-        return structuredClone(row);
-      });
+      .map((row) => structuredClone(row));
   };
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
@@ -4746,6 +4752,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    const byType = new Map<string, Item[]>();
+    for (const seen of read.rows.values()) {
+      const last = seen.frames.at(-1)?.item;
+      if (last !== undefined)
+        byType.set(last.type, [...(byType.get(last.type) ?? []), last]);
+    }
+    for (const [type, items] of byType) await lane(type).rows.vetOwners(items);
     for (const [id, seen] of read.rows) {
       const last = seen.frames.at(-1)?.item;
       if (last === undefined) continue;
@@ -4759,6 +4772,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = relinked.get(id);
         relinked.delete(id);
         const own = rows.linkOf(last.properties);
+        if (
+          ownersItem(spec, last) &&
+          own !== undefined &&
+          (await rows.heldElsewhere(id, own))
+        )
+          continue;
         const pending = outbound.get(id);
         const keep =
           kind.policy !== undefined || connector.preflight !== undefined;

@@ -34,6 +34,10 @@ export class OwnerLinks {
     }
   }
 
+  delete(type: string, link: string): void {
+    this.held.get(type)?.delete(keyHash(type, link));
+  }
+
   get givenUp(): number {
     return this.dropped;
   }

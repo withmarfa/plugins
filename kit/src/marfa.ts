@@ -455,12 +455,7 @@ export class Marfa {
         const named = new Set(by.links);
         const listed = await this.raw.lookup(read, {
           ids: [
-            ...new Set(
-              by.links.flatMap((link) => {
-                const id = ids.get(link);
-                return id === undefined ? [] : [id];
-              }),
-            ),
+            ...new Set(by.links.flatMap((link) => [...(ids.get(link) ?? [])])),
           ],
         });
         answer = {
@@ -481,13 +476,20 @@ export class Marfa {
     return found;
   }
 
-  private readonly heldLinks = new Map<string, Promise<Map<string, string>>>();
+  // A link held as a plain property is unique to no row, so each names all.
+  private readonly heldLinks = new Map<
+    string,
+    Promise<Map<string, Set<string>>>
+  >();
 
-  private linksOf(target: string, field: string): Promise<Map<string, string>> {
+  private linksOf(
+    target: string,
+    field: string,
+  ): Promise<Map<string, Set<string>>> {
     let held = this.heldLinks.get(target);
     if (held === undefined) {
       held = (async () => {
-        const ids = new Map<string, string>();
+        const ids = new Map<string, Set<string>>();
         const walk = pages(async (cursor) => {
           const { data, error, response } = await this.client.GET("/items", {
             params: {
@@ -506,7 +508,7 @@ export class Marfa {
           const row = "item" in listed ? listed.item : listed;
           const link = row.properties[field];
           if (row.type === target && typeof link === "string")
-            ids.set(link, row.id);
+            ids.set(link, (ids.get(link) ?? new Set()).add(row.id));
         }
         return ids;
       })();
@@ -522,8 +524,9 @@ export class Marfa {
     if (field === undefined || held === undefined) return;
     const link = item.properties[field];
     void held.then((ids) => {
-      for (const [value, id] of ids) if (id === item.id) ids.delete(value);
-      if (typeof link === "string") ids.set(link, item.id);
+      for (const holders of ids.values()) holders.delete(item.id);
+      if (typeof link === "string")
+        ids.set(link, (ids.get(link) ?? new Set()).add(item.id));
     });
   }
 

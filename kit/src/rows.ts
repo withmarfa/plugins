@@ -137,6 +137,8 @@ export interface Spec {
   readonly ownerItems?: {
     readonly sync: boolean;
     readonly servedAs: (id: string) => string | undefined;
+    // Each owner's item whose link another row also holds, by the other row.
+    readonly linkHeld: Map<string, string>;
   };
 }
 
@@ -170,7 +172,10 @@ export function forRow(
 ): Spec {
   if (kind.off !== undefined) return kind;
   const owners = item !== undefined && ownersItem(kind, item);
-  if (owners && kind.ownerItems?.sync !== true)
+  if (
+    owners &&
+    (kind.ownerItems?.sync !== true || kind.ownerItems.linkHeld.has(item.id))
+  )
     return { ...kind, owned: false, twoWay: false };
   const spec = forRowOf(kind, item, entry, archiving);
   if (!owners) return spec;
@@ -1923,13 +1928,16 @@ export class Rows {
     links?: readonly string[];
     keys?: readonly string[];
   }): Promise<void> {
+    // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
       prefix: string,
       values: readonly string[] = [],
       held: ReadonlyMap<string, string>,
     ) =>
       [...new Set(values)].filter(
-        (value) => !held.has(value) && !this.asked.has(`${prefix}${value}`),
+        (value) =>
+          !this.asked.has(`${prefix}${value}`) &&
+          (!held.has(value) || this.ownersHold(held.get(value))),
       );
     const learn = (
       prefix: string,
@@ -1973,15 +1981,73 @@ export class Rows {
     // A row relinked gives up the value it carried, or an entry under the
     // old value would still find it.
     const before = this.linkByRow.get(item.id);
-    if (before !== undefined && before !== value) this.byLink.delete(before);
-    if (value !== undefined) {
-      if (this.kind.ownerItems?.sync === true && ownersItem(this.kind, item))
-        this.ownerLinks?.add(this.kind.type, value);
-      this.byLink.set(value, item.id);
-      this.linkByRow.set(item.id, value);
-    } else {
-      this.linkByRow.delete(item.id);
+    if (before !== undefined && before !== value) {
+      if (this.byLink.get(before) === item.id) this.byLink.delete(before);
+      this.kind.ownerItems?.linkHeld.delete(item.id);
     }
+    if (value === undefined) {
+      this.linkByRow.delete(item.id);
+      return;
+    }
+    this.linkByRow.set(item.id, value);
+    const holder = this.byLink.get(value);
+    const other =
+      holder === undefined || holder === item.id ? undefined : holder;
+    const owners =
+      this.kind.ownerItems !== undefined && ownersItem(this.kind, item);
+    if (owners) {
+      if (other === undefined) {
+        if (this.kind.ownerItems?.sync === true)
+          this.ownerLinks?.add(this.kind.type, value);
+        this.byLink.set(value, item.id);
+        return;
+      }
+      // Neither of two owner's items naming one link is the vendor's copy's.
+      this.heldBoth(item.id, value, other);
+      if (this.ownersHold(other)) this.heldBoth(other, value, item.id);
+      else this.ownerLinks?.delete(this.kind.type, value);
+      return;
+    }
+    if (other !== undefined && this.ownersHold(other)) {
+      this.heldBoth(other, value, item.id);
+      this.ownerLinks?.delete(this.kind.type, value);
+    }
+    this.byLink.set(value, item.id);
+  }
+
+  private ownersHold(id: string | undefined): boolean {
+    const row = id === undefined ? undefined : this.byId.get(id);
+    return row !== undefined && ownersItem(this.kind, row);
+  }
+
+  private heldBoth(id: string, link: string, other: string): void {
+    const held = this.kind.ownerItems?.linkHeld;
+    if (held === undefined || held.get(id) === other) return;
+    held.set(id, other);
+    this.hooks.condition(
+      `owner-item-link-held:${id}`,
+      `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another`,
+    );
+  }
+
+  /** Whether a row other than `id` holds `link`, once Marfa was asked. */
+  async heldElsewhere(id: string, link: string): Promise<boolean> {
+    await this.know({ links: [link] });
+    const holder = this.byLink.get(link);
+    return (
+      this.kind.ownerItems?.linkHeld.has(id) === true ||
+      (holder !== undefined && holder !== id)
+    );
+  }
+
+  /** Looks up the links of the owner's items, so one whose link another row
+   *  holds is found before it is carried. */
+  async vetOwners(items: readonly Item[]): Promise<void> {
+    const links = items.flatMap((item) => {
+      const link = this.linkOf(item.properties);
+      return link !== undefined && ownersItem(this.kind, item) ? [link] : [];
+    });
+    if (links.length > 0) await this.know({ links });
   }
 
   private async settle(

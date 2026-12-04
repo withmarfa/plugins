@@ -439,6 +439,51 @@ describe("the owner's items of a kind's target", () => {
     expect(connectorRows()).toEqual([]);
   });
 
+  it("are left alone where one names a service item a row of the connector holds, and its purge never reaches the service", async () => {
+    mapTo(true);
+    const held = service();
+    await runs(held);
+    const theirsRow = harness.server.rows.find((row) => row.source === "test");
+    if (theirsRow === undefined) throw new Error("no row of the connector");
+    const copy = harness.server.insert(
+      undefined,
+      { title: "A copy", vendor_id: "v1" },
+      target,
+      owner,
+    );
+    await runs(held);
+    expect(changesTo(held, copy.id)).toEqual([]);
+    expect(serviceItem(held, "v1")?.properties["title"]).toBe("Theirs");
+    expect(harness.server.byId(copy.id)).toMatchObject({
+      version: copy.version,
+      properties: { title: "A copy", vendor_id: "v1" },
+    });
+    expect(harness.problems()[`owner-item-link-held:${copy.id}`]).toContain(
+      theirsRow.id,
+    );
+
+    // The connector's row still syncs.
+    const copyAt = serviceItem(held, "v1");
+    if (copyAt === undefined) throw new Error("the service lost v1");
+    changeAt(held, copyAt, { title: "Theirs, edited" }, at());
+    await runs(held);
+    expect(harness.server.byId(theirsRow.id).properties["title"]).toBe(
+      "Theirs, edited",
+    );
+
+    harness.server.trash(copy.id);
+    harness.server.purgeById(copy.id);
+    await runs(held, 3);
+    expect(changesTo(held, copy.id)).toEqual([]);
+    expect(changesTo(held, theirsRow.id)).toEqual([]);
+    expect(serviceItem(held, "v1")).toBeDefined();
+    expect(connectorRows()).toEqual(["v1"]);
+    expect(harness.server.byId(theirsRow.id).state).toBe("active");
+    expect(
+      harness.problems()[`owner-item-link-held:${copy.id}`],
+    ).toBeUndefined();
+  });
+
   it("keep their own values in the fields the vendor alone says or the mapping fills", async () => {
     mapTo(true);
     const kind = harness.server.mapping.kinds["entry"];
