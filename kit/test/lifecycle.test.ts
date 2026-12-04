@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Harness, vendor } from "./harness.js";
+import { Harness, linkedType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -341,6 +341,28 @@ describe("a kind that revives", () => {
       note: "from One",
       link: "https://example.com/one",
     });
+  });
+
+  it("sets a derived field where `when` names a field the installed type lacks", async () => {
+    harness.server.types.set("test.entry", {
+      ...linkedType,
+      fields: {
+        title: { type: "string", required: true },
+        note: { type: "string" },
+        vendor_id: { type: "string" },
+      },
+    });
+    const held = vendor([one]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.derive = {
+      keys: ["v1"],
+      values: { note: "from One" },
+      when: { title: "One", link: "https://example.com/one" },
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties["note"]).toBe("from One");
   });
 
   it("refuses a `when` that names a field the derive writes", async () => {

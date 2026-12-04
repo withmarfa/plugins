@@ -1235,7 +1235,10 @@ export class Rows {
         `${this.kind.type} declares no derived field ${undeclared.join(", ")}`,
       );
     }
-    const guards = Object.keys(when ?? {});
+    // A field the installed type lacks holds nothing to check.
+    const guards = Object.keys(when ?? {}).filter(
+      (field) => !this.kind.omitted.has(field),
+    );
     const written = guards.filter((field) => Object.hasOwn(given, field));
     if (written.length > 0) {
       throw new Error(
