@@ -1993,11 +1993,10 @@ export class Rows {
     const holder = this.byLink.get(value);
     const other =
       holder === undefined || holder === item.id ? undefined : holder;
-    const owners =
-      this.kind.ownerItems !== undefined && ownersItem(this.kind, item);
-    if (owners) {
+    const shared = this.kind.ownerItems;
+    if (shared !== undefined && ownersItem(this.kind, item)) {
       if (other === undefined) {
-        if (this.kind.ownerItems?.sync === true)
+        if (shared.sync)
           this.ownerLinks?.add(this.kind.type, value);
         this.byLink.set(value, item.id);
         return;

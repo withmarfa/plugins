@@ -1,6 +1,6 @@
 import type { Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
-import { packedByType, readHolds, type KeptHolds } from "./holds.js";
+import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
 import {
   readOutbound,
@@ -80,7 +80,40 @@ export interface Kept extends KeptHolds {
   landedUnder?: Record<string, Record<string, KindMapping>>;
   tagChoices?: Record<string, ChoiceSeen>;
   // As `OwnerLinks` packs them.
-  ownerLinks?: Record<string, string>;
+  ownerLinks?: string;
+}
+
+// The state document as the instance keeps it, without the conditions.
+export function stateOf(kept: Kept): Record<string, unknown> {
+  return {
+    ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
+    ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
+    ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
+    ...(kept.outboundRetryAt !== undefined && {
+      outboundRetryAt: retryDeadline(kept.outboundRetryAt),
+    }),
+    ...(kept.outbound !== undefined && { outbound: kept.outbound }),
+    ...(kept.inbound !== undefined && { inbound: kept.inbound }),
+    state: kept.state,
+    ...(kept.cursor !== undefined && { cursor: kept.cursor }),
+    ...(kept.purges !== undefined && { purges: kept.purges }),
+    ...(kept.relinked !== undefined && { relinked: kept.relinked }),
+    ...(kept.mapping !== undefined && { mapping: kept.mapping }),
+    ...(kept.watched !== undefined && { watched: kept.watched }),
+    ...(kept.landed !== undefined && { landed: kept.landed }),
+    ...(kept.landedUnder !== undefined && {
+      landedUnder: kept.landedUnder,
+    }),
+    ...(kept.gathered !== undefined && { gathered: kept.gathered }),
+    ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
+    ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
+    ...(kept.releasing !== undefined && { releasing: kept.releasing }),
+    ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
+  };
+}
+
+export function stateBytes(kept: Kept): number {
+  return Buffer.byteLength(JSON.stringify(stateOf(kept)));
 }
 
 const perRequest = 500;
@@ -157,7 +190,10 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
-  const ownerLinks = packedByType(kept["ownerLinks"]);
+  const ownerLinks =
+    unpacked(kept["ownerLinks"]) === undefined
+      ? undefined
+      : (kept["ownerLinks"] as string);
   const outboundRetryAt = retryDeadline(kept["outboundRetryAt"]);
   const ownKeys = keyList(kept["ownKeys"]);
   const purges = Array.isArray(kept["purges"])
@@ -303,31 +339,7 @@ export class Store {
   save(kept: Kept): Promise<void> {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
-    const state = {
-      ...(kept.statusReturns?.length && { statusReturns: kept.statusReturns }),
-      ...(kept.statusWriters?.length && { statusWriters: kept.statusWriters }),
-      ...(kept.ownKeys?.length && { ownKeys: kept.ownKeys.slice(0, 8) }),
-      ...(kept.outboundRetryAt !== undefined && {
-        outboundRetryAt: retryDeadline(kept.outboundRetryAt),
-      }),
-      ...(kept.outbound !== undefined && { outbound: kept.outbound }),
-      ...(kept.inbound !== undefined && { inbound: kept.inbound }),
-      state: kept.state,
-      ...(kept.cursor !== undefined && { cursor: kept.cursor }),
-      ...(kept.purges !== undefined && { purges: kept.purges }),
-      ...(kept.relinked !== undefined && { relinked: kept.relinked }),
-      ...(kept.mapping !== undefined && { mapping: kept.mapping }),
-      ...(kept.watched !== undefined && { watched: kept.watched }),
-      ...(kept.landed !== undefined && { landed: kept.landed }),
-      ...(kept.landedUnder !== undefined && {
-        landedUnder: kept.landedUnder,
-      }),
-      ...(kept.gathered !== undefined && { gathered: kept.gathered }),
-      ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
-      ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
-      ...(kept.releasing !== undefined && { releasing: kept.releasing }),
-      ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
-    };
+    const state = stateOf(kept);
     if (
       (kept.inbound !== undefined || kept.outbound !== undefined) &&
       Buffer.byteLength(JSON.stringify(state)) > 512 * 1024

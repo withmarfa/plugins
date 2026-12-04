@@ -340,6 +340,29 @@ describe("the owner's items of a kind's target", () => {
     expect(connectorRows()).toEqual(["v1"]);
   });
 
+  it("keep the link of one purged after the state gave it up, so the service's copy is never the connector's own row", async () => {
+    mapTo(true);
+    const mine = harness.server.insert(
+      undefined,
+      { title: "Mine" },
+      target,
+      owner,
+    );
+    const held = service([theirs], true);
+    await runs(held);
+    // As a state with no room left for it keeps it.
+    const kept = harness.server.states.get("test");
+    expect(kept).toHaveProperty("ownerLinks");
+    if (kept !== undefined) delete kept["ownerLinks"];
+    harness.server.trash(mine.id);
+    harness.server.purgeById(mine.id);
+    await runs(held, 3);
+    expect(changesTo(held, mine.id)).toEqual(["created", "purged"]);
+    expect(serviceItem(held, "s1")).toBeDefined();
+    expect(connectorRows()).toEqual(["v1"]);
+    expect(harness.problems()["owner-items-copies"]).toMatch(/^1 entry/);
+  });
+
   it("carry no purge made while the choice is off, and keep the service's copy the owner's after it is back on", async () => {
     mapTo(true);
     const mine = harness.server.insert(

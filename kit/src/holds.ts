@@ -146,9 +146,7 @@ export function unpacked(value: unknown): Set<string> | undefined {
   return hashes;
 }
 
-export function packedByType(
-  given: unknown,
-): Record<string, string> | undefined {
+function packedByType(given: unknown): Record<string, string> | undefined {
   if (typeof given !== "object" || given === null) return undefined;
   const byType: Record<string, string> = {};
   for (const [type, list] of Object.entries(given))

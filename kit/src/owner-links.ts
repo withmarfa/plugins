@@ -1,51 +1,46 @@
 import { keyHash, packed, unpacked } from "./holds.js";
 
-// Past this many links of a type, the oldest are given up.
-export const ownerLinksCap = 10_000;
+// Marfa's cap on a connector's state, serialized (`connectors.md`).
+const stateCap = 512 * 1024;
+// `,"ownerLinks":""` around the packed links.
+const keyBytes = 16;
+const hashBytes = 8;
 
-// The links the kit has seen on the owner's items, by type, so a vendor's copy
-// of one Marfa no longer answers is never written as the connector's own row.
+// The links the kit has seen on the owner's items, of every type, oldest
+// first, so a vendor's copy of one Marfa no longer answers is never written as
+// the connector's own row.
 export class OwnerLinks {
-  private readonly held = new Map<string, Set<string>>();
-  private dropped = 0;
+  private readonly held: Set<string>;
 
-  constructor(stored: Readonly<Record<string, string>> | undefined) {
-    for (const [type, list] of Object.entries(stored ?? {})) {
-      const hashes = unpacked(list);
-      if (hashes !== undefined) this.held.set(type, hashes);
-    }
+  constructor(stored: string | undefined) {
+    this.held = unpacked(stored) ?? new Set<string>();
   }
 
   has(type: string, link: string): boolean {
-    return this.held.get(type)?.has(keyHash(type, link)) === true;
+    return this.held.has(keyHash(type, link));
   }
 
   add(type: string, link: string): void {
-    const hashes = this.held.get(type) ?? new Set<string>();
     const hash = keyHash(type, link);
-    if (hashes.has(hash)) return;
-    hashes.add(hash);
-    this.held.set(type, hashes);
-    // A Set keeps the order of insertion, so the first is the oldest.
-    for (const oldest of hashes) {
-      if (hashes.size <= ownerLinksCap) break;
-      hashes.delete(oldest);
-      this.dropped += 1;
-    }
+    this.held.delete(hash);
+    this.held.add(hash);
   }
 
   delete(type: string, link: string): void {
-    this.held.get(type)?.delete(keyHash(type, link));
+    this.held.delete(keyHash(type, link));
   }
 
-  get givenUp(): number {
-    return this.dropped;
-  }
-
-  kept(): Record<string, string> | undefined {
-    const byType = [...this.held]
-      .filter(([, hashes]) => hashes.size > 0)
-      .map(([type, hashes]) => [type, packed(hashes)] as const);
-    return byType.length > 0 ? Object.fromEntries(byType) : undefined;
+  // The newest links that fit beside `rest` bytes of the rest of the state.
+  kept(rest: number): { ownerLinks?: string; givenUp: number } {
+    const room = stateCap - rest - keyBytes;
+    // Base64 takes 4 characters for every 3 bytes.
+    const fits =
+      room < 0 ? 0 : Math.floor((Math.floor(room / 4) * 3) / hashBytes);
+    const all = [...this.held];
+    const newest = all.slice(Math.max(0, all.length - fits));
+    return {
+      ...(newest.length > 0 && { ownerLinks: packed(newest) }),
+      givenUp: all.length - newest.length,
+    };
   }
 }
