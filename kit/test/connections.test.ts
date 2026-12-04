@@ -1561,6 +1561,35 @@ describe("a read-only connection type on a two-way kind", () => {
     expect(targets(1)).toEqual(["a:2"]);
   });
 
+  it("hands a create the excerpt-of target a person made it under, though people share that type", async () => {
+    harness.server.grants.edge_permissions = {
+      "test.blocks": "write",
+      "excerpt-of": "write",
+    };
+    const excerptOf: ConnectionDefinition = {
+      id: "excerpt-of",
+      cardinality: "many-to-one",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.entry"],
+    };
+    const held = vendor([entry(2)]);
+    held.connections = [blocks, excerptOf];
+    held.readOnly = ["excerpt-of"];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    const two = harness.server.row("a:2");
+    const a = make("A");
+    harness.server.drawEdge(a.id, two.id, "excerpt-of");
+    held.vendorIdFor = () => "vA";
+    held.entries = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(
+      held.changes[0]?.connections?.["excerpt-of"]?.added.map((row) => row.id),
+    ).toEqual([two.id]);
+    expect(harness.server.targetsOf(a.id, "excerpt-of")).toEqual([two.id]);
+  });
+
   it("places a create sent again with the placement the person redrew, putting nothing back", async () => {
     const held = mirrored([entry(2), entry(3)]);
     await harness.twoWay(held);

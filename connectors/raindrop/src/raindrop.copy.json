@@ -1,0 +1,25 @@
+{
+  "id": "raindrop.copy",
+  "label": "Raindrop Permanent Copy",
+  "description": "Raindrop.io's permanent copy of a bookmarked page, attached to its bookmark.",
+  "parent": "core.file",
+  "link_field": "raindrop_id",
+  "fields": {
+    "raindrop_id": {
+      "type": "string",
+      "description": "Raindrop's own id for the bookmark the copy was made of."
+    },
+    "raindrop_account": {
+      "type": "string",
+      "description": "The id of the Raindrop account the copy was read from."
+    },
+    "copied_at": {
+      "type": "datetime",
+      "description": "When Raindrop made the copy."
+    },
+    "raindrop_size": {
+      "type": "integer",
+      "description": "Raindrop's size of the copy, in bytes, which tells a new copy from the one Marfa holds."
+    }
+  }
+}

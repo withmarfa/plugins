@@ -1,0 +1,25 @@
+{
+  "id": "raindrop.file",
+  "label": "Raindrop Uploaded File",
+  "description": "A file uploaded to Raindrop.io as a bookmark, attached to its bookmark.",
+  "parent": "core.file",
+  "link_field": "raindrop_id",
+  "fields": {
+    "raindrop_id": {
+      "type": "string",
+      "description": "Raindrop's own id for the bookmark the file was uploaded as."
+    },
+    "raindrop_account": {
+      "type": "string",
+      "description": "The id of the Raindrop account the file was read from."
+    },
+    "file_name": {
+      "type": "string",
+      "description": "The file's name as it was uploaded."
+    },
+    "raindrop_size": {
+      "type": "integer",
+      "description": "Raindrop's size of the file, in bytes, which tells a new upload from the one Marfa holds."
+    }
+  }
+}

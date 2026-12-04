@@ -28,6 +28,7 @@ import { proveGitHubPullRequests } from "./github-pulls.js";
 import { proveInbound } from "./inbound.js";
 import { proveParentOf } from "./parent-of.js";
 import { proveKeys } from "./keys.js";
+import { proveRaindrop } from "./raindrop.js";
 import { proveReadwise } from "./readwise.js";
 import { proveReadwiseWithReader } from "./readwise-with-reader.js";
 import { proveSandbox } from "./sandbox.js";
@@ -87,6 +88,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "readwise-with-reader": (c) =>
     proveReadwiseWithReader(c.marfa, c.url, c.mintKey),
   sandbox: (c) => proveSandbox(c.url, c.manager),
+  raindrop: (c) => proveRaindrop(c.marfa, c.url),
   tags: (c) => proveTags(c.url, c.marfa),
 };
 

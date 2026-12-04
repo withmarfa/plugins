@@ -908,8 +908,9 @@ export async function proveTodoist(
 
     let filed: string | undefined;
     await check(
-      "todoist: a todoist.task created in Marfa naming a project and section is made there in Todoist, and the tags given to it in Marfa become its labels",
+      "todoist: a todoist.task created in Marfa naming a project and section is made there in Todoist with the tags given to it in Marfa as its labels",
       async () => {
+        const sentBefore = todoist.commands().length;
         const created = await create(marfa, "todoist.task", {
           title: "Filed from Marfa",
           project_id: "p-work",
@@ -926,20 +927,27 @@ export async function proveTodoist(
         const task =
           typeof taskId === "string" ? todoist.tasks.get(taskId) : undefined;
         const tags = await tagsOf(marfa, created.id);
+        const sent = todoist.commands().slice(sentBefore);
+        const add = sent.find((command) => command.type === "item_add");
+        const updates = sent.filter(
+          (command) => command.type === "item_update",
+        );
         if (
           task?.project_id !== "p-work" ||
           task.section_id !== "s-later" ||
           task.labels.join() !== "Home" ||
+          JSON.stringify(add?.args["labels"]) !== JSON.stringify(["Home"]) ||
+          updates.length > 0 ||
           linked.properties["project_id"] !== "p-work" ||
           linked.properties["section_id"] !== "s-later" ||
           "labels" in linked.properties ||
           tags.join() !== "Home"
         ) {
           throw new Error(
-            `Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(linked.properties)} and the tags ${tags.join()}`,
+            `item_add sent labels ${JSON.stringify(add?.args["labels"])}, then ${String(updates.length)} item_update; Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(linked.properties)} and the tags ${tags.join()}`,
           );
         }
-        return `Todoist made ${String(taskId)} in p-work, section s-later, and labelled it Home from the row's tag; the row keeps its tag and holds no labels field`;
+        return `Todoist made ${String(taskId)} in p-work, section s-later, with the label Home from the row's tag in its item_add, and sent no label change after; the row keeps its tag and holds no labels field`;
       },
     );
 

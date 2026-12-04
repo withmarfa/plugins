@@ -3819,6 +3819,22 @@ export async function runOnce<E extends SettingsDeclaration>(
         : "updated";
     return { kind, current, changeKind, unlinked };
   };
+  // The tags and favorite a create or remake makes the row with: the vendor
+  // holds none of them yet, so each goes, where the choice sends them.
+  const madeWith = async (
+    kind: Spec,
+    id: string,
+  ): Promise<Pick<Change, "tags" | "favorite">> => {
+    const choice = kind.off === undefined ? kind.tags : undefined;
+    if (choice?.sends !== true) return {};
+    const tagged = await setup.marfa.tagged(id);
+    if (tagged === undefined) return {};
+    const tags = carriedTags(tagged, choice);
+    return {
+      ...(tags.length > 0 && { tags: { added: tags, removed: [] } }),
+      ...(choice.favorite && { favorite: tagged.tags.includes(favoriteTag) }),
+    };
+  };
   const changeOf = async (
     { kind, current, changeKind, unlinked }: Planned,
     agreement: Agreement,
@@ -3846,6 +3862,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(agreement.refused !== undefined && {
         refused: agreement.refused.change,
       }),
+      ...(changeKind === "created" && (await madeWith(kind, current.id))),
     };
     const unagreed = unagreedOf(kind, current, agreement);
     if (unagreed !== undefined) Object.assign(change, { unagreed });
@@ -4314,6 +4331,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     settle(kind, current, changeKind, changed, answered, moved);
+    if (changeKind === "created") {
+      const made = store.get(current.id);
+      if (made !== undefined)
+        store.set(
+          current.id,
+          madeAgreement(current.id, made, change, answered),
+        );
+    }
     // A carried field keeps its value over the answer's.
     if (answered !== undefined && current.state !== "trashed") {
       await rows.adoptAnswer(current.id, answered, new Set(changed), current);
@@ -4466,8 +4491,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       relinked.delete(item.id);
   };
 
-  // The tags a remake sent, as far as the vendor's answer took them.
-  const remadeAgreement = (
+  // The tags a create or remake sent, as far as the vendor's answer took
+  // them.
+  const madeAgreement = (
     id: string,
     next: Agreement,
     change: Change,
@@ -4565,8 +4591,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         };
         store.set(
           id,
-          record.operation === "remake"
-            ? remadeAgreement(id, settled, change, record.answer)
+          record.operation === "remake" || change.kind === "created"
+            ? madeAgreement(id, settled, change, record.answer)
             : settled,
         );
       }
@@ -5173,15 +5199,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ),
           item.properties,
         );
-        const choice = kind.off === undefined ? kind.tags : undefined;
-        const tagged =
-          choice?.sends === true ? await setup.marfa.tagged(id) : undefined;
-        // The vendor holds none of the row's tags after a remake, so each
-        // goes with it, where the choice sends tags.
-        const handedTags =
-          choice === undefined || tagged === undefined
-            ? []
-            : carriedTags(tagged, choice);
+        const handedTags = await madeWith(kind, id);
         const change = replayedStatus(
           kind,
           {
@@ -5198,13 +5216,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(agreement.refused !== undefined && {
               refused: agreement.refused.change,
             }),
-            ...(handedTags.length > 0 && {
-              tags: { added: handedTags, removed: [] },
-            }),
-            ...(choice?.favorite === true &&
-              tagged !== undefined && {
-                favorite: tagged.tags.includes(favoriteTag),
-              }),
+            ...handedTags,
           },
           item,
           agreement,
@@ -5294,7 +5306,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             waiting: { [connectionsKey]: clock.now().toISOString() },
           }),
         };
-        store.set(id, remadeAgreement(id, next, change, undefined));
+        store.set(id, madeAgreement(id, next, change, undefined));
         await finishOutbound(id);
         return "made";
       };

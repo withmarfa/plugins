@@ -1,0 +1,62 @@
+{
+  "id": "raindrop.bookmark",
+  "label": "Raindrop Bookmark",
+  "description": "A bookmark saved in Raindrop.io, one row for each, in any collection, Unsorted or Trash.",
+  "parent": "core.bookmark",
+  "link_field": "raindrop_id",
+  "fields": {
+    "raindrop_id": {
+      "type": "string",
+      "description": "Raindrop's own id for the bookmark."
+    },
+    "raindrop_account": {
+      "type": "string",
+      "description": "The id of the Raindrop account the bookmark was read from."
+    },
+    "raindrop_type": {
+      "type": "string",
+      "description": "What Raindrop says the bookmark is, such as link, article, image, video, document or audio."
+    },
+    "reminder_at": {
+      "type": "datetime",
+      "description": "When Raindrop reminds the owner of the bookmark."
+    },
+    "broken": {
+      "type": "boolean",
+      "description": "Whether Raindrop found the link broken when it last checked it."
+    },
+    "domain": {
+      "type": "string",
+      "description": "The host of the link, as Raindrop gives it."
+    },
+    "copy_status": {
+      "type": "string",
+      "description": "The state of Raindrop's permanent copy of the page, such as ready, retry or failed."
+    },
+    "saved_at": {
+      "type": "datetime",
+      "description": "When the bookmark was saved in Raindrop."
+    },
+    "saved_by": {
+      "type": "string",
+      "description": "The name of the person who saved the bookmark, set only when another person saved it to a shared collection."
+    },
+    "in_trash": {
+      "type": "boolean",
+      "description": "Whether the bookmark is in Raindrop's Trash. A bookmark in Trash is archived in Marfa."
+    },
+    "raindrop_collection": {
+      "type": "string",
+      "description": "Raindrop's id for the collection the bookmark is in, or was in before Trash; absent in Unsorted. A restore in Marfa puts the bookmark back there."
+    },
+    "thumbnail": {
+      "type": "thumbnail",
+      "description": "A small preview of the bookmark's cover."
+    },
+    "original_values": {
+      "type": "object",
+      "description": "Values Raindrop sent that their field's kind refused, such as a malformed link, kept as sent by field name."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

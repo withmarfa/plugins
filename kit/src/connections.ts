@@ -463,16 +463,19 @@ export class Connections {
     edges: readonly Edge[],
     kind: ConnectionDefinition,
     known: ReadonlySet<string>,
+    placing = false,
   ): Promise<Map<string, string>> {
     // References, excerpts and notes about a row are shared with links people make themselves, even between
     // the connector's own types. Only its agreed or requested targets belong
-    // to this connector's reconciliation.
+    // to this connector's reconciliation, and, for a create the connection
+    // places, the edges it is made under.
     const ofType = edges.filter(
       (edge) =>
         edge.edge_type === kind.id &&
-        ((kind.id !== "references" &&
-          kind.id !== "excerpt-of" &&
-          kind.id !== "about") ||
+        (placing ||
+          (kind.id !== "references" &&
+            kind.id !== "excerpt-of" &&
+            kind.id !== "about") ||
           known.has(edge.to_id)),
     );
     const unknown = ofType
@@ -649,7 +652,14 @@ export class Connections {
       // The vendor holds none of a create's, whatever an earlier try agreed.
       const was = new Set(created ? [] : (agreedList ?? []));
       const now = new Set(
-        (await this.own(edges, kind, new Set(agreedList ?? []))).keys(),
+        (
+          await this.own(
+            edges,
+            kind,
+            new Set(agreedList ?? []),
+            created && this.mirrored(spec, type),
+          )
+        ).keys(),
       );
       const added = [...now].filter((target) => !was.has(target));
       const removed = [...was].filter((target) => !now.has(target));

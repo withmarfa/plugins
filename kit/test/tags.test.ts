@@ -368,3 +368,117 @@ it("takes a journaled remake's answer as the tags the vendor holds", async () =>
     removed: [],
   });
 });
+
+/** A bookmark made in Marfa with `tags`, and the vendor's entry for it once
+ *  made: the create's tags and favorite where `took`, then each tag change
+ *  applied to its own list. The vendor lists it from the next run, and its
+ *  create answers that entry where `answers`. */
+function madeInMarfa(
+  held: Vendor,
+  tags: string[],
+  { took = true, answers = false } = {},
+): { id: string; made: Entry & { tags: string[]; favorite: boolean } } {
+  const row = harness.server.insert(
+    undefined,
+    { title: "Made in Marfa" },
+    "test.entry",
+    "person",
+  );
+  harness.server.setTags(row.id, tags);
+  const made = {
+    source_id: "v-mine",
+    properties: { title: "Made in Marfa", vendor_id: "v-mine" },
+    tags: [] as string[],
+    favorite: false,
+  };
+  const before = held.answer;
+  held.vendorIdFor = (change) =>
+    change.kind === "created" ? "v-mine" : undefined;
+  held.answer = (change) => {
+    if (change.item.id !== row.id) return before?.(change);
+    if (change.kind === "created") {
+      if (took) {
+        made.tags = [...(change.tags?.added ?? [])];
+        made.favorite = change.favorite ?? false;
+      }
+      return answers ? structuredClone(made) : undefined;
+    }
+    if (change.tags !== undefined)
+      made.tags = [
+        ...made.tags.filter((tag) => !change.tags?.removed.includes(tag)),
+        ...change.tags.added.filter((tag) => !made.tags.includes(tag)),
+      ];
+    if (change.favorite !== undefined) made.favorite = change.favorite;
+    return undefined;
+  };
+  return { id: row.id, made };
+}
+
+it("creates a row made in Marfa with its tags and favorite, and both sides then hold them", async () => {
+  const held = bookmarks([], false);
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id, made } = madeInMarfa(held, ["keep", "favorite"]);
+
+  expect(await harness.twoWay(held)).toBe(0);
+  const create = held.changes.find((change) => change.kind === "created");
+  expect(create?.tags).toEqual({ added: ["keep"], removed: [] });
+  expect(create?.favorite).toBe(true);
+  // With no answer, the vendor holds what the create sent.
+  expect(harness.agreement(id)?.["tags"]).toMatchObject({
+    held: ["keep"],
+    favorite: true,
+  });
+
+  // The vendor's first entry for it holds what the create made.
+  held.entries = [...held.entries, made];
+  held.changes.length = 0;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(id)).toEqual(["favorite", "keep"]);
+  expect(made.tags).toEqual(["keep"]);
+  expect(made.favorite).toBe(true);
+  expect(tagChanges(held)).toEqual([]);
+});
+
+it("sends a created row's tags again where the create's answer shows the vendor did not take them", async () => {
+  const held = bookmarks([], false);
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id, made } = madeInMarfa(held, ["keep", "favorite"], {
+    took: false,
+    answers: true,
+  });
+
+  // The answer shows the tags missing, so the run sends them after the
+  // create.
+  expect(await harness.twoWay(held)).toBe(0);
+  const [change] = tagChanges(held).filter((one) => one.kind === "updated");
+  expect(change?.tags).toEqual({ added: ["keep"], removed: [] });
+  expect(change?.favorite).toBe(true);
+  expect(made.tags).toEqual(["keep"]);
+  expect(made.favorite).toBe(true);
+  expect(harness.agreement(id)?.["tags"]).toMatchObject({
+    held: ["keep"],
+    favorite: true,
+  });
+  held.entries = [...held.entries, made];
+  // Nothing is removed in Marfa.
+  expect(tagsOf(id)).toEqual(["favorite", "keep"]);
+
+  held.changes.length = 0;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held)).toEqual([]);
+});
+
+it("joins a row made in Marfa to tag syncing from the vendor's first entry for it", async () => {
+  const held = bookmarks([], false);
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id, made } = madeInMarfa(held, ["keep"]);
+  expect(await harness.twoWay(held)).toBe(0);
+
+  // A tag added on each side after the create reaches the other.
+  harness.server.setTags(id, ["keep", "mine"]);
+  made.tags = [...made.tags, "theirs"];
+  held.entries = [...held.entries, made];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(id)).toEqual(["keep", "mine", "theirs"]);
+  expect(made.tags.toSorted()).toEqual(["keep", "mine", "theirs"]);
+});
