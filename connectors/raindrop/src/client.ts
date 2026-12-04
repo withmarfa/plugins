@@ -1,30 +1,27 @@
 import { SettingsRefused } from "@withmarfa/connector";
 import type { Pacer } from "@withmarfa/connector/pacer";
 
-/** Raindrop's own collection ids: every bookmark but Trash, Unsorted, and Trash. */
+// Raindrop's own collection ids: 0 all but Trash, -1 Unsorted, -99 Trash.
 export const everything = 0;
 export const unsorted = -1;
 export const trash = -99;
 
-/** The most bookmarks Raindrop lists on one page. */
+// Raindrop lists at most 50 bookmarks a page.
 export const pageSize = 50;
 
 const timeoutMs = 30_000;
 
-/** Raindrop's answer, read where it matters; everything else is left as sent. */
 export interface RaindropUser {
   _id: number;
   fullName?: string;
-  /** Whether the account is Pro, which permanent copies need. */
+  // Permanent copies need a Pro account.
   pro?: boolean;
   groups?: { title?: string; collections?: number[] }[];
 }
 
 export interface RaindropStats {
-  /** Bookmarks in every collection but Trash. */
   all: number;
   trash: number;
-  /** When any bookmark last changed, as `/user/stats` gives it. */
   changed: string | null;
 }
 
@@ -39,7 +36,6 @@ export interface RaindropCollection {
   parent?: { $id?: number } | null;
   access?: { level?: number; draggable?: boolean };
   collaborators?: unknown;
-  /** How many bookmarks it holds, its nested collections' left out. */
   count?: number;
   created?: string;
   lastUpdate?: string;
@@ -77,14 +73,10 @@ export interface RaindropBookmark {
   highlights?: RaindropHighlight[];
 }
 
-/** Raindrop answered with a status that is neither success nor one the read
- *  can act on, gave an answer without the shape it promises, or did not
- *  answer at all. A status of `undefined` is a fault to try again. */
 export class RaindropFailed extends Error {
   constructor(
     readonly status: number | undefined,
     path: string,
-    /** Raindrop's own reason, where its answer gave one. */
     readonly reason?: string,
   ) {
     super(
@@ -97,15 +89,11 @@ export class RaindropFailed extends Error {
   }
 }
 
-/** How a write is sent: `durable` waits out a 429 through the kit's durable
- *  wait and sends it again; without it a 429 throws `Unreachable` with
- *  `requestNotApplied`, for a write kept in the outbound journal. */
+// Without `durable` a 429 throws `Unreachable` with `requestNotApplied`, for a write kept in the outbound journal.
 export interface WriteOptions {
   readonly durable?: boolean;
 }
 
-/** The address every request is made under: https, or http on this machine
- *  for a test, with no credentials, query or fragment, ending in a slash. */
 export function endpoint(value: string): string {
   let url: URL;
   try {
@@ -133,20 +121,13 @@ export interface ClientOptions {
   readonly base: string;
   readonly token: string;
   readonly signal: AbortSignal;
-  /** Every request to Raindrop goes through it: the budget, the count
-   *  Raindrop sends and the wait a 429 asks for. */
   readonly pacer: Pacer;
-  /** The kit's durable wait, which a pause awaits before the request goes. */
   readonly waitUntil: (retryAt: string) => Promise<void>;
 }
 
-/** What `/raindrop/{id}/file` answered: the bytes, a link to them elsewhere,
- *  or that there is no such file. */
 export type FileAnswer =
   { readonly bytes: Response } | { readonly link: string } | undefined;
 
-/** Raindrop's REST API. Every request goes through `send`, so pacing is
- *  in one place. */
 export class RaindropClient {
   private readonly base: string;
 
@@ -154,14 +135,8 @@ export class RaindropClient {
     this.base = endpoint(options.base);
   }
 
-  /**
-   * One request through the pacer, which sends a read, or a durable write,
-   * again after the wait a 429 names. A 401, or a 403 on the account, is
-   * the token refused, which stops the run as its settings do; a 403 on
-   * anything else is that one thing refused. `whole` limits the whole answer, body included, to the
-   * time; otherwise it limits the wait for the answer's headers only, for a
-   * body that is a file.
-   */
+  // A 401, or a 403 on the account, is the token refused, which stops the run; a 403 on anything else is that one thing refused.
+  // `whole` limits the whole answer, body included, to the time; otherwise only the wait for the answer's headers, for a body that is a file.
   private async send(
     url: URL,
     accept: string,
@@ -220,10 +195,6 @@ export class RaindropClient {
     return response;
   }
 
-  /**
-   * One GET for JSON. A 404 answers `undefined` where `missing` allows it;
-   * any other failure throws.
-   */
   async request(
     path: string,
     query: Readonly<Record<string, string>> = {},
@@ -237,8 +208,6 @@ export class RaindropClient {
     return this.answered(response, path, missing);
   }
 
-  /** Raindrop's JSON answer, or `undefined` for a 404 where `missing`
-   *  allows it; any other failure throws, with Raindrop's reason. */
   private async answered(
     response: Response,
     path: string,
@@ -268,10 +237,6 @@ export class RaindropClient {
     return body;
   }
 
-  /**
-   * One write. A 404 answers `undefined`, as Raindrop answers for a
-   * bookmark or collection it has not got; any other failure throws.
-   */
   async write(
     method: "POST" | "PUT" | "DELETE",
     path: string,
@@ -287,7 +252,6 @@ export class RaindropClient {
     return this.answered(response, path, true);
   }
 
-  /** Makes a bookmark, as `POST /raindrop` does, and answers it. */
   async createBookmark(
     body: Record<string, unknown>,
     options: WriteOptions = {},
@@ -298,7 +262,6 @@ export class RaindropClient {
     ) as unknown as RaindropBookmark;
   }
 
-  /** Changes a bookmark, or answers `undefined` where Raindrop has none. */
   async updateBookmark(
     id: string,
     body: Record<string, unknown>,
@@ -311,8 +274,7 @@ export class RaindropClient {
       : (itemOf(answer, path) as unknown as RaindropBookmark);
   }
 
-  /** Moves a bookmark to Trash, or deletes one already there for good;
-   *  `false` where Raindrop has none. */
+  // Moves a bookmark to Trash, or deletes one already there for good.
   async deleteBookmark(id: string): Promise<boolean> {
     const answer = await this.write(
       "DELETE",
@@ -321,8 +283,7 @@ export class RaindropClient {
     return answer !== undefined;
   }
 
-  /** Moves every bookmark in collection `from`, its nested collections'
-   *  left out, to collection `to`, and answers how many Raindrop moved. */
+  // Nested collections' bookmarks are left out.
   async moveAll(from: number, to: number): Promise<number> {
     if (!Number.isSafeInteger(from) || from <= 0) {
       throw new Error(`${String(from)} is not a collection of the account`);
@@ -335,7 +296,6 @@ export class RaindropClient {
     return typeof modified === "number" ? modified : 0;
   }
 
-  /** The ids of the bookmarks Raindrop holds under any of `urls`. */
   async exists(urls: readonly string[]): Promise<number[]> {
     const path = "import/url/exists";
     const url = new URL(path, this.base);
@@ -361,7 +321,6 @@ export class RaindropClient {
       : [];
   }
 
-  /** Makes a collection, as `POST /collection` does, and answers it. */
   async createCollection(
     body: Record<string, unknown>,
     options: WriteOptions = {},
@@ -372,7 +331,6 @@ export class RaindropClient {
     ) as unknown as RaindropCollection;
   }
 
-  /** Changes a collection, or answers `undefined` where Raindrop has none. */
   async updateCollection(
     id: string,
     body: Record<string, unknown>,
@@ -384,8 +342,7 @@ export class RaindropClient {
       : (itemOf(answer, path) as unknown as RaindropCollection);
   }
 
-  /** Deletes a collection and those nested in it; `false` where Raindrop
-   *  has none. */
+  // Deletes the collections nested in it too.
   async deleteCollection(id: string): Promise<boolean> {
     const answer = await this.write(
       "DELETE",
@@ -394,11 +351,7 @@ export class RaindropClient {
     return answer !== undefined;
   }
 
-  /**
-   * The signed address a bookmark's permanent copy is kept at, or
-   * `undefined` where Raindrop has no copy to give. The address is for the
-   * storage host: it is fetched without the token.
-   */
+  // The storage host's address is fetched without the token.
   async copyLink(id: string): Promise<string | undefined> {
     const path = `raindrop/${encodeURIComponent(id)}/cache`;
     const body = await this.request(path, { json: "1" }, true);
@@ -410,11 +363,7 @@ export class RaindropClient {
     return link;
   }
 
-  /**
-   * An uploaded file's bytes, from Raindrop with the token. The caller reads
-   * the body. A redirect is handed back as a link, for the caller to follow
-   * without the token.
-   */
+  // A redirect is handed back as a link, for the caller to follow without the token.
   async file(id: string): Promise<FileAnswer> {
     const path = `raindrop/${encodeURIComponent(id)}/file`;
     const url = new URL(path, this.base);
@@ -464,8 +413,7 @@ export class RaindropClient {
     };
   }
 
-  /** The top-level collections, then every collection, top-level ones
-   *  included: each listing alone has been seen to leave some out. */
+  // Each listing alone has been seen to leave some out.
   async collections(): Promise<RaindropCollection[]> {
     const roots = itemsOf(await this.request("collections"), "collections");
     const all = itemsOf(
@@ -481,7 +429,6 @@ export class RaindropClient {
     return [...byId.values()];
   }
 
-  /** One collection, or `undefined` where Raindrop says it has none. */
   async collection(id: string): Promise<RaindropCollection | undefined> {
     const path = `collection/${encodeURIComponent(id)}`;
     const body = await this.request(path, {}, true);
@@ -490,8 +437,6 @@ export class RaindropClient {
       : (found(body, path) as unknown as RaindropCollection);
   }
 
-  /** One page of the bookmarks in `space`, oldest first, or with `-lastUpdate`
-   *  the one changed last first. */
   async page(
     space: number,
     page: number,
@@ -511,7 +456,6 @@ export class RaindropClient {
       .map((item) => item as unknown as RaindropBookmark);
   }
 
-  /** One bookmark, or `undefined` where Raindrop says it has none. */
   async bookmark(id: string): Promise<RaindropBookmark | undefined> {
     const path = `raindrop/${encodeURIComponent(id)}`;
     const body = await this.request(path, {}, true);
@@ -525,8 +469,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The `item` an answer holds, which Raindrop shapes as the bookmark or
- *  collection asked about. */
 function itemOf(
   body: Record<string, unknown> | undefined,
   path: string,
@@ -538,8 +480,7 @@ function itemOf(
   return item;
 }
 
-/** The `item` a read answered, which only a 404 may leave out: an answer
- *  without one is a fault, never proof that the thing is gone. */
+// An answer without an item is a fault, never proof the thing is gone.
 function found(body: unknown, path: string): Record<string, unknown> {
   const item = isObject(body) ? body["item"] : undefined;
   if (!isObject(item) || typeof item["_id"] !== "number") {
@@ -548,8 +489,6 @@ function found(body: unknown, path: string): Record<string, unknown> {
   return item;
 }
 
-/** The `items` of a listing; an answer without the list is a fault, never
- *  an empty page. */
 function itemsOf(body: unknown, path: string): Record<string, unknown>[] {
   const items = isObject(body) ? body["items"] : undefined;
   if (!Array.isArray(items)) {
@@ -558,8 +497,7 @@ function itemsOf(body: unknown, path: string): Record<string, unknown>[] {
   return items.filter(isObject);
 }
 
-/** The one answer that proves Raindrop has not got a bookmark or collection:
- *  a 404 whose body is `{"result":false,"status":404}`. */
+// The one answer that proves Raindrop has not got it: a 404 whose body is `{"result":false,"status":404}`.
 function notFound(status: number, body: unknown): boolean {
   return (
     status === 404 &&

@@ -34,31 +34,18 @@ import { ProgressNotSaved } from "./held.js";
 import { mapReaderSource } from "./reader.js";
 import type { ReaderReader } from "./reader-client.js";
 
-/** At most this many pictures are fetched in one run. */
 export const maxPicturesPerRun = 100;
-/** A picture that would take the bytes saved in one run past this is left
- *  for the next run. */
 export const maxPictureBytesPerRun = 200 * 1024 * 1024;
-/** No picture is fetched once this long has passed since the run's first
- *  picture fetch. A fetch that has begun may take up to 30 seconds more. */
+// A fetch that has begun may take up to 30 seconds more.
 export const maxPicturePassMs = 10 * 60 * 1000;
-/** A picture whose fetch fails in a way that may pass is asked for this many
- *  times, a run at a time, before it is not kept. */
 export const maxPictureAttempts = 3;
-/** At most this many documents wait for picture work. */
 export const maxPictureJobs = 256;
-/** At most this many documents are read from Reader for pictures in one
- *  run. */
 export const maxPictureDocumentsPerRun = 25;
-/** At most this many refused pictures are remembered; the oldest go first. */
 export const maxPictureRefusals = 1024;
-/** A saved picture that lacks its connection is written again in at most
- *  this many runs in a row, then left. */
 export const maxPictureRepairs = 5;
 const stateKey = "pictures";
 
-/** One run's share of picture fetches. Its time starts at the first fetch,
- *  so a listing slowed by Reader's rate limit leaves pictures their time. */
+// Its time starts at the first fetch, so a listing slowed by Reader's rate limit leaves pictures their time.
 export class PictureBudget {
   fetched = 0;
   bytes = 0;
@@ -72,7 +59,6 @@ export class PictureBudget {
       ms: maxPicturePassMs,
     },
   ) {}
-  /** The limit this run has reached, if any. */
   reached(): string | undefined {
     if (this.limit !== undefined) return this.limit;
     if (this.fetched >= this.limits.pictures)
@@ -84,19 +70,13 @@ export class PictureBudget {
       this.limit = `${String(this.limits.ms / 60_000)} minutes`;
     return this.limit;
   }
-  /** Counts a fetch about to begin. */
   take(): void {
     this.started ??= this.now();
     this.fetched++;
   }
 }
 
-/**
- * Whether a refused picture may be fetched later: a failure of the transfer
- * or the upload, or an answer that asks a client to wait or try again (408,
- * 425, 429 and any 5xx). Any other status, such as a 404 or a 403, is the
- * host's answer about this picture.
- */
+// 408, 425, 429 and any 5xx ask a client to wait or retry; any other status is the host's answer about this picture.
 export function pictureMayPass(
   reason: PictureRefusal | "upload_failed",
   status?: number,
@@ -114,25 +94,17 @@ interface PictureJob {
   id: string;
   canonical: string;
   type: string;
-  /** Runs a fetch that may pass has failed in, by picture key. */
   attempts?: Record<string, number>;
-  /** Pictures were saved or repaired in an earlier run, and are listed as
-   *  kept only once Marfa shows them attached. */
+  // Listed as kept only once Marfa shows the pictures attached.
   saved?: true;
-  /** Runs in a row that failed, waited or repaired a connection. */
   failures?: number;
-  /** Not tried again before this time, in milliseconds. */
   due?: number;
 }
 interface PictureState {
-  /** Whether the picture kind was on in the last run that read this. */
   on: boolean;
   queue: PictureJob[];
-  /** Pictures given up on, by picture key, such as `svg` or
-   *  `bad_status:404`. Kept across documents, runs and manifest rewrites. */
   refused: Record<string, string>;
-  /** While documents kept before the kind was turned on are handed to the
-   *  queue: the last canonical key handed over. */
+  // The last canonical key handed to the queue while documents kept before the kind was on, or left when the queue was full, are gone over again.
   backfill?: string;
 }
 const pictureKeyOf = (address: string): string => digest(address).slice(0, 24);
@@ -183,8 +155,6 @@ function pictureState(state: Pick<CheckpointState, "get">): PictureState {
     throw invalid();
   return value as unknown as PictureState;
 }
-/** The saved picture state, or, when it cannot be read, an empty queue
- *  saved in its place, so that picture work starts again. */
 async function loadPictureState(
   state: CheckpointState,
   log: Pick<RunContext<SettingsDeclaration>["log"], "condition">,
@@ -214,7 +184,6 @@ async function savePictureState(
     throw new ProgressNotSaved("Reader picture progress", result.reason);
 }
 
-/** How Reader's content preservation lists pictures while the kind is on. */
 export function pictureListing(
   state: Pick<CheckpointState, "get">,
 ): PictureListing {
@@ -230,11 +199,6 @@ export function pictureListing(
   };
 }
 
-/**
- * Hands documents whose content changed to picture work. When the queue is
- * full, the documents kept in Marfa are gone over again from the start, so
- * none is missed.
- */
 export async function admitPictures(
   state: CheckpointState,
   jobs: readonly ContentJob[],
@@ -260,11 +224,7 @@ export async function admitPictures(
   if (changed) await savePictureState(state, saved);
 }
 
-/**
- * Records that the picture kind is off, so that turning it on again goes over
- * the documents kept meanwhile. Writes nothing where picture work never
- * ran, and clears progress that cannot be read.
- */
+// Records the kind as off, so turning it on again goes over the documents kept meanwhile.
 export async function pausePictures(state: CheckpointState): Promise<void> {
   if (state.get(stateKey) === undefined) return;
   let saved: PictureState;
@@ -285,21 +245,12 @@ type PictureContext = Pick<
 > &
   Pick<RunContext<SettingsDeclaration>, "held">;
 
-/**
- * One run of Reader's picture work, outside the content queue: hands
- * documents kept before the kind was on to the queue, then for each document
- * whose content is accounted for, saves its pictures within the run's
- * limits, repairs a saved picture that lacks its connection, and once every
- * picture is settled and attached, writes the manifest again at the
- * revision it is at.
- */
 export async function drainPictures(
   context: PictureContext,
   client: ReaderReader,
   state: CheckpointState,
   options: {
     account: string;
-    /** The content queue, whose documents wait for their content first. */
     contentState: Pick<CheckpointState, "get">;
     now?: () => number;
     fetch?: typeof fetchPicture;
@@ -382,7 +333,6 @@ export async function drainPictures(
     );
 }
 
-/** The job, tried again later, as the content queue does. */
 function backedOff(job: PictureJob, now: () => number): PictureJob {
   const failures = (job.failures ?? 0) + 1;
   return { ...job, failures, due: now() + retryDelay(failures) };
@@ -470,7 +420,6 @@ async function picturesOf(
   if (repairing)
     next = backedOff({ ...next, failures: job.failures ?? 0 }, options.now);
   for (const [key, row] of repairing ? held.unattached : []) {
-    // The row as it is, written again with its connection.
     const repair = entry(job, key, "picture", revision);
     repair.properties = Object.fromEntries(
       readerPictureFields
@@ -556,8 +505,7 @@ async function picturesOf(
   return { job: undefined, read: true, left: 0 };
 }
 
-/** Writes the manifest again at its revision, only while it is still the
- *  accounted manifest of that revision and only when its bytes change. */
+// Only while it is still the accounted manifest of that revision, and only when its bytes change.
 async function rewrite(
   context: PictureContext,
   job: PictureJob,

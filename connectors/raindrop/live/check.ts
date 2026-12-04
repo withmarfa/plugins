@@ -27,8 +27,7 @@ const realApi = "https://api.raindrop.io/rest/v1/";
 const args = new Set(process.argv.slice(2));
 const selfTest = args.has("--self-test");
 const cleanOnly = args.has("--clean");
-// Outside the temporary folder, which a supervisor such as heavy-run may
-// delete when the run ends, taking the list clean-up needs.
+// Outside the temporary folder, which a supervisor such as heavy-run may delete when the run ends, taking the list clean-up needs.
 const madeFile = join(
   homedir(),
   ".cache",
@@ -57,7 +56,6 @@ for (const arg of args) {
   }
 }
 
-/** Every value printed passes through here, so the token never shows. */
 const secrets: string[] = [];
 function redact(text: string): string {
   let out = text;
@@ -87,8 +85,6 @@ process.on("SIGINT", () => {
 let failures = 0;
 let numbered = 0;
 
-/** One numbered statement: `ok` with its evidence, or `FAIL` with why. It
- *  never throws, so a failure leaves the rest of the check to run. */
 async function statement(
   text: string,
   observe: () => Promise<string>,
@@ -146,8 +142,6 @@ interface Answer {
   body: unknown;
 }
 
-/** The check's own requests to Raindrop, which go through the fence like the
- *  connector's and are marked as the check's. */
 class Raindrop {
   private readonly fence: Fence;
   private readonly placeholder: string;
@@ -212,8 +206,6 @@ class Raindrop {
     return answer.body;
   }
 
-  /** Every bookmark in a collection, page by page, or, with `pages`, the
-   *  first pages of them. */
   async all(
     space: number,
     options: { search?: string; sort?: string; pages?: number } = {},
@@ -239,8 +231,7 @@ class Raindrop {
     return found;
   }
 
-  /** The bookmarks changed last in a collection, newest first: Raindrop's
-   *  search lags new bookmarks by minutes, a listing does not. */
+  // Listed rather than searched.
   recent(space: number, pages: number): Promise<Bookmark[]> {
     return this.all(space, { sort: "-lastUpdate", pages });
   }
@@ -265,7 +256,6 @@ class Raindrop {
     return [...byId.values()];
   }
 
-  /** Tag names, or `undefined` where the API has no tag listing. */
   async tags(): Promise<string[] | undefined> {
     const answer = await this.send("GET", "tags");
     if (answer.status === 404) return undefined;
@@ -302,8 +292,7 @@ class Raindrop {
   }
 }
 
-/** Sends a request with its path exactly as written, which `fetch` would
- *  resolve first, and answers its status. */
+// The path is sent exactly as written, which `fetch` would resolve first.
 function sendAsWritten(
   base: string,
   method: string,
@@ -341,16 +330,9 @@ function sendAsWritten(
 const ours = (one: Bookmark): boolean =>
   one.tags.some((name) => name.toLowerCase().startsWith(tag));
 
-/** How many pages, newest first, are listed where the check looks for what
- *  it made: its own collections, Unsorted and Trash, where the fence lets it
- *  put bookmarks. */
 const recentPages = 10;
 
-/**
- * The bookmarks carrying the check's tag, and the collections named for it,
- * found by listing, not by search: Raindrop's search can miss a bookmark made
- * minutes before. Search adds what it finds.
- */
+// Found by listing, not by search.
 async function findOurs(
   raindrop: Raindrop,
   known: readonly number[],
@@ -380,23 +362,13 @@ async function findOurs(
   };
 }
 
-/**
- * Deletes everything the check made, whatever happened before: each bookmark
- * moved to Trash and deleted again until Raindrop answers 404, each
- * collection deleted, Trash listed for anything left, and the tags read.
- * The made-ids file is cleared only once all of it is proved gone.
- */
 async function cleanUp(
   raindrop: Raindrop,
   fence: Fence,
   made: Made,
   prefix: string,
 ): Promise<void> {
-  // The check refuses to start while anything carries its tag, so a bookmark
-  // that does, under its own address, can only be one it made and lost the id
-  // of; a collection named as it names its own likewise.
-  // The fence's first read of the account, when it took one, rules out
-  // anything that was there before.
+  // The check refuses to start while anything carries its tag, so one that does can only be one it made and lost the id of.
   const adopt = async (): Promise<number> => {
     let adopted = 0;
     const found = await findOurs(raindrop, [...made.collections]);
@@ -569,8 +541,6 @@ async function cleanUp(
     );
 }
 
-/** The library the self-test starts the stand-in with: what the check must
- *  never change. */
 function seed(stub: Stub): {
   reading: number;
   seeded: number;
@@ -626,7 +596,6 @@ async function marfaClient(): Promise<{
 }
 
 async function main(): Promise<number> {
-  // What a stopped self-test made went with its stand-in.
   if (selfTest) rmSync(madeFile, { force: true });
   const made = new Made(madeFile);
   let stub: Stub | undefined;
@@ -668,9 +637,6 @@ async function main(): Promise<number> {
   }
 }
 
-/** What already carries the check's tag or is named for it. Search finds a
- *  bookmark tagged long ago; the ones changed last, listed, find one tagged
- *  in the last minutes, which search can miss. */
 async function alreadyTagged(
   raindrop: Raindrop,
 ): Promise<{ tagged: Set<number>; named: Collection[] }> {
@@ -719,7 +685,6 @@ async function check(
   const seeded = stub === undefined ? undefined : seed(stub);
   const untouched = seeded?.library();
   await fence.inventory();
-  // A bookmark the self-test makes as the check would and loses the id of.
   let lost: number | undefined;
   const { ProofServer } = await load<ProofServerModule>(
     "scripts/dist/proof/server.js",
@@ -780,8 +745,6 @@ async function check(
     const pause = (seconds: number): Promise<void> =>
       sleep(selfTest ? 200 : seconds * 1000);
 
-    /** One `--once` run of the real connector, its settings set first. A
-     *  run that finds the hold of one stopped before waits it out. */
     const run = async (
       more: Record<string, unknown> = {},
     ): Promise<{ code: number; output: string }> => {
@@ -820,7 +783,6 @@ async function check(
     };
     const tail = (output: string): string =>
       output.trim().split("\n").slice(-6).join(" | ");
-    /** Runs until `settled` answers its evidence, a few runs at most. */
     const runsUntil = async (
       settled: () => Promise<string | undefined>,
       more: Record<string, unknown> = {},
@@ -899,7 +861,6 @@ async function check(
       `Live check of the Raindrop connector${selfTest ? ", self-test against the stand-in" : ""}, run ${runId}. Made ids are kept in ${made.file}.`,
     );
 
-    // 1. The first import, read only.
     const importStart = fence.entries.length;
     await statement(
       "a first import with raindrop_read_only on brings in every bookmark, Trash included, as /user/stats and the listings count them",
@@ -989,7 +950,6 @@ async function check(
           );
     });
 
-    // 2. Both ways, on what the check makes.
     const top = await raindrop.makeCollection(name("collection"));
     const child = await raindrop.makeCollection(name("nested"), top._id);
     const bin = await raindrop.makeCollection(name("binned in Marfa"));
@@ -1064,7 +1024,6 @@ async function check(
         }),
     );
 
-    // Made in Marfa.
     const topRow = await rowOf("collection", top._id);
     const childRow = await rowOf("collection", child._id);
     let mRow: Item | undefined;

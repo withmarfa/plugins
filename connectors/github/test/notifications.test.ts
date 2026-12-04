@@ -114,7 +114,7 @@ function saved(): Saved {
   if (state?.notifications === undefined) throw new Error("No saved progress");
   return state.notifications;
 }
-/** Moves the saved moments back, as time passing would. */
+// Moves the saved moments back, as time passing would.
 function age(seconds: number, field: "polled" | "checked"): void {
   const progress = saved();
   progress[field] = new Date(
@@ -232,8 +232,7 @@ describe("notifications", () => {
       number: issue.number,
     });
     const onlyIssues = await counted();
-    // The witness: each thread of another kind makes the listing read that
-    // kind's rows, and only that kind's.
+    // The witness: each thread of another kind makes the listing read only that kind's rows.
     github.notifications.add(repo, {
       type: "PullRequest",
       title: pr.title,
@@ -500,7 +499,6 @@ describe("notifications", () => {
           "notifications",
         );
       expect(JSON.stringify(conditions())).not.toContain(token);
-      // The other kinds went on, and the thread already held was kept.
       expect(row(issue.node).properties["title"]).toBe("Renamed on GitHub");
       expect(
         marfa.rows.filter((one) => one.type === "github.issue"),
@@ -580,14 +578,12 @@ describe("notifications", () => {
     expect(held().map((one) => one.properties["github_id"])).toEqual([
       inside.id,
     ]);
-    // Nothing changed on GitHub, yet the wider setting reads what it left out.
     await ok({ github_repositories: "someone/*, stranger/public" });
     expect(
       held()
         .map((one) => one.properties["github_id"])
         .sort(),
     ).toEqual([inside.id, outside.id, elsewhere.id].sort());
-    // Narrowed again, what was read is left as it is, not archived.
     await ok({ github_repositories: "someone/tracker" });
     expect(held().every((one) => one.state === "active")).toBe(true);
     expect(held()).toHaveLength(3);
@@ -647,7 +643,6 @@ describe("notifications", () => {
     expect(row(gone.id).state).toBe("archived");
     expect(row(kept.id).state).toBe("active");
     expect(saved().missing).toEqual([]);
-    // It comes back as the same row when GitHub lists it again.
     github.notifications.threads.push(gone);
     github.notifications.change(gone, { unread: true });
     await ok();
@@ -711,7 +706,6 @@ describe("notifications", () => {
     expect(row(moved.id).state).toBe("active");
     expect(row(moved.id).properties["unread"]).toBe(true);
     expect(saved().missing).toEqual([moved.id]);
-    // The next listing is whole and finds it: it is no longer missing.
     await ok();
     expect(row(moved.id).state).toBe("active");
     expect(row(moved.id).properties["unread"]).toBe(false);

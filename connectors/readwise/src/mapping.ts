@@ -9,7 +9,6 @@ export const sourceKinds = kindsOf(sourceType, {
   published_at: "datetime",
 });
 export const highlightKinds = kindsOf(highlightType);
-/** The title a source carries in the export, when it has one. */
 export function sourceTitle(source: Source): string | undefined {
   return source.title?.trim()
     ? source.title

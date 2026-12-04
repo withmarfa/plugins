@@ -382,7 +382,6 @@ describe("--look-every", () => {
 describe("--look-every, for a connector whose carry-back depends on a setting", () => {
   const args = ["--every", "15m", "--look-every", "30s"];
 
-  /** The two-way connector, carrying back only where `carry` is on. */
   function carryingOn(setting: Setting, carried: (value: unknown) => boolean) {
     return (values: Record<string, unknown>) => ({
       ...twoWayConnector(vendor([])),

@@ -37,8 +37,7 @@ export type Context = Pick<
   RunContext<SettingsDeclaration>,
   "known" | "signal" | "log"
 > & {
-  /** Without it, no picture is proven attached to its document, so none is
-   *  listed as kept. */
+  // Without it, no picture is proven attached to its document, so none is listed as kept.
   linked?: RunContext<SettingsDeclaration>["linked"];
   inspect(
     type: string,
@@ -51,8 +50,6 @@ export type Context = Pick<
     name: string,
   ): Pick<ScopedRunContext<SettingsDeclaration>, "upsert" | "state">;
 };
-/** How long work that failed `attempts` runs in a row waits before it is
- *  tried again: doubling from two minutes, at most a day. */
 export const retryDelay = (attempts: number): number =>
   Math.min(24 * 60 * 60_000, 60_000 * 2 ** Math.min(attempts, 10));
 
@@ -107,12 +104,6 @@ export function isAccountedContent(
     typeof manifest.properties["blob_ref"] === "string"
   );
 }
-/**
- * Writes one file or picture and checkpoints it. A row is written under the
- * type it is held in, which a repair of an earlier release's picture, held as
- * a file, passes as `type`; a new picture is a kind of its own, which a
- * mapping may turn off.
- */
 export async function commit(
   context: Pick<Context, "forScope">,
   file: Entry,
@@ -135,11 +126,8 @@ export async function commit(
       `Reader content write was not acknowledged: ${result.reason}`,
     );
 }
-/** What Marfa holds of a plan's files, whoever wrote them. */
 export interface FileEvidence {
-  /** Rows by canonical key. */
   rows: Map<string, Item>;
-  /** Canonical keys this connector holds an agreement for. */
   agreed: Set<string>;
   purged: Set<string>;
 }
@@ -158,8 +146,7 @@ export async function fileEvidence(
   };
   for (let offset = 0; offset < files.length; offset += 100) {
     const keys = files.slice(offset, offset + 100).map((file) => file.sourceId);
-    // A picture kind that is off is not read. The files hold any picture an
-    // earlier release saved as one, and the pictures any it saves now.
+    // The files hold pictures saved as files before the kind existed; a kind that is off is not read.
     const types = options.pictures
       ? [readerFileType.id, readerPictureType.id]
       : [readerFileType.id];
@@ -178,7 +165,6 @@ export async function fileEvidence(
   }
   return found;
 }
-/** Whether a file row holds the bytes of the planned file. */
 export function holds(row: Item | undefined, file: ContentFile): boolean {
   return (
     typeof row?.properties["blob_ref"] === "string" &&
@@ -186,15 +172,9 @@ export function holds(row: Item | undefined, file: ContentFile): boolean {
   );
 }
 
-/** What Marfa holds of a document's pictures. */
 export interface HeldPictures {
-  /** Active, with their bytes and address, and attached to the document. */
   kept: Set<string>;
-  /** Active, with their bytes and address, and not attached to the
-   *  document, as a run that stopped before its connections were written
-   *  leaves one. */
   unattached: Map<string, Item>;
-  /** Purged, trashed, revoked or archived in Marfa. */
   removed: Set<string>;
 }
 export async function heldPictures(
@@ -241,19 +221,9 @@ export async function heldPictures(
   return held;
 }
 
-/** How a connector that saves pictures lists those of a document. */
 export interface PictureListing {
-  /** The reason a picture was given up on, such as `svg` or
-   *  `bad_status:404`. */
   refused: (address: string) => string | undefined;
 }
-/**
- * Sets the status of each picture resource from what Marfa holds: kept when
- * held and attached, not kept when removed in Marfa or refused, and
- * otherwise not kept as a third party's. With `fetching`, a picture past the
- * limit for one document is listed as over it. Answers the pictures that
- * are still to fetch, in order.
- */
 export function listPictures(
   plan: ContentPlan,
   held: HeldPictures,
@@ -393,8 +363,7 @@ async function preserve(
     sourceId: parent.source_id ?? job.canonical,
     properties: enrichment,
   });
-  // Each picture address is looked for whatever the setting, so that a
-  // manifest either connector writes lists a picture Marfa holds as kept.
+  // Each picture address is looked for whatever the setting, so a manifest either connector writes lists a picture Marfa holds as kept.
   const whole = contentPlan(job.canonical, row, mapped.textFiles, {
     pictures: true,
   });
@@ -403,8 +372,7 @@ async function preserve(
     agreements: true,
     pictures: fetching,
   });
-  // With nothing held and nothing to fetch, the plan is the one made
-  // without pictures, so the manifest is as it was before pictures.
+  // With nothing held and nothing to fetch, the plan is the one made without pictures, so the manifest does not change.
   const plan =
     fetching ||
     whole.files.some(
@@ -577,7 +545,6 @@ async function preserve(
   await commit(context, value);
   return { complete, progressed: progressed && !failed };
 }
-/** Queue acknowledgement is independent of metadata and of each resource's checkpoint. */
 export async function drainContent(
   context: Context,
   client: ReaderReader,

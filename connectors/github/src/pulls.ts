@@ -37,20 +37,10 @@ function fields(rollup: boolean): string {
 `;
 }
 
-/** The condition for a token that cannot read check results. */
 export const checksUnreadable = "checks-unreadable";
 
-/**
- * Whether a run's pull request reads may ask a token for check results. A
- * fine-grained personal token has no Checks permission, and an installation
- * can refuse it too. GitHub then answers every pull request but nulls each
- * one's rollup, with a FORBIDDEN error at that path. Such an answer is used
- * as it is, with those pull requests' `checks` unknown (`undefined`), never
- * empty, and that token is not asked for the rollup again in the run, while
- * other tokens still are. The condition is named once per run. Any other
- * error, including a FORBIDDEN on a pull request or a repository itself,
- * still fails the read.
- */
+// A fine-grained personal token has no Checks permission and an installation can refuse it: GitHub then nulls each pull request's rollup with FORBIDDEN at that path.
+// That answer is used with `checks` unknown, never empty.
 export class Rollup {
   private readonly refused = new WeakSet<Client>();
   private anyRefused = false;
@@ -60,8 +50,6 @@ export class Rollup {
     private readonly log: { condition(key: string, message: string): void },
   ) {}
 
-  /** Whether a read asked for the rollup and no token was refused it, which
-   *  clears the condition. */
   get answered(): boolean {
     return this.asked && !this.anyRefused;
   }
@@ -98,11 +86,7 @@ export class Rollup {
   }
 }
 
-/** The paths of the rollups GitHub refused, when every error it gave is a
- *  pull request that is gone (NOT_FOUND) or a refusal (FORBIDDEN) whose path
- *  reaches into a pull request's `commits`, and it still sent data; otherwise
- *  undefined. A refusal of a pull request or a repository itself is never
- *  taken for a refusal of its checks. */
+// A refusal of a pull request or a repository itself is never taken for a refusal of its checks.
 function rollupRefusals(error: unknown): (string | number)[][] | undefined {
   if (!(error instanceof GraphqlResponseError)) return undefined;
   if (error.data === null || typeof error.data !== "object") return undefined;
@@ -118,8 +102,6 @@ function rollupRefusals(error: unknown): (string | number)[][] | undefined {
   return refusals;
 }
 
-/** Drops `commits` from the pull request at `path`, so its checks read as
- *  unknown rather than as a commit with no checks. */
 function unknownChecks(data: unknown, path: (string | number)[]): void {
   let node: unknown = data;
   for (const step of path) {
@@ -235,8 +217,6 @@ function checkOf(one: Context): CheckRun | undefined {
   }
   return undefined;
 }
-/** Every check on the rollup: the first page came with the pull request, and
- *  the rest are read by the rollup's id. */
 async function checkRunsOf(
   octokit: Client,
   rollup: { id: string; contexts: Page<Context> },
@@ -333,9 +313,7 @@ async function mapped(octokit: Client, node: GraphPR): Promise<PullRequest> {
     closingIssues: [...closing.values()],
   };
 }
-/** The pull requests with the check summary their rows hold wherever GitHub
- *  refused it this run, since a write without the field would clear it and
- *  unknown is not none. A pull request with no row yet has none. */
+// Unknown is not none: a write without the field would clear it.
 export async function withStoredChecks(
   context: Pick<RunContext<SettingsDeclaration>, "inspect">,
   prs: readonly PullRequest[],
@@ -357,9 +335,7 @@ export async function withStoredChecks(
   }));
 }
 
-/** The checks of each pull request, written to the `check_runs` table of its
- *  item, which must be written first. A pull request whose checks GitHub
- *  refused this run is left as it was, since unknown is not none. */
+// The item must be written first.
 export async function syncChecks(
   context: Pick<RunContext<SettingsDeclaration>, "tables">,
   prs: readonly PullRequest[],

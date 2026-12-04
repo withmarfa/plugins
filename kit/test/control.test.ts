@@ -15,7 +15,7 @@ const minute = 60_000;
 const entry = { source_id: "a:1", properties: { title: "One" } };
 const asked = "2026-09-25T08:59:00.000Z";
 
-/** Waits until a condition holds, letting the connector's own work go on. */
+// Waits until a condition holds, letting the connector's own work go on.
 async function until(done: () => boolean): Promise<void> {
   for (let tries = 0; tries < 2000 && !done(); tries += 1)
     await new Promise((resolve) => setTimeout(resolve, 5));

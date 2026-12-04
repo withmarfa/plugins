@@ -1,19 +1,17 @@
 import type { Entry } from "./define.js";
 import { cleaned, fingerprint, instant } from "./values.js";
 
-/** The key under which `waiting` holds when a state change began. */
 export const stateKey = "@state";
 
-/** A row's own time, beside its properties; no property starts with `@`. */
+// A row's own time, beside its properties; no property starts with `@`.
 export const occurredKey = "@occurred_at";
 
-/** Where an entry names the fields it could not give a value for, such as
- *  a template that failed: the row keeps what it holds there. */
+// Where an entry names the fields it could not give a value for, such as a
+// template that failed: the row keeps what it holds there.
 export const unwrittenKey = "@unwritten";
 
-/** Where the connector's view of a row names the fields it could not read
- *  back, such as a status word whose group the kind lacks: they count as
- *  unchanged in Marfa, so nothing is carried back for them. */
+// Where the connector's view names the fields it could not read back, such as a
+// status word whose group the kind lacks: they count as unchanged in Marfa.
 export const unreadKey = "@unread";
 
 function named(
@@ -30,52 +28,42 @@ function named(
 
 export type AgreedState = "active" | "archived" | "trashed";
 
-/** The paired status field's three literals. Marks are not a baseline. */
 export interface PairedStatus {
-  /** Omitted until the original vendor word is known; null is an observed clear. */
+  // Omitted until the original vendor word is known; null is an observed clear.
   vendor?: string | null;
-  /** Exact word carried since the last confirming observation, including a clear. */
   sent?: string | null;
-  /** The literal on the physical row. */
   row: string | null;
-  /** The type that row was on when `row` was recorded. */
   type: string;
-  /** The literal last agreed, distinct from an outstanding choice. */
   base?: string | null;
-  /** A literal a person chose and that has not been sent. Omitted when none is proven. */
   choice?: string | null;
 }
 
-/** What the two sides last held for one row, apart since they can rightly
- *  differ: a read-only field edited, or a value the vendor normalizes. */
 export interface Agreement {
   vendor: Record<string, string>;
   marfa: Record<string, string>;
   state: AgreedState;
   stateBy?: "vendor" | "cascade";
-  /** When that happened, so a replayed frame from before it cannot undo it. */
+  // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
   link?: string;
   changedAt?: string;
   waiting?: Record<string, string>;
   attempted?: string;
-  /** The link `setLink` is about to write onto the row, kept before the
-   *  write is sent, so a later run can tell it from one a person typed. */
+  // The link `setLink` is about to write, kept before the write is sent, so a
+  // later run can tell it from one a person typed.
   linking?: string;
-  /** When the create that made and linked the row was first sent, until a
-   *  change is carried: its fields were never agreed. */
+  // When the create that made and linked the row was first sent, until a change
+  // is carried: its fields were never agreed.
   made?: string;
   connections?: Record<string, string[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
-  /** The change the vendor refused, as a mark of what it sent, and why,
-   *  where the reason fits. */
   refused?: { change: string; reason?: string };
-  /** The paired status field, once a run has observed it. An agreement
-   *  without one holds only projected marks and is not a status baseline. */
+  // An agreement without one holds only projected marks and is not a status
+  // baseline.
   paired?: PairedStatus;
-  /** The status part of an inbound update sent against an exact row
-   * version. Apply it only if that connector key wrote the successor. */
+  // The status part of an inbound update sent against an exact row version.
+  // Apply it only if that connector key wrote the successor.
   statusWrite?: {
     version: number;
     key: string;
@@ -85,27 +73,19 @@ export interface Agreement {
     vendorMark: string;
     localMark: string;
   };
-  /** The row's tags and favorite as both sides last agreed them. */
   tags?: AgreedTags;
 }
 
-/** The tags of a row both sides hold, under the mapping, and its version,
- *  that `epoch` marks. */
 export interface AgreedTags {
   epoch: string;
-  /** The tags, while the agreement holds them whole; `marks` otherwise. */
   held?: string[];
   marks?: string[];
   favorite?: boolean;
-  /** Marks of changes the vendor did not take, not sent again while they
-   *  stand. */
   untaken?: string[];
-  /** A mark of the tags `original_values` holds as the row was last
-   *  settled, the vendor's tags Marfa left out; absent for none. */
+  // A mark of the tags `original_values` holds as the row was last settled;
+  // absent for none.
   left?: string;
-  /** What the vendor last said it holds, kept until both sides hold it. */
   seen?: { tags?: string[]; favorite?: boolean };
-  /** Work on the row's tags waits for a later run. */
   due?: true;
 }
 
@@ -138,7 +118,7 @@ export function sideOf(
   return side;
 }
 
-/** Not naming a time loses, and a tie counts as not later. */
+// Not naming a time loses, and a tie counts as not later.
 export function laterThan(
   candidate: string | undefined,
   other: string | undefined,
@@ -194,7 +174,7 @@ export interface Row {
   readonly state?: string | undefined;
 }
 
-/** Revoked counts as trashed. */
+// Revoked counts as trashed.
 export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
 }
@@ -202,15 +182,11 @@ export function agreedState(state: string): AgreedState {
 export interface MergeInput {
   readonly fields: readonly string[];
   readonly readOnly: (field: string) => boolean;
-  /** Fields whose stored value the connector cannot read: the vendor's value
-   *  replaces it even where neither side changed since the agreement. */
   readonly unreadable?: (field: string) => boolean;
   readonly observe?: (field: string) => boolean;
   readonly retired?: readonly string[];
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
-  /** The row's state and the values changed in Marfa since the agreement
-   *  are agreed as they stand, as a first agreement's hold keeps them. */
   readonly adopt?: boolean;
   readonly agreement: Agreement | undefined;
   readonly row: Row;

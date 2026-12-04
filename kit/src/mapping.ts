@@ -21,15 +21,11 @@ export type FieldSource = components["schemas"]["ConnectorMappingField"];
 export type PreviewResult = components["schemas"]["ConnectorPreviewResult"];
 type StatusWord = components["schemas"]["StatusValue"];
 
-/** A type's status field and every word it takes, inherited first. */
 export interface StatusField {
   readonly field: string;
   readonly words: readonly Pick<StatusWord, "value" | "group">[];
 }
 
-/** A registered type as a write meets it: every field it holds, its own and
- *  those it inherits, its link field, and the types above it, nearest
- *  first. */
 export interface ResolvedType {
   readonly id: string;
   readonly fields: ReadonlySet<string>;
@@ -37,59 +33,37 @@ export interface ResolvedType {
   readonly link: string | undefined;
   readonly above: readonly string[];
   readonly status?: StatusField | undefined;
-  /** The field the type shows as an item's title, nearest type first. */
   readonly titleField?: string | undefined;
 }
 
-/** What one kind does in a run, as the owner's mapping and the instance's
- *  types allow. */
 export interface KindPlan {
-  /** The kind's name in the plugin's manifest; a kind without one takes its
-   *  default. */
   readonly name: string | undefined;
-  /** The kind's own type, by which the connector names its rows. */
   readonly own: string;
-  /** The type its rows are written as. */
   readonly target: string;
-  /** Why the kind writes, reads and carries nothing this run. */
   readonly off: string | undefined;
-  /** The kind's fields the target type does not declare, left out. */
   readonly omitted: readonly string[];
-  /** The kind's tables the target type does not declare, left out. */
   readonly omittedTables: readonly string[];
-  /** Where the target's link field is not the kind's, the kind's link
-   *  field, which its rows still hold as a property: the server finds no
-   *  row by it, so the kit finds rows by their natural key. */
+  // Where the target's link field is not the kind's, the kind's link field is
+  // still held as a property: the server finds no row by it, so the kit finds
+  // rows by their natural key.
   readonly heldLink: string | undefined;
-  /** The connections from the kind's rows whose edge type no longer takes
-   *  one end, by the mapping. */
   readonly unfit: ReadonlySet<string>;
-  /** How the kind's fields land on the target's, where they do not land
-   *  one for one by name. */
   readonly fields?: FieldMap | undefined;
   readonly ownStatus?: StatusField | undefined;
-  /** The owner's mapping of the kind as the server answered it, which
-   *  carries its choice of tags and favorite. */
   readonly mapped?: KindMapping | undefined;
 }
 
-/** The mapping a run applies, with what each kind does by it. */
 export interface Plan {
   readonly version: number;
   readonly kinds: ReadonlyMap<string, KindPlan>;
   readonly map: TypeMap;
-  /** What the run raises for the mapping, by condition key. */
   readonly conditions: ReadonlyMap<string, string>;
 }
 
-/** The mapping that holds where none was saved: every kind on, on its own
- *  type, at the feed. */
 export function defaultMapping(): Mapping {
   return { version: 0, kinds: {}, rewrites: [] };
 }
 
-/** Whether a value read from the kit's state is a mapping the server
- *  answered. */
 export function isMapping(value: unknown): value is Mapping {
   if (typeof value !== "object" || value === null) return false;
   const held = value as Record<string, unknown>;
@@ -102,14 +76,11 @@ export function isMapping(value: unknown): value is Mapping {
   );
 }
 
-/** The prefix under which the connector's view of a row holds a target
- *  field no field of the kind's own type stands for: a fixed or templated
- *  value, or one the owner or another app wrote. The kit never sends it as
- *  named; it writes the field back as it was read. */
+// Holds a target field no field of the kind's own type stands for: a fixed or
+// templated value, or one the owner or another app wrote. The kit never sends
+// it as named; it writes the field back as it was read.
 export const targetPrefix = "@target.";
 
-/** The field a condition names. The view holds one the mapping fills under
- *  `targetPrefix`. */
 export function namedField(field: string): string {
   return field.startsWith(targetPrefix)
     ? field.slice(targetPrefix.length)
@@ -118,51 +89,34 @@ export function namedField(field: string): string {
 
 type MadeValue = Exclude<FieldSource, { from: string }>;
 
-/** What one write of a kind's entry raises, by condition key. */
 export type FieldFaults = Map<string, string>;
 
 interface FieldMapInput {
-  /** The kind's name, or its own type where it has none. */
   readonly label: string;
   readonly own: string;
   readonly target: string;
-  /** The fields the connector declares for the kind. */
   readonly kindFields: readonly string[];
   readonly fields: Readonly<Record<string, FieldSource>>;
   readonly overrides: Readonly<Record<string, string>>;
   readonly ownStatus: StatusField | undefined;
   readonly targetStatus: StatusField | undefined;
-  /** The kind's link field, written under its own name, where the target
-   *  names no link field of its own. */
   readonly heldLink: string | undefined;
 }
 
-/**
- * How one kind's fields land on its target type's, by the owner's mapping,
- * and back. The kit names a row's fields by the kind's own type throughout;
- * this translates them at the door to Marfa.
- *
- * A target field `{from}` a field of the kind's own type is written from it,
- * and a change made to it in Marfa is carried back to that field. A field
- * `{fixed}` or `{template}` is written from the mapping alone and never
- * carried back: the connector's view holds it under `targetPrefix` as a
- * field the vendor mirrors, so a change made to it in Marfa is put back. A
- * status word lands on the target's word of the same group.
- */
+// Translates a kind's fields to its target type's by the owner's mapping, and
+// back; the kit names a row's fields by the kind's own type throughout. A
+// `{fixed}` or `{template}` field is written from the mapping alone, never
+// carried back: the view holds it under `targetPrefix`, so a change in Marfa is
+// put back.
 export class FieldMap {
   readonly label: string;
   readonly own: string;
   readonly target: string;
-  /** The kind's fields written to the target, in the kind's order. */
   readonly carried: readonly string[];
-  /** The kind's fields no target field is filled from: left out. */
   readonly omitted: readonly string[];
-  /** The view's names of the fields the mapping alone fills. */
   readonly made: readonly string[];
   private readonly kindFields: readonly string[];
   private readonly from: ReadonlyMap<string, string>;
-  /** For each carried field, the target field a change to it is read from:
-   *  the first that is filled from it. */
   private readonly back: ReadonlyMap<string, string>;
   private readonly values: ReadonlyMap<string, MadeValue>;
   private readonly overrides: ReadonlyMap<string, string>;
@@ -170,7 +124,6 @@ export class FieldMap {
   private readonly targetStatus: StatusField | undefined;
   private readonly heldLink: string | undefined;
   readonly templated: boolean;
-  /** A mark of how the fields land, which changes with the mapping. */
   readonly mark: string;
   private readonly landings = new Map<string, string>();
   private readonly readings = new Map<string, string>();
@@ -259,8 +212,6 @@ export class FieldMap {
       ownGroups.size === targetGroups.size;
   }
 
-  /** The fields the connector's view of a row holds: those carried, the
-   *  link held under its own name, and those the mapping fills. */
   get fields(): string[] {
     return [
       ...this.carried,
@@ -275,10 +226,6 @@ export class FieldMap {
     return this.ownStatus?.field === own;
   }
 
-  /** The target's word for a word of the kind's own type: an override, the
-   *  same word where the target holds it in the same group, or the
-   *  target's first word of that group. `undefined` where the target holds
-   *  no word of that group, or the word is not one the kind declares. */
   word(own: string): string | undefined {
     const override = this.overrides.get(own);
     return override !== undefined && this.targetWords.has(override)
@@ -286,20 +233,14 @@ export class FieldMap {
       : this.landings.get(own);
   }
 
-  /** The kind's word for a target word: the first of the kind's words that
-   *  lands on it, else the kind's first word of its group. `undefined`
-   *  where the kind holds no word of that group, or the target does not
-   *  declare the word. */
   wordBack(target: string): string | undefined {
     return this.readings.get(target);
   }
 
-  /** The kind's status field, where the two status fields are paired. */
   statusField(): string | undefined {
     return this.ownStatus?.field;
   }
 
-  /** The target's status field, where the two status fields are paired. */
   targetStatusField(): string | undefined {
     return this.targetStatus?.field;
   }
@@ -312,9 +253,8 @@ export class FieldMap {
     return this.targetWords.has(word);
   }
 
-  /** Whether `kindWord` and `targetWord` are one exact pair. A rename or
-   *  a group fallback is not one, and a collision drops only the words it
-   *  touches. The answer is computed once for the map. */
+  // A rename or a group fallback is not an exact pair, and a collision drops
+  // only the words it touches.
   exactPair(kindWord: string, targetWord: string): boolean {
     if (kindWord !== targetWord) return false;
     return this.exactWords.has(kindWord);
@@ -324,20 +264,13 @@ export class FieldMap {
     return this.exactWords.has(literal);
   }
 
-  /** Every declared word is an exact pair with itself, and the two sides
-   *  declare the same words. A clear is then the one both sides share. */
   statusIdentity(): boolean {
     return this.identity;
   }
 
-  /**
-   * The entry as the connector's view writes it: its carried fields, a
-   * status word as it reads back from the target, and each value the
-   * mapping fills, rendered from the entry's fields. A value that cannot be
-   * written, such as a template that fails or a word whose group the
-   * target lacks, is named in `unwrittenKey`, so the row keeps what it
-   * holds there, and raises a condition.
-   */
+  // A value that cannot be written, such as a template that fails or a word
+  // whose group the target lacks, is named in `unwrittenKey`, so the row keeps
+  // what it holds there, and raises a condition.
   entry(entry: Entry, id?: string): { entry: Entry; faults: FieldFaults } {
     const given = cleaned(entry.properties);
     const raw = entry.properties;
@@ -409,7 +342,6 @@ export class FieldMap {
     return { entry: { ...entry, properties }, faults };
   }
 
-  /** The connector's view of a row written as the target type. */
   read(
     properties: Readonly<Record<string, unknown>>,
     raise?: (key: string, message: string) => void,
@@ -460,9 +392,6 @@ export class FieldMap {
     return view;
   }
 
-  /** The connector's view of a row the kind wrote on its own type before
-   *  the mapping moved it: the fields the mapping fills are not there to
-   *  read, so they count as unchanged. */
   readUnmoved(
     properties: Readonly<Record<string, unknown>>,
   ): Record<string, unknown> {
@@ -471,9 +400,6 @@ export class FieldMap {
       : { ...properties, [unreadKey]: [...this.made] };
   }
 
-  /** The target's properties for the connector's view of a row: each
-   *  target field it read back as it was, each field filled from the
-   *  kind's, and each the mapping fills. */
   write(view: Readonly<Record<string, unknown>>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(view))
@@ -516,9 +442,8 @@ export class FieldMap {
   }
 }
 
-/** Sets the visible status and `@status` to the same resolved literal.
- *  A version's physical `@status` wins over a lossy view word. A partial
- *  write that never calls this leaves both as they are. */
+// A version's physical `@status` wins over a lossy view word. A partial write
+// that never calls this leaves both as they are.
 export function stampStatus(
   map: FieldMap | undefined,
   properties: Record<string, unknown>,
@@ -545,8 +470,6 @@ export function stampStatus(
     : (map.wordBack(resolved) ?? value);
 }
 
-/** The properties as sent: the connector's view holds names no write may
- *  carry. */
 export function unviewed(
   properties: Readonly<Record<string, unknown>>,
 ): Record<string, unknown> {
@@ -555,22 +478,15 @@ export function unviewed(
   );
 }
 
-/** Translates the types and fields the connector names its rows by to
- *  those they are written as, and back. A kind that keeps its own type and
- *  fields, or is off, is not translated. */
 export class TypeMap {
   private readonly toTarget = new Map<string, string>();
   private readonly toOwn = new Map<string, string>();
   private readonly held = new Map<string, string>();
-  /** Field maps by the type a row is written as. */
   private readonly onTarget = new Map<string, FieldMap>();
-  /** Field maps of kinds moved off their own type, by that type: rows
-   *  written before the mapping hold the kind's own fields. */
   private readonly onOwn = new Map<string, FieldMap>();
-  /** The type each row was last answered as, so a write by id names its
-   *  fields as that type holds them. */
+  // The type each row was last answered as, so a write by id names its fields
+  // as that type holds them.
   private readonly served = new Map<string, string>();
-  /** Where a translation raises a condition; the run sets it. */
   raise: ((key: string, message: string) => void) | undefined;
 
   constructor(kinds: Iterable<KindPlan>) {
@@ -588,30 +504,25 @@ export class TypeMap {
     }
   }
 
-  /** Whether any kind is written as another type. */
   get moved(): boolean {
     return this.toTarget.size > 0;
   }
 
-  /** The types the rows of the connector's type are held as: its target,
-   *  where they are written, and its own, which keeps the rows written
-   *  before the mapping until a rewrite moves them. */
+  // The target, where rows are written, and the kind's own type, which keeps
+  // rows written before the mapping until a rewrite moves them.
   reads(type: string): string[] {
     const target = this.toTarget.get(type);
     return target === undefined ? [type] : [target, type];
   }
 
-  /** The type rows of the connector's type are written as. */
   out(type: string): string {
     return this.toTarget.get(type) ?? type;
   }
 
-  /** The connector's type for rows written as this type. */
   own(type: string): string {
     return this.toOwn.get(type) ?? type;
   }
 
-  /** The row as the connector names it: its type, and its fields. */
   item<T extends Item>(item: T): T {
     this.served.set(item.id, item.type);
     const type = this.toOwn.get(item.type);
@@ -638,8 +549,6 @@ export class TypeMap {
     return { ...item, type: type ?? item.type, properties };
   }
 
-  /** The properties to send for the connector's view of a row: a new row of
-   *  the connector's type, or the row by id as it was last answered. */
   properties(
     view: Readonly<Record<string, unknown>>,
     at: { type: string } | { id: string },
@@ -649,8 +558,6 @@ export class TypeMap {
     return fields === undefined ? unviewed(view) : fields.write(view);
   }
 
-  /** Properties the row by id once held, such as an earlier version, in
-   *  the connector's view, as the type it was last answered as holds them. */
   view(
     id: string,
     properties: Readonly<Record<string, unknown>>,
@@ -662,15 +569,11 @@ export class TypeMap {
     return this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
   }
 
-  /** The link field rows of a target type hold as a property, where the
-   *  server finds none by it. */
   heldLink(target: string): string | undefined {
     return this.held.get(target);
   }
 }
 
-/** Whether a list of endpoint types takes a type, by itself or a type
- *  above it: an empty list or `*` takes any. */
 function takes(
   list: readonly string[] | undefined,
   type: string,
@@ -681,8 +584,6 @@ function takes(
   return list.includes(type) || above.some((one) => list.includes(one));
 }
 
-/** The connections from each kind's rows that an edge type no longer takes
- *  once the kinds land on their targets, each with why. */
 export function unfitConnections(
   connections: readonly ConnectionDefinition[],
   kinds: ReadonlyMap<string, { target: string; above: readonly string[] }>,
@@ -723,8 +624,6 @@ export function unfitConnections(
   return unfit;
 }
 
-/** Whether a kind's fields land one for one by name, with no status word
- *  moved: the kit then writes them as they are. */
 function oneForOne(
   fields: Readonly<Record<string, FieldSource>>,
   overrides: Readonly<Record<string, string>>,
@@ -737,12 +636,6 @@ function oneForOne(
   );
 }
 
-/**
- * The field map of a kind, and the kind's fields it leaves out. A kind on
- * its own type whose mapping names each field as itself needs none; one
- * that leaves fields out drops them; any other mapping, or a target type
- * whose status words may differ, translates.
- */
 function shapeFields(input: {
   label: string;
   own: string;
@@ -810,8 +703,6 @@ function shapeFields(input: {
   return { fields: map, omitted: [...map.omitted] };
 }
 
-/** The kind's fields a mapping's templates read, which the target holds
- *  through them though no field is filled from them one for one. */
 async function readByTemplates(
   entry: KindMapping | undefined,
 ): Promise<Set<string>> {
@@ -823,15 +714,11 @@ async function readByTemplates(
   return new Set(sources.flatMap((source) => templateNames(source)));
 }
 
-/** Fields the kit cannot write a file's row without. */
 const fileFields = ["blob_ref", "mime_type"];
 
-/**
- * Works out what each kind does by the mapping: off, on its own type, or on
- * a target type the instance holds. A kind is stopped alone, with a
- * condition, where its target is gone, cannot hold its file, or is another
- * kind's type, since the kit could not tell their rows apart.
- */
+// A kind is stopped alone, with a condition, where its target is gone, cannot
+// hold its file, or is another kind's type, since the kit could not tell their
+// rows apart.
 export async function planKinds<E extends SettingsDeclaration>(
   connector: Connector<E>,
   mapping: Mapping,
@@ -1023,8 +910,6 @@ export async function planKinds<E extends SettingsDeclaration>(
   };
 }
 
-/** The read-only types a registration names: the targets of the kinds that
- *  are on and not carried back. */
 export function readOnlyTargets(
   plan: Plan,
   readOnly: readonly string[],
@@ -1043,8 +928,6 @@ export function readOnlyTargets(
   ];
 }
 
-/** The fields and tables each kind writes without: those the installed
- *  types lack, and those its target type does not declare. */
 export function narrowedBy(
   plan: Plan,
   narrowed: Narrowed | undefined,
@@ -1065,16 +948,12 @@ export function narrowedBy(
   return { fields, tables, conditions: narrowed?.conditions ?? new Map() };
 }
 
-/** A kind as a preview reads it: its name, its own type and the fields the
- *  connector declares for it. */
 export interface PreviewKind {
   readonly name?: string | undefined;
   readonly type: { readonly id: string; readonly link_field?: string };
   readonly fields: readonly string[];
 }
 
-/** How a kind's fields land on a target type, under the kind's entry of a
- *  mapping, as a preview and a write both read it. */
 export function fieldMapOf(input: {
   readonly kind: PreviewKind;
   readonly mapping: KindMapping;
@@ -1108,17 +987,10 @@ export function fieldMapOf(input: {
   });
 }
 
-/**
- * What the kit would write for one entry of a kind, or one of the kind's
- * stored items, under the kind's entry of a mapping: the item as it would
- * land, in the form a preview's `result` takes, with the conditions the
- * write would raise. It reads nothing from Marfa or the vendor: `own` and
- * `target` are the kind's own type and the target type as Marfa answers
- * them. An item already on the target is written back as the mapping read
- * it, and a fixed or templated field keeps the value the row holds; an item
- * still on the kind's own type, where that type differs, is rendered as an
- * entry.
- */
+// Reads nothing from Marfa or the vendor: `own` and `target` are the types as
+// Marfa answers them. An item already on the target is written back as read, a
+// fixed or templated field keeping the row's value; one on a differing own type
+// is rendered as an entry.
 export async function previewOf(input: {
   readonly kind: PreviewKind;
   readonly mapping: KindMapping;

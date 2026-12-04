@@ -18,12 +18,8 @@ import {
 } from "./rows.js";
 
 export interface Options {
-  /** The clock the read reads; a test sets the harness's. */
   readonly now?: () => Date;
-  /** The clocks the pacer reads and sleeps by; a test counts waits. */
   readonly clock?: PacerClock;
-  /** Makes a bookmark's thumbnail from its cover's address; a test or the
-   *  proof supplies one that can reach a stand-in over http. */
   readonly thumbnail?: typeof thumbnailFromAddress;
 }
 
@@ -36,7 +32,6 @@ function wholeNumber(name: string, value: number): void {
 export function connector(options: Options = {}) {
   const now = options.now ?? (() => new Date());
   const thumbnail = options.thumbnail ?? thumbnailFromAddress;
-  // One budget for the connector's life, so runs under `--every` share it.
   let paced: { perMinute: number; pacer: Pacer } | undefined;
   const pacerFor = (perMinute: number): Pacer => {
     if (paced?.perMinute !== perMinute) {

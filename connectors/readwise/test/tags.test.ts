@@ -13,7 +13,6 @@ function raised(marfa: Fixture["marfa"], prefix: string): string[] {
   );
 }
 
-/** The export's first source, the Reader document, with its highlight 11. */
 function readerBook(vendor: Fixture["vendor"]) {
   const [book] = vendor.sources;
   const [highlight] = book?.highlights ?? [];
@@ -64,7 +63,6 @@ describe("tags and favorites from the export", () => {
     const { marfa, vendor, once, rows } = await fixture();
     const { book, highlight } = readerBook(vendor);
     await once();
-    // What the earlier release left: the tags and the flag as properties.
     book.book_tags = [{ name: "kept" }];
     highlight.tags = [{ name: "kept" }];
     highlight.is_favorite = true;
@@ -91,7 +89,6 @@ describe("tags and favorites from the export", () => {
     await once();
     expect(vendor.writes).toEqual([]);
     expect(tagsOf(marfa, "primary:highlight:11")).toEqual(["a", "mine"]);
-    // The vendor's own change still arrives beside it.
     highlight.tags = [{ name: "b" }];
     await once();
     expect(tagsOf(marfa, "primary:highlight:11")).toEqual(["b", "mine"]);
@@ -143,7 +140,6 @@ describe("tags and favorites of rows Reader manages", () => {
 
   it("adds a tag set in Marfa to Reader's own list, leaving what only Reader holds", async () => {
     const { marfa, vendor, once } = await managed();
-    // Reader gained a tag that Marfa has not read yet.
     const document = vendor.documents.get("hi-1");
     if (document !== undefined)
       document.tags = {
@@ -216,7 +212,6 @@ describe("tags and favorites of rows Reader manages", () => {
   it("keeps a favorite set in Marfa, since Reader has none, says so, and does not send it again", async () => {
     const { marfa, vendor, once } = await managed();
     const passage = marfa.row("primary:highlight:11");
-    // Unflag it, as Marfa's own change, then flag it again.
     marfa.setTags(passage.id, ["retained"]);
     await once(readerOn);
     expect(vendor.writes).toEqual([]);

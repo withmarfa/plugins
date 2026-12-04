@@ -4,7 +4,6 @@ import { GoogleError } from "./errors.js";
 import type { Settings } from "./endpoints.js";
 import { requestTokens } from "./token.js";
 
-/** An access token this close to its end is refreshed first. */
 const margin = 60_000;
 
 export interface Credentials {
@@ -13,25 +12,19 @@ export interface Credentials {
   readonly refreshToken: string;
 }
 
-/** What a run lends the grant for the call it makes. */
 export interface Lent {
   readonly signal: AbortSignal;
   readonly secret: Secret;
 }
 
 /**
- * One Google grant as a process holds it: its access token, the scopes it
- * holds and whether Google still accepts it. It lives as long as the process
- * and is shared by every run, so a grant that ended stays ended: nothing
- * calls Google for it again until the process restarts with a new refresh
- * token, and nothing retries in a loop.
+ * One Google grant as a process holds it, shared by every run: a grant that
+ * ended stays ended until the process restarts with a new refresh token.
  */
 export class Grant {
   scopes: ReadonlySet<string> | undefined;
   sub: string | undefined;
-  /** Google issued a new refresh token, which only this process holds. */
   reissued = false;
-  /** When time-based access ends, as milliseconds. */
   endsAt: number | undefined;
   private refreshToken: string;
   private access: { token: string; until: number } | undefined;
@@ -47,9 +40,8 @@ export class Grant {
   }
 
   /**
-   * A working access token, refreshed when there is none or it is near its
-   * end. `stale` names a token the caller was just refused: it is replaced
-   * unless another call already did.
+   * `stale` is a token the caller was just refused: replaced unless another
+   * call already did.
    */
   token(lent: Lent, stale?: string): Promise<string> {
     if (this.ended !== undefined) return Promise.reject(this.ended);
@@ -110,8 +102,7 @@ export class Grant {
 
 const grants = new Map<string, Grant>();
 
-/** The process's grant for these credentials, made on first use. The key is
- *  a digest, so the registry holds no value a person could read. */
+// The key is a digest, so the registry holds no value a person could read.
 export function grantFor(credentials: Credentials, settings: Settings): Grant {
   const key = createHash("sha256")
     .update(

@@ -121,8 +121,7 @@ function forgetPrivate(): void {
     Reflect.deleteProperty(one, "private");
 }
 
-/** GitHub's hour is spent by the first repository's read, though the
- *  installation's repositories were listed before it. */
+// GitHub's hour is spent by the first repository's read, though the installation's repositories were listed before it.
 function spendAtRead(): void {
   github.onAsked = (one) => {
     if (one.path.startsWith("/repos/")) github.exhaust("core");
@@ -233,8 +232,7 @@ describe("a first sync", () => {
         if (one.path !== "/repos/someone/second/issues") return;
         reported = github.asked.indexOf(one);
       }
-      // From the second repository's listing on, each request is counted
-      // and its answer says `left`.
+      // From the second repository's listing on, each request is counted and its answer says `left`.
       github.budget("core").remaining = left + 1;
     };
     const output = await ok();
@@ -1438,7 +1436,6 @@ describe("what the adversarial review found", () => {
         closed_at: github.ago(200),
         updated_at: github.ago(200),
       });
-      // Other listed issues, so the run asks about many at once.
       const listed = Array.from({ length: 30 }, (_, at) =>
         github.addIssue(repository, { title: `Listed ${String(at)}` }),
       );
@@ -1653,7 +1650,6 @@ describe("a relation to an issue in a repository left out", () => {
   });
 });
 
-// Helper: run the connector with a personal token instead of App credentials.
 async function onceWithToken(
   token: string,
   extra: Record<string, unknown> = {},
@@ -1694,15 +1690,12 @@ describe("a personal access token run", () => {
   it("fails the run with a clear message when the token is rejected (401), and does not archive rows", async () => {
     const repository = github.addRepository("someone/tracker");
     github.addIssue(repository);
-    // Sync first with a valid token to populate rows.
     await onceWithToken(personalToken);
     expect(marfa.rows.some((r) => r.type === "github.repository")).toBe(true);
-    // Now run with a wrong token.
     const result = await onceWithToken("wrong_token_12345678");
     expect(result.code).toBe(1);
     expect(result.output).toContain("github_personal_token");
     expect(result.output).not.toContain("wrong_token");
-    // Rows must not be archived.
     expect(
       marfa.rows.filter(
         (r) => r.type === "github.repository" && r.state === "active",
@@ -1757,7 +1750,6 @@ describe("a personal access token run", () => {
   it("refuses to start when both App settings and token are set", async () => {
     const result = await once({
       github_personal_token: personalToken,
-      // once() already sets github_app_id and github_private_key
     });
     expect(result.code).toBe(4);
     expect(result.output).toMatch(/one of|either/i);
@@ -1818,14 +1810,12 @@ describe("a personal access token run", () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository, { title: "Original" });
     await onceWithToken(personalToken);
-    // Edit the issue in Marfa; with issue read-only, the edit is put back.
     const issueRow = row(issue.node);
     marfa.edit(issueRow.id, { title: "Edited in Marfa" });
     const result = await onceWithToken(personalToken, {
       github_read_only: "issue",
     });
     expect(result.code, result.output).toBe(0);
-    // The issue on GitHub is unchanged.
     expect(issue.title).toBe("Original");
     expect(github.writes()).toHaveLength(0);
     expect(row(issue.node).properties["title"]).toBe("Original");

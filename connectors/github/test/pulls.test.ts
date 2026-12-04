@@ -174,7 +174,6 @@ describe("pull request reading", () => {
     expect(row(ready.node).properties["status"]).toBe("open");
     expect(row(ready.node).properties).not.toHaveProperty("pr_state");
     expect(row(ready.node).properties).not.toHaveProperty("draft");
-    // A row from before the status carried both words.
     marfa.edit(row(ready.node).id, { pr_state: "open", draft: false });
     github.edit(ready, { title: "Touched" });
     await ok();

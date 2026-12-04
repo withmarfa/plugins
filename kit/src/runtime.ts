@@ -7,19 +7,16 @@ export interface Runtime {
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
   write(line: string): void;
-  /** Writes to standard output, which setup alone uses, for the commands
-   *  that give Marfa what it made; the log's `write` where none is given. */
+  // Setup alone prints; the log's `write` otherwise.
   print?(text: string): void;
   readonly clock: Clock;
   readonly requestTimeoutMs: number;
-  /** A number from 0 up to, not including, 1. */
   readonly random: () => number;
   onStop(listener: () => void): void;
-  /** Calls `listener` each time the host asks the connector to run now. */
   onWake(listener: () => void): void;
 }
 
-/** The longest delay a timer holds; a longer one fires at once. */
+// A longer delay fires after a millisecond (Node 26).
 const longestTimer = 2 ** 31 - 1;
 
 export const systemClock: Clock = {
@@ -74,8 +71,8 @@ export function nodeRuntime(): Runtime {
       process.once("SIGINT", once);
     },
     onWake: (listener) => {
-      // Not SIGUSR1: under the permission model Node never delivers it. A
-      // platform without the signal has no host that sends it.
+      // Not SIGUSR1: under the permission model Node never delivers it (Node
+      // 26).
       try {
         process.on("SIGUSR2", listener);
       } catch {

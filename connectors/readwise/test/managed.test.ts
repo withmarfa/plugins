@@ -321,7 +321,6 @@ describe("export rows Reader manages", () => {
         },
       };
     }
-    // Each run reads the row the last run wrote, as the connector does.
     function runs(exportTitle: string | undefined) {
       const held = managedRow();
       const f = setup([held]);

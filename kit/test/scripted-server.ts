@@ -47,7 +47,6 @@ export interface Request {
   query: URLSearchParams;
   headers: Record<string, string | undefined>;
   body: unknown;
-  /** Calls the listener if the client drops the request before it is answered. */
   onClose: (listener: () => void) => void;
 }
 
@@ -98,8 +97,8 @@ export type Event =
       id: number;
       event: string;
       edge: EdgeRow;
-      /** The type of the edge's source item when it was announced, which a
-       *  purge has taken by the time the event is read. */
+      /** The edge source's type when announced, which a purge has taken by read
+       *  time. */
       source_type: string | undefined;
       purged_with?: string;
     };
@@ -112,11 +111,8 @@ interface Refusal {
   details?: Record<string, unknown>;
 }
 
-/**
- * What a version held, written when a write leaves the version, at that
- * write's moment. A move between states, a trash or a restore moves no
- * version and writes none (`versions/state-keeps-history`).
- */
+/** What a version held, written when a write leaves it. A state move, trash or
+ *  restore writes none (`versions/state-keeps-history`). */
 interface Snapshot {
   writer: Writer | null;
   version: number;
@@ -131,7 +127,6 @@ interface Writer {
   id: string;
   name: string;
 }
-/** Who last moved a row between states. A content `Writer` is narrower. */
 interface StateWriter {
   kind: "browser" | "app" | "key" | "local";
   id: string;
@@ -222,9 +217,8 @@ function fieldsOf(type: Record<string, unknown>): Record<string, unknown> {
   return (type["fields"] ?? {}) as Record<string, unknown>;
 }
 
-/** What a permission map holds on a name, as marfa resolves it for a type
- *  or an edge type: an exact entry first, then the wildcard with the
- *  longest root, `*` last. */
+/** A name's permission-map entry as marfa resolves it: exact first, then the
+ *  longest-root wildcard, `*` last. */
 function resolve(
   held: Record<string, string>,
   name: string,
@@ -251,7 +245,6 @@ function resolve(
 
 let folders: Map<string, string> | undefined;
 
-/** Each type id the connectors' plugin folders install, with its folder. */
 function pluginFolders(): Map<string, string> {
   if (folders !== undefined) return folders;
   folders = new Map();
@@ -274,7 +267,6 @@ export class ScriptedServer {
   readonly key = "marfa_k1_scripted";
   readonly source: string;
   keySource: string;
-  /** What `PATCH /sources/{source}` has set, by source code. */
   readonly sourceNames = new Map<
     string,
     { name?: string | undefined; mark?: string | undefined }
@@ -293,7 +285,6 @@ export class ScriptedServer {
   url = "";
   rows: Row[] = [];
   edges: EdgeRow[] = [];
-  /** Each `PATCH /items/{id}` that set edges, by row, as sent. */
   edgeSets: { id: string; edges: object }[] = [];
   readonly edgeTypes = new Map<string, Record<string, unknown>>([
     [
@@ -420,18 +411,15 @@ export class ScriptedServer {
       },
     ],
   ]);
-  /** Each row's tags; a row without an entry has none. */
   readonly tags = new Map<string, string[]>();
   readonly blobs = new Map<string, { bytes: Buffer; mime_type: string }>();
   uploads = 0;
-  /** Mirrors the server's cap of 50 edges per type in a lookup. */
+  // Mirrors the server's cap of 50 edges per type in a lookup.
   edgePageCap = 50;
-  /** The types as `GET /types/{id}` answers them: resolved across the
-   *  parent chain. A test may set one directly. */
   types = new Map<string, Record<string, unknown>>();
-  /** What a type holds itself, which a replacement is compared with; it
-   *  stands only while the type answered is the one it was made with, so a
-   *  test setting `types` directly is not judged against an older own. */
+  /** What a type holds itself, for comparing a replacement; valid only for the
+   *  type it was made with, so a test setting `types` directly is not judged
+   *  against an older own. */
   readonly owned = new Map<
     string,
     { served: Record<string, unknown>; own: Record<string, unknown> }
@@ -439,22 +427,15 @@ export class ScriptedServer {
   runs: Run[] = [];
   heartbeats = 0;
   registrations = 0;
-  /** The values the owner set for the connector's settings, by name, which
-   *  its own settings door answers. */
   settings: Record<string, unknown> = {};
-  /** The secret settings whose stored value Marfa cannot open. */
   unreadable = new Set<string>();
-  /** The settings Marfa holds as secret, beside those it cannot open. */
   secrets = new Set<string>();
-  /** What the door names as missing, beyond what the kit finds itself. */
   missing: string[] = [];
-  /** Whether the key is one a connector host minted, which alone reads the
-   *  settings door; any other gets `404`. */
+  /** Whether a connector host minted the key, which alone reads the settings
+   *  door; others get `404`. */
   hosted = true;
   settingsReads = 0;
-  /** The registration's `read_only_types`, replaced by each register call. */
   readOnlyTypes: string[] = [];
-  /** What the last registration named, and when. */
   registered: { name: unknown; description: unknown; at: string } | undefined;
   requests: Request[] = [];
   readonly log: Event[] = [];
@@ -467,9 +448,8 @@ export class ScriptedServer {
   loseStateAnswer = false;
   /** Replace the next applied state write's acknowledgment payload. */
   stateAnswer: { value: unknown } | undefined;
-  /** The owner's mapping as the connector's mapping door answers it: the
-   *  default while a test sets none. A kind it does not name keeps its own
-   *  type, on and at the feed. */
+  /** The owner's mapping as the mapping door answers: the default while unset;
+   *  an unnamed kind keeps its type, on, at the feed. */
   mapping: {
     version: number;
     kinds: Record<
@@ -494,23 +474,16 @@ export class ScriptedServer {
       requested_at: string;
     }[];
   } = { version: 0, kinds: {}, rewrites: [] };
-  /** Each kind's own type, by name, as the plugin's manifest names it. */
   kindTypes: Record<string, string> = {};
-  /** The types each kind was mapped onto before, by name, as Marfa keeps
-   *  them when a saved mapping moves a kind off one. */
   readonly formerTargets = new Map<string, Set<string>>();
-  /** Each kind's target type as the last saved mapping held it. */
   private readonly savedTargets = new Map<string, string>();
   mappingReads = 0;
-  /** What the owner chose for the connector, as its control door answers it. */
   control: { paused: boolean; run_requested_at: string | null } = {
     paused: false,
     run_requested_at: null,
   };
   controlReads = 0;
-  /** An answer the control door gives in place of the choices. */
   controlRefusal: { status: number; code: string } | undefined;
-  /** The mapping previews, as the preview doors hold them. */
   previews: {
     id: string;
     kind: string;
@@ -520,30 +493,28 @@ export class ScriptedServer {
     result: Record<string, unknown> | null;
     error: string | null;
   }[] = [];
-  /** Every answer a preview took, in order. */
   readonly previewAnswers: { id: string; body: Record<string, unknown> }[] = [];
-  /** The numbers of the rewrites the connector cleared, in order. */
   readonly rewritesDone: number[] = [];
-  /** Former target types the key is not let reach while a rewrite is
-   *  open, as a server that does not open that reach answers them. */
+  /** Former target types the key cannot reach while a rewrite is open, as a
+   *  server without that reach answers. */
   readonly withheldReach = new Set<string>();
-  /** The key is refused as a revoked one is: 401 at every door. */
+  // The key is refused as a revoked one is: 401 at every door.
   revoked = false;
-  /** An old server answers `include=writer` without `state_writer`. */
+  // An old server answers `include=writer` without `state_writer`.
   stateWriterField = true;
-  /** The registration is gone: every door under it answers 404 until the
-   *  connector registers again. */
+  // The registration is gone: every door under it answers 404 until the
+  // connector registers again.
   lost = false;
-  /** What the hold answers for `ttl_seconds`, where it is not the window: a
-   *  value that is no number, or none at all. */
+  /** What the hold answers for `ttl_seconds` where not the window: a non-number
+   *  or none. */
   ttlAnswer: { value: unknown } | undefined;
   bodyCap: number | undefined;
-  /** The most edges a page of `GET /edges` holds, below the server's 500. */
+  // A page of `GET /edges` or `GET /items` holds at most these, below the
+  // server's 500.
   edgeListCap = 500;
-  /** The most rows a page of `GET /items` holds, below the server's 500. */
   listCap = 500;
   tooOld = false;
-  /** The cursor asked for is past the head, as after a restore. */
+  // The cursor asked for is past the head, as after a restore.
   cursorAhead = false;
   incompleteAfter: number | undefined;
   withholdLive = false;
@@ -627,13 +598,8 @@ export class ScriptedServer {
     return this;
   }
 
-  /** Whether a connector started in this process has been handed its types,
-   *  by `install`, so the first registration need not look for a plugin. */
   private handed = false;
 
-  /** A connector of this repository that runs as its own program has its
-   *  plugin folder installed when it first registers: the folder whose
-   *  `types/` holds the first type the key names. */
   private installHeld(): void {
     if (this.handed || !this.installs) return;
     this.handed = true;
@@ -646,19 +612,14 @@ export class ScriptedServer {
     }
   }
 
-  /** The servers started and not yet stopped, by address, so that a start
-   *  can find the one it is given and install its plugin first. */
   private static readonly running = new Map<string, ScriptedServer>();
 
   static at(url: string | undefined): ScriptedServer | undefined {
     return url === undefined ? undefined : ScriptedServer.running.get(url);
   }
 
-  /** Whether a start finds the connector's types installed. A test that
-   *  means the plugin not installed turns it off. */
   installs = true;
 
-  /** The registration, as the connector doors answer it. */
   private connector(): Record<string, unknown> {
     const at = this.registered?.at ?? this.now();
     return {
@@ -676,8 +637,6 @@ export class ScriptedServer {
     };
   }
 
-  /** What installing a plugin registers: a type, as `POST /plugins` writes
-   *  it, which an install never overwrites here. */
   installType(type: Record<string, unknown>): void {
     if (type["parent"] === "core.task" && !this.types.has("core.task")) {
       const groups = ["not_started", "in_progress", "completed", "canceled"];
@@ -694,7 +653,6 @@ export class ScriptedServer {
     if (!this.types.has(String(type["id"]))) this.store(type);
   }
 
-  /** What installing a plugin registers of its connection types. */
   installConnection(connection: Record<string, unknown>): void {
     const id = String(connection["id"]);
     if (this.edgeTypes.has(id)) return;
@@ -709,8 +667,6 @@ export class ScriptedServer {
     });
   }
 
-  /** Installs what the connector's plugin holds: each kind's type and each
-   *  connection type the instance does not ship. */
   install(connector: {
     readonly types: readonly { readonly type: object }[];
     readonly connections?: readonly { readonly id: string }[] | undefined;
@@ -727,8 +683,6 @@ export class ScriptedServer {
     }
   }
 
-  /** Installs a generated plugin folder: its `types/*.json` and
-   *  `edge-types/*.json`, which `marfa plugins install` reads. */
   installFolder(folder: string): void {
     const read = (directory: string): Record<string, unknown>[] => {
       let names: string[];
@@ -762,12 +716,9 @@ export class ScriptedServer {
     });
   }
 
-  /**
-   * What a connector's process is started with, from one record: a name in
-   * capitals, such as `MARFA_API_URL` or `PATH`, is its environment, and a
-   * setting's own name, in lowercase, is set in this server for its settings
-   * door, which is where the connector reads it.
-   */
+  /** What a connector's process starts with, from one record: a capitalized
+   *  name (`MARFA_API_URL`, `PATH`) is environment, a lowercase setting name is
+   *  set in this server's settings door, where the connector reads it. */
   processEnv(
     values: Readonly<Record<string, unknown>>,
   ): Record<string, string | undefined> {
@@ -807,8 +758,6 @@ export class ScriptedServer {
     this.refusals.set(route, queue);
   }
 
-  /** Refuses every request to the route that `match` accepts, until
-   *  `stopRefusing`. */
   refuseWhere(
     route: string,
     match: (request: Request) => boolean,
@@ -889,10 +838,9 @@ export class ScriptedServer {
     this.write(row, { ...row.properties, ...properties });
   }
 
-  /** The owner saves the mapping as it now stands: a kind moved off a type
-   *  that is no kind's own type keeps it as one it was mapped onto before,
-   *  until a save makes it the kind's target again. The mapping door saves
-   *  what a test set before answering. */
+  /** Saves the mapping as it stands: a kind moved off a type no kind owns keeps
+   *  that type as mapped-onto until a save makes it the target again. The door
+   *  saves what a test set first. */
   saveMapping(): void {
     const owns = new Set(Object.values(this.kindTypes));
     for (const [name, kind] of Object.entries(this.mapping.kinds)) {
@@ -908,9 +856,6 @@ export class ScriptedServer {
     }
   }
 
-  /** The types a rewrite moves each of its kinds' items from: its own type
-   *  and each it was mapped onto before, other than its target, and none
-   *  for a kind that is off. */
   private rewriteFrom(kinds: readonly string[]): Record<string, string[]> {
     return Object.fromEntries(
       kinds.map((name) => {
@@ -935,8 +880,6 @@ export class ScriptedServer {
     }));
   }
 
-  /** Whether an open rewrite lets the key move its own item off a type
-   *  that kind was mapped onto before, onto the kind's target. */
   private movesOnto(row: Row, type: string): boolean {
     return (
       row.source === this.source &&
@@ -954,8 +897,6 @@ export class ScriptedServer {
     );
   }
 
-  /** Whether an open rewrite names an enabled kind mapped onto the type
-   *  before, which lets the key read and list its own items there. */
   private formerlyMapped(type: string): boolean {
     return (
       !this.withheldReach.has(type) &&
@@ -978,7 +919,6 @@ export class ScriptedServer {
     this.write(row, properties, occurredAt);
   }
 
-  /** A person moves a row to another type, keeping its properties. */
   retype(id: string, type: string): Row {
     const row = this.byId(id);
     this.write(row, { ...row.properties }, undefined, type);
@@ -991,10 +931,8 @@ export class ScriptedServer {
     return row;
   }
 
-  /**
-   * Moves a row between states as a person does, unless `by` names another
-   * sign-in. A move to the state it is already in leaves the writer alone.
-   */
+  /** Moves a row between states as a person does, unless `by` names another
+   *  sign-in; a move to its current state leaves the writer alone. */
   transition(
     id: string,
     state: Row["state"],
@@ -1009,23 +947,19 @@ export class ScriptedServer {
     return row;
   }
 
-  /** The sign-in that last moved `id`, or none when it has not moved. */
   stateWriter(id: string): StateWriter | null {
     return this.stateWriters.get(id) ?? null;
   }
 
-  /** Records who last moved `id`, including nobody. */
   setStateWriter(id: string, writer: StateWriter | null): void {
     this.byId(id);
     this.stateWriters.set(id, writer);
   }
 
-  /**
-   * A person puts a row in the bin. The server writes no version for it,
-   * and announces the row as it was before the trash with only its state
-   * changed, where the row it holds after carries the trash's time: so a
-   * trash's frame and the purge's after it differ in `updated_at`.
-   */
+  /** A person bins a row. The server writes no version and announces the row as
+   *  before the trash with only its state changed, while the row it then holds
+   *  has the trash's time, so the trash frame and the purge's differ in
+   *  `updated_at`. */
   trash(id: string): Row {
     const row = this.byId(id);
     const before = { ...row, state: "trashed" as const };
@@ -1036,10 +970,9 @@ export class ScriptedServer {
     return row;
   }
 
-  /** What the server does with an edge type that cascades: every target
-   *  still active goes into the bin, at every depth, marked with the root.
-   *  A comment on its host, a `with-hosts` edge, goes into the bin when its
-   *  last active host does. No other `with-hosts` type is modelled. */
+  /** A cascading edge type bins every active target at every depth, marked with
+   *  the root; a comment on a `with-hosts` edge is binned with its last active
+   *  host. No other `with-hosts` type is modelled. */
   private cascadeFrom(id: string, root: string): void {
     const rule = (edge: EdgeRow): unknown =>
       this.edgeTypes.get(edge.edge_type)?.["cascade_on_delete"];
@@ -1175,16 +1108,12 @@ export class ScriptedServer {
   }
 
   /**
-   * What the server writes for a stale `PATCH ?conflict=auto` that collides
-   * on a `keep_both_copies` property (`versions/copy-written` and the rules
-   * after it): the losing value on a new row of the original's type, under
-   * the original's source, without its natural key or its link, tagged
-   * `conflicted-copy` beside the original's tags, and linked to the original
-   * by one `derived-from` edge. It gives the copy none of the original's
-   * other edges (`versions/copy-edges-own`), so a test that needs one draws
-   * it. `losing` is what the copy holds beyond the
-   * original's other properties; `winning` is written to the original after
-   * the copy's events, as the resolution's own update.
+   * A stale `PATCH ?conflict=auto` colliding on a `keep_both_copies` property
+   * (`versions/copy-written`): the losing value goes on a new row of the
+   * original's type and source, no natural key or link, tagged `conflicted-copy`
+   * and joined by one `derived-from` edge, with none of the original's other edges
+   * (`versions/copy-edges-own`; a test needing one draws it). `winning` is
+   * written to the original after the copy's events.
    */
   conflictedCopy(
     id: string,
@@ -1336,10 +1265,9 @@ export class ScriptedServer {
     this.announceEdge("edge.deleted", edge);
   }
 
-  /** Changes an edge as `PATCH /edges/{id}` does, moving one end or merging
-   *  properties: the edge keeps its id, and the log carries one
-   *  `edge.updated` with the edge as it now stands. A move the instance
-   *  refuses throws a `ScriptedRefusal` with its code and changes nothing. */
+  /** `PATCH /edges/{id}`: moves one end or merges properties, keeping the id,
+   *  with one `edge.updated` in the log. A refused move throws
+   *  `ScriptedRefusal` with its code and changes nothing. */
   updateEdge(
     id: string,
     change: {
@@ -1486,12 +1414,10 @@ export class ScriptedServer {
     return row;
   }
 
-  /** Tag writes through the tag door. */
   tagWrites = 0;
   /** Runs once, as the next tag write arrives: another writer's change. */
   beforeTagWrite: ((id: string) => void) | undefined;
 
-  /** Writes a row's tags as a tag door does, announcing them. */
   setTags(id: string, tags: readonly string[]): void {
     this.tags.set(id, [...tags]);
     const row = this.rows.find((candidate) => candidate.id === id);
@@ -2357,10 +2283,10 @@ export class ScriptedServer {
         refuse(400, "validation_error", "limit is 1 to 500", {});
         return;
       }
-      // Newest first. Pages are cut from every edge of the type, and then an
-      // edge the key may not read is left out, whatever its target, so a
-      // page can be short or empty with a cursor to follow
-      // (`edges/read-list-withheld`, `edges/read-list-short`).
+      // Newest first. Pages are cut from every edge of the type, then edges the
+      // key may not read are dropped whatever the target, so a page can be
+      // short or empty with a cursor (`edges/read-list-withheld`,
+      // `edges/read-list-short`).
       const all = this.edges
         .filter((edge) => types.length === 0 || types.includes(edge.edge_type))
         .reverse();
@@ -2379,9 +2305,9 @@ export class ScriptedServer {
       (parts[2] === "edges" || parts[2] === "backrefs") &&
       parts[1] !== undefined
     ) {
-      // `readsSomeType` refuses a key that reaches no type before the anchor
-      // is looked at. The anchor is then read as `requireReadableRow` reads
-      // it, the bin included: one the key may not read answers as a missing one.
+      // `readsSomeType` refuses a key reaching no type before the anchor is
+      // looked at; the anchor is then read as `requireReadableRow` reads it,
+      // bin included, an unreadable one answering as missing.
       if (this.reachesNoType()) {
         refuse(
           403,
@@ -2398,9 +2324,8 @@ export class ScriptedServer {
       const type = url.searchParams.get("edge_type");
       const from = Number(url.searchParams.get("cursor") ?? "0");
       const limit = Number(url.searchParams.get("limit") ?? "50");
-      // The page is cut from every edge of the anchor, and then what the
-      // key may not read is left out, so a page can be short or empty with a
-      // cursor to follow (`edges/read-item-withheld`).
+      // Cut from every edge of the anchor, then unreadable ones dropped, so a
+      // page can be short or empty with a cursor (`edges/read-item-withheld`).
       const all = this.edges.filter(
         (edge) =>
           (parts[2] === "edges"
@@ -2625,9 +2550,8 @@ export class ScriptedServer {
   }
 
   /** As the server reads an edge type's constraint: `*`, a type, or
-   *  `role:<name>`, which a type holds itself or through its parents.
-   *  `core.collection` is the instance's container, which a test's types do
-   *  not register. */
+   *  `role:<name>` (held by a type or its parents). `core.collection`, the
+   *  instance's container, is not registered by test types. */
   private admits(constraints: unknown, type: string): boolean {
     if (!Array.isArray(constraints) || constraints.length === 0) return true;
     if (constraints.includes("*") || constraints.includes(type)) return true;
@@ -2651,9 +2575,8 @@ export class ScriptedServer {
     return false;
   }
 
-  /** A type filter names the type, every type whose identifier begins with
-   *  it and a dot, and every type whose chain of parents reaches it
-   *  (`types/listing-subtree`). */
+  /** A type filter names the type, types whose identifier begins with it and a
+   *  dot, and types whose parent chain reaches it (`types/listing-subtree`). */
   private ofType(row: Pick<Row, "type">, type: string | null): boolean {
     if (type === null || row.type === type) return true;
     if (row.type.startsWith(`${type}.`)) return true;
@@ -2751,11 +2674,10 @@ export class ScriptedServer {
   }
 
   /**
-   * The stream: a comment, the head, then every event after the cursor of
-   * the type asked for, each frame carrying the row as it then was, then
-   * the marker naming where the stream has reached (which on the real
-   * server follows anything written during the replay too); and then it
-   * stays open, as the real one does, until the reader closes it.
+   * The stream: a comment, the head, every event after the asked type's cursor
+   * (each frame carrying the row as it then was), then the marker naming where the
+   * stream reached (the real server's also covers writes during the replay); then
+   * it stays open until the reader closes it.
    */
   private stream(
     query: URLSearchParams,
@@ -2843,10 +2765,9 @@ export class ScriptedServer {
       sent += 1;
       lastSent = event.id;
     }
-    // The replay is done: the marker names the furthest of the announced
-    // head and the rows walked, withheld rows included, as the server's
-    // does, and carries no id of its own. Never sent after a stream that
-    // ended short.
+    // Replay done: the marker names the furthest of the announced head and rows
+    // walked, withheld included, as the server's, with no id. Never sent after
+    // a stream that ended short.
     if (this.withholdLive) return;
     frame("stream_live", {
       event_type: "stream_live",
@@ -2957,10 +2878,9 @@ export class ScriptedServer {
     return { index, outcome: "created", id: made.id };
   }
 
-  /** An item's outbound edges by edge type, as the server hydrates them:
-   *  each block is cut at the cap, then what the key may not read is left
-   *  out, so a block can be short with a cursor to follow, and a block left
-   *  with nothing is removed (`edges/read-hydrated-block`). */
+  /** An item's outbound edges by type as the server hydrates them: each block
+   *  cut at the cap, then unreadable edges dropped, so a block can be short
+   *  with a cursor and an emptied one is removed (`edges/read-hydrated-block`). */
   private hydrated(id: string): Record<string, unknown> {
     const byType = new Map<string, EdgeRow[]>();
     for (const edge of this.edges.filter((edge) => edge.from_id === id)) {
@@ -3029,12 +2949,10 @@ export class ScriptedServer {
     };
   }
 
-  /** Rows of each item's tables, by item and table, in the order written. */
   readonly tableRows = new Map<
     string,
     Map<string, Map<string, TableRowHeld>>
   >();
-  /** What a batch answered under its key, to answer it again. */
   private readonly batchKeys = new Map<
     string,
     { body: string; payload: unknown }
@@ -3289,9 +3207,8 @@ export class ScriptedServer {
     send(200, payload);
   }
 
-  /** Stores a type by what it holds itself, as the server does, and answers
-   *  it as `GET /types/{id}` serves it: the parent's fields, roles and
-   *  policies resolved under its own. */
+  /** Stores a type by its own holdings and answers as `GET /types/{id}`: the
+   *  parent's fields, roles and policies resolved under its own. */
   store(own: Record<string, unknown>): Record<string, unknown> {
     const id = String(own["id"]);
     const parent = this.types.get(String(own["parent"]));
@@ -3363,7 +3280,7 @@ export class ScriptedServer {
     return held?.served === served ? held.own : served;
   }
 
-  /** Reading an edge needs read access to its type and its starting item's type. */
+  // Reading an edge needs read access to its type and its starting item's type.
   private mayReadEdge(edge: EdgeRow): boolean {
     return this.readsEdgeType(edge.edge_type) && this.readsSourceOf(edge);
   }
@@ -3374,14 +3291,12 @@ export class ScriptedServer {
     return level === "read" || level === "write";
   }
 
-  /** A missing starting item supplies no type to refuse. */
+  // A missing starting item supplies no type to refuse.
   private readsSourceOf(edge: EdgeRow): boolean {
     const source = this.rows.find((row) => row.id === edge.from_id);
     return source === undefined || this.permission(source.type) !== "none";
   }
 
-  /** What the key holds on a type, as marfa's `resolveTypePermission`
-   *  (packages/shared/src/validation.ts) resolves it. */
   private permission(type: string): string {
     if (
       Object.values(this.mapping.kinds).some(
@@ -3434,7 +3349,8 @@ export class ScriptedServer {
           error: { code: refusal.code, message: refusal.message },
         };
       }
-      // Check write access before revealing the resolved row's identity or type.
+      // Check write access before revealing the resolved row's identity or
+      // type.
       if (this.permission(String(entry["type"])) !== "write") {
         return {
           index,
@@ -3572,8 +3488,8 @@ export class ScriptedServer {
     refuse: Refuse,
   ): void {
     const row = this.rows.find((candidate) => candidate.id === id);
-    // The door reads the row as every read does, the bin left out, and one
-    // the key may not read as a missing one (`keys-and-oauth/unreadable-as-missing`).
+    // Read as every read does, bin excluded, an unreadable row as missing
+    // (`keys-and-oauth/unreadable-as-missing`).
     if (
       row === undefined ||
       row.state === "trashed" ||
@@ -3626,9 +3542,8 @@ export class ScriptedServer {
       return;
     }
     const occurredAt = input["occurred_at"];
-    // The link is judged on the properties the write leaves the row with, as
-    // the server judges it (`items/link-every-write`): a stale write leaves
-    // the merge of what it changed over what the row holds now, not its body.
+    // Judged on the properties the write leaves (`items/link-every-write`): a
+    // stale write leaves the merge of its changes over the row, not its body.
     const linkTaken = (left: Record<string, unknown>): boolean => {
       const holder = this.linkHolder(row.type, left, row.id);
       if (holder === undefined) return false;
@@ -3679,9 +3594,9 @@ export class ScriptedServer {
         refuse(409, "ancestor_unavailable");
         return;
       }
-      // Under `replace` the body is the whole of the caller's properties, so
-      // a key the ancestor had and the body lacks is a change: a clear. One
-      // the row no longer holds is a clear both writers made, an echo.
+      // Under `replace` the body is all the caller's properties, so a key the
+      // ancestor had and the body lacks is a clear; one the row no longer holds
+      // is a clear both made, an echo.
       const cleared =
         input["properties_mode"] === "replace"
           ? Object.keys(ancestor.properties).filter(
@@ -3698,9 +3613,9 @@ export class ScriptedServer {
         ...Object.keys(ancestor.properties),
         ...Object.keys(row.properties),
       ]);
-      // The row's own time is compared against the version named as a
-      // property is: an echo of the ancestor's value is not a change, and a
-      // change collides with one made since.
+      // The row's time is compared against the named version as a property is:
+      // an echo of the ancestor's value is no change, a change collides with a
+      // later one.
       const movesTime =
         typeof occurredAt === "string" && occurredAt !== ancestor.occurred_at;
       const timeMovedSince = row.occurred_at !== ancestor.occurred_at;
@@ -3736,9 +3651,9 @@ export class ScriptedServer {
     });
   }
 
-  /** `PATCH /items/{id}` carrying only `edges`: each type named is set to
-   *  the targets listed, keeping an edge to one still listed, and all of it
-   *  lands or none. Edges do not count toward the row's version. */
+  /** `PATCH /items/{id}` with only `edges`: each type named is set to the
+   *  targets listed (a still-listed edge is kept), all or nothing. Edges do not
+   *  count toward the version. */
   private setEdgesOf(
     row: Row,
     version: number,

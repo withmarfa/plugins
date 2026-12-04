@@ -22,7 +22,6 @@ async function ok(settings?: Record<string, unknown>): Promise<void> {
   expect(code, JSON.stringify(w.harness.lastRun())).toBe(0);
 }
 
-/** A run whose outcome the test reads from what it left. */
 async function run(settings?: Record<string, unknown>): Promise<number> {
   return w.once(settings);
 }
@@ -170,8 +169,7 @@ describe("a create whose answer was lost", () => {
     ).toHaveLength(1);
   });
 
-  /** Sets Raindrop's clock so the next thing it makes is stamped `skew`
-   *  from Marfa's clock. */
+  // Sets Raindrop's clock so the next thing it makes is stamped `skew` from Marfa's clock.
   function skewed(skew: number): void {
     const now = w.harness.clock.now().getTime();
     // The stub moves its clock a minute on before each thing it makes.
@@ -237,8 +235,7 @@ describe("a create whose answer was lost", () => {
     expect(w.raindrop.bookmarks.size).toBe(0);
     w.harness.clock.advance(120_000);
     await ok();
-    // Each send reads what is there before it, and nothing looks for what
-    // the refused one made.
+    // Each send reads what is there before it, and nothing looks for what the refused one made.
     expect(sent("POST", "import/url/exists")).toHaveLength(2);
     expect(sent("GET", /^raindrop\//)).toHaveLength(0);
     expect(sent("POST", "raindrop")).toHaveLength(2);
@@ -253,8 +250,6 @@ describe("a create whose answer was lost", () => {
       title: "Again",
     });
     await run();
-    // The owner saves the same address before the create is sent again,
-    // and the answer to that send is lost.
     const owners = w.raindrop.bookmark("Again", {
       link: "https://example.org/again",
     });
@@ -284,7 +279,6 @@ describe("a create whose answer was lost", () => {
     w.harness.clock.advance(120_000);
     await run();
     expect(sent("POST", "raindrop")).toHaveLength(1);
-    // The owner saves the same address and title meanwhile.
     const owners = w.raindrop.bookmark("Kept", {
       link: "https://example.org/kept",
     });
@@ -785,7 +779,6 @@ describe("a collection", () => {
       `PUT raindrops/${String(child._id)}`,
       `DELETE collection/${String(top._id)}`,
     ]);
-    // The next read brings the bookmarks the delete moved.
     await ok();
     expect(bookmarkRow(one._id).state).toBe("active");
     expect(w.marfa.targetsOf(bookmarkRow(one._id).id, "in-collection")).toEqual(
@@ -963,7 +956,6 @@ describe("a highlight", () => {
     const h = w.raindrop.highlight(one._id, "A passage");
     await ok();
     const row = rowOf(`highlight:${h._id}`);
-    // A daily read that finds the bookmark without it archives it.
     const kept = w.raindrop.bookmarks.get(one._id)?.highlights ?? [];
     const [only] = kept.splice(0, 1);
     w.harness.clock.advance(2 * 24 * 60 * 60 * 1000);
@@ -989,8 +981,6 @@ describe("a highlight", () => {
   });
 });
 
-/** Runs `then` once, before the first request the connector sends that
- *  matches, as another device changing the library between two requests. */
 function between(
   match: (method: string, path: string) => boolean,
   then: () => void,
@@ -1095,8 +1085,6 @@ describe("a lost create is matched only on proof", () => {
       title: "Same",
     });
     let owners: { _id: number } | undefined;
-    // The owner saves the same address after the create is kept and before
-    // it lands.
     between(
       (method, path) => method === "POST" && path === "raindrop",
       () => {

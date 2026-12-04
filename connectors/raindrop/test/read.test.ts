@@ -37,7 +37,6 @@ async function ok(settings?: Record<string, unknown>): Promise<void> {
   expect(code, JSON.stringify(w.harness.lastRun())).toBe(0);
 }
 
-/** Bookmarks in Unsorted, each created a second apart. */
 function library(size: number): StubBookmark[] {
   return Array.from({ length: size }, (_, at) =>
     w.raindrop.bookmark(`Bookmark ${String(at)}`),
@@ -47,7 +46,6 @@ function library(size: number): StubBookmark[] {
 const hour = 60 * 60 * 1000;
 const day = 24 * hour;
 
-/** The listings of bookmarks asked for since request `from`. */
 function listings(from: number) {
   return w.raindrop.requests
     .slice(from)
@@ -198,8 +196,7 @@ describe("a read of what changed", () => {
     await ok();
     expect(bookmarkRow(b).state).toBe("archived");
     expect(bookmarkRow(b).properties["in_trash"]).toBe(true);
-    // Raindrop no longer names the collection of a bookmark in Trash, so
-    // the row keeps it.
+    // Raindrop no longer names the collection of a bookmark in Trash, so the row keeps it.
     expect(collectionOf(b)).toEqual([String(box._id)]);
     const before = w.raindrop.requests.length;
     w.raindrop.edit(a._id, { title: "A, again" });
@@ -268,9 +265,7 @@ describe("a read of what changed", () => {
     const made = Array.from({ length: 60 }, (_, at) =>
       w.raindrop.bookmark(`Made ${String(at)}`),
     );
-    // Before the second page: two bookmarks of the first page are deleted
-    // for good, which moves the first bookmark of the second page onto the
-    // first, and an old one is edited, which moves it to the front.
+    // Before the second page, two deletions shift it by one and an edit moves an old bookmark to the front.
     const [old] = all as [StubBookmark];
     const [shifted, newest, next] = [made[9], made[59], made[58]] as [
       StubBookmark,
@@ -516,9 +511,7 @@ describe("the sweep", () => {
   it("ends a sweep during which bookmarks are added, deleted and moved to Trash with each once and none archived wrongly", async () => {
     const all = library(120);
     await ok();
-    // all[3] is listed on the first page and then deleted; all[60] is
-    // deleted before its page. Two more go to Trash, two are added, and the
-    // pages after the first shift by two.
+    // all[3] is deleted after the first page and all[60] before its page, so later pages shift.
     const [early, later, binned, late] = [
       all[3],
       all[60],
@@ -555,8 +548,7 @@ describe("the sweep", () => {
     expect(wrongly).toEqual([]);
     expect(bookmarks()).toHaveLength(122);
     expect(new Set(bookmarks().map((one) => one.source_id)).size).toBe(122);
-    // Listed before it was deleted: the pass is read again, since Raindrop
-    // changed during it.
+    // Listed before it was deleted: the pass is read again, since Raindrop changed during it.
     expect(bookmarkRow(early).state).toBe("archived");
     expect(bookmarks().filter((one) => one.state === "active")).toHaveLength(
       118,
@@ -611,8 +603,7 @@ describe("the sweep", () => {
     await ok();
     const [gone] = all.slice(500) as [StubBookmark];
     w.raindrop.remove(gone._id);
-    // During each pass, a bookmark on a page it already read is deleted for
-    // good, which moves every later bookmark back a place.
+    // During each pass, a bookmark on a page it already read is deleted for good, which moves every later bookmark back a place.
     const deleted: StubBookmark[] = [];
     w.raindrop.beforePage = (space, page) => {
       if (space !== 0 || page !== 10) return;

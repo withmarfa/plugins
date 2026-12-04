@@ -36,7 +36,6 @@ function comment(node: string, body: string, issue: string): Entry {
 }
 
 describe("matching the comments of a moved issue", () => {
-  // Two comments by one author in one second, the first edited in Marfa.
   const rows = (): Item[] => [
     item({ github_id: "C1", body: "First, edited", from: "alice" }, at),
     item({ github_id: "C2", body: "Second", from: "alice" }, at),
@@ -69,8 +68,7 @@ describe("matching the comments of a moved issue", () => {
   ])(
     "leaves both unmatched where two copies share one row's author and time: %s",
     async (_, reversed) => {
-      // One edited row, and two copies by the same author in the same second:
-      // either copy could be its.
+      // One edited row, and two copies by the same author in the same second: either copy could be its.
       const held = [
         item({ github_id: "C1", body: "First, edited", from: "alice" }, at),
       ];
@@ -226,8 +224,6 @@ describe("an issue that may be mid-transfer", () => {
     };
   }
 
-  /** What the run finds out about the issues, with no transfer on any
-   *  timeline and none of them held by a row. */
   async function waiting(
     issues: Issue[],
     options: {
@@ -285,8 +281,6 @@ describe("an issue that may be mid-transfer", () => {
     ).toEqual(["N1"]);
   });
 
-  /** An issue whose timeline shows a transfer from a repository Marfa holds
-   *  a row of, though the old address still answers 200. */
   async function showing(
     issues: Issue[],
     firstSeen: Record<string, string> = {},

@@ -9,7 +9,6 @@ import type { Marfa } from "./marfa.js";
 import type { Plan } from "./mapping.js";
 import { Store, type Kept } from "./store.js";
 
-/** The exact retype that will make this row's agreement readable again. */
 export interface StatusReturn {
   id: string;
   version: number;

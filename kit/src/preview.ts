@@ -28,13 +28,11 @@ import {
   vendorTagsOf,
 } from "./tags.js";
 
-/** What Marfa holds of a preview's answer, in bytes of JSON. */
+// What Marfa holds of a preview's answer, in bytes of JSON.
 const resultLimit = 65_536;
 
-/** The longest a preview's error may be. */
 const errorLimit = 500;
 
-/** The longest the vendor is read for the entries a round of previews needs. */
 const probeMs = 60_000;
 
 export interface PreviewWork<E extends SettingsDeclaration> {
@@ -46,7 +44,6 @@ export interface PreviewWork<E extends SettingsDeclaration> {
   readonly signal: AbortSignal;
 }
 
-/** Why a preview cannot be rendered, in words for the person who asked. */
 class Unrenderable extends Error {}
 
 class Found extends Error {}
@@ -67,8 +64,6 @@ const noTables = {
   skipped: undefined,
 } as const;
 
-/** The entry a person would take for a recent one: the one the vendor
- *  changed last in the first batch it brought, else the first. */
 function recent(entries: readonly Entry[]): Entry | undefined {
   let best: Entry | undefined;
   let bestAt = Number.NEGATIVE_INFINITY;
@@ -83,12 +78,9 @@ function recent(entries: readonly Entry[]): Entry | undefined {
   return best;
 }
 
-/**
- * Reads the vendor through the connector's own run until it has brought one
- * entry of each type wanted, then stops it. Everything the run would write
- * to Marfa is dropped, and what it asks Marfa for answers as if Marfa held
- * nothing, so nothing is written and the run starts from no saved state.
- */
+// Everything the run would write to Marfa is dropped, and what it asks Marfa
+// for answers as if Marfa held nothing, so nothing is written and the run
+// starts from no saved state.
 async function recentEntries<E extends SettingsDeclaration>(
   work: PreviewWork<E>,
   wanted: ReadonlySet<string>,
@@ -187,7 +179,6 @@ async function recentEntries<E extends SettingsDeclaration>(
   };
 }
 
-/** What a read of an item or type says, in the words of a preview's error. */
 function unreachable(error: unknown, what: string): unknown {
   if (
     error instanceof Refusal &&
@@ -197,9 +188,6 @@ function unreachable(error: unknown, what: string): unknown {
   return error;
 }
 
-/** The tags an entry would land with, where its kind carries them: the
- *  first hundred Marfa takes, and the favorite where room is left. An item
- *  shows the tags it holds. */
 function withTags(
   result: PreviewResult,
   kind: Kind,
@@ -228,13 +216,6 @@ function withTags(
   };
 }
 
-/**
- * Answers every mapping preview waiting on the connector: renders the kind
- * named, under the draft mapping the preview holds or the mapping in force,
- * on the item it names or a recent entry from the vendor, and answers with
- * the item as it would land, or why it cannot. Writes nothing to Marfa or
- * the vendor but the answers. One preview that fails never stops another.
- */
 export async function answerPreviews<E extends SettingsDeclaration>(
   work: PreviewWork<E>,
 ): Promise<void> {

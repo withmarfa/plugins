@@ -1,15 +1,10 @@
 import type { OutboundIntent } from "@withmarfa/connector";
 import { readerIdentity } from "../readwise.js";
 
-/**
- * Reader objects a create made for a row that a trash or purge then
- * overtook, by the row's ID. Marfa cannot link a row in the bin or keep a
- * tombstone for a purged row that was never linked, so the connector keeps
- * the claim itself: the import skips what is claimed, and a restored row
- * takes its claimed object back instead of creating another.
- */
+// Marfa cannot link a row in the bin or keep a tombstone for a purged row never linked, so the connector keeps the claim:
+// the import skips what is claimed and a restored row takes its object back.
 export const claimsKey = "claims";
-/** Past this, the oldest settled claim is dropped. */
+// Past this, the oldest settled claim is dropped, so settling never waits on room.
 export const claimLimit = 1000;
 
 export function readClaims(value: unknown): Map<string, string> {
@@ -31,7 +26,6 @@ export function claimKind(type: string): "document" | "highlight" {
   return type === "readwise.highlight" ? "highlight" : "document";
 }
 
-/** The claim a pending settlement step records, before the sync keeps it. */
 export function pendingClaim(
   intent: OutboundIntent,
   account: string,
@@ -56,7 +50,6 @@ export function pendingClaim(
   ];
 }
 
-/** The Reader ID a claim names, if it is of this kind and account. */
 export function claimedId(
   canonical: string | undefined,
   account: string,

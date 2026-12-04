@@ -7,16 +7,12 @@ import {
 } from "./agreement.js";
 import type { Entry } from "./define.js";
 
-/** The physical status literal, stashed on the connector's view. */
 export const statusLiteralKey = "@status";
 
-/** The type that literal was read from. */
 export const statusTypeKey = "@status-type";
 
-/** The original vendor word, or null for an explicit clear, on an entry. */
 export const statusVendorKey = "@status-vendor";
 
-/** What a field map can say about one paired status field. */
 export interface StatusMap {
   readonly label: string;
   readonly target: string;
@@ -52,8 +48,8 @@ export function literalOf(
   return typeof value === "string" ? value : null;
 }
 
-/** A bookkeeping key, not a value the row is written from. `@target.*` is
- *  a field the mapping fills, so a change to one is a real write. */
+// A bookkeeping key, not a value the row is written from. `@target.*` is a
+// field the mapping fills, so a change to one is a real write.
 function bookkeeping(key: string): boolean {
   return key.startsWith("@") && !key.startsWith("@target.");
 }
@@ -108,11 +104,8 @@ function keeping(
   return paired === undefined ? agreement : { ...agreement, paired };
 }
 
-/**
- * Applies one inbound observation of the paired status field on top of
- * `merge`. The view keeps the lossy reading so marks stay still. `@status`
- * keeps the literal a later replace must write back.
- */
+// The view keeps the lossy reading so marks stay still; `@status` keeps the
+// literal a later replace must write back.
 export function settleInbound(input: {
   readonly map: StatusMap;
   readonly entry: Entry;
@@ -121,8 +114,6 @@ export function settleInbound(input: {
   readonly merged: Merged;
   readonly ownType: string;
   readonly targetType: string;
-  /** The field is observed: a local edit is kept and not sent, and a vendor
-   *  word still lands when nobody has edited. */
   readonly preserveLocal?: boolean;
 }): StatusSettlement {
   const field = input.map.statusField();
@@ -234,11 +225,9 @@ export function settleInbound(input: {
   return { properties, agreement, write, faults };
 }
 
-/**
- * Drops a status the vendor must not be sent. Exactness only narrows: a
- * field that was not already in `changed`, or that the kind may not send,
- * stays out. A one-way choice is remembered and taken out of `waiting`.
- */
+// Exactness only narrows: a field that was not already in `changed`, or that
+// the kind may not send, stays out. A one-way choice is remembered and taken
+// out of `waiting`.
 export function narrowStatus(input: {
   readonly map: StatusMap | undefined;
   readonly properties: Readonly<Record<string, unknown>>;
@@ -293,8 +282,6 @@ export function narrowStatus(input: {
   return { changed, agreement };
 }
 
-/** Marks describe the projection. A matching physical snapshot can also
- * establish an empty field or distinguish two words with the same mark. */
 export function statusBeforeMove(
   agreement: Agreement,
   field: string,
@@ -330,7 +317,6 @@ export function statusBeforeMove(
   return pairedOf(word(vendor), live, type, changed ? baseline : live);
 }
 
-/** Whether a move would erase a proven choice the destination cannot hold. */
 export function statusMove(input: {
   readonly choice: string | null | undefined;
   readonly declares: (word: string) => boolean;
@@ -342,7 +328,6 @@ export function statusMove(input: {
   return "choice";
 }
 
-/** The status baseline after a move that landed. A fallback sets no choice. */
 export function rememberMove(
   agreement: Agreement,
   field: string,
@@ -350,8 +335,8 @@ export function rememberMove(
   view: unknown,
   type: string,
   keepChoice: boolean,
-  /** The written literal is an edit made while the move was open. It stays
-   *  a choice against the old baseline, so a later watch can still send it. */
+  // The written literal is an edit made while the move was open. It stays a
+  // choice against the old baseline, so a later watch can still send it.
   edited = false,
 ): Agreement {
   const previous = agreement.paired;

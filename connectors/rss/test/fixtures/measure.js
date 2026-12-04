@@ -1,6 +1,4 @@
-// Reads one strained document through the built connector's read in a
-// process of its own, whose high-water marks start clean, and prints how it
-// ended and how much the process grew.
+// Reads one strained document in a process of its own, whose high-water marks start clean, and prints how it ended and how much the process grew.
 /* global process, TextEncoder, AbortSignal, console */
 import { resolve } from "node:path";
 import {

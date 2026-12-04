@@ -27,8 +27,6 @@ import {
 import { isPrivate } from "@withmarfa/connector/network";
 import { getFeed, maxFeedBytes, TooLarge } from "../src/fetch.js";
 
-/** Few elements, each with thousands of attributes: under the element and
- *  entry counts, and over the attribute count. */
 function heavyFeed(bytes: number): string {
   const attributes = Array.from(
     { length: 4000 },
@@ -1123,7 +1121,6 @@ describe("an entry's content and image", () => {
   });
 
   describe("hostile bodies", () => {
-    /** An item whose content is built to cost the converter the most. */
     const item = (id: string, content: string): string =>
       `<item><guid>${id}</guid><title>${id}</title><content:encoded><![CDATA[${content}]]></content:encoded></item>`;
     const good = "<p>A <b>good</b> body.</p>";
@@ -1508,7 +1505,6 @@ describe("feeds as they are found in the wild", () => {
       "https://imgs.example.org/comics/accelerator_energies.png",
       "https://imgs.example.org/comics/pixel_counter.png",
     ]);
-    // The picture's title text, else its alt text, and none where it has neither.
     expect(entries.map((entry) => property(entry, "description"))).toEqual([
       `Rumor has it that they're finally auctioning off the airship bands, but everyone is worried about the "scary" captains.`,
       "Fans get extra excited.",
@@ -1679,7 +1675,6 @@ describe("feeds as they are found in the wild", () => {
       "messy-2",
       "messy-3",
     ]);
-    // Entities it knows are decoded; those it does not are left as written.
     expect(property(entries[0], "title")).toBe(
       "Café & crème … AT&T ’s &unknown; &#xZZ;",
     );
@@ -1807,8 +1802,6 @@ describe("fetching a feed", () => {
         rss(`<x a='1' b="2" c="3" d="4"/>`.repeat(maxFeedAttributes / 4 + 1)),
       ),
     ).toThrow(TooManyAttributes);
-    // A name with no value, a value with no quotes and values with no space
-    // between them are attributes all the same.
     const joined = (count: number): string =>
       `<x ${Array.from({ length: count }, (_, at) => `a${String(at)}="1"`).join("")}/>`;
     expect(read(rss(joined(maxFeedAttributes + 1)))).toThrow(TooManyAttributes);
@@ -1917,8 +1910,7 @@ describe("fetching a feed", () => {
     }
   });
 
-  /** Runs a read in a fresh process, whose high-water marks start clean,
-   *  and answers how it ended and how much it grew. */
+  // A fresh process, so its high-water marks start clean.
   async function measured(document: string): Promise<{
     outcome: string;
     rssMiB: number;
@@ -1995,9 +1987,7 @@ interface Served {
   body: string | Buffer;
   authorization?: string;
   redirect?: string;
-  /** What a redirect answers with; 301 where not given. */
   redirectStatus?: number;
-  /** Answers with this alone, whatever the request. */
   status?: number;
   encoding?: string;
   contentType?: string;

@@ -34,8 +34,6 @@ import {
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
-// ---- A picture with the smallest header the kit's reader needs. ----
-
 function png(seed: number, padding = 0): Buffer {
   const u32 = (n: number): Buffer => {
     const b = Buffer.alloc(4);
@@ -56,8 +54,6 @@ function png(seed: number, padding = 0): Buffer {
 
 const sha = (text: string | Buffer): string =>
   createHash("sha256").update(text).digest("hex");
-
-// ---- A local HTTPS server, with a certificate made for the run. ----
 
 const directory = mkdtempSync(join(tmpdir(), "rss-pictures-"));
 execFileSync(
@@ -124,8 +120,6 @@ afterAll(async () => {
   await new Promise((done) => pictureServer.close(done));
   rmSync(directory, { recursive: true });
 });
-
-// ---- The connector, run as a process, reading JSON Feeds. ----
 
 interface Item {
   id: string;
@@ -252,7 +246,6 @@ describe("the pictures an entry points to", () => {
     expect(marfa.rows.filter((row) => row.type === "rss.picture")).toEqual([]);
     expect(marfa.uploads).toBe(0);
 
-    // Turned on, the entries it already holds are looked at.
     marfa.mapping.kinds["picture"] = { enabled: true };
     marfa.mapping.version = 3;
     asked = [];
@@ -265,7 +258,6 @@ describe("the pictures an entry points to", () => {
     documents["/one.json"] = [{ id: "e1", title: "One" }];
     expect((await once()).code).toBe(0);
 
-    // A key for the entry type alone.
     await marfa.stop();
     marfa = await new ScriptedServer("rss", { types: ["rss.entry"] }).start();
     const narrow = await once();
@@ -308,7 +300,6 @@ describe("the pictures an entry points to", () => {
     expect(held.pending).toEqual([]);
     expect(held.not_kept).toEqual({});
     expect(held.text).toMatch(/^[0-9a-f]{64}$/);
-    // The entry's text is not rewritten.
     expect(entry("e1").properties["body"]).toContain(at("/a.png"));
   });
 
@@ -332,8 +323,6 @@ describe("the pictures an entry points to", () => {
     expect(filesOf("e1")[0]?.version).toBe(fileVersion);
     expect(entry("e1").version).toBe(version);
 
-    // The feed changes the title only: the entry is written again, and the
-    // write does not clear the manifest.
     documents["/one.json"] = [
       { id: "e1", title: "One, renamed", content_html: img(at("/a.png")) },
     ];
@@ -372,8 +361,6 @@ describe("the pictures an entry points to", () => {
     expect((await once()).code).toBe(0);
     expect(asked).toEqual([]);
 
-    // A change to the text is a reason to ask again: the address that was
-    // gone is back, and it is saved.
     pictures["/missing.png"] = { body: png(4) };
     documents["/one.json"] = [
       {
@@ -435,7 +422,6 @@ describe("the pictures an entry points to", () => {
     expect((await once()).code).toBe(0);
     expect(asked).toEqual([]);
 
-    // A picture that comes back before the last attempt is saved.
     documents["/one.json"] = [
       { id: "e2", title: "Two", content_html: img(at("/later.png")) },
     ];
@@ -634,7 +620,6 @@ describe("the pictures an entry points to", () => {
       2,
     );
 
-    // Settled: another run changes nothing.
     const version = filesOf("e1")[0]?.version;
     expect((await once()).code).toBe(0);
     expect(filesOf("e1")[0]?.version).toBe(version);
@@ -656,7 +641,6 @@ describe("the pictures an entry points to", () => {
     marfa.transition(first?.id ?? "", "archived");
     marfa.trash(second?.id ?? "");
 
-    // The entry goes out and comes back, so the sweep archives the third.
     marfa.transition(entry("e1").id, "archived");
     expect((await once()).code).toBe(0);
     marfa.transition(entry("e1").id, "active");
@@ -679,7 +663,6 @@ describe("the pictures an entry points to", () => {
     marfa.transition(entry("e1").id, "archived");
     expect((await once()).output).toContain("1 archived with their entries");
 
-    // A person restores the picture while its entry is still archived.
     marfa.transition(filesOf("e1")[0]?.id ?? "", "active");
     const again = await once();
     expect(again.code).toBe(0);
@@ -722,14 +705,12 @@ describe("the pictures an entry points to", () => {
     pictures["/b.png"] = { body: png(2) };
     asked = [];
     expect((await once()).code).toBe(0);
-    // The stopped run kept no mark of the entry's thumbnail, so it is asked
-    // for again before the picture.
+    // The stopped run kept no mark of the entry's thumbnail, so it is asked for again before the picture.
     expect(asked).toEqual(["/a.png", "/b.png"]);
     expect(rows()).toHaveLength(2);
     expect(filesOf("e1")).toHaveLength(2);
     expect(manifest("e1").saved).toHaveLength(2);
 
-    // A settled entry is left alone.
     const versions = rows().map((row) => row.version);
     expect((await once()).code).toBe(0);
     expect(rows().map((row) => row.version)).toEqual(versions);
@@ -808,7 +789,6 @@ describe("the pictures an entry points to", () => {
         return img(at(path));
       }).join(""),
     }));
-    // A run saves at most 100 pictures: three runs save all 220.
     for (let runs = 0; runs < 3; runs += 1) {
       expect((await once()).code).toBe(0);
     }
@@ -855,12 +835,11 @@ describe("the pictures an entry points to", () => {
     expect(held).toHaveLength(1);
     const versions = held.map((row) => row.version);
 
-    // The server says to slow down when the connector reads its pictures,
-    // and a second entry comes into the feed.
     documents["/one.json"] = [
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
+    // The server says to slow down when the connector reads its pictures.
     marfa.refuseWhere(
       "GET /items",
       (request) => request.query.get("type") === "rss.picture",
@@ -869,8 +848,7 @@ describe("the pictures an entry points to", () => {
     );
     asked = [];
     const refused = await once();
-    // The feeds are not failed, the new entry is written, and no picture is
-    // fetched or changed; the new entry's thumbnail is the one ask.
+    // The feeds are not failed, the new entry is written, and no picture is fetched or changed; the new entry's thumbnail is the one ask.
     expect(refused.code).toBe(0);
     expect(refused.output).toContain(
       "the pictures could not be saved this run",
@@ -920,7 +898,6 @@ describe("the pictures an entry points to", () => {
   it("fetches a picture from a private host only when the host is its own feed's", async () => {
     pictures["/a.png"] = { body: png(1) };
     pictures["/b.png"] = { body: png(2) };
-    // The first feed is at the listed host, and the second at its address.
     documents["/one.json"] = [
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
     ];
@@ -936,8 +913,7 @@ describe("the pictures an entry points to", () => {
     expect(manifest("e2").not_kept).toEqual({
       [at("/b.png")]: "private_address",
     });
-    // The first feed's thumbnail and picture; the second feed's host is not
-    // one it may fetch from, so nothing of it is asked for.
+    // The first feed's thumbnail and picture; the second feed's host is not one it may fetch from, so nothing of it is asked for.
     expect(asked).toEqual(["/a.png", "/a.png"]);
   });
 });

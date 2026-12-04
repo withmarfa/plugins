@@ -18,8 +18,7 @@ afterEach(async () => {
 
 type Tagged = Entry & { tags: string[]; favorite: boolean };
 
-/** A vendor holding the bookmarks named, that applies each tag change it is
- *  sent to its own list, as a connector must. */
+// Applies each tag change it is sent to its own list, as a connector must.
 function bookmarks(
   start: Record<string, string[]>,
   declared: Vendor["tagKind"] = { tags: true, favorite: true },
@@ -76,7 +75,6 @@ function raised(prefix: string): string[] {
     .map(([, message]) => message);
 }
 
-/** The route the kit keeps agreements through. */
 function agreementRoute(): string {
   const write = harness.server.requests.find(
     (request) =>
@@ -86,8 +84,6 @@ function agreementRoute(): string {
   return `${write.method} ${write.path}`;
 }
 
-/** Stops the run at its next agreement write once Marfa's tags have been
- *  written, as a stop between the two would. */
 function stopAfterTagWrite(): void {
   const before = harness.server.tagWrites;
   harness.server.refuseWhere(
@@ -98,8 +94,6 @@ function stopAfterTagWrite(): void {
   );
 }
 
-/** Stops the run at its next agreement write once the vendor has been
- *  sent a change, as a stop between the two would. */
 function stopAfterChange(held: Vendor): void {
   const before = held.changes.length;
   harness.server.refuseWhere(

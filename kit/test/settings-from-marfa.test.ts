@@ -46,7 +46,6 @@ const typedSettings = [
 
 type Seen = Record<string, unknown>;
 
-/** A connector that writes one row and keeps what each run read. */
 function typed(seen: Seen[], more: { secretOut?: boolean } = {}) {
   return defineConnector({
     name: "test",

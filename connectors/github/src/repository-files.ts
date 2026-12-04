@@ -29,18 +29,14 @@ type Context = Pick<
   "held" | "upsert" | "archive" | "derive" | "linked" | "log" | "signal"
 >;
 
-/** What github_files names in one repository. */
 export interface FilesEntry {
-  /** As owner/name, lowercase, since GitHub's names ignore case. */
+  // As owner/name, lowercase, since GitHub's names ignore case.
   readonly repository: string;
-  /** Paths from the repository's root, without leading or trailing slashes,
-   *  each a directory or a Markdown file. */
   readonly paths: readonly string[];
 }
 
 const repositoryName = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
 
-/** The setting's entries, or a start refused with the entry that is wrong. */
 export function filesOf(value: string | undefined): FilesEntry[] {
   if (value === undefined) return [];
   const byName = new Map<string, Set<string>>();
@@ -79,21 +75,15 @@ export function filesOf(value: string | undefined): FilesEntry[] {
   }));
 }
 
-/** Larger files are skipped: a body this long is not a note, and the
- *  instance caps a request well above it. */
+// A body this long is not a note, and the instance caps a request well above it.
 export const sizeAtMost = 512 * 1024;
 
-/** File names that say what a file is for rather than what it is about, so
- *  the directory holding one names it better. */
 const generic = new Set(["readme", "index", "skill", "agents", "claude"]);
 
 const markdown = /\.(?:md|markdown)$/i;
 
-/** The most files one condition names. */
 const namedAtMost = 10;
 
-/** The saved state, by repository node: what the last complete read of the
- *  repository's files saw, so an unchanged branch costs one request. */
 const savedKey = "repository-files";
 
 interface Saved {
@@ -110,8 +100,6 @@ function savedOf(state: State): Record<string, Saved> {
     : {};
 }
 
-/** Forgets what was read of a repository taken out of the sync, so its files
- *  are read whole if it comes back. */
 export function forgetFiles(state: State, node: string): void {
   const saved = savedOf(state);
   if (saved[node] === undefined) return;
@@ -170,7 +158,6 @@ interface Blob {
   readonly size: number;
 }
 
-/** Why GitHub would not give the tree or a blob, for a condition. */
 function refusal(error: unknown): string | undefined {
   if (error instanceof PermissionRequired) return error.message;
   if (
@@ -183,7 +170,6 @@ function refusal(error: unknown): string | undefined {
   return code === undefined ? undefined : `GitHub answered ${String(code)}`;
 }
 
-/** Each held row of the type under the repository, by path. */
 function heldUnder(
   rows: readonly Item[],
   node: string,
@@ -216,24 +202,14 @@ export interface Synced {
 }
 
 export interface FilesRun {
-  /** The repositories the run syncs, by lowercase full name. */
   readonly synced: ReadonlyMap<string, Synced>;
-  /** The repositories github_repositories pauses, by lowercase full name. */
   readonly paused: ReadonlySet<string>;
-  /** Whether every listing of the run answered, without which a repository
-   *  missing from it may still be there. */
+  // Without every listing answering, a repository missing from it may still be there.
   readonly complete: boolean;
   readonly reached: (...keys: string[]) => void;
-  /** Names a repository whose files wait for GitHub's rate limit. */
   readonly waiting: (name: string) => void;
 }
 
-/**
- * Mirrors the Markdown files under the paths github_files names, from each
- * repository's default branch, with a collection for each directory that
- * holds them. GitHub is the source: these kinds are read only, so the kit
- * puts back a change made in Marfa.
- */
 export async function syncFiles(
   context: Context,
   state: State,
@@ -286,9 +262,7 @@ export async function syncFiles(
   state.set(savedKey, saved);
 }
 
-/** Reads one repository's files and writes what changed; returns what to
- *  save, or nothing where the run read the tree but not all of it, so the
- *  next run reads it whole even if the branch is back as it was. */
+// Nothing is saved where the run read the tree but not all of it, so the next run reads it whole.
 async function syncRepositoryFiles(
   context: Context,
   octokit: Client,
@@ -567,8 +541,7 @@ async function syncRepositoryFiles(
     : undefined;
 }
 
-/** Each new path whose contents a vanished one held, by the path it moved
- *  from; where several share contents, they pair in path order. */
+// Where several share contents, they pair in path order.
 function pairMoves(
   vanished: readonly { path: string; sha: unknown }[],
   arrived: readonly Blob[],
@@ -587,8 +560,6 @@ function pairMoves(
   return moves;
 }
 
-/** A directory renamed with its files: each directory a file move leaves
- *  and the one it reaches, where only that pair says so. */
 function pairDirectoryMoves(
   moves: ReadonlyMap<string, string>,
   left: (path: string) => boolean,
@@ -617,8 +588,6 @@ function pairDirectoryMoves(
   return pairs;
 }
 
-/** Archives a repository's files and directories, as a repository taken out
- *  of the sync. */
 export async function takeOutFiles(
   context: Pick<Context, "linked" | "archive">,
   node: string,

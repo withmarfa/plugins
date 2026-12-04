@@ -20,8 +20,6 @@ type Handler = (seen: Seen) => {
   headers?: Record<string, string>;
 };
 
-/** A local server standing in for Raindrop, or for a host the token must
- *  never reach. */
 async function serve(handler: Handler = () => ({})): Promise<{
   url: string;
   seen: Seen[];
@@ -65,8 +63,6 @@ async function serve(handler: Handler = () => ({})): Promise<{
 const token = "real-token-for-the-test";
 const placeholder = "placeholder-for-the-test";
 
-/** Sends a request exactly as written, path included, which `fetch` would
- *  normalize. */
 function send(
   base: string,
   method: string,

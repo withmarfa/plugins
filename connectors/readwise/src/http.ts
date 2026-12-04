@@ -39,7 +39,6 @@ export interface ReadwiseHttpOptions {
   timeoutMs?: number;
   maxBytes?: number;
   waitUntil?: (retryAt: string) => Promise<void>;
-  /** Replaces the pacer shared by every client of the token, for a test. */
   pacer?: Pacer;
 }
 export class ReadwiseHttp {

@@ -12,24 +12,21 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { ChoiceSeen } from "./tags.js";
 
-/** A purge still to carry, with when and why the vendor last refused it, and
- *  how many times it has. */
 export type Purge = Item & {
   refused?: { at: string; reason?: string; count?: number };
 };
 
-/** How many times the vendor may refuse a purge before it is given up. A
- *  refused purge is asked again a day later, so this is about a week. */
+// A refused purge is asked again a day later, so this is about a week.
 export const purgeRefusalLimit = 7;
 
-/** The most the pending purges may take of the saved state, which the
- *  instance caps at 512 KiB, so they leave room for the rest of it. */
+// The instance caps the saved state at 512 KiB, so pending purges leave room
+// for the rest of it.
 export const purgeBytes = 128 * 1024;
 
-/** What carrying a purge needs: the row's own fields and its link, never the
- *  rest of its properties, edges or extensions, unless a row policy needs
- *  its properties to decide ownership when the purge is retried. Without a
- *  link it carries none, not even the row's own. */
+// A purge carries the row's own fields and its link, never the rest of its
+// properties, edges or extensions, unless a row policy needs its properties to
+// decide ownership when the purge is retried. Without a link it carries none,
+// not even the row's own.
 export function purgeOf(
   item: Item,
   linkField: string | undefined,
@@ -48,7 +45,7 @@ export function purgeOf(
 }
 
 export interface Relinked {
-  /** No link where none was agreed for a row whose create got none back. */
+  // No link where none was agreed for a row whose create got none back.
   rows: Record<string, { link?: string; type: string }>;
   overflowed?: true;
 }
@@ -56,9 +53,9 @@ export interface Relinked {
 export interface Kept extends KeptHolds {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
-  /** Key ids this connector has run as, newest first. A successor recognizes
-   *  an archive its predecessor wrote when the host replaced the key before
-   *  the agreement was saved. */
+  // Key ids this connector has run as, newest first. A successor recognizes an
+  // archive its predecessor wrote when the host replaced the key before the
+  // agreement was saved.
   ownKeys?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
@@ -67,40 +64,32 @@ export interface Kept extends KeptHolds {
   conditions: Record<string, string>;
   cursor?: string;
   purges?: Purge[];
-  /** The link agreed for each row whose own link differs and could not be
-   *  put back, which a purge, dropping the agreement, would otherwise lose,
-   *  or that none was, for a row whose create got no link back; `overflowed`
-   *  once one was past what is kept. */
+  // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
-  /** The owner's mapping as the last run read it, which a run applies when
-   *  Marfa does not answer its own read. */
+  // A run applies it when Marfa does not answer its own read.
   mapping?: Mapping;
-  /** The types, as written, whose changes the cursor has followed: a type
-   *  not among them is compared whole once it is followed again. */
+  // The types, as written, whose changes the cursor has followed: a type not
+  // among them is compared whole once it is followed again.
   watched?: string[];
-  /** For each kind's own type, the other types the owner's mappings have
-   *  landed its rows on: a rewrite moves no row from a type another kind's
-   *  rows may be on, since Marfa does not say which kind wrote it. */
+  // A rewrite moves no row from a type another kind's rows may be on, since
+  // Marfa does not say which kind wrote it.
   landed?: Record<string, string[]>;
-  /** For each kind's own type, the mapping of the kind under which the kit
-   *  last wrote its rows on each other type, by which a rewrite reads a row
-   *  there before it moves it back. */
+  // For each kind's own type, the mapping of the kind under which the kit last
+  // wrote its rows on each other type, by which a rewrite reads a row there
+  // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
-  /** Each kind's tag choice as runs have seen it, by its own type. */
   tagChoices?: Record<string, ChoiceSeen>;
 }
 
 const perRequest = 500;
 
-/** The instance's cap on one agreement, serialized. */
+// The instance's cap on one agreement, serialized.
 const recordBytes = 16 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The kinds' tag choices as runs have seen them, dropping anything that
- *  is not one. */
 function choicesSeenOf(value: unknown): Record<string, ChoiceSeen> | undefined {
   if (!isRecord(value)) return undefined;
   const seen = Object.entries(value).filter(
@@ -112,7 +101,6 @@ function choicesSeenOf(value: unknown): Record<string, ChoiceSeen> | undefined {
   return seen.length > 0 ? Object.fromEntries(seen) : undefined;
 }
 
-/** At most eight key ids, dropping anything that is not one. */
 function keyList(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const ids = value
@@ -240,7 +228,6 @@ function agreementOf(value: unknown): Agreement | undefined {
   return value as unknown as Agreement;
 }
 
-/** How much of a refusal's reason is kept. */
 export const reasonBytes = 200;
 
 export function capBytes(text: string, bytes: number): string {
@@ -252,17 +239,13 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-/** Whether the instance keeps the agreement whole. */
 export function fits(agreement: Agreement): boolean {
   return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
 }
 
-/**
- * The agreement with a refusal's mark and its reason, cut to `reasonBytes`;
- * the reason goes first where both would pass the instance's cap, and
- * nothing is answered where even the mark would, so the mark never costs
- * the row its agreement.
- */
+// The reason goes first where both would pass the instance's cap, and nothing
+// is answered where even the mark would, so the mark never costs the row its
+// agreement.
 export function withRefusal(
   agreement: Agreement,
   change: string,
@@ -440,9 +423,6 @@ export class Store {
     return ids;
   }
 
-  /** The rows whose agreement, as this run holds it, passes `test`, out of
-   *  every agreement the connector keeps: a read of them all, page by page,
-   *  keeping only those that pass. */
   async holding(
     test: (agreement: Agreement) => boolean,
     signal: AbortSignal,

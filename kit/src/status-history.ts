@@ -4,9 +4,6 @@ import type { Version } from "./marfa.js";
 type StatusVersion = Pick<Item, "type" | "version" | "properties" | "writer">;
 export type Literal = string | null;
 
-/** A continuous, readable suffix of the physical field's history. A
- * snapshot is timestamped when its version was left. The writer on the
- * following version is the one responsible for the difference. */
 export function statusHistory(
   history: readonly Version[],
   row: Item,

@@ -10,7 +10,7 @@ import {
   type Vendor,
 } from "./harness.js";
 
-/** The kind's own type: a status field with no `canceled` word. */
+// The kind's own type: a status field with no `canceled` word.
 const ownType: TypeDefinition = {
   ...linkedType,
   fields: {
@@ -28,7 +28,7 @@ const ownType: TypeDefinition = {
 };
 const kindFields = [...testFields, "status"];
 
-/** The target: no `completed` word, and no link field of its own. */
+// The target: no `completed` word, and no link field of its own.
 const target = "common.ticket.task";
 const targetType = {
   id: target,
@@ -378,8 +378,6 @@ describe("a rewrite back onto the kind's own type", () => {
     expect(await quiet(given), harness.lines.join("\n")).toBe(0);
     expect(given.changes).toEqual([]);
   });
-  /** Lands the row on the target with its title carried, and returns its
-   *  id. */
   async function landed(given: Vendor): Promise<string> {
     expect(await harness.twoWay(given)).toBe(0);
     const id = harness.server.row("a:1").id;
@@ -420,8 +418,8 @@ describe("a rewrite back onto the kind's own type", () => {
     ]);
   }
 
-  /** Lands the row on the target and carries an edit of its title. The
-   *  status word on the target is not an exact pair, so it is not sent. */
+  // Lands the row on the target and carries an edit of its title. The status
+  // word on the target is not an exact pair, so it is not sent.
   async function carriedOnTarget(given: Vendor): Promise<string> {
     const id = await landed(given);
     harness.server.edit(id, { title: "One, edited" });

@@ -93,7 +93,7 @@ async function ok(env: Record<string, unknown> = {}) {
   return result.output;
 }
 
-/** A run, then another that must send GitHub nothing more. */
+// A run, then another that must send GitHub nothing more.
 async function settled(env: Record<string, unknown> = {}) {
   const output = await ok(env);
   const before = github.writes().length;
@@ -431,7 +431,6 @@ describe("a discussion changed in Marfa", () => {
     const first = github.addDiscussionComment(discussion, "First", "ana");
     const second = github.addDiscussionComment(discussion, "Second", "bo");
     await ok();
-    // A person's own link from one comment to another.
     marfa.drawEdge(row(first.node).id, row(second.node).id, "parent-of");
     await ok({ github_read_only: "comment" });
     await ok({ github_read_only: "comment" });

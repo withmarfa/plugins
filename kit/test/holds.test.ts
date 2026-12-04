@@ -32,13 +32,12 @@ function holds(
   };
 }
 
-/** A key as long as a UUID, as most vendors' ids are. */
+// As long as a UUID, as most vendors' ids are.
 const key = (at: number): string =>
   `00000000-0000-4000-8000-${String(at).padStart(12, "0")}`;
 const keys = (from: number, to: number): string[] =>
   Array.from({ length: to - from }, (_, at) => key(from + at));
 
-/** Marfa's active rows of `t`, and what the kit writes and keeps. */
 function marfa(active: Iterable<string>, total?: number) {
   const rows = new Set(active);
   const written: string[] = [];

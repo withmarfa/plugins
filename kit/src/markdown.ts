@@ -8,31 +8,35 @@ import {
 } from "@joplin/turndown-plugin-gfm";
 import { isTracker } from "./trackers.js";
 
-/** An item's body is Markdown. A connector that receives HTML for a field
- *  a type names as its body converts it here before it writes, and one that
- *  sends a body to a vendor that takes HTML converts it back. */
+/**
+ * An item's body is Markdown. A connector that receives HTML for a field a type
+ * names as its body converts it here before it writes, and one that sends a
+ * body to a vendor that takes HTML converts it back.
+ */
 
 export interface MarkdownOptions {
-  /** Turns a link or picture address into the one to write, or `undefined`
-   *  to leave it out. The default keeps an absolute `http` or `https`
-   *  address. A `mailto:` link is kept without asking. */
+  /**
+   * Turns a link or picture address into the one to write, or `undefined` to
+   * leave it out. The default keeps an absolute `http` or `https` address; a
+   * `mailto:` link is kept without asking.
+   */
   resolve?: (reference: string) => string | undefined;
 }
 
-/** What one conversion takes. Converting builds a document tree in memory,
- *  and some of what it does grows faster than the input, so input past any
- *  of these is refused before it is converted. A real post is far inside
- *  them: the value a body is written to holds 100,000 characters, which
- *  HTML of this length converts to with room to spare. */
+/**
+ * Conversion builds a document tree in memory, and some of what it does grows
+ * faster than the input, so input past any of these limits is refused before it
+ * is converted. A real post is far inside them: a body is written to 100,000
+ * characters.
+ */
 export const maxHtmlLength = 600_000;
-/** Elements, counting those a page closes for itself. */
 export const maxHtmlElements = 25_000;
-/** How deep elements nest, counted as a browser builds the tree: elements
- *  that close themselves, such as a paragraph, and a close tag that closes
- *  nothing, do not count. */
+/**
+ * How deep elements nest, counted as a browser builds the tree: elements that
+ * close themselves and a close tag that closes nothing do not count.
+ */
 export const maxHtmlDepth = 200;
 
-/** Why a conversion was refused. */
 export type Reason =
   "length" | "elements" | "depth" | "complexity" | "unreadable";
 
@@ -45,17 +49,15 @@ export class NotConvertible extends Error {
   }
 }
 
-/** The longest Markdown `markdownToHtml` takes: what a body holds. */
 export const maxMarkdownLength = 100_000;
-/** What one paragraph of Markdown may cost to convert, as its length times
- *  the emphasis marks in it. The converter pairs each mark with a later one
- *  by looking ahead, so a paragraph of many marks costs about this many
- *  steps, at most 13 ns each; a real paragraph is far inside it. */
+/**
+ * What one paragraph may cost to convert, as its length times its emphasis
+ * marks: the converter pairs each mark with a later one by looking ahead.
+ */
 export const maxEmphasisWork = 10_000_000;
 
-/** Elements whose tag alone makes text HTML. An unclosed inline element,
- *  such as the `<b` in `a<b and c>d`, is no evidence: only a close tag, a
- *  tag with no content or a block element is. */
+// An unclosed inline element, such as the `<b` in `a<b and c>d`, is no evidence
+// of HTML: only a close tag, a tag with no content or a block element is.
 const elements = new Set(
   (
     "a abbr address area article aside audio b base bdi bdo big blockquote " +
@@ -70,8 +72,6 @@ const elements = new Set(
   ).split(" "),
 );
 
-/** Elements that are HTML on their own, as they are the structure of a page
- *  and not a stray word. */
 const blocks = new Set(
   (
     "address article aside blockquote body caption center dd details dir div " +
@@ -81,8 +81,8 @@ const blocks = new Set(
   ).split(" "),
 );
 
-/** The part of a parsed element the rules read; the package types its nodes
- *  from the browser's DOM, which this runtime does not have. */
+// The package types its nodes from the browser's DOM, which this runtime does
+// not have.
 interface Dom {
   nodeName: string;
   parentNode: Dom | null;
@@ -94,23 +94,17 @@ interface Dom {
 }
 
 interface Scan {
-  /** Whether it holds an HTML element. */
   html: boolean;
-  /** The reason it cannot be converted, or `undefined` where it can. */
   refused: "length" | "elements" | "depth" | undefined;
 }
 
 const chunk = 32_768;
 
-/**
- * Reads the text with an HTML tokenizer, so that what counts as markup, and
- * how deep it nests, is decided as a browser would decide it: a paragraph
- * that is never closed ends where the next begins, a stray close tag closes
- * nothing, and a `<` that opens no element is text. The tokenizer works a
- * chunk at a time and is stopped as soon as the text is known to be HTML
- * that cannot be converted, so a hostile input costs no more than a small
- * part of its length.
- */
+// Reads with an HTML tokenizer so that what counts as markup, and how deep it
+// nests, is decided as a browser would: a paragraph never closed ends where the
+// next begins, a stray close tag closes nothing, and a `<` that opens no
+// element is text. It stops as soon as the text is known to be HTML that cannot
+// be converted, so a hostile input costs only a small part of its length.
 function scan(text: string, { deep = false } = {}): Scan {
   let html = false as boolean;
   let refused = undefined as Scan["refused"];
@@ -150,18 +144,21 @@ const voids = new Set(
   ),
 );
 
-/** Whether the text holds an HTML element. Text without one is plain text,
- *  whatever else it holds, such as `<https://example.org>`, `a < b` or
- *  `a<b and c>d`. */
+/**
+ * Whether the text holds an HTML element. Text without one is plain text,
+ * whatever else it holds, such as `<https://example.org>`, `a < b` or `a<b and
+ * c>d`.
+ */
 export function isHtml(text: string): boolean {
   return scan(text).html;
 }
 
-/** Whether the text holds no more than `maxHtmlElements` elements and, where it
- *  is HTML, is no longer than `maxHtmlLength`: what a caller that reads markup
- *  with a parser of its own, one that walks it without recursion, asks first,
- *  so that its tree is never as large as a feed can write. Nesting is no
- *  limit here; `htmlToMarkdown` refuses it past `maxHtmlDepth`. */
+/**
+ * Whether the text holds no more than `maxHtmlElements` elements and, where it
+ * is HTML, is no longer than `maxHtmlLength`: what a caller that parses markup
+ * itself asks first. Nesting is no limit here; `htmlToMarkdown` refuses it past
+ * `maxHtmlDepth`.
+ */
 export function withinLimits(text: string): boolean {
   return scan(text, { deep: true }).refused === undefined;
 }
@@ -194,10 +191,10 @@ function label(text: string): string {
     .replace(/[[\]\\]/g, "\\$&");
 }
 
-// A table is laid out from marks the cell and row rules leave in the
-// converted text, in one pass, so that no rule asks the parsed tree for a
-// sibling by position, which costs more the longer the table is. A
-// document's own use of these characters is removed before converting.
+// A table is laid out from marks the cell and row rules leave in the converted
+// text, in one pass, so no rule asks the parsed tree for a sibling by position,
+// which costs more the longer the table is. A document's own use of these
+// characters is removed before converting.
 const cellStart = "\uE000";
 const cellEnd = "\uE001";
 const rowEnd = "\uE002";
@@ -463,15 +460,15 @@ function tidy(markdown: string): string {
 
 /**
  * Converts HTML to Markdown for a field a type names as its body: headings,
- * emphasis, links, lists, quotes, code and tables stay; a script, style,
- * frame, form control, counting pixel or one-pixel picture goes, with
- * anything that would run. A table that holds blocks, nests another or has
- * one cell is written as text. Text without an HTML element passes through
- * unchanged, so a plain-text value is never escaped. The result is trimmed.
+ * emphasis, links, lists, quotes, code and tables stay; a script, style, frame,
+ * form control, counting pixel or one-pixel picture goes. A table that holds
+ * blocks, nests another or has one cell is written as text. Text without an
+ * HTML element passes through unchanged, so a plain-text value is never
+ * escaped. The result is trimmed.
  *
- * Throws `NotConvertible` for HTML past `maxHtmlLength`, `maxHtmlElements`
- * or `maxHtmlDepth`, before any of it is converted, or that the converter
- * cannot read; the caller leaves the value out. Its `reason` says which.
+ * Throws `NotConvertible` for HTML past `maxHtmlLength`, `maxHtmlElements` or
+ * `maxHtmlDepth`, before any of it is converted, or that the converter cannot
+ * read; the caller leaves the value out. Its `reason` says which.
  */
 export function htmlToMarkdown(
   text: string,
@@ -520,9 +517,6 @@ function safe(reference: string): string | undefined {
     : undefined;
 }
 
-/** The HTML a vendor that takes a little of it shows: bold, italic, links,
- *  lists and line breaks. What Markdown has beyond that is written as text,
- *  and HTML typed into the Markdown stays text, never markup. */
 const writer = new Marked({
   gfm: true,
   breaks: true,
@@ -584,9 +578,6 @@ const writer = new Marked({
   },
 });
 
-/** The most work one paragraph costs the converter: its length times its
- *  emphasis marks, not counting a list's bullet. A list item starts a
- *  paragraph of its own, even where a paragraph is above it. */
 function emphasisWork(markdown: string): number {
   let most = 0;
   for (const paragraph of markdown.split(
@@ -600,14 +591,13 @@ function emphasisWork(markdown: string): number {
 
 /**
  * Converts a body's Markdown to the HTML a vendor that takes a little of it
- * shows: bold, italic, links, lists and line breaks, with a line break kept
- * as one. HTML typed into the Markdown is text, a link keeps only an
- * `http`, `https` or `mailto` address, a picture is its link and a table is
- * a line of text for each row. Text that is the same as plain text, with
- * nothing to show, is returned as it is, so that a vendor that treats HTML
- * and plain text differently gets the text it was given. Any other text
- * that shows as plain text, such as one whose escapes the plain form would
- * lose, or one that would itself read as HTML, is wrapped to say it is not.
+ * shows: bold, italic, links, lists and line breaks. HTML typed into the
+ * Markdown is text, a link keeps only an `http`, `https` or `mailto` address,
+ * a picture is its link and a table is a line of text for each row. Text that
+ * is the same as plain text is returned as it is, so a vendor that treats HTML
+ * and plain text differently gets the text it was given; any other text that
+ * shows as plain text, such as one whose escapes the plain form would lose, or
+ * one that would itself read as HTML, is wrapped to say it is not.
  *
  * Throws `NotConvertible` for text past `maxMarkdownLength`, one that nests
  * deeper than the converter reads, or a paragraph past `maxEmphasisWork`.

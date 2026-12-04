@@ -39,7 +39,6 @@ function withoutNulls(
 let marfa: ScriptedServer;
 let vendor: Server;
 let vendorUrl: string;
-/** How many requests the vendor took. */
 let vendorCalls: number;
 let items: VendorItem[];
 let writes: VendorWrite[];

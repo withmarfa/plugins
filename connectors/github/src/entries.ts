@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
 import type { Entry, Item, Target } from "@withmarfa/connector";
 
-/** What the App writes at the end of what a row makes, unseen on GitHub's
- *  page, so a later try finds what an earlier one made whatever changed. */
+// The App ends what a row makes with a mark unseen on GitHub's page, so a later try finds what an earlier one made.
 export function markOf(rowId: string): string {
   const digest = createHash("sha256").update(rowId).digest("hex");
   return `<!-- marfa:${digest.slice(0, 16)} -->`;
 }
 
-/** Whether a body ends with the row's mark, as the App writes it: one
- *  quoted anywhere else names nothing. */
+// A mark quoted anywhere else names nothing.
 export function markedFor(body: string, rowId: string): boolean {
   return body.trimEnd().endsWith(markOf(rowId));
 }
@@ -23,7 +21,6 @@ function issueBody(body: string | null): string | null {
   return text === "" ? null : text;
 }
 
-/** The GitHub node id a row is linked by. */
 export function linkOf(row: Item): string | undefined {
   const value = row.properties["github_id"];
   return typeof value === "string" ? value : undefined;
@@ -44,8 +41,6 @@ export const githubCloses = "github.closes";
 export const githubClosedBy = "github.closed-by";
 export const commentsOn = "comments-on";
 export const about = "about";
-/** Retired: the connector clears these on the rows it wrote with them, so a
- *  row synced before holds only its current edges. */
 export const inThread = "in-thread";
 export const references = "references";
 
@@ -60,8 +55,6 @@ export interface RestRepository {
   has_issues?: boolean;
   updated_at: string;
   default_branch?: string;
-  /** From the person's stars, which only a scheduled run with a token lists:
-   *  absent where the stars were never listed. */
   starred?: boolean;
   starred_at?: string | null;
 }
@@ -101,7 +94,6 @@ export interface Discussion {
   body: string;
   url: string;
   open: boolean;
-  /** GitHub's `stateReason`, lowercase: resolved, outdated, duplicate or reopened. */
   reason: string | null;
   answered: boolean;
   locked: boolean;
@@ -112,14 +104,12 @@ export interface Discussion {
   repository: { node: string; name: string };
 }
 
-/** A comment or reply on a discussion; a reply names the comment it answers. */
 export interface DiscussionComment {
   node: string;
   body: string;
   url: string;
   createdAt: string;
   updatedAt: string;
-  /** Set where GitHub deleted a comment it keeps for its replies. */
   deleted: boolean;
   author: string | null;
   discussion: string;
@@ -133,8 +123,6 @@ export interface Related {
   repository: { id: string };
 }
 
-/** The newest transfer on an issue's timeline, and the repository the issue
- *  came from, or null where the token cannot see that repository. */
 export interface Transfer {
   from: { id: string; name: string } | null;
 }
@@ -154,13 +142,11 @@ export interface Issue {
   labels: string[];
   assignees: string[];
   repository: { node: string; name: string };
-  /** The newest transfer on the timeline, or null where it shows none. */
   transfer: Transfer | null;
 }
 
 export interface Relations {
-  /** GitHub shows an App no issue in a private repository it is not
-   *  installed on, so such a relation is not here at all. */
+  // GitHub shows an App no issue in a private repository it is not installed on, so such a relation is absent.
   parent: Related | null;
   blockedBy: Related[];
   relatesTo: Related[];
@@ -210,17 +196,13 @@ export function issueOfRest(
   };
 }
 
-/** The status word of an issue: `open` while open, `duplicate` when closed as
- *  a duplicate, `canceled` when closed as not planned, else `completed`. */
 export function statusOf(open: boolean, reason: string | null): string {
   if (open) return "open";
   if (reason === "duplicate") return "duplicate";
   return reason === "not_planned" ? "canceled" : "completed";
 }
 
-/** `synced` says whether the repository is read for its issues and the rest,
- *  or kept only for a star, which is what lets a run that reads stars tell a
- *  row another process syncs from one it may archive. */
+// `synced` false keeps a repository only for its star, which lets a run that reads stars tell a row another process syncs from one it may archive.
 export function repositoryEntry(
   repository: RestRepository,
   synced: boolean,
@@ -242,16 +224,9 @@ export function repositoryEntry(
   };
 }
 
-/** Identifies the pull request that closed an issue. `node` is present when
- *  the PR's repository is synced so a connection can be made; absent when
- *  only its address is known. */
 export type ClosedByPR =
   { node: string; url: string } | { node?: undefined; url: string } | null;
 
-/** `hidden` is the repository's visibility: named by every read and by the
- *  answers to writes where the last read recorded it. `closedByPR`, when
- *  given, sets the github.closed-by connection (synced PR) or closed_by_url
- *  (PR outside the synced set). */
 export function issueEntry(
   issue: Issue,
   relations: Relations,
@@ -325,17 +300,12 @@ export function issueEntry(
 }
 
 export interface CheckCounts {
-  /** Rollup state from GitHub's StatusCheckRollup. */
   state: string;
-  /** Non-zero counts by CheckRunState. */
   check_runs: Record<string, number>;
-  /** Non-zero counts by StatusState. */
   statuses: Record<string, number>;
 }
 
-/** A check run or a commit status on a pull request's head commit. */
 export interface CheckRun {
-  /** GitHub's node id for it: the same check read again is the same row. */
   id: string;
   name: string;
   kind: "check_run" | "status";
@@ -359,12 +329,8 @@ export interface PullRequest {
   baseBranch: string;
   headBranch: string;
   author: string | null;
-  /** Null when the commit has no checks, and undefined when GitHub refused
-   *  them to the token, so nothing is known. */
+  // `undefined` where GitHub refused the checks to the token: nothing is known and the table is left as it was.
   checks: CheckCounts | null | undefined;
-  /** The checks themselves, as the `check_runs` table holds them: empty when
-   *  the commit has none, and undefined when GitHub refused them to the token,
-   *  so the table is left as it was. */
   checkRuns: CheckRun[] | undefined;
   createdAt: string;
   updatedAt: string;
@@ -372,8 +338,6 @@ export interface PullRequest {
   closingIssues: { id: string; url: string; repository: { id: string } }[];
 }
 
-/** The status word of a pull request: its own state, with `draft` for an open
- *  draft. */
 export function prStatusOf(
   prState: "open" | "closed" | "merged",
   draft: boolean,
@@ -382,8 +346,7 @@ export function prStatusOf(
   return prState;
 }
 
-/** A pull request whose check summary is known, as `withStoredChecks` makes
- *  it, so a write never clears a summary GitHub refused this run. */
+// Known, so a write never clears a summary GitHub refused this run.
 export type CheckedPullRequest = PullRequest & { checks: CheckCounts | null };
 
 export function pullRequestEntry(
@@ -494,9 +457,7 @@ export function discussionCommentEntry(
     occurred_at: comment.createdAt,
     changed_at: comment.updatedAt,
     connections: {
-      // A reply comments on the comment it answers, a top-level comment on the
-      // discussion: the edge is many-to-one, so a reply has no second link to
-      // the discussion.
+      // A reply comments on the comment it answers, so it has no second link to the discussion.
       [commentsOn]: [
         comment.replyTo === null
           ? { type: discussionType, id: comment.discussion }

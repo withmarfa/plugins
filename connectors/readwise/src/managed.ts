@@ -35,7 +35,6 @@ export interface SharedContext {
   log: { condition(key: string, message: string): void };
 }
 export class PreservationQueueFull extends Error {}
-/** The kit keeps this row for a Reader write not yet settled. */
 export class HeldRow extends Error {}
 export function exportPolicy(
   type: string,
@@ -52,7 +51,6 @@ export function exportPolicy(
   if (managed && (entry === undefined || !incoming)) return { owned: false };
   if (!managed && !incoming) return {};
   const fields = type === "readwise.source" ? sourceFields : highlightFields;
-  // Export enrichment is independent; every Reader value observes local divergence.
   const exportFields = new Set([
     "readwise_id",
     "readwise_source_id",
@@ -100,7 +98,6 @@ export class SharedRows {
     private readonly preserve?: (job: ContentJob) => Promise<void>,
     private readonly rows: {
       held?: Held;
-      /** Gains the source ID of each entry the export has from Reader. */
       fromReader?: Set<string>;
     } = {},
   ) {}
@@ -293,9 +290,7 @@ export class SharedRows {
     if (exportEntry !== undefined) {
       const { original_values: refused, ...exported } = exportEntry.properties;
       Object.assign(properties, exported);
-      // The export's refused values replace its earlier ones, and a field it
-      // now refuses no longer holds the value it sent before. Reader's own
-      // refused values are found again when its row is mapped.
+      // The export's refused values replace its earlier ones: a field it now refuses no longer holds the value it sent before.
       if (typeof refused === "object" && refused !== null) {
         for (const field of Object.keys(refused))
           Reflect.deleteProperty(properties, field);

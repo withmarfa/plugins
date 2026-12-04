@@ -415,7 +415,6 @@ describe("Reader upgrade to display fields and kinds", () => {
       unknown
     >;
     expect(listing["completed"]).toBeDefined();
-    // The checkpoint and rows an earlier release left: its types hashed differently.
     f.states.get("reader-list")?.set("listing", {
       ...listing,
       fingerprint: "an earlier release",
@@ -468,7 +467,6 @@ describe("Reader upgrade to display fields and kinds", () => {
     expect(written.get("one:reader-document:doc")).not.toHaveProperty(
       "reader_image_url",
     );
-    // Without a type change, the next run reads only what changed.
     await f.run();
     expect(f.requests.at(-1)?.updatedAfter).toBeDefined();
   });

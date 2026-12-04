@@ -24,10 +24,8 @@ type Context = RunContext<typeof settings>;
 const names = (from: number, to: number): string[] =>
   Array.from({ length: to - from }, (_, at) => `e${String(from + at)}`);
 
-/**
- * A vendor holding `held` entries of a kind that holds its archives, and of
- * one that does not, which names `gone` as deleted on each run.
- */
+// A vendor holding entries of a kind that holds its archives, and of one that
+// does not, which names `gone` as deleted on each run.
 function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
   const kind = options.linked === true ? linkedType : testType;
   const entry = (name: string) => ({

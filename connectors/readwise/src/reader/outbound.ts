@@ -39,14 +39,9 @@ interface Plan {
   id: string;
   body: ReaderBody;
   updates: ReaderBody;
-  /**
-   * For a source-create-update: whether the create made the document, so a
-   * trash or purge that overtakes the rest claims it. One Reader held before
-   * is the person's.
-   */
+  // Whether the create made the document, so a trash or purge that overtakes the rest claims it; one Reader held before is the person's.
   made?: boolean;
 }
-/** The claim that settles a create a trash or purge overtook. */
 interface Settlement {
   account: string;
   base: string;
@@ -55,7 +50,6 @@ interface Settlement {
   body: ReaderBody;
   updates: ReaderBody;
 }
-/** What a run's preflight approved, by the context the kit gives it and each change. */
 const approved = new WeakMap<
   Context,
   { client: ReaderWriteClient; purges: Set<string> }
@@ -268,7 +262,7 @@ function validateBaseline(
   )
     throw new Refused("invalid saved Reader create baseline");
 }
-/** No filtered or partial listing can prove a deletion cascade or a new identity. */
+// No filtered or partial listing can prove a deletion cascade or a new identity.
 export async function completeInventory(
   reader: ReaderReader,
   context?: Pick<Context, "waitUntil">,
@@ -400,9 +394,7 @@ function answer(
   // Reader does not hold, so the answer says Reader holds the other one and
   // the kit does not send it again while Marfa keeps it.
   if (change.favorite !== undefined) result.entry.favorite = !change.favorite;
-  // The answer is what the row holds, so it carries the thumbnail the row
-  // holds while the picture is the one it was made from, as an entry does,
-  // and none for another picture.
+  // The answer is what the row holds, so it carries the thumbnail the row holds while the picture is the one it was made from.
   const held = change.item.properties;
   const picture = result.entry.properties["image_url"];
   const thumbnail =
@@ -420,10 +412,7 @@ function answer(
   );
   return result.entry;
 }
-/**
- * Reader's own tags with the change applied, one tag at a time, so a tag only
- * Reader holds stays; undefined when Reader already holds the result.
- */
+// One tag at a time, so a tag only Reader holds stays; undefined when Reader already holds the result.
 function tagsAfter(
   row: ReaderDocument,
   change: Change,
@@ -447,7 +436,6 @@ function assertKind(change: Change, row: ReaderDocument): void {
   )
     throw new Refused("Reader identity has a different document kind");
 }
-/** The saved step is the claim that settling journaled, if it is one. */
 function settlement(
   value: unknown,
   config: ReaderConfig,
@@ -483,7 +471,6 @@ function claimStep(
     baseline: null,
   };
 }
-/** New highlights of the passage a create sent; `exact` also matches its note and tags. */
 function highlightMatches(
   rows: readonly ReaderDocument[],
   before: ReadonlySet<string>,
@@ -504,14 +491,8 @@ function highlightMatches(
       (!exact || equal(values(row, Object.keys(rest)), rest)),
   );
 }
-/**
- * The Reader object a pending create made: one its answer or journal names,
- * or the one new match for what it sent, unless Reader proved the request
- * never applied. A document Reader held before the create is the person's,
- * never the create's. A new highlight of the same passage whose note or tags
- * differ may be the create's, edited in Reader, so it leaves the create
- * uncertain rather than settled with nothing claimed.
- */
+// A document Reader held before the create is the person's, never the create's.
+// A same-passage highlight with another note or tags may be the create's, edited in Reader, so it leaves the create uncertain.
 async function madeBy(
   held: OutboundIntent,
   operation: Plan,
@@ -551,12 +532,7 @@ async function madeBy(
     );
   return matches[0]?.id;
 }
-/**
- * A trash or purge that overtakes a pending create never deletes at Reader:
- * it claims what the create made for the row, so the import does not bring
- * it back and a restore takes it again. The claim is kept by the next sync,
- * so the step is acknowledged on the run after it.
- */
+// A trash or purge that overtakes a pending create never deletes at Reader: it claims what the create made. The next sync keeps the claim, so the step is acknowledged on the run after it.
 async function settle(
   held: OutboundIntent,
   client: ReaderWriteClient,
@@ -656,8 +632,7 @@ async function performChange(
         : "Reader does not own this row or its explicit create request",
     );
   if (change.kind === "purged" && !config.propagatePurge) return;
-  // A change of tags or favorite alone comes outside a batch, so it has no
-  // preflight. It purges nothing, so a client with no purge approved serves.
+  // A change of tags or favorite alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
   if (
     approved.get(context) === undefined &&
     change.kind === "updated" &&
@@ -693,8 +668,7 @@ async function performChange(
           }
         : { url: string(props["url"]) };
       validateBody(request, highlight ? "highlight-create" : "source-create");
-      // A row restored after its create was overtaken takes back the object
-      // it claimed, so nothing is made twice.
+      // A row restored after its create was overtaken takes back the object it claimed, so nothing is made twice.
       const adopted =
         claimed === undefined ? undefined : await client.document(claimed);
       if (
@@ -783,9 +757,8 @@ async function performChange(
           ? tagsAfter(before, change)
           : undefined;
       if (tags !== undefined) updates["tags"] = [...tags];
+      // Nothing to send. A tag or favorite change is answered with what Reader holds, so the kit does not take it for done.
       if (change.kind !== "purged" && Object.keys(updates).length === 0)
-        // Nothing to send. A tag or favorite change is answered with what
-        // Reader holds, so the kit does not take it for done.
         return before !== undefined &&
           (change.tags !== undefined || change.favorite !== undefined)
           ? answer(change, before, config)
@@ -845,8 +818,7 @@ async function performChange(
         );
       readerId = matches[0]?.id ?? "";
     } else readerId = await client.save(operation.body);
-    // The answer is journaled, so a trash that overtakes what follows knows
-    // which highlight the create made.
+    // The answer is journaled, so a trash that overtakes what follows knows which highlight the create made.
     held = await context.outbound.advance(change.item.id, held.token, {
       request: json({ ...operation, id: readerId }),
       baseline: held.baseline,
@@ -913,8 +885,7 @@ async function performChange(
         id: readerId,
         body: operation.updates,
         updates: {},
-        // Not one Reader held before, nor one found after Reader proved the
-        // earlier save never applied.
+        // Not one Reader held before, nor one found after Reader proved the earlier save never applied.
         made:
           !object(previous) &&
           Array.isArray(ids) &&

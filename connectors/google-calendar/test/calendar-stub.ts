@@ -12,8 +12,6 @@ export interface Call {
   readonly body: Json | undefined;
 }
 
-/** The id Google gives the later part of a series split by a "this and
- *  following" change. */
 const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 
 interface Stored {
@@ -27,19 +25,13 @@ interface Failure {
   readonly body?: Json;
 }
 
-/** Stands in for Google's Calendar API: the calendar list and its entries,
- *  and the events, one event and the instances of a series, with sync tokens
- *  and paging, and the writes: insert under a given id, patch, delete and
- *  move, each held to `If-Match`. */
 export class CalendarStub {
   readonly calls: Call[] = [];
   calendars: Json[] = [];
-  /** Calendars on the account's list that one listing leaves out. */
+  // On the account's list, though one listing leaves them out.
   unlisted: Json[] = [];
-  /** How many items a page holds. */
   pageSize = 2500;
-  /** Whether a `GET` for a cancelled event answers it as cancelled, where
-   *  Google may answer `410` instead. */
+  // Google may answer a `GET` for a cancelled event as cancelled, or `410`.
   getsCancelled = false;
   private readonly stores = new Map<string, Map<string, Stored>>();
   private readonly expired = new Map<string, number>();
@@ -107,7 +99,6 @@ export class CalendarStub {
     send(response, status, answer);
   }
 
-  /** The calls that change something. */
   writes(): Call[] {
     return this.calls.filter((call) => call.method !== "GET");
   }
@@ -117,7 +108,6 @@ export class CalendarStub {
     this.losing.push(match);
   }
 
-  /** The event as the stub holds it. */
   event(calendar: string, id: string): Json | undefined {
     return this.store(calendar).get(id)?.event;
   }
@@ -141,8 +131,7 @@ export class CalendarStub {
     return found;
   }
 
-  /** An event is made or changed. A change always gets a new etag and
-   *  `updated`, as in Google, even when given the event's old ones. */
+  // A change always gets a new etag and `updated`, as in Google, even when given the event's old ones.
   put(calendar: string, event: Json): void {
     this.clock += 1;
     const store = this.store(calendar);
@@ -159,18 +148,15 @@ export class CalendarStub {
     });
   }
 
-  /** Time passes in Google, so the next change is later than one made in
-   *  Marfa meanwhile. */
+  // Time passes in Google, so the next change is later than one made in Marfa meanwhile.
   advance(seconds: number): void {
     this.clock += seconds;
   }
 
-  /** Google's `updated` for a change now: later with every change. */
   private updated(): string {
     return new Date(Date.UTC(2026, 8, 1, 8) + this.clock * 1000).toISOString();
   }
 
-  /** Google's record of a deletion: the event stays, cancelled. */
   cancel(calendar: string, id: string, rest: Json = {}): void {
     this.clock += 1;
     this.store(calendar).set(id, {
@@ -179,13 +165,12 @@ export class CalendarStub {
     });
   }
 
-  /** Google has forgotten the event altogether, as it does a deletion old
-   *  enough that no token reaches it. */
+  // As Google forgets a deletion old enough that no token reaches it.
   forget(calendar: string, id: string): void {
     this.store(calendar).delete(id);
   }
 
-  /** A token given before now is no longer held. */
+  // A token given before now is no longer held.
   expire(calendar: string): void {
     this.expired.set(calendar, this.clock);
     this.clock += 1;
@@ -358,7 +343,6 @@ export class CalendarStub {
     return [200, there];
   }
 
-  /** Stores a change, with a new etag and `updated`. */
   private write(store: Map<string, Stored>, event: Json): Json {
     this.clock += 1;
     const next = {
@@ -370,8 +354,6 @@ export class CalendarStub {
     return next;
   }
 
-  /** The occurrences of a series that began at `start`, made up from the
-   *  series where Google holds no instance of its own. */
   private occurrences(
     store: Map<string, Stored>,
     series: string,
@@ -402,8 +384,7 @@ export class CalendarStub {
     return event === undefined ? undefined : { event, version: 0 };
   }
 
-  /** An occurrence Google makes up from its series, which holds no instance
-   *  of its own until it is changed, and which carries the series' fields. */
+  // Google makes up an occurrence from its series, which holds no instance until it is changed.
   private virtual(store: Map<string, Stored>, id: string): Json | undefined {
     const at = id.lastIndexOf("_");
     if (at <= 0) return undefined;
@@ -553,8 +534,7 @@ function refusal(
   ];
 }
 
-/** A patch as Google takes one: a nested object merged into the one held,
- *  an array in place of the one held, and null clearing a field. */
+// As Google takes a patch: a nested object is merged, an array replaces, `null` clears.
 function merged(held: Json, patch: Json): Json {
   const out: Json = { ...held };
   for (const [key, value] of Object.entries(patch)) {

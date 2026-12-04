@@ -23,9 +23,6 @@ export interface ParseInput {
   documentUrl: string;
 }
 
-/** Whether a read comes to no more than `maxResultChars` once serialized,
- *  counted entry by entry so a value every entry shares is paid for once per
- *  entry and never copied out past the cap. */
 function withinCap(read: Read): boolean {
   const { entries, ...rest } = read;
   let length = JSON.stringify(rest).length;
@@ -36,12 +33,6 @@ function withinCap(read: Read): boolean {
   return true;
 }
 
-/**
- * Decodes and reads a feed. What bounds it is its size, which the fetch
- * limits, the counts `readFeed` refuses past (elements, attributes and
- * entries) and the cap on what it reads to; the process's heap limit
- * (`host/src/permission-flags.ts`) stands above all of them.
- */
 export function readDocument(input: ParseInput, signal: AbortSignal): Read {
   signal.throwIfAborted();
   let read: Read;

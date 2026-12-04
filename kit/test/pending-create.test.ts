@@ -18,8 +18,8 @@ afterEach(async () => {
 
 type Context = WatchContext<readonly []>;
 
-/** A vendor that names what a create makes after the row it was for, as a
- *  vendor taking a client-chosen id does, so a lost create can be found. */
+// A vendor that names what a create makes after the row it was for, as a vendor
+// taking a client-chosen id does, so a lost create can be found.
 function fixture() {
   const vendor = new Map<string, string>();
   const calls: string[] = [];
@@ -125,11 +125,11 @@ function fixture() {
       losing = count;
       before = beforeSending;
     },
-    /** Loses the vendor's answer to the delete, before or after it lands. */
+    // Loses the vendor's answer to the delete, before or after it lands.
     loseDelete: (when: "before" | "after" = "before") => {
       loseDelete = when;
     },
-    /** Journals the delete as the intent's next step before sending it. */
+    // Journals the delete as the intent's next step before sending it.
     advance: () => {
       advancing = true;
     },
@@ -139,7 +139,6 @@ function fixture() {
   };
 }
 
-/** A row made by hand, whose create's answer the first run loses. */
 async function uncertain(f: ReturnType<typeof fixture>) {
   expect(await f.once()).toBe(0);
   const row = harness.server.insert("manual", { title: "Plan" }, linkedType.id);

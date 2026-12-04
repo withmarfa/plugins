@@ -15,8 +15,6 @@ import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import rssEntry from "./rss.entry.json" with { type: "json" };
 import rssPicture from "./rss.picture.json" with { type: "json" };
 
-/** A picture's type, the entry's property that accounts for its pictures,
- *  and the connection that attaches one to the other. */
 export const pictureTypeId = rssPicture.id;
 export const manifestField = "rss_pictures";
 export const attachedTo: ConnectionDefinition = {
@@ -27,8 +25,6 @@ export const attachedTo: ConnectionDefinition = {
   to_type_constraints: [rssEntry.id],
 };
 
-/** The kind ships off: it saves no picture and fetches none until the owner
- *  turns it on in the mapping. */
 export const pictureKind: Kind = {
   name: "picture",
   direction: "in",
@@ -37,36 +33,19 @@ export const pictureKind: Kind = {
   fields: ["title", "source_url", "blob_ref", "mime_type"],
 };
 
-/** At most this many distinct picture addresses are read from one entry's
- *  image and text, in the order they come; the rest are only counted. */
 export const maxPicturesPerEntry = 20;
-/** At most this many pictures are fetched in one run. */
 export const maxPicturesPerRun = 100;
-/** A picture that would take the bytes saved in one run past this is left
- *  for the next run. */
 export const maxBytesPerRun = 200 * 1024 * 1024;
-/** No picture is fetched after the pass has run this long. The pictures it
- *  did not reach stay pending for the next run. A fetch that has begun may
- *  take up to 30 seconds more. */
+// A fetch that has begun may take up to 30 seconds more.
 export const maxPassMs = 10 * 60 * 1000;
-/** A picture whose fetch fails in a way that may pass is asked for this many
- *  times, a run at a time, before it is not kept. */
 export const maxAttempts = 3;
-/** A longer address is not read from an entry's text. */
 export const maxAddressLength = 2048;
 
-/** Why a picture was left out, beside the reasons the kit's fetch gives. */
 export type Reason = "removed" | "not_https";
 
-/** Failures that may pass, which are asked for again in a later run. */
 const transient = new Set(["timed_out", "fetch_failed", "upload_failed"]);
 
-/**
- * Whether a refused picture may be fetched later. A failure of the transfer
- * may pass. So may an answer that asks a client to wait or try again: 408,
- * 425, 429 and any 5xx. Any other status, such as a 404 or a 403, is a
- * host's answer about this picture and stays refused.
- */
+// 408, 425, 429 and any 5xx ask a client to wait or retry; any other status is the host's answer about this picture.
 export function mayPass(reason: string, status?: number): boolean {
   if (transient.has(reason)) return true;
   return (
@@ -77,17 +56,11 @@ export function mayPass(reason: string, status?: number): boolean {
 }
 
 export interface Manifest {
-  /** A hash of the text the addresses were read from. */
   text: string;
-  /** Addresses whose pictures are held. */
   saved: string[];
-  /** Addresses to try again in the next run. */
   pending: string[];
-  /** Addresses given up on, each with the reason, until the text changes. */
   not_kept: Record<string, string>;
-  /** How many runs a pending address has failed in. */
   attempts?: Record<string, number>;
-  /** How many addresses past the limit for one entry were not read. */
   over?: number;
 }
 
@@ -102,7 +75,6 @@ const strings = (value: unknown): string[] | undefined =>
     ? value
     : undefined;
 
-/** A manifest as the entry holds it, or `undefined` for anything else. */
 export function manifestOf(value: unknown): Manifest | undefined {
   const at = object(value);
   const saved = strings(at["saved"]);
@@ -130,7 +102,6 @@ export function manifestOf(value: unknown): Manifest | undefined {
 const sha256 = (text: string | Uint8Array): string =>
   createHash("sha256").update(text).digest("hex");
 
-/** The hash of the text a manifest was read from. */
 export function textHash(body: unknown, image: unknown): string {
   return sha256(
     JSON.stringify([
@@ -140,17 +111,10 @@ export function textHash(body: unknown, image: unknown): string {
   );
 }
 
-// A Markdown image: its label, then its destination, which the converter
-// writes without spaces, parentheses or angle brackets, and an optional title.
+// A Markdown image: its label, then its destination, which the converter writes without spaces, parentheses or angle brackets, and an optional title.
 const markdownImage =
   /!\[(?:\\.|[^\]\\])*\]\(\s*<?([^\s()<>]+)>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g;
 
-/**
- * The web addresses of an entry's pictures: its image, then the Markdown
- * images in its body, each once. Only `http` and `https` addresses count;
- * another scheme, a relative address and one over `maxAddressLength` are not
- * addresses to save.
- */
 export function addressesOf(
   body: unknown,
   image: unknown,
@@ -182,14 +146,10 @@ const extensions: Record<PictureType, string> = {
   "image/heic": "heic",
 };
 
-/** A picture's `source_id`: the id of its entry's row, which holds when a
- *  feed's key changes and its entries are moved to new ones, a number sign,
- *  and a hash of the address. */
 export function pictureId(entryRow: string, address: string): string {
   return `${entryRow}#${sha256(address).slice(0, 32)}`;
 }
 
-/** The id of the entry row a picture was saved for. */
 export function entryOf(pictureId: string): string {
   return pictureId.slice(0, pictureId.lastIndexOf("#"));
 }
@@ -203,13 +163,7 @@ type Context = Pick<
   "held" | "archive" | "derive" | "upsert" | "inspect" | "signal" | "log"
 >;
 
-/**
- * The hosts a picture of an entry may be fetched from although they resolve to
- * this machine or a private network: the host the owner listed, and only when
- * it is also the host of the entry's own feed. The owner's leave is for the
- * feed it was given for, so a feed's text cannot send the connector to an
- * internal host that is listed for another.
- */
+// The owner's leave is for the feed it was given for, so a feed's text cannot send the connector to an internal host listed for another.
 export function privateHostsFor(
   listed: ReadonlySet<string>,
   feedOrigin: unknown,
@@ -224,8 +178,6 @@ export function privateHostsFor(
     : new Set();
 }
 
-/** Whether a picture row, read with its edges, holds an `attached-to`
- *  connection to the entry row. */
 function isAttached(picture: Item, entryRow: string): boolean {
   return (
     picture.edges?.[attachedTo.id]?.data.some(
@@ -234,23 +186,14 @@ function isAttached(picture: Item, entryRow: string): boolean {
   );
 }
 
-/** What an entry's row holds that the connector sets after the read, and a
- *  write of the entry would clear, with what the thumbnail pass reads of it. */
 export interface Kept {
   readonly manifest?: Manifest;
-  /** The address of the entry's image, and the thumbnail the row holds. */
   readonly image?: string;
   readonly thumbnail?: string;
-  /** The row's state; a row the run wrote first is active. */
   readonly state?: string;
-  /** The `feed_origin` the row holds. */
   readonly origin?: unknown;
 }
 
-/**
- * What the entries hold of it, by `source_id`, for a read to carry. It is the
- * run's one read of the rows: `wrote` keeps it true for what the run writes.
- */
 export async function keptBy(
   context: Pick<Context, "held">,
 ): Promise<Map<string, Kept>> {
@@ -271,12 +214,6 @@ export async function keptBy(
   return kept;
 }
 
-/**
- * Brings `kept` to what the rows hold after a write of `written`, the entries
- * as they were sent: each row has the image, thumbnail and manifest the entry
- * carried, since a write clears what it leaves out, and a row moved from
- * another key is held under the new one.
- */
 export function wrote(
   kept: Map<string, Kept>,
   written: readonly Entry[],
@@ -300,12 +237,7 @@ export function wrote(
   }
 }
 
-/**
- * The entries with what their rows hold, so that a write of the entry does
- * not clear what accounts for its pictures or its thumbnail. The thumbnail
- * goes only to an entry whose image is the address it was made from: another
- * address leaves it out, and the thumbnail pass makes a new one.
- */
+// A write of an entry clears what it leaves out, so each entry carries what its row holds. The thumbnail goes only to an entry whose image is the address it was made from.
 export function carrying(
   entries: readonly Entry[],
   kept: ReadonlyMap<string, Kept>,
@@ -342,19 +274,11 @@ export interface Saved {
   revived: number;
 }
 
-/**
- * One pass over the entries: archives the pictures of
- * entries that are no longer active, brings back those of entries that are
- * active again, and for each entry whose pictures are not all accounted for,
- * saves what it can and records the rest.
- */
 export async function savePictures(
   context: Context,
   options: {
     privateHosts: ReadonlySet<string>;
-    /** The clock the pass is timed by, in milliseconds; for tests. */
     now?: () => number;
-    /** The picture fetch; for tests. */
     fetch?: typeof fetchPicture;
   },
 ): Promise<Saved> {
@@ -371,11 +295,7 @@ export async function savePictures(
   };
   const entries = await context.held(rssEntry.id, { state: "any" });
   const states = new Map(entries.map((row) => [row.id, row]));
-  // The connector's pictures are read in pages of up to 500, each row with
-  // the connections it holds, so that whether a picture is attached to its
-  // entry is known without asking about each entry. The first read comes
-  // before anything is fetched or written, so when it fails the next run
-  // starts from what this one found.
+  // The first read comes before anything is fetched or written, so when it fails the next run starts from what this one found.
   const pictures = new Map<string, Item>();
   const readPictures = async (): Promise<void> => {
     for (const row of await context.held(pictureTypeId, {
@@ -387,11 +307,7 @@ export async function savePictures(
   };
   await readPictures();
 
-  // A picture follows its entry out of use: an attached picture goes into the
-  // bin with its entry, and one still active whose entry is archived, trashed
-  // or gone, such as one saved before its connection was written, is archived.
-  // The kit leaves a row a person has restored since, so what was archived is
-  // read back rather than assumed.
+  // A picture follows its entry out of use; the kit leaves a row a person has restored since, so what was archived is read back rather than assumed.
   const gone = [...pictures]
     .filter(
       ([id, row]) =>
@@ -406,9 +322,7 @@ export async function savePictures(
     ).length;
   }
 
-  // Pictures of an active entry that are archived: the kit brings back the
-  // ones this connector archived when the entry is written again, and leaves
-  // the ones a person or anything else archived.
+  // The kit brings back the pictures this connector archived when the entry is written again, and leaves the ones a person or anything else archived.
   const revival: string[] = [];
   let limit: string | undefined;
   let bytes = 0;
@@ -427,11 +341,7 @@ export async function savePictures(
     if (prior === undefined && addresses.length === 0) continue;
     const same = prior?.text === text ? prior : undefined;
 
-    // An entry is left alone while its manifest still tells the truth: the
-    // text is the one it was read from, nothing waits, and each picture it
-    // lists is held, active and attached to it. A run that stopped after a
-    // picture was saved leaves the picture without its connection, since
-    // connections are written when a run ends.
+    // An entry is left alone while its manifest tells the truth. A run that stopped after a picture was saved leaves it without its connection, which is written when a run ends.
     if (
       same?.pending.length === 0 &&
       same.saved.every((address) => {
@@ -453,8 +363,7 @@ export async function savePictures(
       } else open.push(address);
     }
 
-    // A picture removed in Marfa is not saved again for this entry, and one
-    // already held is not fetched again.
+    // A picture removed in Marfa is not saved again for this entry, and one already held is not fetched again.
     const ids = new Map(open.map((a) => [a, pictureId(entry.id, a)]));
     const missing = [...ids.values()].filter((id) => !pictures.has(id));
     const purged = new Set(
@@ -480,7 +389,6 @@ export async function savePictures(
         next.saved.push(address);
         const archived = held.state === "archived";
         if (archived || !isAttached(held, entry.id)) {
-          // The row as it is, written again with its connection.
           repairs.push({
             source_id: id,
             properties: Object.fromEntries(

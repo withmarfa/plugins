@@ -1,7 +1,6 @@
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import { everything, trash } from "./client.js";
 
-/** What `/user/stats` said when a read started, and when that was. */
 export interface Read {
   at: string;
   all: number;
@@ -9,38 +8,22 @@ export interface Read {
   changed: string | null;
 }
 
-/** A sweep under way: where it got to, how many bookmarks it listed, and
- *  the held bookmarks it passed without listing. */
 export interface Sweep {
   started: Read;
   space: number;
   page: number;
-  /** Which pass of this sweep it is: one during which anything changed is
-   *  read again. */
   pass: number;
-  /** How many bookmarks this pass listed outside Trash and in it. */
   listed: [number, number];
-  /** The `created` time, in milliseconds, of the last bookmark of the last
-   *  page read in `space`. */
   cursor?: number;
-  /** The held bookmarks saved before `cursor` that this pass has not listed,
-   *  packed as `pack` packs them, each asked about once the pass adds up. */
   candidates: string;
-  /** Set where more were passed than `candidates` keeps. */
   more?: true;
 }
 
-/** A bookmark's copy or file waiting to be fetched, and when to try again
- *  where a try failed. */
 export interface Retry {
   n: number;
   due: string;
 }
 
-/** The ids of the bookmarks whose copy, and whose file, is still to be
- *  fetched, each packed as `pack` packs them, and the tries that failed, by
- *  the copy's or file's key. `more` is set where more waited than were kept,
- *  so the next sweep finds the rest. */
 export interface FilesState {
   copies: string;
   uploads: string;
@@ -50,19 +33,12 @@ export interface FilesState {
 
 export interface Progress {
   account?: string;
-  /** The last read that finished, a sweep or a read of what changed. */
   read?: Read;
-  /** When the last finished sweep started. */
   swept?: string;
   sweep?: Sweep;
-  /** The fields the kit wrote when the last sweep finished: one that has
-   *  changed since, with a kind turned on, is read in full again. */
   mark?: string;
   files?: FilesState;
-  /** The covers that gave no thumbnail, by bookmark. */
   thumbs?: ThumbnailRefusals;
-  /** The bookmark whose cover had the last turn, which the next run's turns
-   *  start after. */
   thumbsCursor?: string;
 }
 
@@ -143,7 +119,6 @@ function thumbsOf(value: unknown): ThumbnailRefusals | undefined {
   return kept;
 }
 
-/** The progress without the named fields. */
 export function without(
   progress: Progress,
   ...fields: (keyof Progress)[]
@@ -155,8 +130,6 @@ export function without(
   );
 }
 
-/** What the state holds, with anything it cannot read left out, so a read
- *  begins again rather than trusting it. */
 export function progressOf(value: unknown): Progress {
   if (!isObject(value)) return {};
   const files = filesOf(value["files"]);

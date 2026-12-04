@@ -76,7 +76,6 @@ function task(id: string, overrides: Partial<TodoistItem> = {}): TodoistItem {
   };
 }
 
-/** What a run writes of a task: its fields and the tags the mapping carries. */
 const written = [...taskFields, "@tags"];
 
 const inbox: TodoistProject = { id: "p1", name: "Inbox", inbox_project: true };
@@ -162,8 +161,7 @@ beforeEach(async () => {
         res.writeHead(body).end();
         return;
       }
-      // A full sync lists the Inbox, where every task here is, unless an
-      // answer names its own projects; a delta names none that changed.
+      // A full sync lists the Inbox, where every task here is, unless an answer names its own projects; a delta names none that changed.
       const whole = syncToken === "*" || body.full_sync === true;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
@@ -372,7 +370,6 @@ describe("the mapping", () => {
     const { properties } = entryOf("1", "UTC", odd);
     expect(properties["title"]).toBe("Task a");
     expect(properties).not.toHaveProperty("labels");
-    // A task Todoist sends no list of labels for leaves the row's tags alone.
     expect(entryOf("1", "UTC", odd)).not.toHaveProperty("tags");
     expect(properties["due_at"]).toBeUndefined();
   });
@@ -469,8 +466,6 @@ describe("the mapping", () => {
         is_recurring: true,
       }),
     ).toBe("jeden Tag");
-    // Todoist words a one-off's date too, and keeps text it could not read
-    // as a recurrence on a one-off (seen live in October 2026).
     expect(recurrence(wholeDaySent)).toBeUndefined();
     expect(
       recurrence({
@@ -541,7 +536,6 @@ describe("the mapping", () => {
       langOf({ lang, features: { dateist_lang } });
     expect(set("fr")).toBe("fr");
     expect(set("zh_TW", "de")).toBe("tw");
-    // No words for it: not the account's language, which it overrides.
     expect(set("tr", "de")).toBeUndefined();
     expect(set(null, "de")).toBe("de");
     expect(set("", "de")).toBe("de");
@@ -907,8 +901,6 @@ describe("the connector, run as a process", () => {
   });
 
   it("syncs in full once when it reads tasks in a new shape, so rows held from before gain the new fields", async () => {
-    // Each full sync words the recurrence anew, which no delta brings: only a
-    // full sync puts it on the row.
     const worded = [undefined, "every day at 2pm", "every weekday at 2pm"];
     let fulls = 0;
     let deltas = 0;
@@ -951,8 +943,6 @@ describe("the connector, run as a process", () => {
     ).toBeUndefined();
     const shape = readShape(written);
     expect(state()["read_shape"]).toBe(shape);
-    // As a connector that read fewer fields left it: the state names no
-    // shape, or another one.
     for (const held of [undefined, "an older shape"]) {
       const stored = structuredClone(marfa.states.get("todoist") ?? {});
       const kept = stored["state"] as Record<string, unknown>;
@@ -978,8 +968,6 @@ describe("the connector, run as a process", () => {
     expect(marfa.row("2671355:a").properties["recurrence_text"]).toBe(
       "every weekday at 2pm",
     );
-    // The delta's deletion and completion are kept beside the full sync, as
-    // for a moved zone.
     expect(marfa.row("2671355:b").state).toBe("archived");
     expect(marfa.row("2671355:c").properties).toMatchObject({
       status: "completed",
@@ -989,10 +977,6 @@ describe("the connector, run as a process", () => {
   });
 
   it("syncs in full once when a narrowing lifts, so rows held without recurrence gain it", async () => {
-    // The kit runs without a field the key may not add to the type, and
-    // writes it once the type has it: the fields the connector declares are
-    // the same throughout, but what it writes is not, and a delta brings a
-    // recurring task only when it changes in Todoist.
     marfa.types.set("todoist.task", {
       ...served,
       fields: Object.fromEntries(
@@ -1023,7 +1007,6 @@ describe("the connector, run as a process", () => {
     ).toBeUndefined();
     const narrowed = state()["read_shape"];
 
-    // Still narrowed: nothing about what is written has changed.
     expect((await once()).code).toBe(0);
     expect(state()["read_shape"]).toBe(narrowed);
     expect(received.map((request) => request.syncToken)).toEqual([
@@ -1045,7 +1028,6 @@ describe("the connector, run as a process", () => {
     expect(state()["read_shape"]).not.toBe(narrowed);
     expect(state()["read_shape"]).toBe(readShape(written));
 
-    // One full sync only.
     expect((await once()).code).toBe(0);
     expect(received.map((request) => request.syncToken).slice(4)).toEqual([
       "t-delta-2",
@@ -1578,7 +1560,6 @@ describe("a project that goes", () => {
     expect((await once()).code).toBe(0);
     expect(marfa.row("2671355:a").state).toBe("active");
     expect(marfa.runs.at(-1)?.summary).toContain("is archived");
-    // A rename of an archived project sends its record again.
     delta([{ ...work, name: "Work, renamed", is_archived: true }]);
     expect((await once()).code).toBe(0);
     expect(marfa.row("2671355:a").state).toBe("active");

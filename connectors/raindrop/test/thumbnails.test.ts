@@ -33,7 +33,6 @@ const rowOf = (id: number) => {
 
 const thumbnailOf = (id: number): unknown => rowOf(id).properties["thumbnail"];
 
-/** A bookmark whose cover is `name`, which answers `cover`. */
 function covered(
   title: string,
   name: string,
@@ -45,7 +44,6 @@ function covered(
 
 const day = 24 * 60 * 60 * 1000;
 
-/** The refused covers the connector keeps, by bookmark. */
 function refusals(): Record<string, unknown> {
   const kept = w.harness.kept() as {
     state?: { library?: { thumbs?: Record<string, unknown> } };
@@ -130,7 +128,6 @@ describe("a bookmark's cover", () => {
     await ok();
     expect(rowOf(one._id).properties["image_url"]).toBe(two);
     expect(thumbnailOf(one._id)).toBeUndefined();
-    // The next runs carry the cover to Raindrop and make its picture.
     await ok();
     await ok();
     expect(thumbnailMadeFrom(String(thumbnailOf(one._id)))).toBe(

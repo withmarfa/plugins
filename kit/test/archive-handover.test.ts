@@ -15,10 +15,8 @@ import { ProofServer } from "../../scripts/dist/proof/server.js";
 
 const root = join(import.meta.dirname, "../..");
 
-/**
- * The host replaces the connector key after the archive is stored and before
- * the agreement is. The successor's first read restores that same issue.
- */
+// The host replaces the connector key after the archive is stored and before
+// the agreement is.
 it("restores a GitHub issue archived across a connector key handover", async () => {
   process.env["MARFA_NO_KEYCHAIN"] = "1";
   process.env["MARFA_SERVER_BIN"] ??= join(

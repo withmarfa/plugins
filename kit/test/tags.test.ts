@@ -10,8 +10,7 @@ afterEach(async () => {
   await harness.close();
 });
 
-/** A vendor holding one bookmark, that applies each tag change it is sent
- *  to its own list, as a connector must. */
+// Applies each tag change it is sent to its own list, as a connector must.
 function bookmarks(
   tags: string[] = ["a", "b"],
   favorite = false,
@@ -369,10 +368,6 @@ it("takes a journaled remake's answer as the tags the vendor holds", async () =>
   });
 });
 
-/** A bookmark made in Marfa with `tags`, and the vendor's entry for it once
- *  made: the create's tags and favorite where `took`, then each tag change
- *  applied to its own list. The vendor lists it from the next run, and its
- *  create answers that entry where `answers`. */
 function madeInMarfa(
   held: Vendor,
   tags: string[],

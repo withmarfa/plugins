@@ -154,7 +154,7 @@ function fileEntry(
     },
   };
 }
-/** Ordinary entries must carry the last attachment accounting, not clear it. */
+// Ordinary entries must carry the last attachment accounting, not clear it.
 export async function fileNotes(
   context: Pick<Context, "inspect" | "known">,
   type: string,
@@ -295,9 +295,7 @@ async function keep(
       await opened.bytes.cancel().catch(() => undefined);
   }
 }
-/** Discussions are outside the attachment import, and the issues token that
- *  reads these bodies may not ask for their comments. A discussion comment's
- *  address is the one thing its row holds that says so. */
+// Discussions are outside the attachment import: a discussion comment's address says so.
 function inDiscussion(row: Item): boolean {
   const url = row.properties["url"];
   return (
@@ -312,7 +310,7 @@ export interface Repository {
   name: string;
   private: boolean;
 }
-/** Only stable parent identities and safe outcomes survive a signed URL's lifetime. */
+// Only stable parent identities and safe outcomes survive a signed URL's lifetime.
 export async function preserveFiles(
   context: Context,
   client: Client,
