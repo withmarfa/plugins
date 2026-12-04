@@ -175,10 +175,9 @@ function inboundDifferences(
   return differences;
 }
 
-// Holds each connection type to what this build carries, registering nothing.
-// A type that is missing or differs, beyond endpoints the installed type takes
-// wider, stops the start, since an edge written to it would be refused or
-// wrongly typed.
+// Holds each connection type to what this build carries, registering nothing. A
+// missing or differing type, beyond endpoints the installed type takes wider,
+// stops the start: an edge written to it would be refused or wrongly typed.
 async function checkConnections(
   plugin: string,
   connections: readonly ConnectionDefinition[],
@@ -295,9 +294,9 @@ async function nameSource<E extends SettingsDeclaration>(
 
 // The settings' door is the registration's, so until they are read the
 // registration holds every type read only; the first run registers again with
-// the types its settings carry back. They are read before anything else Marfa
-// answers, so a secret an answer echoes is already redacted. Setup runs no
-// run, so it keeps what the registration holds.
+// the types its settings carry. They are read before anything else Marfa
+// answers, so an echoed secret is already redacted. Setup runs no run and keeps
+// what the registration holds.
 async function registerAndCheck<E extends SettingsDeclaration>(
   connector: Connector<E>,
   marfa: Marfa,
@@ -1374,9 +1373,9 @@ async function serve<E extends SettingsDeclaration>(
 }
 
 // How long a process refused the hold waits: until a second after the hold
-// would lapse, since one a stopped process left lapses well within an interval;
-// at least half a minute, so a clock ahead of the instance's does not ask every
-// second; at most the interval.
+// would lapse (one a stopped process left lapses well within an interval); at
+// least half a minute so a fast clock does not ask every second; at most the
+// interval.
 export function untilLapsed(
   until: string | undefined,
   now: number,

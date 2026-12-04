@@ -105,9 +105,9 @@ interface FieldMapInput {
 
 // Translates a kind's fields to its target type's by the owner's mapping, and
 // back; the kit names a row's fields by the kind's own type throughout. A
-// `{fixed}` or `{template}` field is written from the mapping alone and never
-// carried back: the view holds it under `targetPrefix`, so a change made to it
-// in Marfa is put back.
+// `{fixed}` or `{template}` field is written from the mapping alone, never
+// carried back: the view holds it under `targetPrefix`, so a change in Marfa is
+// put back.
 export class FieldMap {
   readonly label: string;
   readonly own: string;
@@ -988,9 +988,9 @@ export function fieldMapOf(input: {
 }
 
 // Reads nothing from Marfa or the vendor: `own` and `target` are the types as
-// Marfa answers them. An item already on the target is written back as the
-// mapping read it, and a fixed or templated field keeps the value the row
-// holds; an item still on a differing own type is rendered as an entry.
+// Marfa answers them. An item already on the target is written back as read, a
+// fixed or templated field keeping the row's value; one on a differing own type
+// is rendered as an entry.
 export async function previewOf(input: {
   readonly kind: PreviewKind;
   readonly mapping: KindMapping;

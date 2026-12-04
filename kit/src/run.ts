@@ -762,14 +762,11 @@ interface Return {
   readonly edited: ReadonlySet<string>;
 }
 
-// A row moved back to the kind's own type keeps what a person changed in Marfa
-// and carries nothing the vendor already holds: a former-type field that
-// differs from what the vendor last agreed is kept, with both agreement sides,
-// for the watch to carry. Any other takes the newest value on the own type that
-// lands as the vendor last agreed, else its pre-move value where the vendor
-// agreed that, else the row keeps its value and the next read takes the
-// vendor's. A move that fails after its agreement was written is judged the
-// same way again.
+// A row moved back to its own type keeps what a person changed in Marfa: a
+// former-type field differing from the last agreed value is kept, both sides,
+// for the watch to carry. Any other takes the newest own-type value that lands
+// as last agreed, else its pre-move value where agreed, else keeps its value
+// for the next read. A failed move is judged the same way again.
 function returning(
   row: Item,
   versions: readonly Readonly<Record<string, unknown>>[],
@@ -968,12 +965,11 @@ function landedUnderAfter<E extends SettingsDeclaration>(
 
 // Moves every row a kind wrote, on each type the request's `from` names, under
 // the connector's source and outside the bin, to the kind's target, clearing
-// fields the target lacks. The agreement is written before the move (one write
-// at the version read), so a failed move leaves the row for the next run. A
-// request clears only once every kind is done: a refused row, a gone target, a
-// kind turned off, or a type another kind's rows may share waits, with a
-// condition. A type the key may not list keeps the request open and stops the
-// run starting.
+// fields the target lacks. The agreement is written first (one write at the
+// version read), so a failed move leaves the row for the next run. The request
+// clears only once every kind is done; a refused row, a gone target, a disabled
+// kind or a type another kind's rows may share waits, with a condition. A type
+// the key may not list keeps it open and stops the run starting.
 async function carryOutRewrites<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   plugin: string,
@@ -1565,12 +1561,12 @@ export function noPluginHolds(error: unknown): boolean {
   );
 }
 
-// Reads the owner's mapping and works out what each kind does this run. Where
-// the read fails the run applies the last kept mapping and says so; with none
-// kept, or where Marfa says no plugin now holds a key that once had a mapping,
-// it does not start, since writing a kind's own type where the owner chose
-// another would be wrong. Registers the read-only types again where the
-// mapping's version or the types moved, and carries out the rewrites.
+// Reads the owner's mapping and works out what each kind does this run. If the
+// read fails the run applies the last kept mapping and says so; with none kept,
+// or where Marfa says no plugin now holds a key that once had a mapping, it
+// does not start, since writing a kind's own type where the owner chose another
+// would be wrong. Re-registers read-only types where the mapping's version or
+// the types moved, and carries out the rewrites.
 async function applyMapping<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
 ): Promise<Applied> {
@@ -2619,11 +2615,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return rows.upsert(entries);
   };
-  // A kind that holds its archives counts every one this run reports, a
-  // retry's included, among the rows a run for deliveries may archive. Only
-  // what writes no archive goes to `archive` at once: a key that run did not
-  // read, which it refuses, and a retry whose row is no longer active, which
-  // it settles in its scope.
+  // A kind that holds its archives counts every one this run reports, a retry's
+  // included, among the rows a run for deliveries may archive. Only what writes
+  // no archive goes to `archive` at once: a key that run did not read, or a
+  // retry whose row is no longer active, which it settles in its scope.
   const archiveRows = async (type: string, keys: readonly string[]) => {
     const { rows, spec } = lane(type);
     if (!holds.holdsArchives(type)) return rows.archive(keys);
@@ -3016,10 +3011,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   );
   const refusals = (purge: Purge): number =>
     purge.refused === undefined ? 0 : (purge.refused.count ?? 1);
-  // Past what the state may hold, the ones the vendor has refused most go
-  // first, so they leave room for the rest of the state. Only the last save
-  // gives them up, once the run has asked the vendor for every one; a save
-  // before that keeps the same list and leaves them to be carried.
+  // Past what the state may hold, the keys the vendor refused most go first.
+  // Only the last save gives them up, once the run has asked the vendor for
+  // every one; earlier saves keep the list so they stay carried.
   const keepPurges = (final = false): Purge[] => {
     if (connector.preflight !== undefined) return [...purged.values()];
     const ranked = [...purged.values()].sort(
@@ -3366,11 +3360,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     return { committed: true };
   };
 
-  // A link a person changed and the row purged before a run saw it would steer
-  // the purge. The window's first frame vouches for the link it shows where it
+  // A link a person changed on a row purged before a run saw it would steer the
+  // purge. The window's first frame vouches for the link it shows where it
   // changed no field or is the connector's own create; a later frame showing
   // another link, or a first that may have set it, vouches for none. Outside
-  // the window a link that differed from the agreed one was kept.
+  // the window a differing link was kept.
   const vouched = (kind: Spec, seen: Seen): string | undefined => {
     const [first, ...rest] = seen.frames;
     if (first === undefined) return undefined;
@@ -3386,10 +3380,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       : undefined;
   };
   // A row holding a link other than the agreed one, until its put-back, keeps
-  // the agreed one here, which its purge would otherwise lose by dropping the
-  // agreement. A row in the bin keeps it there. A row whose create was sent and
-  // got no link back keeps that none was agreed, so its purge carries no link a
-  // person may have typed.
+  // the agreed one here, which its purge would otherwise lose with the
+  // agreement; so does a binned row. A row whose create got no link back keeps
+  // that none was agreed, so its purge carries no link a person may have typed.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
     const own = lane(kind.type).rows.linkOf(item.properties);
     if (
@@ -3839,10 +3832,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       return replayedStatus(kind, change, current, agreement, false);
     return change;
   };
-  // The trash `carry` would send for a row this run; none where its refusal
+  // The trash `carry` would send for a row this run, none where its refusal
   // stands. Reads the row from the run's batched lookup of rows the log and
   // waiting agreements name: a row only a refusal names is not read, and one
-  // trashed since waits for the next run's preflight.
+  // trashed since waits for the next preflight.
   const trashOf = async (id: string): Promise<Change | undefined> => {
     const agreement = store.get(id);
     if (agreement === undefined) return undefined;
@@ -3984,11 +3977,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
   };
   // A conflicted copy is Marfa's record of an edit that lost to another
-  // writer's, not a new item: it is left in Marfa for a person to resolve,
-  // unlinked and waiting, so every run looks again and removing its tag carries
-  // it. Its original is not named: a connector's key cannot read the
-  // derived-from edge. A row gone since is left too, and a row whose create was
-  // sent is never asked.
+  // writer's, not a new item: left for a person to resolve, unlinked and
+  // waiting, so every run looks again and removing its tag carries it. Its
+  // original is not named, since a connector's key cannot read the derived-from
+  // edge. A row gone since is left, and one whose create was sent is never
+  // asked.
   const leftInMarfa = async (item: Item): Promise<boolean> => {
     const tags = await setup.marfa.tags(item.id);
     if (tags === undefined) return true;

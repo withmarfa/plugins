@@ -4,8 +4,7 @@ import type { TableReport, TableRow, TableRowRead } from "./tables.js";
 
 /**
  * The start check compares it as the server stores it: a format that is a
- * field type of its own, such as `url`, counts as that type, and a `required`
- * list as per-field flags.
+ * field type of its own (`url`) counts as that type, `required` as flags.
  */
 export type TypeDefinition = components["schemas"]["TypeDefinitionInput"];
 
@@ -15,39 +14,28 @@ export type Tombstone = components["schemas"]["Tombstone"];
 export type FieldPolicy = "mirror" | "sync" | "observe";
 
 export interface Archiving {
-  /**
-   * Whether the row holds the field's last agreed value; false with no
-   * agreement for the row.
-   */
+  /** Whether the row holds the field's last agreed value; false with no agreement. */
   readonly agrees: (field: string) => boolean;
 }
 
 export interface RowPolicy {
   /** False leaves the row and its agreement alone. */
   readonly owned?: boolean;
-  /**
-   * Mirror puts local edits back, sync carries them, observe preserves them
-   * without carrying them or scheduling work.
-   */
+  /** Mirror puts local edits back, sync carries them, observe keeps them uncarried. */
   readonly fields?: Readonly<Record<string, FieldPolicy>>;
-  /**
-   * Preserve schedules divergent mutable values; hold seeds missing fields and
-   * keeps existing initial values without an outbound edit.
-   */
+  /** Preserve schedules divergent mutable values; hold seeds missing fields, no outbound edit. */
   readonly firstAgreement?: "preserve" | "hold";
   /**
-   * The entry takes over a row another rule of the connector held: the row's
-   * state becomes the agreed one, so a state change made in Marfa under the
-   * earlier rule, such as an archive, is not carried. Entry only.
+   * Takes over a row another rule held: its state becomes the agreed one, so
+   * an earlier change in Marfa, such as an archive, is not carried. Entry only.
    */
   readonly adopt?: boolean;
 }
 
 /**
- * A shipped connection type repeats the instance's own `cascade_on_delete` and
- * is refused where it differs: `parent-of` cascades, read from either end, and
- * a row attached through `attached-to` goes into the bin with its hosts. A
- * custom connection type orphans.
+ * A shipped connection type must repeat the instance's `cascade_on_delete` or
+ * is refused: `parent-of` cascades from either end, `attached-to` bins the row
+ * with its hosts. A custom type orphans.
  */
 export type ConnectionDefinition =
   components["schemas"]["EdgeTypeRegistrationRequest"];
@@ -75,11 +63,10 @@ export interface Connected {
 export type SettingKind = "text" | "number" | "boolean" | "choice";
 
 /**
- * A setting the connector reads as it runs, as the plugin's manifest declares
- * it. `name` is lowercase snake case, `^[a-z][a-z0-9_]*$`, at most 64
- * characters; `label` is 1 to 100. A secret is `text`, has no `default`, and
- * is kept out of every log line and report. `choices` is given for a `choice`
- * setting and no other kind. A required setting fails the start when unset.
+ * A setting as the plugin's manifest declares it. `name` matches
+ * `^[a-z][a-z0-9_]*$`, at most 64 characters; `label` is 1 to 100. A secret is
+ * `text` with no `default`. `choices` only for `choice`. A required setting
+ * fails the start when unset.
  */
 export interface Setting {
   readonly name: string;
@@ -94,10 +81,9 @@ export interface Setting {
 export type SettingsDeclaration = readonly Setting[];
 
 /**
- * How the connector signs in to its service through Marfa. The owner sets the
- * client's ID and secret as the two settings named here, then runs
- * `marfa plugins sign-in <name>`, and Marfa keeps the token it gets as the
- * third. The client secret and the token are secrets.
+ * Sign-in through Marfa: the owner sets the client ID and secret as the two
+ * settings named, runs `marfa plugins sign-in <name>`, and Marfa keeps the token
+ * as the third. The client secret and the token are secrets.
  */
 export interface SignIn {
   readonly kind: "oauth2";
@@ -114,10 +100,7 @@ type ValueOfKind<K extends SettingKind> = K extends "boolean"
     ? number
     : string;
 
-/**
- * A setting with no value set reads as its declared default, and `undefined`
- * where it has none.
- */
+/** An unset setting reads as its default, or `undefined` with none. */
 export type SettingValues<S extends SettingsDeclaration> = {
   readonly [Declared in S[number] as Declared["name"]]: Declared extends
     | { readonly required: true }
@@ -129,47 +112,24 @@ export type SettingValues<S extends SettingsDeclaration> = {
 export interface Entry {
   /** Unique within the connector's source, the vendor account included. */
   source_id: string;
-  /**
-   * A property absent or `null` is cleared on a write; an `onChange` answer
-   * changes only the fields it names.
-   */
+  /** An absent or `null` property is cleared on a write; an `onChange` answer changes only those it names. */
   properties: Readonly<Record<string, unknown>>;
   occurred_at?: string | undefined;
-  /**
-   * When the vendor last changed the entry. Read where a row in Marfa changed
-   * since the connector's own write: the later change wins, and a vendor that
-   * names no time loses.
-   */
+  /** When the vendor last changed the entry: where Marfa also changed, the later wins and no time loses. */
   changed_at?: string | undefined;
   /**
-   * The links, or `source_id`s where the type names no link, the row was known
-   * by before the vendor moved it, newest first: the row is found by them and
-   * takes the entry's. A row in the bin keeps its old key and a purged one
-   * leaves its tombstone there, so name them for as long as a row may be held
-   * under them, or the entry makes a row anew.
+   * The links (or `source_id`s) the row was known by before the vendor moved
+   * it, newest first. Name them while any row may be held under them (a binned
+   * row keeps its old key, a purged one its tombstone), or a new row is made.
    */
   movedFrom?: string | readonly string[] | undefined;
-  /**
-   * Every connection of each type named, from this row, as the vendor holds
-   * them; a type left out is left as it is. A target Marfa does not hold yet is
-   * connected once it arrives.
-   */
+  /** Every connection of each type named, as the vendor holds them; a type left out stays. A target not yet in Marfa connects once it arrives. */
   connections?: Readonly<Record<string, readonly Target[]>> | undefined;
-  /**
-   * The bytes of a file-type row, uploaded as its `blob_ref` and `mime_type`,
-   * which its kind lists among its fields; loaded only when `key` differs from
-   * the one last uploaded.
-   */
+  /** A file-type row's bytes, uploaded as `blob_ref` and `mime_type` (list both in `fields`); loaded only when `key` changes. */
   file?: FileSource | undefined;
-  /**
-   * Every tag the vendor holds on the row, where its kind declares `tags`. Left
-   * out, the row's tags stay; an empty list says the vendor holds none.
-   */
+  /** Every tag the vendor holds, where the kind declares `tags`. Left out, tags stay; `[]` means none. */
   tags?: readonly string[] | undefined;
-  /**
-   * Whether the vendor holds the row as a favorite, where its kind declares
-   * `favorite`. Left out, it stays.
-   */
+  /** Whether the vendor holds it as a favorite, where the kind declares `favorite`. Left out, it stays. */
   favorite?: boolean | undefined;
 }
 
@@ -179,9 +139,7 @@ export interface State {
   set(key: string, value: unknown): void;
 }
 
-/**
- * A scope advances only after its row and connection intent is acknowledged.
- */
+/** A scope advances only after its row and connection intent is acknowledged. */
 export type CheckpointResult =
   | { committed: true }
   | {
@@ -196,14 +154,9 @@ export type CheckpointResult =
     };
 
 export interface CheckpointState {
-  /**
-   * A detached value from the last acknowledged state, never the root draft.
-   */
+  /** A detached value from the last acknowledged state. */
   get(key: string): unknown;
-  /**
-   * Await this before starting dependent work. Available only during a full
-   * read.
-   */
+  /** Await before starting dependent work. Only during a full read. */
   checkpoint(key: string, value: unknown): Promise<CheckpointResult>;
 }
 
@@ -257,16 +210,12 @@ export interface Log {
   info(message: string): void;
   warn(message: string): void;
   /**
-   * Something that lasts across runs, such as a feed that stopped answering.
-   * Raise it on every run that holds it; it is reported on each run and cleared
-   * only by a successful scheduled run that reaches its check without raising it.
+   * Something lasting across runs, such as a feed that stopped answering. Raise
+   * it on every run that holds it; only a successful scheduled run that reaches
+   * its check without raising it clears it.
    */
   condition(key: string, message: string): void;
-  /**
-   * Keeps existing conditions whose checks this run skipped, by exact key or
-   * literal prefix; selectors raise nothing. `exceptKeys` subtracts exact keys
-   * from this call's prefix matches only.
-   */
+  /** Keeps conditions whose checks this run skipped, by key or literal prefix; `exceptKeys` subtracts from prefix matches only. */
   unreached(selectors: {
     keys?: readonly string[];
     prefixes?: readonly string[];
@@ -274,35 +223,24 @@ export interface Log {
   }): void;
 }
 
-/**
- * Keeps a value made at run time out of every log line and report; throws for
- * one shorter than 8 characters, which cannot be redacted.
- */
+/** Redacts a run-time value from every log and report; throws under 8 characters. */
 export type Secret = (value: string) => void;
 
 export interface RunContext<E extends SettingsDeclaration> {
   /** Acknowledges a vendor retry deadline before waiting; restart honors it. */
   readonly waitUntil: (retryAt: string) => Promise<void>;
-  /**
-   * Detached snapshots of unresolved writes. Definitively rejected requests do
-   * not block inbound reconciliation.
-   */
+  /** Detached snapshots of unresolved writes; a definitively rejected request does not block inbound reconciliation. */
   readonly pendingOutbound: () => readonly OutboundIntent[];
   readonly env: SettingValues<E>;
   /**
-   * Aborts when the process is told to stop or the run's hold can no longer be
-   * trusted: five sixths of the instance's hold window after the last renewal
-   * that landed, a window that may be as short as a second. Hand it to every
-   * call to the vendor: a call that ignores it can outlast the hold, and what it
-   * did at the vendor cannot be fenced or undone, though every later write to
-   * Marfa is refused.
+   * Aborts on a stop, or when the run's hold can no longer be trusted (five
+   * sixths of the hold window after the last renewal, possibly one second).
+   * Hand it to every vendor call: one that ignores it can outlast the hold, and
+   * what it did at the vendor cannot be fenced or undone.
    */
   readonly signal: AbortSignal;
   readonly state: State;
-  /**
-   * Bind a serial read scope. Unfinished scopes sharing an item cannot
-   * checkpoint.
-   */
+  /** Binds a serial read scope; unfinished scopes sharing an item cannot checkpoint. */
   readonly forScope: (
     scope: string,
     options?: { retry: InboundRetryCapability },
@@ -310,26 +248,20 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly log: Log;
   readonly secret: Secret;
   /**
-   * What to fetch, by type: the ids the deliveries named, beside the links of
-   * rows with a change waiting. Leave any cursor into the vendor, such as a sync
-   * token, alone, since the rest was not read. `undefined` asks for everything,
-   * as a run on the schedule does.
+   * What to fetch, by type: the ids deliveries named and the links of rows with
+   * a change waiting. Leave any sync cursor alone, since the rest was not read.
+   * `undefined` means everything, as on the schedule.
    */
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
-  /**
-   * A trashed row is left alone, and one archived here comes back when the
-   * vendor sends it again.
-   */
+  /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
   /**
-   * Sets a type's derived fields on the rows held under these keys, where the
-   * vendor's answer is not to hand, such as for a container no longer readable.
-   * A row in the bin is left and takes the value when it comes back.
-   *
-   * `when` names fields the derive does not write and the values a row must
-   * hold for it to be written, checked on the version the write lands on, such
-   * as the picture address a thumbnail was made from. Any other row is left.
+   * Sets derived fields on the rows under these keys where the vendor's answer
+   * is not to hand. A binned row is left and takes the value on return. `when`
+   * names fields the derive does not write and the values a row must hold, checked
+   * on the version written (such as the picture address a thumbnail came from);
+   * any other row is left.
    */
   readonly derive: (
     type: string,
@@ -338,14 +270,11 @@ export interface RunContext<E extends SettingsDeclaration> {
     options?: { readonly when?: Readonly<Record<string, unknown>> },
   ) => Promise<void>;
   /**
-   * Only rows the vendor has been told about, unless `rows` is `"all"`; empty
-   * where Marfa lacks the target. Connections a run names are written once it
-   * ends, so a row this run's entries connect shows from the next, and one they
-   * or an answer move elsewhere is left out now. A target in the bin still
-   * answers its rows.
-   *
-   * `rows: "all"` answers every active row connected to the target, whoever
-   * wrote it and whether or not this process holds an agreement for it.
+   * Rows connected to the target that the vendor has been told about; empty
+   * where Marfa lacks the target; a binned target still answers. `rows: "all"`
+   * answers every active connected row, whoever wrote it. Connections a run
+   * names are written when it ends, so they show from the next run, and a row
+   * this run moves elsewhere is left out now.
    */
   readonly linked: (
     type: string,
@@ -353,11 +282,7 @@ export interface RunContext<E extends SettingsDeclaration> {
     target: Target,
     options?: { rows?: "told" | "all" },
   ) => Promise<Item[]>;
-  /**
-   * `linked` for many targets of one type at once, answering each target's rows
-   * under its id, an empty list where there are none, in a few requests however
-   * many targets.
-   */
+  /** `linked` for many targets of one type, keyed by id (empty where none), in a few requests. */
   readonly linkedEach: (
     type: string,
     connection: string,
@@ -365,26 +290,22 @@ export interface RunContext<E extends SettingsDeclaration> {
     options?: { rows?: "told" | "all" },
   ) => Promise<ReadonlyMap<string, Item[]>>;
   /**
-   * Requested natural keys, or vendor IDs for a linked type, whose rows have an
-   * agreement under that identity. Includes active, archived and trashed rows;
-   * excludes missing, purged and unagreed manually assigned identities. It
-   * proves an imported identity, not that the vendor still has the item.
+   * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
+   * have an agreement: active, archived or trashed, never missing, purged or
+   * unagreed. Proves an imported identity, not that the vendor still has it.
    */
   readonly known: (
     type: string,
     keys: readonly string[],
   ) => Promise<ReadonlySet<string>>;
   /**
-   * The active rows of the type that carry a value for its link, or, where it
-   * has none, that were written under the connector's source, read from the
-   * instance whether or not the vendor was told of them. With `state: "any"`,
-   * also same-source rows without a link, including archived and trashed
-   * identities that predate a link field. `includeUnlinked` also returns visible
-   * rows from other sources without a link or natural key, for checking explicit
-   * local requests before importing. `edges` also reads each row's outbound
-   * edges, in the same pages of up to 500 rows (`Item.edges`: the first page of
-   * each edge type). Connections a run names are written when it ends, so they
-   * show from the next run.
+   * The type's active rows that carry a link value (or, with no link, were
+   * written under the connector's source), whether or not the vendor was told.
+   * `state: "any"` adds same-source rows without a link, archived and trashed
+   * included. `includeUnlinked` adds visible rows from other sources without a
+   * link or natural key. `edges` reads each row's outbound edges (`Item.edges`,
+   * the first page per type), in pages of 500 rows. Connections a run names show
+   * from the next run.
    */
   readonly held: (
     type: string,
@@ -394,34 +315,24 @@ export interface RunContext<E extends SettingsDeclaration> {
       edges?: boolean;
     },
   ) => Promise<Item[]>;
-  /**
-   * Fresh identity evidence, without an agreement requirement. Includes every
-   * item state and purge tombstones. A failed read throws; it never proves
-   * absence.
-   */
+  /** Fresh identity evidence, no agreement needed, every item state and purge tombstones. A failed read throws and never proves absence. */
   readonly inspect: (
     type: string,
     by: { links: readonly string[] } | { source_ids: readonly string[] },
   ) => Promise<{ items: Item[]; tombstones: Tombstone[] }>;
   /**
-   * The fields of the type the kit writes now: the `fields` the connector
-   * declares, less any the key may not add to the server's type, which the kit
-   * leaves out until a later scheduled run finds them added. It can change
-   * between runs of one process, so a connector that reads by delta, which
-   * brings a new field only when the vendor changes the row, includes it in
-   * whatever marker makes it read in full, with a mark of the owner's mapping
-   * where that moves the type's fields.
+   * The fields the kit writes now: declared `fields` less any the key may not
+   * add to the server's type, until a later scheduled run finds them added. It
+   * changes between runs, so a delta reader must include it in its full-read
+   * marker, with a mark of the owner's mapping where that moves the fields.
    */
   readonly written: (type: string) => readonly string[];
   /**
-   * The rows of the tables the connector's types declare, on the connector's own
-   * items, named by the item's link, or its `source_id` where the type names
-   * none, as `linked` names a target. Rows have no tier of their own: a row of
-   * an item in the bin is left alone, and a call writes nothing for an item
-   * Marfa does not hold yet, so upsert the item first. Each call returns a
-   * report with the server's refusal of a row, such as a value over a column's
-   * `max_length`, which is also raised as a condition while the rest of the
-   * batch is written.
+   * Rows of the tables the types declare, on the connector's items, named by
+   * link or `source_id` as `linked` names a target. A binned item's rows are
+   * left alone, and nothing is written for an item Marfa lacks, so upsert it
+   * first. Each call reports the server's refusal of a row (a value over
+   * `max_length`), also raised as a condition while the rest is written.
    */
   readonly tables: Tables;
 }
@@ -433,10 +344,7 @@ export interface Tables {
     table: string,
     rows: readonly TableRow[],
   ): Promise<TableReport>;
-  /**
-   * Sets the columns each row names, keeping the rest; a row the table does not
-   * hold is refused. `null` clears a column.
-   */
+  /** Sets the named columns, keeping the rest; a row the table lacks is refused. `null` clears. */
   patch(
     type: string,
     key: string,
@@ -450,20 +358,14 @@ export interface Tables {
     table: string,
     rowKeys: readonly string[],
   ): Promise<TableReport>;
-  /**
-   * Makes the table hold exactly these rows: it writes those that are new or
-   * differ and deletes the others, so a repeated call writes nothing.
-   */
+  /** Makes the table hold exactly these rows, writing only what differs; a repeat writes nothing. */
   replace(
     type: string,
     key: string,
     table: string,
     rows: readonly TableRow[],
   ): Promise<TableReport>;
-  /**
-   * What the table holds, or `undefined` where it cannot be read: no item holds
-   * the key, it is in the bin, or the server's type lacks the table.
-   */
+  /** The table's rows, or `undefined` where unreadable: no such item, it is binned, or the server's type lacks the table. */
   read(
     type: string,
     key: string,
@@ -477,71 +379,46 @@ export type ChangeKind =
 export interface Change {
   readonly kind: ChangeKind;
   readonly item: Item;
-  /**
-   * The fields changed in Marfa and not yet carried, the read-only ones and the
-   * link left out; any kind may carry some, a trash and a purge none.
-   */
+  /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
   /**
-   * For a create, the trash of a row whose create got no link (carried with no
-   * link, even one the row holds since), a remake, or a trash or purge that
-   * overtakes a journaled create or remake whose answer was lost: when it was
-   * first sent, so the vendor may hold what it made. Look for it there before
-   * making another, or delete it. It can be long ago, for a create abandoned
-   * then sent again, so a match may belong to another row, which `setLink`
-   * refuses.
+   * When a create, remake, or trash or purge overtaking one whose answer was
+   * lost (or a trash of a row whose create got no link) was first sent, so the
+   * vendor may hold what it made: look there before making another, or delete
+   * it. It may be long ago, so a match can belong to another row, which
+   * `setLink` refuses.
    */
   readonly attempted?: string;
   /**
-   * For a row whose create made the vendor's object and linked it, but did not
-   * return: when that create was first sent. Nothing was agreed for the row's
-   * fields, so `changed` holds every one the vendor has not since sent back,
-   * although the vendor already holds what the create sent. A connector that put
-   * fields in its create sends one now only if it differs from the vendor's
-   * object, as a person may have changed it since. Absent once a change is
-   * carried.
+   * For a create that made and linked the vendor's object but did not return:
+   * when it was first sent. Nothing was agreed, so `changed` holds every field
+   * the vendor has not sent back, though it holds what the create sent: send a
+   * field only if it differs from the vendor's object. Absent once carried.
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
-  /**
-   * The connections made or removed in Marfa since the vendor last had them, by
-   * connection type, each target with the link agreed with the vendor. A target
-   * the vendor has not been told about waits until it has, and one purged is
-   * never carried.
-   */
+  /** Connections made or removed in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
   readonly connections?: Readonly<Record<string, Connected>>;
   /**
-   * While the vendor's refusal of an earlier change to the row stands, a mark of
-   * that change. A refused write made nothing, so a create sent again takes an
-   * idempotency key of its own from it, where one kept for a lost answer would
-   * have the vendor answer the refusal again.
+   * While the vendor's refusal of an earlier change stands, a mark of it. A
+   * refused write made nothing, so a repeated create takes a fresh idempotency
+   * key from it; a kept key would get the refusal again.
    */
   readonly refused?: string;
-  /**
-   * The read-only fields the row holds otherwise than agreed with the vendor,
-   * where putting them back failed; none is to be trusted as the vendor's.
-   */
+  /** Read-only fields the row holds other than as agreed, where putting them back failed; none is the vendor's. */
   readonly unagreed?: ReadonlySet<string>;
-  /**
-   * For each connection type the vendor holds read only, such as the repository
-   * an issue sits in, the rows the agreed connections name: where the row sits,
-   * never what a person drew since.
-   */
+  /** Per read-only connection type (the repository an issue sits in), the rows the agreed connections name, never what a person drew since. */
   readonly placement?: Readonly<Record<string, readonly Item[]>>;
   /**
-   * The tags added and removed in Marfa since the vendor last had them, where
-   * the kind declares `tags`. Apply each to the vendor's own list, never replace
-   * it with Marfa's. Sent in a change of its own, with `changed` empty. A remake
-   * carries every tag the row holds as `added`.
+   * Tags added and removed in Marfa since the vendor last had them, where the
+   * kind declares `tags`. Apply to the vendor's list, never replace it. Sent in
+   * a change of its own with `changed` empty; a remake lists every tag as `added`.
    */
   readonly tags?: {
     readonly added: readonly string[];
     readonly removed: readonly string[];
   };
-  /**
-   * The favorite as Marfa holds it, where it changed there since the vendor
-   * last had it. A remake carries it where the kind declares `favorite`.
-   */
+  /** The favorite as Marfa holds it, where it changed since the vendor had it; a remake carries it. */
   readonly favorite?: boolean;
 }
 
@@ -551,55 +428,44 @@ export interface OutboundIntent {
   readonly request: JsonValue;
   readonly baseline: JsonValue;
   readonly acknowledged: boolean;
-  /**
-   * The last rejected request is proven not to have applied; consume before
-   * retrying.
-   */
+  /** The last rejected request is proven not applied; consume before retrying. */
   readonly requestNotApplied?: true;
 }
 
 export interface OutboundJournal {
-  /** A detached snapshot; changing it cannot change the durable intent. */
+  /** A detached snapshot. */
   get(itemId: string): OutboundIntent | undefined;
-  /**
-   * Await the durable acknowledgment before sending the exact request. A
-   * pending intent cannot be replaced by a newer edit or request.
-   */
+  /** Await the durable acknowledgment before sending the exact request; a pending intent is never replaced by a newer one. */
   save(
     change: Change,
     intent: { request: JsonValue; baseline: JsonValue },
   ): Promise<OutboundIntent>;
   /**
    * After proving a step complete, durably replace it with the next exact
-   * request. The captured change stays fixed. A step taken under a trash or
-   * purge that overtakes a pending create or remake is the trash's or purge's
-   * own: if the row is restored before it is acknowledged, `get` returns the
-   * create or remake again, with its own request and token.
+   * request; the captured change stays fixed. A step under a trash or purge
+   * that overtakes a pending create or remake is the trash's: if the row is
+   * restored before acknowledgment, `get` returns the create or remake again
+   * with its own request and token.
    */
   advance(
     itemId: string,
     token: string,
     intent: { request: JsonValue; baseline: JsonValue },
   ): Promise<OutboundIntent>;
-  /**
-   * Durably consume known-no-apply evidence before retrying the exact request.
-   */
+  /** Durably consumes known-not-applied evidence before retrying. */
   prepareRetry(itemId: string, token: string): Promise<void>;
   /**
-   * Keep confirmed success before returning. Recovery settles the captured
-   * change without repeating HTTP; omission of answer uses captured values. Under
-   * a trash or purge that overtakes a pending create or remake, it settles that
-   * trash or purge instead. The kit removes the record only after its agreement
-   * is acknowledged.
+   * Keeps confirmed success before returning; recovery settles the captured
+   * change without repeating HTTP, using captured values where `answer` is
+   * omitted. Under an overtaking trash or purge it settles that instead. The kit
+   * removes the record only after its agreement is acknowledged.
    */
   acknowledge(itemId: string, token: string, answer?: Entry): Promise<void>;
 }
 
 export interface WatchContext<E extends SettingsDeclaration> {
   readonly env: SettingValues<E>;
-  /**
-   * Aborts as `RunContext.signal` does; hand it to every call to the vendor.
-   */
+  /** Aborts as `RunContext.signal` does; hand it to every vendor call. */
   readonly signal: AbortSignal;
   readonly state: State;
   readonly outbound: OutboundJournal;
@@ -607,12 +473,7 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly waitUntil: (retryAt: string) => Promise<void>;
   readonly log: Log;
   readonly secret: Secret;
-  /**
-   * Writes the vendor's own id for the row onto its link property, at the
-   * version the change showed, retrying once if the row moved since. A value
-   * another row of the type already carries is refused, and the refusal names
-   * both rows.
-   */
+  /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
 }
 
@@ -620,13 +481,11 @@ export interface PreflightContext<
   E extends SettingsDeclaration,
 > extends WatchContext<E> {
   /**
-   * Holds the batch, by raising `deletes-held` and throwing, where it would
-   * delete more than the limit and more than a quarter of a whole, the vendor's
-   * cascades counted, unless `<connector>_confirm_deletes`, a text setting the
-   * connector declares, names exactly that batch: every delete of every whole
-   * handed in, and what each cascade takes. A confirmation lets one batch
-   * through: the kit keeps it as spent before anything is sent. Called only from
-   * `preflight`.
+   * Holds the batch (raises `deletes-held` and throws) where it would delete
+   * more than the limit and a quarter of a whole, cascades counted, unless the
+   * text setting `<connector>_confirm_deletes` names exactly that batch: every
+   * delete of every whole and what each cascade takes. A confirmation passes one
+   * batch; the kit spends it before anything is sent. Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
 }
@@ -634,16 +493,9 @@ export interface PreflightContext<
 export interface LocalCallback {
   readonly url: string;
   readonly callback: string;
-  /**
-   * Resolves with the query of the vendor's redirect to `callback`, from the
-   * browser on this machine.
-   */
+  /** Resolves with the query of the vendor's redirect to `callback`, from this machine's browser. */
   readonly redirected: Promise<URLSearchParams>;
-  /**
-   * Throws when asked before the redirect arrives. A browser not sent on is
-   * told when setup ends that it is done, or that it failed. The callback
-   * answers once.
-   */
+  /** Throws before the redirect arrives. A browser not sent on is told at the end that setup is done or failed. The callback answers once. */
   readonly onward: (address: string) => void;
 }
 
@@ -652,20 +504,11 @@ export interface SetupContext<E extends SettingsDeclaration> {
   readonly signal: AbortSignal;
   readonly log: Pick<Log, "info" | "warn">;
   readonly secret: Secret;
-  /**
-   * Resolves once the local server listens; the `redirected` promise it returns
-   * waits for the vendor's redirect. A page that must name where the vendor
-   * sends the browser back, such as a manifest's `redirect_url`, is made from
-   * that address.
-   */
+  /** Resolves once the local server listens; build a page that must name the return address (a manifest's `redirect_url`) from it. */
   readonly listen: (
     page?: string | ((callback: string) => string),
   ) => Promise<LocalCallback>;
-  /**
-   * Makes an inbound endpoint: its path in full this once, and the address as
-   * the kit reaches the instance, which a vendor may need replaced with the
-   * instance's public one.
-   */
+  /** Makes an inbound endpoint: its full path, shown once, and the address as the kit reaches the instance, which a vendor may need as the public one. */
   readonly endpoint: (options?: {
     label?: string;
     duplicateHeader?: string;
@@ -691,48 +534,33 @@ export interface Hint {
 
 export interface Inbound<E extends SettingsDeclaration> {
   /**
-   * Whether the delivery came from the vendor, by its signature: one that did
-   * not, or that throws, is marked rejected for good and changes nothing, so a
-   * check that can fail for a passing reason, such as one reaching the network,
-   * rejects deliveries that were genuine. `signal` aborts on a stop, or once the
-   * check has run for ten seconds, which leaves the delivery waiting for a later
-   * run.
+   * Whether the vendor sent it, by signature. A delivery that fails or throws is
+   * rejected for good, so a check that can fail for a passing reason (a network
+   * call) rejects genuine ones. `signal` aborts on a stop or after ten seconds,
+   * leaving the delivery for a later run.
    */
   verify(
     delivery: Delivery,
     env: SettingValues<E>,
     signal: AbortSignal,
   ): boolean | Promise<boolean>;
-  /**
-   * The type and id of each thing the run can fetch, or `"everything"`, which a
-   * throw also means.
-   */
+  /** The type and id of each thing to fetch, or `"everything"` (also what a throw means). */
   hints(delivery: Delivery): readonly Hint[] | "everything";
 }
 
 export type Direction = "in" | "out" | "both";
 
 export interface Kind {
-  /**
-   * The kind's name in the plugin's manifest: lowercase snake case, unique
-   * within the connector. A published connector names every kind; the generator
-   * refuses one that does not.
-   */
+  /** The manifest name: lowercase snake case, unique in the connector; the generator refuses a published connector's unnamed kind. */
   readonly name?: string;
   readonly direction?: Direction;
-  /**
-   * Whether the kind ships on. `false` ships it off: it reads and writes
-   * nothing, and its `written` is empty, until the owner turns it on in the
-   * mapping. Published as the kind's `default_mapping.enabled`, so an owner's
-   * own choice wins over a later change here.
-   */
+  /** `false` ships it off (reads and writes nothing, `written` empty) until the owner enables it; published as `default_mapping.enabled`, so the owner's choice wins. */
   readonly enabled?: boolean;
   /**
-   * Synchronous row ownership and field rules, evaluated again on each fresh
-   * concurrency retry. `entry` is present for inbound writes, including
-   * creates; `item` is absent for a new row; `archiving` only when the row is
-   * about to be archived, its retry after a conflict included. Unspecified rules
-   * keep the type defaults. The link always remains mirrored.
+   * Synchronous row ownership and field rules, re-evaluated on each concurrency
+   * retry. `entry` is set for inbound writes, creates included; `item` is absent
+   * for a new row; `archiving` only when about to archive. Unspecified rules keep
+   * the type defaults; the link stays mirrored.
    */
   readonly policy?:
     | ((
@@ -742,87 +570,59 @@ export interface Kind {
       ) => RowPolicy)
     | undefined;
   /**
-   * Its `link_field`, where it names one, holds the vendor's own id for a row:
-   * every row of the type is then the connector's, whoever created it, found by
-   * the link first and its natural key second, and a row without a value is one
-   * the vendor has not been told about.
+   * A `link_field` holds the vendor's id: every row of the type is then the
+   * connector's, found by link first and natural key second, and one without a
+   * value is untold.
    */
   readonly type: TypeDefinition;
-  /**
-   * The properties the vendor holds for a row; the rest of a row's are Marfa's
-   * own and never touched.
-   */
+  /** The properties the vendor holds; the rest are Marfa's and never touched. */
   readonly fields: readonly string[];
   /**
-   * Fields the vendor holds that are never carried back: Marfa mirrors them,
-   * putting back a change made in Marfa. Every field of a kind not carried back
-   * is read-only, and so is the link. It may also name connection types from the
-   * kind's rows, such as the project an issue sits in: mirrored the same way,
-   * but handed to a create, which they place, and a create waits until the
-   * vendor has been told about each of their targets. `remake` is handed every
-   * connection.
+   * Fields never carried back: Marfa mirrors them by putting back a local
+   * change. Every field of a kind not carried back is read-only, and so is the
+   * link. May also name connection types (the project an issue sits in),
+   * mirrored alike but handed to a create, which waits until the vendor knows
+   * each target. `remake` gets every connection.
    */
   readonly readOnly?: readonly string[];
-  /**
-   * Whether a row's stored value for a field is one the connector cannot read,
-   * such as an entry in a shape the type no longer has. The vendor's value
-   * replaces it on the next read, as for a read-only field, and it is never
-   * carried back.
-   */
+  /** Whether a stored value is unreadable (a shape the type dropped): the vendor's value replaces it next read, never carried back. */
   readonly unreadable?:
     ((field: string, value: unknown) => boolean) | undefined;
   /**
-   * Read-only fields that say where a row sits, such as its container's
-   * visibility, not what happened to it: a change in one is never the vendor's
-   * activity, so it neither brings a trashed row back nor returns a restored
-   * one, and a field an agreement never held is no change. A row in the bin is
-   * left alone, since the instance refuses a write to it, so it takes the new
-   * value when it comes back.
+   * Read-only fields saying where a row sits (its container's visibility), not
+   * what happened to it: a change is never vendor activity, so it neither
+   * revives a trashed row nor returns a restored one, and a field no agreement
+   * held is no change. A binned row is left (the instance refuses the write) and
+   * takes the value on return.
    */
   readonly derived?: readonly string[];
   /**
-   * Properties an earlier version of the connector wrote and this one does not:
-   * the next write of a row removes them. A name the type no longer declares
-   * stays for one release, then is deleted; a name the type still declares,
-   * because a published plugin never narrows, stays for as long as the type
-   * declares it and the connector writes none of it.
+   * Properties an earlier version wrote: the next write of a row removes them.
+   * A name the type dropped stays one release, then is deleted; one it still
+   * declares (a published plugin never narrows) stays while declared and unwritten.
    */
   readonly retired?: readonly string[];
-  /**
-   * A row in the bin comes back when the vendor changes it, once its trash has
-   * reached the vendor. Carrying that trash must answer the vendor's entry, or
-   * the vendor's own close reads as a change.
-   */
+  /** A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change. */
   readonly revive?: boolean;
   /**
-   * Whether the vendor holds a row archived, kept and not gone, as its
-   * properties say. An entry that says so leaves an archived row archived. One
-   * that does not brings the row back when its stored properties said it was
-   * archived, and otherwise only when this connector archived it. It archives
-   * nothing: follow the upsert with `archive`.
+   * Whether the properties say the vendor holds the row archived. An entry that
+   * says so leaves an archived row archived; one that does not brings it back if
+   * its stored properties said archived, else only if this connector archived
+   * it. It archives nothing: follow the upsert with `archive`.
    */
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,
   ) => boolean;
-  /**
-   * Entries carry the vendor's tags as `tags`, kept as Marfa tags both ways,
-   * tag by tag, as the owner's mapping says.
-   */
+  /** Entries carry the vendor's tags as `tags`, kept both ways tag by tag as the owner's mapping says. */
   readonly tags?: boolean;
-  /**
-   * Entries carry the vendor's favorite as `favorite`, kept as Marfa's
-   * `favorite` tag both ways.
-   */
+  /** Entries carry the vendor's favorite as `favorite`, kept as Marfa's `favorite` tag both ways. */
   readonly favorite?: boolean;
   /**
-   * Holds the run's archives of the kind when they are more than 20 rows and
-   * more than a quarter of its active rows in Marfa: none is written, the rest
-   * of the run is, and `archives-held` names the value that
-   * `<connector>_confirm_archives`, a text setting the connector declares,
-   * takes to let that batch through once. Archives are counted once the run has
-   * read the vendor whole, the archive that settles an inbound retry included.
-   * Those not written are counted again by the next run, so a deletion the
-   * vendor reports once is not lost.
+   * Holds the run's archives of the kind when over 20 rows and a quarter of its
+   * active rows: none is written, the rest of the run is, and `archives-held`
+   * names the value the text setting `<connector>_confirm_archives` needs to
+   * pass that batch once. Counted after a whole vendor read, a retry's archive
+   * included; unwritten ones are counted again next run, so none is lost.
    */
   readonly holdArchives?: boolean;
 }
@@ -832,88 +632,49 @@ export interface Connector<
 > {
   readonly name: string;
   readonly description?: string;
-  /**
-   * The plugin's manifest name, Iconify icon ID and maker. A connector under
-   * `connectors/` sets all three; the generator refuses one that does not.
-   */
+  /** The plugin's manifest name, Iconify icon ID and maker; a connector under `connectors/` sets all three or the generator refuses it. */
   readonly title?: string;
   readonly mark?: string;
   readonly maker?: string;
   readonly source: string;
-  /**
-   * The name an owner reads for `source`, such as `GitHub`: the system, not the
-   * route or the account. Set with `PATCH /source` at start, only where the
-   * owner has set no name.
-   */
+  /** The name an owner reads for `source` (`GitHub`): the system, not the route or account. Set at start, only where the owner set none. */
   readonly sourceName?: string;
-  /**
-   * An Iconify icon ID from `lucide` or `simple-icons` (`simple-icons:github`);
-   * left out where neither has a mark. Set at start like `sourceName`, only
-   * where the source has none.
-   */
+  /** An Iconify ID from `lucide` or `simple-icons` (`simple-icons:github`), left out where neither has a mark. Set like `sourceName`. */
   readonly sourceMark?: string;
-  /**
-   * The connector's own README, as a path from the repository root such as
-   * `connectors/rss/README.md`, where its owner learns to mint its key. Without
-   * it the messages name the template's README.
-   */
+  /** The connector's README path from the repository root, where its owner learns to mint its key; messages name the template's without it. */
   readonly readme?: string;
-  /**
-   * The kinds the connector brings, at most ten, each in the widest shape it
-   * can ever write: a type that a setting changes is declared with every field
-   * it can hold, since the key a host mints writes only these types.
-   */
+  /** At most ten kinds, each in its widest shape: a setting-dependent type declares every field it can hold, since the host's key writes only these. */
   readonly types: readonly Kind[];
   readonly connections?: readonly ConnectionDefinition[];
   /**
-   * Connections a row of a type once wrote and no longer does, each also
-   * declared among `connections` so an entry can name it with none. Naming one
-   * with an empty list removes only the edges the kit agreed with the row, in
-   * every mode, read only included, so a link a person drew is never removed; a
-   * change to one in Marfa is never put back. Without this, a connection an
-   * entry no longer names stays on a row written before.
+   * Connections once written and no longer, each also declared in `connections`.
+   * Naming one with `[]` removes only edges the kit agreed, in every mode, so a
+   * person's link stays and a local change is never put back. Otherwise an
+   * unnamed connection stays on an older row.
    */
   readonly retired?: readonly { type: string; connection: string }[];
-  /**
-   * The types whose changes go back to the vendor, from the settings, so any
-   * kind can run read only; every type where the connector has `onChange` and
-   * says nothing.
-   */
+  /** Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not. */
   readonly carries?: (env: SettingValues<E>) => readonly string[];
   readonly settings?: E;
   readonly signIn?: SignIn;
-  /**
-   * Refuses, by throwing, settings the connector can tell on sight it cannot run
-   * with, such as a malformed address list. Asked at the start of every run once
-   * the settings are read: the run stops before it reads the vendor or writes
-   * anything, and the process exits 4. The message must not hold a secret's
-   * value.
-   */
+  /** Throws on settings it cannot run with (a malformed address list). Asked at each run start: the run stops before any read or write and the process exits 4. The message must not hold a secret. */
   readonly checkEnv?: (env: SettingValues<E>) => void | Promise<void>;
-  /**
-   * Run once, by hand, with `--setup`: registers the connector with its vendor
-   * and answers the values that made, by the setting each is read as. The kit
-   * prints the `marfa plugins settings` and `marfa plugins secret` commands
-   * that give them to Marfa on standard output, and writes no file.
-   */
+  /** Run once with `--setup`: registers with the vendor and answers the values made, by setting name. The kit prints the `marfa plugins settings` and `secret` commands and writes no file. */
   readonly setup?: (
     context: SetupContext<E>,
   ) => Promise<Readonly<Record<string, string>>>;
   run(context: RunContext<E>): Promise<void>;
   /**
-   * Runs before any outbound callback, with two lists, each change as `onChange`
-   * would see it: every pending purge (not-due retries, cascade observations,
-   * every journaled purge and each purge overtaking a pending create or remake
-   * included) and every trash the run would send, carried, replayed or
-   * overtaking a pending create or remake. A cascade's trash is not among the
-   * trashes, since it is never carried, nor is a refused trash that still stands
-   * or a journaled trash the vendor answered or whose replay waits. A row
-   * trashed and then purged is among the purges alone. Read the vendor as
-   * necessary and throw to hold the complete batch: the run fails before the
-   * vendor is read, nothing is carried, and what waits is offered again next
-   * run; `context.holdDeletes` holds a large batch. A trash the hook did not see
-   * is not sent this run. An incomplete watch never enters this hook or an
-   * outbound callback. It must not mutate the vendor.
+   * Runs before any outbound callback with two lists, each change as `onChange`
+   * sees it: every pending purge (not-due retries, cascade observations,
+   * journaled and overtaking purges) and every trash the run would send
+   * (carried, replayed or overtaking). Not among the trashes: a cascade's, a
+   * refused one still standing, a journaled one answered or awaiting replay. A
+   * row trashed then purged is among the purges alone. Throw to hold the whole
+   * batch: the run fails before the vendor is read, nothing is carried, and it
+   * is offered again next run; `context.holdDeletes` holds a large one. A trash
+   * the hook did not see is not sent. An incomplete watch never enters it. It
+   * must not mutate the vendor.
    */
   preflight?(
     inventory: {
@@ -923,60 +684,55 @@ export interface Connector<
     context: PreflightContext<E>,
   ): Promise<void>;
   /**
-   * Carries a change made in Marfa to the vendor, once per row: a `created`
-   * change before `run` reads the vendor, the rest after. It may answer the
-   * vendor's entry as the write left it, which the kit takes as what the vendor
-   * now holds, connections included, so one the vendor would not take is taken
-   * back in Marfa; otherwise the carried values are taken as the vendor's.
-   * Resolving means the vendor took the change, or that there was nothing to
-   * send, so it is never the answer to a refusal. Where the vendor did not take
-   * it, throw `Unreachable` for a failure that may pass, `Refused` for one that
-   * will not, or `Declined` where it is not to take the change at all; any other
-   * throw fails the run, and the change waits for the next. A refused trash
-   * waits for the row's restore, and a refused purge is asked again a day after.
-   * After `Declined` the carried connections are put back too, each connection
-   * type in one write where Marfa allows it, a create's excepted. Nothing is
-   * tried again until the row changes again, except a type whose put-back Marfa
-   * refused, held or did not finish: its change is worked out afresh next run.
-   * For a purge, the answer's `changed_at` keeps the purge remembered past the
-   * vendor's own change, such as a close.
+   * Carries a Marfa change to the vendor, once per row: a `created` change
+   * before `run` reads the vendor, the rest after. It may answer the vendor's
+   * entry as the write left it, which the kit takes as the vendor's state,
+   * connections included (one the vendor refused is taken back in Marfa);
+   * otherwise the carried values are. Resolving means the vendor took it or
+   * there was nothing to send, never a refusal. Otherwise throw:
+   * - `Unreachable` for a failure that may pass (rate limit, server error, no
+   *   answer): nothing is agreed and it is sent again next run; changes sharing
+   *   a `scope` raise one condition between them.
+   * - `Refused` for one that will not (a value the vendor rejects): a condition
+   *   names the row and reason; the same change is not resent, a different one
+   *   is. A refused trash waits for the row's restore, a refused purge is asked
+   *   again a day after.
+   * - `Declined` where the vendor is not to take it at all (an edit to
+   *   another person's work): changed fields and connections are put back (each
+   *   connection type in one write where Marfa allows, a create's excepted),
+   *   state stays, nothing is retried until the row changes, and the message is
+   *   a condition. A type whose put-back Marfa refused, held or did not finish
+   *   is worked out afresh next run.
+   * Any other throw fails the run and the change waits. For a purge, the
+   * answer's `changed_at` keeps it remembered past the vendor's own change.
    */
   onChange?(
     change: Change,
     context: WatchContext<E>,
   ): Promise<Entry | undefined>;
   /**
-   * Makes a restored row again at a vendor that no longer has it, and links the
-   * row to what it made. Asked before `run` reads the vendor, so a run that
-   * fails between the vendor's answer and the link cannot read the vendor's copy
-   * first and create the row's twin. Answers `true` only once the vendor has
-   * made it and the row is linked; one the vendor still has answers `false` and
-   * is carried by `onChange` after the read. Where a remake failed before,
-   * `change.attempted` says when it was first asked; a remake the vendor did not
-   * take throws `Unreachable` or `Refused` as `onChange` does, and one that is
-   * not to be made throws `Declined`, leaving the row restored in Marfa alone.
-   * `change.connections` holds every connection the row has, and `change.tags`
-   * and `change.favorite` what it holds of them. A row that comes back from
-   * another row's trash is offered after each row above it, with `change.was`
-   * set to `trashed`; answering `false` returns it to active and carries no
-   * restore.
+   * Remakes a restored row at a vendor that no longer has it and links it.
+   * Asked before `run` reads the vendor, so a failure between answer and link
+   * cannot read the vendor's copy and create a twin. Answers `true` only once
+   * made and linked; if the vendor still has it, `false`, and `onChange`
+   * carries it after the read. Throws as `onChange` does, `Declined` leaving
+   * the row restored in Marfa alone. `change.attempted` says when a failed
+   * remake was first asked; `change.connections`, `tags` and `favorite` hold
+   * everything the row has. A row back from another row's trash is offered after
+   * each row above it with `change.was` `trashed`; `false` returns it to active,
+   * carrying no restore.
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
-  /**
-   * Each run first collects what arrived. Under `--every` the kit also looks
-   * between runs, every 10 s by default (`--look-every` changes it), and starts
-   * one for what waits, handing `run` the hints.
-   */
+  /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for what waits, handing `run` the hints. */
   readonly inbound?: Inbound<E>;
 }
 
 /**
- * A connector whose definition depends on its settings, such as a type it
- * writes only when a setting turns it on: built again from the settings at the
- * start of every run and, for the checks the start makes, from the settings
- * that give its widest shape, where a setting it is not given reads as
- * `undefined`. The check of `--look-every` builds it as a run would, from each
- * setting's default with those settings over them.
+ * A definition that depends on settings (a type written only when one is on):
+ * rebuilt from the settings at each run start, and for the start's checks from
+ * the settings giving its widest shape, where an unset one reads `undefined`.
+ * The `--look-every` check builds it as a run would, from defaults with those
+ * settings over them.
  */
 export type ConnectorOf<E extends SettingsDeclaration> = (
   settings: SettingValues<E>,

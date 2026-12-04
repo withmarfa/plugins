@@ -219,9 +219,9 @@ function transportError(error: TypeError): Error {
   });
 }
 
-// How long a call may take: `whole`, `ms` for all of it; `quiet`, `ms` without
-// a byte of its body sent, and `ms` for the answer after the last, so a large
-// upload is never cut off for its size.
+// How long a call may take: `whole` for all of it; `quiet` without a byte of
+// its body sent and for the answer after the last, so a large upload is never
+// cut off for its size.
 export type Timing = "whole" | "quiet";
 
 // A timeout is wrapped whoever's timer it was; a call its caller aborted is
@@ -274,10 +274,10 @@ export function marfaFetch(
   };
 }
 
-// Whose failure an error is, by what it is and never by what it says.
-// `registration` covers a connector Marfa no longer holds and a type of its
-// own, so registering again mends both; `key` covers a key Marfa refuses or one
-// that no longer reaches the connector's types.
+// Whose failure an error is, by what it is, never what it says. `registration`:
+// a connector Marfa no longer holds or a type of its own, mended by registering
+// again; `key`: a key Marfa refuses or that no longer reaches the connector's
+// types.
 export type Cause =
   "marfa" | "refused" | "key" | "registration" | "address" | "run";
 
@@ -898,10 +898,9 @@ export class Marfa {
     return edges;
   }
 
-  // The server cuts pages of 500 from every edge of the type before it leaves
-  // out the ones the key may not read, so a page can be short or empty. It
-  // holds edges whatever the type of their ends, so a caller keeps the ones it
-  // asked about.
+  // The server cuts pages of 500 from every edge of the type before leaving out
+  // ones the key may not read, so a page can be short or empty. It holds edges
+  // whatever their ends' types, so a caller keeps those it asked about.
   async edgesOfType(
     edgeType: string,
     budget: number,
@@ -1087,8 +1086,8 @@ export class Marfa {
 
   // A filter names at most ten targets joined by `OR`, so many targets are
   // first sought in a listing of the edge type, given up once it takes as many
-  // pages as the filters would take requests: never more than twice the cheaper
-  // read. An inbound filter names one target, since a row's inbound edges are
+  // pages as the filters would take requests (never over twice the cheaper
+  // read). An inbound filter names one target, since a row's inbound edges are
   // not listed with it.
   async connectedTo(
     type: string,

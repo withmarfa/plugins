@@ -245,8 +245,8 @@ export function shownTags(vendor: VendorTags): string[] {
 
 // A tag added on either side is kept; one removed on one side goes only where
 // the other still holds it as agreed. Nothing agreed is a union. Where Marfa
-// may not change the vendor (`keepVendor`), every tag the vendor holds stays,
-// and Marfa's own additions stay too.
+// may not change the vendor (`keepVendor`), every vendor tag and Marfa's own
+// additions stay.
 export function mergeTags(
   vendor: ReadonlySet<string>,
   marfa: ReadonlySet<string>,
@@ -910,10 +910,9 @@ export class TagSync {
     });
   }
 
-  // Writes under `original_values` the vendor's tags this landing left out
-  // (Marfa refused them or had no room); returns the mark of what it holds, or
-  // false where Marfa did not take the write, so the row is settled again next
-  // run.
+  // Writes under `original_values` the vendor tags this landing left out (Marfa
+  // refused or had no room); returns the mark of what it holds, or false where
+  // Marfa did not take the write, so the row settles again next run.
   private async keepLeft(
     id: string,
     settling: {

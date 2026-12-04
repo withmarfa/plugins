@@ -69,20 +69,11 @@ export class LinkTaken extends Error {
   override name = "LinkTaken";
 }
 
-/**
- * Thrown by `onChange` or `remake` where the vendor cannot take the change now
- * but may later, such as a rate limit, a server error or no answer: nothing is
- * agreed and the change is sent again next run. Changes thrown with one
- * `scope`, the part of the vendor they all wait on, raise one condition
- * between them, saying how many wait.
- */
+/** Thrown by `onChange` or `remake` for a failure that may pass; `scope` names the part of the vendor changes wait on. See `Connector.onChange`. */
 export class Unreachable extends Error {
   override name = "Unreachable";
   readonly scope: string | undefined;
-  /**
-   * Pause all vendor callbacks until this durable deadline, including after
-   * restart.
-   */
+  /** Pauses all vendor callbacks until this deadline, across restarts. */
   readonly retryAt: string | undefined;
   readonly requestNotApplied: true | undefined;
 
@@ -99,24 +90,12 @@ export class Unreachable extends Error {
   }
 }
 
-/**
- * Thrown by `onChange` or `remake` where the vendor will not take the change as
- * it stands, such as a value it does not accept: nothing is agreed, a
- * condition names the row and the vendor's reason, and the same change is not
- * sent again; one that differs, once the row changes, is. A purge is asked
- * again a day after its refusal.
- */
+/** Thrown by `onChange` or `remake` where the vendor will not take the change as it stands. See `Connector.onChange`. */
 export class Refused extends Error {
   override name = "Refused";
 }
 
-/**
- * Thrown by `onChange` or `remake` where the vendor is not to take the change
- * at all, such as an edit to something another person wrote: the fields it
- * changed are put back to what was agreed, the state stays as Marfa has it,
- * nothing is tried again until the row changes again, and the message is
- * raised as a condition.
- */
+/** Thrown by `onChange` or `remake` where the vendor is not to take the change at all. See `Connector.onChange`. */
 export class Declined extends Error {
   override name = "Declined";
 }
@@ -925,11 +904,11 @@ export class Rows {
     }
   }
 
-  // An archived row comes back when the vendor moves it out of its own archive,
-  // or sends it again after this connector archived it. The agreement is saved
-  // after the archive, so a host that replaces the key between the two writes
+  // An archived row comes back when the vendor moves it out of its archive, or
+  // sends it again after this connector archived it. The agreement is saved
+  // after the archive, so a host replacing the key between the two writes
   // leaves it saying active: the sign-in that archived the row decides, and a
-  // server that does not say who did still follows the agreement.
+  // server that does not say who still follows the agreement.
   private async reopens(
     entry: Entry,
     found: Item,
@@ -2015,10 +1994,10 @@ export class Rows {
     );
   }
 
-  // Holds a row Marfa refused, whatever the code, unless the refusal is one
-  // every later write meets too: Marfa failing or the key refused, a key that
-  // no longer reaches the connector's types, or the connector's own source
-  // refused a create of its type.
+  // Holds a row Marfa refused, whatever the code, unless every later write
+  // meets the refusal too: Marfa failing, the key refused or no longer reaching
+  // the connector's types, or the connector's source refused a create of its
+  // type.
   private async absorb(
     error: unknown,
     sourceId: string,

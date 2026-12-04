@@ -19,43 +19,37 @@ import {
   webpDecoderWasm,
 } from "./codec-wasm.js";
 
-/**
- * The most bytes a thumbnail may hold: what Marfa's `thumbnail` field takes.
- */
+/** The most bytes a thumbnail may hold, as Marfa's `thumbnail` field takes. */
 export const maxThumbnailBytes = 16 * 1024;
 
 /**
- * The size a thumbnail aims at; a picture that cannot reach it takes the next
- * step down, to the limit at most.
+ * The size aimed at; a picture that cannot reach it takes the next step down,
+ * to the limit at most.
  */
 export const thumbnailAimBytes = 8 * 1024;
 
 export const thumbnailLongSide = 256;
 
 /**
- * The most pixels a picture may have, which covers a 24-megapixel phone photo.
- * Decoders allocate working memory far beyond the picture's own size; the kit's
- * README gives the peak at this limit.
+ * The most pixels a picture may have (covers a 24-megapixel photo). Decoders
+ * allocate far beyond the picture's size; the README gives the peak.
  */
 export const maxThumbnailPixels = 25_000_000;
 
 /**
- * The most pixels a CMYK or YCCK JPEG may have: `jpeg-js` keeps such a
- * picture's coefficients in the heap, an error no run can catch.
+ * The most pixels for a CMYK or YCCK JPEG: `jpeg-js` keeps its coefficients in
+ * the heap, an error no run can catch.
  */
 export const maxInkJpegPixels = 16_000_000;
 
 /**
- * Why a thumbnail was not made. A code is stable: a connector may keep it.
- *
- * - `not_a_picture`, `svg`, `one_pixel` and `too_large_dimensions`: as for
- *   `fetchPicture`, with the limit above for the last.
+ * Why a thumbnail was not made; a code is stable, so a connector may keep it.
+ * - `not_a_picture`, `svg`, `one_pixel`, `too_large_dimensions`: as for
+ *   `fetchPicture`.
  * - `unsupported_type`: HEIC or AVIF, which the kit does not decode.
- * - `undecodable`: the first bytes are a picture's, and the rest cannot be
- *   read: a damaged file, a format feature the decoder lacks, such as an
- *   animated WebP.
- * - `does_not_fit`: no step of quality or size got under the limit, which
- *   only a limit the caller lowered can cause.
+ * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
+ *   file, an unsupported feature such as animated WebP).
+ * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
  */
 export type ThumbnailRefusal =
   | "not_a_picture"
@@ -166,9 +160,8 @@ let jpegDecoderWasmBytes: ArrayBuffer | undefined;
 const harmlessJpegWarning =
   /^(?:Corrupt JPEG data: \d+ extraneous bytes before marker 0x[0-9a-f]{2}|Warning: unknown JFIF revision number \d+\.\d+|Corrupt JPEG data: bad ICC marker)$/;
 
-// Each picture gets a decoder of its own, so that what it holds goes with it
-// and a failed read leaves nothing behind. The decoder repairs a damaged file
-// as it reads and tells so only in a warning, which refuses the picture unless
+// A decoder per picture, so what it holds goes with it. It repairs damage as it
+// reads and says so only in a warning, which refuses the picture unless
 // harmless.
 async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
   provideImageData();
@@ -676,17 +669,14 @@ function holdsThumbnail(uri: string, cap: number): boolean {
 }
 
 /**
- * Makes a small picture from a bigger one: a data URI that Marfa's `thumbnail`
- * field takes, of at most 16 KiB. It reads JPEG, PNG, GIF (first frame) and
- * WebP, turns a JPEG upright from its Exif orientation, scales to about 256
- * pixels on the long side, and encodes a PNG for a picture with something
- * clear in it when that fits, otherwise a JPEG aiming at 8 KiB and stepping
- * quality, then size, down until it fits.
+ * Makes a data URI of at most 16 KiB for Marfa's `thumbnail` field from a JPEG,
+ * PNG, GIF (first frame) or WebP: a JPEG turned upright by Exif and scaled to
+ * about 256 pixels, as a PNG where it has clear areas and fits, else a JPEG
+ * aiming at 8 KiB, lowering quality, then size, until it fits.
  *
- * It returns why it made nothing, and throws only for a limit that is not a
- * positive whole number. It reads no file and starts no process or worker. A
- * picture at the pixel limit takes several hundred megabytes of resident memory
- * to decode; the kit's README gives the peaks.
+ * Returns why it made nothing; throws only for a limit that is not a positive
+ * whole number. Reads no file and starts no process or worker. A picture at the
+ * pixel limit takes several hundred megabytes to decode (see the README).
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
@@ -740,9 +730,8 @@ async function reduced(
 const thumbnailVersion = 1;
 
 /**
- * The same for the same address, and different for another: a connector that
- * keeps the key makes a new thumbnail only when the vendor changes the
- * picture's address.
+ * Same for the same address, different for another: keep it to remake a
+ * thumbnail only when the vendor changes the address.
  */
 export function thumbnailKey(address: string): string {
   return `thumb${String(thumbnailVersion)}:${createHash("sha256")
@@ -751,10 +740,9 @@ export function thumbnailKey(address: string): string {
     .slice(0, 16)}`;
 }
 
-// A thumbnail carries the key of the address it was made from, in a JPEG
-// comment right after the start and in a PNG text chunk right after the header,
-// so whether a row's thumbnail is the picture at its address is read from the
-// thumbnail itself.
+// The key of the source address is stamped in a JPEG comment (after the start)
+// or a PNG text chunk (after the header), so the thumbnail itself says what it
+// was made from.
 
 const stampWord = "marfa";
 const stampPattern = /^thumb\d+:[0-9a-f]{16}$/;
@@ -800,10 +788,7 @@ function stamped(
   ]);
 }
 
-/**
- * The key of the address `thumbnailFromAddress` made a thumbnail from;
- * otherwise nothing.
- */
+/** The key of the address `thumbnailFromAddress` made it from, else nothing. */
 export function thumbnailMadeFrom(uri: string): string | undefined {
   const found = /^data:image\/(png|jpeg);base64,/.exec(uri);
   if (found === null) return undefined;
@@ -834,9 +819,8 @@ export function thumbnailMadeFrom(uri: string): string | undefined {
 export interface ThumbnailFromAddressOptions extends ThumbnailOptions {
   readonly picture?: PictureOptions;
   /**
-   * The thumbnail the row holds now. When it was made from this address and
-   * Marfa takes it within `maxBytes`, nothing is fetched and it is the result;
-   * anything else is made again.
+   * The row's current thumbnail: when made from this address and within
+   * `maxBytes` it is the result and nothing is fetched; else it is remade.
    */
   readonly since?: string | undefined;
 }
@@ -860,7 +844,7 @@ export type ThumbnailFromAddress =
     };
 
 /**
- * Exported for tests, which supply their own `fetch`; a connector uses
+ * Exported for tests, which supply `fetch`; connectors use
  * `thumbnailFromAddress`.
  */
 export function thumbnailFetcher(
@@ -913,11 +897,10 @@ export function thumbnailFetcher(
 }
 
 /**
- * Fetches a picture from a web address and makes its thumbnail in one step,
- * carrying the key of the address. It gives `fetchPicture`'s refusals and
- * `makeThumbnail`'s, and throws as they do. With `since` set to the thumbnail
- * the row holds, it fetches nothing when that thumbnail was made from this
- * address and fits the limit.
+ * Fetches a picture and makes its thumbnail, stamped with the address key;
+ * gives `fetchPicture`'s and `makeThumbnail`'s refusals and throws as they do.
+ * With `since` (the row's thumbnail) it fetches nothing when that was made from
+ * this address and fits.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
 
@@ -925,8 +908,8 @@ export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
 export const thumbnailRetryAfterMs = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * How long a row whose picture failed in a way that may pass waits before it is
- * asked again, so rows that keep failing do not use up each run's turns.
+ * How long a row whose picture failed in a way that may pass waits, so failing
+ * rows do not use each run's turns.
  */
 export const thumbnailFailureRetryMs = 30 * 60 * 1000;
 
@@ -934,14 +917,11 @@ export const maxThumbnailRefusals = 1024;
 
 export interface ThumbnailRefusalKept {
   readonly key: string;
-  /**
-   * When the refusal ends, as an ISO date; without it, when the address
-   * changes.
-   */
+  /** When the refusal ends (ISO date); without it, when the address changes. */
   readonly until?: string;
   /**
-   * When the refusal was kept, as an ISO date, which orders the oldest to go
-   * first at the cap; one without it goes first.
+   * When it was kept (ISO date); orders the oldest out first at the cap, none
+   * first.
    */
   readonly at?: string;
 }
@@ -968,10 +948,9 @@ const sameForAWhile = new Set([
 ]);
 
 /**
- * How long a refusal holds for the same address: `"address"` until it
- * changes, `"later"` for `thumbnailRetryAfterMs`, and `"soon"` for a failure
- * that may pass, such as a timeout, 408, 425, 429 or any 5xx, which is asked
- * again after `thumbnailFailureRetryMs`.
+ * How long a refusal holds for the same address: `"address"` until it changes,
+ * `"later"` for `thumbnailRetryAfterMs`, `"soon"` for a failure that may pass
+ * (timeout, 408, 425, 429, 5xx), retried after `thumbnailFailureRetryMs`.
  */
 export function thumbnailRefusalHolds(
   reason: PictureRefusal | ThumbnailRefusal,
@@ -1005,9 +984,8 @@ export function thumbnailRefused(
 }
 
 /**
- * The thumbnail to put in an entry of the row, when it was made from `address`
- * and Marfa takes it, since a write that leaves `thumbnail` out clears it.
- * Nothing when it was made from another address or the row holds none.
+ * The thumbnail for an entry, when made from `address` and Marfa takes it (a
+ * write omitting `thumbnail` clears it); else nothing.
  */
 export function heldThumbnail(
   address: string,
@@ -1021,9 +999,8 @@ export function heldThumbnail(
 }
 
 /**
- * The entry with the thumbnail its row holds, only while the entry's
- * `image_url` is the address it was made from; the write of any other clears
- * the thumbnail for the next pass to make anew.
+ * The entry with its row's thumbnail, only while `image_url` is the address it
+ * was made from; any other write clears it for the next pass to remake.
  */
 export function withHeldThumbnail<
   T extends { properties: Record<string, unknown> },
@@ -1038,8 +1015,7 @@ export function withHeldThumbnail<
 
 export interface RowThumbnailOptions {
   readonly thumbnail?: string | undefined;
-  /** What the connector kept: read, and changed by what this call learns of
-   *  the row. */
+  /** What the connector kept; read and updated by this call. */
   readonly refusals: ThumbnailRefusals;
   readonly picture?: PictureOptions;
   /** The clock a refusal's end is read by; for tests. */
@@ -1052,7 +1028,7 @@ export type RowThumbnail =
   | { readonly state: "held" | "made"; readonly uri: string }
   | { readonly state: "refused" }
   /**
-   * The picture could not be had, and may be later: the row waits
+   * The picture could not be had, maybe later: the row waits
    * `thumbnailFailureRetryMs`.
    */
   | {
@@ -1062,18 +1038,16 @@ export type RowThumbnail =
     };
 
 /**
- * The thumbnail of one row's image: made only when the row's was made from
- * another address; a refusal that will come again, and a failure that may
- * pass (for `thumbnailFailureRetryMs`), are remembered in `refusals` so the
- * picture is not fetched every run. What is kept stays within
- * `maxThumbnailRefusals`, the oldest going first.
+ * One row's thumbnail: made only when the row's was made from another address.
+ * Refusals that will recur and failures that may pass (for
+ * `thumbnailFailureRetryMs`) are kept in `refusals` so the picture is not
+ * fetched every run, within `maxThumbnailRefusals`, oldest out first.
  *
- * `id` is the connector's key for the row. The result is `held` when the row's
- * own thumbnail stands, `made` for a new one, `refused` when `refusals` keeps
- * or now keeps the address's refusal (`thumbnailRefusalHolds`), and `failed`
- * for a failure that may pass. `refusals` is changed in place; a made
- * thumbnail clears the row's refusal. Throws only when the `picture` signal
- * aborts.
+ * `id` is the connector's key for the row. The result is `held` (the row's own
+ * stands), `made`, `refused` (`refusals` keeps or now keeps the refusal, see
+ * `thumbnailRefusalHolds`) or `failed` (may pass). `refusals` is changed in
+ * place and a made thumbnail clears the row's refusal. Throws only when the
+ * `picture` signal aborts.
  */
 export async function rowThumbnail(
   id: string,
@@ -1118,12 +1092,10 @@ export async function rowThumbnail(
 }
 
 /**
- * The order a connector gives its rows their turns in: every key once, from
- * the first after `cursor` round to the last up to it. A connector with more
- * rows than turns keeps the last key it tried as `cursor` and passes it back
- * the next run, so every row has its turn within a few runs whatever the record
- * of refusals has dropped. `cursor` is a key of a row that may have gone, and
- * anything else is no cursor: the turns start at the first key.
+ * The order rows take turns in: every key once, from the first after `cursor`
+ * round to the last up to it. A connector with more rows than turns keeps the
+ * last key tried as `cursor` and passes it back next run, so every row has a
+ * turn within a few runs. An unknown `cursor` (a gone row) starts at the first key.
  */
 export function thumbnailTurns(
   ids: Iterable<string>,
@@ -1153,8 +1125,8 @@ function capRefusals(refusals: ThumbnailRefusals, spare?: string): void {
 }
 
 /**
- * Drops the refusals of rows not in `keep`, and those past
- * `maxThumbnailRefusals`, the oldest first.
+ * Drops refusals of rows not in `keep`, then those past `maxThumbnailRefusals`,
+ * oldest first.
  */
 export function forgetRefusals(
   refusals: ThumbnailRefusals,
