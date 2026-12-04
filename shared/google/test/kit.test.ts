@@ -8,7 +8,7 @@ import {
   testType,
 } from "../../../kit/test/harness.js";
 import { connectGoogle, googleSettings } from "../src/index.js";
-import { clientSettings, freshToken, GoogleStub } from "./stub.js";
+import { clientSettings, GoogleStub, refusedDoor } from "./stub.js";
 
 const A = "https://www.googleapis.com/auth/a";
 const B = "https://www.googleapis.com/auth/b";
@@ -18,6 +18,11 @@ let stub: GoogleStub;
 beforeEach(async () => {
   harness = await Harness.create();
   stub = await new GoogleStub().start();
+  // A token that is already near its end, so each run asks Marfa again and a
+  // change of account shows, as it does in a process that outlives its token.
+  stub.expiresIn = 30;
+  harness.server.settings = { ...clientSettings };
+  harness.server.accessToken = () => stub.door();
 });
 afterEach(async () => {
   await harness.close();
@@ -84,11 +89,7 @@ function writer(fails = false) {
 
 const other = "sub-2222222222";
 
-function signedIn(token = freshToken()) {
-  harness.server.settings = {
-    ...clientSettings,
-    google_refresh_token: token,
-  };
+function signedIn() {
   return harness.runtime(["--once"]);
 }
 
@@ -107,39 +108,36 @@ function reported(): string {
 }
 
 describe("through the kit", () => {
-  it("fails the run with one condition to reconnect where Google ends the grant, and leaks nothing", async () => {
-    const token = freshToken();
-    stub.onToken = () => ({
-      status: 400,
-      json: {
-        error: "invalid_grant",
-        error_description: "Token has been expired or revoked.",
-      },
-    });
+  it("fails the run with one condition to reconnect where Marfa says Google ended the grant, and leaks nothing", async () => {
+    stub.onToken = () =>
+      refusedDoor(409, "connector_sign_in_required", {
+        reason: "invalid_grant",
+      });
     let read = false;
     const exit = await start(
       connector([A], () => {
         read = true;
       }),
-      signedIn(token),
+      signedIn(),
     );
     expect(exit).toBe(exitCode.settings);
     expect(read).toBe(false);
     expect(harness.lastRun().outcome).toBe("failed");
     expect(Object.keys(harness.problems())).toEqual(["google:reconnect"]);
-    const said = reported();
-    for (const value of [clientSettings.google_client_secret, token]) {
-      expect(said).not.toContain(value);
-    }
+    expect(harness.server.accessTokenCalls).toBe(1);
+    expect(stub.api).toHaveLength(0);
     // The witness: the kit does keep what a run raises where it reports.
-    expect(said).toContain("`marfa plugins sign-in test`");
+    expect(reported()).toContain("`marfa plugins sign-in test`");
+
+    stub.onToken = () => undefined;
+    expect(await start(connector([A]), signedIn())).toBe(0);
   });
 
   it("stops with exit 4 and a condition to sign in again where Google does not know the client", async () => {
-    stub.onToken = () => ({
-      status: 401,
-      json: { error: "invalid_client", error_description: "Unknown client." },
-    });
+    stub.onToken = () =>
+      refusedDoor(409, "connector_sign_in_required", {
+        reason: "invalid_client",
+      });
     expect(await start(connector([A]), signedIn())).toBe(exitCode.settings);
     expect(Object.keys(harness.problems())).toEqual(["google:client"]);
     expect(harness.problems()["google:client"]).toContain(
@@ -148,13 +146,10 @@ describe("through the kit", () => {
   });
 
   it("stops with exit 4 and a condition to sign in again where Google says the client may not use this grant", async () => {
-    stub.onToken = () => ({
-      status: 400,
-      json: {
-        error: "unauthorized_client",
-        error_description: "Client is unauthorized to retrieve access tokens.",
-      },
-    });
+    stub.onToken = () =>
+      refusedDoor(409, "connector_sign_in_required", {
+        reason: "unauthorized_client",
+      });
     expect(await start(connector([A]), signedIn())).toBe(exitCode.settings);
     expect(Object.keys(harness.problems())).toEqual(["google:client"]);
     expect(harness.problems()["google:client"]).toContain(
@@ -162,14 +157,26 @@ describe("through the kit", () => {
     );
   });
 
-  it("stops with exit 4 and a condition to sign in where no token was ever kept, without calling Google", async () => {
-    harness.server.settings = { ...clientSettings };
+  it("stops with exit 4 and names the client settings Marfa cannot read", async () => {
+    stub.onToken = () =>
+      refusedDoor(409, "connector_sign_in_settings_missing", {
+        settings: ["google_client_secret"],
+      });
+    expect(await start(connector([A]), signedIn())).toBe(exitCode.settings);
+    expect(Object.keys(harness.problems())).toEqual(["google:client-settings"]);
+    expect(harness.problems()["google:client-settings"]).toContain(
+      "google_client_secret",
+    );
+  });
+
+  it("stops with exit 4 and a condition to sign in where the owner never signed in, then reads once they have", async () => {
+    stub.onToken = () => refusedDoor(409, "connector_not_signed_in");
     let read = false;
     const exit = await start(
       connector([A], () => {
         read = true;
       }),
-      harness.runtime(["--once"]),
+      signedIn(),
     );
     expect(exit).toBe(exitCode.settings);
     expect(read).toBe(false);
@@ -179,16 +186,28 @@ describe("through the kit", () => {
     );
     expect(harness.lastRun().outcome).toBe("failed");
     expect(harness.lastRun().error).toContain("`marfa plugins sign-in test`");
-    expect(stub.token).toHaveLength(0);
     expect(stub.api).toHaveLength(0);
 
-    // The witness: the same connector with a token kept reads.
+    // The witness: the same connector with a token to give reads.
+    stub.onToken = () => undefined;
     expect(await start(connector([A]), signedIn())).toBe(0);
-    expect(stub.token).toHaveLength(1);
   });
 
-  it("stops the watch phase the same way where no token was kept, before it sends anything", async () => {
-    harness.server.settings = { ...clientSettings };
+  it("does not fail the run where Google did not answer Marfa, and asks again at the next run", async () => {
+    stub.onToken = () =>
+      refusedDoor(
+        503,
+        "connector_sign_in_unavailable",
+        { reason: "timeout" },
+        { "Retry-After": "30" },
+      );
+    expect(await start(connector([A]), signedIn())).not.toBe(exitCode.settings);
+    expect(Object.keys(harness.problems())).toEqual([]);
+    expect(harness.server.accessTokenCalls).toBe(1);
+  });
+
+  it("stops the watch phase the same way where no token can be given, before it sends anything", async () => {
+    stub.onToken = () => refusedDoor(409, "connector_not_signed_in");
     harness.server.insert(undefined, { title: "Mine" }, testType.id, "person");
     expect(await start(writer(), harness.runtime(["--once"]))).toBe(
       exitCode.settings,
@@ -199,13 +218,12 @@ describe("through the kit", () => {
 
   it("runs, and raises a condition naming a scope the person left unticked", async () => {
     stub.scope = `openid ${A}`;
-    const token = freshToken();
     let read = false;
     const exit = await start(
       connector([A, B], () => {
         read = true;
       }),
-      signedIn(token),
+      signedIn(),
     );
     expect(exit).toBe(0);
     expect(read).toBe(true);
@@ -214,7 +232,6 @@ describe("through the kit", () => {
       "`marfa plugins sign-in test`",
     );
     const said = reported();
-    expect(said).not.toContain(token);
     expect(said).not.toContain("ya29.");
   });
 

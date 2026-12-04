@@ -4,7 +4,6 @@ import { quietRun } from "../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import {
   clientSettings,
-  freshToken,
   GoogleStub,
 } from "../../../shared/google/test/stub.js";
 import {
@@ -28,6 +27,7 @@ quietRun({
     }).start();
     const harness = new Harness(marfa);
     const google = await new GoogleStub().start();
+    marfa.accessToken = () => google.door();
     google.scope = `openid ${eventsScope} ${calendarListScope}`;
     const calendar = await new CalendarStub().start();
     calendar.calendars = [
@@ -58,10 +58,7 @@ quietRun({
           connector({
             endpoints: { ...google.endpoints, api: calendar.url },
           }),
-          harness.runtime(["--once"], {
-            ...clientSettings,
-            google_refresh_token: freshToken(),
-          }),
+          harness.runtime(["--once"], { ...clientSettings }),
         );
         if (code !== 0) throw new Error(`the run exited ${String(code)}`);
       },

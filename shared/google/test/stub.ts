@@ -1,6 +1,11 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Log, State } from "@withmarfa/connector";
+import {
+  AccessTokenRefused,
+  type AccessToken,
+  type Log,
+  type State,
+} from "@withmarfa/connector";
 import type { GoogleContext } from "../src/google.js";
 
 export interface Reply {
@@ -19,21 +24,38 @@ export interface Received {
   form: URLSearchParams;
 }
 
-export function idToken(sub: string): string {
-  const part = (value: unknown): string =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-  return `${part({ alg: "RS256", typ: "JWT" })}.${part({ sub, iss: "https://accounts.google.com" })}.c2lnbmF0dXJl`;
+/** What Marfa's access-token door answers, as the server's own words. */
+export interface Door {
+  status: number;
+  body: unknown;
+  headers?: Record<string, string>;
 }
 
+export function refusedDoor(
+  status: number,
+  code: string,
+  details: Record<string, unknown> = {},
+  headers: Record<string, string> = {},
+): Door {
+  return { status, body: { error: { code, message: code, details } }, headers };
+}
+
+/** The OAuth client settings the connector declares, which Marfa reads to sign in. */
+export const clientSettings = {
+  google_client_id: "client-id.apps.googleusercontent.com",
+  google_client_secret: "GOCSPX-client-secret-value",
+};
+
 export class GoogleStub {
-  readonly token: Received[] = [];
+  /** One entry for each time a connector asked Marfa for the access token. */
+  readonly token: { at: number }[] = [];
   readonly userinfo: Received[] = [];
   readonly api: Received[] = [];
   sub = "sub-1111111111";
   scope: string | undefined = "openid https://www.googleapis.com/auth/a";
-  withIdToken = true;
   expiresIn = 3600;
-  onToken: (call: Received) => Reply | undefined = () => undefined;
+  now: () => number = Date.now;
+  onToken: () => Door | undefined = () => undefined;
   onApi: (call: Received) => Reply | undefined = () => undefined;
   onUserinfo: (call: Received) => Reply | undefined = () => undefined;
   private server!: Server;
@@ -74,17 +96,12 @@ export class GoogleStub {
 
   get endpoints() {
     return {
-      token: `${this.url}/token`,
       userinfo: `${this.url}/userinfo`,
       api: this.url,
     };
   }
 
   private answer(call: Received): Reply {
-    if (call.path === "/token") {
-      this.token.push(call);
-      return this.onToken(call) ?? this.granted();
-    }
     if (call.path === "/userinfo") {
       this.userinfo.push(call);
       return this.onUserinfo(call) ?? { json: { sub: this.sub } };
@@ -93,18 +110,60 @@ export class GoogleStub {
     return this.onApi(call) ?? { json: { ok: true } };
   }
 
-  granted(extra: Record<string, unknown> = {}): Reply {
+  /** The answer Marfa's access-token door gives, which a ScriptedServer serves. */
+  door(): Door {
+    this.token.push({ at: this.now() });
+    const scripted = this.onToken();
+    if (scripted !== undefined) return scripted;
     this.issued += 1;
     return {
-      json: {
+      status: 200,
+      body: {
         access_token: `ya29.access-token-number-${String(this.issued)}`,
-        expires_in: this.expiresIn,
-        token_type: "Bearer",
-        ...(this.scope !== undefined && { scope: this.scope }),
-        ...(this.withIdToken && { id_token: idToken(this.sub) }),
-        ...extra,
+        expires_at: new Date(this.now() + this.expiresIn * 1000).toISOString(),
+        scopes: this.scope === undefined ? [] : this.scope.split(" "),
       },
     };
+  }
+
+  /** What the kit's `accessToken` gives a connector for that answer. */
+  async ask(): Promise<AccessToken> {
+    const { status, body, headers } = this.door();
+    await Promise.resolve();
+    const said = body as {
+      access_token?: string;
+      expires_at?: string;
+      scopes?: string[];
+      error?: { code: string; details?: Record<string, unknown> };
+    };
+    if (status === 200) {
+      return {
+        token: said.access_token ?? "",
+        expiresAt: said.expires_at ?? "",
+        scopes: said.scopes ?? [],
+      };
+    }
+    const code = said.error?.code ?? "";
+    const details = said.error?.details ?? {};
+    const wait = Number(headers?.["Retry-After"]);
+    if (code.startsWith("connector_")) {
+      return Promise.reject(
+        new AccessTokenRefused(
+          code,
+          code as ConstructorParameters<typeof AccessTokenRefused>[1],
+          typeof details["reason"] === "string" ? details["reason"] : undefined,
+          Array.isArray(details["settings"])
+            ? (details["settings"] as string[])
+            : [],
+          Number.isFinite(wait)
+            ? new Date(this.now() + wait * 1000).toISOString()
+            : undefined,
+        ),
+      );
+    }
+    return Promise.reject(
+      new Error(`Marfa answered ${String(status)} ${code}`),
+    );
   }
 }
 
@@ -124,7 +183,7 @@ export interface Captured {
 }
 
 export function captured(
-  env: Record<string, string | undefined>,
+  stub: GoogleStub,
   state = new Map<string, unknown>(),
   as: "run" | "watch" = "run",
 ): Captured {
@@ -133,6 +192,10 @@ export function captured(
   const conditions = new Map<string, string>();
   const secrets: string[] = [];
   const controller = new AbortController();
+  const keep = (value: string): void => {
+    if (value.length < 8) throw new Error("too short to keep secret");
+    secrets.push(value);
+  };
   const log: Pick<Log, "info" | "warn" | "condition"> = {
     info: (message) => lines.push(`info ${message}`),
     warn: (message) => lines.push(`warn ${message}`),
@@ -155,14 +218,15 @@ export function captured(
   };
   return {
     context: {
-      env,
+      accessToken: async () => {
+        const held = await stub.ask();
+        keep(held.token);
+        return held;
+      },
       signal: controller.signal,
       state: kept,
       log,
-      secret: (value) => {
-        if (value.length < 8) throw new Error("too short to keep secret");
-        secrets.push(value);
-      },
+      secret: keep,
       ...(as === "run" && ran),
     },
     lines,
@@ -174,16 +238,4 @@ export function captured(
       controller.abort();
     },
   };
-}
-
-export const clientSettings = {
-  google_client_id: "client-id.apps.googleusercontent.com",
-  google_client_secret: "GOCSPX-client-secret-value",
-} as const;
-
-let counter = 0;
-// A refresh token no earlier test used, so a test starts with a new grant.
-export function freshToken(): string {
-  counter += 1;
-  return `1//refresh-token-for-test-number-${String(counter)}`;
 }

@@ -1,12 +1,12 @@
 # @withmarfa/google
 
-The Google sign-in that every Google connector shares. Marfa signs the owner in to Google and keeps the refresh token; a connector built on this package reads it, exchanges it for access tokens and says what to do when Google stops accepting it. This package is private to the workspace and is never published.
+The Google sign-in that every Google connector shares. Marfa signs the owner in to Google, keeps the refresh token and exchanges it for access tokens; a connector built on this package asks Marfa for a token with `context.accessToken()` and says what to do when Marfa cannot give one. This package is private to the workspace and is never published.
 
 This page is reference. It describes what the package does, the conditions a person can meet and what to do about each. The setup steps for a person belong in the Marfa docs.
 
 ## The settings
 
-Every Google connector declares the same three settings, exported as `googleSettings`. Marfa holds them, and the kit reads them at the start of every run.
+Every Google connector declares the same three settings, exported as `googleSettings`. Marfa holds them and reads them to sign in and to refresh the grant. A Google connector reads none of them.
 
 | Setting                | Holds                                                                                   |
 | ---------------------- | --------------------------------------------------------------------------------------- |
@@ -14,7 +14,7 @@ Every Google connector declares the same three settings, exported as `googleSett
 | `google_client_secret` | That client's secret. A secret, and required.                                           |
 | `google_refresh_token` | The grant, set by `marfa plugins sign-in`. A secret, and not required to start a run.   |
 
-The owner sets the first two with `marfa plugins settings <connector> --set google_client_id=<id>` and `marfa plugins secret <connector> google_client_secret`. A Google connector reads all three and writes none of them.
+The owner sets the first two with `marfa plugins settings <connector> --set google_client_id=<id>` and `marfa plugins secret <connector> google_client_secret`. The connector never holds the refresh token or the client secret.
 
 ## Signing in
 
@@ -22,11 +22,11 @@ A Google connector declares `signIn: googleSignIn(scopes)`, which the generator 
 
 To sign in, the owner makes a **Web application** OAuth client, adds `<sign-in address>/connect/oauth/callback` as its authorized redirect URI, sets the client ID and secret, and runs `marfa plugins sign-in <connector>`. Marfa sends the owner's browser to Google, exchanges the code it gets back and keeps the refresh token as `google_refresh_token`. The connector never sees a code, and the owner never sees the token.
 
-Where the token is not set, `connectGoogle` raises the condition `google:sign-in` and throws `SettingsRefused`, so the process exits with code 4 and waits for the settings to change. It calls Google for nothing.
+Where the owner has not signed in, Marfa refuses the token with `connector_not_signed_in`, and `connectGoogle` raises the condition `google:sign-in` and throws `SettingsRefused`, so the process exits with code 4 and waits for the settings to change. It calls Google for nothing.
 
 ## Stopping for the owner
 
-Google ends a grant with `invalid_grant` and refuses a client it does not know or has not authorized with `invalid_client` or `unauthorized_client`. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings to change instead of restarting it.
+Marfa answers `connector_sign_in_required` when Google ends a grant (`invalid_grant`) or refuses a client it does not know or has not authorized (`invalid_client` or `unauthorized_client`), and `connector_sign_in_settings_missing` when it cannot read the client ID or secret. A grant that belongs to another Google account than the connector's rows is refused by the connector itself. Only the owner can mend any of these, so the connector raises the condition and throws `SettingsRefused` with the condition's message, caused by the `GoogleError`. The kit fails the run and exits with code 4, and the connector's host waits for the settings to change instead of restarting it.
 
 ## Use in a connector
 
@@ -69,18 +69,18 @@ export default defineConnector({
 
 Call it once in a run, and await it before any other work with Marfa or Google, including reads. Where no account is kept, `ready` keeps it with a checkpoint that goes through the kit's serial scope operations, and the kit fails that checkpoint if any other row operation of the run, such as an `upsert` or a `held` read, is in progress at the same time. It:
 
-1. Gets an access token, refreshing it when the process holds none or it is near its end. A grant Google already refused stops the run here.
-2. Learns the signed-in account. It reads `sub` from the ID token and asks Google's userinfo endpoint where there is no ID token.
+1. Gets an access token from Marfa, asking again when the process holds none or it is within a minute of its end. A refusal Marfa gave stops the run here.
+2. Learns the signed-in account. Marfa's answer names none, so it asks Google's userinfo endpoint, once for each token.
 3. Checks the account as [One account per instance](#one-account-per-instance) describes. Where the connector keeps no account yet, it keeps this one, with a checkpoint of the connector's state, before the run writes a row.
-4. Raises the notices and conditions below, and returns `Access`.
+4. Raises the conditions below, and returns `Access`.
 
-`Access` holds `account` (the account's `sub`), `granted` (the scopes the grant holds, or `undefined` where Google did not say), `missing` (the connector's scopes the grant lacks) and `has(scope)`.
+`Access` holds `account` (the account's `sub`), `granted` (the scopes Marfa reports the grant holds, or `undefined` where it reports none), `missing` (the connector's scopes the grant lacks) and `has(scope)`.
 
 Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts never share a row.
 
 ### `google.fetch` and `google.json`
 
-`fetch` checks the account first, once for each `Google`, as `ready` does, so a call from `onChange`, `remake` or `preflight` is never sent for another account than the one the connector keeps. It then sends the request with a bearer token. It accepts only `https` addresses on `googleapis.com` or a subdomain of it, so a link inside a response cannot send the token elsewhere. It does not follow redirects, and it times out. On a `401` it refreshes the access token once and sends the request once more.
+`fetch` checks the account first, once for each `Google`, as `ready` does, so a call from `onChange`, `remake` or `preflight` is never sent for another account than the one the connector keeps. It then sends the request with a bearer token. It accepts only `https` addresses on `googleapis.com` or a subdomain of it, so a link inside a response cannot send the token elsewhere. It does not follow redirects, and it times out. On a `401` it asks Marfa for a new access token once and sends the request once more.
 
 `json` calls `fetch` and returns the parsed body, or `undefined` for an empty one. For an error answer it throws a `GoogleError`.
 
@@ -98,38 +98,38 @@ Each connector keeps the account's `sub` in its state, under `google_account`, a
 
 ## Scopes are matched exactly
 
-A scope counts as granted only when Google lists that exact scope. A broader scope the grant holds, such as `calendar`, is not counted as a narrower one, such as `calendar.readonly`. A connector declares the scopes it needs, and a person widens a grant by signing in again, not by Google implying a scope.
+A scope counts as granted only when Marfa's answer lists that exact scope. A broader scope the grant holds, such as `calendar`, is not counted as a narrower one, such as `calendar.readonly`. A connector declares the scopes it needs, and a person widens a grant by signing in again, not by Google implying a scope.
 
-If Google's answer has no `scope` field at all, the connector proceeds, `missing` is empty and `granted` is `undefined`. A warning says so. A scope that is really missing then shows as a `403` from the API.
+If Marfa's answer lists no scope at all, the connector proceeds, `missing` is empty and `granted` is `undefined`. A warning says so. A scope that is really missing then shows as a `403` from the API.
 
 ## Conditions
 
 A condition appears on the connector in Marfa until a run no longer raises it. Each has a key, and each message names what to do.
 
-| Key                            | Raised when                                                                                                                | What the person does                                                                                |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `google:sign-in`               | No token is kept: the owner has not signed in. The process exits with code 4.                                              | Set the client ID and secret, then run `marfa plugins sign-in <connector>`.                         |
-| `google:reconnect`             | Google answers `invalid_grant`: access was revoked, went unused for six months, ended, or the project is still in Testing. | Run `marfa plugins sign-in <connector>` again. The process exits with code 4.                       |
-| `google:client`                | Google answers `invalid_client` or `unauthorized_client`.                                                                  | Check `google_client_id` and `google_client_secret` are those of a Web application client, sign in. |
-| `google:scope:<scope>`         | The grant lacks a scope the connector needs. One condition per scope.                                                      | Sign in again and leave every permission ticked.                                                    |
-| `google:account`               | The grant belongs to another account than the one the connector keeps, or than the connector's rows came from.             | Sign in again with the original account, or use another instance.                                   |
-| `google:refresh-token-changed` | Google issued a new refresh token during a run. The connector keeps it in memory only.                                     | Sign in again before the connector restarts.                                                        |
-| `google:refresh-token-expires` | Google granted time-based access, which ends on a stated date.                                                             | Before that date, sign in again and choose ongoing access.                                          |
+| Key                      | Raised when                                                                                                                                              | What the person does                                                                                |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `google:sign-in`         | The owner has not signed in (`connector_not_signed_in`). The process exits with code 4.                                                                  | Set the client ID and secret, then run `marfa plugins sign-in <connector>`.                         |
+| `google:client-settings` | Marfa cannot read the client ID or secret (`connector_sign_in_settings_missing`). The process exits with code 4.                                         | Set the settings the condition names.                                                               |
+| `google:reconnect`       | Google refused the grant (`connector_sign_in_required` with `invalid_grant`): revoked, unused for six months, ended, or the project is still in Testing. | Run `marfa plugins sign-in <connector>` again. The process exits with code 4.                       |
+| `google:client`          | Google refused the client (`connector_sign_in_required` with `invalid_client` or `unauthorized_client`).                                                 | Check `google_client_id` and `google_client_secret` are those of a Web application client, sign in. |
+| `google:scope:<scope>`   | The grant lacks a scope the connector needs. One condition per scope.                                                                                    | Sign in again and leave every permission ticked.                                                    |
+| `google:account`         | The grant belongs to another account than the one the connector keeps, or than the connector's rows came from.                                           | Sign in again with the original account, or use another instance.                                   |
 
-After `google:reconnect`, `google:client` or `google:account`, the connector stops with exit code 4 and makes no further Google calls. It does not retry a grant Google has already refused.
+After `google:sign-in`, `google:client-settings`, `google:reconnect`, `google:client` or `google:account`, the connector stops with exit code 4 and makes no further Google calls. It does not retry a grant Google has already refused.
 
 ## How errors are classified
 
-`google.json` and `google.fetch` callers see `GoogleError`, with a `kind`. The three kinds only the owner can mend, `reconnect`, `client` and `account`, arrive as a `SettingsRefused` whose `cause` is the `GoogleError`:
+`google.json` and `google.fetch` callers see `GoogleError`, with a `kind`. The kinds only the owner can mend, `sign-in`, `reconnect`, `client` and `account`, arrive as a `SettingsRefused` whose `cause` is the `GoogleError`:
 
-| Kind        | Google answered                                                                                                      | Meaning                                                        |
-| ----------- | -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `reconnect` | `invalid_grant`                                                                                                      | The grant is over. Raises `google:reconnect`.                  |
-| `client`    | `invalid_client` or `unauthorized_client`                                                                            | The client is wrong. Raises `google:client`.                   |
-| `account`   | (not an answer)                                                                                                      | The grant belongs to another account. Raises `google:account`. |
-| `passing`   | `429`, any `5xx`, a `403` with `rateLimitExceeded` or `userRateLimitExceeded`, no answer, or a body that is not JSON | It can pass. Try again later.                                  |
-| `quota`     | A `403` with `quotaExceeded` or `dailyLimitExceeded`                                                                 | The usage limit holds until Google resets it.                  |
-| `refused`   | Anything else                                                                                                        | Google will not take the request as it stands.                 |
+| Kind        | Marfa or Google answered                                                                                                                                                                 | Meaning                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `sign-in`   | `connector_not_signed_in`                                                                                                                                                                | The owner has not signed in. Raises `google:sign-in`.                                  |
+| `reconnect` | `connector_sign_in_required` with `invalid_grant`, or a reason the package does not know                                                                                                 | The grant is over. Raises `google:reconnect`.                                          |
+| `client`    | `connector_sign_in_required` with `invalid_client` or `unauthorized_client`, or `connector_sign_in_settings_missing`                                                                     | The client is wrong or unreadable. Raises `google:client` or `google:client-settings`. |
+| `account`   | (not an answer)                                                                                                                                                                          | The grant belongs to another account. Raises `google:account`.                         |
+| `passing`   | `connector_sign_in_unavailable` (its `Retry-After` sets `retryAt`), `429`, any `5xx`, a `403` with `rateLimitExceeded` or `userRateLimitExceeded`, no answer, or a body that is not JSON | It can pass. Try again later.                                                          |
+| `quota`     | A `403` with `quotaExceeded` or `dailyLimitExceeded`                                                                                                                                     | The usage limit holds until Google resets it.                                          |
+| `refused`   | Anything else                                                                                                                                                                            | Google will not take the request as it stands.                                         |
 
 A `Retry-After` header, as seconds or an HTTP date, sets `retryAt`. A past or invalid value is ignored, and no wait is believed beyond 24 hours.
 
@@ -137,4 +137,4 @@ A `Retry-After` header, as seconds or an HTTP date, sets `retryAt`. A past or in
 
 ## Sharing within one process
 
-Every run and `onChange` in one process that uses the same client and refresh token shares one access token and one refresh. Once Google ends a grant, each later call in the process fails at once with the same error, and none calls Google again.
+Every run and `onChange` in one process shares one access token, and one request to Marfa. A `connector_sign_in_unavailable` answer holds every call in the process until its `Retry-After` has passed, and each call in that time fails at once with the same error. Marfa itself keeps the token while it has more than five minutes left and repeats a refused sign-in without asking Google again.

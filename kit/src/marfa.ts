@@ -29,6 +29,7 @@ export type Version = components["schemas"]["Version"];
 export type Key = components["schemas"]["ApiKey"];
 export type Control = components["schemas"]["PluginConnectorControl"];
 export type Preview = components["schemas"]["ConnectorPreview"];
+export type AccessTokenAnswer = components["schemas"]["ConnectorAccessToken"];
 export type Tombstone = components["schemas"]["Tombstone"];
 export type Edge = components["schemas"]["Edge"];
 
@@ -693,6 +694,18 @@ export class Marfa {
     const { data, error, response } = await this.client.GET(
       "/connectors/{id}/settings",
       { params: { path: { id } }, ...(signal !== undefined && { signal }) },
+    );
+    if (data === undefined) throw refusal(response, error);
+    return data;
+  }
+
+  async accessToken(
+    id: string,
+    signal: AbortSignal,
+  ): Promise<AccessTokenAnswer> {
+    const { data, error, response } = await this.client.POST(
+      "/connectors/{id}/access-token",
+      { params: { path: { id } }, signal },
     );
     if (data === undefined) throw refusal(response, error);
     return data;

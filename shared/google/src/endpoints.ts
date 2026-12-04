@@ -1,5 +1,4 @@
 export interface GoogleEndpoints {
-  readonly token: string;
   readonly userinfo: string;
   /**
    * An origin besides Google's that may receive an access token; a test points
@@ -9,7 +8,6 @@ export interface GoogleEndpoints {
 }
 
 export const googleEndpoints: GoogleEndpoints = {
-  token: "https://oauth2.googleapis.com/token",
   userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
 };
 

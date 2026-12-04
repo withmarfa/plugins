@@ -1,4 +1,5 @@
 import type { components } from "@withmarfa/client";
+import type { AccessToken } from "./access-token.js";
 import type { DeleteBatch } from "./holds.js";
 import type { TableReport, TableRow, TableRowRead } from "./tables.js";
 
@@ -230,6 +231,11 @@ export type Secret = (value: string) => void;
 export interface RunContext<E extends SettingsDeclaration> {
   /** Acknowledges a vendor retry deadline before waiting; restart honors it. */
   readonly waitUntil: (retryAt: string) => Promise<void>;
+  /**
+   * A fresh access token for the provider the connector's `signIn` names, kept
+   * out of the log. Throws `AccessTokenRefused` where Marfa will not give one.
+   */
+  readonly accessToken: () => Promise<AccessToken>;
   /** Detached snapshots of unresolved writes; a definitively rejected request does not block inbound reconciliation. */
   readonly pendingOutbound: () => readonly OutboundIntent[];
   readonly env: SettingValues<E>;
@@ -482,6 +488,8 @@ export interface OutboundJournal {
 
 export interface WatchContext<E extends SettingsDeclaration> {
   readonly env: SettingValues<E>;
+  /** As `RunContext.accessToken` does. */
+  readonly accessToken: () => Promise<AccessToken>;
   /** Aborts as `RunContext.signal` does; hand it to every vendor call. */
   readonly signal: AbortSignal;
   readonly state: State;

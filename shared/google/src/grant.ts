@@ -1,50 +1,91 @@
-import { createHash } from "node:crypto";
-import type { Secret } from "@withmarfa/connector";
-import { GoogleError } from "./errors.js";
+import {
+  accessTokenRefused,
+  type AccessToken,
+  type AccessTokenRefused,
+} from "@withmarfa/connector";
+import {
+  clientCondition,
+  clientSettingsCondition,
+  reconnectCondition,
+  signInCondition,
+} from "./conditions.js";
 import type { Settings } from "./endpoints.js";
-import { requestTokens } from "./token.js";
+import { GoogleError } from "./errors.js";
 
 const margin = 60_000;
 
-export interface Credentials {
-  readonly clientId: string;
-  readonly clientSecret: string;
-  readonly refreshToken: string;
+export interface Lent {
+  readonly accessToken: () => Promise<AccessToken>;
 }
 
-export interface Lent {
-  readonly signal: AbortSignal;
-  readonly secret: Secret;
+function refusedBy(error: AccessTokenRefused, plugin: string): Error {
+  const { code, reason } = error;
+  const detail = { reason: reason ?? code };
+  switch (code) {
+    case "connector_not_signed_in":
+      return new GoogleError(
+        "this connector has not signed in to Google",
+        "sign-in",
+        { ...detail, condition: signInCondition(plugin), cause: error },
+      );
+    case "connector_sign_in_settings_missing":
+      return new GoogleError(
+        "Marfa cannot read this connector's Google client settings",
+        "client",
+        {
+          ...detail,
+          condition: clientSettingsCondition(error.settings),
+          cause: error,
+        },
+      );
+    case "connector_sign_in_required":
+      return reason === "invalid_client" || reason === "unauthorized_client"
+        ? new GoogleError(
+            `Google does not accept the OAuth client (${reason})`,
+            "client",
+            {
+              ...detail,
+              condition: clientCondition(plugin, reason),
+              cause: error,
+            },
+          )
+        : new GoogleError(
+            `Google refused the grant (${reason ?? code})`,
+            "reconnect",
+            { ...detail, condition: reconnectCondition(plugin), cause: error },
+          );
+    case "connector_sign_in_unavailable":
+      return new GoogleError(
+        `Google did not give an access token (${reason ?? code})`,
+        "passing",
+        { ...detail, retryAt: error.retryAt, cause: error },
+      );
+    case "connector_sign_in_not_declared":
+      return new Error(
+        "this connector's definition declares no signIn, so Marfa has no Google token to give it",
+        { cause: error },
+      );
+  }
 }
 
 /**
- * One Google grant as a process holds it, shared by every run: a grant that
- * ended stays ended until the process restarts with a new refresh token.
+ * One Google grant as a process holds it, shared by every run. Marfa holds the
+ * refresh token and answers a token that lasts at least five minutes.
  */
 export class Grant {
   scopes: ReadonlySet<string> | undefined;
   sub: string | undefined;
-  reissued = false;
-  endsAt: number | undefined;
-  private refreshToken: string;
   private access: { token: string; until: number } | undefined;
-  private ended: GoogleError | undefined;
   private notBefore: { at: number; error: GoogleError } | undefined;
   private inflight: Promise<string> | undefined;
 
-  constructor(
-    private readonly credentials: Credentials,
-    private readonly settings: Settings,
-  ) {
-    this.refreshToken = credentials.refreshToken;
-  }
+  constructor(private readonly settings: Settings) {}
 
   /**
    * `stale` is a token the caller was just refused: replaced unless another
    * call already did.
    */
   token(lent: Lent, stale?: string): Promise<string> {
-    if (this.ended !== undefined) return Promise.reject(this.ended);
     const now = this.settings.now();
     if (
       this.access !== undefined &&
@@ -56,67 +97,47 @@ export class Grant {
     if (this.notBefore !== undefined && now < this.notBefore.at) {
       return Promise.reject(this.notBefore.error);
     }
-    this.inflight ??= this.refresh(lent).finally(() => {
+    this.inflight ??= this.ask(lent).finally(() => {
       this.inflight = undefined;
     });
     return this.inflight;
   }
 
-  private async refresh(lent: Lent): Promise<string> {
-    let tokens;
+  private async ask(lent: Lent): Promise<string> {
+    let held: AccessToken;
     try {
-      tokens = await requestTokens(this.settings, lent.signal, lent.secret, {
-        grant_type: "refresh_token",
-        client_id: this.credentials.clientId,
-        client_secret: this.credentials.clientSecret,
-        refresh_token: this.refreshToken,
-      });
+      held = await lent.accessToken();
     } catch (error) {
-      if (error instanceof GoogleError) {
-        if (error.kind === "reconnect" || error.kind === "client") {
-          this.ended = error;
-        } else if (error.retryAt !== undefined) {
-          this.notBefore = { at: Date.parse(error.retryAt), error };
-        }
+      const said = accessTokenRefused(error);
+      if (said === undefined) throw error;
+      const refused = refusedBy(said, this.settings.plugin);
+      if (refused instanceof GoogleError && refused.retryAt !== undefined) {
+        this.notBefore = { at: Date.parse(refused.retryAt), error: refused };
       }
-      throw error;
+      throw refused;
     }
     this.notBefore = undefined;
+    const until = Date.parse(held.expiresAt);
+    if (held.token !== this.access?.token) this.sub = undefined;
     this.access = {
-      token: tokens.accessToken,
-      until: this.settings.now() + tokens.expiresInMs,
+      token: held.token,
+      // A time that cannot be read is short, so the token is asked for again soon.
+      until: Number.isFinite(until) ? until : this.settings.now() + 300_000,
     };
-    if (tokens.scope !== undefined) this.scopes = tokens.scope;
-    if (tokens.sub !== undefined) this.sub = tokens.sub;
-    if (
-      tokens.refreshToken !== undefined &&
-      tokens.refreshToken !== this.refreshToken
-    ) {
-      this.refreshToken = tokens.refreshToken;
-      this.reissued = true;
-    }
-    this.endsAt = tokens.endsAt;
-    return tokens.accessToken;
+    this.scopes = held.scopes.length > 0 ? new Set(held.scopes) : undefined;
+    return held.token;
   }
 }
 
 const grants = new Map<string, Grant>();
 
-// The key is a digest, so the registry holds no value a person could read.
-export function grantFor(credentials: Credentials, settings: Settings): Grant {
-  const key = createHash("sha256")
-    .update(
-      [
-        credentials.clientId,
-        credentials.clientSecret,
-        credentials.refreshToken,
-        settings.endpoints.token,
-      ].join("\0"),
-    )
-    .digest("hex");
+// A process holds one connector, so one grant for the plugin; the userinfo
+// address keeps a test's stub apart from another's.
+export function grantFor(settings: Settings): Grant {
+  const key = [settings.plugin, settings.endpoints.userinfo].join("\0");
   let grant = grants.get(key);
   if (grant === undefined) {
-    grant = new Grant(credentials, settings);
+    grant = new Grant(settings);
     grants.set(key, grant);
   }
   return grant;

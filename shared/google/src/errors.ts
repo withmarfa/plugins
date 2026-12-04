@@ -1,16 +1,23 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
 
 /**
+ * - `sign-in`: the owner has not signed in to Google yet.
  * - `reconnect`: Google no longer accepts the grant (`invalid_grant`).
  * - `client`: Google does not accept the OAuth client (`invalid_client` or
- *   `unauthorized_client`).
+ *   `unauthorized_client`), or Marfa cannot read the client's settings.
  * - `account`: the grant belongs to another Google account than the rows.
  * - `passing`: a rate limit, a server error or no answer; it can pass.
  * - `quota`: the usage limit, which lasts until Google resets it.
  * - `refused`: Google will not take the request as it stands.
  */
 export type GoogleErrorKind =
-  "reconnect" | "client" | "account" | "passing" | "quota" | "refused";
+  | "sign-in"
+  | "reconnect"
+  | "client"
+  | "account"
+  | "passing"
+  | "quota"
+  | "refused";
 
 export interface Condition {
   readonly key: string;

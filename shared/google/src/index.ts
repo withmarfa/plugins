@@ -22,8 +22,7 @@ export {
 export {
   accountCondition,
   clientCondition,
-  endsCondition,
-  newTokenCondition,
+  clientSettingsCondition,
   reconnectCondition,
   scopeCondition,
   signInCondition,
