@@ -116,6 +116,7 @@ export const noteType: TypeDefinition = {
   description: "A note from the test vendor.",
 };
 
+// `toString` is a name every object answers.
 export const testFields = ["title", "note", "link", "vendor_id", "toString"];
 
 export const testSettings = [
@@ -144,11 +145,14 @@ export interface Vendor {
   runs: number;
   changes: Change[];
   answer?: ((change: Change) => Entry | undefined) | undefined;
+  // onChange keeps each change in the outbound journal before the vendor takes
+  // it, and acknowledges it after.
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
   duringChange?: ((change: Change) => void) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
+  // Thrown once the row is linked, as a step after the create fails.
   failAfterLink?: { id: string; error: Error } | undefined;
   remakeFail?: { id: string; error: Error } | undefined;
   remakeAnswer?: Entry | undefined;
@@ -173,6 +177,7 @@ export interface Vendor {
     values: Record<string, unknown>;
     when?: Record<string, unknown>;
   };
+  // Runs just before the two-way connector's derive, as a person's edit.
   beforeDerive?: () => void;
   ask?:
     { connection: string; target: Target; rows?: "told" | "all" } | undefined;
@@ -543,6 +548,8 @@ export class Harness {
     await this.server.stop();
   }
 
+  // Where `values` names a setting, in lowercase, the server's settings become
+  // those it names beside the test token; otherwise they stay as set.
   runtime(
     argv: readonly string[],
     values: Readonly<Record<string, unknown>> = {},

@@ -7,10 +7,7 @@ export interface Runtime {
   readonly argv: readonly string[];
   readonly env: Readonly<Record<string, string | undefined>>;
   write(line: string): void;
-  /**
-   * Writes to standard output, which setup alone uses; the log's `write` where
-   * none is given.
-   */
+  // Setup alone prints; the log's `write` otherwise.
   print?(text: string): void;
   readonly clock: Clock;
   readonly requestTimeoutMs: number;

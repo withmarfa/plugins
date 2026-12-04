@@ -3,19 +3,15 @@ import { cleaned, fingerprint, instant } from "./values.js";
 
 export const stateKey = "@state";
 
-/** A row's own time, beside its properties; no property starts with `@`. */
+// A row's own time, beside its properties; no property starts with `@`.
 export const occurredKey = "@occurred_at";
 
-/**
- * Where an entry names the fields it could not give a value for, such as a
- * template that failed: the row keeps what it holds there.
- */
+// Where an entry names the fields it could not give a value for, such as a
+// template that failed: the row keeps what it holds there.
 export const unwrittenKey = "@unwritten";
 
-/**
- * Where the connector's view names the fields it could not read back, such as a
- * status word whose group the kind lacks: they count as unchanged in Marfa.
- */
+// Where the connector's view names the fields it could not read back, such as a
+// status word whose group the kind lacks: they count as unchanged in Marfa.
 export const unreadKey = "@unread";
 
 function named(
@@ -33,9 +29,7 @@ function named(
 export type AgreedState = "active" | "archived" | "trashed";
 
 export interface PairedStatus {
-  /**
-   * Omitted until the original vendor word is known; null is an observed clear.
-   */
+  // Omitted until the original vendor word is known; null is an observed clear.
   vendor?: string | null;
   sent?: string | null;
   row: string | null;
@@ -49,33 +43,27 @@ export interface Agreement {
   marfa: Record<string, string>;
   state: AgreedState;
   stateBy?: "vendor" | "cascade";
-  /** When that happened, so a replayed frame from before it cannot undo it. */
+  // When that happened, so a replayed frame from before it cannot undo it.
   stateAt?: string;
   link?: string;
   changedAt?: string;
   waiting?: Record<string, string>;
   attempted?: string;
-  /**
-   * The link `setLink` is about to write, kept before the write is sent, so a
-   * later run can tell it from one a person typed.
-   */
+  // The link `setLink` is about to write, kept before the write is sent, so a
+  // later run can tell it from one a person typed.
   linking?: string;
-  /**
-   * When the create that made and linked the row was first sent, until a change
-   * is carried: its fields were never agreed.
-   */
+  // When the create that made and linked the row was first sent, until a change
+  // is carried: its fields were never agreed.
   made?: string;
   connections?: Record<string, string[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
-  /**
-   * An agreement without one holds only projected marks and is not a status
-   * baseline.
-   */
+  // An agreement without one holds only projected marks and is not a status
+  // baseline.
   paired?: PairedStatus;
-  /** The status part of an inbound update sent against an exact row
-   * version. Apply it only if that connector key wrote the successor. */
+  // The status part of an inbound update sent against an exact row version.
+  // Apply it only if that connector key wrote the successor.
   statusWrite?: {
     version: number;
     key: string;
@@ -94,10 +82,8 @@ export interface AgreedTags {
   marks?: string[];
   favorite?: boolean;
   untaken?: string[];
-  /**
-   * A mark of the tags `original_values` holds as the row was last settled;
-   * absent for none.
-   */
+  // A mark of the tags `original_values` holds as the row was last settled;
+  // absent for none.
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
@@ -132,7 +118,7 @@ export function sideOf(
   return side;
 }
 
-/** Not naming a time loses, and a tie counts as not later. */
+// Not naming a time loses, and a tie counts as not later.
 export function laterThan(
   candidate: string | undefined,
   other: string | undefined,
@@ -188,7 +174,7 @@ export interface Row {
   readonly state?: string | undefined;
 }
 
-/** Revoked counts as trashed. */
+// Revoked counts as trashed.
 export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
 }

@@ -18,6 +18,8 @@ afterEach(async () => {
 
 type Context = WatchContext<readonly []>;
 
+// A vendor that names what a create makes after the row it was for, as a vendor
+// taking a client-chosen id does, so a lost create can be found.
 function fixture() {
   const vendor = new Map<string, string>();
   const calls: string[] = [];
@@ -123,9 +125,11 @@ function fixture() {
       losing = count;
       before = beforeSending;
     },
+    // Loses the vendor's answer to the delete, before or after it lands.
     loseDelete: (when: "before" | "after" = "before") => {
       loseDelete = when;
     },
+    // Journals the delete as the intent's next step before sending it.
     advance: () => {
       advancing = true;
     },

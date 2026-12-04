@@ -38,6 +38,7 @@ const parentOf: ConnectionDefinition = {
   to_type_constraints: ["test.entry"],
 };
 
+// An exception names its series, or an empty list for an ordinary event.
 function exception(n: number, series?: number): Entry {
   return {
     source_id: `a:${String(n)}`,
@@ -51,6 +52,7 @@ function exception(n: number, series?: number): Entry {
   };
 }
 
+// The series carries no connection: Google names it from the exception.
 function series(n: number): Entry {
   return {
     source_id: `a:${String(n)}`,

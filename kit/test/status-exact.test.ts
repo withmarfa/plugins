@@ -48,11 +48,14 @@ function statusType(
   return type;
 }
 
+// Same words on both sides: every declared word is an exact pair.
 const identityOwn = statusType("test.entry", "Entry", [
   ["open", "not_started"],
   ["doing", "in_progress"],
   ["done", "completed"],
 ]);
+// `later` shares `done`'s group, so `done` is not an exact pair. `open` and
+// `doing` are.
 const mixedTarget = statusType(
   "common.ticket.task",
   "Task",
@@ -76,6 +79,7 @@ const identityTarget = statusType(
   {},
   false,
 );
+// `waiting` and `doing` both land on `in_progress`.
 const collapseOwn = statusType("test.entry", "Entry", [
   ["open", "not_started"],
   ["doing", "in_progress"],

@@ -175,9 +175,8 @@ function inboundDifferences(
   return differences;
 }
 
-// Holds each connection type to what this build carries; registers nothing,
-// since installing the plugin registered the ones the instance does not ship. A
-// type that is missing or differs, beyond endpoints the installed type takes
+// Holds each connection type to what this build carries, registering nothing.
+// A type that is missing or differs, beyond endpoints the installed type takes
 // wider, stops the start, since an edge written to it would be refused or
 // wrongly typed.
 async function checkConnections(
@@ -295,11 +294,10 @@ async function nameSource<E extends SettingsDeclaration>(
 }
 
 // The settings' door is the registration's, so until they are read the
-// registration holds every type read only, and no edit is taken that the
-// settings might not carry back; the first run registers again with the types
-// its settings carry back. They are read before anything else Marfa answers, so
-// a secret an answer echoes is already redacted. Setup runs no run, so it keeps
-// what the registration holds.
+// registration holds every type read only; the first run registers again with
+// the types its settings carry back. They are read before anything else Marfa
+// answers, so a secret an answer echoes is already redacted. Setup runs no
+// run, so it keeps what the registration holds.
 async function registerAndCheck<E extends SettingsDeclaration>(
   connector: Connector<E>,
   marfa: Marfa,
@@ -1375,12 +1373,10 @@ async function serve<E extends SettingsDeclaration>(
   return "registration";
 }
 
-/**
- * How long a process refused the hold waits: until a second after the
- * hold would lapse, since one a stopped process left lapses well within an
- * interval; at least half a minute, so a clock ahead of the instance's does
- * not ask every second; at most the interval.
- */
+// How long a process refused the hold waits: until a second after the hold
+// would lapse, since one a stopped process left lapses well within an interval;
+// at least half a minute, so a clock ahead of the instance's does not ask every
+// second; at most the interval.
 export function untilLapsed(
   until: string | undefined,
   now: number,

@@ -50,6 +50,8 @@ const settings = [
   { name: confirm, label: "Confirm deletes", kind: "text" },
 ] as const satisfies SettingsDeclaration;
 
+// A vendor of `size` entries in one folder, where deleting an entry also
+// deletes the children its `note` counts.
 function fixture(
   options: {
     size?: number;

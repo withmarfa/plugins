@@ -20,11 +20,9 @@ function endOfValue(text: string, from: number): number {
   return text.length;
 }
 
-/**
- * Takes each JSON object or array out of a message, since a vendor's refusal
- * often quotes a person's request. A bracket opens a value only when what
- * follows can begin one, so `[redacted]` and `[ERR_CODE]` stay.
- */
+// Takes each JSON object or array out of a message, since a vendor's refusal
+// often quotes a person's request. A bracket opens a value only when what
+// follows can begin one, so `[redacted]` and `[ERR_CODE]` stay.
 export function withoutBodies(text: string): string {
   let out = "";
   let at = 0;

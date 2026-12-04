@@ -83,6 +83,8 @@ interface Body {
   }[];
 }
 
+// `hang` holds every post open without an answer, as a collector that has
+// stopped responding does; `refuse` answers each with a 503.
 export async function startCollector(
   mode: "answer" | "hang" | "refuse" = "answer",
 ): Promise<Collector> {
@@ -189,6 +191,10 @@ async function staysOpening(host: string, port: number): Promise<boolean> {
   return opening;
 }
 
+// A non-routable address never completes a connection on most networks. Where
+// it is refused instead, a listener that has stopped accepting, with its queue
+// full, does it on Linux, which drops the opening packets rather than refusing
+// them.
 export async function blackHole(): Promise<BlackHole> {
   if (await staysOpening("10.255.255.1", 4318)) {
     return { url: "http://10.255.255.1:4318", close: () => undefined };

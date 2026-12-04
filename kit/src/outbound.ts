@@ -22,11 +22,9 @@ export interface OutboundRecord {
   answer?: Entry;
   confirmationAgreement?: Agreement;
   superseding?: CapturedChange;
-  /**
-   * The unanswered create's or remake's own step, kept once a trash or purge
-   * that overtook it advanced the intent, and handed back if the row is
-   * restored first.
-   */
+  // The unanswered create's or remake's own step, kept once a trash or purge
+  // that overtook it advanced the intent, and handed back if the row is
+  // restored first.
   original?: OriginalStep;
 }
 
@@ -84,7 +82,7 @@ export function outboundToken(
   return digest(record);
 }
 
-/** A corrupt journal cannot be treated as no pending vendor work. */
+// A corrupt journal cannot be treated as no pending vendor work.
 function isObject(value: unknown): boolean {
   return value !== null && typeof value === "object";
 }

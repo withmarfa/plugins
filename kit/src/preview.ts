@@ -28,7 +28,7 @@ import {
   vendorTagsOf,
 } from "./tags.js";
 
-/** What Marfa holds of a preview's answer, in bytes of JSON. */
+// What Marfa holds of a preview's answer, in bytes of JSON.
 const resultLimit = 65_536;
 
 const errorLimit = 500;

@@ -378,9 +378,9 @@ export class Google {
   }
 
   // Raises the condition of an error that carries one, then rethrows it. One
-  // only
-  // the owner can mend (a refused token or client, a grant for another account)
-  // is rethrown as `SettingsRefused`, so the connector stops until they act.
+  // only the owner can mend (a refused token or client, a grant for another
+  // account) is rethrown as `SettingsRefused`, so the connector stops until they
+  // act.
   private async guarded<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();

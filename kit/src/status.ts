@@ -48,8 +48,8 @@ export function literalOf(
   return typeof value === "string" ? value : null;
 }
 
-/** A bookkeeping key, not a value the row is written from. `@target.*` is
- *  a field the mapping fills, so a change to one is a real write. */
+// A bookkeeping key, not a value the row is written from. `@target.*` is a
+// field the mapping fills, so a change to one is a real write.
 function bookkeeping(key: string): boolean {
   return key.startsWith("@") && !key.startsWith("@target.");
 }
@@ -104,6 +104,8 @@ function keeping(
   return paired === undefined ? agreement : { ...agreement, paired };
 }
 
+// The view keeps the lossy reading so marks stay still; `@status` keeps the
+// literal a later replace must write back.
 export function settleInbound(input: {
   readonly map: StatusMap;
   readonly entry: Entry;
@@ -122,6 +124,7 @@ export function settleInbound(input: {
     faults: new Map<string, string>(),
   };
   if (field === undefined) return untouched;
+  // A partial entry that omits the vendor word is not an observation.
   if (!Object.hasOwn(input.entry.properties, statusVendorKey)) return untouched;
   const raw = input.entry.properties[statusVendorKey];
   if (raw !== null && typeof raw !== "string") return untouched;
@@ -204,6 +207,7 @@ export function settleInbound(input: {
   let agreement: Agreement = { ...input.merged.agreement, paired: next };
   if (quiet) {
     agreement = dropWaiting(agreement, field);
+    // The kept literal is the baseline, so the next watch does not send it.
     const marked = mark(held(properties, field));
     const marfa = { ...agreement.marfa };
     if (marked === "") Reflect.deleteProperty(marfa, field);
@@ -221,6 +225,9 @@ export function settleInbound(input: {
   return { properties, agreement, write, faults };
 }
 
+// Exactness only narrows: a field that was not already in `changed`, or that
+// the kind may not send, stays out. A one-way choice is remembered and taken
+// out of `waiting`.
 export function narrowStatus(input: {
   readonly map: StatusMap | undefined;
   readonly properties: Readonly<Record<string, unknown>>;
@@ -245,6 +252,7 @@ export function narrowStatus(input: {
     paired = { ...paired, row: literal, choice: literal };
     agreement = { ...agreement, paired };
   }
+  // A title-only edit never asks whether the vocabulary is exact.
   if (!input.changed.includes(field)) {
     return { changed: [...input.changed], agreement };
   }
@@ -327,8 +335,8 @@ export function rememberMove(
   view: unknown,
   type: string,
   keepChoice: boolean,
-  /** The written literal is an edit made while the move was open. It stays
-   *  a choice against the old baseline, so a later watch can still send it. */
+  // The written literal is an edit made while the move was open. It stays a
+  // choice against the old baseline, so a later watch can still send it.
   edited = false,
 ): Agreement {
   const previous = agreement.paired;

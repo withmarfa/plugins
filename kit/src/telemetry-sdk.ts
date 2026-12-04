@@ -1,3 +1,5 @@
+// Every OpenTelemetry import in the kit lives here, loaded by `telemetry.ts`
+// only once the settings turn telemetry on.
 import {
   ROOT_CONTEXT,
   SeverityNumber,
@@ -104,8 +106,8 @@ function redactSpan(span: ReadableSpan, redact: Redact): ReadableSpan {
   };
 }
 
-/** A record's fields are getters on its class, which a spread leaves out,
- *  so each is copied by name. */
+// A record's fields are getters on its class, which a spread leaves out, so
+// each is copied by name.
 function redactLogRecord(
   record: ReadableLogRecord,
   redact: Redact,
@@ -136,11 +138,9 @@ function redactLogRecord(
   };
 }
 
-/**
- * The one place telemetry leaves the process. Each record is redacted as it is
- * sent with every secret the log knows by then. A failed export is warned of
- * once and never fails a run.
- */
+// The one place telemetry leaves the process. Each record is redacted as it is
+// sent with every secret the log knows by then. A failed export is warned of
+// once and never fails a run.
 class Redacting<T> {
   constructor(
     private readonly inner: {

@@ -407,10 +407,10 @@ export interface RunContext<E extends SettingsDeclaration> {
    * The fields of the type the kit writes now: the `fields` the connector
    * declares, less any the key may not add to the server's type, which the kit
    * leaves out until a later scheduled run finds them added. It can change
-   * between runs of one process. A connector that reads by delta brings a row's
-   * new field only when the vendor changes the row, so it includes these in
-   * whatever marker makes it read in full, as well as a mark of the owner's
-   * mapping where that moves the type's fields.
+   * between runs of one process, so a connector that reads by delta, which
+   * brings a new field only when the vendor changes the row, includes it in
+   * whatever marker makes it read in full, with a mark of the owner's mapping
+   * where that moves the type's fields.
    */
   readonly written: (type: string) => readonly string[];
   /**
@@ -821,9 +821,8 @@ export interface Kind {
    * `<connector>_confirm_archives`, a text setting the connector declares,
    * takes to let that batch through once. Archives are counted once the run has
    * read the vendor whole, the archive that settles an inbound retry included.
-   * Those not written are kept as hashes of their keys and counted again by the
-   * next run, so a deletion the vendor reports once is not lost. A released
-   * batch is finished first by the next run if a stop cuts it short.
+   * Those not written are counted again by the next run, so a deletion the
+   * vendor reports once is not lost.
    */
   readonly holdArchives?: boolean;
 }
@@ -931,24 +930,16 @@ export interface Connector<
    * back in Marfa; otherwise the carried values are taken as the vendor's.
    * Resolving means the vendor took the change, or that there was nothing to
    * send, so it is never the answer to a refusal. Where the vendor did not take
-   * it, throw: `Unreachable` for an answer that can pass by itself, such as a
-   * rate limit, a server error or no answer at all, and the change is sent again
-   * next run; `Refused` for one that will not, such as a value the vendor
-   * rejects, and the same change is not sent again, though one that differs,
-   * once the row changes in Marfa, is; a refused trash waits for the row's
-   * restore, and a refused purge is asked again a day after. Either way nothing
-   * is agreed, the run goes on, and a condition says why until the change lands.
-   * Any other throw fails the run, and the change waits for the next.
-   *
-   * Where the vendor is not to take the change at all, such as an edit to
-   * something another person wrote there, throw `Declined`: the fields and
-   * connections it carried are put back to what was agreed, a create's
-   * connections excepted, each connection type in one write where Marfa allows
-   * it, the row's state stays as Marfa has it, and the message is raised as a
-   * condition. Nothing is tried again until the row changes again, except a type
-   * whose put-back Marfa refused, held or did not finish: its change is worked
-   * out afresh next run and asked again. For a purge, the answer's `changed_at`
-   * keeps the purge remembered past the vendor's own change, such as a close.
+   * it, throw `Unreachable` for a failure that may pass, `Refused` for one that
+   * will not, or `Declined` where it is not to take the change at all; any other
+   * throw fails the run, and the change waits for the next. A refused trash
+   * waits for the row's restore, and a refused purge is asked again a day after.
+   * After `Declined` the carried connections are put back too, each connection
+   * type in one write where Marfa allows it, a create's excepted. Nothing is
+   * tried again until the row changes again, except a type whose put-back Marfa
+   * refused, held or did not finish: its change is worked out afresh next run.
+   * For a purge, the answer's `changed_at` keeps the purge remembered past the
+   * vendor's own change, such as a close.
    */
   onChange?(
     change: Change,

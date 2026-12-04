@@ -124,9 +124,7 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
-  /**
-   * Runtime admission for an identity whose durable write cannot yet recover.
-   */
+  // Runtime admission for an identity whose durable write cannot yet recover.
   readonly suspended?: (
     item: Item | undefined,
     entry: Entry | undefined,
@@ -153,7 +151,6 @@ export interface Spec {
   readonly fieldMap?: FieldMap;
   readonly tags?: TagChoice;
   readonly statusField?: string;
-  /** The vendor can also use an enum, such as an event's status. */
   readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
 }
@@ -255,9 +252,9 @@ const raced = new Set([
   "invalid_transition",
 ]);
 
-/** A row whose type the key may not write, or that is now of another type:
- *  sending it again cannot mend it, so it holds nothing back, and its
- *  condition stands for as long as the vendor names it. */
+// A row whose type the key may not write, or that is now of another type:
+// sending it again cannot mend it, so it holds nothing back, and its condition
+// stands for as long as the vendor names it.
 const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 
 interface Batch {
@@ -391,8 +388,8 @@ export class Rows {
     string,
     Entry & { connections: Readonly<Record<string, readonly Target[]>> }
   >();
-  /** On a run for what deliveries named, the keys it may archive: the
-   *  rest of the vendor was not read, so its silence says nothing. */
+  // On a run for what deliveries named, the keys it may archive: the rest of
+  // the vendor was not read, so its silence says nothing.
   archivable: ReadonlySet<string> | undefined;
   private readonly byId = new Map<string, Item>();
   private readonly byLink = new Map<string, string>();
@@ -682,8 +679,8 @@ export class Rows {
     return { entry: withFile, fresh: false };
   }
 
-  /** Loaded and uploaded within the run that writes it, since an unnamed
-   *  blob is swept. */
+  // Loaded and uploaded within the run that writes it, since an unnamed blob is
+  // swept.
   private async uploaded(entry: Entry): Promise<Entry | undefined> {
     const source = entry.file;
     if (source === undefined) return entry;
@@ -2018,10 +2015,10 @@ export class Rows {
     );
   }
 
-  /** Holds a row Marfa refused, whatever the code, unless the refusal is
-   *  one every later write meets too: Marfa failing or the key refused, a
-   *  key that no longer reaches the connector's types, or the connector's
-   *  own source refused a create of its type. */
+  // Holds a row Marfa refused, whatever the code, unless the refusal is one
+  // every later write meets too: Marfa failing or the key refused, a key that
+  // no longer reaches the connector's types, or the connector's own source
+  // refused a create of its type.
   private async absorb(
     error: unknown,
     sourceId: string,
@@ -2071,8 +2068,8 @@ export class Rows {
     this.batch.codes.set(error.code, error);
   }
 
-  /** Refusals the retry journal took are contained by its own capacity.
-   *  If every other write fails with one code, fail the run as systemic. */
+  // Refusals the retry journal took are contained by its own capacity. If every
+  // other write fails with one code, fail the run as systemic.
   private judge(): void {
     const { tried, refused, journaled, codes } = this.batch;
     const [only] = codes.values();

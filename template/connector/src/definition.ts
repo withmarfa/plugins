@@ -84,10 +84,15 @@ function checkAddress(value: string): void {
   }
 }
 
+// A stop is the kit's, and passes as it is; any other failure to get an answer,
+// a timeout included, is the vendor not answering.
 function unanswered(error: unknown, signal: AbortSignal): unknown {
   return signal.aborted ? error : new NotTaken(undefined);
 }
 
+// The time limit covers the body too. A vendor that does not answer in time is
+// `NotTaken` with no status, the same transient failure as a dropped
+// connection.
 async function call(
   env: VendorEnv,
   signal: AbortSignal,
@@ -261,7 +266,8 @@ export function connector() {
         }
       }
       // Archive matches the link value when the type has a `link_field`, else
-      // the source id.
+      // the source id: a read-only copy that drops `link_field` must archive by
+      // `key(item)`.
       await archive(exampleItem.id, gone);
       if (failed !== undefined) throw failed;
     },
@@ -269,6 +275,8 @@ export function connector() {
       { kind, item, changed, attempted, refused },
       { env, signal, setLink },
     ) {
+      // The vendor has no state for a row set aside: only what changed beside
+      // it travels.
       if (kind === "archived" && changed.size === 0) return;
       const id = item.properties["example_id"];
       const linked = typeof id === "string" && id !== "" ? id : undefined;

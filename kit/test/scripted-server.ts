@@ -418,6 +418,7 @@ export class ScriptedServer {
   readonly tags = new Map<string, string[]>();
   readonly blobs = new Map<string, { bytes: Buffer; mime_type: string }>();
   uploads = 0;
+  // Mirrors the server's cap of 50 edges per type in a lookup.
   edgePageCap = 50;
   types = new Map<string, Record<string, unknown>>();
   /** What a type holds itself, which a replacement is compared with; it
@@ -502,16 +503,23 @@ export class ScriptedServer {
   /** Former target types the key is not let reach while a rewrite is
    *  open, as a server that does not open that reach answers them. */
   readonly withheldReach = new Set<string>();
+  // The key is refused as a revoked one is: 401 at every door.
   revoked = false;
+  // An old server answers `include=writer` without `state_writer`.
   stateWriterField = true;
+  // The registration is gone: every door under it answers 404 until the
+  // connector registers again.
   lost = false;
   /** What the hold answers for `ttl_seconds`, where it is not the window: a
    *  value that is no number, or none at all. */
   ttlAnswer: { value: unknown } | undefined;
   bodyCap: number | undefined;
+  // A page of `GET /edges` or `GET /items` holds at most these, below the
+  // server's 500.
   edgeListCap = 500;
   listCap = 500;
   tooOld = false;
+  // The cursor asked for is past the head, as after a restore.
   cursorAhead = false;
   incompleteAfter: number | undefined;
   withholdLive = false;
@@ -2731,6 +2739,7 @@ export class ScriptedServer {
       event_type: "stream_cursor",
       cursor: String(this.head),
     });
+    // Up to ten types, comma-separated, as the real stream takes them.
     const types = query.get("type")?.split(",") ?? [null];
     let sent = 0;
     let lastSent: number | undefined;
@@ -3295,6 +3304,7 @@ export class ScriptedServer {
     return held?.served === served ? held.own : served;
   }
 
+  // Reading an edge needs read access to its type and its starting item's type.
   private mayReadEdge(edge: EdgeRow): boolean {
     return this.readsEdgeType(edge.edge_type) && this.readsSourceOf(edge);
   }
@@ -3305,6 +3315,7 @@ export class ScriptedServer {
     return level === "read" || level === "write";
   }
 
+  // A missing starting item supplies no type to refuse.
   private readsSourceOf(edge: EdgeRow): boolean {
     const source = this.rows.find((row) => row.id === edge.from_id);
     return source === undefined || this.permission(source.type) !== "none";

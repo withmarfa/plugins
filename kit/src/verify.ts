@@ -10,6 +10,9 @@ export interface HmacCheck {
   readonly prefix?: string;
 }
 
+/**
+ * Malformed input is `false`; hex ignores case.
+ */
 export function verifyHmac(check: HmacCheck): boolean {
   const { signature, prefix = "", encoding = "hex" } = check;
   if (check.secret === "") return false;

@@ -1,5 +1,7 @@
 import type { Environment } from "minijinja-js";
 
+// MiniJinja fuel: the render's time bound, which holds the same on every
+// machine.
 export const templateFuel = 100_000;
 
 export const templateCharacters = 100_000;
@@ -34,13 +36,11 @@ export type Rendered =
   | { readonly text: string; readonly fault?: undefined }
   | { readonly text?: undefined; readonly fault: string };
 
-/**
- * Renders a template against the values given and nothing else: no loader, so
- * `include`, `import` and `extends` find nothing, and no global reads the
- * environment, a file or the network. A name the values do not hold is an
- * error. A render that runs out of fuel, or gives more than
- * `templateCharacters`, is cut off.
- */
+// Renders a template against the values given and nothing else: no loader, so
+// `include`, `import` and `extends` find nothing, and no global reads the
+// environment, a file or the network. A name the values do not hold is an
+// error. A render that runs out of fuel, or gives more than
+// `templateCharacters`, is cut off.
 export function render(
   source: string,
   values: Readonly<Record<string, unknown>>,

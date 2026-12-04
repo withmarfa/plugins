@@ -73,10 +73,8 @@ function signalUrl(
   return own ?? `${general.endsWith("/") ? general : `${general}/`}${path}`;
 }
 
-/**
- * Every setting is checked whether telemetry is on or not; a refusal names the
- * setting and never its value, which may hold a credential.
- */
+// Every setting is checked whether telemetry is on or not; a refusal names the
+// setting and never its value, which may hold a credential.
 export function readTelemetry(
   env: Readonly<Record<string, string | undefined>>,
 ): TelemetrySettings | undefined {

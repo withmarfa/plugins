@@ -18,6 +18,7 @@ afterEach(async () => {
 
 type Tagged = Entry & { tags: string[]; favorite: boolean };
 
+// Applies each tag change it is sent to its own list, as a connector must.
 function bookmarks(
   start: Record<string, string[]>,
   declared: Vendor["tagKind"] = { tags: true, favorite: true },

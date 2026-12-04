@@ -10,6 +10,7 @@ afterEach(async () => {
   await harness.close();
 });
 
+// Applies each tag change it is sent to its own list, as a connector must.
 function bookmarks(
   tags: string[] = ["a", "b"],
   favorite = false,

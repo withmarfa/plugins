@@ -213,10 +213,8 @@ export class Connections {
     );
   }
 
-  /**
-   * The connections a row of this type is read and put back through; a retired
-   * one is only cleared, never adopted.
-   */
+  // The connections a row of this type is read and put back through; a retired
+  // one is only cleared, never adopted.
   typesFrom(type: string): string[] {
     return [...this.kinds.values()]
       .filter(
@@ -291,7 +289,7 @@ export class Connections {
     return left;
   }
 
-  /** Removals go first, so a target with one source moves, not refused. */
+  // Removals go first, so a target with one source moves, not refused.
   async connect(
     named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
     retry: readonly string[],
@@ -452,7 +450,7 @@ export class Connections {
     };
   }
 
-  /** Another's, e.g. a note's attached file, isn't the connector's. */
+  // Another's, e.g. a note's attached file, isn't the connector's.
   private async own(
     edges: readonly Edge[],
     kind: ConnectionDefinition,
@@ -460,10 +458,9 @@ export class Connections {
     placing = false,
   ): Promise<Map<string, string>> {
     // References, excerpts and notes about a row are shared with links people
-    // make themselves, even between
-    // the connector's own types. Only its agreed or requested targets belong
-    // to this connector's reconciliation, and, for a create the connection
-    // places, the edges it is made under.
+    // make themselves, even between the connector's own types. Only its agreed
+    // or requested targets belong to this connector's reconciliation, and, for a
+    // create the connection places, the edges it is made under.
     const ofType = edges.filter(
       (edge) =>
         edge.edge_type === kind.id &&

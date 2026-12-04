@@ -45,7 +45,7 @@ export function purgeOf(
 }
 
 export interface Relinked {
-  /** No link where none was agreed for a row whose create got none back. */
+  // No link where none was agreed for a row whose create got none back.
   rows: Record<string, { link?: string; type: string }>;
   overflowed?: true;
 }
@@ -53,9 +53,9 @@ export interface Relinked {
 export interface Kept extends KeptHolds {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
-  /** Key ids this connector has run as, newest first. A successor recognizes
-   *  an archive its predecessor wrote when the host replaced the key before
-   *  the agreement was saved. */
+  // Key ids this connector has run as, newest first. A successor recognizes an
+  // archive its predecessor wrote when the host replaced the key before the
+  // agreement was saved.
   ownKeys?: string[];
   outboundRetryAt?: string;
   outbound?: OutboundRecord[];
@@ -68,15 +68,15 @@ export interface Kept extends KeptHolds {
   relinked?: Relinked;
   // A run applies it when Marfa does not answer its own read.
   mapping?: Mapping;
-  /** The types, as written, whose changes the cursor has followed: a type
-   *  not among them is compared whole once it is followed again. */
+  // The types, as written, whose changes the cursor has followed: a type not
+  // among them is compared whole once it is followed again.
   watched?: string[];
   // A rewrite moves no row from a type another kind's rows may be on, since
   // Marfa does not say which kind wrote it.
   landed?: Record<string, string[]>;
-  /** For each kind's own type, the mapping of the kind under which the kit
-   *  last wrote its rows on each other type, by which a rewrite reads a row
-   *  there before it moves it back. */
+  // For each kind's own type, the mapping of the kind under which the kit last
+  // wrote its rows on each other type, by which a rewrite reads a row there
+  // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
   tagChoices?: Record<string, ChoiceSeen>;
 }

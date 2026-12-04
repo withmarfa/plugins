@@ -38,6 +38,7 @@ class TestClock implements PacerClock {
   get sleeping(): number {
     return this.timers.length;
   }
+  // Moves to the earliest timer and wakes it; false when none waits.
   tick(): boolean {
     this.timers.sort((a, b) => a.at - b.at);
     const next = this.timers.shift();
@@ -52,6 +53,7 @@ const settle = async (): Promise<void> => {
   for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
 };
 
+// Wakes timers one after another until nothing waits and the work is done.
 async function drain<T>(clock: TestClock, work: Promise<T>): Promise<T> {
   let done = false;
   const finishedYet = (): boolean => done;

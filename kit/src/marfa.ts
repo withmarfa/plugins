@@ -32,10 +32,8 @@ export type Preview = components["schemas"]["ConnectorPreview"];
 export type Tombstone = components["schemas"]["Tombstone"];
 export type Edge = components["schemas"]["Edge"];
 
-/**
- * The tag Marfa gives the copy it writes when two edits to a `keep_both_copies`
- * property collide.
- */
+// The tag Marfa gives the copy it writes when two edits to a `keep_both_copies`
+// property collide.
 export const conflictedCopyTag = "conflicted-copy";
 export type EdgeType = components["schemas"]["EdgeType"];
 export type TableRowOperation = components["schemas"]["RowOperation"];
@@ -111,10 +109,8 @@ export class Refusal extends Error {
   }
 }
 
-/**
- * A call that got no answer from Marfa: refused, cut, timed out or never made.
- * A timeout carries no cause; any other keeps the transport's.
- */
+// A call that got no answer from Marfa: refused, cut, timed out or never made.
+// A timeout carries no cause; any other keeps the transport's.
 export class MarfaUnreachable extends Error {
   override name = "MarfaUnreachable";
 
@@ -132,19 +128,14 @@ export class MarfaUnreachable extends Error {
 
   readonly timedOut: boolean;
 
-  /**
-   * What is wrong with the address where the transport names it: a host not
-   * found, or a certificate or TLS handshake refused. It may mend, so a start
-   * exits 1, or tries again under --every, and a running connector waits it
-   * out.
-   */
+  // A host not found, or a certificate or TLS handshake refused: it may mend,
+  // so a start exits 1, or tries again under --every, and a running connector
+  // waits it out.
   readonly fault: string | undefined;
 }
 
-/**
- * The key no longer reaches what the connector writes, found on a run: every
- * later write would be refused too.
- */
+// The key no longer reaches what the connector writes, found on a run: every
+// later write would be refused too.
 export class KeyNarrowed extends Error {
   override name = "KeyNarrowed";
 }
@@ -188,10 +179,8 @@ export function keyNarrowerThanTypes(
   ];
 }
 
-/**
- * The address cannot be used whatever Marfa does: it redirects, or is not a
- * URL. No retry mends it.
- */
+// The address cannot be used whatever Marfa does: it redirects, or is not a
+// URL. No retry mends it.
 export class MarfaAddress extends Error {
   override name = "MarfaAddress";
 }
@@ -230,19 +219,13 @@ function transportError(error: TypeError): Error {
   });
 }
 
-/**
- * How long a call may take: `whole`, `ms` for all of it; `quiet`, `ms` without
- * a byte of its body sent, and `ms` for the answer after the last, so a large
- * upload is never cut off for its size.
- */
+// How long a call may take: `whole`, `ms` for all of it; `quiet`, `ms` without
+// a byte of its body sent, and `ms` for the answer after the last, so a large
+// upload is never cut off for its size.
 export type Timing = "whole" | "quiet";
 
-/**
- * The transport for every call to Marfa: a call that gets no answer fails as
- * `MarfaUnreachable` or, where the address is at fault, `MarfaAddress`. A
- * timeout is wrapped whoever's timer it was, and a call its caller aborted is
- * left as it was.
- */
+// A timeout is wrapped whoever's timer it was; a call its caller aborted is
+// left as it was.
 export function marfaFetch(
   ms: number,
   signal?: AbortSignal,
@@ -291,16 +274,10 @@ export function marfaFetch(
   };
 }
 
-/** Whose failure an error is, by what it is and never by what it says:
- *  - `marfa`: no answer from Marfa, or one that asks for time (408, 429,
- *    5xx);
- *  - `key`: a key Marfa refuses, or one that no longer reaches the
- *    connector's types;
- *  - `registration`: a connector Marfa no longer holds, or a type of its
- *    own, the only kind the kit names, so registering again mends both;
- *  - `address`: an address that cannot be used;
- *  - `refused`: Marfa answered, and refused or could not be understood;
- *  - `run`: anything else, which is the connector's own run and its vendor. */
+// Whose failure an error is, by what it is and never by what it says.
+// `registration` covers a connector Marfa no longer holds and a type of its
+// own, so registering again mends both; `key` covers a key Marfa refuses or one
+// that no longer reaches the connector's types.
 export type Cause =
   "marfa" | "refused" | "key" | "registration" | "address" | "run";
 
@@ -726,7 +703,7 @@ export class Marfa {
     if (data === undefined) throw refusal(response, error);
   }
 
-  /** Sent after a fence too, so it is not held to a run's signal. */
+  // Sent after a fence too, so it is not held to a run's signal.
   async report(id: string, run: RunReport): Promise<void> {
     const { data, error, response } = await this.root.POST(
       "/connectors/{id}/runs",
@@ -810,8 +787,8 @@ export class Marfa {
     return rows;
   }
 
-  /** One batch of changes to an item's table, which the server writes whole or
-   *  not at all; a batch sent again under its key writes nothing again. */
+  // One batch of changes to an item's table, which the server writes whole or
+  // not at all; a batch sent again under its key writes nothing again.
   async writeTableRows(
     id: string,
     table: string,
@@ -921,13 +898,10 @@ export class Marfa {
     return edges;
   }
 
-  /**
-   * Every edge of one type that the key may read, or `undefined` once
-   * `budget` pages were read and the listing went on. The server cuts pages
-   * of 500 from every edge of the type before it leaves out the ones the key
-   * may not read, so a page can be short or empty. It holds edges whatever
-   * the type of their ends, so a caller keeps the ones it asked about.
-   */
+  // The server cuts pages of 500 from every edge of the type before it leaves
+  // out the ones the key may not read, so a page can be short or empty. It
+  // holds edges whatever the type of their ends, so a caller keeps the ones it
+  // asked about.
   async edgesOfType(
     edgeType: string,
     budget: number,
@@ -1434,8 +1408,8 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  /** The log from a cursor, as frames: head, retained events plus
-   *  anything written meanwhile, a marker, then new events. */
+  // The log from a cursor, as frames: head, retained events plus anything
+  // written meanwhile, a marker, then new events.
   async events(
     types: readonly string[],
     cursor: string | undefined,
@@ -1488,9 +1462,9 @@ export class Marfa {
     return data.results;
   }
 
-  /** Replaces a row's properties at the version read; on a moved version
-   *  the server merges over what landed, shown by a jump past one. Says
-   *  whether Marfa found the write changed nothing. */
+  // Replaces a row's properties at the version read; on a moved version the
+  // server merges over what landed, shown by a jump past one. Says whether
+  // Marfa found the write changed nothing.
   async update(
     id: string,
     version: number,
@@ -1578,7 +1552,7 @@ export class Marfa {
     return new Uint8Array(data ?? new ArrayBuffer(0));
   }
 
-  /** The first mark stands. */
+  // The first mark stands.
   async handled(
     id: string,
     ids: readonly string[],

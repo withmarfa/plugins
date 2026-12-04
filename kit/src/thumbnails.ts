@@ -913,11 +913,11 @@ export function thumbnailFetcher(
 }
 
 /**
- * Fetches a picture from a web address, as `fetchPicture` does, and makes its
- * thumbnail in one step, carrying the key of the address. It gives
- * `fetchPicture`'s refusals and `makeThumbnail`'s, and throws as they do. With
- * `since` set to the thumbnail the row holds, it fetches nothing when that
- * thumbnail was made from this address and fits the limit.
+ * Fetches a picture from a web address and makes its thumbnail in one step,
+ * carrying the key of the address. It gives `fetchPicture`'s refusals and
+ * `makeThumbnail`'s, and throws as they do. With `since` set to the thumbnail
+ * the row holds, it fetches nothing when that thumbnail was made from this
+ * address and fits the limit.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
 
@@ -1005,10 +1005,9 @@ export function thumbnailRefused(
 }
 
 /**
- * The thumbnail a row holds, when it was made from `address` and Marfa takes
- * it: the thumbnail to put in an entry of the row, since a write that leaves
- * `thumbnail` out clears it. Nothing when it was made from another address,
- * carries none, or the row holds none.
+ * The thumbnail to put in an entry of the row, when it was made from `address`
+ * and Marfa takes it, since a write that leaves `thumbnail` out clears it.
+ * Nothing when it was made from another address or the row holds none.
  */
 export function heldThumbnail(
   address: string,
@@ -1023,8 +1022,8 @@ export function heldThumbnail(
 
 /**
  * The entry with the thumbnail its row holds, only while the entry's
- * `image_url` is the address it was made from. Any other entry is as it was,
- * and the write clears the thumbnail for the next pass to make anew.
+ * `image_url` is the address it was made from; the write of any other clears
+ * the thumbnail for the next pass to make anew.
  */
 export function withHeldThumbnail<
   T extends { properties: Record<string, unknown> },
@@ -1063,18 +1062,18 @@ export type RowThumbnail =
     };
 
 /**
- * The thumbnail of one row's image, as the kit asks a connector to keep it: a
- * thumbnail is made only when the row's was made from another address, a
- * refusal that will come again is remembered so it is not fetched every run,
- * and a failure that may pass is remembered for a short while. What is kept
- * stays within `maxThumbnailRefusals`, the oldest going first.
+ * The thumbnail of one row's image: made only when the row's was made from
+ * another address; a refusal that will come again, and a failure that may
+ * pass (for `thumbnailFailureRetryMs`), are remembered in `refusals` so the
+ * picture is not fetched every run. What is kept stays within
+ * `maxThumbnailRefusals`, the oldest going first.
  *
  * `id` is the connector's key for the row. The result is `held` when the row's
  * own thumbnail stands, `made` for a new one, `refused` when `refusals` keeps
- * the address's refusal or wait, or one is kept now (`thumbnailRefusalHolds`),
- * and `failed` for a failure that may pass, kept for
- * `thumbnailFailureRetryMs`. `refusals` is changed in place; a made thumbnail
- * clears the row's refusal. Throws only when the `picture` signal aborts.
+ * or now keeps the address's refusal (`thumbnailRefusalHolds`), and `failed`
+ * for a failure that may pass. `refusals` is changed in place; a made
+ * thumbnail clears the row's refusal. Throws only when the `picture` signal
+ * aborts.
  */
 export async function rowThumbnail(
   id: string,

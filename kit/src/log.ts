@@ -78,7 +78,7 @@ export class Logger {
   }
 }
 
-/** One too short to find without redacting ordinary words is refused. */
+// One too short to find without redacting ordinary words is refused.
 export function keepSecret(logger: Logger, value: string): void {
   if (value.length < shortestSecret) {
     throw new Error(
@@ -88,7 +88,7 @@ export function keepSecret(logger: Logger, value: string): void {
   logger.keep([value]);
 }
 
-/** The longest text the server takes in a run's summary or error. */
+// The longest text the server takes in a run's summary or error.
 export const reportCap = 2000;
 
 export function cap(text: string, limit = reportCap): string {

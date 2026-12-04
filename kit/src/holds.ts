@@ -1,18 +1,14 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
 
-/**
- * A batch is held when it is more than this many, and more than this share of
- * the whole it is part of (as Marfa's own folder rule holds a mass removal), so
- * a small whole can still be emptied.
- */
+// A batch is held when it is more than this many, and more than this share of
+// the whole it is part of (as Marfa's own folder rule holds a mass removal), so
+// a small whole can still be emptied.
 export const holdLimit = 20;
 
 export const holdShare = 0.25;
-/**
- * The most archives one run writes, and the most keys the state keeps, 8 bytes
- * a key, so they stay far under the 512 KiB the state may take.
- */
+// The most archives one run writes, and the most keys the state keeps, 8 bytes
+// a key, so they stay far under the 512 KiB the state may take.
 export const releaseLimit = 16_000;
 
 export function overHold(
@@ -109,25 +105,17 @@ export interface DeleteBatch {
   readonly from: readonly DeletingFrom[];
 }
 
-/**
- * Each key is kept as the first 8 bytes of its SHA-256, packed in base64 by
- * type, and matched against the type's active rows.
- */
+// Each key is kept as the first 8 bytes of its SHA-256, packed in base64 by
+// type, and matched against the type's active rows.
 export interface KeptHolds {
-  /**
-   * Archives the vendor reported gone that no run has written yet, so a
-   * deletion the vendor reports once is not lost.
-   */
+  // Archives the vendor reported gone that no run has written yet, so a
+  // deletion the vendor reports once is not lost.
   gathered?: Record<string, string>;
-  /**
-   * Archives a run released and has not yet all written, which the next run
-   * finishes first: the value that confirmed them, if one did, and the keys.
-   */
+  // Archives a run released and has not yet all written, which the next run
+  // finishes first: the value that confirmed them, if one did, and the keys.
   releasing?: { value?: string; hashes: Record<string, string> };
-  /**
-   * A spent value confirms nothing again, so the owner may leave it set or
-   * clear it.
-   */
+  // A spent value confirms nothing again, so the owner may leave it set or
+  // clear it.
   confirmed?: { deletes?: string; archives?: string };
 }
 
@@ -411,6 +399,8 @@ export class Holds {
     throw new Error(message);
   }
 
+  // Writes what an earlier run released and did not finish, before the run
+  // writes anything else.
   async finish(settling: Settling): Promise<void> {
     const releasing = this.releasing;
     if (releasing === undefined) return;
@@ -428,6 +418,9 @@ export class Holds {
     await settling.save();
   }
 
+  // Only the keys counted are written or kept: one gathered that was not active
+  // when counted is dropped, and counts again only if the vendor reports it
+  // again.
   async settle(settling: Settling): Promise<void> {
     const writes = new Map<string, string[]>();
     const over: { type: string; doomed: string[]; total: number }[] = [];

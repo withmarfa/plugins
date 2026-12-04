@@ -45,8 +45,8 @@ function ipv6Bytes(address: string): number[] | undefined {
   const zone = text.indexOf("%");
   if (zone >= 0) text = text.slice(0, zone);
   // Only the part after the last colon can be a dotted quad, so the pattern is
-  // anchored at both ends and each
-  // octet is at most three digits: it cannot backtrack on a long input.
+  // anchored at both ends and each octet is at most three digits: it cannot
+  // backtrack on a long input.
   const start = text.lastIndexOf(":") + 1;
   const quad = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(
     text.slice(start),
@@ -76,8 +76,8 @@ function ipv6Bytes(address: string): number[] | undefined {
 
 const v4 = (bytes: number[]): string => bytes.join(".");
 
-/** IPv4 addresses an IPv6 address carries: compatible, mapped and
- *  translated forms, NAT64's well-known prefix, 6to4 and Teredo. */
+// IPv4 addresses an IPv6 address carries: compatible, mapped and translated
+// forms, NAT64's well-known prefix, 6to4 and Teredo.
 function embedded(address: string): string[] {
   const b = ipv6Bytes(address);
   if (b === undefined) return [];
@@ -136,10 +136,12 @@ export const guardedLookup: LookupFunction = (hostname, options, callback) => {
   });
 };
 
-// A private or local address literal is refused unless `allowed`, and so is a
-// name that resolves to one, which the returned `lookup` refuses as the socket
-// connects. The result is `undefined` for a host that needs no lookup, an
-// allowed host or an address literal.
+/**
+ * Throws `RefusedAddress` for a private or local address literal unless
+ * `allowed`; a name that resolves to one is refused by the returned `lookup` as
+ * the socket connects. Answers `undefined` for a host that needs no lookup: an
+ * allowed host or an address literal.
+ */
 export function guardHost(
   host: string,
   allowed: boolean,

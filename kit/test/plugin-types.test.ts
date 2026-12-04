@@ -28,6 +28,8 @@ const entry = {
 const differ = "the installed plugin's types differ from this build";
 const update = "marfa plugins install test";
 
+// The type as an older build of the plugin held it, before it gained `note` and
+// `link`.
 function older(more: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     ...testType,

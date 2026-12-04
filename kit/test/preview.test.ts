@@ -79,6 +79,8 @@ function itemWrites(): string[] {
     .map((request) => `${request.method} ${request.path}`);
 }
 
+// The first read brings the entries and later reads bring none, so only a read
+// for a preview can show them.
 function onceOnly(entries: Entry[]): Vendor {
   const held = vendor();
   let reads = 0;

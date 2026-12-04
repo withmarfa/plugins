@@ -105,11 +105,9 @@ interface FieldMapInput {
 
 // Translates a kind's fields to its target type's by the owner's mapping, and
 // back; the kit names a row's fields by the kind's own type throughout. A
-// target field `{from}` a field of the kind is written from it, and a change
-// made to it in Marfa is carried back to that field. A `{fixed}` or
-// `{template}` field is written from the mapping alone and never carried back:
-// the view holds it under `targetPrefix`, so a change made to it in Marfa is
-// put back. A status word lands on the target's word of the same group.
+// `{fixed}` or `{template}` field is written from the mapping alone and never
+// carried back: the view holds it under `targetPrefix`, so a change made to it
+// in Marfa is put back.
 export class FieldMap {
   readonly label: string;
   readonly own: string;

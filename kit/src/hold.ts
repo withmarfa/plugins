@@ -19,10 +19,8 @@ const trustShare = 5 / 6;
 // The server's default window, assumed until an answer names the real one.
 const defaultTtlMs = 180_000;
 
-/**
- * What a failed renewal says about the connector itself, which no run mends:
- * its key or registration is gone, or its address cannot be used.
- */
+// What a failed renewal says about the connector itself, which no run mends:
+// its key or registration is gone, or its address cannot be used.
 export type Ended = "key" | "registration" | "address";
 
 const unrenewed = "the hold went unrenewed too long, so this run stops";

@@ -623,10 +623,9 @@ describe("a picture that claims too many pixels", () => {
 });
 
 describe("a body built to make the reader work", () => {
-  // The unfixed pattern never returns on this body, so any bound separates the
-  // two, and a slow runner cannot fail
-  // the fixed one. The box tests below assert what was refused, not how long it
-  // took.
+  // A backtracking pattern never returns on this body, so any bound separates
+  // it from the fixed one, and a slow runner cannot fail the fixed one. The box
+  // tests below assert what was refused, not how long it took.
   const freeBoxes = (count: number): Buffer => {
     const free = Buffer.alloc(count * 8);
     for (let at = 0; at < free.length; at += 8) {
@@ -669,8 +668,7 @@ describe("a body built to make the reader work", () => {
 
   it("an ftyp box far past 256 bytes is refused without reading its brands", async () => {
     // The brand that makes it an AVIF comes last, after a megabyte of others,
-    // so a reader that lists every brand
-    // would accept the file.
+    // so a reader that lists every brand would accept the file.
     const brands = Buffer.concat([
       Buffer.alloc(1024 * 1024, "mif1"),
       Buffer.from("avif"),

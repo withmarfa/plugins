@@ -2,11 +2,9 @@ import type { Clock } from "./runtime.js";
 
 export const controlReadMs = 10_000;
 
-/**
- * A request that arrives while the connector sleeps ends the sleep; any number
- * during a run make the sleep after it end at once, so one more run follows and
- * never two.
- */
+// A request that arrives while the connector sleeps ends the sleep; any number
+// during a run make the sleep after it end at once, so one more run follows and
+// never two.
 export class Wake {
   private asked = false;
   private napping: AbortController | undefined;

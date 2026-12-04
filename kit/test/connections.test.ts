@@ -50,6 +50,8 @@ function bulkEdges(): number {
   return harness.server.requestsTo("POST", "/edges/bulk").length;
 }
 
+// A row in one list, as an event is in one calendar: each source holds one edge
+// of the type, so a person can move its target.
 const inList: ConnectionDefinition = {
   id: "test.in-list",
   cardinality: "many-to-one",

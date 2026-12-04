@@ -97,8 +97,8 @@ export function rowId(item: string, table: string, key: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Fits a row's values to what the server holds: a column with no value is
- *  left out, since a row holds no `null`. */
+// Fits a row's values to what the server holds: a column with no value is left
+// out, since a row holds no `null`.
 function held(values: TableValues): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(values).filter(
@@ -262,11 +262,6 @@ export class Tables {
     );
   }
 
-  /**
-   * Makes the table hold these rows and no others: it reads what the table
-   * holds, writes the rows that are new or differ, and deletes the rest, so a
-   * row the vendor removed is removed, and a row unchanged is not written.
-   */
   async replace(
     type: string,
     key: string,
@@ -309,9 +304,9 @@ export class Tables {
     });
   }
 
-  /** The rows of a table as the server holds them, or `undefined` where the
-   *  item cannot be read: none holds the key, it is in the bin, or the
-   *  server's type lacks the table. */
+  // The rows of a table as the server holds them, or `undefined` where the item
+  // cannot be read: none holds the key, it is in the bin, or the server's type
+  // lacks the table.
   async read(
     type: string,
     key: string,

@@ -29,12 +29,8 @@ export function shellWord(text: string): string {
     : `'${text.replaceAll("'", "'\\''")}'`;
 }
 
-/**
- * The commands that give Marfa what setup made: `marfa plugins settings
- * --set` for a value, and for a secret, which `marfa plugins secret` takes
- * only on standard input, the value piped in by `printf`, a shell builtin, so
- * it is in no process list.
- */
+// `marfa plugins secret` takes a secret only on standard input, so it is piped
+// in by `printf`, a shell builtin, and is in no process list.
 export function settingCommands(
   plugin: string,
   secret: ReadonlySet<string>,

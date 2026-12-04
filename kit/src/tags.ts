@@ -910,12 +910,10 @@ export class TagSync {
     });
   }
 
-  /**
-   * Writes under `original_values` exactly the vendor's tags this landing
-   * left out: each Marfa refuses, and each it had no room for. The mark of
-   * what it holds, or false where Marfa did not take the write, so the row
-   * is settled again next run.
-   */
+  // Writes under `original_values` the vendor's tags this landing left out
+  // (Marfa refused them or had no room); returns the mark of what it holds, or
+  // false where Marfa did not take the write, so the row is settled again next
+  // run.
   private async keepLeft(
     id: string,
     settling: {

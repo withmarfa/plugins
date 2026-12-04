@@ -40,6 +40,8 @@ export async function quietCost(
   }
 }
 
+// Every connector runs this: a run that finds nothing new at the vendor sends
+// Marfa no more than one request more for each 200 rows Marfa holds.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {

@@ -1,10 +1,8 @@
 import type { ConnectionDefinition } from "./define.js";
 
-/**
- * `inbound` marks a declared id that is the shipped type's reverse name: the
- * connector's row is then the edge's target, and the declaration reads from
- * that row's side, so its ends are swapped and its cardinality turned about.
- */
+// `inbound` marks a declared id that is the shipped type's reverse name: the
+// connector's row is then the edge's target, and the declaration reads from
+// that row's side, so its ends are swapped and its cardinality turned about.
 export interface Shipped {
   readonly edge: string;
   readonly inbound: boolean;

@@ -763,14 +763,13 @@ interface Return {
 }
 
 // A row moved back to the kind's own type keeps what a person changed in Marfa
-// and carries nothing the vendor already holds. A former-type field that
-// differs from what the vendor last agreed is an uncarried change: kept, with
-// both agreement sides, for the watch to carry. Any other field takes the
-// newest value on the own type that lands as the vendor last agreed, else its
-// pre-move value where the vendor agreed that; where neither, the row keeps its
-// value, the agreement forgets the vendor's mark and the next read takes the
-// vendor's value. A move that fails after its agreement was written is judged
-// the same way again, since a value stored as the vendor's word matches it.
+// and carries nothing the vendor already holds: a former-type field that
+// differs from what the vendor last agreed is kept, with both agreement sides,
+// for the watch to carry. Any other takes the newest value on the own type that
+// lands as the vendor last agreed, else its pre-move value where the vendor
+// agreed that, else the row keeps its value and the next read takes the
+// vendor's. A move that fails after its agreement was written is judged the
+// same way again.
 function returning(
   row: Item,
   versions: readonly Readonly<Record<string, unknown>>[],
@@ -969,14 +968,12 @@ function landedUnderAfter<E extends SettingsDeclaration>(
 
 // Moves every row a kind wrote, on each type the request's `from` names, under
 // the connector's source and outside the bin, to the kind's target, clearing
-// fields the target lacks. A row on a former target is moved with the kind's
-// own fields by `returning`; a row never there is left. The agreement is
-// written before the move (one write at the version read), so a failed move
-// leaves the row for the next run. A request clears only once every kind is
-// done: a refused row, a gone target, a kind turned off, or a type another
-// kind's rows may share (Marfa does not say which kind wrote an item) waits,
-// with a condition. A type the key may not list keeps the request open and
-// stops the run starting, since its rows can be neither moved nor written.
+// fields the target lacks. The agreement is written before the move (one write
+// at the version read), so a failed move leaves the row for the next run. A
+// request clears only once every kind is done: a refused row, a gone target, a
+// kind turned off, or a type another kind's rows may share waits, with a
+// condition. A type the key may not list keeps the request open and stops the
+// run starting.
 async function carryOutRewrites<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   plugin: string,
