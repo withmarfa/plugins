@@ -273,7 +273,8 @@ export async function user(
   return ((await response.json()) as SyncAnswer).user;
 }
 
-// Todoist takes a window of up to three months on its completed tasks; twelve weeks fits inside any three months.
+// The completed-tasks endpoint takes a range of up to 3 months
+// (developer.todoist.com/api/v1, read 2026-12-04); twelve weeks fits inside any three months.
 const completedWindowMs = 84 * 86_400_000;
 
 export async function completed(
@@ -342,7 +343,9 @@ export function describeError(error: CommandError): string {
   return `${error.error ?? "an error without a message"}${code}`;
 }
 
-// A resent batch reuses its command uuids: do not give a resend fresh ones.
+// A resent batch reuses its command uuids: do not give a resend fresh ones. Todoist skips a command whose
+// uuid a successful one already used, and remembers it at least 14 days
+// (developer.todoist.com/api/v1, Command UUID, read 2026-12-04).
 export async function send(
   base: string,
   token: string,
