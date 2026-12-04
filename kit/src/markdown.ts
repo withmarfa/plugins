@@ -461,10 +461,11 @@ function tidy(markdown: string): string {
 /**
  * Converts HTML to Markdown for a field a type names as its body: headings,
  * emphasis, links, lists, quotes, code and tables stay; a script, style, frame,
- * form control, counting pixel or one-pixel picture goes. A table that holds
- * blocks, nests another or has one cell is written as text. Text without an
- * HTML element passes through unchanged, so a plain-text value is never
- * escaped. The result is trimmed.
+ * form control, counting pixel or one-pixel picture goes.
+ *
+ * A table that holds blocks, nests another or has one cell is written as text.
+ * Text without an HTML element passes through unchanged, so a plain-text value
+ * is never escaped. The result is trimmed.
  *
  * Throws `NotConvertible` for HTML past `maxHtmlLength`, `maxHtmlElements` or
  * `maxHtmlDepth`, before any of it is converted, or that the converter cannot
@@ -593,11 +594,12 @@ function emphasisWork(markdown: string): number {
  * Converts a body's Markdown to the HTML a vendor that takes a little of it
  * shows: bold, italic, links, lists and line breaks. HTML typed into the
  * Markdown is text, a link keeps only an `http`, `https` or `mailto` address,
- * a picture is its link and a table is a line of text for each row. Text that
- * is the same as plain text is returned as it is, so a vendor that treats HTML
- * and plain text differently gets the text it was given; any other text that
- * shows as plain text, such as one whose escapes the plain form would lose, or
- * one that would itself read as HTML, is wrapped to say it is not.
+ * a picture is its link and a table is a line of text for each row.
+ *
+ * Text that is the same as plain text is returned as it is, so a vendor that
+ * treats HTML and plain text differently gets the text it was given; any other
+ * text that shows as plain text, such as one whose escapes the plain form would
+ * lose, or one that would itself read as HTML, is wrapped to say it is not.
  *
  * Throws `NotConvertible` for text past `maxMarkdownLength`, one that nests
  * deeper than the converter reads, or a paragraph past `maxEmphasisWork`.

@@ -66,8 +66,8 @@ export type SettingKind = "text" | "number" | "boolean" | "choice";
  * A setting as the plugin's manifest declares it. `name` matches
  * `^[a-z][a-z0-9_]*$`, at most 64 characters; `label` is 1 to 100. A secret is
  * `text` with no `default`, and is kept out of every log line and report.
- * `choices` only for `choice`. A required setting
- * fails the start when unset.
+ *
+ * `choices` only for `choice`. A required setting fails the start when unset.
  */
 export interface Setting {
   readonly name: string;
@@ -236,6 +236,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Aborts on a stop, or when the run's hold can no longer be trusted (five
    * sixths of the hold window after the last renewal, possibly one second).
+   *
    * Hand it to every vendor call: one that ignores it can outlast the hold, and
    * what it did at the vendor cannot be fenced or undone, though later writes to
    * Marfa are refused.
@@ -260,10 +261,11 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
   /**
    * Sets derived fields on the rows under these keys where the vendor's answer
-   * is not to hand. A binned row is left and takes the value on return. `when`
-   * names fields the derive does not write and the values a row must hold, checked
-   * on the version written (such as the picture address a thumbnail came from);
-   * any other row is left.
+   * is not to hand. A binned row is left and takes the value on return.
+   *
+   * `when` names fields the derive does not write and the values a row must
+   * hold, checked on the version written (such as the picture address a
+   * thumbnail came from); any other row is left.
    */
   readonly derive: (
     type: string,
@@ -275,9 +277,10 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Rows connected to the target that the vendor has been told about; empty
    * where Marfa lacks the target; a binned target still answers. `rows: "all"`
    * answers every active connected row, whoever wrote it and whether or not this
-   * process holds an agreement for it. Connections a run
-   * names are written when it ends, so they show from the next run, and a row
-   * this run moves elsewhere is left out now.
+   * process holds an agreement for it.
+   *
+   * Connections a run names are written when it ends, so they show from the
+   * next run, and a row this run moves elsewhere is left out now.
    */
   readonly linked: (
     type: string,
@@ -304,11 +307,14 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * The type's active rows that carry a link value (or, with no link, were
    * written under the connector's source), whether or not the vendor was told.
-   * `state: "any"` adds same-source rows without a link, archived and trashed
-   * included. `includeUnlinked` adds visible rows from other sources without a
-   * link or natural key. `edges` reads each row's outbound edges (`Item.edges`,
-   * the first page per type), in pages of 500 rows. Connections a run names show
-   * from the next run.
+   * Connections a run names show from the next run.
+   *
+   * - `state: "any"` adds same-source rows without a link, archived and trashed
+   *   included.
+   * - `includeUnlinked` adds visible rows from other sources without a link or
+   *   natural key.
+   * - `edges` reads each row's outbound edges (`Item.edges`, the first page per
+   *   type), in pages of 500 rows.
    */
   readonly held: (
     type: string,
@@ -334,8 +340,10 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Rows of the tables the types declare, on the connector's items, named by
    * link or `source_id` as `linked` names a target. A binned item's rows are
    * left alone, and nothing is written for an item Marfa lacks, so upsert it
-   * first. Each call reports the server's refusal of a row (a value over
-   * `max_length`), also raised as a condition while the rest is written.
+   * first.
+   *
+   * Each call reports the server's refusal of a row (a value over `max_length`),
+   * also raised as a condition while the rest is written.
    */
   readonly tables: Tables;
 }
@@ -387,10 +395,11 @@ export interface Change {
   /**
    * When a create, remake, or trash or purge overtaking one whose answer was
    * lost (or a trash of a row whose create got no link, carried with none even
-   * if the row has one since) was first sent, so the
-   * vendor may hold what it made: look there before making another, or delete
-   * it. It may be long ago, so a match can belong to another row, which
-   * `setLink` refuses.
+   * if the row has one since) was first sent, so the vendor may hold what it
+   * made: look there before making another, or delete it.
+   *
+   * It may be long ago, so a match can belong to another row, which `setLink`
+   * refuses.
    */
   readonly attempted?: string;
   /**
@@ -446,10 +455,11 @@ export interface OutboundJournal {
   ): Promise<OutboundIntent>;
   /**
    * After proving a step complete, durably replace it with the next exact
-   * request; the captured change stays fixed. A step under a trash or purge
-   * that overtakes a pending create or remake is the trash's: if the row is
-   * restored before acknowledgment, `get` returns the create or remake again
-   * with its own request and token.
+   * request; the captured change stays fixed.
+   *
+   * A step under a trash or purge that overtakes a pending create or remake is
+   * the trash's: if the row is restored before acknowledgment, `get` returns
+   * the create or remake again with its own request and token.
    */
   advance(
     itemId: string,
@@ -488,8 +498,10 @@ export interface PreflightContext<
    * Holds the batch (raises `deletes-held` and throws) where it would delete
    * more than the limit and a quarter of a whole, cascades counted, unless the
    * text setting `<connector>_confirm_deletes` names exactly that batch: every
-   * delete of every whole and what each cascade takes. A confirmation passes one
-   * batch; the kit spends it before anything is sent. Only from `preflight`.
+   * delete of every whole and what each cascade takes.
+   *
+   * A confirmation passes one batch; the kit spends it before anything is sent.
+   * Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
 }
@@ -584,9 +596,11 @@ export interface Kind {
   /**
    * Fields never carried back: Marfa mirrors them by putting back a local
    * change. Every field of a kind not carried back is read-only, and so is the
-   * link. May also name connection types (the project an issue sits in),
-   * mirrored alike but handed to a create, which waits until the vendor knows
-   * each target. `remake` gets every connection.
+   * link.
+   *
+   * May also name connection types (the project an issue sits in), mirrored
+   * alike but handed to a create, which waits until the vendor knows each
+   * target. `remake` gets every connection.
    */
   readonly readOnly?: readonly string[];
   /** Whether a stored value is unreadable (a shape the type dropped): the vendor's value replaces it next read, never carried back. */
@@ -596,8 +610,10 @@ export interface Kind {
    * Read-only fields saying where a row sits (its container's visibility), not
    * what happened to it: a change is never vendor activity, so it neither
    * revives a trashed row nor returns a restored one, and a field no agreement
-   * held is no change. A binned row is left (the instance refuses the write) and
-   * takes the value on return.
+   * held is no change.
+   *
+   * A binned row is left (the instance refuses the write) and takes the value
+   * on return.
    */
   readonly derived?: readonly string[];
   /**
@@ -625,8 +641,10 @@ export interface Kind {
    * Holds the run's archives of the kind when over 20 rows and a quarter of its
    * active rows: none is written, the rest of the run is, and `archives-held`
    * names the value the text setting `<connector>_confirm_archives` needs to
-   * pass that batch once. Counted after a whole vendor read, a retry's archive
-   * included; unwritten ones are counted again next run, so none is lost.
+   * pass that batch once.
+   *
+   * Counted after a whole vendor read, a retry's archive included; unwritten
+   * ones are counted again next run, so none is lost.
    */
   readonly holdArchives?: boolean;
 }
@@ -672,13 +690,16 @@ export interface Connector<
    * Runs before any outbound callback with two lists, each change as `onChange`
    * sees it: every pending purge (not-due retries, cascade observations,
    * journaled and overtaking purges) and every trash the run would send
-   * (carried, replayed or overtaking). Not among the trashes: a cascade's, a
-   * refused one still standing, a journaled one answered or awaiting replay. A
-   * row trashed then purged is among the purges alone. Throw to hold the whole
-   * batch: the run fails before the vendor is read, nothing is carried, and it
-   * is offered again next run; `context.holdDeletes` holds a large one. A trash
-   * the hook did not see is not sent. An incomplete watch never enters it. It
-   * must not mutate the vendor.
+   * (carried, replayed or overtaking).
+   *
+   * Not among the trashes: a cascade's, a refused one still standing, a
+   * journaled one answered or awaiting replay. A row trashed then purged is
+   * among the purges alone.
+   *
+   * Throw to hold the whole batch: the run fails before the vendor is read,
+   * nothing is carried, and it is offered again next run; `context.holdDeletes`
+   * holds a large one. A trash the hook did not see is not sent. An incomplete
+   * watch never enters it. It must not mutate the vendor.
    */
   preflight?(
     inventory: {
@@ -689,11 +710,14 @@ export interface Connector<
   ): Promise<void>;
   /**
    * Carries a Marfa change to the vendor, once per row: a `created` change
-   * before `run` reads the vendor, the rest after. It may answer the vendor's
-   * entry as the write left it, which the kit takes as the vendor's state,
-   * connections included (one the vendor refused is taken back in Marfa);
-   * otherwise the carried values are. Resolving means the vendor took it or
-   * there was nothing to send, never a refusal. Otherwise throw:
+   * before `run` reads the vendor, the rest after.
+   *
+   * It may answer the vendor's entry as the write left it, which the kit takes
+   * as the vendor's state, connections included (one the vendor refused is
+   * taken back in Marfa); otherwise the carried values are.
+   *
+   * Resolving means the vendor took it or there was nothing to send, never a
+   * refusal. Otherwise throw:
    * - `Unreachable` for a failure that may pass (rate limit, server error, no
    *   answer): nothing is agreed and it is sent again next run; changes sharing
    *   a `scope` raise one condition between them, saying how many wait.
@@ -707,6 +731,7 @@ export interface Connector<
    *   state stays, nothing is retried until the row changes, and the message is
    *   a condition. A type whose put-back Marfa refused, held or did not finish
    *   is worked out afresh next run.
+   *
    * Any other throw fails the run and the change waits. For a purge, the
    * answer's `changed_at` keeps it remembered past the vendor's own change.
    */
@@ -717,14 +742,17 @@ export interface Connector<
   /**
    * Remakes a restored row at a vendor that no longer has it and links it.
    * Asked before `run` reads the vendor, so a failure between answer and link
-   * cannot read the vendor's copy and create a twin. Answers `true` only once
-   * made and linked; if the vendor still has it, `false`, and `onChange`
-   * carries it after the read. Throws as `onChange` does, `Declined` leaving
-   * the row restored in Marfa alone. `change.attempted` says when a failed
-   * remake was first asked; `change.connections`, `tags` and `favorite` hold
-   * everything the row has. A row back from another row's trash is offered after
-   * each row above it with `change.was` `trashed`; `false` returns it to active,
-   * carrying no restore.
+   * cannot read the vendor's copy and create a twin.
+   *
+   * Answers `true` only once made and linked; if the vendor still has it,
+   * `false`, and `onChange` carries it after the read.
+   *
+   * Throws as `onChange` does, `Declined` leaving the row restored in Marfa
+   * alone. `change.attempted` says when a failed remake was first asked;
+   * `change.connections`, `tags` and `favorite` hold everything the row has.
+   *
+   * A row back from another row's trash is offered after each row above it with
+   * `change.was` `trashed`; `false` returns it to active, carrying no restore.
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
   /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for what waits, handing `run` the hints. */
@@ -735,6 +763,7 @@ export interface Connector<
  * A definition that depends on settings (a type written only when one is on):
  * rebuilt from the settings at each run start, and for the start's checks from
  * the settings giving its widest shape, where an unset one reads `undefined`.
+ *
  * The `--look-every` check builds it as a run would, from defaults with those
  * settings over them.
  */

@@ -1045,9 +1045,10 @@ export type RowThumbnail =
  *
  * `id` is the connector's key for the row. The result is `held` (the row's own
  * stands), `made`, `refused` (`refusals` keeps or now keeps the refusal, see
- * `thumbnailRefusalHolds`) or `failed` (may pass). `refusals` is changed in
- * place and a made thumbnail clears the row's refusal. Throws only when the
- * `picture` signal aborts.
+ * `thumbnailRefusalHolds`) or `failed` (may pass).
+ *
+ * `refusals` is changed in place and a made thumbnail clears the row's
+ * refusal. Throws only when the `picture` signal aborts.
  */
 export async function rowThumbnail(
   id: string,
@@ -1095,8 +1096,10 @@ export async function rowThumbnail(
  * The order rows take turns in: every key once, from the first after `cursor`
  * round to the last up to it. A connector with more rows than turns keeps the
  * last key tried as `cursor` and passes it back next run, so every row has a
- * turn within a few runs. `cursor` may be the key of a row that has gone; anything
- * other than a string is no cursor, and the turns start at the first key.
+ * turn within a few runs.
+ *
+ * `cursor` may be the key of a row that has gone; anything other than a string
+ * is no cursor, and the turns start at the first key.
  */
 export function thumbnailTurns(
   ids: Iterable<string>,

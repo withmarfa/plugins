@@ -479,10 +479,11 @@ export function pictureFetcher(
 /**
  * Fetches one picture from a web address and returns its bytes and type, or
  * why it was refused; it throws only when `options.signal` aborts, and for a
- * limit that is not a positive whole number. It makes `GET` requests over
- * `https` only, with a fixed `User-Agent` and no credentials, cookies or
- * referrer. Each address it asks, the first and every redirect's, is checked
- * before a connection: a private or local address, a name that resolves to
- * one, and a known tracker's counting pixel are refused.
+ * limit that is not a positive whole number.
+ *
+ * It makes `GET` requests over `https` only, with a fixed `User-Agent` and no
+ * credentials, cookies or referrer. Each address it asks, the first and every
+ * redirect's, is checked before a connection: a private or local address, a
+ * name that resolves to one, and a known tracker's counting pixel are refused.
  */
 export const fetchPicture = pictureFetcher(httpsRequest);

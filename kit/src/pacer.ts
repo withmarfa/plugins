@@ -85,10 +85,11 @@ const whole = (value: string | null): number | undefined =>
 /**
  * Paces a connector's requests to one vendor: a budget of requests a minute,
  * slower as the vendor says the shared budget runs low, and a wait on `429`
- * that follows the vendor's own words. One pacer serves every request to one
- * vendor account, so concurrent requests share one budget; it is not shared
- * between connectors. `run` never reads an answer's body except to drop a
- * `429`'s.
+ * that follows the vendor's own words.
+ *
+ * One pacer serves every request to one vendor account, so concurrent requests
+ * share one budget; it is not shared between connectors. `run` never reads an
+ * answer's body except to drop a `429`'s.
  */
 export class Pacer {
   private readonly perMinute: number;
