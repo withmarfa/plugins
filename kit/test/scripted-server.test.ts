@@ -644,3 +644,109 @@ describe("an edge the key may not read", () => {
     expect(await stream()).toEqual(["test.blocks", "test.blocks"]);
   });
 });
+
+describe("the owner's items of a mapped type", () => {
+  const type = "common.task";
+  let mine: string;
+  let own: string;
+
+  beforeEach(() => {
+    server.types.set(...typed(type, { link_field: "ref" }));
+    server.mapping.kinds["entry"] = { enabled: true, target_type: type };
+    mine = server.insert(undefined, { ref: "r1" }, type, "app").id;
+    own = server.insert("a:1", { ref: "r2" }, type).id;
+  });
+
+  const choose = (on: boolean): void => {
+    const kind = server.mapping.kinds["entry"];
+    if (kind !== undefined) kind.owner_items = on;
+  };
+
+  async function found(...links: string[]): Promise<string[]> {
+    const { body } = await call("POST", "/items/lookup", { type, links });
+    return (body["data"] as { id: string }[]).map((row) => row.id).sort();
+  }
+
+  async function streamedFrom(): Promise<string[]> {
+    const abort = new AbortController();
+    const response = await fetch(`${server.url}/events`, {
+      headers: { Authorization: `Bearer ${server.key}`, "Last-Event-ID": "0" },
+      signal: abort.signal,
+    });
+    const decoder = new TextDecoder();
+    let text = "";
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      text += decoder.decode(chunk, { stream: true });
+      if (text.includes("event: stream_live")) break;
+    }
+    abort.abort();
+    return [...text.matchAll(/"from_id":"([^"]+)"/g)]
+      .map((match) => match[1] ?? "")
+      .sort();
+  }
+
+  it("are answered to a lookup by link only while owner_items is on", async () => {
+    expect(await found("r1", "r2")).toEqual([own]);
+    choose(true);
+    expect(await found("r1", "r2")).toEqual([mine, own].sort());
+  });
+
+  it("are never opened on a former target, where a rewrite reads the connector's own", async () => {
+    choose(true);
+    server.saveMapping();
+    server.types.set(...typed("common.other"));
+    server.mapping.kinds["entry"] = {
+      enabled: true,
+      target_type: "common.other",
+      owner_items: true,
+    };
+    server.mapping.rewrites = [
+      { number: 1, version: 2, kinds: ["entry"], requested_at: "2026-09-25" },
+    ];
+    server.saveMapping();
+    const { body } = await call("GET", `/items?type=${type}`);
+    expect((body["data"] as { id: string }[]).map((row) => row.id)).toEqual([
+      own,
+    ]);
+  });
+
+  it("are opened by owner_items only on a two-way kind, which alone answers it", async () => {
+    choose(true);
+    server.kindDirections["entry"] = "in";
+    const { body } = await call("GET", "/plugins/test/connector/mapping");
+    const kinds = body["kinds"] as Record<string, Record<string, unknown>>;
+    expect(kinds["entry"]).not.toHaveProperty("owner_items");
+    expect(await found("r1")).toEqual([]);
+    server.kindDirections["entry"] = "both";
+    expect(await found("r1")).toEqual([mine]);
+  });
+
+  it("never take in an item another connector holds, by its source, a claim or what it keeps", async () => {
+    choose(true);
+    const kept = server.insert(undefined, { ref: "r3" }, type, "kept").id;
+    const claimed = server.insert(undefined, { ref: "r4" }, type, "claimed").id;
+    expect(await found("r3", "r4")).toEqual([kept, claimed].sort());
+    server.states.set("kept", {});
+    server.connectorSources.add("claimed");
+    expect(await found("r1", "r3", "r4")).toEqual([mine]);
+  });
+
+  it("withhold the edges from the owner's item on the stream and the edge doors until the choice is on", async () => {
+    server.grants = { edge_permissions: { "test.blocks": "read" } };
+    server.drawEdge(mine, own, "test.blocks");
+    server.drawEdge(own, mine, "test.blocks");
+    const listed = async (): Promise<string[]> =>
+      (
+        (await call("GET", "/edges?edge_type=test.blocks")).body["data"] as {
+          from_id: string;
+        }[]
+      )
+        .map((edge) => edge.from_id)
+        .sort();
+    expect(await listed()).toEqual([own]);
+    expect(await streamedFrom()).toEqual([own]);
+    choose(true);
+    expect(await listed()).toEqual([mine, own].sort());
+    expect(await streamedFrom()).toEqual([mine, own].sort());
+  });
+});

@@ -97,9 +97,9 @@ export type Event =
       id: number;
       event: string;
       edge: EdgeRow;
-      /** The edge source's type when announced, which a purge has taken by read
-       *  time. */
-      source_type: string | undefined;
+      /** The edge source's type and source when announced, which a purge has
+       *  taken by read time. */
+      from: { type: string; source: string } | undefined;
       purged_with?: string;
     };
 
@@ -479,6 +479,11 @@ export class ScriptedServer {
   /** Answers the owner's items of a mapped type whatever `owner_items` says, as
    *  Marfa does to a run that read the mapping before the owner turned it on. */
   ownerItemsAnswered = false;
+  /** Each kind's direction as its plugin declares it, two-way where unset. */
+  kindDirections: Record<string, "in" | "out" | "both"> = {};
+  /** Sources another connector holds, besides those keeping a state document
+   *  or an agreement here (`plugins/reach-owner-source`). */
+  readonly connectorSources = new Set<string>();
   readonly formerTargets = new Map<string, Set<string>>();
   private readonly savedTargets = new Map<string, string>();
   mappingReads = 0;
@@ -1204,9 +1209,9 @@ export class ScriptedServer {
       id: this.log.length + 1,
       event,
       edge: { ...edge },
-      source_type: [...this.rows, ...(taken === undefined ? [] : [taken])].find(
-        (row) => row.id === edge.from_id,
-      )?.type,
+      from: [...this.rows, ...(taken === undefined ? [] : [taken])]
+        .filter((row) => row.id === edge.from_id)
+        .map(({ type, source }) => ({ type, source }))[0],
       ...(purgedWith !== undefined && { purged_with: purgedWith }),
     });
   }
@@ -1687,10 +1692,10 @@ export class ScriptedServer {
       if (method === "GET" && parts.length === 4) {
         this.mappingReads += 1;
         this.saveMapping();
-        send(200, {
-          ...structuredClone(this.mapping),
-          rewrites: this.pendingRewrites(),
-        });
+        const answered = structuredClone(this.mapping);
+        for (const [name, kind] of Object.entries(answered.kinds))
+          if (!this.twoWay(name)) delete kind.owner_items;
+        send(200, { ...answered, rewrites: this.pendingRewrites() });
         return;
       }
       if (method === "POST" && parts[4] === "rewrite" && parts[5] === "done") {
@@ -2744,8 +2749,9 @@ export class ScriptedServer {
         if (
           !edges ||
           !this.readsEdgeType(event.edge.edge_type) ||
-          event.source_type === undefined ||
-          this.permission(event.source_type) === "none"
+          event.from === undefined ||
+          this.permission(event.from.type) === "none" ||
+          this.hidden(event.from)
         ) {
           continue;
         }
@@ -2953,11 +2959,13 @@ export class ScriptedServer {
             );
     const include = (input["include"] ?? []) as string[];
     return {
-      data: rows.map((row) =>
-        include.includes("edges")
-          ? { ...this.wire(row), edges: this.hydrated(row.id) }
-          : this.wire(row),
-      ),
+      data: rows
+        .filter((row) => !this.hidden(row))
+        .map((row) =>
+          include.includes("edges")
+            ? { ...this.wire(row), edges: this.hydrated(row.id) }
+            : this.wire(row),
+        ),
       tombstones:
         ids === undefined
           ? this.tombstonesOf(this.tombstoneKeys(type, input))
@@ -3313,23 +3321,43 @@ export class ScriptedServer {
   // A missing starting item supplies no type to refuse.
   private readsSourceOf(edge: EdgeRow): boolean {
     const source = this.rows.find((row) => row.id === edge.from_id);
-    return source === undefined || this.permission(source.type) !== "none";
+    return (
+      source === undefined ||
+      (this.permission(source.type) !== "none" && !this.hidden(source))
+    );
   }
 
   // On a type only the mapping opens, another source's row is the key's only
-  // as an owner's item a kind's `owner_items` opens (`plugins/reach-owner-read`).
+  // as an owner's item a two-way kind's `owner_items` opens on its current
+  // target (`plugins/reach-owner-read`, `plugins/reach-former-read`).
   private hidden(row: { type: string; source: string }): boolean {
-    if (row.source === this.keySource || this.ownerItemsAnswered) return false;
+    if (row.source === this.keySource) return false;
     const granted = resolve(
       this.grants.type_permissions ?? this.minted.type_permissions,
       row.type,
     );
     if (granted === "read" || granted === "write") return false;
-    const mapped = Object.values(this.mapping.kinds).filter(
-      (kind) => kind.enabled !== false && kind.target_type === row.type,
+    const mapped = Object.entries(this.mapping.kinds).filter(
+      ([, kind]) => kind.enabled !== false && kind.target_type === row.type,
     );
+    if (mapped.length === 0) return this.formerlyMapped(row.type);
+    const opened =
+      this.ownerItemsAnswered ||
+      mapped.some(
+        ([name, kind]) => kind.owner_items === true && this.twoWay(name),
+      );
+    return !opened || this.heldByConnector(row.source);
+  }
+
+  private twoWay(kind: string): boolean {
+    return (this.kindDirections[kind] ?? "both") === "both";
+  }
+
+  private heldByConnector(source: string): boolean {
     return (
-      mapped.length > 0 && !mapped.some((kind) => kind.owner_items === true)
+      this.connectorSources.has(source) ||
+      this.states.has(source) ||
+      this.agreementsBySource.has(source)
     );
   }
 
