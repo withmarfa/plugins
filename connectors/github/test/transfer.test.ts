@@ -544,6 +544,10 @@ describe("a transferred issue whose transfer record is late", () => {
       const commentId = row(said.node).id;
 
       const moved = github.transfer(moving, target, { late: true, showing });
+      // The new issue answers before its comments are copied.
+      expect(github.comments.filter((one) => one.issue === moved.node)).toEqual(
+        [],
+      );
       await once();
 
       expect(rowsOf("github.issue")).toHaveLength(1);
