@@ -1,6 +1,6 @@
 import type { Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
-import { readHolds, type KeptHolds } from "./holds.js";
+import { packedByType, readHolds, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
 import {
   readOutbound,
@@ -79,6 +79,8 @@ export interface Kept extends KeptHolds {
   // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
   tagChoices?: Record<string, ChoiceSeen>;
+  // As `OwnerLinks` packs them.
+  ownerLinks?: Record<string, string>;
 }
 
 const perRequest = 500;
@@ -155,6 +157,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
+  const ownerLinks = packedByType(kept["ownerLinks"]);
   const outboundRetryAt = retryDeadline(kept["outboundRetryAt"]);
   const ownKeys = keyList(kept["ownKeys"]);
   const purges = Array.isArray(kept["purges"])
@@ -212,6 +215,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(tagChoices !== undefined && { tagChoices }),
+    ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
@@ -320,6 +324,7 @@ export class Store {
       }),
       ...(kept.gathered !== undefined && { gathered: kept.gathered }),
       ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
+      ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
       ...(kept.releasing !== undefined && { releasing: kept.releasing }),
       ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     };

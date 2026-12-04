@@ -35,6 +35,7 @@ import {
   type Tombstone,
 } from "./marfa.js";
 import { fits, type Store } from "./store.js";
+import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant } from "./values.js";
 
@@ -132,6 +133,22 @@ export interface Spec {
   readonly statusField?: string;
   readonly outboundStatusField?: string;
   readonly statusWords?: ReadonlySet<string>;
+  // Only for a kind mapped onto another type, where the owner's items may sit.
+  readonly ownerItems?: {
+    readonly sync: boolean;
+    readonly servedAs: (id: string) => string | undefined;
+  };
+}
+
+// An item on the kind's target whose source no connector holds. A row of
+// another source on the kind's own type stays the connector's, as before any
+// mapping; one whose type was not read is taken as the owner's.
+export function ownersItem(kind: Spec, item: Item): boolean {
+  return (
+    kind.ownerItems !== undefined &&
+    item.source !== kind.source &&
+    kind.ownerItems.servedAs(item.id) !== kind.type
+  );
 }
 
 export function suspended(
@@ -152,6 +169,22 @@ export function forRow(
   archiving?: Archiving,
 ): Spec {
   if (kind.off !== undefined) return kind;
+  const owners = item !== undefined && ownersItem(kind, item);
+  if (owners && kind.ownerItems?.sync !== true)
+    return { ...kind, owned: false, twoWay: false };
+  const spec = forRowOf(kind, item, entry, archiving);
+  // The owner's values stand where nothing was agreed, as a person made them.
+  return owners && spec.firstAgreement === undefined
+    ? { ...spec, firstAgreement: "preserve" }
+    : spec;
+}
+
+function forRowOf(
+  kind: Spec,
+  item: Item | undefined,
+  entry: Entry | undefined,
+  archiving: Archiving | undefined,
+): Spec {
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
   const policy = kind.policy?.(item, entry, archiving);
@@ -352,6 +385,7 @@ export class Rows {
   held = 0;
   seeded = 0;
   remembered = 0;
+  ownersCopies = 0;
   revived = 0;
   private batch = batch();
   private readonly buried = new Map<string, Tombstone>();
@@ -383,6 +417,7 @@ export class Rows {
     private readonly hooks: Hooks,
     private readonly keyId: string,
     private readonly ownKeys: readonly string[],
+    private readonly ownerLinks?: OwnerLinks,
   ) {}
 
   private count(id: string, state: Counted): void {
@@ -613,6 +648,11 @@ export class Rows {
         // changes it after that.
         this.counts.skipped += 1;
         this.remembered += 1;
+        continue;
+      }
+      if (value !== undefined && this.ownerLinks?.has(this.kind.type, value)) {
+        this.counts.skipped += 1;
+        this.ownersCopies += 1;
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
@@ -1920,6 +1960,8 @@ export class Rows {
     const before = this.linkByRow.get(item.id);
     if (before !== undefined && before !== value) this.byLink.delete(before);
     if (value !== undefined) {
+      if (this.kind.ownerItems?.sync === true && ownersItem(this.kind, item))
+        this.ownerLinks?.add(this.kind.type, value);
       this.byLink.set(value, item.id);
       this.linkByRow.set(item.id, value);
     } else {

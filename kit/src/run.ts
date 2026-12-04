@@ -63,6 +63,7 @@ import {
   connectKey,
   Declined,
   LinkTaken,
+  ownersItem,
   Refused,
   Rows,
   Stopped,
@@ -72,6 +73,7 @@ import {
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
 import { Holds, type Settling } from "./holds.js";
+import { OwnerLinks, ownerLinksCap } from "./owner-links.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
 import {
@@ -363,6 +365,19 @@ export function specsOf<E extends SettingsDeclaration>(
           ),
           ...(unfit.size > 0 && { unfit }),
           ...(off !== undefined && { off, owned: false }),
+          ...(off === undefined &&
+            plan !== undefined &&
+            planned !== undefined &&
+            planned.target !== kind.type.id && {
+              ownerItems: {
+                // Carried back in full, or the owner's edits would be lost.
+                sync:
+                  twoWay &&
+                  kind.direction === "both" &&
+                  planned.mapped?.owner_items === true,
+                servedAs: (id: string) => plan.map.servedAs(id),
+              },
+            }),
           ...(mapped !== undefined && { fieldMap: mapped }),
           ...(off === undefined &&
             tagged(kind, planned?.mapped, plan?.version ?? 0)),
@@ -1803,9 +1818,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   const watching = [...specs.values()]
     .filter((spec) => spec.off === undefined)
     .map((spec) => spec.type);
-  const watched = watching.flatMap(
-    (type) => applied.plan?.map.reads(type) ?? [type],
-  );
+  // A kind whose owner's items newly sync is not followed, so its target is
+  // read whole once and the owner's items there are found.
+  const watched = [
+    ...watching.flatMap((type) => applied.plan?.map.reads(type) ?? [type]),
+    ...[...specs.values()]
+      .filter((spec) => spec.ownerItems?.sync === true)
+      .map((spec) => `${applied.plan?.map.out(spec.type) ?? spec.type}+owner`),
+  ];
   const raised = new Map<string, string>(applied.conditions);
   if (applied.plan !== undefined)
     applied.plan.map.raise = (key, message) => raised.set(key, message);
@@ -1895,6 +1915,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
+  const ownerLinks = new OwnerLinks(stored.ownerLinks);
   const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
     (kind) => kind.fields?.statusField() !== undefined,
   );
@@ -2277,6 +2298,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           hooks,
           setup.keyId,
           ownKeys,
+          ownerLinks,
         ),
       },
     ]),
@@ -2751,6 +2773,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       .filter(
         (row) =>
           row.type === type &&
+          (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
           (state === "any" || row.state === "active") &&
           (options?.includeUnlinked === true ||
             (spec.link === undefined ||
@@ -3047,6 +3070,10 @@ export async function runOnce<E extends SettingsDeclaration>(
   );
   let overflowed = stored.relinked?.overflowed === true;
   let overflowing = false;
+  const keptOwnerLinks = (): Pick<Kept, "ownerLinks"> => {
+    const kept = ownerLinks.kept();
+    return kept === undefined ? {} : { ownerLinks: kept };
+  };
   const envelope = (
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
@@ -3086,6 +3113,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(keptLanded !== undefined && { landed: keptLanded }),
     ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
     ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+    ...keptOwnerLinks(),
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),
@@ -5502,9 +5530,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (spec !== undefined && !forRow(spec, item).twoWay) {
           raised.set(
             `purge-pending:${item.id}`,
-            spec.off === undefined
-              ? `the purge of ${item.id} is retained while its kind has no write authority`
-              : `the purge of ${item.id} is retained while ${spec.off}`,
+            spec.off !== undefined
+              ? `the purge of ${item.id} is retained while ${spec.off}`
+              : ownersItem(spec, item)
+                ? `the purge of ${item.id}, one of the owner's items, is retained while the owner's items of its kind do not sync`
+                : `the purge of ${item.id} is retained while its kind has no write authority`,
           );
           continue;
         }
@@ -5620,6 +5650,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     raised.set(
       `unreachable-in:${scope}`,
       `${String(ids.size)} ${ids.size === 1 ? "change waits" : "changes wait"}: ${message}`,
+    );
+  }
+  const ownersCopies = all.reduce((sum, rows) => sum + rows.ownersCopies, 0);
+  if (ownersCopies > 0) {
+    raised.set(
+      "owner-items-copies",
+      `${String(ownersCopies)} ${ownersCopies === 1 ? "entry is the vendor's copy" : "entries are the vendor's copies"} of the owner's items that Marfa no longer gives this connector, purged or no longer synced, so ${ownersCopies === 1 ? "it is" : "they are"} not written`,
+    );
+  }
+  if (ownerLinks.given > 0) {
+    raised.set(
+      "owner-links-given-up",
+      `${String(ownerLinks.given)} of the oldest links of the owner's items were given up, since the state keeps at most ${String(ownerLinksCap)} of each type: the vendor's copies of those items may be written as this connector's rows`,
     );
   }
   const remembered = all.reduce((sum, rows) => sum + rows.remembered, 0);
@@ -5761,6 +5804,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           landedUnder: keptLandedUnder,
         }),
         ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+        ...keptOwnerLinks(),
         ...(keptPurges.length > 0 && { purges: keptPurges }),
         ...((relinked.size > 0 || overflowed) && {
           relinked: {

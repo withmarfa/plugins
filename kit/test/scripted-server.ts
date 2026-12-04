@@ -461,6 +461,7 @@ export class ScriptedServer {
         status_overrides?: Record<string, string>;
         tags?: "marfa" | "none" | { field: string };
         favorite?: boolean;
+        owner_items?: boolean;
         fields?: Record<
           string,
           { from: string } | { fixed: unknown } | { template: string }
@@ -475,6 +476,9 @@ export class ScriptedServer {
     }[];
   } = { version: 0, kinds: {}, rewrites: [] };
   kindTypes: Record<string, string> = {};
+  /** Answers the owner's items of a mapped type whatever `owner_items` says, as
+   *  Marfa does to a run that read the mapping before the owner turned it on. */
+  ownerItemsAnswered = false;
   readonly formerTargets = new Map<string, Set<string>>();
   private readonly savedTargets = new Map<string, string>();
   mappingReads = 0;
@@ -2320,7 +2324,11 @@ export class ScriptedServer {
         return;
       }
       const anchor = this.rows.find((candidate) => candidate.id === parts[1]);
-      if (anchor === undefined || this.permission(anchor.type) === "none") {
+      if (
+        anchor === undefined ||
+        this.hidden(anchor) ||
+        this.permission(anchor.type) === "none"
+      ) {
         refuse(404, "item_not_found");
         return;
       }
@@ -2393,7 +2401,8 @@ export class ScriptedServer {
     }
     const id = parts[1];
     if (parts[0] === "items" && id !== undefined) {
-      const row = this.rows.find((candidate) => candidate.id === id);
+      const found = this.rows.find((candidate) => candidate.id === id);
+      const row = found === undefined || this.hidden(found) ? undefined : found;
       if (method === "GET" && parts.length === 2) {
         if (
           row === undefined ||
@@ -2638,6 +2647,7 @@ export class ScriptedServer {
     const matches = this.rows.filter(
       (row) =>
         this.permission(row.type) !== "none" &&
+        !this.hidden(row) &&
         this.ofType(row, type) &&
         (query.get("source") === null || row.source === query.get("source")) &&
         (state === "any" || row.state === state) &&
@@ -2739,7 +2749,10 @@ export class ScriptedServer {
         ) {
           continue;
         }
-      } else if (!types.some((type) => this.ofType(event.item, type))) {
+      } else if (
+        !types.some((type) => this.ofType(event.item, type)) ||
+        this.hidden(event.item)
+      ) {
         continue;
       }
       if (this.stallAfter !== undefined && sent === this.stallAfter) return;
@@ -2974,7 +2987,10 @@ export class ScriptedServer {
   ): void {
     const id = parts[1] ?? "";
     const item = this.rows.find((row) => row.id === id);
-    const level = item === undefined ? "none" : this.permission(item.type);
+    const level =
+      item === undefined || this.hidden(item)
+        ? "none"
+        : this.permission(item.type);
     if (item === undefined || level === "none") {
       refuse(404, "item_not_found");
       return;
@@ -3300,6 +3316,23 @@ export class ScriptedServer {
     return source === undefined || this.permission(source.type) !== "none";
   }
 
+  // On a type only the mapping opens, another source's row is the key's only
+  // as an owner's item a kind's `owner_items` opens (`plugins/reach-owner-read`).
+  private hidden(row: { type: string; source: string }): boolean {
+    if (row.source === this.keySource || this.ownerItemsAnswered) return false;
+    const granted = resolve(
+      this.grants.type_permissions ?? this.minted.type_permissions,
+      row.type,
+    );
+    if (granted === "read" || granted === "write") return false;
+    const mapped = Object.values(this.mapping.kinds).filter(
+      (kind) => kind.enabled !== false && kind.target_type === row.type,
+    );
+    return (
+      mapped.length > 0 && !mapped.some((kind) => kind.owner_items === true)
+    );
+  }
+
   private permission(type: string): string {
     if (
       Object.values(this.mapping.kinds).some(
@@ -3318,6 +3351,7 @@ export class ScriptedServer {
   private agreementVisible(id: string): boolean {
     const row = this.rows.find((one) => one.id === id);
     if (!row) return false;
+    if (this.hidden(row)) return false;
     const grant = resolve(
       this.grants.type_permissions ?? this.minted.type_permissions,
       row.type,
@@ -3325,10 +3359,9 @@ export class ScriptedServer {
     return (
       grant === "read" ||
       grant === "write" ||
-      (row.source === this.source &&
-        Object.values(this.mapping.kinds).some(
-          (kind) => kind.enabled !== false && kind.target_type === row.type,
-        ))
+      Object.values(this.mapping.kinds).some(
+        (kind) => kind.enabled !== false && kind.target_type === row.type,
+      )
     );
   }
 
@@ -3495,6 +3528,7 @@ export class ScriptedServer {
     // (`keys-and-oauth/unreadable-as-missing`).
     if (
       row === undefined ||
+      this.hidden(row) ||
       row.state === "trashed" ||
       this.permission(row.type) === "none"
     ) {

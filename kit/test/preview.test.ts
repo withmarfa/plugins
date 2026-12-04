@@ -207,6 +207,11 @@ describe("a mapping preview", () => {
     const held = harness.server.rows.find((one) => one.id === row.id);
     if (held === undefined) throw new Error("the row is gone");
     held.source = "other";
+    // Marfa answers another source's item on the target only as the owner's.
+    harness.server.mapping.kinds["entry"] = {
+      ...harness.server.mapping.kinds["entry"],
+      owner_items: true,
+    };
     const preview = ask({ item_id: row.id });
     expect(await harness.once(vendor())).toBe(exitCode.stopped);
     expect(answered(preview.id).error).toContain("not one this connector");

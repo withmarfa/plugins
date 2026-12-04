@@ -121,7 +121,7 @@ export interface KeptHolds {
 
 const hashBytes = 8;
 
-function keyHash(type: string, key: string): string {
+export function keyHash(type: string, key: string): string {
   return createHash("sha256")
     .update(`${type}\n${key}`)
     .digest()
@@ -129,13 +129,13 @@ function keyHash(type: string, key: string): string {
     .toString("hex");
 }
 
-function packed(hashes: Iterable<string>): string {
+export function packed(hashes: Iterable<string>): string {
   return Buffer.concat(
     [...hashes].map((one) => Buffer.from(one, "hex")),
   ).toString("base64");
 }
 
-function unpacked(value: unknown): Set<string> | undefined {
+export function unpacked(value: unknown): Set<string> | undefined {
   if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     return undefined;
   const bytes = Buffer.from(value, "base64");
@@ -146,7 +146,9 @@ function unpacked(value: unknown): Set<string> | undefined {
   return hashes;
 }
 
-function packedByType(given: unknown): Record<string, string> | undefined {
+export function packedByType(
+  given: unknown,
+): Record<string, string> | undefined {
   if (typeof given !== "object" || given === null) return undefined;
   const byType: Record<string, string> = {};
   for (const [type, list] of Object.entries(given))
