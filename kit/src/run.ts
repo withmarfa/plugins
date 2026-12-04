@@ -2464,7 +2464,12 @@ export async function runOnce<E extends SettingsDeclaration>(
   const pendingOutbound: RunContext<E>["pendingOutbound"] = () =>
     [...outbound.values()]
       .filter((record) => record.rejected === undefined)
-      .map(publicIntent);
+      .map((record) => ({
+        ...publicIntent(record),
+        ...(suspendedOutbound.has(record.change.item.id) && {
+          suspended: true as const,
+        }),
+      }));
   const waitUntil: RunContext<E>["waitUntil"] = async (retryAt) => {
     check();
     const delay = new Unreachable("vendor rate limit", { retryAt });

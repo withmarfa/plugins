@@ -80,7 +80,7 @@ Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts nev
 
 ### `google.fetch` and `google.json`
 
-`fetch` checks the account first, once for each `Google`, as `ready` does, so a call from `onChange`, `remake` or `preflight` is never sent for another account than the one the connector keeps. It then sends the request with a bearer token. It accepts only `https` addresses on `googleapis.com` or a subdomain of it, so a link inside a response cannot send the token elsewhere. It does not follow redirects, and it times out. On a `401` it asks Marfa for a new access token once and sends the request once more.
+`fetch` checks the account first, once for each `Google`, as `ready` does, so a call from `onChange`, `remake` or `preflight` is never sent for another account than the one the connector keeps. It then sends the request with a bearer token. It accepts only `https` addresses on `googleapis.com` or a subdomain of it, so a link inside a response cannot send the token elsewhere. It does not follow redirects, and it times out. On a `401` it asks Marfa for a new access token once and sends the request once more. Marfa keeps handing out the token it holds while more than five minutes of its life remain, so when Google revokes a token early the retry can be refused too, for up to about an hour; signing in again replaces the stored grant and clears it.
 
 `json` calls `fetch` and returns the parsed body, or `undefined` for an empty one. For an error answer it throws a `GoogleError`.
 
