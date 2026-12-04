@@ -35,7 +35,6 @@ const flags = {
 
 export function readSchedule(argv: readonly string[]): Schedule {
   const given = flagsOf(argv);
-  // The flags, in the order given, name the one shape a schedule can take.
   const shape = given.map((flag) => flag.name).join(" ");
   const first = given[0]?.value;
   if (shape === "help") return { mode: "help" };
@@ -56,8 +55,6 @@ export function readSchedule(argv: readonly string[]): Schedule {
   );
 }
 
-/** What was given, or nothing the schedule can use when it does not parse
- *  as flags alone. */
 function flagsOf(
   argv: readonly string[],
 ): { name: string; value: string | undefined }[] {

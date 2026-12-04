@@ -40,7 +40,6 @@ function needs(scopes: string[]) {
   return { plugin: source, source, scopes, types: [rowType] };
 }
 
-/** Rows of the connector's own source, by `source_id`. */
 function own(...sourceIds: string[]) {
   return sourceIds.map((sourceId) => ({ source, source_id: sourceId }));
 }
@@ -53,7 +52,6 @@ function run(token: string, state = new Map<string, unknown>()) {
   return seen;
 }
 
-/** What `onChange`, `remake` or `preflight` is handed. */
 function watch(token: string, state = new Map<string, unknown>()) {
   return captured(
     { ...clientSettings, google_refresh_token: token },
@@ -69,8 +67,6 @@ async function thrown(promise: Promise<unknown>): Promise<unknown> {
   );
 }
 
-/** What a failed call threw, as Google's error: a grant or client Google
- *  refuses is thrown as a `SettingsRefused` caused by it. */
 async function failure(promise: Promise<unknown>): Promise<GoogleError> {
   const error = await thrown(promise);
   if (error instanceof SettingsRefused && error.cause instanceof GoogleError) {
@@ -80,7 +76,6 @@ async function failure(promise: Promise<unknown>): Promise<GoogleError> {
   return error;
 }
 
-/** What a failed call threw where only the owner can mend it. */
 async function refusal(promise: Promise<unknown>): Promise<SettingsRefused> {
   const error = await thrown(promise);
   if (!(error instanceof SettingsRefused)) {
@@ -89,7 +84,6 @@ async function refusal(promise: Promise<unknown>): Promise<SettingsRefused> {
   return error;
 }
 
-/** Everything a person could read after a run. */
 function everything(seen: ReturnType<typeof run>, ...errors: Error[]): string {
   return [
     ...seen.lines,
@@ -224,7 +218,6 @@ describe("a grant Google no longer accepts", () => {
     expect(text).toContain("`marfa plugins sign-in google-test`");
     expect(stub.token).toHaveLength(1);
 
-    // Under --every, each later run fails fast with the same condition.
     for (let again = 0; again < 3; again += 1) {
       const later = run(token);
       const handle = connectGoogle(later.context, needs([A]), options());
@@ -238,7 +231,6 @@ describe("a grant Google no longer accepts", () => {
     expect(stub.api).toHaveLength(0);
     expect(stub.userinfo).toHaveLength(0);
 
-    // Restarted with a new refresh token, it signs in again.
     stub.onToken = () => undefined;
     await connectGoogle(
       run(freshToken()).context,
@@ -349,7 +341,6 @@ describe("a grant Google no longer accepts", () => {
     expect(error.kind).toBe("passing");
 
     expect(seen.conditions.size).toBe(0);
-    // None of them ended the grant: the next call asks again.
     stub.onToken = () => undefined;
     await google.ready();
     expect(stub.token).toHaveLength(5);
@@ -409,7 +400,6 @@ describe("a refresh that answers more than an access token", () => {
     await google.ready();
     expect(stub.token[1]?.form.get("refresh_token")).toBe(issued);
 
-    // The next run raises it again, since the process still holds it.
     const later = run(original);
     await connectGoogle(later.context, needs([A]), options()).ready();
     expect(later.conditions.has("google:refresh-token-changed")).toBe(true);

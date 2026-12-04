@@ -4,26 +4,23 @@ import { describe } from "./run.js";
 import { Stopped } from "./rows.js";
 import type { Clock } from "./runtime.js";
 
-/** How the instance's window, which each answer names and which may be any
- *  length, sets the rest. A renewal is asked a third of it apart, measured
- *  from the start of one ask to the start of the next, and each is given a
- *  twelfth of it to answer. A run is trusted for five sixths of it from the
- *  last ask that landed, and its signal aborts then. Every call the run
- *  makes to Marfa, its report apart, is ended by that signal, and a call to
- *  the vendor that is handed it is too, so nothing is waited on past the
- *  trust; a request already received may still land, inside the sixth of
- *  the window left before the hold lapses. One renewal that times out
- *  leaves the next asked at two thirds of the window, well inside the trust;
- *  two in a row are what fence a run. */
+// The instance's window, which each answer names and which may be any length,
+// sets the rest. A renewal is asked a third of it apart, start to start, and
+// each is given a twelfth of it to answer. A run is trusted for five sixths of
+// it from the last ask that landed, and its signal aborts then; every call the
+// run makes to Marfa, its report apart, and every vendor call handed the signal
+// is ended by it. A request already received may still land inside the sixth
+// left before the hold lapses. One renewal that times out leaves the next asked
+// at two thirds of the window, well inside the trust; two in a row fence a run.
 const renewalShare = 3;
 const timeoutShare = 12;
 const trustShare = 5 / 6;
 
-/** The server's default window, assumed until an answer names the real one. */
+// The server's default window, assumed until an answer names the real one.
 const defaultTtlMs = 180_000;
 
-/** What a failed renewal says about the connector itself, which no run
- *  mends: its key or registration is gone, or its address cannot be used. */
+// What a failed renewal says about the connector itself, which no run mends:
+// its key or registration is gone, or its address cannot be used.
 export type Ended = "key" | "registration" | "address";
 
 const unrenewed = "the hold went unrenewed too long, so this run stops";
@@ -63,8 +60,8 @@ export class Hold {
     return { held: true };
   }
 
-  /** Time since the last renewal landed, not a count of failures, decides
-   *  when to stop. */
+  // Time since the last renewal landed, not a count of failures, decides when
+  // to stop.
   async renew(): Promise<Ended | undefined> {
     if (!this.holding || this.fence.signal.aborted) return undefined;
     const asked = this.clock.now().getTime();
@@ -96,7 +93,6 @@ export class Hold {
     return undefined;
   }
 
-  /** Marfa, where the run was fenced because renewals went unanswered. */
   get fencedBy(): "marfa" | undefined {
     return this.fencedFor === unrenewed && this.failedBecause === "marfa"
       ? "marfa"
@@ -142,7 +138,6 @@ export class Hold {
     return this.fence.signal.aborted;
   }
 
-  /** Lets go of the timer, for a hold that cannot be released. */
   abandon(): void {
     clearTimeout(this.lapse);
     this.holding = false;

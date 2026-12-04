@@ -1,8 +1,3 @@
-/**
- * Pictures made in memory for the thumbnail tests, with the same codecs the
- * kit decodes with and, for WebP, the encoder that ships beside its decoder.
- * Nothing here is read from the disk but that encoder's WebAssembly.
- */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { GifWriter } from "omggif";
@@ -13,11 +8,9 @@ import { thumbnailFetcher } from "../src/thumbnails.js";
 export interface Raw {
   readonly width: number;
   readonly height: number;
-  /** 8-bit RGBA, row by row. */
   readonly data: Uint8Array;
 }
 
-/** A smooth picture with structure: a diagonal gradient, a square and stripes. */
 export function scene(width: number, height: number): Raw {
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
@@ -37,7 +30,6 @@ export function scene(width: number, height: number): Raw {
   return { width, height, data };
 }
 
-/** Random noise, which compresses as badly as a picture can. */
 export function noise(width: number, height: number, seed = 1): Raw {
   const data = new Uint8Array(width * height * 4);
   let state = seed >>> 0 || 1;
@@ -52,7 +44,6 @@ export function noise(width: number, height: number, seed = 1): Raw {
   return { width, height, data };
 }
 
-/** A picture of one colour, left and right halves of two. */
 export function halves(
   width: number,
   height: number,
@@ -76,10 +67,6 @@ export function png(raw: Raw): Uint8Array {
   return encodePng({ ...raw, depth: 8, channels: 4 });
 }
 
-/**
- * A GIF whose frames are each one palette entry over the whole screen, with
- * `transparent` the entry that shows nothing, if any.
- */
 export function gif(
   width: number,
   height: number,
@@ -112,7 +99,6 @@ const require = createRequire(import.meta.url);
 let encoder:
   Promise<(raw: Raw, lossless: boolean) => Promise<Uint8Array>> | undefined;
 
-/** A WebP, lossy at quality 80 or lossless. */
 export function webp(raw: Raw, lossless = false): Promise<Uint8Array> {
   encoder ??= (async () => {
     const module = (await import(
@@ -148,7 +134,6 @@ export function webp(raw: Raw, lossless = false): Promise<Uint8Array> {
   return encoder.then((encode) => encode(raw, lossless));
 }
 
-/** A JPEG with an Exif block that carries `orientation`, as a camera writes it. */
 export function withOrientation(
   bytes: Uint8Array,
   orientation: number,
@@ -197,15 +182,12 @@ export function withOrientation(
 
 export interface Made {
   readonly mime_type: string;
-  /** The bytes the data URI carries. */
   readonly bytes: Uint8Array;
   readonly width: number;
   readonly height: number;
   readonly data: Uint8Array;
 }
 
-/** What a thumbnail's data URI holds, decoded, and a check that it is one
- *  Marfa takes: its prefix, canonical base64 and the format's signature. */
 export function open(uri: string): Made {
   const prefix = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(uri);
   if (prefix?.[1] === undefined)
@@ -241,7 +223,6 @@ export function open(uri: string): Made {
   };
 }
 
-/** The pixel at (x, y) of a made thumbnail. */
 export function pixel(
   made: Made,
   x: number,
@@ -256,8 +237,6 @@ export function pixel(
   ];
 }
 
-/** A thumbnail made from `address`, as a connector's thumbnail pass makes it,
- *  so it carries that address. */
 export async function thumbnailFrom(address: string): Promise<string> {
   const made = await thumbnailFetcher(() =>
     Promise.resolve({

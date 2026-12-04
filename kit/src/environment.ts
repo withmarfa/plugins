@@ -11,23 +11,21 @@ export class ConfigurationError extends Error {
   override name = "ConfigurationError";
 }
 
-/** Marks a `SettingsRefused` so the kit finds one a connector's own copy of
- *  this package made, which `instanceof` would not. */
+// Marks a `SettingsRefused` so the kit finds one a connector's own copy of this
+// package made, which `instanceof` would not.
 const refusedMark = Symbol.for("@withmarfa/connector/settings-refused");
 
 /**
- * What a run throws when the settings it was given cannot work and only the
- * owner can mend them, such as a token its service ended: the run fails with
- * the message, the process exits 4, and the connector waits for the settings
- * to change instead of trying again. The message says what to do and holds no
- * secret.
+ * What a run throws when the settings cannot work and only the owner can mend
+ * them, such as a token its service ended: the run fails with the message, the
+ * process exits 4, and the connector waits for the settings to change. The
+ * message says what to do and holds no secret.
  */
 export class SettingsRefused extends Error {
   override name = "SettingsRefused";
   readonly [refusedMark] = true;
 }
 
-/** Whether `error`, or an error it was caused by, is a `SettingsRefused`. */
 export function settingsRefused(error: unknown): boolean {
   for (
     let at: unknown = error, depth = 0;
@@ -39,8 +37,6 @@ export function settingsRefused(error: unknown): boolean {
   return false;
 }
 
-/** What the kit reads from the environment: Marfa's address and the
- *  connector's key. Every other setting comes from Marfa. */
 export interface Environment {
   url: string;
   key: string;
@@ -48,8 +44,8 @@ export interface Environment {
 
 const reservedSourcePrefixes = ["oauth:", "restored:", "connector:"];
 
-/** Shorter than this, a secret cannot be redacted without the redaction
- *  showing where each character falls in ordinary text. */
+// Shorter than this, a secret cannot be redacted without the redaction showing
+// where each character falls in ordinary text.
 export const shortestSecret = 8;
 
 function isServerUrl(value: string): boolean {
@@ -103,7 +99,6 @@ function fitsText(text: string, longest: number): boolean {
   return text.trim() !== "" && text.length <= longest;
 }
 
-/** A setting's or a kind's name as the contract writes it. */
 const snakeCase = /^[a-z][a-z0-9_]*$/;
 
 const settingKinds: readonly string[] = ["text", "number", "boolean", "choice"];
@@ -128,8 +123,6 @@ function fits(setting: Setting): boolean {
   }
 }
 
-/** What stops the settings a connector declares from being the plugin's
- *  manifest: each is a refusal `POST /plugins` would make, found here first. */
 function settingProblems(settings: readonly Setting[]): string[] {
   const problems: string[] = [];
   const named = settings.map((setting) => setting.name);
@@ -210,8 +203,6 @@ function settingProblems(settings: readonly Setting[]): string[] {
   return problems;
 }
 
-/** What stops a sign-in from being the manifest's: each is a refusal
- *  `POST /plugins` would make, found here first. */
 function signInProblems(
   signIn: SignIn,
   settings: readonly Setting[],
@@ -243,8 +234,8 @@ function signInProblems(
   return problems;
 }
 
-/** The 200, 2000 and 200 limits are the server's bounds on a registration and
- *  a source. */
+// The 200, 2000 and 200 limits are the server's bounds on a registration and a
+// source.
 export function checkDefinition<E extends SettingsDeclaration>(
   connector: Connector<E>,
 ): void {

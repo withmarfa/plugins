@@ -4,7 +4,6 @@ import { frames } from "./sse.js";
 
 export interface Frame {
   readonly item: Item;
-  /** The log's event; a resync's rows carry none. */
   readonly event?: string;
 }
 
@@ -13,13 +12,9 @@ export interface Seen {
   readonly purged: boolean;
 }
 
-/** An edge the log showed changed in place, as it stands now: a move keeps
- *  the edge's id and names only the ends it reached. */
 export interface Updated {
   readonly edgeType: string;
-  /** The connector's end. */
   readonly row: string;
-  /** The other end. */
   readonly other: string;
   readonly at: string;
 }
@@ -28,7 +23,6 @@ export interface LogRead {
   readonly rows: Map<string, Seen>;
   readonly connected: Map<string, string>;
   readonly updated: Updated[];
-  /** The rows whose tags the log showed written, by id, with their type. */
   readonly tagged: Map<string, string>;
   readonly cursor: string | undefined;
   readonly resync: boolean;
@@ -75,7 +69,6 @@ function furthest(...cursors: (string | undefined)[]): string | undefined {
   return best;
 }
 
-/** The stream's live marker position covers frames never sent. */
 export class Watch {
   private readonly types: ReadonlySet<string>;
 
@@ -84,8 +77,6 @@ export class Watch {
     types: readonly string[],
     private readonly cursor: string | undefined,
     private readonly signal: AbortSignal,
-    /** For each edge type the connector writes, the end of its edges that is
-     *  the connector's row. */
     private readonly connections: ReadonlyMap<
       string,
       "from" | "to"
@@ -95,7 +86,6 @@ export class Watch {
   }
 
   async read(): Promise<LogRead> {
-    // With every kind off there is nothing to follow, and the cursor stays.
     if (this.types.size === 0) {
       return {
         rows: new Map(),

@@ -63,7 +63,6 @@ const widened = () => ({
 const run = (definition = connection, includeExtra = false) =>
   start(reader(definition, includeExtra), harness.runtime(["--once"]));
 
-/** The registrations of an edge type, which the kit never sends. */
 const registered = (): number =>
   harness.server.requests.filter(
     (request) => request.method !== "GET" && request.path === "/edge-types",

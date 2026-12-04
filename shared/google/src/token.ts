@@ -3,20 +3,15 @@ import { brief, classify, GoogleError, retryAfter } from "./errors.js";
 import type { Settings } from "./endpoints.js";
 import { clientCondition, reconnectCondition } from "./conditions.js";
 
-/** The most of an answer read, so a broken peer cannot fill memory. */
+// So a broken peer cannot fill memory.
 export const largest = 16 * 1024 * 1024;
 
-/** What Google's token endpoint answered to a good request. */
 export interface Tokens {
   readonly accessToken: string;
   readonly expiresInMs: number;
-  /** Every scope the grant holds, or `undefined` where Google said none. */
   readonly scope: ReadonlySet<string> | undefined;
-  /** The account's `sub`, from the `id_token`, where one came. */
   readonly sub: string | undefined;
-  /** A refresh token Google issued with this answer. */
   readonly refreshToken: string | undefined;
-  /** When time-based access ends, as milliseconds. */
   readonly endsAt: number | undefined;
 }
 
@@ -48,8 +43,8 @@ export async function readText(
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** The `sub` in an `id_token`. The token came straight from Google's token
- *  endpoint over TLS, so its signature is not checked. */
+// The token came straight from Google's token endpoint over TLS, so its
+// signature is not checked.
 export function subOf(idToken: string): string | undefined {
   const parts = idToken.split(".");
   if (parts.length !== 3) return undefined;
@@ -67,8 +62,6 @@ export function subOf(idToken: string): string | undefined {
   }
 }
 
-/** Sends `fetch` with the caller's signal and the time limit, and turns a
- *  call that failed or took too long into a passing failure. */
 export async function send(
   settings: Settings,
   signal: AbortSignal,
@@ -100,11 +93,8 @@ export async function send(
   }
 }
 
-/**
- * Asks Google's token endpoint for tokens. Every token in the answer goes
- * through `secret` before anything else, and no body is ever put in an
- * error: Google's `error` code and description are.
- */
+// Every token in the answer goes through `secret` first, and no body is put in
+// an error.
 export async function requestTokens(
   settings: Settings,
   signal: AbortSignal,
@@ -220,7 +210,7 @@ export async function requestTokens(
   const endsIn = field("refresh_token_expires_in");
   return {
     accessToken,
-    // Google always sends it; short if it did not, so the token is refreshed soon.
+    // Google always sends it; short if not, so the token is refreshed soon.
     expiresInMs:
       typeof expires === "number" && expires > 0 ? expires * 1000 : 300_000,
     scope:

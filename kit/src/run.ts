@@ -144,7 +144,6 @@ import {
 
 export interface RunSetup<E extends SettingsDeclaration> {
   connector: Connector<E>;
-  /** The settings, as Marfa held them at the start of the run. */
   values: SettingValues<E>;
   marfa: Marfa;
   connectorId: string;
@@ -155,22 +154,13 @@ export interface RunSetup<E extends SettingsDeclaration> {
   clock: Clock;
   signal: AbortSignal;
   fenced?: () => boolean;
-  /** Whether the process was told to stop, which leaves a run unreported. */
   stopping?: () => boolean;
-  /** The fields the server's types lack and the key may not add, which
-   *  every run writes without. */
   narrowed?: Narrowed | undefined;
-  /** The plugin whose connector this is, whose mapping the run reads. */
   plugin?: string;
-  /** What every run of the process shares of the mapping. */
   mapped?: Mapped;
-  /** The run request this run read at its start, which its report names. */
   requested?: string | undefined;
 }
 
-/** What the runs of one process share of the owner's mapping: the version
- *  the read-only types were last registered at, and the plan the last run
- *  applied, which the look between runs follows. */
 export interface Mapped {
   version: number | undefined;
   plan: Plan | undefined;
@@ -180,14 +170,10 @@ export type Trigger = "schedule" | "look";
 
 export interface RunResult {
   readonly succeeded: boolean;
-  /** Whose failure ended a run that did not succeed. */
   readonly cause: Cause | undefined;
-  /** What a refusal that failed the run asked to wait, where it did. */
   readonly retryAfterMs: number | undefined;
   readonly cursor: string | undefined;
   readonly settled: boolean;
-  /** What failed a run reported as failed: absent for one that succeeded,
-   *  was stopped or never started. */
   readonly failure?: unknown;
 }
 
@@ -197,10 +183,10 @@ const wholeAbove = 200;
 
 const marksPerRequest = 200;
 
-/** At about a hundred bytes each, a small part of the state's cap. */
+// About 100 bytes each, a small part of the state's cap.
 const relinkedCap = 1000;
 
-/** Events that move a row between states and change none of its fields. */
+// Events that move a row between states and change none of its fields.
 const quiet = new Set([
   "item.trashed",
   "item.restored",
@@ -234,19 +220,13 @@ function tally(
 
 const moreNote = 80;
 
-/** The longest a single condition may be, so one never crowds out the rest. */
+// So one condition never crowds out the rest.
 const conditionCap = 500;
 
-/** The condition key, before the scope's name, of a retry journal with no
- *  room for that scope's refusal. */
 const journalFull = "retry-journal-full:";
 
-/** The most conditions kept in the source's explicit problem snapshot. */
 const keptConditions = 200;
 
-/** The standing conditions as the summary names them: each message once,
- *  without its closing full stop, with the keys of every condition that
- *  says it. */
 function grouped(standing: ReadonlyMap<string, string>): Map<string, string[]> {
   const lines = new Map<string, string[]>();
   for (const [key, message] of standing) {
@@ -262,7 +242,6 @@ function line(text: string, keys: readonly string[]): string {
   return keys.length > 1 ? `${text} (${String(keys.length)} conditions)` : text;
 }
 
-/** The conditions that fit in a report beside counts of this length. */
 function fitting(
   counts: string,
   standing: ReadonlyMap<string, string>,
@@ -293,7 +272,6 @@ function summarize(
   return summary;
 }
 
-/** What a change sends, so the one a vendor refused is not sent again. */
 function sending(change: Change): string {
   const ids = (items: readonly Item[]): string[] =>
     items.map((item) => item.id).sort();
@@ -301,7 +279,6 @@ function sending(change: Change): string {
     kind: change.kind,
     state: change.item.state,
     was: change.was,
-    // A field the row does not hold is named alone, apart from any value.
     values: [...change.changed].sort().map((field) => {
       const value = change.item.properties[field];
       return value === undefined || value === null ? [field] : [field, value];
@@ -315,10 +292,8 @@ function sending(change: Change): string {
   });
 }
 
-/** How long a refused purge waits before it is asked again. */
 const purgeAgainMs = 24 * 3_600_000;
 
-/** The types whose changes go back to the vendor for the settings. */
 export function carriedTypes<E extends SettingsDeclaration>(
   connector: Connector<E>,
   env: SettingValues<E>,
@@ -411,8 +386,6 @@ export function specsOf<E extends SettingsDeclaration>(
   );
 }
 
-/** The kind's tag choice, where it carries any, as first seen at `since`:
- *  a run puts in when runs first saw it once it has read its state. */
 function tagged(
   kind: Kind,
   mapped: unknown,
@@ -473,11 +446,9 @@ export function observe(
         state = agreedState(item.state);
         stateBy = undefined;
       } else if (state !== "trashed" && item.state !== state) {
-        // A person moved it before it was offered: theirs to carry.
         stateBy = undefined;
       }
     }
-    // A person moved it: whatever state follows is theirs.
     if (stateBy === "vendor" && item.state !== state && after) {
       stateBy = undefined;
     }
@@ -520,7 +491,8 @@ function sumOf(counts: readonly Counts[]): Counts {
   return total;
 }
 
-/** JSON is the durable contract: reject values JSON.stringify would silently lose. */
+// JSON is the durable contract: reject values JSON.stringify would silently
+// lose.
 function jsonValue(value: unknown, seen = new Set<object>()): unknown {
   if (value === null || typeof value === "string" || typeof value === "boolean")
     return value;
@@ -551,15 +523,11 @@ function jsonValue(value: unknown, seen = new Set<object>()): unknown {
   }
 }
 
-/** What a run takes from the owner's mapping before it reads or writes. */
 interface Applied {
   readonly plan: Plan | undefined;
-  /** The mapping applied, kept for a run whose read of it fails. */
   readonly mapping: Mapping | undefined;
   readonly conditions: ReadonlyMap<string, string>;
-  /** Why the run cannot start, where the mapping could not be had. */
   readonly failure: unknown;
-  /** The former types a rewrite emptied, by each kind's own type. */
   readonly emptied?: ReadonlyMap<string, ReadonlySet<string>> | undefined;
 }
 
@@ -575,16 +543,12 @@ interface Landing {
   readonly faults: ReadonlyMap<string, string>;
 }
 
-/** The row's properties once the move lands it. */
 function landedOn(row: Item, landing: Landing): Record<string, unknown> {
   const properties: Record<string, unknown> = { ...row.properties };
   for (const field of landing.clear) Reflect.deleteProperty(properties, field);
   return { ...properties, ...landing.properties };
 }
 
-/** What a rewrite sends to move a row to the kind's target: the kind's own
- *  fields, from the row or from `own` where it is on another type, as the
- *  mapping lands them, and the row's fields to clear. */
 function movedProperties(
   planned: KindPlan,
   row: Item,
@@ -669,8 +633,7 @@ function permitsStatus(kind: Spec, item: Item, field: string): boolean {
   return literal === null ? map.statusIdentity() : map.exactLiteral(literal);
 }
 
-/** Drops a status the current mapping does not allow the vendor to be sent.
- *  Exactness only narrows a field that was already going to be sent. */
+// Exactness only narrows a field that was already going to be sent.
 function authorisedStatus(
   kind: Spec,
   item: Item,
@@ -696,7 +659,6 @@ function authorisedStatus(
   });
 }
 
-/** Keep the other captured fields, and decide status from the physical row. */
 function replayedStatus(
   kind: Spec,
   change: Change,
@@ -734,9 +696,6 @@ function replayedStatus(
   return { ...change, item: { ...change.item, properties }, changed };
 }
 
-/** How the kit read a kind's rows on a type it mapped them onto before: the
- *  view of a row there, the kind's fields the view holds, and the view of
- *  the kind's own fields as that mapping lands them. */
 interface Former {
   readonly read: (
     properties: Readonly<Record<string, unknown>>,
@@ -748,9 +707,6 @@ interface Former {
   readonly fields?: FieldMap;
 }
 
-/** How the kit read the kind's rows on a type it landed them on before, by
- *  the mapping it wrote them there under, or nothing where it does not
- *  know that mapping. */
 async function formerReading<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   kept: Kept | undefined,
@@ -799,34 +755,18 @@ async function formerReading<E extends SettingsDeclaration>(
   };
 }
 
-/** A row's move back to the kind's own type: the kind's own fields it is
- *  moved with, and its agreement as the move leaves it. */
 interface Return {
   readonly own: Record<string, unknown>;
   readonly agreement: Agreement | undefined;
-  /** The fields no stored value of matches what the vendor last agreed. */
   readonly older: readonly string[];
-  /** The fields changed in Marfa and not yet carried. */
   readonly edited: ReadonlySet<string>;
 }
 
-/**
- * The kind's own fields a row is moved back with, so the move carries
- * nothing the vendor already holds and loses nothing made in Marfa. A field
- * the former type held is read as the row held it just before the move:
- * where it differs from what the vendor last agreed, it is a change made in
- * Marfa and not yet carried, so it is kept, the agreement keeps both its
- * sides and the watch carries it. Any other field takes the newest value
- * the row held on the kind's own type that lands as the vendor last agreed,
- * and both sides of the agreement take that value, so they hold the vendor's
- * own word and not the former mapping's reading of it; else the field takes
- * the value it held before the move where that is what the vendor agreed.
- * Where neither is, the row keeps its own value, the agreement forgets the
- * vendor's mark, and the vendor's value is taken when it next sends the
- * row. The vendor's side only ever keeps marks it held or the vendor's own
- * word for one, and a move that fails after its agreement was written is
- * judged the same way again, since a value stored as that word matches it.
- */
+// A row moved back to its own type keeps what a person changed in Marfa: a
+// former-type field differing from the last agreed value is kept, both sides,
+// for the watch to carry. Any other takes the newest own-type value that lands
+// as last agreed, else its pre-move value where agreed, else keeps its value
+// for the next read. A failed move is judged the same way again.
 function returning(
   row: Item,
   versions: readonly Readonly<Record<string, unknown>>[],
@@ -873,7 +813,8 @@ function returning(
     if (former?.carried.has(field) === true) fields.add(field);
   for (const field of fields) {
     if (field === statusField && former !== undefined) {
-      // Projected marks and former own versions cannot identify a collapsed word.
+      // Projected marks and former own versions cannot identify a collapsed
+      // word.
       const paired = agreement.paired;
       const original =
         paired?.sent !== undefined ? paired.sent : paired?.vendor;
@@ -951,17 +892,11 @@ function returning(
   };
 }
 
-/** What the rewrites a run carried out leave behind. */
 interface Rewritten {
-  /** The former types each kind's own type no longer has rows on. */
   readonly emptied: ReadonlyMap<string, ReadonlySet<string>>;
-  /** Why a rewrite cannot be carried out until Marfa lets the key reach a
-   *  type its kind's rows are on. */
   readonly unreached: string | undefined;
 }
 
-/** The types the kept state says each kind's rows were landed on besides
- *  its own, the last kept mapping's target among them. */
 function landedTypes<E extends SettingsDeclaration>(
   connector: RunSetup<E>["connector"],
   kept: Kept | undefined,
@@ -980,9 +915,6 @@ function landedTypes<E extends SettingsDeclaration>(
   return landed;
 }
 
-/** The types the kept state says each kind's rows were landed on, besides
- *  its own, with this run's targets added and those a rewrite emptied
- *  taken out. */
 function landedAfter<E extends SettingsDeclaration>(
   connector: RunSetup<E>["connector"],
   kept: Kept,
@@ -1001,8 +933,6 @@ function landedAfter<E extends SettingsDeclaration>(
   return Object.keys(landed).length > 0 ? landed : undefined;
 }
 
-/** For each kind's own type, the mapping under which its rows were last
- *  written on each type they are landed on, this run's target among them. */
 function landedUnderAfter<E extends SettingsDeclaration>(
   connector: RunSetup<E>["connector"],
   kept: Kept,
@@ -1033,24 +963,13 @@ function landedUnderAfter<E extends SettingsDeclaration>(
   return Object.keys(under).length > 0 ? under : undefined;
 }
 
-/**
- * Carries out each rewrite the owner asked for: every row a kind wrote, on
- * each type the request's `from` names for the kind, under the connector's
- * source and outside the bin, is moved to the kind's target, its fields the
- * target lacks cleared. A row on a type the kind was mapped onto before
- * holds that type's fields, so it is moved with the kind's own fields from
- * its newest version on the kind's own type, brought to what the vendor
- * last agreed and keeping each change made in Marfa and not yet carried
- * (`returning`), and one never there is left. Its agreement is written
- * before the move, which is one write at the version read, so a move that
- * fails leaves the row where it was for the next run. A request is cleared
- * only once each of its kinds is done; one a row refused, whose target is gone or that is turned off waits
- * for a later run, and a condition says why. So does one whose rows are on a
- * type another kind's rows may be on too: Marfa does not say which kind
- * wrote an item, so the kit moves none it cannot tell apart. A type the key
- * is refused listing keeps the request open and the run from starting,
- * since its rows can be neither moved nor written.
- */
+// Moves every row a kind wrote, on each type the request's `from` names, under
+// the connector's source and outside the bin, to the kind's target, clearing
+// fields the target lacks. The agreement is written first (one write at the
+// version read), so a failed move leaves the row for the next run. The request
+// clears only once every kind is done; a refused row, a gone target, a disabled
+// kind or a type another kind's rows may share waits, with a condition. A type
+// the key may not list keeps it open and stops the run starting.
 async function carryOutRewrites<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   plugin: string,
@@ -1063,7 +982,6 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   const landed = landedTypes(connector, kept);
   const emptied = new Map<string, Set<string>>();
   const unreachedAll: string[] = [];
-  /** The other kinds whose rows may be on a type, by what the kit knows. */
   const sharing = (type: string, own: string): string[] =>
     connector.types
       .filter(
@@ -1193,7 +1111,6 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
           landing: Landing;
           decision: "choice" | "fallback";
           choice: string | null | undefined;
-          /** An edit of the paired status made while this move was open. */
           statusEdited: boolean;
           receipt?: StatusReturn;
         }[] = [];
@@ -1277,11 +1194,10 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
                 return (typeof value === "string" ? value : null) === live;
               });
             if (!stored && back) {
-              // A former target can be readable only for this rewrite. Its
-              // agreement is then hidden until the retype commits. Only a
-              // lossless landing can precede that read. A key replacement
-              // can hide the retype itself; matching visible literals are
-              // not a status edit.
+              // A former target can be readable only for this rewrite, its
+              // agreement hidden until the retype commits, so only a lossless
+              // landing can precede that read. A key replacement can hide the
+              // retype itself; matching visible literals are not a status edit.
               const fallback =
                 (trace.origin === "move" || trace.origin === "connector") &&
                 live === trace.base &&
@@ -1632,11 +1548,9 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   };
 }
 
-/**
- * Whether the mapping's read says no installed plugin's connector holds this
- * key: `403` to a connector key, which only the plugin's own connector key
- * passes, or `404` to a key holding `connectors.manage`.
- */
+// `403` to a connector key (only the plugin's own connector key passes) or
+// `404` to a key holding `connectors.manage` means no installed plugin's
+// connector holds this key.
 export function noPluginHolds(error: unknown): boolean {
   return (
     error instanceof Refusal &&
@@ -1647,15 +1561,12 @@ export function noPluginHolds(error: unknown): boolean {
   );
 }
 
-/**
- * Reads the owner's mapping and works out what each kind does this run. Where
- * the read fails, the run applies the mapping the last run kept, and says
- * so; with none kept, or where Marfa says no plugin now holds a key that once
- * had a mapping, it does not start, since writing a kind's own type where the
- * owner chose another would be wrong. Registers
- * the read-only types again where the mapping's version or the types moved,
- * and carries out the rewrites the owner asked for.
- */
+// Reads the owner's mapping and works out what each kind does this run. If the
+// read fails the run applies the last kept mapping and says so; with none kept,
+// or where Marfa says no plugin now holds a key that once had a mapping, it
+// does not start, since writing a kind's own type where the owner chose another
+// would be wrong. Re-registers read-only types where the mapping's version or
+// the types moved, and carries out the rewrites.
 async function applyMapping<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
 ): Promise<Applied> {
@@ -1809,8 +1720,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     blocked?: "row-refused" | "connection-unresolved";
   }
   const scopes = new Map<string, Scope>();
-  // The condition keys of the full retry journal whose scope committed a
-  // checkpoint this run, which proves the journal had room for it.
   const roomProven = new Set<string>();
   const owners = new Map<string, Set<Scope | undefined>>();
   let activeScope: Scope | undefined;
@@ -2706,11 +2615,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return rows.upsert(entries);
   };
-  // A kind that holds its archives counts every one this run reports, a
-  // retry's included, among the rows a run for deliveries may archive. Only
-  // what writes no archive goes to `archive` at once: a key that run did not
-  // read, which it refuses, and a retry whose row is no longer active, which
-  // it settles in its scope.
+  // A kind that holds its archives counts every one this run reports, a retry's
+  // included, among the rows a run for deliveries may archive. Only what writes
+  // no archive goes to `archive` at once: a key that run did not read, which it
+  // refuses, or a retry whose row is no longer active, which it settles in its scope.
   const archiveRows = async (type: string, keys: readonly string[]) => {
     const { rows, spec } = lane(type);
     if (!holds.holdsArchives(type)) return rows.archive(keys);
@@ -3079,14 +2987,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
 
   let read: LogRead | undefined;
-  /** Rows with work kept for a later run, as the run began. */
   let waitingIds: string[] = [];
   let pushed = 0;
   let own = 0;
   let collected: Collected | undefined;
   const whole = trigger === "schedule";
-  // A failure reading deliveries is a condition, and the vendor is still read
-  // whole.
   const bookkeeping = async <T>(
     key: string,
     message: string,
@@ -3106,10 +3011,9 @@ export async function runOnce<E extends SettingsDeclaration>(
   );
   const refusals = (purge: Purge): number =>
     purge.refused === undefined ? 0 : (purge.refused.count ?? 1);
-  // Past what the state may hold, the ones the vendor has refused most go
-  // first, so they leave room for the rest of the state. Only the last save
-  // gives them up, once the run has asked the vendor for every one; a save
-  // before that keeps the same list and leaves them to be carried.
+  // Past what the state may hold, the keys the vendor refused most go first.
+  // Only the last save gives them up, once the run has asked the vendor for
+  // every one; earlier saves keep the list so they stay carried.
   const keepPurges = (final = false): Purge[] => {
     if (connector.preflight !== undefined) return [...purged.values()];
     const ranked = [...purged.values()].sort(
@@ -3273,8 +3177,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       activeOutbound = undefined;
     }
   };
-  /** The journalled change becomes the live word before the handler runs,
-   *  so the settlement records that word and not the one first captured. */
+  // The journaled change becomes the live word before the handler runs, so the
+  // settlement records it and not the one first captured.
   const commitReplay = async (sending: Change): Promise<boolean> => {
     const current = outbound.get(sending.item.id);
     if (current === undefined || current.acknowledged) return false;
@@ -3456,12 +3360,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     return { committed: true };
   };
 
-  /** A link a person changed and the row purged before a run saw it would
-   *  steer the purge. The window's first frame vouches for the link it
-   *  shows where it changed no field, or is the connector's own create; any
-   *  later frame showing another link, or a first one that may have set it,
-   *  leaves nothing vouched for. Outside the window, a link that differed
-   *  from the agreed one was kept. */
+  // A link a person changed on a row purged before a run saw it would steer the
+  // purge. The window's first frame vouches for the link it shows where it
+  // changed no field or is the connector's own create; a later frame showing
+  // another link, or a first that may have set it, vouches for none. Outside
+  // the window a differing link was kept.
   const vouched = (kind: Spec, seen: Seen): string | undefined => {
     const [first, ...rest] = seen.frames;
     if (first === undefined) return undefined;
@@ -3476,13 +3379,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? link
       : undefined;
   };
-  /** A row holding a link other than the agreed one, as the run records
-   *  it and until its put-back writes the agreed one back, keeps the agreed
-   *  one here, which its purge, dropping the agreement, would otherwise
-   *  lose. A row in the bin cannot have it put back, so keeps it there. A
-   *  row whose create was sent and got no link back, holding one since,
-   *  keeps that none was agreed, so its purge carries no link a person may
-   *  have typed. */
+  // A row holding a link other than the agreed one, until its put-back, keeps
+  // the agreed one here, which its purge would otherwise lose with the
+  // agreement; so does a binned row. A row whose create got no link back keeps
+  // that none was agreed, so its purge carries no link a person may have typed.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
     const own = lane(kind.type).rows.linkOf(item.properties);
     if (
@@ -3522,7 +3422,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     return off.length === 0 ? undefined : new Set(off);
   };
   let recorded = false;
-  // The trashes preflight saw, when the connector has one.
   let previewed: ReadonlySet<string> | undefined;
   let unagreed = 0;
 
@@ -3682,7 +3581,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${id} is not sent to the vendor until the vendor has each row its read-only connections name`,
     );
   };
-  // The row as carried by the given link, or by none.
   const linkedAs = (kind: Spec, item: Item, link: string | undefined): Item => {
     if (
       kind.link === undefined ||
@@ -3719,10 +3617,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return parts.join("; ");
   };
-  // Undoes a declined change's connections, one write for each type where
-  // Marfa allows it, and keeps the connections waiting while the row's edges
-  // still differ from what was agreed, so the next run works out what is
-  // left afresh.
+  // Undoes a declined change's connections, one write per type where Marfa
+  // allows, and keeps them waiting while the row's edges differ from what was
+  // agreed.
   const undoDeclined = async (
     item: Item,
     undo: Undo,
@@ -3817,7 +3714,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return next;
   };
-  // What `carry` does with a row as it stands, before any side effect.
   const planOf = (
     spec: Spec,
     item: Item,
@@ -3936,12 +3832,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       return replayedStatus(kind, change, current, agreement, false);
     return change;
   };
-  // The trash `carry` would send for a row this run, as it would send it;
-  // none for one whose refusal stands, since that is not sent again. Reads
-  // the row as the run's one batched lookup of the rows the log and waiting
-  // agreements name left it: a row only a refusal names is not read, since
-  // that refusal stands until the row changes, and the log then names it.
-  // One trashed since waits for the next run's preflight.
+  // The trash `carry` would send for a row this run, none where its refusal
+  // stands. Reads the row from the run's batched lookup of rows the log and
+  // waiting agreements name: a row only a refusal names is not read, and one
+  // trashed since waits for the next preflight.
   const trashOf = async (id: string): Promise<Change | undefined> => {
     const agreement = store.get(id);
     if (agreement === undefined) return undefined;
@@ -3963,8 +3857,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       return undefined;
     return change;
   };
-  // Why a journaled write waits without replay, judged before its row is
-  // read again.
   const replayHeld = (record: OutboundRecord): string | undefined => {
     const { item } = record.change;
     const declared = specs.get(item.type);
@@ -3982,8 +3874,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       return "its kind no longer has write authority";
     return undefined;
   };
-  // Why a journaled write the vendor has not answered waits, judged on its
-  // row as it is now.
   const replayUnproven = (
     { item, kind }: Change,
     live: Item | undefined,
@@ -3997,9 +3887,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? "the current row does not prove write authority"
       : undefined;
   };
-  // The purge of a row with an unanswered create or remake, as `onChange`
-  // sees it: with when that write was first sent, so what it made can be
-  // found.
+  // The purge as `onChange` sees it, with when the unanswered write was first
+  // sent.
   const purgeChange = (purge: Purge): Change => {
     const item: Item = { ...purge };
     Reflect.deleteProperty(item, "refused");
@@ -4012,9 +3901,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(attempted !== undefined && { attempted }),
     };
   };
-  // A person's trash of a row whose create or remake went unanswered, as
-  // `onChange` sees it: with when that write was first sent, as for a trash
-  // of a row whose create got no link.
+  // A person's trash as `onChange` sees it, with when the unanswered create or
+  // remake was first sent.
   const trashOver = async (
     record: OutboundRecord,
     live: Item,
@@ -4039,10 +3927,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       undefined,
     );
   };
-  // What replaying a journaled write sends, where a person's trash or purge
-  // since overtook its create or remake: that trash or purge, or why it
-  // waits. A refused create whose row is in the bin is carried as any
-  // refused change is.
+  // What replaying a journaled write sends where a trash or purge overtook its
+  // create or remake: that trash or purge, or why it waits. A refused create
+  // whose row is in the bin is carried as any refused change is.
   const overtaken = async (
     record: OutboundRecord,
     live: Item | undefined,
@@ -4062,9 +3949,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (cascaded(live)) return "its row is in the bin with another row's trash";
     return trashOver(record, live);
   };
-  // A row restored before the trash or purge that overtook its create or
-  // remake was answered gets that write back with its own request, never
-  // the step the trash or purge journaled since, such as a delete.
+  // A row restored before the overtaking trash or purge was answered gets its
+  // create or remake back with its own request, never the trash's journaled
+  // step.
   const madeAgain = async (
     record: OutboundRecord,
     live: Item | undefined,
@@ -4089,12 +3976,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.set(record.change.item.id, back);
     await saveOutbound();
   };
-  // A conflicted copy is Marfa's own record of an edit that lost to another
-  // writer's, not a new item, so it is left in Marfa for a person to resolve.
-  // It stays unlinked and waiting, so every run looks again, and removing its
-  // tag carries it. Its original is not named: a connector's key cannot read
-  // the derived-from edge that joins them. A row gone since is left too. A row
-  // whose create was already sent is never asked.
+  // A conflicted copy is Marfa's record of an edit that lost to another
+  // writer's, not a new item: left for a person to resolve, unlinked and
+  // waiting, so every run looks again and removing its tag carries it. Its
+  // original is not named, since a connector's key cannot read the derived-from
+  // edge. A row gone since is left, and one whose create was sent is never
+  // asked.
   const leftInMarfa = async (item: Item): Promise<boolean> => {
     const tags = await setup.marfa.tags(item.id);
     if (tags === undefined) return true;
@@ -4496,7 +4383,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         (observation === undefined ||
           (!changed.includes(field) && item.state !== "trashed"))
       ) {
-        // Adoption compares the reported value with the agreement before the answer.
+        // Adoption compares the reported value with the agreement before the
+        // answer.
         const known = base.vendor[field];
         if (known === undefined) Reflect.deleteProperty(next.vendor, field);
         else next.vendor[field] = known;
@@ -4558,8 +4446,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       relinked.delete(item.id);
   };
 
-  // The tags a create or remake sent, as far as the vendor's answer took
-  // them.
   const madeAgreement = (
     id: string,
     next: Agreement,
@@ -5263,8 +5149,6 @@ export async function runOnce<E extends SettingsDeclaration>(
 
     const done = new Set<string>();
     if (twoWay) {
-      // Whether each row offered to remake was made again ("made"), kept by
-      // a vendor that still has it ("kept"), or waits for a later run.
       const outcomes = new Map<string, "made" | "kept" | "waits">();
       const offerRemake = async (
         kind: Spec,
@@ -5410,8 +5294,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         await finishOutbound(id);
         return "made";
       };
-      // A row out of another row's trash goes back to active, carrying
-      // nothing either way.
       const returned = (id: string): void => {
         const agreement = store.get(id);
         if (agreement === undefined) return;
@@ -5553,7 +5435,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const id of held) heldBack(id);
     }
     // Watch observations and completed early carries must be durable before
-    // a scoped reader can safely rescan their rows. Ownership leaves only on ACK.
+    // a scoped reader can safely rescan their rows. Ownership leaves only on
+    // ACK.
     try {
       check();
       await store.flush(undefined, check);

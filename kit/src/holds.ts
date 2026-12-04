@@ -1,17 +1,16 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
 
-/** A batch is held when it is more than this many... */
+// A batch is held when it is more than this many, and more than this share of
+// the whole it is part of (as Marfa's own folder rule holds a mass removal), so
+// a small whole can still be emptied.
 export const holdLimit = 20;
-/** ...and more than this share of the whole it is part of, as Marfa's own
- *  folder rule holds a mass removal, so a small whole can still be emptied. */
+
 export const holdShare = 0.25;
-/** The most archives one run writes, and the most keys the state keeps of
- *  the archives gathered and released together, 8 bytes a key, so they stay
- *  far under the 512 KiB the state may take. */
+// The most archives one run writes, and the most keys the state keeps, 8 bytes
+// a key, so they stay far under the 512 KiB the state may take.
 export const releaseLimit = 16_000;
 
-/** Whether `count` of a whole of `size` is a batch to hold. */
 export function overHold(
   count: number,
   size: number,
@@ -20,11 +19,9 @@ export function overHold(
   return count > limit && count > size * holdShare;
 }
 
-/**
- * The value that confirms one batch: its count and a short hash of its
- * members, in any order, after the confirmation last spent, so that the same
- * members once released need a new confirmation.
- */
+// The count and a short hash of the members, in any order, after the
+// confirmation last spent, so the same members once released need a new
+// confirmation.
 export function confirmationOf(
   count: number,
   members: readonly string[],
@@ -37,7 +34,6 @@ export function confirmationOf(
   return `${String(count)}:${hash}`;
 }
 
-/** The setting that confirms a held batch: `<connector>_confirm_<what>`. */
 export function confirmSetting(
   connector: string,
   what: "deletes" | "archives",
@@ -49,7 +45,6 @@ export function confirmSetting(
   return `${stem}_confirm_${what}`;
 }
 
-/** Why a declared setting cannot confirm a hold, or `undefined` where it can. */
 export function confirmSettingProblem(
   settings: SettingsDeclaration,
   name: string,
@@ -62,68 +57,70 @@ export function confirmSettingProblem(
   return undefined;
 }
 
-/** One thing a batch would delete at the vendor. */
 export interface Deleting {
-  /** The vendor's id, or the row's, unique in the batch. */
   readonly id: string;
-  /** How many things it deletes at the vendor, the vendor's own cascades
-   *  included, such as the bookmarks a deleted collection takes with it.
-   *  Where left out, one and each id `takes` lists. */
+  /**
+   * How many things it deletes at the vendor, cascades included, such as the
+   * bookmarks a deleted collection takes with it. Where left out, one and each
+   * id `takes` lists.
+   */
   readonly count?: number;
-  /** What the vendor's cascade deletes with it: the ids, or a stable digest
-   *  of them where they are too many to list, so a confirmation names what
-   *  goes, not only how much. A digest needs `count`. */
+  /**
+   * What the cascade deletes with it: the ids, or a stable digest of them where
+   * too many to list, so a confirmation names what goes, not only how much. A
+   * digest needs `count`.
+   */
   readonly takes?: readonly string[] | string;
   /** Whether a trash in Marfa sends it, which restoring the row undoes. */
   readonly trashed?: boolean;
-  /** What the vendor does with it, in the connector's words, such as `trash`
-   *  or `purge`, where the vendor has more than one way to delete. */
+  /**
+   * What the vendor does with it, such as `trash` or `purge`, where it has more
+   * than one way to delete.
+   */
   readonly operation?: string;
 }
 
-/** A whole the deletes are compared against: the library, or a container. */
 export interface DeletingFrom {
-  /** Where, as the owner reads it after the count, such as `on Work` or
-   *  `in the library`. It also names the whole in the confirmation. */
+  /**
+   * Where, as the owner reads it after the count, such as `on Work`; it also
+   * names the whole in the confirmation.
+   */
   readonly where: string;
-  /** How many things the whole holds at the vendor now. */
   readonly size: number;
   readonly deletes: readonly Deleting[];
 }
 
 export interface DeleteBatch {
-  /** The vendor as the owner knows it, such as `Google Calendar`. */
   readonly vendor: string;
-  /** What the vendor holds, in the plural, such as `events`. */
   readonly things: string;
-  /** More than this many, and more than a quarter of a whole, is held.
-   *  20 where left out. */
+  /**
+   * More than this many, and more than a quarter of a whole, is held. 20 where
+   * left out.
+   */
   readonly limit?: number;
-  /** Every whole the batch deletes from, those under the limit included,
-   *  since a confirmation names the whole batch. */
+  /**
+   * Every whole the batch deletes from, those under the limit included, since a
+   * confirmation names the whole batch.
+   */
   readonly from: readonly DeletingFrom[];
 }
 
-/** What the kit keeps of the holds between runs. Each key is kept as the
- *  first 8 bytes of its SHA-256, packed in base64 by type, and matched
- *  against the type's active rows. */
+// Each key is kept as the first 8 bytes of its SHA-256, packed in base64 by
+// type, and matched against the type's active rows.
 export interface KeptHolds {
-  /** Archives the vendor reported gone that no run has written yet: those a
-   *  run gathered before it stopped, a held batch, and what passed the most
-   *  one run writes, so a deletion the vendor reports once is not lost. */
+  // Archives the vendor reported gone that no run has written yet, so a
+  // deletion the vendor reports once is not lost.
   gathered?: Record<string, string>;
-  /** Archives a run released and has not yet all written, which the next
-   *  run finishes before it writes anything else: the value that confirmed
-   *  them, if one did, and the keys. */
+  // Archives a run released and has not yet all written, which the next run
+  // finishes first: the value that confirmed them, if one did, and the keys.
   releasing?: { value?: string; hashes: Record<string, string> };
-  /** The confirmation each hold last spent. A spent value confirms nothing
-   *  again, so the owner may leave it set or clear it. */
+  // A spent value confirms nothing again, so the owner may leave it set or
+  // clear it.
   confirmed?: { deletes?: string; archives?: string };
 }
 
 const hashBytes = 8;
 
-/** The hash a key is kept as: 8 bytes of its SHA-256, in hex. */
 function keyHash(type: string, key: string): string {
   return createHash("sha256")
     .update(`${type}\n${key}`)
@@ -158,7 +155,6 @@ function packedByType(given: unknown): Record<string, string> | undefined {
   return Object.keys(byType).length > 0 ? byType : undefined;
 }
 
-/** What a kept envelope holds of the holds, dropping what is malformed. */
 export function readHolds(kept: Record<string, unknown>): KeptHolds {
   const confirmed: { deletes?: string; archives?: string } = {};
   const given = kept["confirmed"];
@@ -186,7 +182,6 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
   };
 }
 
-/** What the owner's setting says of a batch's confirmation. */
 function stale(
   setting: string,
   given: unknown,
@@ -198,7 +193,6 @@ function stale(
     : ` ${setting} is ${given}, which names another batch.`;
 }
 
-/** The digest a delete's cascade is named by. */
 function takenBy(takes: Deleting["takes"]): string {
   if (takes === undefined) return "";
   if (typeof takes === "string") return `digest:${takes}`;
@@ -209,37 +203,24 @@ function takenBy(takes: Deleting["takes"]): string {
 
 interface HoldOptions {
   readonly connector: string;
-  /** The vendor as the owner knows it. */
   readonly vendor: string;
   readonly settings: SettingsDeclaration;
   readonly env: Readonly<Record<string, unknown>>;
-  /** Each kind that holds its archives, by type, with its label. */
   readonly archiving: ReadonlyMap<string, string>;
   readonly stored: KeptHolds;
   readonly info: (message: string) => void;
   readonly condition: (key: string, message: string) => void;
 }
 
-/** What settling the archives needs of the run. */
 export interface Settling {
-  /** The keys of the type's active rows, by link or natural key as `archive`
-   *  takes them, and how many there are, read from the instance; `undefined`
-   *  where the kind writes nothing this run. */
   readonly active: (
     type: string,
   ) => Promise<{ keys: ReadonlySet<string>; total: number } | undefined>;
-  /** Keeps the kit's state, before a released batch is written. */
   readonly save: () => Promise<void>;
   readonly write: (type: string, keys: readonly string[]) => Promise<void>;
 }
 
-/**
- * The two holds of a run: the deletes `preflight` hands `holdDeletes`, and
- * the archives of each kind that holds them, gathered through the run and
- * written, or held, once it has read the vendor.
- */
 export class Holds {
-  /** By type, each gathered key's hash, with the key where this run saw it. */
   private readonly pending = new Map<string, Map<string, string | undefined>>();
   private releasing:
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
@@ -275,16 +256,12 @@ export class Holds {
     return this.options.archiving.has(type);
   }
 
-  /** The vendor's word that these are gone, counted once the run has read
-   *  the vendor. */
   gather(type: string, keys: readonly string[]): void {
     const held = this.pending.get(type) ?? new Map<string, string>();
     for (const key of keys) held.set(keyHash(type, key), key);
     if (held.size > 0) this.pending.set(type, held);
   }
 
-  /** The vendor's word that these are there, which a later archive alone
-   *  undoes. */
   sent(type: string, keys: readonly string[]): void {
     const held = this.pending.get(type);
     if (held === undefined) return;
@@ -292,8 +269,6 @@ export class Holds {
     if (held.size === 0) this.pending.delete(type);
   }
 
-  /** What the state keeps: the released batch, then the gathered keys in
-   *  the order a held batch offered them, to the most it keeps of both. */
   kept(): KeptHolds {
     const releasing = this.releasing;
     let room = releaseLimit;
@@ -324,13 +299,6 @@ export class Holds {
     };
   }
 
-  /**
-   * Lets a batch of deletes through, or holds it by raising `deletes-held`
-   * and throwing: held where it deletes more than the limit and more than a
-   * quarter of a whole, unless the setting confirms exactly that batch,
-   * every whole's deletes, what each cascade takes, whether a trash sends it
-   * and the vendor's operation included.
-   */
   holdDeletes(batch: DeleteBatch): void {
     const setting = confirmSetting(this.options.connector, "deletes");
     const problem = confirmSettingProblem(this.options.settings, setting);
@@ -431,10 +399,8 @@ export class Holds {
     throw new Error(message);
   }
 
-  /**
-   * Writes what an earlier run released and did not finish, before the run
-   * writes anything else: each active row whose key's hash the batch holds.
-   */
+  // Writes what an earlier run released and did not finish, before the run
+  // writes anything else.
   async finish(settling: Settling): Promise<void> {
     const releasing = this.releasing;
     if (releasing === undefined) return;
@@ -452,14 +418,9 @@ export class Holds {
     await settling.save();
   }
 
-  /**
-   * Counts the archives gathered, this run and kept from earlier ones,
-   * against each held kind's active rows, and writes those of each kind
-   * under the hold, or those the setting confirms. A kind over it writes
-   * none, keeps them for the next run and raises `archives-held`. Only the
-   * keys counted are written or kept: one gathered that was not active when
-   * counted is dropped, and counts again only if the vendor reports it again.
-   */
+  // Only the keys counted are written or kept: one gathered that was not active
+  // when counted is dropped, and counts again only if the vendor reports it
+  // again.
   async settle(settling: Settling): Promise<void> {
     const writes = new Map<string, string[]>();
     const over: { type: string; doomed: string[]; total: number }[] = [];
@@ -580,8 +541,6 @@ export class Holds {
   }
 }
 
-/** The active keys among those gathered, sorted: by key where this run saw
- *  it, and by hash for one kept from an earlier run. */
 function matching(
   type: string,
   held: ReadonlyMap<string, string | undefined>,

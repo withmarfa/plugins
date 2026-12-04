@@ -37,15 +37,8 @@ function show(value: unknown): string {
 }
 
 export interface TypeDifferences {
-  /** Optional fields the build declares and the server lacks, one of the two
-   *  differences a connector writes around: it writes the type without
-   *  them until the plugin is updated. */
   readonly missing: readonly string[];
-  /** Tables the build declares that the server lacks, or lacks an optional
-   *  column of or the `order` of, the other difference a connector writes
-   *  around: each is named by its table. */
   readonly tables: readonly string[];
-  /** Every other difference, which a connector cannot write around. */
   readonly other: readonly string[];
 }
 
@@ -60,9 +53,6 @@ const columnShape = [
   "adds_up",
 ] as const;
 
-/** What a table the build declares needs of the server's: the tables and
- *  optional columns it lacks, and what differs beyond that. The server's own
- *  tables and columns that the build does not declare are no difference. */
 function tableDifferences(
   carried: Record<string, unknown>,
   served: Record<string, unknown>,
@@ -120,9 +110,6 @@ function tableDifferences(
   return { missing, other };
 }
 
-/** Fields the server holds and the connector does not declare are no
- *  difference, unless the server requires them: another version of the
- *  connector, or an operator, added them, and they are kept. */
 export function typeDifferences(
   carried: TypeDefinition,
   served: Record<string, unknown>,
@@ -162,9 +149,7 @@ export function typeDifferences(
     .sort()) {
     const here = record(mine[name]);
     if (here["type"] !== "status") continue;
-    // The server answers every word the chain gives, the type's own last, so
-    // each word this type declares has to be among them, in its group. A
-    // connector cannot write the status without a word it declares, so a
+    // A connector cannot write the status without a word it declares, so a
     // missing one stops the start like one in another group.
     const there = Array.isArray(record(theirs[name])["status_values"])
       ? (record(theirs[name])["status_values"] as unknown[]).map(record)
@@ -216,10 +201,6 @@ export function typeDifferences(
   return { missing, tables: tables.missing, other };
 }
 
-/** Whether the installed endpoints take every type the build writes: an
- *  installed list that is empty or holds `*` takes any, and a build that
- *  names none needs one that does. The plugin installs the widest shape a
- *  connector takes, so a build may write fewer. */
 function covers(
   installed: readonly string[],
   built: readonly string[] | undefined,
@@ -231,7 +212,6 @@ function covers(
   return built.every((value) => installed.includes(value));
 }
 
-/** An endpoint list as its names, since a logged list in brackets is cut. */
 function named(values: readonly string[] | undefined): string {
   return values === undefined || values.length === 0
     ? "any type"

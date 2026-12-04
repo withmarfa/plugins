@@ -24,7 +24,6 @@ vi.mock("../src/telemetry-sdk.js", async (importOriginal) => {
 
 const one = { source_id: "a:1", properties: { title: "One" } };
 
-/** Characters that URL encoding changes, so its spellings differ. */
 const secret = "vendor/secret+value=with&chars";
 const encoded = [
   encodeURIComponent(secret),
@@ -320,7 +319,6 @@ describe("a collector that cannot be reached", () => {
   });
 });
 
-/** Whether the connector's own process had to be killed at the 20 s limit to end. */
 async function endsOnlyWhenKilled(
   env: Record<string, string>,
 ): Promise<boolean> {

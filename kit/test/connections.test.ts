@@ -50,8 +50,8 @@ function bulkEdges(): number {
   return harness.server.requestsTo("POST", "/edges/bulk").length;
 }
 
-/** A row in one list, as an event is in one calendar: each source holds one
- *  edge of the type, so a person can move its target. */
+// A row in one list, as an event is in one calendar: each source holds one edge
+// of the type, so a person can move its target.
 const inList: ConnectionDefinition = {
   id: "test.in-list",
   cardinality: "many-to-one",
@@ -87,7 +87,6 @@ function listOf(n: number): string[] {
     .map((id) => harness.server.byId(id).source_id ?? id);
 }
 
-/** Reads of every agreement the connector keeps, not only those waiting. */
 function scans(): number {
   return harness.server.requests.filter(
     (request) =>
@@ -903,7 +902,6 @@ describe("what a run finds linked", () => {
 });
 
 describe("what a run finds linked to many targets", () => {
-  /** Targets 1 to `count`, each blocked by two rows, 100 + n and 200 + n. */
   function blocked(count: number): Vendor {
     const targets = Array.from({ length: count }, (_, at) => at + 1);
     return connected([
@@ -929,7 +927,6 @@ describe("what a run finds linked to many targets", () => {
     );
   }
 
-  /** The requests a run with `askEach` sends to read what is connected. */
   function reads(from: number): string[] {
     return harness.server.requests
       .slice(from)

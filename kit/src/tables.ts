@@ -12,16 +12,19 @@ export type TableValues = Readonly<Record<string, unknown>>;
 
 /** A row of a vendor's own table, named by the vendor's key for it. */
 export interface TableRow {
-  /** Unique within the item's table. The row's id in Marfa is made from it, so
-   *  the same key is always the same row, in every run and on every machine. */
+  /**
+   * Unique within the item's table. The row's id in Marfa is made from it, so
+   * the same key is always the same row, in every run and on every machine.
+   */
   readonly key: string;
   readonly values: TableValues;
 }
 
-/** A row the server refused, and why. */
 export interface RefusedRow {
-  /** The row's key, or its id where the key is unknown, as for a row deleted
-   *  because the vendor no longer holds it. */
+  /**
+   * The row's key, or its id where the key is unknown, as for a row deleted
+   * because the vendor no longer holds it.
+   */
   readonly key: string;
   readonly column?: string | undefined;
   readonly reason: string;
@@ -50,27 +53,24 @@ export interface TableReport {
   readonly skipped: Skipped | undefined;
 }
 
-/** A row as the server holds it. */
 export interface TableRowRead {
   readonly id: string;
   readonly values: TableValues;
   readonly updated_at: string;
 }
 
-/** The operations of a call, each named for the report. */
 interface Operation {
   readonly op: TableRowOperation;
   readonly label: string;
 }
 
-/** The server takes at most 1000 operations in a batch. */
+// The server takes at most 1000 operations in a batch.
 const pageOperations = 500;
 
-/** A page is cut well short of the largest body the server takes, which one
- *  instance may set lower; a refusal as too large halves the page. */
+// A page is cut well short of the largest body the server takes, which one
+// instance may set lower; a refusal as too large halves the page.
 const pageBytes = 512 * 1024;
 
-/** The codes of a refusal that names one operation of a batch. */
 const rowRefusals = new Set(["validation_error", "forbidden", "row_not_found"]);
 
 const outcomes = [
@@ -82,12 +82,9 @@ const outcomes = [
   "absent",
 ] as const;
 
-/**
- * The id the row with this key has in this table of this item: a lowercase
- * UUIDv7 made from the three, so a run sent again, or by another process,
- * writes the same row and never a second. The time part is fixed: an id is
- * only a name here.
- */
+// A lowercase UUIDv7 made from the three, so a run sent again, or by another
+// process, writes the same row and never a second. The time part is fixed: an
+// id is only a name here.
 export function rowId(item: string, table: string, key: string): string {
   const bytes = createHash("sha256")
     .update(JSON.stringify([item, table, key]))
@@ -100,8 +97,8 @@ export function rowId(item: string, table: string, key: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** Fits a row's values to what the server holds: a column with no value is
- *  left out, since a row holds no `null`. */
+// Fits a row's values to what the server holds: a column with no value is left
+// out, since a row holds no `null`.
 function held(values: TableValues): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(values).filter(
@@ -135,11 +132,10 @@ function pagesOf(operations: readonly Operation[]): Operation[][] {
   return pages;
 }
 
-/** The key a batch is sent under. The server replays a key it knows for 30
- *  days, so the key is never made from the batch alone: a value that returned
- *  to an earlier state would be replayed and never written. The call's own
- *  random value keeps a retry within the call on one key, and a later call or
- *  run on a fresh one. */
+// The server replays a key it knows for 30 days, so the key is never made from
+// the batch alone: a value that returned to an earlier state would be replayed
+// and never written. The call's own random value keeps a retry within the call
+// on one key, and a later call or run on a fresh one.
 function keyOf(
   call: string,
   item: string,
@@ -158,7 +154,6 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-/** The operation a refusal names, where it names one a batch holds. */
 function indexOf(error: Refusal, size: number): number | undefined {
   if (
     error.status === undefined ||
@@ -172,7 +167,6 @@ function indexOf(error: Refusal, size: number): number | undefined {
     : undefined;
 }
 
-/** The column a refusal names, and what it says of it. */
 function columnOf(error: Refusal): { column?: string; reason: string } {
   const first = record(
     Array.isArray(error.details["errors"]) ? error.details["errors"][0] : {},
@@ -192,20 +186,14 @@ function columnOf(error: Refusal): { column?: string; reason: string } {
 
 export interface TablesHost {
   readonly marfa: Marfa;
-  /** The type as the connector declares it. */
   readonly declared: (type: string) => TypeDefinition | undefined;
-  /** Whether the server's type lacks the table and the key may not add it. */
   readonly narrowed: (type: string, table: string) => boolean;
-  /** The item the key names, from the instance. */
   readonly find: (type: string, key: string) => Promise<Item | undefined>;
-  /** Throws once the run may not write any more. */
   readonly check: () => void;
-  /** Raises a condition, which the run's report carries. */
   readonly condition: (key: string, message: string) => void;
 }
 
 interface Target {
-  /** Made once for each call that writes, for the keys of its batches. */
   readonly call: string;
   readonly id: string;
   readonly type: string;
@@ -213,13 +201,10 @@ interface Target {
   readonly table: string;
 }
 
-/**
- * The rows of an item's tables. A page the server refuses part-way is not
- * lost: the server writes a batch whole or not at all, so the refused row is
- * left out and reported, and the rest sent again.
- */
+// A page the server refuses part-way is not lost: it writes a batch whole or
+// not at all, so the refused row is left out and reported, and the rest sent
+// again.
 export class Tables {
-  /** What the server refused this run, by type and table. */
   private readonly refusals = new Map<
     string,
     { count: number; items: Set<string>; first: string[] }
@@ -277,11 +262,6 @@ export class Tables {
     );
   }
 
-  /**
-   * Makes the table hold these rows and no others: it reads what the table
-   * holds, writes the rows that are new or differ, and deletes the rest, so a
-   * row the vendor removed is removed, and a row unchanged is not written.
-   */
   async replace(
     type: string,
     key: string,
@@ -324,9 +304,9 @@ export class Tables {
     });
   }
 
-  /** The rows of a table as the server holds them, or `undefined` where the
-   *  item cannot be read: none holds the key, it is in the bin, or the
-   *  server's type lacks the table. */
+  // The rows of a table as the server holds them, or `undefined` where the item
+  // cannot be read: none holds the key, it is in the bin, or the server's type
+  // lacks the table.
   async read(
     type: string,
     key: string,
@@ -472,8 +452,8 @@ export class Tables {
     }
   }
 
-  /** Raises the refusals of this table as one condition, which the report
-   *  carries until a scheduled run that reaches the table finds none. */
+  // Carried by the report until a scheduled run that reaches the table finds
+  // none.
   private raise(target: Target, refused: readonly RefusedRow[]): void {
     if (refused.length === 0) return;
     const id = `${target.type} ${target.table}`;

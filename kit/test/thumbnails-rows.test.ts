@@ -28,8 +28,6 @@ async function thumbnail(): Promise<string> {
   return result.uri;
 }
 
-/** A thumbnail step that answers with the next of `answers` and counts its
- *  fetches. */
 function fetching(
   ...answers: (Picture | { reason: string; status?: number })[]
 ) {
@@ -87,7 +85,6 @@ describe("which refusals hold, and for how long", () => {
   });
 });
 
-/** A thumbnail made from `from`, as a connector's pass makes it. */
 async function madeFrom(from: string, bytes = source): Promise<string> {
   const make = thumbnailFetcher(() =>
     Promise.resolve({ ...picture(from), bytes }),

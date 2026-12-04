@@ -14,12 +14,10 @@ async function quietRun(held: Vendor): Promise<number> {
   return harness.twoWay(held);
 }
 
-/**
- * A create whose vendor object was made, so the connector links the row to
- * `v9`, and whose answer is then lost. `atWrite` is what the instance held
- * for the row as the link's write arrived, which is all a process that died
- * at that moment leaves behind.
- */
+// A create whose vendor object was made, so the connector links the row to
+// `v9`, and whose answer is then lost. `atWrite` is what the instance held for
+// the row as the link's write arrived, which is all a process that died at that
+// moment leaves behind.
 async function unanswered(): Promise<{
   held: Vendor;
   row: { id: string };
@@ -51,8 +49,7 @@ async function unanswered(): Promise<{
   return { held, row, atWrite: () => seen };
 }
 
-/** The process died as the link landed: the instance holds what it held
- *  then. */
+// The process died as the link landed: the instance holds what it held then.
 function died(
   row: { id: string },
   atWrite: Record<string, unknown> | undefined,

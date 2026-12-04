@@ -5,25 +5,21 @@ import { pipeline } from "node:stream/promises";
 import { guardHost, hostOf, RefusedAddress } from "./network.js";
 import { isTracker } from "./trackers.js";
 
-/** The most bytes a picture may hold. */
 export const maxPictureBytes = 25 * 1024 * 1024;
 
-/** The most redirects followed to reach a picture. */
 export const maxPictureRedirects = 4;
 
-/** The most pixels a picture may claim, width times height. A header can
- *  claim far more than its bytes hold; a later decoder is not handed that. */
+// A header can claim far more than its bytes hold; a later decoder is not
+// handed that.
 export const maxPicturePixels = 100_000_000;
 
-/** The longest a fetch may take, from the first request to the last byte. */
 export const pictureTimeoutMs = 30_000;
 
-/** A product token and where to read about it, as sites ask of a crawler.
- *  It carries no version: a version exists only as a git tag. */
+// A product token and where to read about it, as sites ask of a crawler. It
+// carries no version: a version exists only as a git tag.
 export const pictureUserAgent =
   "MarfaPictures (+https://github.com/withmarfa/plugins)";
 
-/** The types a picture may have, as its first bytes name them. */
 export type PictureType =
   | "image/png"
   | "image/jpeg"
@@ -78,23 +74,21 @@ export type Picture =
       readonly mime_type: PictureType;
       readonly width: number;
       readonly height: number;
-      /** Where the picture came from, after any redirects. */
       readonly url: string;
     }
   | {
       readonly ok: false;
       readonly reason: PictureRefusal;
-      /** The HTTP status of the answer, set only when `reason` is
-       *  `bad_status`. */
+      /** Set only when `reason` is `bad_status`. */
       readonly status?: number;
     };
 
 export interface PictureOptions {
   /**
-   * Hosts the connector's owner allows to resolve to this machine or a
-   * private network, as `privateHostSet` reads them. A host named here is
-   * allowed for the picture's own address and its redirects to that same
-   * host, and never as a redirect from another host.
+   * Hosts the connector's owner allows to resolve to this machine or a private
+   * network, as `privateHostSet` reads them. A host named here is allowed for the
+   * picture's own address and redirects to that same host, never as a redirect
+   * from another host.
    */
   readonly privateHosts?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
@@ -218,16 +212,12 @@ interface Box {
   readonly end: number;
 }
 
-/** The most boxes read at one level. A picture's header holds a few dozen;
- *  a body of millions of tiny boxes is not one. */
+// A picture's header holds a few dozen boxes; a body of millions of tiny boxes
+// is not one.
 const maxBoxes = 4096;
 
-/** The longest `ftyp` box read. Its brands are a handful. */
 const maxFtypBytes = 256;
 
-/** The boxes of an ISO base media file between two offsets, one at a time,
- *  stopping at one whose size does not fit, or after `maxBoxes`. A caller
- *  stops reading when it has what it wants. */
 function* boxes(bytes: Uint8Array, from: number, to: number): Generator<Box> {
   let at = from;
   for (let count = 0; count < maxBoxes && at + 8 <= to; count += 1) {
@@ -262,9 +252,8 @@ const firstBox = (
   return undefined;
 };
 
-/** The size of the largest image property in an AVIF or HEIC file. The
- *  properties sit in `meta`, `iprp`, `ipco`, each an `ispe` box; the largest
- *  stands for the picture, since a thumbnail or a tile of a grid is smaller. */
+// The properties sit in `meta`, `iprp`, `ipco`, each an `ispe` box; the largest
+// stands for the picture, since a thumbnail or a tile of a grid is smaller.
 function isobmffSize(
   bytes: Uint8Array,
 ): { width: number; height: number } | undefined {
@@ -355,13 +344,8 @@ function webpSize(
   }
 }
 
-/**
- * What the first bytes say a picture is, and its size read from the same
- * bytes: PNG's header chunk, GIF's screen descriptor, the first frame header
- * of a JPEG, the first chunk of a WebP, and for AVIF and HEIC the largest
- * `ispe` image property. No decoder runs, so a picture whose size cannot be
- * read this way is refused as `not_a_picture`.
- */
+// No decoder runs, so a picture whose size cannot be read from the first bytes
+// is refused as `not_a_picture`.
 export function readPicture(
   bytes: Uint8Array,
 ):
@@ -414,11 +398,8 @@ export function readPicture(
   return { type, ...size };
 }
 
-/**
- * A fetcher that makes its requests with `request`. It is exported for tests,
- * which supply a `request` that trusts their own server's certificate; a
- * connector uses `fetchPicture`.
- */
+// Exported for tests, which supply a `request` that trusts their own server's
+// certificate; a connector uses `fetchPicture`.
 export function pictureFetcher(
   request: typeof httpsRequest,
 ): (address: string, options?: PictureOptions) => Promise<Picture> {

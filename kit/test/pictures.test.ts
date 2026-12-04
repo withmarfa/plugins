@@ -121,8 +121,6 @@ function riff(chunkType: string, payload: Buffer): Buffer {
   ]);
 }
 
-/** An AVIF or HEIC file: `ftyp`, then `meta` holding the properties in
- *  `iprp` and `ipco`, one `ispe` for each size given. */
 function isobmff(brand: string, sizes: [number, number][]): Buffer {
   const ispe = sizes.map(([width, height]) =>
     box("ispe", Buffer.alloc(4), u32(width), u32(height)),
@@ -145,7 +143,6 @@ function isobmff(brand: string, sizes: [number, number][]): Buffer {
   ]);
 }
 
-/** Like `isobmff`, with the `ftyp` box given. */
 function isobmffWith(ftyp: Buffer, sizes: [number, number][]): Buffer {
   const whole = isobmff("avif", sizes);
   const first = whole.readUInt32BE(0);
@@ -247,7 +244,6 @@ afterEach(() => {
   seen = [];
 });
 
-/** Fetches as a connector would, but trusting the test server's certificate. */
 const trusting = pictureFetcher(((url: URL, options: object) =>
   httpsRequest(url, { ...options, ca: cert })) as typeof httpsRequest);
 const allowed = { privateHosts: new Set(["localhost"]) };
@@ -627,8 +623,9 @@ describe("a picture that claims too many pixels", () => {
 });
 
 describe("a body built to make the reader work", () => {
-  // The unfixed pattern never returns on this body, so any bound separates the two, and a slow runner cannot fail
-  // the fixed one. The box tests below assert what was refused, not how long it took.
+  // A backtracking pattern never returns on this body, so any bound separates
+  // it from the fixed one, and a slow runner cannot fail the fixed one. The box
+  // tests below assert what was refused, not how long it took.
   const freeBoxes = (count: number): Buffer => {
     const free = Buffer.alloc(count * 8);
     for (let at = 0; at < free.length; at += 8) {
@@ -658,7 +655,8 @@ describe("a body built to make the reader work", () => {
 
   it("a file whose properties come after thousands of small boxes is refused, not listed", async () => {
     routes["/many"] = serve(Buffer.concat([ftyp(), freeBoxes(5_000), meta()]));
-    // The witness: the same file with few boxes ahead of the properties is read.
+    // The witness: the same file with few boxes ahead of the properties is
+    // read.
     routes["/few"] = serve(Buffer.concat([ftyp(), freeBoxes(100), meta()]));
     expect(await refusal(`${base()}/many`, allowed)).toBe("not_a_picture");
     expect(await trusting(`${base()}/few`, allowed)).toMatchObject({
@@ -669,8 +667,8 @@ describe("a body built to make the reader work", () => {
   });
 
   it("an ftyp box far past 256 bytes is refused without reading its brands", async () => {
-    // The brand that makes it an AVIF comes last, after a megabyte of others, so a reader that lists every brand
-    // would accept the file.
+    // The brand that makes it an AVIF comes last, after a megabyte of others,
+    // so a reader that lists every brand would accept the file.
     const brands = Buffer.concat([
       Buffer.alloc(1024 * 1024, "mif1"),
       Buffer.from("avif"),
@@ -713,7 +711,8 @@ describe("a body built to make the reader work", () => {
         ),
       ]);
     routes["/many"] = serve(withProperties(freeBoxes(5_000)));
-    // The witness: the same property box with few boxes ahead of the size is read.
+    // The witness: the same property box with few boxes ahead of the size is
+    // read.
     routes["/few"] = serve(withProperties(freeBoxes(100)));
     expect(await refusal(`${base()}/many`, allowed)).toBe("not_a_picture");
     expect(await trusting(`${base()}/few`, allowed)).toMatchObject({

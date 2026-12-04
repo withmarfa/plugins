@@ -65,8 +65,6 @@ function answered(id: string) {
   return held;
 }
 
-/** Every request that changes what Marfa holds of items, other than the
- *  connector's own bookkeeping and the previews' answers. */
 function itemWrites(): string[] {
   return harness.server.requests
     .filter(
@@ -81,8 +79,8 @@ function itemWrites(): string[] {
     .map((request) => `${request.method} ${request.path}`);
 }
 
-/** A vendor whose first read brings the entries and later reads bring none,
- *  so only a read for a preview can show them. */
+// The first read brings the entries and later reads bring none, so only a read
+// for a preview can show them.
 function onceOnly(entries: Entry[]): Vendor {
   const held = vendor();
   let reads = 0;

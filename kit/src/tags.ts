@@ -5,38 +5,29 @@ import type { Spec } from "./rows.js";
 import { fits } from "./store.js";
 import { cleaned } from "./values.js";
 
-/** The tag Marfa marks a favorite with. */
 export const favoriteTag = "favorite";
 
-/** The most tags Marfa holds on one item, and the longest tag. */
+// The most tags Marfa holds on one item, and the longest tag.
 export const tagCount = 100;
 export const tagLength = 128;
 
-/** Where a kind's vendor tags land in Marfa. */
 export type TagMode = "marfa" | "none" | { readonly field: string };
 
-/** What a kind's tags and favorite do in a run, by the owner's mapping. */
 export interface TagChoice {
-  /** Absent where the kind declares no tags. */
   readonly tags: TagMode | undefined;
   readonly favorite: boolean;
-  /** False where the kind moves only in: nothing goes to the vendor. */
   readonly sends: boolean;
-  /** The mapping version at which a run first saw the kind's tags and
-   *  favorite chosen as they are now. */
   readonly since: number;
 }
 
-/** How often a stale tag write is read and merged again in one run. */
 const staleTries = 3;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The kind's choice, from what it declares and the owner's mapping of it.
- *  A mapping that says nothing, as a server that knows no tags, takes the
- *  defaults. Undefined where nothing is carried. */
+// A mapping that says nothing, as a server that knows no tags, takes the
+// defaults.
 export function tagChoiceOf(
   kind: {
     readonly tags?: boolean;
@@ -64,17 +55,11 @@ export function tagChoiceOf(
   return { tags, favorite, sends: kind.direction !== "in", since };
 }
 
-/** What runs have seen of a kind's tag choice: a mark of its tags and
- *  favorite, or of neither where the kind is off or carries none, and the
- *  mapping version at which a run first saw it so. */
 export interface ChoiceSeen {
   readonly choice: string;
   readonly since: number;
 }
 
-/** The kind's choice as runs have now seen it: what was seen before while
- *  the choice is the same, whatever else of the mapping changed, and this
- *  version where it changed. */
 export function choiceSeen(
   choice: TagChoice | undefined,
   before: ChoiceSeen | undefined,
@@ -92,16 +77,13 @@ function fieldOf(choice: TagChoice): string | undefined {
   return typeof choice.tags === "object" ? choice.tags.field : undefined;
 }
 
-/** A mark of the kind's tags and favorite choice and the version since
- *  which runs have seen it: an agreement made under another starts again
- *  from a union, so a change of the choice, or one changed and changed
- *  back, removes no tag, and a change elsewhere in the mapping keeps it. */
+// An agreement made under another choice starts again from a union, so a change
+// of choice, or one changed and changed back, removes no tag; a change
+// elsewhere in the mapping keeps it.
 export function epochOf(choice: TagChoice): string {
   return mark([choice.tags ?? null, choice.favorite, choice.since]);
 }
 
-/** What `written(type)` adds for the choice, so a connector that reads by
- *  delta reads in full when it changes. */
 export function writtenMarks(choice: TagChoice | undefined): string[] {
   if (choice === undefined) return [];
   const field = fieldOf(choice);
@@ -113,7 +95,6 @@ export function writtenMarks(choice: TagChoice | undefined): string[] {
   ];
 }
 
-/** Why Marfa would refuse a tag, or undefined where it takes it. */
 export function refusalOf(tag: unknown): string | undefined {
   if (typeof tag !== "string") return "is not text";
   if (tag === favoriteTag)
@@ -127,19 +108,14 @@ export function refusalOf(tag: unknown): string | undefined {
   return undefined;
 }
 
-/** What the vendor holds of a row's tags, as an entry says it. A member
- *  the entry leaves out is absent, and stays as it is. */
 export interface VendorTags {
   readonly tags?: {
-    /** Those Marfa takes, in the entry's order. */
     readonly landable: ReadonlySet<string>;
     readonly refused: ReadonlyMap<string, string>;
   };
   readonly favorite?: boolean;
 }
 
-/** The entry's tags and favorite, as far as the choice carries them;
- *  undefined where the entry says nothing of either. */
 export function vendorTagsOf(
   entry: Pick<Entry, "tags" | "favorite">,
   choice: TagChoice,
@@ -164,15 +140,13 @@ export function vendorTagsOf(
   };
 }
 
-/** Whether the kind keeps the vendor's tags Marfa leaves out in
- *  `original_values`. */
 function keepsLeft(spec: Spec, choice: TagChoice): boolean {
   return tagsOn(choice) && spec.fields.includes("original_values");
 }
 
-/** The vendor's tags Marfa would leave out of an item that holds none of
- *  its own: each it refuses, and as Marfa tags, each past the first
- *  hundred. The tag phase writes what it really left out. */
+// Tags Marfa would leave out of an item that holds none of its own: each it
+// refuses, and as Marfa tags, each past the first hundred. The tag phase writes
+// what it really left out.
 function leftOf(vendor: VendorTags, choice: TagChoice): string[] {
   const tags = vendor.tags;
   if (tags === undefined) return [];
@@ -184,12 +158,10 @@ function leftOf(vendor: VendorTags, choice: TagChoice): string[] {
   ];
 }
 
-/** A mark of tags as `original_values` holds them, in any order. */
 function leftMark(left: readonly string[]): string | undefined {
   return left.length === 0 ? undefined : mark([...new Set(left)].sort());
 }
 
-/** The tags the row's `original_values` holds. */
 function heldLeft(item: Item): string[] {
   const held = item.properties["original_values"];
   const tags = isRecord(held) ? held["tags"] : undefined;
@@ -198,10 +170,6 @@ function heldLeft(item: Item): string[] {
     : [];
 }
 
-/** The entry with what Marfa will not hold of its tags under
- *  `original_values`, where the kind writes one, as far as the entry
- *  tells: the tag phase then writes exactly what landing left out, the
- *  person's own tags and favorite counted. */
 export function withOriginalTags(entry: Entry, spec: Spec): Entry {
   const choice = spec.tags;
   if (
@@ -223,12 +191,8 @@ export function withOriginalTags(entry: Entry, spec: Spec): Entry {
   };
 }
 
-/**
- * The tags a row holds in Marfa that a vendor can be told of, as the choice
- * reads them: those in the field the owner named, or the item's own, never
- * the favorite or a conflicted copy. Empty where the choice carries no tags
- * or the field is not a list of text.
- */
+// Never the favorite or a conflicted copy. Empty where the choice carries no
+// tags or the field is not a list of text.
 export function carriedTags(
   read: { readonly raw: Item; readonly tags: readonly string[] },
   choice: TagChoice,
@@ -245,12 +209,8 @@ export function carriedTags(
     : [];
 }
 
-/**
- * The tags both sides hold once a remake made the row: the vendor's as its
- * answer states them, else what the remake carried, and Marfa's as carried.
- * A tag only one side holds is not agreed, so the next settle sends it
- * again or lands it, and removes neither.
- */
+// A tag only one side holds is not agreed, so the next settle sends it again or
+// lands it, and removes neither.
 export function remadeTags(
   choice: TagChoice,
   change: Pick<Change, "tags" | "favorite">,
@@ -279,19 +239,14 @@ export function remadeTags(
   };
 }
 
-/** The first hundred tags of the vendor's that Marfa would take, as a
- *  preview shows them. */
 export function shownTags(vendor: VendorTags): string[] {
   return [...(vendor.tags?.landable ?? [])].slice(0, tagCount);
 }
 
-/**
- * The tag set both sides should hold, from what each holds now and what
- * they last agreed. A tag added on either side is kept; one removed on one
- * side goes only where the other still holds it as agreed. Nothing agreed
- * is a union. Where Marfa may not change the vendor (`keepVendor`), every
- * tag the vendor holds stays, and Marfa's own additions stay too.
- */
+// A tag added on either side is kept; one removed on one side goes only where
+// the other still holds it as agreed. Nothing agreed is a union. Where Marfa
+// may not change the vendor (`keepVendor`), every vendor tag and Marfa's own
+// additions stay.
 export function mergeTags(
   vendor: ReadonlySet<string>,
   marfa: ReadonlySet<string>,
@@ -309,7 +264,6 @@ export function mergeTags(
   return result;
 }
 
-/** The favorite both sides should hold, by the rule `mergeTags` keeps. */
 export function mergeFavorite(
   vendor: boolean,
   marfa: boolean,
@@ -322,7 +276,6 @@ export function mergeFavorite(
   return vendor === agreed ? marfa : vendor;
 }
 
-/** The agreed tags as a test, readable or by mark. */
 function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   if (agreed.held !== undefined) {
     const held = new Set(agreed.held);
@@ -332,8 +285,6 @@ function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   return (tag) => marks.has(mark(tag));
 }
 
-/** Whether the vendor says it holds what both sides last held, with no
- *  work left on the row: nothing it says is new. */
 export function statesAgreed(
   agreed: AgreedTags | undefined,
   choice: TagChoice,
@@ -360,7 +311,6 @@ export function statesAgreed(
   return vendor.favorite === undefined || vendor.favorite === agreed.favorite;
 }
 
-/** What the vendor says, as the agreement keeps it until it is settled. */
 function seenOf(
   tags: Iterable<string> | undefined,
   favorite: boolean | undefined,
@@ -371,10 +321,8 @@ function seenOf(
   };
 }
 
-/** The row's agreed tags with what the vendor's entry says kept until it
- *  is settled, or undefined where the entry says nothing new. Kept with
- *  the row's agreement, it outlasts a run that stops before its tags are
- *  settled. */
+// Kept with the row's agreement, it outlasts a run that stops before its tags
+// are settled.
 export function notedTags(
   choice: TagChoice,
   agreed: AgreedTags | undefined,
@@ -400,28 +348,18 @@ function settled(tags: AgreedTags): AgreedTags {
   return next;
 }
 
-/** What a run's tag phase needs of the run. */
 export interface TagHost {
   readonly marfa: Marfa;
   readonly store: {
     get(id: string): Agreement | undefined;
     set(id: string, agreement: Agreement): void;
   };
-  /** Keeps the row's agreement on the instance now; false where the
-   *  instance would not take it. */
   keep(id: string): Promise<boolean>;
   condition(key: string, message: string): void;
-  /** Throws once the run is stopped or its hold lost. */
   check(): void;
-  /** The spec of a type, for a row due from an earlier run. */
   spec(type: string): Spec | undefined;
-  /** Whether the connector keeps the row at all, as its policy says of the
-   *  row and of the entry the vendor sent for it this run, where it did. */
   owns(spec: Spec, item: Item, entry?: Entry): boolean;
-  /** Whether the row's changes go to the vendor, as its policy says: `later`
-   *  where they wait this run on another change to the row. */
   carries(spec: Spec, item: Item, entry?: Entry): "yes" | "never" | "later";
-  /** Sends the change: the vendor's answer, or why it was not taken. */
   send(change: Change): Promise<Sent>;
 }
 
@@ -434,16 +372,10 @@ export type Sent =
       readonly message: string;
     };
 
-/** A row whose tags a run settles. */
 export interface DueTags {
-  /** Absent for a row left due by an earlier run. */
   readonly spec?: Spec;
-  /** What the vendor's entry said this run. */
   readonly vendor?: VendorTags;
-  /** The entry the vendor sent for the row this run, which a row policy
-   *  reads. */
   readonly entry?: Entry;
-  /** No tag of the row changed in Marfa since the last run, by the log. */
   readonly quiet: boolean;
 }
 
@@ -453,7 +385,6 @@ interface TagRead {
   tags: readonly string[];
 }
 
-/** What Marfa holds of a row's tags, as the choice reads them. */
 interface MarfaTags {
   readonly item: Item;
   readonly raw: Item;
@@ -463,20 +394,15 @@ interface MarfaTags {
   readonly favorite: boolean;
 }
 
-/** Rows read from Marfa in one request. */
 const readBatch = 100;
 
 function list(tags: Iterable<string>): string {
   return [...tags].join(", ");
 }
 
-/**
- * Reads, merges and writes each row's tags, then carries what Marfa changed
- * to the vendor. A tag or the favorite is agreed only once both sides hold
- * it. Before either side loses a tag or the favorite, the agreement is kept
- * without it, so a run that stops after the removal never removes it again
- * once a person puts it back.
- */
+// Before either side loses a tag or the favorite, the agreement is kept without
+// it, so a run that stops after the removal never removes it again once a
+// person puts it back.
 export class TagSync {
   constructor(private readonly host: TagHost) {}
 
@@ -558,8 +484,7 @@ export class TagSync {
     };
   }
 
-  /** Writes the merged tags to Marfa: the tags it had no room for, or why
-   *  not. Tags are added in the merge's order, the vendor's first. */
+  // Tags are added in the merge's order, the vendor's first.
   private async land(
     id: string,
     choice: TagChoice,
@@ -625,12 +550,6 @@ export class TagSync {
     return { capped };
   }
 
-  /**
-   * Settles one row from what Marfa holds (`first`, read in bulk) and what
-   * the vendor holds: its entry this run, else what it said before, else
-   * what both sides last held. `row.entry` is the entry the vendor sent,
-   * which the connector's row policy reads.
-   */
   private async settle(
     id: string,
     row: DueTags,
@@ -991,12 +910,9 @@ export class TagSync {
     });
   }
 
-  /**
-   * Writes under `original_values` exactly the vendor's tags this landing
-   * left out: each Marfa refuses, and each it had no room for. The mark of
-   * what it holds, or false where Marfa did not take the write, so the row
-   * is settled again next run.
-   */
+  // Writes under `original_values` the vendor tags this landing left out (Marfa
+  // refused or had no room); returns the mark of what it holds, or false where
+  // Marfa did not take the write, so the row settles again next run.
   private async keepLeft(
     id: string,
     settling: {
@@ -1067,9 +983,8 @@ export class TagSync {
     return leftMark(left);
   }
 
-  /** Puts the row's agreed tags, by mark where the agreement could not
-   *  hold them whole, and without what the vendor said where even that
-   *  does not fit. False where nothing fits. */
+  // By mark where the agreement could not hold them whole, and without what the
+  // vendor said where even that does not fit.
   private put(id: string, tags: AgreedTags): boolean {
     const agreement = this.host.store.get(id);
     if (agreement === undefined) return false;
@@ -1082,9 +997,6 @@ export class TagSync {
   }
 }
 
-/** The agreement with the row's agreed tags, by mark where it could not
- *  hold them whole, and without what the vendor said where even that does
- *  not fit. Undefined where nothing fits. */
 export function fitTags(
   id: string,
   agreement: Agreement,

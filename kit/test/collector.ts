@@ -39,12 +39,10 @@ export interface ReceivedLogRecord {
 export interface Post {
   path: string;
   headers: IncomingHttpHeaders;
-  /** The body as it arrived, unzipped where it was zipped. */
   text: string;
 }
 
 export interface Collector {
-  /** The base URL, which a test gives as the OTLP endpoint. */
   readonly url: string;
   readonly posts: Post[];
   spans(): ReceivedSpan[];
@@ -85,12 +83,8 @@ interface Body {
   }[];
 }
 
-/**
- * A local HTTP server that takes OTLP/HTTP posts as a collector does and
- * keeps each one whole. `hang` holds every post open without an answer, as
- * a collector that has stopped responding does, and `refuse` answers each
- * with a 503.
- */
+// `hang` holds every post open without an answer, as a collector that has
+// stopped responding does; `refuse` answers each with a 503.
 export async function startCollector(
   mode: "answer" | "hang" | "refuse" = "answer",
 ): Promise<Collector> {
@@ -171,7 +165,6 @@ export async function startCollector(
   };
 }
 
-/** An address on this machine that nothing listens on. */
 export async function closedAddress(): Promise<string> {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -185,12 +178,10 @@ export async function closedAddress(): Promise<string> {
 }
 
 export interface BlackHole {
-  /** An OTLP endpoint whose connections never complete. */
   readonly url: string;
   close(): void;
 }
 
-/** Whether a connection to the address is still opening after a while. */
 async function staysOpening(host: string, port: number): Promise<boolean> {
   const socket = connect({ host, port });
   socket.on("error", () => undefined);
@@ -200,13 +191,10 @@ async function staysOpening(host: string, port: number): Promise<boolean> {
   return opening;
 }
 
-/**
- * An address where a connection is never completed, as at a collector
- * behind a firewall that drops packets. A non-routable address does that
- * on most networks; where it is refused instead, a listener that has
- * stopped accepting, with its queue full, does it on Linux, which drops
- * the connection's opening packets rather than refusing them.
- */
+// A non-routable address never completes a connection on most networks. Where
+// it is refused instead, a listener that has stopped accepting, with its queue
+// full, does it on Linux, which drops the opening packets rather than refusing
+// them.
 export async function blackHole(): Promise<BlackHole> {
   if (await staysOpening("10.255.255.1", 4318)) {
     return { url: "http://10.255.255.1:4318", close: () => undefined };

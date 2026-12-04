@@ -2,14 +2,9 @@ import type { TypeDefinition } from "./define.js";
 import type { Marfa } from "./marfa.js";
 import { typeDifferences } from "./type-check.js";
 
-/** What the connector writes without, since the type its plugin installed lacks
- *  it. */
 export interface Narrowed {
   readonly fields: ReadonlyMap<string, readonly string[]>;
-  /** The tables the connector writes none of, by type, since the installed
-   *  type lacks them, or a column or the order of them. */
   readonly tables: ReadonlyMap<string, readonly string[]>;
-  /** What a run raises, by condition key. */
   readonly conditions: ReadonlyMap<string, string>;
 }
 
@@ -18,20 +13,15 @@ export interface TypeStep {
   readonly narrowed: Narrowed | undefined;
 }
 
-/** Fields no row can be written without as the connector means it. */
 const fileFields = ["blob_ref", "mime_type"];
 
-/** What every difference between the installed plugin and this build says,
- *  first, since a condition is cut at 500 characters. */
+// First, since a condition is cut at 500 characters.
 export const differs = "the installed plugin's types differ from this build";
 
-/** The one way to mend a difference: the installed plugin is replaced by a
- *  version that matches this build, which may only add to its types. */
 export function updateCommand(plugin: string): string {
   return `marfa plugins install ${plugin}`;
 }
 
-/** Why a start stops on a difference the connector cannot write around. */
 export function differenceProblem(plugin: string, what: string): string {
   return `Update the plugin with \`${updateCommand(plugin)}\`, then start the connector again; ${differs}, and the connector cannot write without them: ${what}`;
 }
@@ -53,15 +43,10 @@ function omissions(
   return `update the plugin with \`${updateCommand(plugin)}\`, and the connector writes them on its next start or scheduled run; ${differs}, so until then it writes ${parts.join(" and ")}, which this build declares and the installed type lacks`;
 }
 
-/**
- * Reads each type the connector writes as the instance serves it, and holds
- * it to what this build carries. Registers nothing: installing the plugin
- * registered the types, and an update of it changes them. An optional field
- * or table the installed type lacks is written around, with one condition
- * that names the update, and lifted by the next check once the plugin is
- * updated. Every other difference, and a type the instance does not hold,
- * stops the start, so a build never writes to a type it was not made for.
- */
+// An optional field or table the installed type lacks is written around, with
+// one condition that names the update, lifted by the next check once the plugin
+// is updated. Every other difference, and a type the instance does not hold,
+// stops the start, so a build never writes to a type it was not made for.
 export async function checkTypes(
   plugin: string,
   types: readonly TypeDefinition[],
