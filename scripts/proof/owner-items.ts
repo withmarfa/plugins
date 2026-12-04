@@ -8,6 +8,7 @@ import {
   item,
   lastRun,
   purge,
+  registration,
   rowsOf,
   trash,
   type Item,
@@ -60,14 +61,26 @@ export async function proveOwnerItems(
         ].map((field) => [field, { from: field }]),
       ),
     };
-    const save = async (ownerItems: boolean): Promise<void> => {
+    const save = async (
+      ownerItems: boolean,
+      fields: Record<
+        string,
+        { from: string } | { fixed: unknown } | { template: string }
+      > = {},
+    ): Promise<void> => {
       const { data, error } = await owner.PUT(
         "/plugins/{name}/connector/mapping",
         {
           params: { path: { name: "todoist" } },
           body: {
             version,
-            kinds: { task: { ...onTarget, owner_items: ownerItems } },
+            kinds: {
+              task: {
+                ...onTarget,
+                fields: { ...onTarget.fields, ...fields },
+                owner_items: ownerItems,
+              },
+            },
           },
         },
       );
@@ -82,6 +95,8 @@ export async function proveOwnerItems(
     const deletes = (id: string): number =>
       todoist.commands("item_delete").filter((one) => one.args["id"] === id)
         .length;
+    const problems = async (): Promise<Record<string, string>> =>
+      (await registration(manager, key.id)).problems;
 
     await installTypes(url, "tickets");
     await save(false);
@@ -253,6 +268,105 @@ export async function proveOwnerItems(
             `Todoist's task ${task} deleted ${String(gone)} by ${String(deletes(task))} deletes; the connector holds ${[...theirs.keys()].join()}`,
           );
         return `task ${task} deleted at Todoist by one delete; no connector row holds it`;
+      },
+    );
+
+    const theirs = (await copies()).get(`${account}:z`);
+    if (theirs === undefined) throw new Error("the connector holds no task z");
+    let copy = await create(marfa, target, {
+      title: "Water the plants, my copy",
+      todoist_id: "z",
+    });
+
+    await check(
+      "owner-items: an owner's task that names the Todoist task the connector's own row holds is left alone, and the run says so",
+      async () => {
+        await runOnce();
+        const said = (await problems())[`owner-item-link-held:${copy.id}`];
+        await runOnce();
+        const after = await item(marfa, copy.id);
+        const content = todoist.tasks.get("z")?.content;
+        if (
+          after.version !== copy.version ||
+          content !== "Water the plants" ||
+          made("Water the plants, my copy").length !== 0 ||
+          said?.includes(theirs.id) !== true
+        )
+          throw new Error(
+            `the owner's task moved to version ${String(after.version)}; Todoist's z holds "${String(content)}"; the condition says ${String(said)}`,
+          );
+        return `the owner's task stays at version ${String(after.version)}; Todoist's z keeps "${content}"; owner-item-link-held:${copy.id} names ${theirs.id}`;
+      },
+    );
+
+    await check(
+      "owner-items: a purge of the connector's row whose Todoist task an owner's task also names is not carried, and the owner's task then syncs with that task, its own values standing as nothing was agreed for it",
+      async () => {
+        await trash(marfa, theirs.id);
+        await purge(marfa, theirs.id);
+        await runOnce();
+        const said = (await problems())[`purge-owner-link:${theirs.id}`];
+        copy = await edit(marfa, await item(marfa, copy.id), {
+          title: "Water the plants on Monday",
+        });
+        await runOnce();
+        const waited = todoist.tasks.get("z")?.content;
+        todoist.edit("z", { content: "Water the plants twice" });
+        await runOnce();
+        const stood = todoist.tasks.get("z")?.content;
+        todoist.edit("z", { content: "Water the plants on Tuesday" });
+        await runOnce();
+        copy = await item(marfa, copy.id);
+        const at = todoist.tasks.get("z");
+        const rows = await copies();
+        if (
+          deletes("z") !== 0 ||
+          at?.is_deleted !== false ||
+          said?.includes(copy.id) !== true ||
+          waited !== "Water the plants" ||
+          stood !== "Water the plants on Monday" ||
+          copy.state !== "active" ||
+          copy.properties["title"] !== "Water the plants on Tuesday" ||
+          rows.has(`${account}:z`)
+        )
+          throw new Error(
+            `${String(deletes("z"))} deletes of z at Todoist, which held "${String(waited)}", then "${String(stood)}", and now ${JSON.stringify(at)}; the condition says ${String(said)}; the owner's task is ${copy.state} holding ${JSON.stringify(copy.properties)}; the connector holds ${[...rows.keys()].join()}`,
+          );
+        return `no delete at Todoist; purge-owner-link:${theirs.id} names ${copy.id}; z kept "${waited}" until Todoist next sent it, then took the owner's "${stood}"; the owner's task stays active and took "${copy.properties["title"]}" from z`;
+      },
+    );
+
+    await check(
+      "owner-items: the kit writes no value of a mapping's fixed field or of a field Todoist alone says to an owner's task, and writes both to its own rows",
+      async () => {
+        await save(true, { place: { fixed: "Todoist" }, url: { from: "url" } });
+        const gate = await create(marfa, target, {
+          title: "Fix the gate",
+          place: "Garden",
+          url: "https://example.com/gate",
+        });
+        todoist.put(todoist.task("w", { content: "Paint the fence" }));
+        await runOnce();
+        await runOnce();
+        const linked = made("Fix the gate")[0] ?? "";
+        todoist.edit(linked, { content: "Fix the gate and the latch" });
+        await runOnce();
+        const after = await item(marfa, gate.id);
+        const fence = (await copies()).get(`${account}:w`);
+        if (
+          linked === "" ||
+          after.properties["todoist_id"] !== linked ||
+          after.properties["title"] !== "Fix the gate and the latch" ||
+          after.properties["place"] !== "Garden" ||
+          after.properties["url"] !== "https://example.com/gate" ||
+          fence?.properties["place"] !== "Todoist" ||
+          typeof fence.properties["url"] !== "string" ||
+          !fence.properties["url"].includes("w")
+        )
+          throw new Error(
+            `the owner's task holds ${JSON.stringify(after.properties)}; the connector's row for w holds ${JSON.stringify(fence?.properties)}`,
+          );
+        return `the owner's task took the title from Todoist task ${linked} and kept place "Garden" and its own url; the connector's row for w holds place "Todoist" and ${fence.properties["url"]}`;
       },
     );
   } finally {
