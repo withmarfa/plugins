@@ -8,7 +8,6 @@ import {
 } from "@withmarfa/connector";
 import {
   forgetRefusals,
-  type HeldThumbnail,
   type thumbnailFromAddress,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -299,8 +298,13 @@ async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
   const { covers } = shared;
   if (covers === undefined || covers.waiting.size === 0) return;
   try {
-    const done = await makeThumbnails(covers, (id, uri) =>
-      scope.derive(bookmarkType.id, [id], { thumbnail: uri }),
+    const done = await makeThumbnails(covers, (id, uri, address) =>
+      scope.derive(
+        bookmarkType.id,
+        [id],
+        { thumbnail: uri },
+        { when: { image_url: address } },
+      ),
     );
     scope.log.info(
       `thumbnails: ${String(done.made)} made, ${String(done.left)} left for the next run`,
@@ -683,21 +687,16 @@ async function withThumbnails(
   const covered = bookmarks.filter(
     (one) => typeof one.entry.properties["image_url"] === "string",
   );
-  const held = new Map<string, HeldThumbnail>();
+  const held = new Map<string, string>();
   if (covered.length > 0) {
     const { items } = await scope.inspect(bookmarkType.id, {
       links: covered.map((one) => one.id),
     });
     for (const item of items) {
       const id = item.properties["raindrop_id"];
-      const image = item.properties["image_url"];
       const thumbnail = item.properties["thumbnail"];
-      if (typeof id === "string") {
-        held.set(id, {
-          image: typeof image === "string" ? image : undefined,
-          thumbnail: typeof thumbnail === "string" ? thumbnail : undefined,
-        });
-      }
+      if (typeof id === "string" && typeof thumbnail === "string")
+        held.set(id, thumbnail);
     }
   }
   const made = heldThumbnails(

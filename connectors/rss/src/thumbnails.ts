@@ -38,8 +38,10 @@ export interface Thumbnailed {
  * Gives each active entry that has an image and no thumbnail one made from
  * the image. `rows` is the run's read of the entries, as `keptBy` gives it
  * and `wrote` has kept it, so the pass reads no row again. Each thumbnail it
- * makes is put in `rows`. A thumbnail is kept while the image's address is the one it was
- * made from, since each write of an entry carries it only then. A picture
+ * makes is put in `rows`, and written only to an entry that still holds the
+ * image it was made from. A thumbnail is kept while the image's address is
+ * the one it was made from, since each write of an entry carries it only
+ * then. A picture
  * that cannot be fetched or made leaves the entry without one and raises no
  * condition; a refusal that will come again is kept in `refusals` until the
  * entry's image changes (or, for a host's answer, for a week).
@@ -73,7 +75,7 @@ export async function makeThumbnails(
     const image = held?.image;
     if (held === undefined || image === undefined) continue;
     // A row with its thumbnail has no refusal to keep.
-    if (heldThumbnail(image, held) !== undefined) continue;
+    if (heldThumbnail(image, held.thumbnail) !== undefined) continue;
     seen.add(id);
     // A refusal is kept for an entry in the bin or archived too, which
     // brings no new look when it comes back.
@@ -90,7 +92,7 @@ export async function makeThumbnails(
     result.cursor = id;
     context.signal.throwIfAborted();
     const got = await rowThumbnail(id, image, {
-      held,
+      thumbnail: held.thumbnail,
       refusals,
       now,
       ...(options.make !== undefined && { make: options.make }),
@@ -101,7 +103,13 @@ export async function makeThumbnails(
     });
     if (got.state === "refused") result.refused += 1;
     if (got.state !== "made") continue;
-    await context.derive(rssEntry.id, [id], { thumbnail: got.uri });
+    // A person may have changed the image while the picture was fetched.
+    await context.derive(
+      rssEntry.id,
+      [id],
+      { thumbnail: got.uri },
+      { when: { image_url: image } },
+    );
     options.rows.set(id, { ...held, thumbnail: got.uri });
     result.made += 1;
   }

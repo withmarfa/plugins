@@ -48,7 +48,7 @@ export interface SourceRow {
   readonly id: string;
   readonly canonical?: string;
   readonly state: string;
-  /** The `image_url` the row holds, and the thumbnail made from it. */
+  /** The `image_url` the row holds, and the thumbnail it holds. */
   readonly image?: string;
   readonly thumbnail?: string;
 }
@@ -144,15 +144,7 @@ export function withThumbnail<
   const held = [entry.source_id, entry.properties["canonical_key"]]
     .map((key) => (typeof key === "string" ? rows.get(key) : undefined))
     .find((one) => one !== undefined);
-  return withHeldThumbnail(
-    entry,
-    held?.image === undefined
-      ? undefined
-      : {
-          image: held.image,
-          ...(held.thumbnail !== undefined && { thumbnail: held.thumbnail }),
-        },
-  );
+  return withHeldThumbnail(entry, held?.thumbnail);
 }
 
 /**
@@ -232,13 +224,9 @@ export async function makeThumbnails(
   for (const id of thumbnailTurns(byId.keys(), options.cursor)) {
     const row = byId.get(id);
     if (row?.image === undefined) continue;
-    const { image } = row;
-    const held = {
-      image,
-      ...(row.thumbnail !== undefined && { thumbnail: row.thumbnail }),
-    };
+    const { image, thumbnail } = row;
     // A row with its thumbnail has no refusal to keep.
-    if (heldThumbnail(image, held) !== undefined) continue;
+    if (heldThumbnail(image, thumbnail) !== undefined) continue;
     seen.add(id);
     // A refusal is kept for a source in the bin or archived too, which
     // brings no new look when it comes back.
@@ -255,7 +243,7 @@ export async function makeThumbnails(
     result.cursor = id;
     context.signal.throwIfAborted();
     const got = await rowThumbnail(id, image, {
-      held,
+      thumbnail,
       refusals,
       now,
       ...(options.make !== undefined && { make: options.make }),
@@ -263,7 +251,13 @@ export async function makeThumbnails(
     });
     if (got.state === "refused") result.refused += 1;
     if (got.state !== "made") continue;
-    await context.derive(sourceType.id, [id], { [thumbnailField]: got.uri });
+    // A person may have changed the image while the picture was fetched.
+    await context.derive(
+      sourceType.id,
+      [id],
+      { [thumbnailField]: got.uri },
+      { when: { image_url: image } },
+    );
     keep(options.rows, { ...row, thumbnail: got.uri });
     result.made += 1;
   }

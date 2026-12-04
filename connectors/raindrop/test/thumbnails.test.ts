@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  thumbnailFetcher,
+  thumbnailKey,
+  thumbnailMadeFrom,
+} from "@withmarfa/connector/thumbnails";
 import { png } from "../../../scripts/proof/raindrop-stub.js";
+import { stubPictures } from "../../../scripts/proof/raindrop-pictures.js";
 import { world, type World } from "./world.js";
 
 let w: World;
@@ -84,6 +90,51 @@ describe("a bookmark's cover", () => {
     expect(thumbnailOf(one._id)).not.toBe(first);
     expect(thumbnailOf(one._id)).toEqual(
       expect.stringMatching(/^data:image\//),
+    );
+  });
+
+  it("is made again, from the new cover, when a person changes the cover in Marfa", async () => {
+    const one = covered("One", "one.png");
+    await ok();
+    w.raindrop.covers.set("two.png", { body: png(16, 8, 90) });
+    const two = w.raindrop.coverUrl("two.png");
+    w.marfa.edit(rowOf(one._id).id, { image_url: two });
+    await ok();
+    await ok();
+    expect(w.raindrop.coverRequests).toEqual(["one.png", "two.png"]);
+    expect(rowOf(one._id).properties["image_url"]).toBe(two);
+    expect(thumbnailMadeFrom(String(thumbnailOf(one._id)))).toBe(
+      thumbnailKey(two),
+    );
+  });
+
+  it("does not put the old cover's picture on a bookmark whose cover a person changed while it was made", async () => {
+    await w.close();
+    const make = thumbnailFetcher(stubPictures());
+    let during: (() => void) | undefined;
+    w = await world({
+      thumbnail: async (address, options) => {
+        const made = await make(address, options);
+        const edit = during;
+        during = undefined;
+        edit?.();
+        return made;
+      },
+    });
+    const one = covered("One", "one.png");
+    w.raindrop.covers.set("two.png", { body: png(16, 8, 90) });
+    const two = w.raindrop.coverUrl("two.png");
+    during = () => {
+      w.marfa.edit(rowOf(one._id).id, { image_url: two });
+    };
+    await ok();
+    expect(rowOf(one._id).properties["image_url"]).toBe(two);
+    expect(thumbnailOf(one._id)).toBeUndefined();
+    // The next runs carry the cover to Raindrop and make its picture.
+    await ok();
+    await ok();
+    expect(thumbnailMadeFrom(String(thumbnailOf(one._id)))).toBe(
+      thumbnailKey(two),
     );
   });
 

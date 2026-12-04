@@ -5,7 +5,6 @@ import {
   thumbnailRefused,
   thumbnailTurns,
   withHeldThumbnail,
-  type HeldThumbnail,
   type thumbnailFromAddress,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -34,19 +33,19 @@ export interface Covers {
   readonly refusals: ThumbnailRefusals;
   /** The bookmark the last turn was given to, kept for the next run. */
   cursor: string | undefined;
-  /** By bookmark: the cover's address and what the row holds. */
-  readonly waiting: Map<string, { address: string; held?: HeldThumbnail }>;
+  /** By bookmark: the cover's address and the thumbnail the row holds. */
+  readonly waiting: Map<string, { address: string; thumbnail?: string }>;
 }
 
 /**
- * Puts in each bookmark's entry the thumbnail its row holds while its
- * `image_url` is the cover's address, since an entry without one clears it,
- * and keeps each cover without a thumbnail to be made after the read.
+ * Puts in each bookmark's entry the thumbnail its row holds while it was made
+ * from the entry's `image_url`, since an entry without one clears it, and
+ * keeps each cover without its thumbnail to be made after the read.
  */
 export function heldThumbnails(
   covers: Covers,
   list: readonly Cover[],
-  held: ReadonlyMap<string, HeldThumbnail>,
+  held: ReadonlyMap<string, string>,
 ): Entry[] {
   return list.map((cover) => {
     const row = held.get(cover.id);
@@ -58,7 +57,7 @@ export function heldThumbnails(
       } else {
         covers.waiting.set(cover.id, {
           address,
-          ...(row !== undefined && { held: row }),
+          ...(row !== undefined && { thumbnail: row }),
         });
       }
     } else {
@@ -71,13 +70,14 @@ export function heldThumbnails(
 /**
  * Makes the thumbnails of the covers the read kept waiting, in the kit's
  * turns from the cursor, so covers behind many that are refused still have
- * their turn, and hands each one made to `write`. A cover is not fetched
+ * their turn, and hands each one made to `write` with the address it was
+ * made from, to write only to a row that still holds it. A cover is not fetched
  * where a refusal is kept for its address, or the run's budget, or its
  * host's, is spent. One that cannot give a thumbnail raises no condition.
  */
 export async function makeThumbnails(
   covers: Covers,
-  write: (id: string, uri: string) => Promise<void>,
+  write: (id: string, uri: string, address: string) => Promise<void>,
 ): Promise<{ made: number; left: number }> {
   const now = (): number => covers.now().getTime();
   const turns = thumbnailTurns(covers.waiting.keys(), covers.cursor);
@@ -93,7 +93,7 @@ export async function makeThumbnails(
       if (id === undefined) return;
       const cover = covers.waiting.get(id);
       if (cover === undefined) continue;
-      const { address, held } = cover;
+      const { address, thumbnail } = cover;
       if (thumbnailRefused(id, address, covers.refusals, now)) continue;
       const host = URL.parse(address)?.host ?? address;
       if (left <= 0 || (failures.get(host) ?? 0) >= hostFailures) {
@@ -103,14 +103,14 @@ export async function makeThumbnails(
       left -= 1;
       covers.cursor = id;
       const got = await rowThumbnail(id, address, {
-        held,
+        thumbnail,
         refusals: covers.refusals,
         now,
         make: covers.make,
         picture: { signal: covers.signal },
       });
       if (got.state === "made" || got.state === "held") {
-        await write(id, got.uri);
+        await write(id, got.uri, address);
         result.made += 1;
       } else if (got.state === "failed") {
         failures.set(host, (failures.get(host) ?? 0) + 1);

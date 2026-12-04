@@ -3,7 +3,8 @@ import {
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { describe, expect, it } from "vitest";
-import type { Kept } from "../src/pictures.js";
+import { thumbnailFrom } from "../../../kit/test/picture-fixtures.js";
+import { carrying, type Kept } from "../src/pictures.js";
 import { makeThumbnails, maxThumbnailsPerRun } from "../src/thumbnails.js";
 
 type Make = NonNullable<Parameters<typeof makeThumbnails>[1]["make"]>;
@@ -81,4 +82,52 @@ describe("the turns of the thumbnail pass", () => {
     },
     60_000,
   );
+});
+
+describe("a thumbnail and the picture it was made from", () => {
+  const old = "https://img.example/old.jpg";
+
+  it("is written only to an entry that still holds the address it was made from", async () => {
+    const asked: unknown[] = [];
+    const context = {
+      derive: (
+        _type: string,
+        _keys: readonly string[],
+        _values: unknown,
+        options?: unknown,
+      ) => {
+        asked.push(options);
+        return Promise.resolve();
+      },
+      signal: new AbortController().signal,
+    };
+    await makeThumbnails(context, {
+      privateHosts: new Set(),
+      rows: new Map([["entry", { image: good, state: "active" }]]),
+      refusals: {},
+      make,
+    });
+    expect(asked).toEqual([{ when: { image_url: good } }]);
+  });
+
+  it("is not carried by an entry whose image is not the one it was made from, whatever the row holds", async () => {
+    const stale = await thumbnailFrom(old);
+    const kept = new Map<string, Kept>([
+      ["entry", { image: good, thumbnail: stale, state: "active" }],
+    ]);
+    const [entry] = carrying(
+      [{ source_id: "entry", properties: { image_url: good } }],
+      kept,
+      true,
+    );
+    expect(entry?.properties["thumbnail"]).toBeUndefined();
+    const fresh = await thumbnailFrom(good);
+    kept.set("entry", { image: good, thumbnail: fresh, state: "active" });
+    const [again] = carrying(
+      [{ source_id: "entry", properties: { image_url: good } }],
+      kept,
+      true,
+    );
+    expect(again?.properties["thumbnail"]).toBe(fresh);
+  });
 });

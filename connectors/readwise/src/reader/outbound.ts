@@ -407,16 +407,10 @@ function answer(
   const picture = result.entry.properties["image_url"];
   const thumbnail =
     typeof picture === "string"
-      ? heldThumbnail(picture, {
-          image:
-            typeof held["image_url"] === "string"
-              ? held["image_url"]
-              : undefined,
-          thumbnail:
-            typeof held["thumbnail"] === "string"
-              ? held["thumbnail"]
-              : undefined,
-        })
+      ? heldThumbnail(
+          picture,
+          typeof held["thumbnail"] === "string" ? held["thumbnail"] : undefined,
+        )
       : undefined;
   const rest = Object.entries(result.entry.properties).filter(
     ([key]) => key !== "thumbnail",
