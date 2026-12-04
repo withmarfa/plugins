@@ -371,6 +371,7 @@ function stored(id: string, extra: Record<string, unknown> = {}): Item {
     updated_at: stamp,
     last_activity_at: stamp,
     trashed_at: null,
+    restored_at: null,
     read_only: false,
     web_url: "http://localhost:8600/i/item",
     app_url: "marfa://instance/item",
