@@ -81,6 +81,12 @@ importers:
         specifier: workspace:*
         version: link:../../shared/google
 
+  connectors/raindrop:
+    dependencies:
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+
   connectors/readwise:
     dependencies:
       '@withmarfa/connector':

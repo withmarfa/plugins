@@ -29,6 +29,9 @@
       "path": "connectors/google-calendar"
     },
     {
+      "path": "connectors/raindrop"
+    },
+    {
       "path": "scripts"
     }
   ]

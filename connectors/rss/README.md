@@ -19,7 +19,7 @@ Reads Atom, RSS and JSON feeds into Marfa, one item for each entry. It only read
 
 ## Thumbnails
 
-Each entry's `thumbnail` is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes. An entry whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few entries that keep failing do not hold back the rest. A run makes at most 50 thumbnails, so a feed read for the first time fills in over a few runs.
+Each entry's `thumbnail` is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes, and it is written only while the entry still holds the image it was made from. An entry whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few entries that keep failing do not hold back the rest. A run makes at most 50 thumbnails, so a feed read for the first time fills in over a few runs.
 
 The thumbnail uses the same private-host rule as saved pictures: an address on a private host is fetched only when it is on the host of the entry's own feed and that host is listed in `rss_private_hosts`.
 

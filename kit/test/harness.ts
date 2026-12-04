@@ -150,6 +150,8 @@ export interface Vendor {
    *  takes it, and acknowledges it after. */
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
+  /** Called while the vendor holds a change, before it answers. */
+  duringChange?: ((change: Change) => void) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   /** Thrown once the row is linked, as a step after the create fails. */
@@ -174,7 +176,13 @@ export interface Vendor {
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
-  derive?: { keys: string[]; values: Record<string, unknown> };
+  derive?: {
+    keys: string[];
+    values: Record<string, unknown>;
+    when?: Record<string, unknown>;
+  };
+  /** Runs just before the two-way connector's derive, as a person's edit. */
+  beforeDerive?: () => void;
   ask?:
     { connection: string; target: Target; rows?: "told" | "all" } | undefined;
   answers?: string[][];
@@ -300,7 +308,15 @@ export function twoWayConnector(held: Vendor) {
         await context.archive(testType.id, held.archived);
       }
       if (held.derive !== undefined) {
-        await context.derive(testType.id, held.derive.keys, held.derive.values);
+        held.beforeDerive?.();
+        await context.derive(
+          testType.id,
+          held.derive.keys,
+          held.derive.values,
+          ...(held.derive.when === undefined
+            ? []
+            : [{ when: held.derive.when }]),
+        );
       }
       if (held.ask !== undefined) {
         const rows = await context.linked(
@@ -341,6 +357,7 @@ export function twoWayConnector(held: Vendor) {
     },
     async onChange(change, context) {
       held.changes.push(change);
+      held.duringChange?.(change);
       const intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??

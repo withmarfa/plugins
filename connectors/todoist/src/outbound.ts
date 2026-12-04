@@ -387,7 +387,8 @@ async function carried(
   const lang = langFor(context, todoist);
   let taskId = linkOf(item);
 
-  if (change.tags !== undefined) {
+  // A create's tags go with it, as its labels.
+  if (change.tags !== undefined && kind !== "created") {
     if (taskId !== undefined)
       await tagged(item, kind, change.tags, taskId, todoist);
     return;
@@ -408,7 +409,16 @@ async function carried(
   let made = false;
   if (taskId === undefined) {
     if (kind === "trashed" || kind === "purged") return;
-    taskId = await add(item, timeZone, lang, todoist, context, change.refused);
+    taskId = await add(
+      item,
+      timeZone,
+      lang,
+      todoist,
+      context,
+      change.refused,
+      undefined,
+      change.tags?.added,
+    );
     changed = new Set();
     made = true;
   }
@@ -813,8 +823,6 @@ async function add(
       args: {
         ...args,
         ...where,
-        // A task made again has none of the labels it had, so the row's
-        // tags go with the create.
         ...(labels !== undefined && labels.length > 0 && { labels }),
       },
     },
@@ -831,7 +839,10 @@ async function add(
         type: "item_add",
         uuid: inboxUuid,
         temp_id: inboxTemp,
-        args,
+        args: {
+          ...args,
+          ...(labels !== undefined && labels.length > 0 && { labels }),
+        },
       },
     ]);
     status = answer.sync_status[inboxUuid];

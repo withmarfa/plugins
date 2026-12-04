@@ -1044,6 +1044,504 @@ describe("what a run finds linked to many targets", () => {
   });
 });
 
+describe("connections a declined change carried", () => {
+  it("are put back to what was agreed, a moved one included, and the condition names them", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3), filed(4, 2)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const four = harness.server.row("a:4");
+    const [moved, removed] = harness.server.edges.filter(
+      (candidate) => candidate.to_id === two.id,
+    );
+    if (moved === undefined || removed === undefined) throw new Error("edges");
+    harness.server.updateEdge(moved.id, { to_id: three.id });
+    harness.server.removeEdge(removed.id);
+    harness.server.edit(one.id, { title: "Mine now" });
+    held.declined = new Set([one.id, four.id]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(listOf(1)).toEqual(["a:2"]);
+    expect(listOf(4)).toEqual(["a:2"]);
+    expect(harness.server.byId(one.id).properties["title"]).toBe("Entry 1");
+    const problems = harness.problems();
+    expect(problems[`declined:${one.id}`]).toContain("not the vendor's");
+    expect(problems[`declined:${one.id}`]).toContain("test.in-list");
+    expect(problems[`declined:${four.id}`]).toContain("test.in-list");
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.in-list": [two.id],
+    });
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(listOf(1)).toEqual(["a:2"]);
+  });
+
+  it("are carried again once a person draws them again and the vendor takes them", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.to_id === two.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.updateEdge(edge.id, { to_id: three.id });
+    held.declined = new Set([one.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(listOf(1)).toEqual(["a:2"]);
+
+    held.declined = undefined;
+    held.changes.length = 0;
+    const back = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    harness.server.updateEdge(back?.id ?? "", { to_id: three.id });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes[0]?.connections?.["test.in-list"]?.added.map(
+        (row) => row.id,
+      ),
+    ).toEqual([three.id]);
+    expect(listOf(1)).toEqual(["a:3"]);
+  });
+});
+
+describe("connections a declined change did not carry", () => {
+  it("stay as drawn for a declined create, which carries them once the row changes and the vendor takes it", async () => {
+    const held = listing([filed(2)]);
+    await harness.twoWay(held);
+    const two = harness.server.row("a:2");
+    const made = harness.server.insert(
+      undefined,
+      { title: "Made in Marfa" },
+      "test.entry",
+      "person",
+    );
+    harness.server.drawEdge(made.id, two.id, "test.in-list");
+    held.declined = new Set([made.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(harness.server.targetsOf(made.id, "test.in-list")).toEqual([two.id]);
+    expect(harness.problems()[`declined:${made.id}`]).toBe(
+      `${made.id} is not the vendor's to take`,
+    );
+
+    held.declined = undefined;
+    held.changes.length = 0;
+    held.vendorIdFor = () => "v9";
+    harness.server.edit(made.id, { title: "Mine now" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(
+      held.changes[0]?.connections?.["test.in-list"]?.added.map(
+        (row) => row.id,
+      ),
+    ).toEqual([two.id]);
+    expect(harness.server.targetsOf(made.id, "test.in-list")).toEqual([two.id]);
+  });
+
+  it("are left as a person drew them while the vendor was asked, or to a target not yet at the vendor, and wait to be carried", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3), entry(4)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const three = harness.server.row("a:3");
+    const four = harness.server.row("a:4");
+    const untold = harness.server.insert(
+      undefined,
+      { title: "Not at the vendor" },
+      "test.entry",
+      "person",
+    );
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    harness.server.drawEdge(one.id, untold.id, "test.blocks");
+    held.declined = new Set([one.id]);
+    held.unreachable = new Set([untold.id]);
+    held.duringChange = (change) => {
+      if (change.item.id !== one.id) return;
+      held.duringChange = undefined;
+      harness.server.drawEdge(one.id, four.id, "test.blocks");
+    };
+    const carriedFor = () =>
+      held.changes
+        .find((change) => change.item.id === one.id)
+        ?.connections?.["test.blocks"]?.added.map((row) => row.id);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carriedFor()).toEqual([three.id]);
+    expect(harness.server.targetsOf(one.id, "test.blocks").sort()).toEqual(
+      [harness.server.row("a:2").id, four.id, untold.id].sort(),
+    );
+    expect(harness.agreement(one.id)?.["waiting"]).toHaveProperty(
+      "@connections",
+    );
+
+    held.declined = undefined;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carriedFor()).toEqual([four.id]);
+  });
+
+  it("are left as they stood when a run stops during the put-back, never neither, and are put back by the next run", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    held.declined = new Set([one.id]);
+    held.duringChange = () => {
+      for (const route of [`PATCH /items/${one.id}`, "POST /edges/bulk"])
+        harness.server.refuseWhere(route, () => true, 503, "internal_error");
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(targets(1)).toEqual(["a:3"]);
+
+    harness.server.stopRefusing();
+    held.duringChange = undefined;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toHaveLength(1);
+    const carried = held.changes[0]?.connections?.["test.blocks"];
+    expect(carried?.added.map((row) => row.id)).toEqual([three.id]);
+    expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
+    expect(targets(1)).toEqual(["a:2"]);
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.blocks": [two.id],
+    });
+  });
+
+  it("are set in one write that keeps an edge drawn while the vendor was asked", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3), entry(4)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const four = harness.server.row("a:4");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(
+      one.id,
+      harness.server.row("a:3").id,
+      "test.blocks",
+    );
+    held.declined = new Set([one.id]);
+    held.duringChange = () => {
+      held.duringChange = undefined;
+      harness.server.drawEdge(one.id, four.id, "test.blocks");
+    };
+    const deletes = () =>
+      harness.server.requests.filter(
+        (request) =>
+          request.method === "DELETE" && request.path.startsWith("/edges/"),
+      ).length;
+    const before = deletes();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1).sort()).toEqual(["a:2", "a:4"]);
+    expect(harness.server.edgeSets).toHaveLength(1);
+    expect(deletes()).toBe(before);
+    expect(harness.problems()[`declined:${one.id}`]).toBe(
+      `${one.id} is not the vendor's to take; the test.blocks connections were put back`,
+    );
+  });
+
+  it("are put back edge by edge where the row holds an edge to a row the key cannot read, which stays", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const mine = harness.server.insert(
+      undefined,
+      { title: "The person's own" },
+      "test.other",
+      "person",
+    );
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.drawEdge(one.id, mine.id, "test.blocks");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(
+      one.id,
+      harness.server.row("a:3").id,
+      "test.blocks",
+    );
+    held.declined = new Set([one.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(targets(1).sort()).toEqual(["a:2", mine.id].sort());
+    expect(harness.problems()[`declined:${one.id}`]).toBe(
+      `${one.id} is not the vendor's to take; the test.blocks connections were put back`,
+    );
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.blocks": [two.id],
+    });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+  });
+
+  it("send nothing the person did not make where a run stops between drawing and removing edge by edge, and are put back by the next run", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const mine = harness.server.insert(
+      undefined,
+      { title: "The person's own" },
+      "test.other",
+      "person",
+    );
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.drawEdge(one.id, mine.id, "test.blocks");
+    harness.server.removeEdge(edge.id);
+    const added = harness.server.drawEdge(one.id, three.id, "test.blocks");
+    held.declined = new Set([one.id]);
+    harness.server.refuseWhere(
+      `DELETE /edges/${added.id}`,
+      () => true,
+      503,
+      "internal_error",
+    );
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(targets(1).sort()).toEqual(["a:2", "a:3", mine.id].sort());
+
+    harness.server.stopRefusing();
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toHaveLength(1);
+    const carried = held.changes[0]?.connections?.["test.blocks"];
+    expect(carried?.added.map((row) => row.id)).toEqual([three.id]);
+    expect(carried?.removed).toEqual([]);
+    expect(targets(1).sort()).toEqual(["a:2", mine.id].sort());
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.blocks": [two.id],
+    });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+  });
+
+  it("are named as waiting, not put back, where a put-back write is refused, and are worked out afresh and put back by a later run", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.updateEdge(edge.id, { to_id: three.id });
+    held.declined = new Set([one.id]);
+    const kind = harness.server.edgeTypes.get("test.in-list");
+    held.duringChange = () => {
+      if (kind !== undefined) kind["to_type_constraints"] = ["test.other"];
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(listOf(1)).toEqual(["a:3"]);
+    const declined = harness.problems()[`declined:${one.id}`];
+    expect(declined).toBe(
+      `${one.id} is not the vendor's to take; the put-back of the test.in-list connections is waiting`,
+    );
+
+    if (kind !== undefined) kind["to_type_constraints"] = ["test.entry"];
+    held.duringChange = undefined;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toHaveLength(1);
+    const carried = held.changes[0]?.connections?.["test.in-list"];
+    expect(carried?.added.map((row) => row.id)).toEqual([three.id]);
+    expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
+    expect(listOf(1)).toEqual(["a:2"]);
+    expect(harness.problems()[`declined:${one.id}`]).toBe(
+      `${one.id} is not the vendor's to take; the test.in-list connections were put back`,
+    );
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+  });
+
+  it("carry the whole change again, never a half-undone one, while a put-back is refused", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3), entry(4)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const four = harness.server.row("a:4");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    harness.server.drawEdge(one.id, four.id, "test.blocks");
+    held.declined = new Set([one.id]);
+    for (const route of [`PATCH /items/${one.id}`, "POST /edges/bulk"])
+      harness.server.refuseWhere(
+        route,
+        () => true,
+        400,
+        "edge_constraint_violation",
+      );
+    const carried = () => {
+      const blocks = held.changes.find((change) => change.item.id === one.id)
+        ?.connections?.["test.blocks"];
+      return {
+        added: blocks?.added.map((row) => row.id).sort(),
+        removed: blocks?.removed.map((row) => row.id),
+      };
+    };
+    const whole = { added: [three.id, four.id].sort(), removed: [two.id] };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carried()).toEqual(whole);
+    expect(targets(1)).toEqual(["a:3", "a:4"]);
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carried()).toEqual(whole);
+    expect(targets(1)).toEqual(["a:3", "a:4"]);
+    expect(harness.problems()[`declined:${one.id}`]).toContain(
+      "the put-back of the test.blocks connections is waiting",
+    );
+  });
+
+  it("redraw nothing stale and send the vendor nothing it removed where its read changed them after a refused put-back", async () => {
+    const held = connected([entry(1, [2]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.removeEdge(edge.id);
+    harness.server.drawEdge(one.id, three.id, "test.blocks");
+    held.declined = new Set([one.id]);
+    const kind = harness.server.edgeTypes.get("test.blocks");
+    held.duringChange = () => {
+      if (kind !== undefined) kind["to_type_constraints"] = ["test.other"];
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual(["a:3"]);
+
+    if (kind !== undefined) kind["to_type_constraints"] = ["test.entry"];
+    held.duringChange = undefined;
+    held.entries = [entry(1), entry(2), entry(3)];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const sent = held.changes.flatMap((change) => [
+      ...(change.connections?.["test.blocks"]?.added ?? []),
+      ...(change.connections?.["test.blocks"]?.removed ?? []),
+    ]);
+    expect(sent.map((row) => row.id)).not.toContain(two.id);
+    expect(targets(1)).toEqual([]);
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.blocks": [],
+    });
+  });
+
+  it("redraw no old target over the vendor's newer one where its read moved it after a refused put-back", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3), filed(4)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.updateEdge(edge.id, { to_id: three.id });
+    held.declined = new Set([one.id]);
+    const kind = harness.server.edgeTypes.get("test.in-list");
+    held.duringChange = () => {
+      if (kind !== undefined) kind["to_type_constraints"] = ["test.other"];
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(listOf(1)).toEqual(["a:3"]);
+
+    if (kind !== undefined) kind["to_type_constraints"] = ["test.entry"];
+    held.duringChange = undefined;
+    held.entries = [filed(1, 4), filed(2), filed(3), filed(4)];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const sent = held.changes.flatMap((change) => [
+      ...(change.connections?.["test.in-list"]?.added ?? []),
+      ...(change.connections?.["test.in-list"]?.removed ?? []),
+    ]);
+    expect(sent.map((row) => row.id)).not.toContain(two.id);
+    expect(listOf(1)).not.toContain("a:2");
+    expect(harness.problems()[`declined:${one.id}`] ?? "").not.toContain(
+      "test.in-list connections is waiting",
+    );
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(listOf(1)).toEqual(["a:4"]);
+  });
+
+  it("are put back with the fields when the vendor declines a journaled change replayed after a lost answer, and the change is not replayed again", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    held.journaled = true;
+    harness.server.updateEdge(edge.id, { to_id: three.id });
+    harness.server.edit(one.id, { title: "Mine now" });
+    held.pushFail = { id: one.id, error: new Error("answer lost") };
+    expect(await harness.twoWay(held)).toBe(1);
+
+    held.declined = new Set([one.id]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toHaveLength(1);
+    expect(listOf(1)).toEqual(["a:2"]);
+    expect(harness.server.byId(one.id).properties["title"]).toBe("Entry 1");
+    const problems = harness.problems();
+    expect(problems[`declined:${one.id}`]).toContain("not the vendor's");
+    expect(problems[`declined:${one.id}`]).toContain("test.in-list");
+    expect(problems).not.toHaveProperty(`outbound-pending:${one.id}`);
+
+    held.declined = undefined;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(listOf(1)).toEqual(["a:2"]);
+  });
+});
+
 describe("connections the vendor answers after a carry", () => {
   it("are what it holds: one it would not take is taken back in Marfa, and nothing more is carried", async () => {
     const held = connected([entry(1), entry(2), entry(3)]);
@@ -1559,6 +2057,35 @@ describe("a read-only connection type on a two-way kind", () => {
     harness.server.restore(one.id);
     expect(await harness.twoWay(held)).toBe(0);
     expect(targets(1)).toEqual(["a:2"]);
+  });
+
+  it("hands a create the excerpt-of target a person made it under, though people share that type", async () => {
+    harness.server.grants.edge_permissions = {
+      "test.blocks": "write",
+      "excerpt-of": "write",
+    };
+    const excerptOf: ConnectionDefinition = {
+      id: "excerpt-of",
+      cardinality: "many-to-one",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.entry"],
+    };
+    const held = vendor([entry(2)]);
+    held.connections = [blocks, excerptOf];
+    held.readOnly = ["excerpt-of"];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    const two = harness.server.row("a:2");
+    const a = make("A");
+    harness.server.drawEdge(a.id, two.id, "excerpt-of");
+    held.vendorIdFor = () => "vA";
+    held.entries = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(
+      held.changes[0]?.connections?.["excerpt-of"]?.added.map((row) => row.id),
+    ).toEqual([two.id]);
+    expect(harness.server.targetsOf(a.id, "excerpt-of")).toEqual([two.id]);
   });
 
   it("places a create sent again with the placement the person redrew, putting nothing back", async () => {

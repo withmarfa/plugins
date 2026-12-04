@@ -1,0 +1,29 @@
+{
+  "id": "raindrop.highlight",
+  "label": "Raindrop Highlight",
+  "description": "A passage highlighted in a Raindrop.io bookmark, with its note and color.",
+  "parent": "core.highlight",
+  "link_field": "highlight_id",
+  "fields": {
+    "highlight_id": {
+      "type": "string",
+      "description": "Raindrop's own id for the highlight."
+    },
+    "raindrop_account": {
+      "type": "string",
+      "description": "The id of the Raindrop account the highlight was read from."
+    },
+    "raindrop_color": {
+      "type": "string",
+      "description": "The highlight's color as Raindrop names it, including the colors core.highlight cannot hold."
+    },
+    "highlighted_at": {
+      "type": "datetime",
+      "description": "When the passage was highlighted."
+    },
+    "raindrop_bookmark": {
+      "type": "string",
+      "description": "Raindrop's own id for the bookmark the highlight is on."
+    }
+  }
+}

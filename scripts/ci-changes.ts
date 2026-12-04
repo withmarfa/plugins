@@ -63,6 +63,8 @@ export const proofFilesTestsReach = [
   "inbound-wait",
   "install",
   "program",
+  "raindrop-pictures",
+  "raindrop-stub",
   "readwise-vendor",
   "server",
   "shards",

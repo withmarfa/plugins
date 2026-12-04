@@ -1,0 +1,58 @@
+{
+  "id": "raindrop.collection",
+  "label": "Raindrop Collection",
+  "description": "A collection in Raindrop.io, nested under its parent collection as Raindrop nests it.",
+  "parent": "core.collection",
+  "link_field": "collection_id",
+  "fields": {
+    "collection_id": {
+      "type": "string",
+      "description": "Raindrop's own id for the collection."
+    },
+    "raindrop_account": {
+      "type": "string",
+      "description": "The id of the Raindrop account the collection was read from."
+    },
+    "raindrop_parent": {
+      "type": "string",
+      "description": "Raindrop's id for the collection this one is nested in; absent at the top level."
+    },
+    "public": {
+      "type": "boolean",
+      "description": "Whether anyone with the link can see the collection."
+    },
+    "shared": {
+      "type": "boolean",
+      "description": "Whether the collection has collaborators."
+    },
+    "access_level": {
+      "type": "integer",
+      "description": "The account's access to the collection, as Raindrop numbers it: 1 public reader, 2 collaborator with read access, 3 collaborator with write access, 4 owner."
+    },
+    "color": {
+      "type": "string",
+      "description": "The collection's color, as Raindrop gives it."
+    },
+    "cover_url": {
+      "type": "url",
+      "description": "The address of the collection's cover picture."
+    },
+    "view": {
+      "type": "string",
+      "description": "How Raindrop shows the collection: list, simple, grid or masonry."
+    },
+    "position": {
+      "type": "integer",
+      "description": "The collection's place among its siblings: in its sidebar group for a top-level collection, and Raindrop's sort order for a nested one."
+    },
+    "group": {
+      "type": "string",
+      "description": "The title of the sidebar group that holds a top-level collection."
+    },
+    "original_values": {
+      "type": "object",
+      "description": "Values Raindrop sent that their field's kind refused, such as an empty title or a malformed cover address, kept as sent by field name."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

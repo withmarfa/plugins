@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { GifWriter } from "omggif";
 import jpegJs from "jpeg-js";
 import { decode as decodePng, encode as encodePng } from "fast-png";
+import { thumbnailFetcher } from "../src/thumbnails.js";
 
 export interface Raw {
   readonly width: number;
@@ -253,4 +254,21 @@ export function pixel(
     made.data[at + 2] ?? -1,
     made.data[at + 3] ?? -1,
   ];
+}
+
+/** A thumbnail made from `address`, as a connector's thumbnail pass makes it,
+ *  so it carries that address. */
+export async function thumbnailFrom(address: string): Promise<string> {
+  const made = await thumbnailFetcher(() =>
+    Promise.resolve({
+      ok: true as const,
+      bytes: jpeg(scene(64, 48)),
+      mime_type: "image/jpeg",
+      width: 64,
+      height: 48,
+      url: address,
+    }),
+  )(address);
+  if (!made.ok || !made.changed) throw new Error("no thumbnail");
+  return made.uri;
 }

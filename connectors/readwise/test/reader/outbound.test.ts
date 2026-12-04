@@ -1,3 +1,4 @@
+import { thumbnailFrom } from "../../../../kit/test/picture-fixtures.js";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -413,9 +414,9 @@ it("serves a tag change that comes outside a batch with the context it was given
     onChange(change("updated", { description: "Summary" }), other.value),
   ).rejects.toThrow("batch preflight");
 });
-/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
-const heldThumbnail = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
 const cover = "https://example.com/cover.png";
+/** The thumbnail the source holds, made from its picture. */
+const heldThumbnail = await thumbnailFrom(cover);
 
 /** A change of the source that carries the picture and thumbnail it holds. */
 function pictured(base: Change): Change {

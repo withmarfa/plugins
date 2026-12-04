@@ -37,7 +37,9 @@ import {
   connectionsKey,
   mayHaveLeft,
   readEdges,
+  undoOf,
   type Carried,
+  type Undo,
 } from "./connections.js";
 import { collect, type Collected } from "./inbound.js";
 import { cap, keepSecret, reportCap, type Logger } from "./log.js";
@@ -2655,10 +2657,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => archiveRows(type, keys)),
-        derive: (type, keys, values) =>
+        derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.derive(keys, values)),
+            : serial(scope, () =>
+                lane(type).rows.derive(keys, values, options?.when),
+              ),
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         known: (type, keys) => serial(scope, () => known(type, keys)),
@@ -2673,10 +2677,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
     archive: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
-    derive: (type, keys, values) =>
+    derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
-        : unscoped(() => lane(type).rows.derive(keys, values)),
+        : unscoped(() => lane(type).rows.derive(keys, values, options?.when)),
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     known: (type, keys) => unscoped(() => known(type, keys)),
@@ -3694,22 +3698,77 @@ export async function runOnce<E extends SettingsDeclaration>(
   // its link taken, is carried by the link the two sides agreed.
   const byAgreedLink = (kind: Spec, item: Item, agreement: Agreement): Item =>
     agreement.link === undefined ? item : linkedAs(kind, item, agreement.link);
+  const declinedMessage = (
+    message: string,
+    fields: readonly string[],
+    landed: readonly string[],
+    waits: readonly string[],
+  ): string => {
+    const named = [
+      ...fields.map(namedField),
+      ...landed.map((type) => `the ${type} connections`),
+    ];
+    const parts = [message];
+    if (named.length > 0)
+      parts.push(
+        `${named.join(", ")} ${named.length === 1 && fields.length === 1 ? "was" : "were"} put back`,
+      );
+    if (waits.length > 0)
+      parts.push(
+        `the put-back of ${waits.map((type) => `the ${type} connections`).join(", ")} is waiting`,
+      );
+    return parts.join("; ");
+  };
+  // Undoes a declined change's connections, one write for each type where
+  // Marfa allows it, and keeps the connections waiting while the row's edges
+  // still differ from what was agreed, so the next run works out what is
+  // left afresh.
+  const undoDeclined = async (
+    item: Item,
+    undo: Undo,
+  ): Promise<{ landed: string[]; waits: string[] }> => {
+    const edgesNow = async () =>
+      (await connections.edgesOf([item.id])).get(item.id)?.edges ?? [];
+    const { landed, waits } = await connections.putBackDeclined(
+      item,
+      undo,
+      await edgesNow(),
+    );
+    const after = store.get(item.id);
+    if (
+      after !== undefined &&
+      waits.length === 0 &&
+      !(await connections.differ(item, after, await edgesNow()))
+    ) {
+      const next: Agreement = { ...after };
+      const waiting = { ...after.waiting };
+      Reflect.deleteProperty(waiting, connectionsKey);
+      Reflect.deleteProperty(next, "waiting");
+      if (Object.keys(waiting).length > 0) next.waiting = waiting;
+      store.set(item.id, next);
+    }
+    return { landed, waits };
+  };
   const decline = async (
     kind: Spec,
     item: Item,
     changed: readonly string[],
     error: Declined,
+    moved?: Carried,
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
     const back =
       changed.length === 0 || item.state === "trashed"
         ? []
         : await rows.putBack(item.id, changed);
+    const undo = moved === undefined ? {} : undoOf(moved);
+    const { landed, waits } =
+      Object.keys(undo).length === 0
+        ? { landed: [], waits: [] }
+        : await undoDeclined(item, undo);
     raised.set(
       `declined:${item.id}`,
-      back.length === 0
-        ? error.message
-        : `${error.message}; ${back.map(namedField).join(", ")} ${back.length === 1 ? "was" : "were"} put back`,
+      declinedMessage(error.message, back, landed, waits),
     );
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
@@ -3819,6 +3878,22 @@ export async function runOnce<E extends SettingsDeclaration>(
         : "updated";
     return { kind, current, changeKind, unlinked };
   };
+  // The tags and favorite a create or remake makes the row with: the vendor
+  // holds none of them yet, so each goes, where the choice sends them.
+  const madeWith = async (
+    kind: Spec,
+    id: string,
+  ): Promise<Pick<Change, "tags" | "favorite">> => {
+    const choice = kind.off === undefined ? kind.tags : undefined;
+    if (choice?.sends !== true) return {};
+    const tagged = await setup.marfa.tagged(id);
+    if (tagged === undefined) return {};
+    const tags = carriedTags(tagged, choice);
+    return {
+      ...(tags.length > 0 && { tags: { added: tags, removed: [] } }),
+      ...(choice.favorite && { favorite: tagged.tags.includes(favoriteTag) }),
+    };
+  };
   const changeOf = async (
     { kind, current, changeKind, unlinked }: Planned,
     agreement: Agreement,
@@ -3846,6 +3921,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(agreement.refused !== undefined && {
         refused: agreement.refused.change,
       }),
+      ...(changeKind === "created" && (await madeWith(kind, current.id))),
     };
     const unagreed = unagreedOf(kind, current, agreement);
     if (unagreed !== undefined) Object.assign(change, { unagreed });
@@ -4295,7 +4371,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     } catch (error) {
       if (error instanceof Declined) {
-        await decline(kind, current, changed, error);
+        // The vendor holds none of a create's connections: they stay as
+        // drawn, and are carried with the create once the row changes.
+        await decline(
+          kind,
+          current,
+          changed,
+          error,
+          connected && changeKind !== "created" ? moved : undefined,
+        );
         return;
       }
       if (error instanceof Unreachable) {
@@ -4314,6 +4398,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       return;
     }
     settle(kind, current, changeKind, changed, answered, moved);
+    if (changeKind === "created") {
+      const made = store.get(current.id);
+      if (made !== undefined)
+        store.set(
+          current.id,
+          madeAgreement(current.id, made, change, answered),
+        );
+    }
     // A carried field keeps its value over the answer's.
     if (answered !== undefined && current.state !== "trashed") {
       await rows.adoptAnswer(current.id, answered, new Set(changed), current);
@@ -4466,8 +4558,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       relinked.delete(item.id);
   };
 
-  // The tags a remake sent, as far as the vendor's answer took them.
-  const remadeAgreement = (
+  // The tags a create or remake sent, as far as the vendor's answer took
+  // them.
+  const madeAgreement = (
     id: string,
     next: Agreement,
     change: Change,
@@ -4565,8 +4658,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         };
         store.set(
           id,
-          record.operation === "remake"
-            ? remadeAgreement(id, settled, change, record.answer)
+          record.operation === "remake" || change.kind === "created"
+            ? madeAgreement(id, settled, change, record.answer)
             : settled,
         );
       }
@@ -4968,6 +5061,35 @@ export async function runOnce<E extends SettingsDeclaration>(
       await saveOutbound();
     }
     recorded = true;
+    // A replay the vendor declines is declined as any change is, and its
+    // intent let go: nothing is sent again until the row changes again.
+    const declineReplay = async (
+      record: OutboundRecord,
+      change: Change,
+      live: Item | undefined,
+      own: boolean,
+      error: Declined,
+    ): Promise<void> => {
+      const id = change.item.id;
+      if (change.kind === "purged") {
+        raised.set(`declined:${id}`, error.message);
+        purged.delete(id);
+      } else {
+        const item = live ?? change.item;
+        const { spec, rows } = lane(item.type);
+        if (live !== undefined) rows.adopt(live);
+        await decline(
+          forRow(spec, item),
+          item,
+          [...change.changed],
+          error,
+          own && change.kind !== "created" && record.operation !== "remake"
+            ? record.moved
+            : undefined,
+        );
+      }
+      await finishOutbound(id);
+    };
     for (const record of [...outbound.values()]) {
       const captured = restoreChange(record.change);
       const id = captured.item.id;
@@ -5121,7 +5243,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             },
           });
         }
-        if (error instanceof Refused || error instanceof Declined) {
+        if (error instanceof Declined) {
+          await declineReplay(record, change, live, over === undefined, error);
+          continue;
+        }
+        if (error instanceof Refused) {
           raised.set(`outbound-pending:${id}`, error.message);
           continue;
         }
@@ -5173,15 +5299,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ),
           item.properties,
         );
-        const choice = kind.off === undefined ? kind.tags : undefined;
-        const tagged =
-          choice?.sends === true ? await setup.marfa.tagged(id) : undefined;
-        // The vendor holds none of the row's tags after a remake, so each
-        // goes with it, where the choice sends tags.
-        const handedTags =
-          choice === undefined || tagged === undefined
-            ? []
-            : carriedTags(tagged, choice);
+        const handedTags = await madeWith(kind, id);
         const change = replayedStatus(
           kind,
           {
@@ -5198,13 +5316,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             ...(agreement.refused !== undefined && {
               refused: agreement.refused.change,
             }),
-            ...(handedTags.length > 0 && {
-              tags: { added: handedTags, removed: [] },
-            }),
-            ...(choice?.favorite === true &&
-              tagged !== undefined && {
-                favorite: tagged.tags.includes(favoriteTag),
-              }),
+            ...handedTags,
           },
           item,
           agreement,
@@ -5294,7 +5406,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             waiting: { [connectionsKey]: clock.now().toISOString() },
           }),
         };
-        store.set(id, remadeAgreement(id, next, change, undefined));
+        store.set(id, madeAgreement(id, next, change, undefined));
         await finishOutbound(id);
         return "made";
       };

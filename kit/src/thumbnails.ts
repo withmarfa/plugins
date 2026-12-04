@@ -811,22 +811,94 @@ export function thumbnailKey(address: string): string {
     .slice(0, 16)}`;
 }
 
-/** What a connector kept of its last thumbnail of a row. */
-export interface ThumbnailKept {
-  /** The key `thumbnailFromAddress` gave with it. */
-  readonly key: string;
-  /** The thumbnail the row holds now. Without it, or when it is not one
-   *  Marfa takes within the limit, the thumbnail is made again. */
-  readonly uri?: string | undefined;
+// A thumbnail carries the key of the address it was made from, so whether a
+// row's thumbnail is the picture at the row's address is read from the
+// thumbnail itself: in a JPEG a comment right after the start, and in a PNG a
+// text chunk right after the header. Pictures show the same with them.
+
+const stampWord = "marfa";
+const stampPattern = /^thumb\d+:[0-9a-f]{16}$/;
+/** The bytes a stamp adds at most: a PNG's text chunk of a key. */
+const stampBytes = 12 + stampWord.length + 1 + thumbnailKey("").length;
+const pngHeaderEnd = 8 + 25;
+
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const byte of bytes) c = (crcTable[(c ^ byte) & 0xff] ?? 0) ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function stamped(
+  mime: MadeThumbnail["mime_type"],
+  bytes: Uint8Array,
+  key: string,
+): Uint8Array {
+  const text = new TextEncoder().encode(key);
+  if (mime === "image/jpeg") {
+    const segment = new Uint8Array(4 + text.length);
+    segment.set([0xff, 0xfe, 0, 2 + text.length]);
+    segment.set(text, 4);
+    return Buffer.concat([bytes.subarray(0, 2), segment, bytes.subarray(2)]);
+  }
+  const data = Buffer.concat([
+    new TextEncoder().encode(`tEXt${stampWord}\0`),
+    text,
+  ]);
+  const chunk = Buffer.alloc(8 + data.length);
+  chunk.writeUInt32BE(data.length - 4, 0);
+  data.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(data), 4 + data.length);
+  return Buffer.concat([
+    bytes.subarray(0, pngHeaderEnd),
+    chunk,
+    bytes.subarray(pngHeaderEnd),
+  ]);
+}
+
+/**
+ * The key of the address a thumbnail was made from, as `thumbnailKey` gives
+ * it, when `thumbnailFromAddress` made it; otherwise nothing.
+ */
+export function thumbnailMadeFrom(uri: string): string | undefined {
+  const found = /^data:image\/(png|jpeg);base64,/.exec(uri);
+  if (found === null) return undefined;
+  // Only the first bytes are read: the stamp sits at a fixed place.
+  const lead = Buffer.from(
+    uri.slice(
+      found[0].length,
+      found[0].length + 4 * Math.ceil((pngHeaderEnd + stampBytes) / 3),
+    ),
+    "base64",
+  );
+  let text: string | undefined;
+  if (found[1] === "jpeg") {
+    if (lead[2] === 0xff && lead[3] === 0xfe && lead.length >= 6) {
+      const length = lead.readUInt16BE(4) - 2;
+      text = lead.subarray(6, 6 + length).toString("latin1");
+    }
+  } else if (lead.length >= pngHeaderEnd + 8) {
+    const length = lead.readUInt32BE(pngHeaderEnd);
+    const body = lead.subarray(pngHeaderEnd + 4, pngHeaderEnd + 8 + length);
+    const head = `tEXt${stampWord}\0`;
+    if (body.subarray(0, head.length).toString("latin1") === head)
+      text = body.subarray(head.length).toString("latin1");
+  }
+  return text !== undefined && stampPattern.test(text) ? text : undefined;
 }
 
 export interface ThumbnailFromAddressOptions extends ThumbnailOptions {
   /** Limits of the picture's fetch: the signal, the time and the size. */
   readonly picture?: PictureOptions;
-  /** What was kept of the last thumbnail. When its key is the address's and
-   *  it holds a `uri` that Marfa takes and `maxBytes` allows, nothing is
-   *  fetched and that `uri` is the result; any other `uri` is made again. */
-  readonly since?: ThumbnailKept;
+  /** The thumbnail the row holds now. When it was made from this address
+   *  and Marfa takes it within `maxBytes`, nothing is fetched and it is the
+   *  result; anything else is made again. */
+  readonly since?: string | undefined;
 }
 
 export type ThumbnailFromAddress =
@@ -865,11 +937,11 @@ export function thumbnailFetcher(
     const kept = options.since;
     const cap = lowered(options.maxBytes);
     if (
-      kept?.key === key &&
-      kept.uri !== undefined &&
-      holdsThumbnail(kept.uri, cap)
+      kept !== undefined &&
+      thumbnailMadeFrom(kept) === key &&
+      holdsThumbnail(kept, cap)
     ) {
-      return { ok: true, changed: false, key, uri: kept.uri };
+      return { ok: true, changed: false, key, uri: kept };
     }
     const picture = await fetch(address, options.picture);
     if (!picture.ok) {
@@ -879,27 +951,38 @@ export function thumbnailFetcher(
         ...(picture.status !== undefined && { status: picture.status }),
       };
     }
-    const thumbnail = await makeThumbnail(picture.bytes, options);
+    if (cap <= stampBytes) return { ok: false, reason: "does_not_fit" };
+    const thumbnail = await makeThumbnail(picture.bytes, {
+      maxBytes: cap - stampBytes,
+    });
     if (!thumbnail.ok) return thumbnail;
-    return { ...thumbnail, changed: true, key, url: picture.url };
+    const bytes = stamped(
+      thumbnail.mime_type,
+      Buffer.from(
+        thumbnail.uri.slice(thumbnail.uri.indexOf(",") + 1),
+        "base64",
+      ),
+      key,
+    );
+    return {
+      ...thumbnail,
+      uri: `data:${thumbnail.mime_type};base64,${Buffer.from(bytes).toString("base64")}`,
+      byte_length: bytes.length,
+      changed: true,
+      key,
+      url: picture.url,
+    };
   };
 }
 
 /**
  * Fetches a picture from a web address, as `fetchPicture` does, and makes its
- * thumbnail in one step. It gives `fetchPicture`'s refusals and
- * `makeThumbnail`'s, and throws as they do. With `since` set to what the
- * connector kept, it fetches nothing when the address has not changed and the
- * row still holds a thumbnail that fits the limit.
+ * thumbnail in one step, carrying the key of the address. It gives
+ * `fetchPicture`'s refusals and `makeThumbnail`'s, and throws as they do.
+ * With `since` set to the thumbnail the row holds, it fetches nothing when
+ * that thumbnail was made from this address and fits the limit.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
-
-/** What a row holds of its thumbnail now, as `held` gives it: the address of
- *  its image, and the thumbnail made from it. */
-export interface HeldThumbnail {
-  readonly image?: string | undefined;
-  readonly thumbnail?: string | undefined;
-}
 
 /** How long a refusal for the host's answer about a picture is kept. */
 export const thumbnailRetryAfterMs = 7 * 24 * 60 * 60 * 1000;
@@ -985,20 +1068,19 @@ export function thumbnailRefused(
 }
 
 /**
- * The thumbnail a row holds, when it is the one made from `address` and
- * Marfa takes it: the thumbnail to put in an entry of the row, since a write
- * that leaves `thumbnail` out clears it. Nothing when the address has changed
- * or the row holds none.
+ * The thumbnail a row holds, when it was made from `address` and Marfa takes
+ * it: the thumbnail to put in an entry of the row, since a write that leaves
+ * `thumbnail` out clears it. Nothing when it was made from another address,
+ * carries none, or the row holds none.
  */
 export function heldThumbnail(
   address: string,
-  held: HeldThumbnail | undefined,
+  thumbnail: string | undefined,
 ): string | undefined {
-  if (held?.image === undefined || held.thumbnail === undefined)
-    return undefined;
-  return holdsThumbnail(held.thumbnail, maxThumbnailBytes) &&
-    thumbnailKey(held.image) === thumbnailKey(address)
-    ? held.thumbnail
+  return thumbnail !== undefined &&
+    thumbnailMadeFrom(thumbnail) === thumbnailKey(address) &&
+    holdsThumbnail(thumbnail, maxThumbnailBytes)
+    ? thumbnail
     : undefined;
 }
 
@@ -1009,18 +1091,18 @@ export function heldThumbnail(
  */
 export function withHeldThumbnail<
   T extends { properties: Record<string, unknown> },
->(entry: T, held: HeldThumbnail | undefined): T {
+>(entry: T, thumbnail: string | undefined): T {
   const address = entry.properties["image_url"];
   const uri =
-    typeof address === "string" ? heldThumbnail(address, held) : undefined;
+    typeof address === "string" ? heldThumbnail(address, thumbnail) : undefined;
   return uri === undefined
     ? entry
     : { ...entry, properties: { ...entry.properties, thumbnail: uri } };
 }
 
 export interface RowThumbnailOptions {
-  /** What the row holds now. */
-  readonly held?: HeldThumbnail | undefined;
+  /** The thumbnail the row holds now. */
+  readonly thumbnail?: string | undefined;
   /** What the connector kept: read, and changed by what this call learns of
    *  the row. */
   readonly refusals: ThumbnailRefusals;
@@ -1047,7 +1129,7 @@ export type RowThumbnail =
 
 /**
  * The thumbnail of one row's image, as the kit asks a connector to keep it: a
- * thumbnail is made only when the address changed since the row's was, and a
+ * thumbnail is made only when the row's was made from another address, and a
  * refusal that will come again is remembered, so it is not fetched every run.
  * A failure that may pass is remembered for a short while too, so rows that
  * keep failing do not use up every run. What is kept stays within
@@ -1068,16 +1150,12 @@ export async function rowThumbnail(
   options: RowThumbnailOptions,
 ): Promise<RowThumbnail> {
   const now = options.now ?? Date.now;
-  const { held, refusals } = options;
+  const { thumbnail, refusals } = options;
   if (thumbnailRefused(id, address, refusals, now)) return { state: "refused" };
   const make = options.make ?? thumbnailFromAddress;
-  const kept =
-    held?.image !== undefined
-      ? { key: thumbnailKey(held.image), uri: held.thumbnail }
-      : undefined;
   const got = await make(address, {
     ...(options.picture !== undefined && { picture: options.picture }),
-    ...(kept !== undefined && { since: kept }),
+    ...(thumbnail !== undefined && { since: thumbnail }),
   });
   if (got.ok) {
     Reflect.deleteProperty(refusals, id);

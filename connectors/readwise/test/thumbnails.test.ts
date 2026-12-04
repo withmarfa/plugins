@@ -13,6 +13,7 @@ import {
   maxThumbnailsPerRun,
   withThumbnail,
 } from "../src/thumbnails.js";
+import { thumbnailFrom } from "../../../kit/test/picture-fixtures.js";
 import { fixture, readerOn } from "./support.js";
 
 type Make = NonNullable<Parameters<typeof makeThumbnails>[1]["make"]>;
@@ -20,6 +21,23 @@ type Held = Awaited<ReturnType<Parameters<typeof heldSources>[0]["held"]>>;
 
 /** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
 const uri = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
+
+const cover = "https://127.0.0.1:9/cover.jpg";
+/** By address: a thumbnail made from it, as a row holds it. */
+const from: Record<string, string> = Object.fromEntries(
+  await Promise.all(
+    [
+      "https://a.test/1.jpg",
+      "https://a.test/2.jpg",
+      "https://a.test/kept.jpg",
+      "https://a.test/a.jpg",
+      cover,
+    ].map(async (address): Promise<[string, string]> => [
+      address,
+      await thumbnailFrom(address),
+    ]),
+  ),
+);
 
 function row(
   id: string,
@@ -70,7 +88,10 @@ describe("the thumbnail pass", () => {
     const { context, derived, sources } = await pass(
       [
         row("1", { image_url: "https://a.test/1.jpg" }),
-        row("2", { image_url: "https://a.test/2.jpg", thumbnail: uri }),
+        row("2", {
+          image_url: "https://a.test/2.jpg",
+          thumbnail: from["https://a.test/2.jpg"],
+        }),
         row("3", {}),
         row("4", { image_url: "https://a.test/4.jpg" }, "trashed"),
         row("5", { image_url: "https://a.test/5.jpg" }, "archived"),
@@ -260,7 +281,12 @@ describe("the thumbnail pass", () => {
   it("drops the refusal of a source that has its thumbnail now, or is gone", async () => {
     const make: Make = () => Promise.reject(new Error("not asked"));
     const run = await pass(
-      [row("1", { image_url: "https://a.test/1.jpg", thumbnail: uri })],
+      [
+        row("1", {
+          image_url: "https://a.test/1.jpg",
+          thumbnail: from["https://a.test/1.jpg"],
+        }),
+      ],
       make,
     );
     const done = await makeThumbnails(run.context, {
@@ -304,10 +330,13 @@ describe("the thumbnail pass", () => {
 
 describe("carrying a thumbnail in a write of the source", () => {
   const rows = [
-    row("1", { image_url: "https://a.test/1.jpg", thumbnail: uri }),
+    row("1", {
+      image_url: "https://a.test/1.jpg",
+      thumbnail: from["https://a.test/1.jpg"],
+    }),
     row("2", {
       image_url: "https://a.test/2.jpg",
-      thumbnail: uri,
+      thumbnail: from["https://a.test/2.jpg"],
       canonical_key: "primary:reader-document:doc",
     }),
     row("3", { image_url: "https://a.test/3.jpg" }),
@@ -324,7 +353,7 @@ describe("carrying a thumbnail in a write of the source", () => {
       write(kept, "primary:source:1", { image_url: "https://a.test/1.jpg" })[
         "thumbnail"
       ],
-    ).toBe(uri);
+    ).toBe(from["https://a.test/1.jpg"]);
     expect(
       write(kept, "primary:source:1", { image_url: "https://a.test/new.jpg" }),
     ).not.toHaveProperty("thumbnail");
@@ -340,7 +369,7 @@ describe("carrying a thumbnail in a write of the source", () => {
         canonical_key: "primary:reader-document:doc",
         image_url: "https://a.test/2.jpg",
       })["thumbnail"],
-    ).toBe(uri);
+    ).toBe(from["https://a.test/2.jpg"]);
   });
 });
 
@@ -407,8 +436,14 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
   it("leaves a source the run archived, and one it gave a new image, with the thumbnail it should have", async () => {
     const held = [
       row("old", { image_url: "https://a.test/old.jpg" }),
-      row("kept", { image_url: "https://a.test/kept.jpg", thumbnail: uri }),
-      row("changed", { image_url: "https://a.test/a.jpg", thumbnail: uri }),
+      row("kept", {
+        image_url: "https://a.test/kept.jpg",
+        thumbnail: from["https://a.test/kept.jpg"],
+      }),
+      row("changed", {
+        image_url: "https://a.test/a.jpg",
+        thumbnail: from["https://a.test/a.jpg"],
+      }),
     ];
     const { context } = scoped();
     const rows = await heldSources({ held: () => Promise.resolve(held) });
@@ -442,7 +477,6 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
 });
 
 describe("a run with thumbnails", () => {
-  const cover = "https://127.0.0.1:9/cover.jpg";
   const warnings = (marfa: Awaited<ReturnType<typeof fixture>>["marfa"]) =>
     Object.keys(marfa.problems.get("readwise") ?? {}).filter((key) =>
       key.startsWith("thumbnail"),
@@ -457,7 +491,7 @@ describe("a run with thumbnails", () => {
     const source = made.marfa.row("primary:source:1");
     expect(source.properties["image_url"]).toBe(cover);
     // As the pass of an earlier run left it.
-    source.properties["thumbnail"] = uri;
+    source.properties["thumbnail"] = from[cover];
     return { ...made, book };
   }
 
@@ -499,9 +533,11 @@ describe("a run with thumbnails", () => {
     await once();
     const source = marfa.row("primary:source:1");
     expect(source.properties["title"]).toBe("Renamed");
-    expect(source.properties["thumbnail"]).toBe(uri);
+    expect(source.properties["thumbnail"]).toBe(from[cover]);
     await once();
-    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(uri);
+    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(
+      from[cover],
+    );
     expect(warnings(marfa)).toEqual([]);
   });
 
@@ -513,7 +549,7 @@ describe("a run with thumbnails", () => {
       undefined,
     );
     expect(warnings(marfa)).toEqual([]);
-    marfa.row("primary:source:1").properties["thumbnail"] = uri;
+    marfa.row("primary:source:1").properties["thumbnail"] = from[cover];
     delete book.cover_image_url;
     await once();
     expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(
@@ -531,17 +567,21 @@ describe("a run with thumbnails", () => {
     const source = marfa.row("primary:source:1");
     expect(source.properties["reader_id"]).toBe("doc-1");
     expect(source.properties["image_url"]).toBe(cover);
-    expect(source.properties["thumbnail"]).toBe(uri);
+    expect(source.properties["thumbnail"]).toBe(from[cover]);
     document.title = "Reader renamed";
     await once(readerOn);
-    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(uri);
+    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(
+      from[cover],
+    );
     marfa.edit(source.id, { title: "Marfa title" });
     await once(readerOn);
     expect(vendor.writes.map((write) => write.method)).toContain("PATCH");
     expect(marfa.row("primary:source:1").properties["title"]).toBe(
       "Marfa title",
     );
-    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(uri);
+    expect(marfa.row("primary:source:1").properties["thumbnail"]).toBe(
+      from[cover],
+    );
   });
 });
 
@@ -602,4 +642,80 @@ describe("the turns of the thumbnail pass", () => {
       { keys: ["primary:source:good"], values: { thumbnail: uri } },
     ]);
   }, 60_000);
+});
+
+describe("a thumbnail and the picture it was made from", () => {
+  const old = "https://a.test/old.jpg";
+  const now = "https://a.test/now.jpg";
+
+  it("is written only to a source that still holds the address it was made from", async () => {
+    const asked: unknown[] = [];
+    const context = {
+      derive: (
+        _type: string,
+        _keys: readonly string[],
+        _values: unknown,
+        options?: unknown,
+      ) => {
+        asked.push(options);
+        return Promise.resolve();
+      },
+      signal: new AbortController().signal,
+    };
+    const made = await thumbnailFrom(now);
+    const make: Make = (address) =>
+      Promise.resolve({
+        ok: true,
+        changed: true as const,
+        key: thumbnailKey(address),
+        url: address,
+        uri: made,
+        mime_type: "image/jpeg",
+        byte_length: 3,
+        width: 4,
+        height: 3,
+      });
+    const sources = await heldSources({
+      held: () => Promise.resolve([row("1", { image_url: now })]),
+    });
+    await makeThumbnails(context, { rows: sources, refusals: {}, make });
+    expect(asked).toEqual([{ when: { image_url: now } }]);
+  });
+
+  it("is made again, and not carried, once the source's image is not the one it was made from", async () => {
+    const stale = await thumbnailFrom(old);
+    const made = await thumbnailFrom(now);
+    const asked: string[] = [];
+    const make: Make = (address) => {
+      asked.push(address);
+      return Promise.resolve({
+        ok: true,
+        changed: true as const,
+        key: thumbnailKey(address),
+        url: address,
+        uri: made,
+        mime_type: "image/jpeg",
+        byte_length: 3,
+        width: 4,
+        height: 3,
+      });
+    };
+    // A person changed the image in Marfa after the thumbnail was made.
+    const { context, sources } = await pass(
+      [row("1", { image_url: now, thumbnail: stale })],
+      make,
+    );
+    const entry = {
+      source_id: "primary:source:1",
+      properties: { image_url: now },
+    };
+    expect(withThumbnail(entry, sources)).toBe(entry);
+    const done = await makeThumbnails(context, {
+      rows: sources,
+      refusals: {},
+      make,
+    });
+    expect(done.made).toBe(1);
+    expect(asked).toEqual([now]);
+  });
 });

@@ -2495,12 +2495,13 @@ describe("labels, project and section changed in Marfa", () => {
       section_id: "s-later",
       status: "not_started",
     });
+    marfa.setTags(row.id, ["Home"]);
     await landed();
     expect(todoist.commands("item_move")).toEqual([]);
     expect(todoist.commands("item_update")).toEqual([]);
     expect(
       todoist.tasks.get(String(marfa.byId(row.id).properties["todoist_id"])),
-    ).toMatchObject({ project_id: "inbox" });
+    ).toMatchObject({ project_id: "inbox", labels: ["Home"] });
     expect(summary()).not.toContain("refused");
   });
 });
@@ -3090,7 +3091,7 @@ describe("the account's zone", () => {
 });
 
 describe("a row made in Marfa", () => {
-  it("is made in the project and section it names, and its tags become the task's labels once Todoist has sent the task", async () => {
+  it("is made in the project and section it names, with its tags as the task's labels", async () => {
     todoist.put(todoist.task("seed"));
     const row = personsRow({
       title: "Filed from Marfa",
@@ -3105,11 +3106,14 @@ describe("a row made in Marfa", () => {
       content: "Filed from Marfa",
       project_id: "p-work",
       section_id: "s-later",
+      labels: ["Home"],
     });
-    expect(add?.args).not.toHaveProperty("labels");
     const madeId = String(marfa.byId(row.id).properties["todoist_id"]);
+    expect(todoist.tasks.get(madeId)?.labels).toEqual(["Home"]);
     await landed();
     await landed();
+    // Made with them, so no label change follows.
+    expect(todoist.commands("item_update")).toEqual([]);
     expect(todoist.tasks.get(madeId)?.labels).toEqual(["Home"]);
     expect(marfa.tags.get(row.id)).toEqual(["Home"]);
     expect(marfa.byId(row.id).properties).toMatchObject({

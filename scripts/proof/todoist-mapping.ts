@@ -73,8 +73,7 @@ export async function proveTodoistMapping(
         "/plugins/{name}/connector/mapping",
         {
           params: { path: { name: "todoist" } },
-          // The client requires `tags` and `favorite`, which Marfa refuses on a kind that declares neither.
-          body: { version, kinds: { task: kind as never } },
+          body: { version, kinds: { task: kind } },
         },
       );
       if (data === undefined)

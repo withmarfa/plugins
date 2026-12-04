@@ -313,11 +313,17 @@ export interface RunContext<E extends SettingsDeclaration> {
    * entries would, where the vendor's answer is not to hand, such as for a
    * container no longer readable. A row in the bin is left, and takes the
    * value when it comes back.
+   *
+   * `when` names fields the derive does not write and the values a row must
+   * hold for it to be written, checked on the version the write lands on,
+   * such as the picture address a thumbnail was made from. A row that holds
+   * other values is left as it is.
    */
   readonly derive: (
     type: string,
     keys: readonly string[],
     values: Readonly<Record<string, unknown>>,
+    options?: { readonly when?: Readonly<Record<string, unknown>> },
   ) => Promise<void>;
   /**
    * Only rows the vendor has been told about, unless `rows` is `"all"`;
@@ -928,10 +934,13 @@ export interface Connector<
    * until the change lands. Any other throw fails the run, and the change
    * waits for the next.
    * Where the vendor is not to take the change at all, such as an edit to
-   * something another person wrote there, throw `Declined`: the fields it
-   * carried are put back to what was agreed, the row's state stays as Marfa
-   * has it, the message is raised as a condition, and nothing is tried
-   * again until the row changes again.
+   * something another person wrote there, throw `Declined`: the fields and
+   * connections it carried are put back to what was agreed, a create's
+   * connections excepted, each connection type in one write where Marfa
+   * allows it, the row's state stays as Marfa has it, and the message is
+   * raised as a condition. Nothing is tried again until the row changes
+   * again, except a type whose put-back Marfa refused, held or did not
+   * finish: its change is worked out afresh next run and asked again.
    * For a purge, the answer's `changed_at` keeps the purge remembered past
    * the vendor's own change, such as a close.
    */

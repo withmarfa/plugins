@@ -8,6 +8,7 @@ import {
   rowThumbnail,
   thumbnailFetcher,
   thumbnailKey,
+  thumbnailMadeFrom,
   thumbnailFailureRetryMs,
   thumbnailRefusalHolds,
   thumbnailRefused,
@@ -16,7 +17,7 @@ import {
   withHeldThumbnail,
   type ThumbnailRefusals,
 } from "../src/thumbnails.js";
-import { jpeg, scene } from "./picture-fixtures.js";
+import { halves, jpeg, open, png, scene } from "./picture-fixtures.js";
 
 const address = "https://img.example/a.jpg";
 const source = jpeg(scene(800, 600));
@@ -86,45 +87,102 @@ describe("which refusals hold, and for how long", () => {
   });
 });
 
+/** A thumbnail made from `from`, as a connector's pass makes it. */
+async function madeFrom(from: string, bytes = source): Promise<string> {
+  const make = thumbnailFetcher(() =>
+    Promise.resolve({ ...picture(from), bytes }),
+  );
+  const result = await make(from);
+  if (!result.ok || !result.changed) throw new Error("no thumbnail");
+  return result.uri;
+}
+
+describe("the address a thumbnail was made from", () => {
+  const old = "https://img.example/old.jpg";
+
+  it("is carried in a JPEG and a PNG thumbnail, which stay pictures within the limit", async () => {
+    const clear = png(halves(400, 300, [200, 30, 30, 255], [0, 0, 0, 0]));
+    for (const [bytes, mime] of [
+      [source, "image/jpeg"],
+      [clear, "image/png"],
+    ] as const) {
+      const uri = await madeFrom(address, bytes);
+      expect(uri.startsWith(`data:${mime};base64,`)).toBe(true);
+      expect(thumbnailMadeFrom(uri)).toBe(thumbnailKey(address));
+      const opened = open(uri);
+      expect(opened.width).toBeGreaterThan(1);
+      expect(opened.bytes.length).toBeLessThanOrEqual(16 * 1024);
+      // The picture reads as the same picture again.
+      const again = await makeThumbnail(opened.bytes);
+      expect(again.ok).toBe(true);
+    }
+  });
+
+  it("is unknown for a thumbnail that does not carry one", async () => {
+    expect(thumbnailMadeFrom(await thumbnail())).toBeUndefined();
+    expect(thumbnailMadeFrom("https://img.example/t.jpg")).toBeUndefined();
+  });
+
+  it("decides whether the row's thumbnail is held, whatever address the row now holds", async () => {
+    // The row's picture address was changed to `address` after its
+    // thumbnail was made from `old`.
+    const stale = await madeFrom(old);
+    expect(heldThumbnail(address, stale)).toBeUndefined();
+    expect(heldThumbnail(old, stale)).toBe(stale);
+    const entry = { properties: { image_url: address } };
+    expect(withHeldThumbnail(entry, stale)).toBe(entry);
+    // One that carries no address is made again.
+    expect(heldThumbnail(address, await thumbnail())).toBeUndefined();
+  });
+
+  it("makes the row's thumbnail again once it no longer matches the address", async () => {
+    const stale = await madeFrom(old);
+    const { make, seen } = fetching(picture());
+    const got = await rowThumbnail("row", address, {
+      thumbnail: stale,
+      refusals: {},
+      make,
+    });
+    expect(got.state).toBe("made");
+    expect(seen).toEqual([address]);
+    if (got.state === "made")
+      expect(thumbnailMadeFrom(got.uri)).toBe(thumbnailKey(address));
+  });
+});
+
 describe("the thumbnail a row holds, for an entry of the row", () => {
   it("is the row's own while the entry's image is the address it was made from", async () => {
-    const uri = await thumbnail();
-    const held = { image: address, thumbnail: uri };
-    expect(heldThumbnail(address, held)).toBe(uri);
+    const uri = await madeFrom(address);
+    expect(heldThumbnail(address, uri)).toBe(uri);
     const entry = { properties: { image_url: address, title: "A" } };
-    expect(withHeldThumbnail(entry, held)).toEqual({
+    expect(withHeldThumbnail(entry, uri)).toEqual({
       properties: { image_url: address, title: "A", thumbnail: uri },
     });
   });
 
   it("is left out for another address, for no address, for a row with none, and for one Marfa would refuse", async () => {
-    const uri = await thumbnail();
-    const held = { image: address, thumbnail: uri };
+    const uri = await madeFrom(address);
     const other = { properties: { image_url: "https://img.example/b.jpg" } };
-    expect(withHeldThumbnail(other, held)).toBe(other);
+    expect(withHeldThumbnail(other, uri)).toBe(other);
     const none = { properties: { title: "A" } };
-    expect(withHeldThumbnail(none, held)).toBe(none);
+    expect(withHeldThumbnail(none, uri)).toBe(none);
     const entry = { properties: { image_url: address } };
     expect(withHeldThumbnail(entry, undefined)).toBe(entry);
-    expect(withHeldThumbnail(entry, { image: address })).toBe(entry);
-    expect(withHeldThumbnail(entry, { thumbnail: uri })).toBe(entry);
-    expect(
-      withHeldThumbnail(entry, {
-        image: address,
-        thumbnail: "https://img.example/t.jpg",
-      }),
-    ).toBe(entry);
+    expect(withHeldThumbnail(entry, "https://img.example/t.jpg")).toBe(entry);
+    // Marfa takes no thumbnail over 16 KiB, whatever it carries.
+    const big = `${uri.slice(0, -4)}${"A".repeat(24_000)}`;
+    expect(withHeldThumbnail(entry, big)).toBe(entry);
   });
 });
 
 describe("a row's thumbnail", () => {
   it("is the row's own, fetching nothing, while the address is the one it was made from", async () => {
-    const uri = await thumbnail();
+    const uri = await madeFrom(address);
     const { make, seen } = fetching(picture());
     const refusals: ThumbnailRefusals = {};
     expect(
       await rowThumbnail("row", address, {
-        held: { image: address, thumbnail: uri },
+        thumbnail: uri,
         refusals,
         make,
       }),
@@ -137,11 +195,11 @@ describe("a row's thumbnail", () => {
     const refusals: ThumbnailRefusals = {
       row: { key: thumbnailKey("https://img.example/old.jpg") },
     };
-    const uri = await thumbnail();
+    const uri = await madeFrom("https://img.example/old.jpg");
     const first = await rowThumbnail("row", address, { refusals, make });
     expect(first.state).toBe("made");
     const second = await rowThumbnail("row", address, {
-      held: { image: "https://img.example/old.jpg", thumbnail: uri },
+      thumbnail: uri,
       refusals,
       make,
     });
@@ -251,7 +309,7 @@ describe("a row's thumbnail", () => {
   it("makes the thumbnail again when the one the row holds is not one Marfa takes", async () => {
     const { make, seen } = fetching(picture());
     const result = await rowThumbnail("row", address, {
-      held: { image: address, thumbnail: "https://img.example/t.jpg" },
+      thumbnail: "https://img.example/t.jpg",
       refusals: {},
       make,
     });

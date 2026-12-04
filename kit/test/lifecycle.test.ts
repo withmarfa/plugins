@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Harness, vendor } from "./harness.js";
+import { Harness, linkedType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -304,6 +304,79 @@ describe("a kind that revives", () => {
     expect(harness.lastRun().error).toContain(
       "declares no derived field title",
     );
+  });
+
+  it("sets a derived field only on a row that still holds what `when` names, as written", async () => {
+    const held = vendor([one, two]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    await harness.twoWay(held);
+    // The run reads both rows as it writes the entries, before the edits.
+    held.derive = {
+      keys: ["v1", "v2"],
+      values: { note: "from One" },
+      when: { title: "One" },
+    };
+    // A person retitles a:1 after the run read it.
+    held.beforeDerive = () => {
+      harness.server.edit(harness.server.row("a:1").id, { title: "Renamed" });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties["note"]).toBeUndefined();
+    expect(harness.server.row("a:1").properties["title"]).toBe("Renamed");
+    // a:2's title is not the one named, so it is left too.
+    expect(harness.server.row("a:2").properties["note"]).toBeUndefined();
+
+    // Without the person's edit, the same guard writes, through an edit of
+    // another field made since the run read the row.
+    held.beforeDerive = () => {
+      harness.server.edit(harness.server.row("a:1").id, {
+        title: "One",
+        link: "https://example.com/one",
+      });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties).toMatchObject({
+      title: "One",
+      note: "from One",
+      link: "https://example.com/one",
+    });
+  });
+
+  it("sets a derived field where `when` names a field the installed type lacks", async () => {
+    harness.server.types.set("test.entry", {
+      ...linkedType,
+      fields: {
+        title: { type: "string", required: true },
+        note: { type: "string" },
+        vendor_id: { type: "string" },
+      },
+    });
+    const held = vendor([one]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.derive = {
+      keys: ["v1"],
+      values: { note: "from One" },
+      when: { title: "One", link: "https://example.com/one" },
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties["note"]).toBe("from One");
+  });
+
+  it("refuses a `when` that names a field the derive writes", async () => {
+    const held = vendor([one]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    await harness.twoWay(held);
+    held.derive = {
+      keys: ["v1"],
+      values: { note: "x" },
+      when: { note: "y" },
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.lastRun().error).toContain("cannot guard on note");
   });
 
   it("counts a row the upsert found unchanged and the derive then updated once, as updated", async () => {

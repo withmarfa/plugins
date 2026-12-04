@@ -238,7 +238,7 @@ function isAttached(picture: Item, entryRow: string): boolean {
  *  write of the entry would clear, with what the thumbnail pass reads of it. */
 export interface Kept {
   readonly manifest?: Manifest;
-  /** The address of the entry's image, and the thumbnail made from it. */
+  /** The address of the entry's image, and the thumbnail the row holds. */
   readonly image?: string;
   readonly thumbnail?: string;
   /** The row's state; a row the run wrote first is active. */
@@ -320,7 +320,7 @@ export function carrying(
     const address = entry.properties["image_url"];
     const thumbnail =
       thumbnails && typeof address === "string"
-        ? heldThumbnail(address, held)
+        ? heldThumbnail(address, held.thumbnail)
         : undefined;
     return {
       ...entry,
