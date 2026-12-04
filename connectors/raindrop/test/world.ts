@@ -20,8 +20,7 @@ export const types = [
   "raindrop.copy",
   "raindrop.file",
 ];
-/** The instance edge types the connector writes: its `child-of` is the
- *  shipped `parent-of` read from the child. */
+// The instance edge types the connector writes: its `child-of` is the shipped `parent-of` read from the child.
 export const edges = [
   "in-collection",
   "parent-of",
@@ -29,8 +28,6 @@ export const edges = [
   "attached-to",
 ];
 
-/** The core types the connector's types are children of, as far as a
- *  scripted server needs them. */
 export function coreTypes(marfa: ScriptedServer): void {
   const strings = (...names: string[]) =>
     Object.fromEntries(names.map((name) => [name, { type: "string" }]));
@@ -76,15 +73,11 @@ export interface World {
   harness: Harness;
   raindrop: RaindropStub;
   once(settings?: Record<string, unknown>): Promise<number>;
-  /** A run whose promise is handed back before it ends, with `args` in
-   *  place of `--once` where given. */
   begin(settings?: Record<string, unknown>, args?: string[]): Promise<number>;
   close(): Promise<void>;
 }
 
 export interface WorldOptions {
-  /** Makes a thumbnail from a cover's address; the default reads the stub's
-   *  covers over http. */
   readonly thumbnail?: typeof thumbnailFromAddress;
 }
 

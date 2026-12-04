@@ -56,7 +56,6 @@ function names(value: string | undefined): Set<string> {
   );
 }
 
-/** The connector; a test passes the address of its stub of Google. */
 export function connector(options?: GoogleOptions) {
   const base = `${options?.endpoints?.api ?? "https://www.googleapis.com"}/calendar/v3`;
   const now = options?.now ?? Date.now;
@@ -96,7 +95,6 @@ export function connector(options?: GoogleOptions) {
       const google = connectGoogle(context, needs, options);
       const access = await google.ready();
       if (!access.has(calendarListScope)) {
-        // Nothing is read, so every check of the calendars is skipped.
         context.log.unreached({ prefixes: [...calendarChecks] });
         return;
       }

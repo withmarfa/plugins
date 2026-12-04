@@ -12,8 +12,7 @@ import copyJson from "./raindrop.copy.json" with { type: "json" };
 import fileJson from "./raindrop.file.json" with { type: "json" };
 import highlightJson from "./raindrop.highlight.json" with { type: "json" };
 
-// Imported JSON widens every string; the kit holds each file to the
-// server's shape when it starts.
+// Imported JSON widens every string; the kit holds each file to the server's shape when it starts.
 export const bookmarkType = bookmarkJson as TypeDefinition;
 export const collectionType = collectionJson as TypeDefinition;
 export const highlightType = highlightJson as TypeDefinition;
@@ -27,7 +26,6 @@ export const attachedTo = "attached-to";
 
 export const untitledCollection = "Untitled collection";
 
-/** Every highlight color Raindrop takes. */
 export const raindropColors = new Set([
   "blue",
   "brown",
@@ -43,8 +41,7 @@ export const raindropColors = new Set([
   "yellow",
 ]);
 
-/** The colors `core.highlight` holds; Raindrop's other six live only in
- *  `raindrop_color`. */
+// Raindrop's other six colors live only in `raindrop_color`.
 export const coreColors = new Set([
   "yellow",
   "blue",
@@ -64,12 +61,9 @@ export interface Bookmark {
   readonly space: number;
   readonly entry: Entry;
   readonly highlights: readonly Entry[];
-  /** Highlights Raindrop sent without a passage, which no row can hold. */
   readonly blank: number;
 }
 
-/** A link the `url` kind takes: an absolute address, trimmed, without tab
- *  or line breaks. */
 export function urlValue(text: string): string | undefined {
   const trimmed = text.trim().replace(/[\t\n\r]/g, "");
   return URL.canParse(trimmed) ? trimmed : undefined;
@@ -91,8 +85,6 @@ function time(value: unknown): string | undefined {
     : undefined;
 }
 
-/** Sets `field` to the link `value` holds, or keeps `value` as sent under
- *  `originals` where the `url` kind would refuse it. */
 function link(
   properties: Record<string, unknown>,
   originals: Record<string, unknown>,
@@ -116,10 +108,6 @@ export function spaceOf(bookmark: RaindropBookmark): number {
   return typeof id === "number" ? id : unsorted;
 }
 
-/**
- * The bookmark's entry. `wasIn` is the collection a bookmark in Trash was in
- * before, as its row holds it, since Raindrop no longer names it.
- */
 export function bookmarkOf(
   bookmark: RaindropBookmark,
   account: string,
@@ -158,8 +146,7 @@ export function bookmarkOf(
   if (Object.keys(originals).length > 0) {
     properties["original_values"] = originals;
   }
-  // A bookmark in Trash keeps the collection it had, which Raindrop no
-  // longer names; one in Unsorted is in none.
+  // A bookmark in Trash keeps the collection it had, which Raindrop no longer names.
   const connections: Record<string, { type: string; id: string }[]> = {};
   if (space !== trash) {
     connections[inCollection] =
@@ -196,19 +183,16 @@ const attachment = (id: string): Entry["connections"] => ({
   [attachedTo]: [{ type: bookmarkType.id, id }],
 });
 
-/** What names a bookmark to a person: its title, else its address. */
 export function nameOf(bookmark: RaindropBookmark): string {
   return text(bookmark.title) ?? text(bookmark.link) ?? "a bookmark";
 }
 
-/** The key of a permanent copy's bytes: they change when Raindrop makes the
- *  copy again, or when its size does. */
+// The bytes change when Raindrop makes the copy again, or when its size does.
 export function copyBytesKey(bookmark: RaindropBookmark): string {
   return `${bookmark.cache?.created ?? ""}:${String(bookmark.cache?.size ?? "")}`;
 }
 
-/** The key of an uploaded file's bytes: its name and size. Not `lastUpdate`,
- *  which every edit of the bookmark, a tag included, moves. */
+// Not `lastUpdate`, which every edit of the bookmark, a tag included, moves.
 export function fileBytesKey(bookmark: RaindropBookmark): string {
   return `${bookmark.file?.name ?? ""}:${String(bookmark.file?.size ?? "")}`;
 }
@@ -285,8 +269,6 @@ export function highlightOf(
   };
 }
 
-/** Where a top-level collection sits in the sidebar: its place in its group
- *  and the group's title. */
 export type Placement = ReadonlyMap<
   number,
   { position: number; group?: string }
@@ -309,11 +291,6 @@ export function placementOf(
   return placed;
 }
 
-/**
- * The collection's entry, under its parent where Raindrop names one this
- * read holds. `orphaned` is set where the parent is named and missing, and
- * the collection then sits at the top level.
- */
 export function collectionOf(
   collection: RaindropCollection,
   account: string,

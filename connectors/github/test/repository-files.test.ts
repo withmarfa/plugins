@@ -186,7 +186,6 @@ describe("repository files", () => {
         .map(String)
         .sort(),
     );
-    // Two collections at the top: neither path's root sits under the other.
     expect(
       marfa.edges.filter(
         (one) =>
@@ -299,7 +298,6 @@ describe("repository files", () => {
     const said = conditions()[`files-skipped:${repository.node}`];
     expect(said).toContain("runbooks/huge.md (over 512 KiB)");
     expect(said).toContain("runbooks/latin.md");
-    // The next run reads the same tree, so it keeps the condition.
     await sync();
     expect(conditions()[`files-skipped:${repository.node}`]).toBe(said);
   });
@@ -445,7 +443,6 @@ describe("repository files", () => {
     ]);
     expect(at[0]?.properties["body"]).toBe("# Development\n");
     expect(file("runbooks/development.md")?.state).toBe("archived");
-    // A later change to the branch reads no blob of the file again.
     const blobs = () =>
       github.asked.filter((one) => one.path.includes("/git/blobs/")).length;
     const before = blobs();

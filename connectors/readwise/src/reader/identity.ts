@@ -313,11 +313,6 @@ export class ReaderIdentities {
     await result.keepClaims();
     return result;
   }
-  /**
-   * Keeps the claims settling has made since, and drops those Marfa now
-   * holds itself: a row linked to the object, or a tombstone for it. At the
-   * limit the oldest settled claim goes, so settling never waits on room.
-   */
   private async keepClaims(): Promise<void> {
     const stored = readClaims(this.state.get(claimsKey));
     const claims = new Map(stored);
@@ -415,8 +410,7 @@ export class ReaderIdentities {
     const held = previous.filter(matching);
     if (held.length === 0) this.bridge.aliases[key] = [...previous, value];
     else if (value.observed !== undefined) {
-      // Parent and status are observations, not identity. A later walk replaces
-      // old evidence; disagreeing observations in one walk remain a conflict.
+      // Parent and status are observations, not identity: a later walk replaces old evidence, and disagreeing observations in one walk stay a conflict.
       const current = held.filter((alias) => alias.observed === value.observed);
       const retained = previous.filter((alias) => !matching(alias));
       this.bridge.aliases[key] = [
@@ -435,7 +429,6 @@ export class ReaderIdentities {
     }
     this.enriched.set(key, properties);
   }
-  /** Reads export evidence without preparing or saving anything. */
   useClient(client: ExportClient): void {
     this.client = client;
   }
@@ -729,8 +722,6 @@ export class ReaderIdentities {
     const type =
       kind === "highlight" ? "readwise.highlight" : "readwise.source";
     const canonical = readerIdentity(this.account, kind, document.id);
-    // A claimed object belongs to a row in the bin or purged, as a tombstone
-    // would if Marfa could keep one for it.
     if (this.claimed.has(canonical))
       return {
         canonical,

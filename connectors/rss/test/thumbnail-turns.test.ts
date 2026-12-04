@@ -9,7 +9,6 @@ import { makeThumbnails, maxThumbnailsPerRun } from "../src/thumbnails.js";
 
 type Make = NonNullable<Parameters<typeof makeThumbnails>[1]["make"]>;
 
-/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
 const uri = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
 
 const good = "https://img.example/good.jpg";
@@ -41,7 +40,6 @@ describe("the turns of the thumbnail pass", () => {
           image: `https://img.example/${String(n)}.svg`,
           state: "active",
         });
-      // New entries land at the end.
       rows.set("entry-good", { image: good, state: "active" });
       const derived: string[] = [];
       const context = {
@@ -77,7 +75,6 @@ describe("the turns of the thumbnail pass", () => {
       }
       expect(derived).toEqual(["entry-good"]);
       expect(rows.get("entry-good")?.thumbnail).toBe(uri);
-      // What the cursor adds to the state is one key.
       expect(state.cursor).toMatch(/^entry-/);
     },
     60_000,

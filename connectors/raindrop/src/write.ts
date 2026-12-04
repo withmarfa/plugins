@@ -52,33 +52,28 @@ import type { settings } from "./settings.js";
 
 export type WriteContext = WatchContext<typeof settings>;
 
-/** What a write needs from the connector: the shared pacer. */
 export interface Writing {
   readonly pacerFor: (perMinute: number) => Pacer;
 }
 
-/** The most characters Raindrop keeps in each bookmark field. */
+// The most characters Raindrop keeps in each bookmark field.
 export const limits = { title: 1000, excerpt: 10_000, note: 10_000 } as const;
 
-/** Tags Marfa keeps for itself, never sent to Raindrop as tags. */
+// Tags Marfa keeps for itself, never sent to Raindrop as tags and never removed from it.
 const ownTags = new Set(["favorite", "conflicted-copy"]);
 
-/** What a write needs of Raindrop, asked once for each context. */
 interface Session {
   readonly client: RaindropClient;
   user(): Promise<RaindropUser>;
   account(): Promise<string>;
-  /** The token's account, once checked against the one the connector keeps;
-   *  throws where they differ, so no write reaches the wrong account. */
+  // Throws where the token's account differs from the one the connector keeps, so no write reaches the wrong account.
   checked(): Promise<string>;
   collections(): Promise<readonly RaindropCollection[]>;
-  /** Forgets the collections, after a write that changes them. */
   forget(): void;
 }
 
 const sessions = new WeakMap<object, Session>();
 
-/** Where the read keeps the account it first read. */
 const keptAccount = "library";
 
 function sessionFor(context: WriteContext, writing: Writing): Session {
@@ -127,14 +122,11 @@ function sessionFor(context: WriteContext, writing: Writing): Session {
   return session;
 }
 
-// --- Reading the row --------------------------------------------------------
-
 function textOf(item: Item, key: string): string | undefined {
   const value = item.properties[key];
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
-/** How a condition names the row: its title and Raindrop id. */
 function named(item: Item): string {
   const title =
     textOf(item, "title") ?? textOf(item, "text")?.slice(0, 60) ?? item.id;
@@ -145,7 +137,6 @@ function named(item: Item): string {
   return link === undefined ? `"${title}"` : `"${title}" (${link})`;
 }
 
-/** The Raindrop ids of the rows a connection names, in order. */
 function linksOf(items: readonly Item[] | undefined, field: string): number[] {
   const ids: number[] = [];
   for (const one of items ?? []) {
@@ -155,8 +146,6 @@ function linksOf(items: readonly Item[] | undefined, field: string): number[] {
   return ids;
 }
 
-/** Throws where the row was read from another Raindrop account than the
- *  token's, so nothing is changed in the wrong account. */
 async function sameAccount(item: Item, session: Session): Promise<void> {
   const held = textOf(item, "raindrop_account");
   if (held === undefined) return;
@@ -168,9 +157,6 @@ async function sameAccount(item: Item, session: Session): Promise<void> {
   }
 }
 
-// --- Errors -----------------------------------------------------------------
-
-/** What a change throws for what went wrong at Raindrop. */
 function answerFor(error: unknown): unknown {
   if (error instanceof LinkTaken) return new Refused(error.message);
   if (!(error instanceof RaindropFailed)) return error;
@@ -201,9 +187,6 @@ function gone(item: Item): Refused {
   );
 }
 
-// --- Entry points -----------------------------------------------------------
-
-/** Carries a change made in Marfa to Raindrop. */
 export function carry(
   change: Change,
   context: WriteContext,
@@ -212,7 +195,6 @@ export function carry(
   return guarded(() => carried(change, context, sessionFor(context, writing)));
 }
 
-/** Makes a restored row again where Raindrop no longer has it. */
 export function remake(
   change: Change,
   context: WriteContext,
@@ -251,8 +233,7 @@ async function carried(
   const what = kindOf(item);
   const link = textOf(item, linkField[what]);
   if (link === undefined) {
-    // Every create is journaled first, so a trash with nothing held has
-    // nothing to delete.
+    // Every create is journaled first, so a trash with nothing held has nothing to delete.
     return deleting ? undefined : create(change, context, session);
   }
   switch (what) {
@@ -327,15 +308,12 @@ async function remade(
   }
 }
 
-// --- The journal ------------------------------------------------------------
-
 function unknownRequest(item: Item): Refused {
   return new Refused(
     `The write kept for ${named(item)} is not one this connector makes`,
   );
 }
 
-/** Keeps the create in the outbound journal, then sends it. */
 async function make(
   change: Change,
   making: Making,
@@ -349,13 +327,7 @@ async function make(
   return settle(held, change, context, session, true);
 }
 
-/**
- * Sends a journaled create, links the row to what it made and keeps that as
- * done. One kept before this call may have been sent with its answer lost,
- * so it first looks for what it made in Raindrop, which takes no idempotency
- * key; one Raindrop refused with a 429 made nothing, so it is sent again
- * without looking, with what Raindrop holds read again first.
- */
+// Raindrop takes no idempotency key, so a create kept before may have been sent: look for what it made first. One refused with 429 made nothing and is sent again without looking.
 async function settle(
   held: OutboundIntent,
   change: Change,
@@ -401,14 +373,11 @@ async function settle(
   return entry;
 }
 
-/** What a create made: Raindrop's id for it and its entry. */
 interface Made {
   readonly id: string;
   readonly entry: Entry;
 }
 
-/** Sends a create once. A 429 throws `Unreachable` marked as not applied,
- *  since the journal sends it again. */
 async function send(request: Making, session: Session): Promise<Made> {
   const { client } = session;
   const account = await session.account();
@@ -460,13 +429,7 @@ function highlightMade(
   return { id: made._id, entry };
 }
 
-/**
- * What a create may have made: a bookmark at the address it sent, with the
- * title it sent; a collection of the title it sent under the parent it
- * sent; a highlight with the text, note and color it sent. Each is matched
- * to the request as it was kept when sent, never to the row as it is now,
- * and only one Raindrop did not hold before the create was kept counts.
- */
+// Each is matched to the request as it was kept when sent, never to the row as it is now, and only one Raindrop did not hold before the create counts.
 async function candidates(request: Making, session: Session): Promise<Made[]> {
   const { client } = session;
   const account = await session.account();
@@ -510,9 +473,6 @@ async function candidates(request: Making, session: Session): Promise<Made[]> {
   }
 }
 
-/** The ids of what Raindrop holds now that a create could be taken for,
- *  read just before the create is kept or sent again. The collections are
- *  the session's, which the caller reads fresh. */
 async function heldBefore(
   kind: "bookmark" | "collection",
   body: Record<string, JsonValue>,
@@ -534,8 +494,6 @@ async function heldBefore(
   }
 }
 
-/** The create with what Raindrop holds read again, for a create sent again
- *  after Raindrop refused it with a 429. */
 async function readBefore(request: Making, session: Session): Promise<Making> {
   if (request.kind !== "highlight") {
     session.forget();
@@ -556,11 +514,7 @@ async function readBefore(request: Making, session: Session): Promise<Making> {
   };
 }
 
-/**
- * What a create whose answer was lost made, where that is proven: the one
- * candidate. Where none matches, the create made nothing. Where more than
- * one does, it may be the owner's, so it throws and changes nothing.
- */
+// Where more than one candidate matches, it may be the owner's: throw and change nothing.
 async function recovered(
   item: Item,
   request: Making,
@@ -577,7 +531,6 @@ async function recovered(
   );
 }
 
-/** The condition for a create Marfa cannot match to one thing it made. */
 function unsure(
   item: Item,
   request: Making,
@@ -594,13 +547,7 @@ function unsure(
   );
 }
 
-/**
- * The trash or purge of a row whose create got no answer and so never
- * linked the row. What the create made, if it landed, is found as a create
- * sent again finds it, and deleted, and the create is then settled, so it
- * is never sent again. Raindrop's own Trash keeps a bookmark it deleted, so
- * the next read brings it in as an archived row.
- */
+// Raindrop's own Trash keeps a bookmark it deleted, so the next read brings it in as an archived row.
 async function overtaken(
   held: OutboundIntent,
   change: Change,
@@ -724,10 +671,6 @@ async function create(
   }
 }
 
-// --- Bookmarks --------------------------------------------------------------
-
-/** Text for a Raindrop field, refused where it is longer than Raindrop
- *  keeps, never cut. */
 function limited(
   item: Item,
   field: keyof typeof limits,
@@ -741,7 +684,6 @@ function limited(
   return value;
 }
 
-/** The Raindrop fields of the row's `fields`, as Raindrop takes them. */
 function bookmarkFields(
   item: Item,
   fields: Iterable<string>,
@@ -787,8 +729,6 @@ const bookmarkWritten = [
   "reminder_at",
 ];
 
-/** The create of a bookmark in `collection`, with the tags and favorite the
- *  row holds, which a create or remake is handed. */
 async function bookmarkMaking(
   item: Item,
   collection: number,
@@ -819,13 +759,7 @@ async function bookmarkMaking(
   };
 }
 
-/**
- * The collection a change puts the bookmark in: the one it is in, less those
- * removed, plus those added. A bookmark sits in one collection, so where that
- * leaves more than one, the first one added wins over the one it was in, the
- * rest are taken back by the answer, and a condition says so; where it leaves
- * none, Unsorted.
- */
+// A bookmark sits in one collection: where a change leaves more than one, the first added wins and a condition says so.
 function movedTo(
   change: Change,
   current: number,
@@ -845,8 +779,6 @@ function movedTo(
   return all[0] ?? unsorted;
 }
 
-/** Declines a change to a bookmark in a collection the account can only
- *  view. */
 async function viewOnly(
   item: Item,
   collection: number,
@@ -865,8 +797,6 @@ async function viewOnly(
   }
 }
 
-/** Where a restored bookmark goes: the collection drawn in Marfa, else the
- *  one it was in, else Unsorted, where that collection is gone. */
 async function restoredTo(
   change: Change,
   item: Item,
@@ -898,13 +828,7 @@ function bookmarkEntry(
   ).entry;
 }
 
-/**
- * Moves a bookmark to Raindrop's Trash with `PUT /raindrop/{id}`, which
- * leaves one already there as it is, so a bookmark moved there meanwhile is
- * never deleted for good. Only a purge with `raindrop_purge_deletes` on
- * sends `DELETE`, and only to a bookmark in Trash. Answers the bookmark as
- * the write left it, or `undefined` where Raindrop no longer has it.
- */
+// `PUT` leaves a bookmark already in Trash as it is, so one moved there meanwhile is never deleted for good.
 async function toTrash(
   link: string,
   current: RaindropBookmark,
@@ -925,21 +849,12 @@ async function toTrash(
   return after;
 }
 
-/** The answer to an update of many bookmarks: how many Raindrop changed. */
 function modifiedOf(answer: Record<string, unknown> | undefined): number {
   const modified = answer?.["modified"];
   return typeof modified === "number" ? modified : 0;
 }
 
-/**
- * Carries the tags added and removed in Marfa to Raindrop's own list, which
- * may hold tags Marfa has not read yet. Tags only added go with Raindrop's
- * "update many raindrops", which appends them. A removal reads the list just
- * before it writes it back without the removed tags, keeping every other one,
- * then reads it again to check. A tag literally named `favorite` or
- * `conflicted-copy` in Raindrop is never removed, since Marfa holds those
- * names for itself. Answers the bookmark as Raindrop then holds it.
- */
+// Tags only added go with update-many, which appends them. A removal reads the list just before writing it back, since it may hold tags Marfa has not read yet, then reads it again to check.
 async function carryTags(
   item: Item,
   link: string,
@@ -1061,10 +976,6 @@ async function carriedBookmark(
   return bookmarkEntry(after, account, wasIn);
 }
 
-// --- Collections ------------------------------------------------------------
-
-/** The collection a create or remake goes under: the parent drawn in Marfa,
- *  by the link Raindrop gave it, which a parent made again just now holds. */
 function parentOf(change: Change): number | undefined {
   return linksOf(change.connections?.[childOf]?.added, "collection_id")[0];
 }
@@ -1113,7 +1024,6 @@ async function collectionEntry(
   ).entry;
 }
 
-/** Declines a change to a collection the account does not own. */
 function owned(item: Item, collection: RaindropCollection): void {
   const level = collection.access?.level;
   if (typeof level === "number" && level < 4) {
@@ -1121,7 +1031,6 @@ function owned(item: Item, collection: RaindropCollection): void {
   }
 }
 
-/** The collections nested in `id`, at every depth. */
 function descendantsOf(
   id: number,
   collections: readonly RaindropCollection[],
@@ -1185,12 +1094,8 @@ async function carriedCollection(
   return collectionEntry(after, session);
 }
 
-/** How many times a collection is emptied before it is given up on for
- *  this run, where bookmarks keep arriving in it. */
 const emptyingRounds = 3;
 
-/** The bookmarks Raindrop lists in a collection and every collection nested
- *  in it, the first page of them, read fresh. */
 async function leftIn(
   id: number,
   session: Session,
@@ -1215,15 +1120,7 @@ async function leftIn(
   );
 }
 
-/**
- * Deletes a collection and those nested in it. Raindrop's own delete sends
- * their bookmarks to Trash, so each is first emptied into Unsorted: the
- * nested collections are read fresh, each is emptied, and just before the
- * delete the collection and all nested in it, listed or not, are checked
- * empty. One found holding a bookmark is emptied again; after a few rounds
- * the delete waits for a later run. A bookmark moved in between that check
- * and the delete still goes to Raindrop's Trash, where it is kept.
- */
+// Raindrop's own delete sends nested bookmarks to Trash, so each is emptied into Unsorted first and the whole checked empty just before the delete. A bookmark moved in between still goes to Trash, where it is kept.
 async function deleteCollection(
   item: Item,
   id: number,
@@ -1261,11 +1158,6 @@ async function deleteCollection(
   );
 }
 
-// --- Highlights -------------------------------------------------------------
-
-/** The Raindrop id of the bookmark a highlight is on: the connection a create
- *  or a remake is handed, where Marfa holds the highlight, or the bookmark
- *  the highlight was read on, which a purge keeps when its edges are gone. */
 function bookmarkOfHighlight(change: Change): string | undefined {
   const rows =
     change.connections?.[excerptOf]?.added ?? change.placement?.[excerptOf];
@@ -1276,8 +1168,6 @@ function bookmarkOfHighlight(change: Change): string | undefined {
   return textOf(change.item, "raindrop_bookmark");
 }
 
-/** The color Raindrop takes for the row: its Raindrop color where set, which
- *  holds all twelve, else its core one. */
 function colorOf(item: Item, fields: ReadonlySet<string>): string | undefined {
   const raindrop = textOf(item, "raindrop_color");
   if (fields.has("raindrop_color") && raindrop !== undefined) {
@@ -1363,8 +1253,6 @@ async function carriedHighlight(
   return highlightOf(now, bookmark, await session.account());
 }
 
-// --- The delete hold ---------------------------------------------------------
-
 interface Deleting {
   readonly id: string;
   readonly takes?: string[];
@@ -1372,9 +1260,6 @@ interface Deleting {
   readonly operation: Operation;
 }
 
-/** How Raindrop deletes a thing: a bookmark moved to its Trash or deleted
- *  for good from there, a collection deleted, a highlight removed from its
- *  bookmark. */
 type Operation = "trash" | "purge" | "collection delete" | "highlight removal";
 
 function operationOf(
@@ -1392,17 +1277,14 @@ function operationOf(
   }
 }
 
-/** A delete the batch may send, before Raindrop's state is read. */
 interface Planned {
   readonly delete: Deleting;
-  /** The bookmark to read fresh, which decides whether it deletes at all. */
   readonly bookmark?: { readonly link: string; readonly purge: boolean };
 }
 
-/** More than this many, and more than a quarter of a whole, is held. */
+// More than this many, and more than a quarter of a whole, is held.
 const holdLimit = 20;
 
-/** How many bookmarks Unsorted and Trash hold, and the library in all. */
 async function counts(
   session: Session,
 ): Promise<{ all: number; unsorted: number; trash: number }> {
@@ -1416,18 +1298,7 @@ async function counts(
   return { all: count(0), unsorted: count(unsorted), trash: count(trash) };
 }
 
-/**
- * Holds a batch of trashes and purges that would delete more than 20
- * bookmarks, collections and highlights in Raindrop and more than a quarter
- * of the library, or more than 20 bookmarks and more than a quarter of one
- * collection, unless `raindrop_confirm_deletes` names that batch. It counts
- * what Raindrop holds now: each bookmark is read fresh, so one already in
- * Raindrop's Trash counts only where a purge deletes it for good, and one
- * Raindrop no longer has counts not at all. A collection counts with every
- * collection nested in it, which Raindrop's delete takes too, as does the
- * collection a lost create made, which the trash of its row deletes. A
- * bookmark Raindrop answers 403 for counts in the library as a whole.
- */
+// Counts what Raindrop holds now: a bookmark already in Trash counts only where a purge deletes it for good, one Raindrop no longer has not at all, and a collection with every collection nested in it. A bookmark Raindrop answers 403 for counts in the library as a whole.
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];
@@ -1534,7 +1405,6 @@ export async function preflight(
     }
     return;
   }
-  // Each bookmark as Raindrop holds it now, and the collection it is in.
   const library: Deleting[] = [];
   const bySpace = new Map<number, Deleting[]>();
   for (const one of planned) {
@@ -1546,8 +1416,7 @@ export async function preflight(
     try {
       found = await client.bookmark(one.bookmark.link);
     } catch (error) {
-      // Raindrop refused this one bookmark: it counts in the library, and its
-      // own carry is refused.
+      // Raindrop refused this one bookmark: it counts in the library, and its own carry is refused.
       if (!(error instanceof RaindropFailed && error.status === 403)) {
         throw error;
       }

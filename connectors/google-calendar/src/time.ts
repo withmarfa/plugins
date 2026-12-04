@@ -18,7 +18,6 @@ function formatter(zone: string): Intl.DateTimeFormat {
   return found;
 }
 
-/** Whether the zone database resolves the name. */
 export function validZone(zone: string): boolean {
   try {
     formatter(zone);
@@ -28,7 +27,6 @@ export function validZone(zone: string): boolean {
   }
 }
 
-/** Minutes the zone is ahead of UTC at the instant. */
 export function offsetMinutes(zone: string, ms: number): number {
   const parts = new Map<string, number>();
   for (const part of formatter(zone).formatToParts(new Date(ms))) {
@@ -54,11 +52,7 @@ export interface WallClock {
   readonly second: number;
 }
 
-/**
- * The instant a wall-clock reading shows in the zone. A time the clocks show
- * twice is its first reading; a time they skip falls after the gap, as the
- * clock before the change would show it.
- */
+// A time the clocks show twice is its first reading; a time they skip falls after the gap.
 export function wallClockToInstant(zone: string, wall: WallClock): number {
   const naive = Date.UTC(
     wall.year,
@@ -87,7 +81,6 @@ export function wallClockToInstant(zone: string, wall: WallClock): number {
 
 const dateShape = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** The instant a calendar date, as `YYYY-MM-DD`, begins in the zone. */
 export function dayStart(zone: string, date: string): number | undefined {
   const match = dateShape.exec(date);
   if (match === null) return undefined;
@@ -110,7 +103,6 @@ export function dayStart(zone: string, date: string): number | undefined {
   return wallClockToInstant(zone, wall);
 }
 
-/** The calendar date after `date`, which must be a valid `YYYY-MM-DD`. */
 export function nextDay(date: string): string {
   const match = dateShape.exec(date);
   const at = Date.UTC(
@@ -121,17 +113,14 @@ export function nextDay(date: string): string {
   return new Date(at).toISOString().slice(0, 10);
 }
 
-/** An instant as Marfa takes it: UTC, without fractions of a second. */
 export function iso(ms: number): string {
   return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
-/** An instant in the compact UTC form an iCalendar date list takes. */
 export function compact(ms: number): string {
   return iso(ms).replace(/[-:]/g, "");
 }
 
-/** The calendar date, as `YYYY-MM-DD`, the zone's clocks show at the instant. */
 export function localDate(zone: string, ms: number): string {
   const parts = new Map<string, string>();
   for (const part of formatter(zone).formatToParts(new Date(ms))) {

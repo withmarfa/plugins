@@ -8,7 +8,6 @@ import { flag, isJson, list, object, text, type Json } from "./api.js";
 import { calendarType, childOf, eventType, inCalendar } from "./config.js";
 import { dayStart, iso, nextDay, validZone } from "./time.js";
 
-/** What a read knows of a calendar it syncs. */
 export interface CalendarInfo {
   readonly id: string;
   readonly title: string;
@@ -19,8 +18,6 @@ export interface CalendarInfo {
   readonly color: string | undefined;
 }
 
-/** A description Google holds as Markdown: `""` where it holds nothing, and
- *  `undefined` where it cannot be converted. */
 function markdownOf(value: string): string | undefined {
   try {
     return htmlToMarkdown(value);
@@ -30,33 +27,18 @@ function markdownOf(value: string): string | undefined {
   }
 }
 
-/**
- * Google lets a description hold HTML, and a description is the row's body,
- * which is Markdown: HTML is converted, and text is kept as it is. A
- * description Google holds that cannot be converted is left out.
- */
+// Google lets a description hold HTML; the row's body is Markdown, so HTML is converted.
 export function descriptionOf(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   const markdown = markdownOf(value);
   return markdown === undefined || markdown === "" ? undefined : markdown;
 }
 
-/**
- * What Google is sent for a description: the row's Markdown as the HTML
- * Google shows, or as plain text where it holds no formatting. Throws
- * `NotConvertible`, with its reason, for a description it cannot convert.
- */
 export function descriptionToGoogle(markdown: string): string {
   return markdownToHtml(markdown);
 }
 
-/**
- * Whether what Google would be sent says what Google already holds. Both are
- * read back as Markdown, so that formatting Google keeps differently, such as
- * a line break, is not a change and an unchanged description never rewrites
- * the formatted one Google holds. Where either cannot be read back, as with
- * a description of too many elements, only the same text is the same.
- */
+// Both are read back as Markdown, so formatting Google keeps differently, such as a line break, is no change and never rewrites the formatted description.
 export function sameDescription(
   sent: string,
   held: string | undefined,
@@ -68,7 +50,6 @@ export function sameDescription(
     : here === there;
 }
 
-/** The access roles that may change the events of a calendar. */
 export const owned = new Set(["owner", "writer"]);
 
 export function zoneOf(...names: (string | undefined)[]): string {
@@ -78,7 +59,6 @@ export function zoneOf(...names: (string | undefined)[]): string {
   return "UTC";
 }
 
-/** A calendar as the list gives it, or nothing for one without an id. */
 export function calendarOf(item: Json): CalendarInfo | undefined {
   const id = text(item, "id");
   if (id === undefined) return undefined;
@@ -109,27 +89,19 @@ export function calendarEntry(account: string, calendar: CalendarInfo): Entry {
   };
 }
 
-/** The link of an event row: the calendar is part of it, since one event id
- *  can sit on two calendars. */
+// The calendar is part of the link: one event id can sit on two calendars.
 export function linkOf(calendarId: string, eventId: string): string {
   return `${calendarId}/${eventId}`;
 }
 
-/**
- * A write that makes an event under the row's own id, kept in the outbound
- * journal until it is answered. Until then the read leaves that event
- * alone, since the write links it and a row read for it would be a second
- * one.
- */
+// Until answered the read leaves that event alone: the write links it, and a row read for it would be a second one.
 export interface Making {
   readonly calendarId: string;
   readonly eventId: string;
   readonly body: Readonly<Record<string, JsonValue>>;
-  /** The conditional update to an event found under this create's id. */
   readonly patch?: {
     readonly fields: Readonly<Record<string, JsonValue>>;
     readonly etag: string | null;
-    /** The status read before a patch Google explicitly refused with 412. */
     readonly refusedAtStatus?: string;
   };
 }
@@ -147,20 +119,12 @@ export function makingOf(request: JsonValue): Making | undefined {
   return request as unknown as Making;
 }
 
-/**
- * The change a changed occurrence made in Marfa sends to the occurrence it
- * replaces, kept in the outbound journal until it lands. Until then the read
- * leaves the occurrence's row alone, since Google still holds the occurrence
- * as it was, which may be cancelled.
- */
+// Until it lands the read leaves the occurrence's row alone: Google still holds it as it was, possibly cancelled.
 export interface Replacing {
   readonly calendarId: string;
   readonly seriesId: string;
-  /** The occurrence's own id. */
   readonly eventId: string;
-  /** The patch, as first sent. */
   readonly fields: Readonly<Record<string, JsonValue>>;
-  /** The version of the occurrence the patch was made against. */
   readonly etag: string | null;
 }
 
@@ -179,12 +143,10 @@ export function replacingOf(request: JsonValue): Replacing | undefined {
   return request as unknown as Replacing;
 }
 
-/** The id an event row's link holds after the calendar's. */
 export function eventIdOf(calendarId: string, link: string): string {
   return link.slice(calendarId.length + 1);
 }
 
-/** The calendar a link names, and the event after it. */
 export function splitLink(
   link: string,
 ): { calendarId: string; eventId: string } | undefined {
@@ -207,7 +169,6 @@ export function momentOf(value: Json | undefined): Moment | undefined {
   return { date, dateTime, timeZone: text(value, "timeZone") };
 }
 
-/** An event Google lists, kept as it came with its few fields read. */
 export interface GoogleEvent {
   readonly raw: Json;
   readonly id: string;
@@ -234,17 +195,11 @@ export function eventOf(raw: Json): GoogleEvent | undefined {
   };
 }
 
-/** Whether an event gets a row: a working-location entry is not an
- *  appointment. */
 export function appointment(event: GoogleEvent): boolean {
   return event.kind !== "workingLocation";
 }
 
-/**
- * Why Marfa may not change an event, or nothing where it may. An event with
- * a guest other than the account is someone else's to agree to, so Marfa
- * leaves it alone even where Google would let the account change it.
- */
+// An event with a guest other than the account is someone else's to agree to: Marfa leaves it alone even where Google would let the account change it.
 export function uneditable(
   event: GoogleEvent,
   calendar: Pick<CalendarInfo, "role">,
@@ -257,7 +212,6 @@ export function uneditable(
   if (organizer !== undefined && flag(organizer, "self") !== true) {
     return "someone else organizes the event";
   }
-  // A change would reach the guests' calendars, which Marfa does not touch.
   const others = list(event.raw, "attendees").some(
     (one) => !isJson(one) || flag(one, "self") !== true,
   );
@@ -295,8 +249,6 @@ const responses: ReadonlyMap<string, string> = new Map([
 // domain, no spaces. A guest's other address-like text is left out, not sent.
 const address = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
 
-/** A guest as the core `attendees` field holds it: a name and an address
- *  where Google gives them, and the reply. None where it has neither. */
 function attendee(value: unknown): Json | undefined {
   if (!isJson(value)) return undefined;
   const email = text(value, "email");
@@ -310,8 +262,6 @@ function attendee(value: unknown): Json | undefined {
   return out;
 }
 
-/** The times of an event, in Marfa's terms; `undefined` where Google gave
- *  none that can be read. */
 function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
   const start = momentOf(object(event.raw, "start"));
   const end = momentOf(object(event.raw, "end"));
@@ -352,11 +302,7 @@ function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
   } as const;
 }
 
-/**
- * The original start of a changed occurrence. A date-only one, of an all-day
- * series, is the midnight of that date in the zone it names, or else in
- * `zone`, which is the zone the series is read in: the calendar's.
- */
+// A date-only original start of an all-day series is midnight of that date in the series' zone.
 export function originalStartOf(
   event: GoogleEvent,
   zone: string,
@@ -373,17 +319,11 @@ export function originalStartOf(
 
 export interface Mapped {
   readonly entry: Entry;
-  /** Where the event begins, for ordering a series' cancellations. */
   readonly startMs: number;
   readonly zone: string;
 }
 
-/**
- * An event as an entry of `google.calendar.event`. The times follow the
- * event's own zone, or the calendar's, and an all-day event is the local
- * midnights of its dates in that zone, never the zone of this process.
- * Returns `undefined` for an event whose times cannot be read.
- */
+// An all-day event is the local midnights of its dates in the event's own or the calendar's zone, never this process's.
 export function eventEntry(
   account: string,
   calendar: CalendarInfo,

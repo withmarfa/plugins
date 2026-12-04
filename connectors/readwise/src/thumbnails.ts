@@ -15,49 +15,30 @@ import {
 } from "@withmarfa/connector/thumbnails";
 import { sourceType } from "./types.js";
 
-/** The source's field the thumbnail is kept in: the media type's own. */
 export const thumbnailField = "thumbnail";
 
-/** At most this many thumbnails are made in one run, so an account read for
- *  the first time fills in over a few runs. */
 export const maxThumbnailsPerRun = 50;
-/** No thumbnail is begun after the pass has run this long. A fetch that has
- *  begun may take up to 30 seconds more. */
+// A fetch that has begun may take up to 30 seconds more.
 export const maxThumbnailMs = 5 * 60 * 1000;
 
 type Context = Pick<RunContext<SettingsDeclaration>, "derive" | "signal">;
 
 export interface Thumbnailed {
   made: number;
-  /** Sources whose image is refused, now or in an earlier run, for a reason
-   *  that recurs. */
   refused: number;
-  /** Sources still without a thumbnail that the run did not reach. */
   left: number;
-  /** The refusals to keep for the next run, by the source's `source_id`. */
   refusals: ThumbnailRefusals;
-  /** The `source_id` of the last source given a turn, to keep for the next
-   *  run to start after; the last run's when this one gave none. */
   cursor?: string;
 }
 
-/** What a source row holds that a write of the source and the thumbnail pass
- *  read. */
 export interface SourceRow {
-  /** The row's `source_id`. */
   readonly id: string;
   readonly canonical?: string;
   readonly state: string;
-  /** The `image_url` the row holds, and the thumbnail it holds. */
   readonly image?: string;
   readonly thumbnail?: string;
 }
 
-/**
- * The run's one read of the source rows, each under its `source_id` and its
- * `canonical_key`. `carrying` keeps it true for what the run writes and
- * archives, so nothing reads the rows again.
- */
 export type SourceRows = Map<string, SourceRow>;
 
 function keep(rows: SourceRows, row: SourceRow): void {
@@ -70,7 +51,6 @@ function forget(rows: SourceRows, row: SourceRow): void {
   if (row.canonical !== undefined) rows.delete(row.canonical);
 }
 
-/** The source rows, as a write of a source and the thumbnail pass read them. */
 export async function heldSources(
   context: Pick<RunContext<SettingsDeclaration>, "held">,
 ): Promise<SourceRows> {
@@ -91,13 +71,7 @@ export async function heldSources(
   return rows;
 }
 
-/**
- * Brings `rows` to what the sources hold after a write of `written`, the
- * entries as they were sent: a row has the image and thumbnail its entry
- * carried, since a write clears what it leaves out, and a row the entry takes
- * over from another key is held under the new one. A row in the bin stays
- * there; one archived is restored by a write of its entry.
- */
+// A write clears what it leaves out, so a row has the image and thumbnail its entry carried. A row in the bin stays there; one archived is restored by a write of its entry.
 function wrote(rows: SourceRows, written: readonly Entry[]): void {
   for (const entry of written) {
     const canonical = entry.properties["canonical_key"];
@@ -125,7 +99,6 @@ function wrote(rows: SourceRows, written: readonly Entry[]): void {
   }
 }
 
-/** Marks the rows an archive names, by either key, as archived. */
 function archived(rows: SourceRows, keys: readonly string[]): void {
   for (const key of keys) {
     const row = rows.get(key);
@@ -133,11 +106,7 @@ function archived(rows: SourceRows, keys: readonly string[]): void {
   }
 }
 
-/**
- * The entry with the thumbnail its row holds, only while the entry's image is
- * the address it was made from. Another address, or none, leaves it out, so
- * the write clears it and the thumbnail pass makes a new one.
- */
+// Another address, or none, leaves it out, so the write clears it and the pass makes a new one.
 export function withThumbnail<
   T extends { source_id?: string; properties: Record<string, unknown> },
 >(entry: T, rows: SourceRows): T {
@@ -147,11 +116,6 @@ export function withThumbnail<
   return withHeldThumbnail(entry, held?.thumbnail);
 }
 
-/**
- * The context, with every write of a source through any of its scopes
- * carrying the thumbnail its row holds, and `rows` kept true for each write
- * and archive of a source. Everything else is the context's own.
- */
 export function carrying<
   C extends {
     forScope: (
@@ -185,27 +149,14 @@ export function carrying<
   return { ...context, forScope };
 }
 
-/**
- * Gives each active source that has an image and no thumbnail one made from
- * the image. `rows` is the run's read of the sources, as `heldSources` gives
- * it and `carrying` has kept it, so the pass reads no row again; each
- * thumbnail it makes is put in `rows`. A picture that cannot be fetched or
- * made leaves the source without one and raises no condition; a refusal that
- * will come again is kept in `refusals` until the source's image changes (or,
- * for a host's answer, for a week, and for a failure that may pass, for half
- * an hour). Pictures are fetched from public hosts only.
- */
+// A refusal that will come again is kept until the source's image changes (a host's answer a week, a failure that may pass half an hour). Pictures are fetched from public hosts only.
 export async function makeThumbnails(
   context: Context,
   options: {
     rows: SourceRows;
-    /** The refusals kept by the last run. */
     refusals: Readonly<ThumbnailRefusals>;
-    /** The cursor kept by the last run, if any. */
     cursor?: unknown;
-    /** The clock the pass is timed by, in milliseconds; for tests. */
     now?: () => number;
-    /** The thumbnail step; for tests. */
     make?: typeof thumbnailFromAddress;
   },
 ): Promise<Thumbnailed> {
@@ -219,17 +170,14 @@ export async function makeThumbnails(
   // Each row is held under two keys.
   const byId = new Map<string, SourceRow>();
   for (const row of options.rows.values()) byId.set(row.id, row);
-  // Each run starts after the source the last one ended on, so sources behind
-  // many that are refused still have their turn.
+  // Each run starts after the source the last one ended on, so sources behind many refused still have their turn.
   for (const id of thumbnailTurns(byId.keys(), options.cursor)) {
     const row = byId.get(id);
     if (row?.image === undefined) continue;
     const { image, thumbnail } = row;
-    // A row with its thumbnail has no refusal to keep.
     if (heldThumbnail(image, thumbnail) !== undefined) continue;
     seen.add(id);
-    // A refusal is kept for a source in the bin or archived too, which
-    // brings no new look when it comes back.
+    // A refusal is kept for a source in the bin or archived too, which brings no new look when it comes back.
     if (thumbnailRefused(id, image, refusals, now)) {
       result.refused += 1;
       continue;

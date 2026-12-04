@@ -49,7 +49,6 @@ export function connector() {
         name: "source",
         direction: "both",
         type: sourceType,
-        // The thumbnail is the media type's own, which the source inherits.
         fields: [...sourceFields, thumbnailField],
         retired: retiredSourceFields,
         tags: true,
@@ -97,8 +96,6 @@ export function connector() {
         policy: (item, entry) => readerFilePolicy(config?.account, item, entry),
       },
       {
-        // The pictures a document's HTML draws from other websites. The kind
-        // ships off: with it off none is fetched or saved.
         name: "picture",
         direction: "in",
         enabled: false,
@@ -116,8 +113,7 @@ export function connector() {
         from_type_constraints: [highlightType.id],
         to_type_constraints: [sourceType.id],
       },
-      // Retired: cleared on every highlight written, so one synced before holds
-      // only `excerpt-of`.
+      // Retired: cleared on every highlight written, so one synced before holds only `excerpt-of`.
       {
         id: "references",
         cardinality: "many-to-many",
@@ -133,7 +129,6 @@ export function connector() {
         to_type_constraints: [sourceType.id, highlightType.id],
       },
     ],
-    // Nothing goes to Readwise unless Reader is on and may be written.
     carries: (values) => {
       const parsed = parseConfig(values);
       return parsed.reader && !parsed.inboundOnly

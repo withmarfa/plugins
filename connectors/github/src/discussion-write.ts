@@ -64,7 +64,6 @@ const reasons = {
   duplicate: "DUPLICATE",
 } as const;
 
-/** The reason a row asks to close for: one GitHub offers, or resolved. */
 function closing(item: Item): (typeof reasons)[keyof typeof reasons] {
   const asked = text(item, "state_reason")?.toLowerCase();
   return asked !== undefined && asked in reasons
@@ -86,9 +85,7 @@ function commentAnswer(context: Context, comment: DiscussionComment): Entry {
   );
 }
 
-/** Asked of each installation the sync uses, with the token that reads
- *  Discussions. A node none of them shows is gone; where one refused the
- *  App Discussions, the node may be there, so the change waits. */
+// Where one installation refused the App Discussions, the node may be there, so the change waits.
 async function seekIn<T>(
   context: Context,
   app: App,
@@ -171,8 +168,6 @@ async function commentAt(
       };
 }
 
-/** A refusal of a Discussions write, as a refused change rather than a
- *  failed run. */
 async function refused(
   error: unknown,
   place: Place,
@@ -188,7 +183,6 @@ async function discussionsMadeSince(
   signal: AbortSignal,
   attempted: string,
 ): Promise<{ node_id: string; body: string; discussion: Discussion }[]> {
-  // GitHub takes no idempotency key: find what the first try made.
   const since = new Date(Date.parse(attempted) - margin).toISOString();
   const bot = await botOf(app, signal);
   const listed = await listDiscussions(
@@ -222,9 +216,6 @@ async function commentsMadeSince(
 
 type Handled = { entry: Entry | undefined } | undefined;
 
-/** Which kind of thread a comment is in: where the row was placed, or for a
- *  row with no placement, which kind its node is. An issue comment goes on to
- *  the issue path unasked. */
 async function threadIsDiscussion(
   change: Change,
   context: Context,
@@ -242,8 +233,6 @@ async function threadIsDiscussion(
   return (await commentAt(context, app, item, node)) !== undefined;
 }
 
-/** Whether what a comment comments on belongs to a discussion: a discussion,
- *  or a comment that GitHub holds in one. An issue's comment does not. */
 async function inDiscussion(
   thread: Item,
   context: Context,
@@ -256,8 +245,6 @@ async function inDiscussion(
   return (await commentAt(context, app, thread, node)) !== undefined;
 }
 
-/** Carries a change to a discussion or to a comment on one; nothing for any
- *  other row, which the issue path carries. */
 export async function carryDiscussions(
   change: Change,
   context: Context,
@@ -421,8 +408,6 @@ async function createRow(
   return place(change, context, where, posted, false);
 }
 
-/** Brings a discussion a create made to what the row says: a retry finds one
- *  made before the row changed, and a row can be made closed. */
 async function place(
   change: Change,
   context: Context,
@@ -521,8 +506,7 @@ async function createComment(
     change.connections?.[commentsOn]?.added[0] ??
     change.placement?.[commentsOn]?.[0];
   const hostNode = thread === undefined ? undefined : text(thread, "github_id");
-  // A reply comments on its parent comment, so the discussion is the one
-  // GitHub holds that comment in.
+  // A reply comments on its parent comment, so the discussion is the one GitHub holds that comment in.
   const discussionNode =
     thread?.type === commentType && hostNode !== undefined
       ? (await commentAt(context, app, thread, hostNode))?.comment.discussion
@@ -619,9 +603,6 @@ async function createComment(
   return commentAnswer(context, comment);
 }
 
-/** Posts a comment again that is gone from GitHub, under the App's name only
- *  where the App wrote it. `undefined` where the row is not a discussion
- *  comment placed in a discussion. */
 export async function remakeDiscussions(
   change: Change,
   context: Context,

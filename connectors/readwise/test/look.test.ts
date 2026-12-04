@@ -33,8 +33,6 @@ beforeEach(async () => {
   }).start();
   harness = new Harness(server);
   vendor = await readwiseVendor({ token });
-  // One document saved in Reader, with one highlight, as both the export and
-  // Reader list it.
   vendor.sources.push({
     user_book_id: 1,
     source: "reader",
@@ -73,7 +71,6 @@ const settings = () => ({
   readwise_reader: true,
 });
 
-/** The first runs take Reader's document over, as an owner's do. */
 async function adopted(): Promise<void> {
   const built = connector();
   server.install(built);
@@ -84,8 +81,6 @@ async function adopted(): Promise<void> {
     ).toBe(0);
 }
 
-/** Runs the connector on its schedule, makes `change` once the first run is
- *  over, and waits for the run the next look starts, which must succeed. */
 async function looked(change: () => void): Promise<void> {
   const exit = start(
     connector(),
@@ -115,7 +110,6 @@ it("sends an edit made in Marfa within a look, which succeeds and keeps no read 
   let requests = 0;
 
   await looked(() => {
-    // What the scheduled run that started the connector saved.
     before = progress();
     requests = vendor.requests.length;
     // Something new in Reader, so a saved listing would differ.

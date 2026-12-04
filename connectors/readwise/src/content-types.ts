@@ -40,11 +40,6 @@ export const readerFileFields = [
   "source_url",
 ] as const;
 
-/**
- * A picture saved from a document's HTML, a kind of its own that ships off.
- * It holds what a picture of the file type holds, and is attached to the
- * source or highlight whose text draws it.
- */
 export const readerPictureType: TypeDefinition = {
   id: "readwise.picture",
   label: "Readwise picture",
@@ -69,7 +64,6 @@ export const readerPictureType: TypeDefinition = {
 };
 export const readerPictureFields = readerFileFields;
 
-/** File writes remain inside the explicitly configured Readwise account. */
 export function readerFilePolicy(
   account: string | undefined,
   item?: Item,

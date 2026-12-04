@@ -62,7 +62,6 @@ describe("a recurring due as RFC 5545 lines", () => {
   });
 
   it("moves a weekday to the day it falls on in UTC", () => {
-    // 07:00 on a Monday in Tokyo is 22:00 on the Sunday before, in UTC.
     expect(
       rules("every monday at 7am", "2026-10-04T22:00:00.000Z", "Asia/Tokyo"),
     ).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=SU"]);
@@ -70,23 +69,17 @@ describe("a recurring due as RFC 5545 lines", () => {
 
   it("states nothing it cannot state exactly", () => {
     const at = "2026-10-05T14:00:00.000Z";
-    // Counted from completion, not from the calendar.
     expect(rules("every! day", at)).toBeUndefined();
-    // A start or an end.
     expect(rules("every day starting oct 7", at)).toBeUndefined();
     expect(rules("every day until dec 1", at)).toBeUndefined();
-    // A clock time the date does not carry.
     expect(rules("every day at 9am", at)).toBeUndefined();
-    // Words it does not read.
     expect(rules("every flibbertigibbet", at)).toBeUndefined();
     expect(rules("jeden Tag", at, "UTC", { lang: "de" })).toBeUndefined();
-    // A day of the month that not every month has.
     expect(rules("every 31st", "2026-10-31T14:00:00.000Z")).toBeUndefined();
     // A zone whose offset changes in the year: the wall time would drift in UTC.
     expect(
       rules("every day at 3pm", "2026-10-05T14:00:00.000Z", "Europe/London"),
     ).toBeUndefined();
-    // Not a repeat.
     expect(
       rules("every day", at, "UTC", { is_recurring: false }),
     ).toBeUndefined();

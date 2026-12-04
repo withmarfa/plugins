@@ -33,7 +33,6 @@ const fileOf = (id: number) => find(`file:${String(id)}`);
 const hashOf = (bytes: Buffer): string =>
   createHash("sha256").update(bytes).digest("hex");
 
-/** The bytes Marfa holds for a row of a file kind. */
 function storedBytes(key: string): Buffer | undefined {
   const ref = rowOf(key).properties["blob_ref"];
   return typeof ref === "string" ? w.marfa.blobs.get(ref)?.bytes : undefined;

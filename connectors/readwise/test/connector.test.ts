@@ -35,7 +35,6 @@ describe("with Reader off", () => {
 describe("highlights written before the passage moved to text", () => {
   const picture =
     "![](https://readwise-assets.s3.amazonaws.com/media/picture.png)";
-  /** What the earlier release left on a row: the passage as `body`, a title from it. */
   function aged(
     marfa: Awaited<ReturnType<typeof fixture>>["marfa"],
     sourceId: string,
@@ -187,7 +186,6 @@ describe("highlights as the earlier release wrote them", () => {
       parent_id: "doc-1",
       content: whole,
     });
-    // A Reader highlight the export does not hold.
     vendor.documents.set("doc-r", {
       id: "doc-r",
       category: "article",
@@ -208,7 +206,6 @@ describe("highlights as the earlier release wrote them", () => {
       files: marfa.row("primary:highlight:13").properties["reader_text_files"],
       fileRows: marfa.rows.filter((row) => row.type === "readwise.file").length,
     };
-    // What the code before this change left on each row.
     const old = (sourceId: string, changes: Record<string, unknown>) =>
       Object.assign(marfa.row(sourceId).properties, changes);
     old("primary:highlight:11", {
@@ -227,7 +224,6 @@ describe("highlights as the earlier release wrote them", () => {
       title: "Reader-only passage",
       body: "Reader-only passage",
     });
-    // The next run is the first one of the new release.
     const state = marfa.connectorState?.["state"] as {
       export: { shape: string };
       listing: { fingerprint: string };
@@ -354,11 +350,9 @@ describe("with Reader on", () => {
     expect(passage.properties["reader_id"]).toBe("hi-1");
     expect(passage.properties["note"]).toBe("Marfa note");
     expect(marfa.tags.get(passage.id)).toEqual(["marfa"]);
-    // Fields are never sent. A tag only Marfa holds is added to Reader's.
     expect(vendor.writes).toEqual([
       { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: ["marfa"] } },
     ]);
-    // A row Reader cannot take keeps mirroring the export.
     expect(marfa.row("primary:source:2").properties["title"]).toBe("Book");
   });
 
@@ -370,7 +364,6 @@ describe("with Reader on", () => {
     async (_, paused) => {
       const { marfa, vendor, once } = await adopted();
       marfa.edit(marfa.row("primary:source:1").id, { title: "Marfa title" });
-      // The answer is lost, and Reader does not hold the write after all.
       vendor.uncertain();
       await once().catch(() => undefined);
       expect(vendor.writes).toHaveLength(1);
@@ -514,8 +507,7 @@ describe("with Reader on", () => {
     marfa.purge("primary:highlight:21");
     await once();
     expect(vendor.writes).toEqual([]);
-    // The export mirrors its own rows, so it puts the title back, and it
-    // refuses no change, since none is ever offered to Reader.
+    // The export mirrors its own rows, so it puts the title back, and it refuses no change, since none is ever offered to Reader.
     expect(
       Object.keys(marfa.problems.get("readwise") ?? {}).map(
         (key) => key.split(":")[0],

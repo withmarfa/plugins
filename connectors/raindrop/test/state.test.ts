@@ -6,7 +6,7 @@ import { progressOf, type Progress } from "../src/progress.js";
 import { maxCandidates } from "../src/read.js";
 import { pack } from "../src/seen.js";
 
-/** The kit's cap on a connector's state. */
+// The kit's cap on a connector's state.
 const stateCap = 512 * 1024;
 
 const silent = {
@@ -17,8 +17,7 @@ const silent = {
   unreached: () => undefined,
 } as unknown as Log;
 
-/** `count` distinct ids spread over Raindrop's range, the worst case for
- *  packing. */
+// `count` distinct ids spread over Raindrop's range, the worst case for packing.
 function spread(count: number): number[] {
   const ids = new Set<number>();
   let seed = 7;

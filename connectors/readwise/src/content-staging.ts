@@ -1,11 +1,6 @@
 import type { FileSource } from "@withmarfa/connector";
 
-/**
- * Finishes a vendor read outside the scoped write and replays what it read,
- * as a stream, for each attempt the kit makes. The bytes are held in memory,
- * never written to a file, which the permission flags do not allow a
- * connector; their size is what `download` already limits.
- */
+// Bytes are held in memory, never in a file, which the permission flags do not allow a connector.
 export async function stageContent(
   content: Awaited<ReturnType<FileSource["load"]>>,
   signal: AbortSignal,

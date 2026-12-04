@@ -145,7 +145,6 @@ it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
                 .filter((h) => !loneHolder || h.id === 41)
                 .map((h) => {
                   const entry = mapHighlight("sample", 7, h);
-                  // The lone holder: Reader took this row over earlier.
                   if (loneHolder)
                     entry.properties = {
                       ...entry.properties,

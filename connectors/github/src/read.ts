@@ -110,26 +110,17 @@ const checkEvery = 24 * 60 * 60 * 1000;
 export interface Kept {
   installation: number;
   name: string;
-  /** GitHub's repository id, which a token names; absent until a
-   *  scheduled run records it. */
   id?: number;
   open?: Page[];
   closed?: { since: string; pages: Page[] };
-  /** `full` where the listing's first page was full last time, whose
-   *  ETag then cannot say nothing lies past it. */
+  // `full` where the first page was full last time: its ETag cannot say nothing lies past it.
   comments?: { since: string; etag?: string; full?: boolean };
   checked?: string;
-  /** The time Discussions were last read down to; absent until they are. */
   discussions?: { since: string };
   paused?: boolean;
-  /** Set once the repository left the installation while a row under it was
-   *  still active: only `takeOut` revisits it, and the writes, which reach
-   *  only repositories the App reads, leave it out. */
+  // Set while a row under a repository that left the installation is active: only `takeOut` revisits it.
   leaving?: boolean;
-  /** The repository's visibility as its rows last said it. */
   private?: boolean;
-  /** Issues Marfa has no row for that may be mid-transfer, each with when
-   *  this read first held it back. */
   waiting?: Record<string, string>;
 }
 
@@ -171,14 +162,12 @@ function numbersOf(pages: readonly Page[] | undefined): number[] {
 
 type Privacy = ReadonlyMap<string, boolean>;
 
-/** A repository the read did not list is taken as private, so a row never
- *  claims more openness than was seen. */
+// A repository the read did not list is taken as private, so a row never claims more openness than was seen.
 function privateIn(privacy: Privacy, node: string): boolean {
   return privacy.get(node) ?? true;
 }
 
-/** A comment cursor asked a little early, so one GitHub shows late under
- *  an earlier time is still read; what comes again is unchanged. */
+// Asked a little early, so an issue GitHub shows late under an earlier time is still read.
 const overlap = 5 * 60 * 1000;
 
 function day(at: Date): string {
@@ -229,10 +218,8 @@ class Coverage {
   }
 
   retain(context: Context): void {
-    // Saved progress can be absent even when a condition stands. Keep unknown
-    // identities conservatively; exempt only checks this read actually reached.
-    // Issue keys do not carry a repository and current edges cannot identify
-    // every old condition, so unobserved issue evidence stays conservative.
+    // Saved progress can be absent even when a condition stands: keep unknown identities.
+    // Issue keys carry no repository and current edges cannot identify every old condition, so unobserved issue evidence stays conservative.
     context.log.unreached({
       keys: [...this.keys],
       prefixes: [...this.prefixes],
@@ -241,8 +228,7 @@ class Coverage {
   }
 }
 
-/** The personal token lists the stars; failing that the notifications token,
- *  a classic token without `repo`, which lists public stars only. */
+// The personal token lists the stars; failing that the notifications token, a classic token without `repo`, which lists public stars only.
 function starReader(
   app: App | Personal,
   personal: Client | undefined,
@@ -352,14 +338,11 @@ async function readAll(
       ? [{ id: 0, account: { login: "the personal token" } }]
       : await asApp(app, signal).paginate("GET /app/installations");
   coverage.reached("clock-skew");
-  // A person who archived or trashed a row has settled a duplicate it was in.
-  // This reads every issue and comment row, so a delivery leaves it to the
-  // scheduled run.
+  // A person who archived or trashed a row has settled a duplicate it was in. This reads every issue and comment row, so a delivery leaves it to the scheduled run.
   if (context.hints === undefined)
     coverage.reached(...(await settledDuplicates(context)));
   const clients = new Map<number, Client>();
-  // Discussions are read with their own token, so an installation that has
-  // not accepted their permission still reads everything else.
+  // Discussions are read with their own token, so an installation that has not accepted their permission still reads everything else.
   const discussionClients = new Map<number, Client>();
   const listed = new Map<
     string,
@@ -461,8 +444,7 @@ async function readAll(
       );
     }
   }
-  // Only a scheduled run lists the stars, and not where github_stars turned
-  // them off; the rest keep each mark as it was.
+  // Only a scheduled run lists the stars, and not where github_stars turned them off; the rest keep each mark as it was.
   const scheduled = context.hints === undefined;
   const stars = await Stars.open(
     context,
@@ -486,8 +468,7 @@ async function readAll(
   const paused = new Set(
     [...outside.keys()].filter((node) => kept[node] !== undefined),
   );
-  // A paused repository is reached for reading, so relations to its
-  // issues, which its rows still hold, stay.
+  // A paused repository is reached for reading, so relations to its issues, which its rows still hold, stay.
   const reached = new Map<number, number[]>();
   for (const { repository, installation } of [
     ...listed.values(),
@@ -534,8 +515,6 @@ async function readAll(
       );
     }
   }
-  // Visibility follows immutable repository identity, including restored files
-  // whose repository is no longer in saved progress.
   await markFilesPrivate(
     context,
     new Map(
@@ -648,8 +627,7 @@ async function readAll(
         stars.starred(node),
       );
       forgetFiles(state, node);
-      // Kept while a row under it is active, so the next run takes it out
-      // again and archives its row once nothing under it is.
+      // Kept while a row under it is active, so the next run takes it out again.
       await save(
         scoped,
         node,
@@ -816,8 +794,7 @@ async function readAll(
     await save(scoped, node, next[node]);
   };
 
-  // Files are read with their own token, so an installation that has not
-  // accepted the Contents permission still reads everything else.
+  // Files are read with their own token, so an installation that has not accepted the Contents permission still reads everything else.
   const filesClients = (): Map<string, Synced> => {
     const named = new Set(files.map((entry) => entry.repository));
     const chosen = [...listed.values()].filter(({ repository }) =>
@@ -912,12 +889,7 @@ async function readAll(
   }
 }
 
-/** Takes a repository out of this process: archives the rows this process
- *  holds an agreement for under it. Its own row stays while any row under it
- *  is still active, whoever wrote it, since another process may still sync
- *  it, and while the repository is starred. Answers whether it stayed for a
- *  row, so the caller keeps the repository's progress and takes it out again
- *  once nothing under it is active. */
+// Its own row stays while any row under it is active, whoever wrote it, and while the repository is starred.
 async function takeOut(
   context: Context,
   node: string,
@@ -956,8 +928,7 @@ async function takeOut(
     const rows = await linked(type, inRepository, under, { rows: "all" });
     remaining += rows.filter((row) => row.state === "active").length;
   }
-  // A starred repository keeps its row and its `synced`, since another
-  // process may still sync it: a lost star then only unmarks it.
+  // A starred repository keeps its row and its `synced`, since another process may still sync it: a lost star then only unmarks it.
   if (!starred && remaining === 0) await archive(repositoryType, [node]);
   const bar = [
     ...(remaining > 0
@@ -989,8 +960,6 @@ async function syncRepository(
     rollup: Rollup;
     privacy: Privacy;
     check: boolean;
-    /** Marks conditions the check ran in full for, so any it did not raise
-     *  again are cleared. */
     reached: (keys: readonly string[]) => void;
   },
 ): Promise<Kept> {
@@ -1058,8 +1027,7 @@ async function syncRepository(
     ...listed.map((issue) => issue.node_id),
     ...unchanged.map((one) => one.issue.node),
   ]);
-  // A child detached, or an issue no longer blocked, names nothing on
-  // GitHub's side of what changed: ask about those Marfa holds under it.
+  // A detached child or unblocked issue names nothing in GitHub's changes: ask about those Marfa holds.
   const held: string[] = [];
   if (repository.comments !== undefined) {
     const under = { type: issueType, ids: [...listedNodes] };
@@ -1237,8 +1205,7 @@ async function syncRepository(
     );
   }
 
-  // Comments of an issue that waits are read with it, once it is written: the
-  // run that lets it go reads them all, as for a new issue.
+  // Comments of an issue that waits are read with it, once it is written: the run that lets it go reads them all, as for a new issue.
   const waitingHere = written.filter(
     (one) => moving.has(one.node) && one.repository.node === node,
   );
@@ -1332,8 +1299,7 @@ async function syncRepository(
     ...(repository.id !== undefined && { id: repository.id }),
     open: open.pages,
     closed: { since: windowStart, pages: closed.pages },
-    // The next run reads these by node, and writes each as a new issue once
-    // it has waited a window.
+    // The next run reads these by node, and writes each as a new issue once it has waited a window.
     ...(waitingHere.length > 0 && {
       waiting: Object.fromEntries(
         waitingHere.map((one) => [
@@ -1459,8 +1425,6 @@ async function marked(
   return { ...repository, private: hidden };
 }
 
-/** Rows read before the field existed, or before the repository changed
- *  its visibility, are not listed again, so each one held is told. */
 async function markRows(
   context: Context,
   node: string,
@@ -1533,7 +1497,6 @@ async function settledDuplicates(context: Context): Promise<string[]> {
     .map((row) => `duplicate:${row.id}`);
 }
 
-// A closed issue quiet since before the window is outside it, not gone.
 async function checkIssues(
   context: Context,
   octokit: Client,
@@ -1564,9 +1527,7 @@ async function checkIssues(
     return !closed || quiet >= where.windowStart;
   });
   await archiveGone(context, octokit, where, unlisted, follower);
-  // Every row listed or asked about has been through the whole check, so a
-  // condition about one that is no longer raised is gone. A row left out
-  // as closed and quiet was not checked, and keeps its conditions.
+  // A row left out as closed and quiet was not checked, and keeps its conditions.
   const asked = new Set(unlisted);
   const checked = rows.filter((row) => listed(row) || asked.has(row));
   const numbers = new Set(
@@ -1603,10 +1564,6 @@ async function checkIssues(
   ]);
 }
 
-/** Asks GitHub about rows it no longer lists. A row whose issue was
- *  transferred to an issue Marfa has no other row for follows it. With
- *  `archiving` false, only that: the run may not archive these rows, so it
- *  says nothing of archiving them. */
 async function archiveGone(
   context: Context,
   octokit: Client,
@@ -1637,8 +1594,8 @@ async function archiveGone(
         followed.push(next);
         continue;
       }
+      // A person who archived this row has settled it.
       if (next.kind === "duplicate") {
-        // A person who archived this row has settled it.
         if (row.state !== "active") continue;
         log.condition(
           `duplicate:${row.id}`,
@@ -1711,8 +1668,7 @@ async function checkComments(
     "GET /repos/{owner}/{repo}/issues/comments",
     { owner: where.owner, repo: where.name, per_page: 100 },
   )) as RestComment[];
-  // Discussion comments are not in this listing and are checked with their
-  // discussions.
+  // Discussion comments are not in this listing and are checked with their discussions.
   const discussionComments = new Set(
     [...(await heldIn(context, where.node)).values()].flat(),
   );
@@ -1760,8 +1716,6 @@ async function checkComments(
   );
 }
 
-/** The comment rows, of those given, that belong to an active issue row whose
- *  address answers a move. */
 async function movedThreads(
   context: Context,
   octokit: Client,
@@ -1842,7 +1796,6 @@ async function readRelatedSources(
   }
 }
 
-/** The number of the issue a comment row's address belongs to. */
 function issueNumberOf(row: Item): number | undefined {
   const url = row.properties["url"];
   const found =
@@ -1852,8 +1805,6 @@ function issueNumberOf(row: Item): number | undefined {
   return found?.[1] === undefined ? undefined : Number(found[1]);
 }
 
-/** The active rows of the issues that hold these comment rows, found by the
- *  number in each comment's address, other than those already asked about. */
 async function issuesOfComments(
   context: Context,
   under: { type: string; id: string },
@@ -1977,9 +1928,7 @@ async function readNamed(
     const asked = await attempt(installation, () =>
       commentsByNode(octokit, wanted),
     );
-    // A discussion comment is not an issue's, and the token that reads issues
-    // may not show it: it is not gone, but only the read of its discussion
-    // counts it as read.
+    // A discussion comment is not an issue's: only the read of its discussion counts it as read.
     for (const id of [...(asked?.refused ?? []), ...(asked?.elsewhere ?? [])])
       notIssueComments.add(id);
     for (const comment of asked?.found ?? []) {
@@ -2108,9 +2057,7 @@ async function readNamed(
       return attempt(installation, () => askIssue(client, owner, name, number));
     },
   );
-  // Issues that cannot be written yet because a rate limit stopped a check
-  // that says whether they are a transfer, or the copy of a moved issue's
-  // comments: written by a later run.
+  // Issues that cannot be written yet because a rate limit stopped a check that says whether they are a transfer, or the copy of a moved issue's comments: written by a later run.
   const stalled = new Set<string>();
   const stall = (node: string): void => {
     stalled.add(node);
@@ -2138,8 +2085,7 @@ async function readNamed(
     );
     if (found !== undefined) checked.add(installation);
     for (const [fresh, old] of found?.moves ?? []) moves.set(fresh, old);
-    // An issue that may be mid-transfer is written by a later run: the
-    // `transferred` delivery that follows it, or the schedule.
+    // An issue that may be mid-transfer is written by a later run: the `transferred` delivery that follows it, or the schedule.
     for (const node of found?.waiting ?? []) {
       issues.delete(node);
       for (const [key, comment] of comments) {
@@ -2157,9 +2103,7 @@ async function readNamed(
       for (const comment of copies) comments.set(comment.node, comment);
     }
   }
-  // An installation whose check did not complete, or left before it, leaves
-  // its new issues for the next run, and so a moved issue whose comments were
-  // not read.
+  // An installation whose check did not complete, or left before it, leaves its new issues for the next run, and so a moved issue whose comments were not read.
   const unchecked = [...issues.values()]
     .map(({ issue }) => issue)
     .filter(
@@ -2249,8 +2193,7 @@ async function readNamed(
       deferred: deferred.size > 0,
     });
     unseenDiscussions = read.unseen;
-    // A discussion comment is none of an issue's: what its discussion's read
-    // settled is not judged again as one.
+    // A discussion comment is none of an issue's: what its discussion's read settled is not judged again as one.
     for (const link of read.handled) shown.add(link);
   }
 
@@ -2336,8 +2279,7 @@ async function readNamed(
         hidden: (repositoryNode) => privateIn(privacy, repositoryNode),
       };
       await archiveGone(context, octokit, { owner, name }, issueRows, follower);
-      // The delivery did not name these issues, so the run may follow them
-      // and may not archive them.
+      // The delivery did not name these issues, so the run may follow them and may not archive them.
       await archiveGone(
         context,
         octokit,

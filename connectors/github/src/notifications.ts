@@ -25,8 +25,6 @@ export const notificationType = "github.notification";
 
 export const tokenName = "github_notifications_token";
 
-/** The conditions a read of notifications raises, each cleared by a scheduled
- *  run that asks GitHub and finds it gone. */
 export const refused = "notifications-refused";
 export const limited = "notifications-rate-limit";
 export const failed = "notifications-failed";
@@ -34,22 +32,16 @@ export const conditionKeys = [refused, limited, failed];
 
 const stateKey = "notifications";
 
-/** A day on, the listing is read whole whatever `Last-Modified` last said,
- *  which also connects a thread to an issue synced since it was read. */
+// A day on, the listing is read whole whatever `Last-Modified` last said.
 const checkEvery = 24 * 60 * 60 * 1000;
 
 /** GitHub's page size for this listing is at most 50. */
 const perPage = 50;
 
-/** No listing GitHub keeps is this long; a `Link` that never ends is. */
+// No listing GitHub keeps is this long; a `Link` that never ends is.
 const pagesAtMost = 2000;
 
-/** What the next run needs of this one: the moment GitHub last said the
- *  listing changed, when it was last asked and how long GitHub asked to wait,
- *  when it was last read whole, whom and what it was read for, and the held
- *  threads that listing did not name. A listing sorted by its last change
- *  moves while it is paged and can skip a live thread, so a thread is
- *  archived only once the listing after that one lacks it too. */
+// A listing sorted by its last change moves while paged and can skip a live thread, so a thread is archived only once the next listing lacks it too.
 interface Progress {
   modified?: string;
   polled: string;
@@ -76,10 +68,8 @@ export interface RestThread {
 type RootContext = RunContext<SettingsDeclaration>;
 
 export interface Options extends Origin {
-  /** Absent, nothing is read and nothing is reported. */
   readonly token: string | undefined;
   readonly scope: Scope | undefined;
-  /** `github_repositories` as set; a change to it forces a whole read. */
   readonly scopeText: string | undefined;
 }
 
@@ -113,9 +103,7 @@ function progressOf(value: unknown): Progress | undefined {
   };
 }
 
-/** The address of what a thread concerns, from the repository's own and the
- *  last two parts of the subject's API address. GitHub names no page for
- *  other subjects, such as a release or a check suite. */
+// GitHub names no page for other subjects, such as a release or a check suite.
 function addressOf(thread: RestThread): string | undefined {
   const html = thread.repository?.html_url;
   const tail = /\/(issues|pulls|discussions|commits)\/([^/?#]+)$/.exec(
@@ -131,8 +119,6 @@ function addressOf(thread: RestThread): string | undefined {
   return page === undefined ? undefined : `${html}/${page}/${tail[2] ?? ""}`;
 }
 
-/** The kinds of subject a thread can be connected to, by the type that holds
- *  them and the part of the subject's address that names its number. */
 const concerned: Record<string, { type: string; path: string }> = {
   Issue: { type: issueType, path: "issues" },
   PullRequest: { type: pullRequestType, path: "pulls" },
@@ -216,9 +202,7 @@ type Listing =
       interval: number | undefined;
     };
 
-/** The first page asks with `If-Modified-Since`, and GitHub answers every
- *  page of an unchanged listing 304, so the rest are asked without it. A
- *  failure on any page leaves nothing of the listing. */
+// GitHub answers every page of an unchanged listing 304 to `If-Modified-Since`, so only the first page sends it.
 async function list(
   octokit: Client,
   since: string | undefined,
@@ -277,7 +261,6 @@ function refusal(error: unknown): string | undefined {
     : `${tokenName} cannot read notifications (${String(code)}); GitHub reads them only for a classic token or an OAuth token with the notifications scope, never for an App or a fine-grained token${scopes === undefined ? "" : `, and this token's scopes are ${scopes === "" ? "none" : scopes}`}. The threads already read are kept`;
 }
 
-/** Raises the condition a failed listing leaves: GitHub's, and only GitHub's. */
 function raise(error: unknown, log: RootContext["log"]): void {
   if (rateLimited(error)) {
     log.condition(
@@ -298,10 +281,6 @@ function raise(error: unknown, log: RootContext["log"]): void {
   );
 }
 
-/** Reads the person's notifications as `github.notification` rows, on a
- *  scheduled run. A failure of GitHub's listing is a condition and never
- *  fails the run, since every other kind is read apart from it; a failure of
- *  Marfa is the kit's, as anywhere else. */
 export async function readNotifications(
   context: RootContext,
   options: Options,
@@ -325,8 +304,7 @@ export async function readNotifications(
   reached(...conditionKeys);
   const key = `${createHash("sha256").update(token).digest("hex").slice(0, 16)} ${options.scopeText?.trim().toLowerCase() ?? ""}`;
   const checked = kept === undefined ? NaN : Date.parse(kept.checked);
-  // A thread missing from the last listing is confirmed or cleared by the
-  // next one, so while any is, the listing is read whole.
+  // A thread missing from the last listing is confirmed or cleared by the next one, so while any is, the listing is read whole.
   const since =
     kept?.modified !== undefined &&
     kept.key === key &&

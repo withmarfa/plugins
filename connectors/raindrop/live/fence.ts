@@ -16,20 +16,14 @@ import {
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** Raindrop's own collection ids: every bookmark not in Trash, Unsorted and Trash.
- *  No write through the fence ever names one as the collection it changes. */
 export const reserved: ReadonlySet<number> = new Set([0, -1, -99]);
 export const unsorted = -1;
 export const trash = -99;
 
-/** The ids of everything the check made in Raindrop, kept in a file as they
- *  are made, so a run that stops can be cleaned by `--clean`. */
 export class Made {
   readonly file: string;
   readonly raindrops = new Set<number>();
   readonly collections = new Set<number>();
-  /** Creates the fence forwarded whose answer held no id, so what they made
-   *  cannot be named. */
   readonly unrecorded: string[] = [];
 
   constructor(file: string) {
@@ -68,8 +62,7 @@ export class Made {
     this.save();
   }
 
-  /** Written whole and moved into place, so a stop never leaves half a file;
-   *  removed once nothing is left to clean. */
+  // Written whole and moved into place, so a stop never leaves half a file.
   save(): void {
     if (this.empty()) {
       rmSync(this.file, { force: true });
@@ -89,30 +82,21 @@ export class Made {
   }
 }
 
-/** Who sent a request: the check itself, which marks its own, or the
- *  connector under test. */
 export type Sender = "check" | "connector";
 
 export interface Entry {
   readonly sender: Sender;
   readonly method: string;
-  /** The path under the API's base, with its query. */
   readonly path: string;
-  /** What the fence did: forwarded a read or an allowed write, refused it,
-   *  answered 429 itself, or forwarded it and dropped the answer. */
   verdict: "read" | "allowed" | "refused" | "throttled" | "dropped";
   status?: number;
   reason?: string;
-  /** The `link` a `POST /raindrop` sent. */
   link?: string;
 }
 
 export interface FenceOptions {
-  /** Raindrop's API base, ending in a slash. */
   readonly upstream: string;
-  /** The token sent upstream, which never leaves the fence. */
   readonly token: string;
-  /** What the connector and the check send instead of the token. */
   readonly placeholder: string;
   readonly made: Made;
 }
@@ -121,8 +105,6 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The collection a body moves or puts a bookmark in, `null` for none named,
- *  or `NaN` for one the fence cannot read, which no rule allows. */
 function target(body: Record<string, unknown>, key: string): number | null {
   if (!(key in body) || body[key] === null) return null;
   const value = body[key];
@@ -130,9 +112,7 @@ function target(body: Record<string, unknown>, key: string): number | null {
   return typeof id === "number" && Number.isSafeInteger(id) ? id : NaN;
 }
 
-/** The reads the connector and the check make, each with the query names it
- *  may carry. Raindrop has reads that change things, such as `GET /backup`,
- *  so any other read is refused. */
+// Raindrop has reads that change things, such as `GET /backup`, so any other read is refused.
 const reads: readonly (readonly [RegExp, readonly string[]])[] = [
   [/^user$/, []],
   [/^user\/stats$/, []],
@@ -155,8 +135,6 @@ function readable(path: string, query: URLSearchParams): boolean {
   );
 }
 
-/** Whether a JSON text, already parsed, names a key twice in one object,
- *  which parsers settle differently. */
 function duplicateKey(text: string): boolean {
   let at = 0;
   const space = (): void => {
@@ -205,8 +183,6 @@ function duplicateKey(text: string): boolean {
   return value();
 }
 
-/** A body as strict JSON reads it: UTF-8 with no byte-order mark and no key
- *  named twice in an object, or `undefined` for one the fence refuses. */
 function strictJson(sent: Buffer): { value: unknown } | undefined {
   try {
     const text = new TextDecoder("utf-8", {
@@ -220,7 +196,6 @@ function strictJson(sent: Buffer): { value: unknown } | undefined {
   }
 }
 
-/** The ids of the bookmarks or collections a read answered. */
 function idsIn(body: unknown): number[] {
   if (!isObject(body)) return [];
   const listed: unknown = body["items"];
@@ -233,7 +208,6 @@ function idsIn(body: unknown): number[] {
     .filter((id): id is number => typeof id === "number");
 }
 
-/** Which ids a path's answer names: bookmarks or collections. */
 function kindOf(path: string): "raindrop" | "collection" | undefined {
   if (/^raindrops?\//.test(path)) return "raindrop";
   if (/^collections?(\/|$)/.test(path)) return "collection";
@@ -250,36 +224,22 @@ const passedHeaders = [
   "x-ratelimit-reset",
 ];
 
-/**
- * A local proxy for Raindrop's API that lets every read through and a write
- * only when it touches nothing but what the check made. It swaps the
- * placeholder the connector holds for the real token, so a request that
- * reaches Raindrop by any other way is refused there.
- */
 export class Fence {
   url = "";
   readonly entries: Entry[] = [];
-  /** Every write the fence refused, which fails the check. */
   readonly violations: Entry[] = [];
-  /** Called once an allowed write is answered upstream and before the answer
-   *  is passed on; answering `"drop"` drops it, as a lost answer does. */
+  // Called once an allowed write is answered upstream and before the answer is passed on.
   afterForward: ((entry: Entry) => "drop" | undefined) | undefined;
   private readonly options: FenceOptions;
   private readonly http: Server;
   private throttles = 0;
   private losses = 0;
-  /** Counts the fence's own events, so it can tell whether an answer that
-   *  showed an id was whole before a create was sent. */
   private tick = 0;
-  /** Each id a read answered, by kind, with the tick its answer ended. */
   private readonly seen = {
     raindrop: new Map<number, number>(),
     collection: new Map<number, number>(),
   };
-  /** When `inventory` began, on Raindrop's clock, from its `Date` header;
-   *  `undefined` until the fence has read the whole library. */
   private startedAt: number | undefined;
-  /** The tick `inventory` ended on. */
   private inventoried: number | undefined;
 
   constructor(options: FenceOptions) {
@@ -318,19 +278,14 @@ export class Fence {
     });
   }
 
-  /** Answers the connector's next `count` requests with 429 and a
-   *  `Retry-After`, sending none of them on. */
   throttle(count: number): void {
     this.throttles = count;
   }
 
-  /** Forwards the connector's next `POST /raindrop` and drops its answer. */
   loseNextCreate(): void {
     this.losses = 1;
   }
 
-  /** The writes sent through the fence since entry `from`, a search sent as
-   *  a `POST` left out. */
   writesSince(from: number, sender?: Sender): Entry[] {
     return this.entries
       .slice(from)
@@ -497,7 +452,6 @@ export class Fence {
     res.end(bytes);
   }
 
-  /** Notes each id a read answered, and when, before the answer goes on. */
   private note(path: string, bytes: Buffer): void {
     const kind = kindOf(path);
     if (kind === undefined) return;
@@ -513,11 +467,7 @@ export class Fence {
     }
   }
 
-  /**
-   * Reads every bookmark and collection in the account, so a create that
-   * answers one of them is never taken for something the check made. Called
-   * once, before anything is made.
-   */
+  // Called once, before anything is made, so a create that answers an existing id is never taken for one the check made.
   async inventory(): Promise<void> {
     let startedAt: number | undefined;
     const read = async (path: string): Promise<unknown[]> => {
@@ -545,8 +495,6 @@ export class Fence {
     this.inventoried = this.tick;
   }
 
-  /** Whether the first read of the account found this bookmark or collection,
-   *  so the check never takes it for its own. */
   existedBefore(kind: "raindrop" | "collection", id: number): boolean {
     const at = this.seen[kind].get(id);
     return (
@@ -556,12 +504,7 @@ export class Fence {
     );
   }
 
-  /**
-   * Keeps the id a create answered, before the answer goes on, only when it
-   * is new: not in the library before the create was sent, and made after
-   * the fence first read the library, on Raindrop's clock. An id it refuses
-   * or cannot judge is a violation, and is kept out of what clean-up deletes.
-   */
+  // Kept only when new: not in the library before the create was sent, and made after the fence first read it. An id it cannot judge is a violation.
   private record(
     entry: Entry,
     path: string,
@@ -609,8 +552,6 @@ export class Fence {
     this.violations.push(entry);
   }
 
-  /** Why a write is refused, or `undefined` when it touches only what the
-   *  check made. */
   private async judge(
     method: string,
     path: string,
@@ -696,7 +637,6 @@ export class Fence {
     return `${method} ${path} is not a write the fence knows`;
   }
 
-  /** A read straight to Raindrop, for what the fence must know first. */
   private async upstreamRead(
     path: string,
   ): Promise<{ body: Record<string, unknown>; date: number | undefined }> {
@@ -723,7 +663,6 @@ export class Fence {
     }
   }
 
-  /** Refuses unless every bookmark in `collections` is the check's. */
   private async onlyOwnIn(
     collections: readonly number[],
   ): Promise<string | undefined> {

@@ -1,18 +1,9 @@
 import type { Entry, OutboundIntent } from "@withmarfa/connector";
 
-/**
- * The rows with a Reader write not yet settled while Reader may not be
- * written. The kit keeps each such row as it is and refuses a read's write
- * to it, so a read leaves it pending rather than stop at it.
- */
 export interface Held {
   key(key: string | undefined): boolean;
   entry(entry: Entry): boolean;
-  /**
-   * A create with no link, whose answer was lost, is held while Reader may not
-   * be written. The kit holds every entry of its type for it, so no scope of
-   * that type can save progress until it settles.
-   */
+  // No scope of that type can save progress until the create settles.
   unlinkedCreate: boolean;
 }
 
@@ -22,7 +13,6 @@ export const nothingHeld: Held = {
   unlinkedCreate: false,
 };
 
-/** A scope's progress was refused, with the kit's reason. */
 export class ProgressNotSaved extends Error {
   constructor(
     what: string,

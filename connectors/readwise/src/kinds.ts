@@ -5,7 +5,6 @@ type Kind = "url" | "datetime" | "date";
 function digits(text: string, limit?: number): boolean {
   return /^\d+$/.test(text) && (limit === undefined || Number(text) < limit);
 }
-/** A calendar date, as the server takes one. */
 export function isDate(text: string): boolean {
   const match = /^(\d{4})-(\d\d)-(\d\d)$/.exec(text);
   if (!match) return false;
@@ -20,7 +19,6 @@ export function isDate(text: string): boolean {
   ];
   return days !== undefined && day > 0 && day <= days;
 }
-/** A calendar date, or that date with a time and an offset, as the server takes one. */
 export function isDatetime(text: string): boolean {
   if (isDate(text)) return true;
   if (text.length < 17 || text[10] !== "T" || !isDate(text.slice(0, 10)))
@@ -50,7 +48,6 @@ export function isDatetime(text: string): boolean {
     return false;
   return time.length === 8 || (time[8] === "." && digits(time.slice(9)));
 }
-/** The value the server stores for a URL, or undefined when it refuses one. */
 export function urlValue(text: string): string | undefined {
   const trimmed = text.trim();
   return URL.canParse(trimmed) ? trimmed.replace(/[\t\n\r]/g, "") : undefined;
@@ -69,12 +66,7 @@ export function kindsOf(
   return kinds;
 }
 
-/**
- * Fits each value to its field's kind, so one value Readwise sends in
- * another shape never stops the row being written. A blank value is left
- * out. Any other value the kind refuses is left out of its field and kept,
- * as sent, under `original_values`.
- */
+// A value the kind refuses is kept as sent under `original_values`.
 export function fitKinds(
   values: Record<string, unknown>,
   kinds: ReadonlyMap<string, Kind>,

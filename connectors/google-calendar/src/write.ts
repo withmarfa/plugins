@@ -59,14 +59,11 @@ import { dayStart, iso, localDate, nextDay, validZone } from "./time.js";
 
 export type WriteContext = WatchContext<typeof settings>;
 
-/** What a write needs of Google, asked once for each context the kit hands. */
 interface Session {
   readonly api: CalendarApi;
   readonly account: string;
   readonly calendars: ReadonlyMap<string, CalendarInfo>;
   readonly primary: CalendarInfo | undefined;
-  /** Google's answer for each calendar the listing left out, asked by id:
-   *  nothing where it is gone. */
   readonly asked: Map<string, CalendarInfo | undefined>;
 }
 
@@ -115,12 +112,7 @@ async function open(context: WriteContext, writing: Writing): Promise<Session> {
   };
 }
 
-/**
- * A calendar of the account. One listing that leaves a calendar out doesn't
- * prove it removed, so such a calendar is asked about by id, and only
- * Google's answer that it is gone or deleted makes it gone. Where Google
- * can't answer, nothing is decided, and the change waits for a later run.
- */
+// One listing that leaves a calendar out does not prove it removed: only Google's answer that it is gone or deleted does.
 async function calendarFor(
   session: Session,
   calendarId: string,
@@ -156,19 +148,13 @@ function linesOf(value: unknown): string[] {
     : [];
 }
 
-/** How a condition names the row: by its title, and its Google id where it
- *  has one. */
 function named(item: Item): string {
   const title = textOf(item, "title") ?? "(No title)";
   const link = textOf(item, "google_id");
   return link === undefined ? `"${title}"` : `"${title}" (${link})`;
 }
 
-/**
- * The Google id an event made from a row takes: the same for every try, so
- * a create sent again after a lost answer finds what the first one made.
- * Hex digits are among the base32hex ones Google takes.
- */
+// The same id for every try, so a create sent again after a lost answer finds what the first made. Hex digits are base32hex ones, which Google takes.
 export function eventIdFor(itemId: string): string {
   return createHash("sha256")
     .update(`marfa google-calendar event\u0000${itemId}`)
@@ -177,7 +163,6 @@ export function eventIdFor(itemId: string): string {
 
 const reserved = new Set(["forbiddenForNonOrganizer", "requiredAccessLevel"]);
 
-/** What a change throws for what went wrong at Google. */
 function answerFor(error: unknown, item: Item): unknown {
   if (error instanceof LinkTaken) return new Refused(error.message);
   if (!(error instanceof GoogleError)) return error;
@@ -212,7 +197,6 @@ function decline(item: Item, reason: string): Declined {
   );
 }
 
-/** Carries a change made in Marfa to Google Calendar. */
 export function carry(
   change: Change,
   context: WriteContext,
@@ -221,7 +205,6 @@ export function carry(
   return guarded(change.item, () => carried(change, context, writing));
 }
 
-/** Makes a restored row's event live again in Google Calendar. */
 export function remake(
   change: Change,
   context: WriteContext,
@@ -285,8 +268,6 @@ function calendarIdOf(row: Item): string | undefined {
   return typeof id === "string" && id !== "" ? id : undefined;
 }
 
-// --- Fields -----------------------------------------------------------------
-
 type Fields = Readonly<Record<string, JsonValue>>;
 
 interface Times {
@@ -295,9 +276,7 @@ interface Times {
   readonly allDay: boolean;
 }
 
-/** The row's times as Google takes them: an all-day event as its dates in
- *  the event's own zone, never this process's, and a timed one as instants
- *  with the zone beside them, which a series needs to expand. */
+// An all-day event as its dates in the event's own zone; a timed one as instants with the zone beside them, which a series needs to expand.
 function timesOf(item: Item, calendar: CalendarInfo): Times {
   const starts = Date.parse(textOf(item, "starts_at") ?? "");
   if (!Number.isFinite(starts)) {
@@ -340,8 +319,6 @@ const timeFields = [
   "end_timezone",
 ] as const;
 
-/** The row's description as Google is sent it, or `undefined` where the row
- *  has none. */
 function descriptionOf(item: Item): string | undefined {
   const markdown = textOf(item, "description");
   if (markdown === undefined) return undefined;
@@ -373,15 +350,11 @@ function statusOf(item: Item): string {
   );
 }
 
-/** The status a write may send. An authorised exact word is that word.
- *  Anything else, including a row literal the kit did not authorise, is
- *  confirmed: a create and a cancelled event coming back still say so. */
+// Anything but an authorized exact word is confirmed: a create and a cancelled event coming back still say so.
 function sentStatus(item: Item, changed: ReadonlySet<string>): string {
   return changed.has("status") ? statusOf(item) : "confirmed";
 }
 
-/** Every field Marfa sets on an event it makes or brings back. Guests are
- *  never among them: Marfa never invites anyone. */
 function whole(
   item: Item,
   calendar: CalendarInfo,
@@ -402,9 +375,7 @@ function same(a: unknown, b: unknown): boolean {
   return (a ?? null) === (b ?? null);
 }
 
-/** The fields a change sends: only those changed in Marfa, and of them only
- *  what differs from the event as Google holds it, with a cleared field
- *  sent as `null`, which clears it in Google. */
+// A cleared field is sent as `null`, which clears it in Google.
 function patchOf(
   changed: ReadonlySet<string>,
   item: Item,
@@ -437,10 +408,7 @@ function patchOf(
   return out;
 }
 
-/** The row's times as a patch to the event Google holds: a switch between
- *  all day and timed clears the key Google held. Where Google did not show
- *  the event, as when it answers a deleted one as gone, the other key is
- *  cleared whatever Google held. */
+// A switch between all day and timed clears the key Google held; where Google did not show the event, the other key is cleared whatever it held.
 function timesPatch(
   item: Item,
   raw: Json | undefined,
@@ -459,12 +427,6 @@ function timesPatch(
   };
 }
 
-/**
- * What a changed occurrence made in Marfa sends to the occurrence it
- * replaces: its times, and each other field the row holds where it differs.
- * A field the row does not hold keeps what the occurrence has from its
- * series, and an occurrence cancelled in Google comes back.
- */
 function occurrencePatch(
   item: Item,
   raw: Json,
@@ -497,10 +459,6 @@ function occurrencePatch(
   return { ...out, ...timesPatch(item, raw, calendar) };
 }
 
-// --- Answers ----------------------------------------------------------------
-
-/** The row as Google left it. A series keeps the dates this connector adds
- *  for occurrences Google cancelled by name. */
 function entryOf(
   session: Session,
   calendar: CalendarInfo,
@@ -517,7 +475,6 @@ function entryOf(
   return eventEntry(session.account, calendar, event, lines)?.entry;
 }
 
-/** The cancellations a series row holds beyond Google's own lines. */
 function heldCancellations(
   rowLines: readonly string[],
   googleLines: readonly string[],
@@ -528,8 +485,6 @@ function heldCancellations(
     day: "",
   });
 }
-
-// --- Create -----------------------------------------------------------------
 
 async function create(
   change: Change,
@@ -571,7 +526,6 @@ async function create(
   );
 }
 
-/** The calendars a change draws the row to. */
 function calendarsNamed(change: Change): Set<string> {
   return new Set(
     (change.connections?.[inCalendar]?.added ?? []).flatMap((row) => {
@@ -581,15 +535,6 @@ function calendarsNamed(change: Change): Set<string> {
   );
 }
 
-/**
- * A changed occurrence made in Marfa: a row beneath a series, naming the
- * start it replaces. Google holds every occurrence of a series already, so
- * the row changes that occurrence rather than making an event of its own.
- * The change is kept in the outbound journal before anything is sent, with
- * the occurrence's values it replaces as its baseline, so one that fails is
- * settled against them, and the read leaves the occurrence's row alone until
- * it lands.
- */
 async function replaceOccurrence(
   change: Change,
   parents: readonly Item[],
@@ -664,18 +609,7 @@ async function replaceOccurrence(
   return replace(held, replacing, session, context, found.instance);
 }
 
-/**
- * Sends a journaled change of a changed occurrence made in Marfa and keeps
- * it as done. The row is linked first, so an occurrence another row holds is
- * refused before anything is sent.
- *
- * A change sent again finds the occurrence anew, cancelled or not, and
- * settles each field against what Google holds now: a field at the value
- * sent has landed, a field still at the value the change was made against
- * is sent, and a field Google changed since keeps Google's value. What is
- * sent is held to the version compared, and an occurrence cancelled in
- * Google comes back, as the first try would have brought it.
- */
+// A change sent again settles each field against what Google holds now: at the value sent has landed, still at the baseline is sent, changed since keeps Google's value.
 async function replace(
   held: OutboundIntent,
   replacing: Replacing,
@@ -747,8 +681,6 @@ async function replace(
   return entry;
 }
 
-/** An occurrence's value of a field its patch sets, as the patch compares
- *  it: no status is confirmed, and no title is empty. */
 function heldValue(raw: Json, key: string): JsonValue {
   if (key === "status") return text(raw, "status") ?? "confirmed";
   if (key === "summary") return text(raw, "summary") ?? "";
@@ -756,8 +688,6 @@ function heldValue(raw: Json, key: string): JsonValue {
   return value === undefined || value === "" ? null : (value as JsonValue);
 }
 
-/** Whether an occurrence holds a field at a value, with times compared by
- *  their date or instant, whatever zone Google answers them in. */
 function holds(raw: Json, key: string, value: JsonValue): boolean {
   const held = heldValue(raw, key);
   if (key !== "start" && key !== "end") return same(held, value);
@@ -775,11 +705,6 @@ function seriesRefused(series: string, item: Item, reason: string): Refused {
   );
 }
 
-/**
- * The occurrence of a series that a changed occurrence made in Marfa
- * replaces, cancelled or not, and the series' zone, in which the row's
- * times are read when it holds no zone of its own.
- */
 async function occurrenceFor(
   item: Item,
   original: number,
@@ -828,12 +753,6 @@ async function occurrenceFor(
   return { instance, id, zone };
 }
 
-/**
- * The write that makes the row's event under its own id. A new event has no
- * occurrences to cancel one by one, so a series takes every line the row
- * holds: its rules, and the dates it skips, both Google's own lines and the
- * ones this connector added for occurrences Google cancelled by name.
- */
 function makingFor(
   item: Item,
   calendar: CalendarInfo,
@@ -850,11 +769,7 @@ function makingFor(
   };
 }
 
-/**
- * Keeps the write in the outbound journal before sending it, so a write
- * whose answer is lost is sent again as it was, and the read leaves the
- * event it makes alone until the row is linked to it.
- */
+// Kept in the journal before sending, so a write whose answer is lost is sent again as it was.
 async function make(
   change: Change,
   making: Making,
@@ -868,9 +783,6 @@ async function make(
   return settle(held, context, writing);
 }
 
-/** Sends a journaled write, links the row to what it made, and keeps that
- *  as done. A write sent again first asks Google whether the first landed.
- *  The change of a changed occurrence is sent by `replace`. */
 async function settle(
   held: OutboundIntent,
   context: WriteContext,
@@ -912,12 +824,7 @@ async function settle(
   return entry;
 }
 
-/**
- * Makes the event under the row's own id. Google already holding that id
- * means an earlier try landed and its answer was lost, so that event is
- * the row's. A later authorised status edit can still apply to the value
- * that first create set. A deleted event comes back with the row's values.
- */
+// Google already holding the id means an earlier try landed and its answer was lost; a deleted event comes back with the row's values.
 async function insertOnce(
   held: OutboundIntent,
   calendar: CalendarInfo,
@@ -1031,8 +938,6 @@ function startParam(one: Cancellation): string {
   return one.kind === "instant" ? iso(one.ms) : one.day;
 }
 
-/** Google's occurrence of a series that began at the moment given,
- *  cancelled or not. */
 async function occurrenceOf(
   session: Session,
   parts: { calendarId: string; eventId: string },
@@ -1049,8 +954,6 @@ async function occurrenceOf(
     return one !== undefined && keyOf(one) === keyOf(wanted);
   });
 }
-
-// --- Update -----------------------------------------------------------------
 
 async function update(
   change: Change,
@@ -1154,7 +1057,6 @@ async function update(
   return entryOf(session, calendar, current, cancelled);
 }
 
-/** The calendar a change moves the event to, or nothing where it stays. */
 function destinationOf(change: Change, from: string): string | undefined {
   const ids = calendarsNamed(change);
   if (ids.size > 1) {
@@ -1167,14 +1069,10 @@ function destinationOf(change: Change, from: string): string | undefined {
   return to === undefined || to === from ? undefined : to;
 }
 
-// --- Series -----------------------------------------------------------------
-
 interface SeriesPlan {
-  /** The recurrence to send, where it differs from Google's. */
   readonly lines: string[] | undefined;
   readonly cancel: Cancellation[];
   readonly restore: Cancellation[];
-  /** What the row holds beyond the lines sent, once the plan has landed. */
   readonly cancelled: Cancellation[];
 }
 
@@ -1182,13 +1080,6 @@ function isExdate(line: string): boolean {
   return /^EXDATE[;:]/i.test(line.trim());
 }
 
-/**
- * What a change to a series' recurrence asks of Google. Google's own lines
- * that the row still holds are kept, and the lines this connector adds for
- * occurrences Google cancelled by name are never sent. A date the row
- * removes beyond the lines sent cancels that occurrence, and a cancelled
- * occurrence whose date the row no longer removes comes back.
- */
 async function planSeries(
   item: Item,
   event: GoogleEvent,
@@ -1240,16 +1131,12 @@ async function planSeries(
   };
 }
 
-/** Whether a change asks anything of a series' rules: a change to the
- *  recurrence of an event that is not an occurrence. */
 function rulesChanged(change: Change, event: GoogleEvent): boolean {
   return (
     change.changed.has("recurrence") && event.recurringEventId === undefined
   );
 }
 
-/** The plan for a change to a series' rules, declined where it would
- *  cancel or bring back an occurrence Marfa may not change. */
 async function checkedPlan(
   item: Item,
   event: GoogleEvent,
@@ -1279,7 +1166,6 @@ function removedBy(
     : sent.days.has(one.day);
 }
 
-/** Each occurrence a plan changes, with the status it gives it. */
 function stepsOf(
   plan: SeriesPlan,
 ): [Cancellation, "cancelled" | "confirmed"][] {
@@ -1289,8 +1175,6 @@ function stepsOf(
   ] as [Cancellation, "cancelled" | "confirmed"][];
 }
 
-/** Why Marfa may not give an occurrence a status, or nothing where it may
- *  or Google holds it so already. */
 function stepRefused(
   found: Json,
   status: string,
@@ -1301,11 +1185,6 @@ function stepRefused(
   return event === undefined ? undefined : uneditable(event, calendar);
 }
 
-/**
- * Declines a change to a series that would cancel or bring back an
- * occurrence Marfa may not change, such as a changed occurrence with other
- * guests, as a change to that occurrence itself is declined.
- */
 async function checkSeries(
   item: Item,
   plan: SeriesPlan,
@@ -1330,8 +1209,6 @@ async function checkSeries(
   if (refused.length > 0) throw decline(item, refused.join("; "));
 }
 
-/** A cancelled occurrence the calendar's listing holds that the lookup by its
- *  start does not find: bringing it back waits, rather than counting as done. */
 function unfound(
   parts: { calendarId: string; eventId: string },
   one: Cancellation,
@@ -1373,11 +1250,7 @@ async function applySeries(
   }
 }
 
-// --- Trash, purge and restore -----------------------------------------------
-
-/** Deletes the event in Google, while Marfa may change it. Deleting a series
- *  deletes its changed occurrences with it, so Marfa must be able to change
- *  each of those too. */
+// Deleting a series deletes its changed occurrences with it, so Marfa must be able to change each.
 async function remove(
   item: Item,
   parts: { calendarId: string; eventId: string },
@@ -1423,12 +1296,6 @@ async function deleteEvent(
   );
 }
 
-/**
- * Why Marfa may not delete an event as Google holds it, or nothing where it
- * may: the event's own reason, or, for a series, that of a changed
- * occurrence the delete would take with it. An occurrence Google already
- * holds cancelled loses nothing to the delete.
- */
 function deleteRefused(
   event: GoogleEvent,
   calendar: CalendarInfo,
@@ -1451,15 +1318,7 @@ function deleteRefused(
   return undefined;
 }
 
-/**
- * The trash or purge of a row whose create, or making again, got no answer
- * and so never linked the row. The event that write made, if it landed, is
- * under the row's own id on the calendar the saved write names, so it is
- * deleted there, and the write is then settled, so it is never sent again.
- * Where the delete's answer is lost too, the next run asks Google again.
- * A changed occurrence's change that never landed made nothing, and Google
- * held the occurrence before the row, so it is settled with nothing sent.
- */
+// The event a landed create made is under the row's own id on the saved write's calendar, so it is deleted there and the write settled.
 async function overtaken(
   held: OutboundIntent,
   context: WriteContext,
@@ -1520,8 +1379,7 @@ async function remade(
     if (textOf(item, "recurring_event_id") !== undefined) {
       throw decline(item, "Google Calendar no longer has the occurrence");
     }
-    // Google may answer a deleted event as gone while it can still bring it
-    // back under its own id, which keeps its link and history.
+    // A restore is tried for an event Google answers as gone: do not skip it.
     const staged = change.changed.has("recurrence");
     let back: Json;
     try {
@@ -1574,11 +1432,8 @@ async function remade(
   return true;
 }
 
-/** Brings back a deleted event as Google held it. */
 const confirmed = { status: "confirmed" };
 
-/** Every field Marfa sets on an event it brings back, as a patch to the
- *  event as Google showed it, or to one it answered as gone. */
 function restoring(
   item: Item,
   calendar: CalendarInfo,
@@ -1591,13 +1446,7 @@ function restoring(
   };
 }
 
-/**
- * Sends the row's fields, and the change made in Marfa to its rules, to a
- * series Google brought back as it held it. The rules are planned and
- * checked as an edit's are, from the series as it came back, since Google
- * may answer a deleted series as gone and so show its own lines only then;
- * a declined change sends none of the row's fields.
- */
+// Google may answer a deleted series as gone and show its own lines only then, so the rules are planned from the series as it came back.
 async function restoreSeries(
   change: Change,
   parts: { calendarId: string; eventId: string },
@@ -1643,10 +1492,7 @@ async function restoreSeries(
   );
 }
 
-/** Makes a split piece Google refused to bring back anew under the row's
- *  id, so the row's link moves to it. A refusal does not prove the restore
- *  never landed, so the piece is made only while Google still holds it
- *  deleted, and the two are never both live. */
+// A refusal does not prove the restore never landed: the piece is made only while Google still holds it deleted, so the two are never both live.
 async function splitAgain(
   change: Change,
   parts: { calendarId: string; eventId: string },
@@ -1666,17 +1512,11 @@ async function splitAgain(
   return true;
 }
 
-/** Google's id for the later part of a series it split at a "this and
- *  following" change: the first part's id, `_R` and when the split begins.
- *  An id given at a create takes only lowercase letters and digits, and an
- *  occurrence's ends in its start alone, so no other event has one. */
+// Google's id for the later part of a split series: the first part's id, `_R` and when the split begins.
+// An id given at a create takes no `_`, so no event this connector makes has one.
 const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 
-/** Whether Google refused to bring back a deleted split piece. Google keeps
- *  one only as a stub, cancelled, and answers 400 to every write that would
- *  restore it, so it is gone for good. A 400 for any other event stays a
- *  refusal: making that event anew would drop what Google holds of it and
- *  Marfa does not. */
+// Narrow on purpose: a 400 for any other event is a refusal, since making it anew would drop what Google holds of it.
 function lostSplit(error: unknown, eventId: string): boolean {
   return (
     error instanceof GoogleError &&

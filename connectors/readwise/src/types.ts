@@ -3,12 +3,7 @@ import source from "./readwise.source.json" with { type: "json" };
 import highlight from "./readwise.highlight.json" with { type: "json" };
 export const sourceType = source as TypeDefinition;
 export const highlightType = highlight as TypeDefinition;
-/**
- * Fields the types still declare, since a published plugin never narrows, that
- * the connector no longer writes. The `retired` entry that clears them from
- * existing rows stays for as long as the type declares them. The tags and the
- * favorite are Marfa's own tags now.
- */
+// A published plugin never narrows, so the types still declare fields the connector no longer writes; `retired` clears them from existing rows.
 export const retiredSourceFields = ["tags"];
 export const retiredHighlightFields = ["tags", "is_favorite", "title", "body"];
 export const sourceFields = [

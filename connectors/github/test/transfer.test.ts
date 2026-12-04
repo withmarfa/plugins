@@ -99,8 +99,7 @@ async function until(holds: () => boolean, what: string): Promise<void> {
   }
 }
 
-/** Runs the connector as a service, past its first read, then hands over to
- *  the body, which delivers webhooks to it. */
+// Runs the connector as a service, past its first read, then hands over to the body, which delivers webhooks to it.
 async function watching(body: () => Promise<void>): Promise<void> {
   const child = spawn("node", [built, "--every", "1h", "--look-every", "1s"], {
     env: marfa.processEnv(env()),
@@ -147,7 +146,6 @@ function lastWrites(after: number): string[] {
 let source: Repository;
 let target: Repository;
 
-/** Source and target as the connector lists them: in the order given. */
 function repositories(sourceFirst: boolean): void {
   if (sourceFirst) {
     source = github.addRepository("someone/source");
@@ -399,7 +397,6 @@ describe("a transferred issue", () => {
     expect(row(first.node).id).toBe(firstId);
     expect(row(first.node).state).toBe("active");
 
-    // Both move: each follows its own address.
     const movedFirst = github.transfer(first, target);
     await once();
     expect(row(movedFirst.node).id).toBe(firstId);
@@ -427,13 +424,10 @@ describe("a transferred issue", () => {
     const stub = github.issues.find((one) => one.node === away.node);
     if (stub !== undefined) delete stub.movedTo;
     await once();
-    // Its timeline shows a transfer from a repository Marfa holds a row of,
-    // and no old address confirms it, so it waits.
+    // Its timeline shows a transfer from a repository Marfa holds a row of, and no old address confirms it, so it waits.
     expect(
       marfa.rows.some((one) => one.properties["github_id"] === moved.node),
     ).toBe(false);
-    // Once a full window has passed with no proof, it is a new issue, and
-    // not the row of either of the others that share its title and time.
     const state = marfa.states.get("github")?.["state"] as
       | {
           repositories?: Record<string, Record<string, Record<string, string>>>;
@@ -456,7 +450,6 @@ function conditions(): Record<string, string> {
   >;
 }
 
-/** A time well before the transfer window, as an old issue has. */
 function earlier(minutes: number): string {
   return new Date(Date.now() - minutes * 60_000)
     .toISOString()
@@ -464,7 +457,6 @@ function earlier(minutes: number): string {
 }
 
 describe("a transferred issue whose transfer record is late", () => {
-  /** An issue made long ago, with a comment the App may carry back. */
   function oldIssue(title: string) {
     const moving = github.addIssue(source, {
       title,
@@ -506,7 +498,6 @@ describe("a transferred issue whose transfer record is late", () => {
           );
         };
         if (openedFirst) {
-          // GitHub has not recorded the transfer: the new issue waits.
           await delivered("opened");
           expect(
             marfa.rows.some(
@@ -555,7 +546,6 @@ describe("a transferred issue whose transfer record is late", () => {
       const moved = github.transfer(moving, target, { late: true, showing });
       await once();
 
-      // Written by no run yet: no second row, and no copy of the comment.
       expect(rowsOf("github.issue")).toHaveLength(1);
       expect(rowsOf("github.comment")).toHaveLength(1);
       expect(marfa.byId(issueId).state).toBe("active");
@@ -660,7 +650,6 @@ describe("a transferred issue whose transfer record is late", () => {
     },
   );
 
-  /** The daily check is due again in every repository. */
   function checkDue(): void {
     const state = marfa.states.get("github")?.["state"] as
       { repositories?: Record<string, Record<string, unknown>> } | undefined;
@@ -922,8 +911,7 @@ describe("an issue that waits for its transfer record on a first sync", () => {
     expect(Object.keys(waited() ?? {})).toEqual([busy.node]);
     expect(listed()["open"]).toBeDefined();
 
-    // Another change inside the window: it keeps waiting, and nothing already
-    // read is read again.
+    // Another change inside the window: it keeps waiting, and nothing already read is read again.
     touch();
     github.asked = [];
     await once();

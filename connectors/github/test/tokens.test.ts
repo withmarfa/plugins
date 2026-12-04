@@ -256,7 +256,6 @@ describe("a personal access token", () => {
       repo: "tracker",
     });
     expect(seen).toContain(personalToken);
-    // The repository was reachable without an installation token.
     expect(
       github.asked.find((one) => one.path === "/repos/someone/tracker")?.status,
     ).toBe(200);

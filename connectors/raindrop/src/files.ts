@@ -31,24 +31,18 @@ import {
 } from "./rows.js";
 import { pack, unpack } from "./seen.js";
 
-/** The scope the copies and files are written in, after the metadata, so a
- *  file that will not load never holds back the read's own progress. */
+// Written after the metadata, so a file that will not load never holds back the read's progress.
 export const filesScope = "files";
 
-/** The most copies and files a run fetches, and the most bytes it takes, so
- *  the request budget is shared with the next read. The queue holds the rest. */
+// So the request budget is shared with the next read; the queue holds the rest.
 export const maxLoadsPerRun = 40;
 export const maxBytesPerRun = 1024 ** 3;
-/** The most jobs a run looks at, loaded or not. */
 export const maxJobsPerRun = 200;
-/** The most copies, and the most files, kept waiting in the state; past it
- *  the next sweep finds the rest. */
+// Past it the next sweep finds the rest.
 export const maxQueued = 5000;
-/** The most failed tries whose wait is kept. */
 const maxRetries = 500;
 
-/** Bookmarks whose description is kept in memory between the listing and the
- *  job; a job past this asks Raindrop for its bookmark when it comes. */
+// A job past this asks Raindrop for its bookmark when it comes.
 const keptDescriptions = 2000;
 const halfHour = 30 * 60 * 1000;
 const day = 24 * 60 * 60 * 1000;
@@ -71,13 +65,9 @@ export interface FilesOptions {
   readonly client: RaindropClient;
   readonly account: string;
   readonly now: () => Date;
-  /** The API's address, which a link to storage is judged against. */
   readonly api: string;
-  /** The largest copy or file to keep, in bytes. */
   readonly max: number;
-  /** Whether the account is Pro, where `/user` says. */
   readonly pro: boolean | undefined;
-  /** Whether each kind is written now; a kind turned off costs no request. */
   readonly copies: boolean;
   readonly uploads: boolean;
   readonly kept: FilesState | undefined;
@@ -89,12 +79,10 @@ type Kind = "copy" | "file";
 interface Meter {
   loads: number;
   bytes: number;
-  /** The entries the kit asked the bytes of. */
   readonly called: Set<string>;
   readonly outcome: Map<string, Outcome>;
 }
 
-/** Raindrop has no copy or file to give. */
 class Gone extends Error {
   override name = "Gone";
 }
@@ -105,8 +93,7 @@ const megabytes = (bytes: number): string =>
 const keyOf = (kind: Kind, id: number): string =>
   kind === "copy" ? copyKey(String(id)) : fileKey(String(id));
 
-/** Whether a property Marfa holds is the one an entry would write: times
- *  are compared as instants, since Marfa may write one another way. */
+// Times are compared as instants, since Marfa may write one another way.
 function same(held: unknown, written: unknown): boolean {
   if (held === written) return true;
   return (
@@ -130,24 +117,13 @@ const none: FileSource = {
   load: () => Promise.reject(new Error("not loaded")),
 };
 
-/**
- * The copies and uploaded files of the bookmarks a read lists. A read offers
- * each bookmark it lists, and each copy or file whose row Marfa does not
- * already hold as Raindrop describes it waits, by kind, in the read's
- * progress, to be done after the metadata, in its own scope, a few at a
- * time, with a checkpoint after each. Every request for bytes is made inside
- * the entry's `load`, so the kit asks for it only where the bytes changed,
- * and a kind turned off asks for nothing.
- */
+// Every request for bytes is made inside the entry's `load`, so the kit asks for it only where the bytes changed, and a kind turned off asks for nothing.
 export class Files {
   private readonly queues: Record<Kind, Set<number>>;
   private retries: Map<string, Retry>;
-  /** Whether more waited than the state kept. */
   private more: boolean;
   private readonly described = new Map<number, RaindropBookmark>();
-  /** Whether the queue or the waits changed since they were last saved. */
   private dirty = false;
-  /** The log of the scope in use, for what a load finds. */
   private log: Log | undefined;
 
   private unsaved(): boolean {
@@ -172,8 +148,6 @@ export class Files {
     return this.options.copies;
   }
 
-  /** Whether every copy and file kept waiting is done while more wait that
-   *  only a sweep lists again. */
   get drained(): boolean {
     return (
       this.on &&
@@ -183,14 +157,11 @@ export class Files {
     );
   }
 
-  /** Forgets that more waited than were kept, for a sweep that lists every
-   *  bookmark again. */
   relist(): void {
     if (this.more) this.dirty = true;
     this.more = false;
   }
 
-  /** What to keep in the read's progress. */
   state(): FilesState | undefined {
     const kept = (kind: Kind): Set<number> => {
       const ids = [...this.queues[kind]].sort((a, b) => a - b);
@@ -223,8 +194,6 @@ export class Files {
     };
   }
 
-  /** What to do for `bookmark`: raises the condition for what it will not
-   *  keep. */
   private plan(bookmark: RaindropBookmark, log: Log): Record<Kind, boolean> {
     const id = String(bookmark._id);
     let copy = false;
@@ -259,16 +228,12 @@ export class Files {
     return { copy, file };
   }
 
-  /** The entry of `kind` for `item`. */
   private entry(kind: Kind, item: RaindropBookmark, file: FileSource): Entry {
     return kind === "copy"
       ? copyOf(item, this.options.account, file)
       : fileOf(item, this.options.account, file);
   }
 
-  /** Queues the copy or file of each bookmark a read listed that has one to
-   *  keep and that Marfa does not hold as Raindrop describes it. A bookmark
-   *  in Trash has none: it follows its bookmark. */
   async offer(
     scope: OfferScope,
     items: readonly RaindropBookmark[],
@@ -326,8 +291,6 @@ export class Files {
     });
   }
 
-  /** Archives the copy and file of each bookmark that went to Trash or is
-   *  gone, and queues nothing for it. */
   async follow(
     scope: Pick<ScopedRunContext<SettingsDeclaration>, "archive">,
     ids: readonly string[],
@@ -342,19 +305,11 @@ export class Files {
     if (this.options.uploads) await scope.archive(fileType.id, ids);
   }
 
-  /** Raises nothing and clears nothing of what the read's own listing would
-   *  have judged, for a read that did not list every bookmark. */
   static unreached(log: Log): void {
     log.unreached({ prefixes: [copyLargePrefix, fileLargePrefix] });
   }
 
-  /**
-   * Does the queued jobs that are due, up to the run's bounds, each copy and
-   * each file in a scope of its own. A scope whose entry could not be loaded
-   * does not advance, so one that failed never holds back the next. The state
-   * that says what is done is saved by the next scope that advances, or by the
-   * last, which holds no row.
-   */
+  // A scope whose entry could not be loaded does not advance, so one that failed never holds back the next. The state that says what is done is saved by the next scope that advances, or by the last, which holds no row.
   async process(
     open: (name: string) => FilesScope,
     checkpoint: (
@@ -394,7 +349,6 @@ export class Files {
     }
   }
 
-  /** Saves the queue and the waits as they are now. */
   private async save(
     scope: FilesScope,
     checkpoint: (
@@ -409,7 +363,6 @@ export class Files {
     return saved;
   }
 
-  /** One bookmark's copy or file, written in a scope of its own. */
   private async job(
     kind: Kind,
     id: number,
@@ -469,7 +422,6 @@ export class Files {
     if (this.retries.delete(keyOf(kind, id))) this.dirty = true;
   }
 
-  /** Puts a job back for a later run, after a wait that doubles. */
   private fail(kind: Kind, id: number): void {
     const key = keyOf(kind, id);
     const tried = this.retries.get(key)?.n ?? 0;
