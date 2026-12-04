@@ -313,11 +313,17 @@ export interface RunContext<E extends SettingsDeclaration> {
    * entries would, where the vendor's answer is not to hand, such as for a
    * container no longer readable. A row in the bin is left, and takes the
    * value when it comes back.
+   *
+   * `when` names fields the derive does not write and the values a row must
+   * hold for it to be written, checked on the version the write lands on,
+   * such as the picture address a thumbnail was made from. A row that holds
+   * other values is left as it is.
    */
   readonly derive: (
     type: string,
     keys: readonly string[],
     values: Readonly<Record<string, unknown>>,
+    options?: { readonly when?: Readonly<Record<string, unknown>> },
   ) => Promise<void>;
   /**
    * Only rows the vendor has been told about, unless `rows` is `"all"`;

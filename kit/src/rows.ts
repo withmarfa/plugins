@@ -1217,10 +1217,13 @@ export class Rows {
   }
 
   /** Sets derived fields on the rows held, apart from any entry: where the
-   *  vendor's own answer is not to hand, such as a container no longer read. */
+   *  vendor's own answer is not to hand, such as a container no longer read.
+   *  With `when`, only on a row that holds those values at the version the
+   *  write lands on. */
   async derive(
     keys: readonly string[],
     given: Readonly<Record<string, unknown>>,
+    when?: Readonly<Record<string, unknown>>,
   ): Promise<void> {
     const values = Object.fromEntries(
       Object.entries(given).filter(([field]) => !this.kind.omitted.has(field)),
@@ -1232,6 +1235,19 @@ export class Rows {
         `${this.kind.type} declares no derived field ${undeclared.join(", ")}`,
       );
     }
+    const guards = Object.keys(when ?? {});
+    const written = guards.filter((field) => Object.hasOwn(given, field));
+    if (written.length > 0) {
+      throw new Error(
+        `a derive of ${this.kind.type} cannot guard on ${written.join(", ")}, which it writes`,
+      );
+    }
+    const holds = (row: Item): boolean =>
+      when === undefined ||
+      guards.every(
+        (field) =>
+          mark(held(row.properties, field)) === mark(held(when, field)),
+      );
     await this.know(this.kind.link === undefined ? { keys } : { links: keys });
     const rows = [...new Set(keys)].flatMap((key) => {
       const id =
@@ -1242,41 +1258,68 @@ export class Rows {
       return row === undefined || row.state === "trashed" ? [] : [row];
     });
     await this.store.fetch(rows.map((row) => row.id));
-    for (const row of rows) {
-      if (forRow(this.kind, row).owned === false) {
+    for (const first of rows) {
+      if (forRow(this.kind, first).owned === false) {
         this.hooks.omitted?.();
         continue;
       }
-      const changed = fields.filter(
-        (field) =>
-          mark(held(row.properties, field)) !== mark(held(values, field)),
-      );
-      if (changed.length === 0) continue;
-      const properties: Record<string, unknown> = {
-        ...cleaned(row.properties),
-      };
-      for (const field of changed) {
-        const value = held(values, field);
-        if (value === undefined) Reflect.deleteProperty(properties, field);
-        else properties[field] = value;
-      }
-      this.checkStopped();
-      let written: { item: Item; unchanged: boolean };
-      try {
-        written = await this.marfa.update(
-          row.id,
-          row.version,
-          properties,
-          undefined,
-          undefined,
-          this.kind.policy !== undefined,
+      let row: Item | undefined = first;
+      let written: { item: Item; unchanged: boolean } | undefined;
+      let changed: string[] = [];
+      // A guarded write lands only on the version it was checked against.
+      // A row the run read earlier may have moved, so one that fails the
+      // check or the write is read again and checked once more.
+      for (let attempt = 0; row !== undefined && attempt < 2; attempt += 1) {
+        if (row.state === "trashed") break;
+        if (!holds(row)) {
+          if (attempt > 0) break;
+          row = await this.marfa.item(row.id);
+          if (row !== undefined) this.index(row);
+          continue;
+        }
+        const current: Item = row;
+        changed = fields.filter(
+          (field) =>
+            mark(held(current.properties, field)) !== mark(held(values, field)),
         );
-        this.index(written.item);
-      } catch (error) {
-        await this.absorb(error, row.source_id ?? row.id);
-        continue;
+        if (changed.length === 0) break;
+        const properties: Record<string, unknown> = {
+          ...cleaned(current.properties),
+        };
+        for (const field of changed) {
+          const value = held(values, field);
+          if (value === undefined) Reflect.deleteProperty(properties, field);
+          else properties[field] = value;
+        }
+        this.checkStopped();
+        try {
+          written = await this.marfa.update(
+            current.id,
+            current.version,
+            properties,
+            undefined,
+            undefined,
+            this.kind.policy !== undefined || when !== undefined,
+          );
+          this.index(written.item);
+          break;
+        } catch (error) {
+          if (
+            when !== undefined &&
+            attempt === 0 &&
+            error instanceof Refusal &&
+            error.code === "version_conflict"
+          ) {
+            row = await this.marfa.item(current.id);
+            if (row !== undefined) this.index(row);
+            continue;
+          }
+          await this.absorb(error, current.source_id ?? current.id);
+          break;
+        }
       }
-      const agreement = this.store.get(row.id);
+      if (written === undefined) continue;
+      const agreement = this.store.get(first.id);
       if (agreement !== undefined) {
         const vendor = { ...agreement.vendor };
         const marfa = { ...agreement.marfa };
@@ -1290,9 +1333,9 @@ export class Rows {
             marfa[field] = value;
           }
         }
-        this.store.set(row.id, { ...agreement, vendor, marfa });
+        this.store.set(first.id, { ...agreement, vendor, marfa });
       }
-      this.count(row.id, written.unchanged ? "unchanged" : "updated");
+      this.count(first.id, written.unchanged ? "unchanged" : "updated");
     }
   }
 

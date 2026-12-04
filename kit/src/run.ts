@@ -2655,10 +2655,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => archiveRows(type, keys)),
-        derive: (type, keys, values) =>
+        derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => lane(type).rows.derive(keys, values)),
+            : serial(scope, () =>
+                lane(type).rows.derive(keys, values, options?.when),
+              ),
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         known: (type, keys) => serial(scope, () => known(type, keys)),
@@ -2673,10 +2675,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
     archive: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
-    derive: (type, keys, values) =>
+    derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
-        : unscoped(() => lane(type).rows.derive(keys, values)),
+        : unscoped(() => lane(type).rows.derive(keys, values, options?.when)),
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     known: (type, keys) => unscoped(() => known(type, keys)),

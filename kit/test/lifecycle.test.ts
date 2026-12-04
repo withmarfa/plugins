@@ -306,6 +306,57 @@ describe("a kind that revives", () => {
     );
   });
 
+  it("sets a derived field only on a row that still holds what `when` names, as written", async () => {
+    const held = vendor([one, two]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    await harness.twoWay(held);
+    // The run reads both rows as it writes the entries, before the edits.
+    held.derive = {
+      keys: ["v1", "v2"],
+      values: { note: "from One" },
+      when: { title: "One" },
+    };
+    // A person retitles a:1 after the run read it.
+    held.beforeDerive = () => {
+      harness.server.edit(harness.server.row("a:1").id, { title: "Renamed" });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties["note"]).toBeUndefined();
+    expect(harness.server.row("a:1").properties["title"]).toBe("Renamed");
+    // a:2's title is not the one named, so it is left too.
+    expect(harness.server.row("a:2").properties["note"]).toBeUndefined();
+
+    // Without the person's edit, the same guard writes, through an edit of
+    // another field made since the run read the row.
+    held.beforeDerive = () => {
+      harness.server.edit(harness.server.row("a:1").id, {
+        title: "One",
+        link: "https://example.com/one",
+      });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("a:1").properties).toMatchObject({
+      title: "One",
+      note: "from One",
+      link: "https://example.com/one",
+    });
+  });
+
+  it("refuses a `when` that names a field the derive writes", async () => {
+    const held = vendor([one]);
+    held.readOnly = ["note"];
+    held.derived = ["note"];
+    await harness.twoWay(held);
+    held.derive = {
+      keys: ["v1"],
+      values: { note: "x" },
+      when: { note: "y" },
+    };
+    expect(await harness.twoWay(held)).toBe(1);
+    expect(harness.lastRun().error).toContain("cannot guard on note");
+  });
+
   it("counts a row the upsert found unchanged and the derive then updated once, as updated", async () => {
     const held = vendor([one, two]);
     held.readOnly = ["note"];

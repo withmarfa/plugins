@@ -174,7 +174,13 @@ export interface Vendor {
   readOnly?: string[];
   unreadable?: (field: string, value: unknown) => boolean;
   derived?: string[];
-  derive?: { keys: string[]; values: Record<string, unknown> };
+  derive?: {
+    keys: string[];
+    values: Record<string, unknown>;
+    when?: Record<string, unknown>;
+  };
+  /** Runs just before the two-way connector's derive, as a person's edit. */
+  beforeDerive?: () => void;
   ask?:
     { connection: string; target: Target; rows?: "told" | "all" } | undefined;
   answers?: string[][];
@@ -300,7 +306,15 @@ export function twoWayConnector(held: Vendor) {
         await context.archive(testType.id, held.archived);
       }
       if (held.derive !== undefined) {
-        await context.derive(testType.id, held.derive.keys, held.derive.values);
+        held.beforeDerive?.();
+        await context.derive(
+          testType.id,
+          held.derive.keys,
+          held.derive.values,
+          ...(held.derive.when === undefined
+            ? []
+            : [{ when: held.derive.when }]),
+        );
       }
       if (held.ask !== undefined) {
         const rows = await context.linked(

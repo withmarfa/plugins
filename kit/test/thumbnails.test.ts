@@ -622,7 +622,14 @@ describe("JPEGs as other encoders write them", () => {
 describe("a thumbnail from an address", () => {
   const source = jpeg(scene(800, 600));
   /** A thumbnail the kit made, as a row holds it. */
-  const kept = async (): Promise<string> => (await made(source)).uri;
+  /** The thumbnail of `source` made from https://img.example/a.jpg. */
+  const kept = async (): Promise<string> => {
+    const result = await thumbnailFetcher(() =>
+      Promise.resolve(picture(source, "https://img.example/a.jpg")),
+    )("https://img.example/a.jpg");
+    if (!result.ok || !result.changed) throw new Error("no thumbnail");
+    return result.uri;
+  };
   const picture = (bytes: Uint8Array, url: string): Picture => ({
     ok: true,
     bytes,
@@ -659,7 +666,7 @@ describe("a thumbnail from an address", () => {
     expect(seen).toEqual({ signal, timeoutMs: 5 });
   });
 
-  it("does not fetch when the key kept is the address's and the row holds its thumbnail, and gives that thumbnail", async () => {
+  it("does not fetch when the row holds the thumbnail made from the address, and gives that thumbnail", async () => {
     let fetched = 0;
     const fromAddress = thumbnailFetcher(() => {
       fetched += 1;
@@ -668,7 +675,7 @@ describe("a thumbnail from an address", () => {
     const key = thumbnailKey("https://img.example/a.jpg");
     const uri = await kept();
     expect(
-      await fromAddress("https://img.example/a.jpg", { since: { key, uri } }),
+      await fromAddress("https://img.example/a.jpg", { since: uri }),
     ).toEqual({ ok: true, changed: false, key, uri });
     expect(fetched).toBe(0);
   });
@@ -698,7 +705,7 @@ describe("a thumbnail from an address", () => {
       expect(size).toBeGreaterThan(250);
       const { count, fromAddress } = counting();
       const result = await fromAddress(address, {
-        since: { key, uri },
+        since: uri,
         maxBytes: 250,
       });
       expect(count.fetched).toBe(1);
@@ -713,7 +720,7 @@ describe("a thumbnail from an address", () => {
       const uri = await kept();
       const { count, fromAddress } = counting();
       const result = await fromAddress(address, {
-        since: { key, uri },
+        since: uri,
         maxBytes: open(uri).bytes.length,
       });
       expect(count.fetched).toBe(0);
@@ -725,7 +732,7 @@ describe("a thumbnail from an address", () => {
       for (const options of [{}, { maxBytes: 100_000 }]) {
         const { count, fromAddress } = counting();
         const result = await fromAddress(address, {
-          since: { key, uri },
+          since: uri,
           ...options,
         });
         expect(count.fetched).toBe(1);
@@ -742,20 +749,19 @@ describe("a thumbnail from an address", () => {
       ["a PNG without a PNG's first bytes", dataUri("image/png", [0xff], 100)],
       ["a WebP without a WebP's first bytes", dataUri("image/webp", [], 100)],
       ["a URI with nothing after the comma", "data:image/png;base64,"],
+      [
+        "a WebP, which carries no address",
+        dataUri(
+          "image/webp",
+          [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50],
+          100,
+        ),
+      ],
     ])("is made again when it is %s", async (_name, uri) => {
       const { count, fromAddress } = counting();
-      const result = await fromAddress(address, { since: { key, uri } });
+      const result = await fromAddress(address, { since: uri });
       expect(count.fetched).toBe(1);
       expect(result.ok && result.changed).toBe(true);
-    });
-
-    it("is kept when it is a WebP with a WebP's first bytes", async () => {
-      const lead = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50];
-      const uri = dataUri("image/webp", lead, 100);
-      const { count, fromAddress } = counting();
-      const result = await fromAddress(address, { since: { key, uri } });
-      expect(count.fetched).toBe(0);
-      expect(result).toEqual({ ok: true, changed: false, key, uri });
     });
   });
 
@@ -766,13 +772,13 @@ describe("a thumbnail from an address", () => {
       return Promise.resolve(picture(source, "https://img.example/a.jpg"));
     });
     const uri = await kept();
-    const changed = await fromAddress("https://img.example/a.jpg", {
-      since: { key: thumbnailKey("https://img.example/old.jpg"), uri },
+    const changed = await fromAddress("https://img.example/b.jpg", {
+      since: uri,
     });
     expect(fetched).toBe(1);
     expect(changed.ok && changed.changed).toBe(true);
     const missing = await fromAddress("https://img.example/a.jpg", {
-      since: { key: thumbnailKey("https://img.example/a.jpg") },
+      since: undefined,
     });
     expect(fetched).toBe(2);
     expect(missing.ok && missing.changed).toBe(true);
