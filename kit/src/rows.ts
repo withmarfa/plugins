@@ -1927,6 +1927,8 @@ export class Rows {
   private async know(named: {
     links?: readonly string[];
     keys?: readonly string[];
+    // Asks even where a row of the connector already holds the link.
+    always?: boolean;
   }): Promise<void> {
     // An owner's item may hold a link a row of the connector also holds.
     const fresh = (
@@ -1937,7 +1939,9 @@ export class Rows {
       [...new Set(values)].filter(
         (value) =>
           !this.asked.has(`${prefix}${value}`) &&
-          (!held.has(value) || this.ownersHold(held.get(value))),
+          (named.always === true ||
+            !held.has(value) ||
+            this.ownersHold(held.get(value))),
       );
     const learn = (
       prefix: string,
@@ -2024,7 +2028,7 @@ export class Rows {
     held.set(id, other);
     this.hooks.condition(
       `owner-item-link-held:${id}`,
-      `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another`,
+      `${id}, one of the owner's items, names the link ${link}, which ${other} also holds, so the kit leaves ${id} alone until one of them names another. If ${other} is purged, the vendor's item is kept and ${id} syncs with it`,
     );
   }
 
@@ -2035,6 +2039,19 @@ export class Rows {
       this.kind.ownerItems?.linkHeld.has(id) === true ||
       (holder !== undefined && holder !== id)
     );
+  }
+
+  async ownerNaming(id: string, link: string): Promise<string | undefined> {
+    const shared = this.kind.ownerItems;
+    if (shared?.sync !== true) return undefined;
+    await this.know({ links: [link], always: true });
+    const holder = this.byLink.get(link);
+    if (holder !== undefined && holder !== id && this.ownersHold(holder))
+      return holder;
+    for (const owner of shared.linkHeld.keys()) {
+      if (owner !== id && this.linkByRow.get(owner) === link) return owner;
+    }
+    return undefined;
   }
 
   async vetOwners(items: readonly Item[]): Promise<void> {

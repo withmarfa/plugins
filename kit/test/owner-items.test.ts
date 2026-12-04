@@ -507,6 +507,56 @@ describe("the owner's items of a kind's target", () => {
     ).toBeUndefined();
   });
 
+  it("keep the service item a purged row of the connector shared with one, and sync with it from then on", async () => {
+    mapTo(true);
+    const held = service();
+    await runs(held);
+    const theirsRow = harness.server.rows.find((row) => row.source === "test");
+    if (theirsRow === undefined) throw new Error("no row of the connector");
+    const copy = harness.server.insert(
+      undefined,
+      { title: "A copy", vendor_id: "v1" },
+      target,
+      owner,
+    );
+    await runs(held);
+    expect(harness.problems()[`owner-item-link-held:${copy.id}`]).toContain(
+      theirsRow.id,
+    );
+
+    harness.server.trash(theirsRow.id);
+    harness.server.purgeById(theirsRow.id);
+    await runs(held, 3);
+    expect(changesTo(held, theirsRow.id)).toEqual([]);
+    expect(serviceItem(held, "v1")).toBeDefined();
+    expect(harness.server.byId(copy.id)).toMatchObject({
+      source: owner,
+      state: "active",
+      properties: { vendor_id: "v1" },
+    });
+    expect(connectorRows()).toEqual([]);
+    expect(
+      harness.problems()[`owner-item-link-held:${copy.id}`],
+    ).toBeUndefined();
+    // Nothing was agreed for the owner's item, so its values stand.
+    expect(serviceItem(held, "v1")?.properties["title"]).toBe("A copy");
+    expect(changesTo(held, copy.id)).toEqual(["updated"]);
+
+    // The owner's item now syncs with the service item both ways.
+    const at1 = serviceItem(held, "v1");
+    if (at1 === undefined) throw new Error("the service lost v1");
+    changeAt(held, at1, { title: "Theirs, edited" }, at());
+    await runs(held);
+    expect(harness.server.byId(copy.id).properties["title"]).toBe(
+      "Theirs, edited",
+    );
+    harness.server.edit(copy.id, { title: "Mine, edited" });
+    await runs(held);
+    expect(serviceItem(held, "v1")?.properties["title"]).toBe("Mine, edited");
+    expect(changesTo(held, copy.id)).toEqual(["updated", "updated"]);
+    expect(harness.server.byId(copy.id).state).toBe("active");
+  });
+
   it("keep their own values in the fields the vendor alone says or the mapping fills", async () => {
     mapTo(true);
     const kind = harness.server.mapping.kinds["entry"];

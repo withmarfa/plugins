@@ -4781,6 +4781,15 @@ export async function runOnce<E extends SettingsDeclaration>(
           // Kept the newest, so the vendor's copy is known as the owner's
           // whatever was given up before.
           ownerLinks.add(spec.type, own);
+        } else if (own !== undefined) {
+          const owner = await rows.ownerNaming(id, own);
+          if (owner !== undefined) {
+            raised.set(
+              `purge-owner-link:${id}`,
+              `the purge of ${id} is not carried, since ${owner}, one of the owner's items, also names the link ${own}; the vendor's item is kept and ${owner} syncs with it`,
+            );
+            continue;
+          }
         }
         const pending = outbound.get(id);
         const keep =
