@@ -223,6 +223,39 @@ describe("the generated plugin folder of each connector", () => {
     expect(bare.connector.settings).toEqual([]);
   });
 
+  it("writes default_mapping.enabled false for a kind that ships off, and nothing for one that ships on", async () => {
+    const place = await repository({
+      quiet: [
+        "quiet",
+        {
+          extra: `types: [
+            { name: "item", direction: "in", type: { id: "quiet.item", label: "Item" } },
+            { name: "picture", direction: "in", enabled: false, type: { id: "quiet.picture", label: "Picture" } },
+            { name: "note", direction: "in", enabled: true, type: { id: "quiet.note", label: "Note" } },
+          ]`,
+          guidance: {
+            "quiet.item": "Use for items.\n",
+            "quiet.picture": "Use for pictures.\n",
+            "quiet.note": "Use for notes.\n",
+          },
+        },
+      ],
+    });
+    const made = await written(place);
+    const kinds = manifest(made.get("connectors/quiet/plugin/plugin.json"))
+      .connector.kinds as unknown[];
+    expect(kinds).toEqual([
+      { name: "item", type: "quiet.item", direction: "in" },
+      {
+        name: "picture",
+        type: "quiet.picture",
+        direction: "in",
+        default_mapping: { enabled: false },
+      },
+      { name: "note", type: "quiet.note", direction: "in" },
+    ]);
+  });
+
   it("writes a connector's sign-in as the manifest's sign_in, and none for a connector without one", async () => {
     const place = await repository({
       signing: [
@@ -495,13 +528,14 @@ describe("the plugins the real connectors are published as", () => {
     );
   });
 
-  it("holds Readwise's sources and highlights in their widest shape, carried back with Reader on, beside its file type", async () => {
+  it("holds Readwise's sources and highlights in their widest shape, carried back with Reader on, beside its file and picture types", async () => {
     expect(
       (await kindsOf("readwise")).map((kind) => [kind.type, kind.direction]),
     ).toEqual([
       ["readwise.source", "both"],
       ["readwise.highlight", "both"],
       ["readwise.file", "in"],
+      ["readwise.picture", "in"],
     ]);
   });
 

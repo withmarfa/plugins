@@ -28,15 +28,11 @@ import {
   type Context,
   type PictureListing,
 } from "./content-queue.js";
-import { readerFileFields, readerFileType } from "./content-types.js";
+import { readerFileType, readerPictureFields } from "./content-types.js";
 import { ReadwiseAuthorizationError, ReadwiseThrottleError } from "./http.js";
 import { ProgressNotSaved } from "./held.js";
 import { mapReaderSource } from "./reader.js";
 import type { ReaderReader } from "./reader-client.js";
-
-/** What the connector does with the pictures a document's HTML draws from
- *  other websites, as `readwise_reader_pictures` names it. */
-export type PicturesSetting = "addresses" | "save";
 
 /** At most this many pictures are fetched in one run. */
 export const maxPicturesPerRun = 100;
@@ -129,20 +125,21 @@ interface PictureJob {
   due?: number;
 }
 interface PictureState {
-  setting: PicturesSetting;
+  /** Whether the picture kind was on in the last run that read this. */
+  on: boolean;
   queue: PictureJob[];
   /** Pictures given up on, by picture key, such as `svg` or
    *  `bad_status:404`. Kept across documents, runs and manifest rewrites. */
   refused: Record<string, string>;
-  /** While documents kept before the setting was turned on are handed to
-   *  the queue: the last canonical key handed over. */
+  /** While documents kept before the kind was turned on are handed to the
+   *  queue: the last canonical key handed over. */
   backfill?: string;
 }
 const pictureKeyOf = (address: string): string => digest(address).slice(0, 24);
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const emptyState = (): PictureState => ({
-  setting: "addresses",
+  on: false,
   queue: [],
   refused: {},
 });
@@ -157,9 +154,9 @@ function pictureState(state: Pick<CheckpointState, "get">): PictureState {
   if (value === undefined) return emptyState();
   const invalid = () => new InvalidPictureState();
   if (!isRecord(value)) throw invalid();
-  const { setting, queue, refused, backfill } = value;
+  const { on, queue, refused, backfill } = value;
   if (
-    !["addresses", "save"].includes(setting as string) ||
+    typeof on !== "boolean" ||
     !Array.isArray(queue) ||
     queue.length > maxPictureJobs ||
     !isRecord(refused) ||
@@ -217,13 +214,11 @@ async function savePictureState(
     throw new ProgressNotSaved("Reader picture progress", result.reason);
 }
 
-/** How Reader's content preservation lists pictures under the setting. */
+/** How Reader's content preservation lists pictures while the kind is on. */
 export function pictureListing(
   state: Pick<CheckpointState, "get">,
-  setting: Exclude<PicturesSetting, "addresses">,
 ): PictureListing {
   return {
-    setting,
     refused: (address) => {
       try {
         return pictureState(state).refused[pictureKeyOf(address)];
@@ -266,7 +261,7 @@ export async function admitPictures(
 }
 
 /**
- * Records that the setting is off, so that turning it on again goes over
+ * Records that the picture kind is off, so that turning it on again goes over
  * the documents kept meanwhile. Writes nothing where picture work never
  * ran, and clears progress that cannot be read.
  */
@@ -280,7 +275,7 @@ export async function pausePictures(state: CheckpointState): Promise<void> {
     await savePictureState(state, emptyState());
     return;
   }
-  if (saved.setting === "addresses") return;
+  if (!saved.on) return;
   await savePictureState(state, { ...emptyState(), refused: saved.refused });
 }
 
@@ -292,7 +287,7 @@ type PictureContext = Pick<
 
 /**
  * One run of Reader's picture work, outside the content queue: hands
- * documents kept before the setting to the queue, then for each document
+ * documents kept before the kind was on to the queue, then for each document
  * whose content is accounted for, saves its pictures within the run's
  * limits, repairs a saved picture that lacks its connection, and once every
  * picture is settled and attached, writes the manifest again at the
@@ -303,7 +298,6 @@ export async function drainPictures(
   client: ReaderReader,
   state: CheckpointState,
   options: {
-    setting: Exclude<PicturesSetting, "addresses">;
     account: string;
     /** The content queue, whose documents wait for their content first. */
     contentState: Pick<CheckpointState, "get">;
@@ -315,8 +309,8 @@ export async function drainPictures(
   const now = options.now ?? Date.now;
   const budget = options.budget ?? new PictureBudget(now);
   const saved = await loadPictureState(state, context.log);
-  if (saved.setting !== options.setting) {
-    saved.setting = options.setting;
+  if (!saved.on) {
+    saved.on = true;
     saved.backfill = "";
     await savePictureState(state, saved);
   }
@@ -356,7 +350,6 @@ export async function drainPictures(
     let next: PictureJob | undefined;
     try {
       const outcome = await picturesOf(context, client, job, saved, budget, {
-        setting: options.setting,
         account: options.account,
         fetch: options.fetch ?? fetchPicture,
         now,
@@ -402,7 +395,6 @@ async function picturesOf(
   saved: PictureState,
   budget: PictureBudget,
   options: {
-    setting: Exclude<PicturesSetting, "addresses">;
     account: string;
     fetch: typeof fetchPicture;
     now: () => number;
@@ -441,6 +433,7 @@ async function picturesOf(
   });
   const evidence = await fileEvidence(context, plan.files, {
     agreements: false,
+    pictures: true,
   });
   // The manifest is written again only while every other file it lists is
   // as Marfa holds it now.
@@ -480,11 +473,11 @@ async function picturesOf(
     // The row as it is, written again with its connection.
     const repair = entry(job, key, "picture", revision);
     repair.properties = Object.fromEntries(
-      readerFileFields
+      readerPictureFields
         .filter((field) => row.properties[field] !== undefined)
         .map((field) => [field, row.properties[field]]),
     );
-    await commit(context, repair);
+    await commit(context, repair, row.type);
     next.saved = true;
   }
   for (const file of open) {

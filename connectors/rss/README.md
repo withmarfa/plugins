@@ -1,21 +1,46 @@
 # RSS
 
-Reads Atom, RSS and JSON feeds into Marfa, one item for each entry. It only reads: nothing goes back to a feed. By default it keeps the addresses of an entry's pictures. If you ask, it also saves the pictures as files attached to the entry.
+Reads Atom, RSS and JSON feeds into Marfa, one item for each entry. It only reads: nothing goes back to a feed. It keeps the addresses of an entry's pictures and gives each entry a small thumbnail of its image. The `picture` kind, which saves the pictures as files attached to the entry, ships off: you turn it on in the mapping.
 
 ## What it brings
 
-| Kind      | Type          | Carries changes back |
-| --------- | ------------- | -------------------- |
-| `entry`   | `rss.entry`   | No                   |
-| `picture` | `rss.picture` | No                   |
+| Kind      | Type          | Carries changes back | Ships                 |
+| --------- | ------------- | -------------------- | --------------------- |
+| `entry`   | `rss.entry`   | No                   | On                    |
+| `picture` | `rss.picture` | No                   | Off, until you enable |
 
 ## Add it
 
 1. Install the plugin: `marfa plugins install rss`.
 2. Assign it to a connector host: `marfa plugins assign rss --host <host>`. The host mints the connector's key.
 3. Store the feeds to read, one address per line, with `marfa plugins secret rss rss_feeds`. It reads the value from standard input, because an address may hold a token.
-4. Optionally save pictures: `marfa plugins settings rss --set rss_pictures=save`.
-5. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show rss`, then `marfa plugins mapping set rss <file>`.
+4. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show rss`, then `marfa plugins mapping set rss <file>`.
+5. Optionally save pictures: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
+
+## Thumbnails
+
+Each entry's `thumbnail` is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes. An entry whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few entries that keep failing do not hold back the rest. A run makes at most 50 thumbnails, so a feed read for the first time fills in over a few runs.
+
+The thumbnail uses the same private-host rule as saved pictures: an address on a private host is fetched only when it is on the host of the entry's own feed and that host is listed in `rss_private_hosts`.
+
+## Pictures
+
+The `picture` kind saves the pictures an entry points to as `rss.picture` files, attached to the entry. It ships off. While it is off the connector saves and fetches no picture for the entry, apart from the one image its thumbnail is made from, and keeps the entry's text as it is.
+
+To turn it on, read the mapping with `marfa plugins mapping show rss`, then save a file that enables the kind at the version the mapping shows:
+
+```yaml
+version: 1
+kinds:
+  picture:
+    enabled: true
+```
+
+```bash
+marfa plugins mapping set rss mapping.yaml
+```
+
+A kind you leave out of the file is stored as its default, so keep the choices you already made for `entry` in the file. Turn the kind off again with `enabled: false`: the pictures already saved stay where they are.
 
 ## Read more
 

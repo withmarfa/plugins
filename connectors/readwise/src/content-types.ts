@@ -40,6 +40,35 @@ export const readerFileFields = [
   "source_url",
 ] as const;
 
+/**
+ * A picture saved from a document's HTML, a kind of its own that ships off.
+ * It holds what a picture of the file type holds, and is attached to the
+ * source or highlight whose text draws it.
+ */
+export const readerPictureType: TypeDefinition = {
+  id: "readwise.picture",
+  label: "Readwise picture",
+  description:
+    "A picture Readwise Reader's document draws from another website, saved with the document.",
+  parent: "core.file.image",
+  link_field: "canonical_key",
+  fields: {
+    canonical_key: { type: "string", required: true },
+    account: { type: "string", required: true },
+    document_key: { type: "string", required: true },
+    resource_kind: { type: "string", required: true },
+    content_key: { type: "string" },
+    reader_revision: { type: "string" },
+    preservation: { type: "string" },
+    source_url: {
+      type: "url",
+      description:
+        "Where the picture was fetched from, as the URL parser writes the address, so that a reader of the HTML finds the picture by its attachment and this address.",
+    },
+  },
+};
+export const readerPictureFields = readerFileFields;
+
 /** File writes remain inside the explicitly configured Readwise account. */
 export function readerFilePolicy(
   account: string | undefined,

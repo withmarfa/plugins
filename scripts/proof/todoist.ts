@@ -16,6 +16,8 @@ import {
   registration,
   restore,
   rowsOf,
+  setTags,
+  tagsOf,
   trash,
   type Item,
 } from "./connector.js";
@@ -84,7 +86,7 @@ export async function proveTodoist(
     const all = [a, b, c, d, e];
     todoist.put(...all);
     await check(
-      "todoist: a first run writes the account's tasks at the feed tier, to the todoist.task its plugin installed as a kind of core.task, each linked to its task",
+      "todoist: a first run writes the account's tasks, their labels as tags, at the feed tier, to the todoist.task its plugin installed as a kind of core.task, each linked to its task",
       async () => {
         await runOnce();
         const written = await rows();
@@ -111,7 +113,9 @@ export async function proveTodoist(
         if (links.join() !== "a,b,c,d,e") {
           throw new Error(`the rows carry todoist_id ${links.join(", ")}`);
         }
-        const first = written.get(`${account}:a`)?.properties ?? {};
+        const firstRow = written.get(`${account}:a`);
+        if (firstRow === undefined) throw new Error("no row for task a");
+        const first = firstRow.properties;
         const done = written.get(`${account}:d`)?.properties ?? {};
         const sub = written.get(`${account}:b`)?.properties ?? {};
         const landed = {
@@ -120,6 +124,7 @@ export async function proveTodoist(
           precision: first["precision"],
           section_id: first["section_id"],
           labels: first["labels"],
+          tags: await tagsOf(marfa, firstRow.id),
           child_order: first["child_order"],
           parent_id: sub["parent_id"],
           status: done["status"],
@@ -130,7 +135,8 @@ export async function proveTodoist(
           due_at: "2026-09-29T23:00:00.000Z",
           precision: "day",
           section_id: "s1",
-          labels: ["Food", "Errands"],
+          labels: undefined,
+          tags: ["Errands", "Food"],
           child_order: 2,
           parent_id: "a",
           status: "not_started",
@@ -554,6 +560,46 @@ export async function proveTodoist(
     );
 
     await check(
+      "todoist: a labelled task trashed and restored in Marfa is made again with its labels, and its row keeps its tags",
+      async () => {
+        todoist.put(
+          todoist.task("lab", {
+            content: "Labelled again",
+            labels: ["Errands", "Home"],
+          }),
+        );
+        await runOnce();
+        const target = await row("lab");
+        const before = (await tagsOf(marfa, target.id)).join();
+        await trash(marfa, target.id);
+        await runOnce();
+        if (todoist.tasks.get("lab")?.is_deleted !== true)
+          throw new Error("the trash did not delete the task");
+        await restore(marfa, target.id);
+        await runOnce();
+        const back = await item(marfa, target.id);
+        const madeId = String(back.properties["todoist_id"]);
+        const made = todoist.tasks.get(madeId);
+        const add = todoist.commands("item_add").at(-1);
+        await runOnce();
+        const tags = (await tagsOf(marfa, target.id)).join();
+        if (
+          madeId === "lab" ||
+          made === undefined ||
+          made.is_deleted ||
+          made.labels.join() !== "Errands,Home" ||
+          add?.args["content"] !== "Labelled again" ||
+          before !== "Errands,Home" ||
+          tags !== "Errands,Home"
+        )
+          throw new Error(
+            `the made task ${JSON.stringify(made)} from ${JSON.stringify(add?.args)}; the row held ${before} and holds ${tags}`,
+          );
+        return `item_add sent labels ${JSON.stringify(add.args["labels"])}; task ${madeId} holds ${made.labels.join()}; the row still has the tags ${tags}`;
+      },
+    );
+
+    await check(
       "todoist: a purge in Marfa after a trash changes nothing more in Todoist",
       async () => {
         const target = await row("c");
@@ -862,78 +908,111 @@ export async function proveTodoist(
 
     let filed: string | undefined;
     await check(
-      "todoist: a todoist.task created in Marfa naming a project, section and labels is made there in Todoist and keeps them",
+      "todoist: a todoist.task created in Marfa naming a project and section is made there in Todoist, and the tags given to it in Marfa become its labels",
       async () => {
         const created = await create(marfa, "todoist.task", {
           title: "Filed from Marfa",
           project_id: "p-work",
           section_id: "s-later",
-          labels: ["Home"],
           status: "not_started",
         });
         filed = created.id;
+        await setTags(marfa, created.id, ["Home"]);
+        await runOnce();
         await runOnce();
         await runOnce();
         const linked = await item(marfa, created.id);
         const taskId = linked.properties["todoist_id"];
         const task =
           typeof taskId === "string" ? todoist.tasks.get(taskId) : undefined;
+        const tags = await tagsOf(marfa, created.id);
         if (
           task?.project_id !== "p-work" ||
           task.section_id !== "s-later" ||
           task.labels.join() !== "Home" ||
           linked.properties["project_id"] !== "p-work" ||
           linked.properties["section_id"] !== "s-later" ||
-          JSON.stringify(linked.properties["labels"]) !== '["Home"]'
+          "labels" in linked.properties ||
+          tags.join() !== "Home"
         ) {
           throw new Error(
-            `Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(linked.properties)}`,
+            `Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(linked.properties)} and the tags ${tags.join()}`,
           );
         }
-        return `Todoist made ${String(taskId)} in p-work, section s-later, labelled Home, and the row keeps them after the next run`;
+        return `Todoist made ${String(taskId)} in p-work, section s-later, and labelled it Home from the row's tag; the row keeps its tag and holds no labels field`;
       },
     );
 
     await check(
-      "todoist: a todoist.task edited in Marfa to change its labels, project and section is moved and relabelled in Todoist, and the row keeps the change",
+      "todoist: a todoist.task edited in Marfa to change its project and section is moved, and a tag added in Marfa is added to its labels, one tag at a time",
       async () => {
         if (filed === undefined) throw new Error("no row was filed");
         const before = await item(marfa, filed);
         const taskId = before.properties["todoist_id"];
         if (typeof taskId !== "string") throw new Error("the row has no task");
         todoist.sections = new Map([["s-home", "p-home"]]);
+        // A label a person gave the task in Todoist since is kept.
+        todoist.edit(taskId, { labels: ["Home", "Kept"] });
         const sent = todoist.commands().length;
         await edit(marfa, before, {
           project_id: "p-home",
           section_id: "s-home",
-          labels: ["Home", "Errands"],
         });
+        await setTags(marfa, filed, ["Home", "Errands"]);
+        await runOnce();
         await runOnce();
         await runOnce();
         const task = todoist.tasks.get(taskId);
         const commands = todoist
           .commands()
           .slice(sent)
-          .map((command) => [command.type, command.args]);
+          .map((command) => JSON.stringify([command.type, command.args]))
+          .sort();
         const after = await item(marfa, filed);
+        const tags = await tagsOf(marfa, filed);
+        const wanted = [
+          ["item_move", { id: taskId, section_id: "s-home" }],
+          ["item_update", { id: taskId, labels: ["Home", "Kept", "Errands"] }],
+        ].map((command) => JSON.stringify(command));
         if (
-          JSON.stringify(commands) !==
-            JSON.stringify([
-              ["item_update", { id: taskId, labels: ["Home", "Errands"] }],
-              ["item_move", { id: taskId, section_id: "s-home" }],
-            ]) ||
+          JSON.stringify(commands) !== JSON.stringify(wanted) ||
           task?.project_id !== "p-home" ||
           task.section_id !== "s-home" ||
-          task.labels.join() !== "Errands,Home" ||
+          task.labels.join() !== "Errands,Home,Kept" ||
           after.properties["project_id"] !== "p-home" ||
           after.properties["section_id"] !== "s-home" ||
-          JSON.stringify(after.properties["labels"]) !== '["Errands","Home"]'
+          tags.join() !== "Errands,Home,Kept"
         ) {
           throw new Error(
-            `commands ${JSON.stringify(commands)}; Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(after.properties)}`,
+            `commands ${commands.join(" ")}; Todoist holds ${JSON.stringify(task)}; the row holds ${JSON.stringify(after.properties)} and the tags ${tags.join()}`,
           );
         }
-        return `item_update set the labels and item_move put ${taskId} in section s-home of p-home; the row keeps project, section and labels after the next run`;
+        return `item_move put ${taskId} in section s-home of p-home, and item_update added Errands to the labels Todoist held, keeping Kept; the tags are ${tags.join()}`;
+      },
+    );
+
+    await check(
+      "todoist: a row an earlier version wrote with a labels field and no tags gains the task's labels as tags on the next full sync, and loses the field",
+      async () => {
+        todoist.put(
+          todoist.task("n", { content: "Labelled", labels: ["Old"] }),
+        );
+        await runOnce();
+        const old = await row("n");
+        // An earlier version's write: the labels as a field, and no tags.
+        await setTags(marfa, old.id, []);
+        await edit(marfa, await item(marfa, old.id), { labels: ["Old"] });
+        todoist.edit("n", { labels: ["Book", "Room"] });
+        await runOnce();
+        await runOnce();
+        const after = await item(marfa, old.id);
+        const tags = await tagsOf(marfa, old.id);
+        if ("labels" in after.properties || tags.join() !== "Book,Room") {
+          throw new Error(
+            `the row holds ${JSON.stringify(after.properties)} and the tags ${tags.join()}`,
+          );
+        }
+        return `the row holds no labels field and the tags ${tags.join()}; Todoist still holds ${(todoist.tasks.get("n")?.labels ?? []).join()}`;
       },
     );
 

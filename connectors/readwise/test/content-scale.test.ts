@@ -137,7 +137,6 @@ function fixture(size: number) {
       readwise_reader_api_url: "https://readwise.io/api/v3/",
       readwise_reader: false,
       readwise_reader_include_feed: false,
-      readwise_reader_pictures: "addresses",
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
     },
@@ -480,7 +479,6 @@ async function readerPendingFixture(size: number) {
     env: {
       ...f.context.env,
       readwise_reader_include_feed: false,
-      readwise_reader_pictures: "addresses",
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
       readwise_content_max_bytes: 268435456,

@@ -415,11 +415,12 @@ export interface TagHost {
   check(): void;
   /** The spec of a type, for a row due from an earlier run. */
   spec(type: string): Spec | undefined;
-  /** Whether the connector keeps the row at all. */
-  owns(spec: Spec, item: Item): boolean;
-  /** Whether the row's changes go to the vendor: `later` where they wait
-   *  this run on another change to the row. */
-  carries(spec: Spec, item: Item): "yes" | "never" | "later";
+  /** Whether the connector keeps the row at all, as its policy says of the
+   *  row and of the entry the vendor sent for it this run, where it did. */
+  owns(spec: Spec, item: Item, entry?: Entry): boolean;
+  /** Whether the row's changes go to the vendor, as its policy says: `later`
+   *  where they wait this run on another change to the row. */
+  carries(spec: Spec, item: Item, entry?: Entry): "yes" | "never" | "later";
   /** Sends the change: the vendor's answer, or why it was not taken. */
   send(change: Change): Promise<Sent>;
 }
@@ -439,6 +440,9 @@ export interface DueTags {
   readonly spec?: Spec;
   /** What the vendor's entry said this run. */
   readonly vendor?: VendorTags;
+  /** The entry the vendor sent for the row this run, which a row policy
+   *  reads. */
+  readonly entry?: Entry;
   /** No tag of the row changed in Marfa since the last run, by the log. */
   readonly quiet: boolean;
 }
@@ -624,7 +628,8 @@ export class TagSync {
   /**
    * Settles one row from what Marfa holds (`first`, read in bulk) and what
    * the vendor holds: its entry this run, else what it said before, else
-   * what both sides last held.
+   * what both sides last held. `row.entry` is the entry the vendor sent,
+   * which the connector's row policy reads.
    */
   private async settle(
     id: string,
@@ -666,12 +671,12 @@ export class TagSync {
         this.put(id, waiting());
         return;
       }
-      if (!this.host.owns(spec, read.item)) {
+      if (!this.host.owns(spec, read.item, row.entry)) {
         if (before?.due === true) this.put(id, settled(before));
         return;
       }
       const carried = choice.sends
-        ? this.host.carries(spec, read.item)
+        ? this.host.carries(spec, read.item, row.entry)
         : "never";
       const keepVendor = carried === "never";
       // The vendor's tags, or where only marks are agreed and it said

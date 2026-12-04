@@ -82,7 +82,6 @@ function fixture() {
       readwise_reader_api_url: "https://readwise.io/api/v3/",
       readwise_reader: false,
       readwise_reader_include_feed: false,
-      readwise_reader_pictures: "addresses",
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
     },

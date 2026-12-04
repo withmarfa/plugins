@@ -1,4 +1,6 @@
 import type { RunContext } from "@withmarfa/connector";
+import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
+import { readerPictureType } from "./content-types.js";
 import { pictureListing } from "./readwise.js";
 import {
   heldRows,
@@ -7,6 +9,14 @@ import {
   type Held,
 } from "./held.js";
 import { settings } from "./settings.js";
+import { sourceType } from "./types.js";
+import {
+  carrying,
+  heldSources,
+  makeThumbnails,
+  thumbnailField,
+  type SourceRows,
+} from "./thumbnails.js";
 import { parseConfig } from "./reader/config.js";
 import { sync as exportSync, type ReadContext } from "./export-sync.js";
 import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
@@ -29,10 +39,45 @@ export async function sync(
     context.pendingOutbound(),
     config.reader && !config.inboundOnly,
   );
+  // A write of a source clears a property it leaves out, so each carries the
+  // thumbnail its row holds while the image is the one it was made from.
+  const thumbnails = context.written(sourceType.id).includes(thumbnailField);
+  const rows = thumbnails ? await heldSources(context) : undefined;
+  const reading = rows === undefined ? context : carrying(context, rows);
   try {
-    await read(context, held, config, fromReader);
+    await read(reading, held, config, fromReader);
   } catch (error) {
     throw explained(context, held, error);
+  }
+  if (rows !== undefined) await thumbnailPass(context, rows);
+}
+
+/**
+ * A thumbnail that cannot be made leaves the source without one and is no
+ * condition: the source is what it was.
+ */
+async function thumbnailPass(
+  context: Context,
+  rows: SourceRows,
+): Promise<void> {
+  try {
+    const done = await makeThumbnails(context, {
+      rows,
+      refusals: (context.state.get("thumbnail_refusals") ??
+        {}) as ThumbnailRefusals,
+      cursor: context.state.get("thumbnail_cursor"),
+    });
+    context.state.set("thumbnail_refusals", done.refusals);
+    if (done.cursor !== undefined)
+      context.state.set("thumbnail_cursor", done.cursor);
+    context.log.info(
+      `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
+    );
+  } catch (error) {
+    if (context.signal.aborted) throw error;
+    context.log.info(
+      `thumbnails: not made this run: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 
@@ -62,13 +107,12 @@ async function read(
     await exportSync(context, { held });
     return;
   }
+  // Pictures are a kind of their own, which ships off: with it off none is
+  // listed, fetched or saved.
   const pictures =
-    config.pictures === "addresses"
-      ? undefined
-      : pictureListing(
-          context.forScope("reader-pictures").state,
-          config.pictures,
-        );
+    context.written(readerPictureType.id).length > 0
+      ? pictureListing(context.forScope("reader-pictures").state)
+      : undefined;
   let failure: { error: unknown } | undefined;
   try {
     await exportSync(context, {

@@ -231,7 +231,6 @@ function context(propagatePurge = false) {
       readwise_reader_propagate_purge: String(propagatePurge),
       readwise_reader: true,
       readwise_reader_include_feed: false,
-      readwise_reader_pictures: "addresses",
       readwise_reader_inbound_only: false,
     },
     signal: new AbortController().signal,
@@ -326,13 +325,12 @@ function context(propagatePurge = false) {
     },
   };
 }
-it("sends only supported changed fields, including explicit note and tag clears, and reads back", async () => {
+it("sends only supported changed fields, including an explicit note clear, and reads back", async () => {
   const c = context();
   await preflight({ purges: [] }, c.value);
   await onChange(
     change("updated", {
       notes: undefined,
-      tags: [],
       description: "Summary",
       url: "https://elsewhere.example",
     }),
@@ -342,11 +340,160 @@ it("sends only supported changed fields, including explicit note and tag clears,
     {
       method: "PATCH",
       path: "/api/v3/update/doc/",
-      body: { notes: "", tags: [], summary: "Summary" },
+      body: { notes: "", summary: "Summary" },
     },
   ]);
   expect(c.intent()?.acknowledged).toBe(true);
   expect(c.answer()?.properties["description"]).toBe("Summary");
+});
+function tagged(
+  tags: { added: string[]; removed: string[] },
+  favorite?: boolean,
+  type = "readwise.source",
+  id = "doc",
+): Change {
+  const base = change(
+    "updated",
+    {
+      reader_id: id,
+      canonical_key: readerIdentity(
+        "primary",
+        type === "readwise.highlight" ? "highlight" : "document",
+        id,
+      ),
+    },
+    type,
+  );
+  return {
+    ...base,
+    changed: new Set<string>(),
+    tags,
+    ...(favorite === undefined ? {} : { favorite }),
+  };
+}
+it("changes Reader's tags one tag at a time, keeping a tag only Reader holds", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, tags: { old: {}, "reader-only": {} } });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  await onChange(tagged({ added: ["new"], removed: ["old"] }), c.value);
+  expect(writes).toEqual([
+    {
+      method: "PATCH",
+      path: "/api/v3/update/doc/",
+      body: { tags: ["reader-only", "new"] },
+    },
+  ]);
+  expect(c.intent()?.acknowledged).toBe(true);
+  expect(c.answer()?.tags).toEqual(["reader-only", "new"]);
+});
+it("sends nothing for a tag change Reader already holds, and still answers", async () => {
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    tagged({ added: ["old"], removed: ["missing"] }),
+    c.value,
+  );
+  expect(writes).toEqual([]);
+  expect(given?.tags).toEqual(["old"]);
+});
+it("serves a tag change that comes outside a batch with the context it was given, and a field change still waits for a preflight", async () => {
+  const c = context();
+  await onChange(tagged({ added: ["new"], removed: [] }), c.value);
+  expect(writes).toEqual([
+    {
+      method: "PATCH",
+      path: "/api/v3/update/doc/",
+      body: { tags: ["old", "new"] },
+    },
+  ]);
+  const other = context();
+  await expect(
+    onChange(change("updated", { description: "Summary" }), other.value),
+  ).rejects.toThrow("batch preflight");
+});
+/** A thumbnail Marfa takes: a JPEG data URI of canonical base64. */
+const heldThumbnail = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
+const cover = "https://example.com/cover.png";
+
+/** A change of the source that carries the picture and thumbnail it holds. */
+function pictured(base: Change): Change {
+  return {
+    ...base,
+    item: {
+      ...base.item,
+      properties: {
+        ...base.item.properties,
+        image_url: cover,
+        thumbnail: heldThumbnail,
+      },
+    },
+  };
+}
+
+it("keeps the thumbnail a source holds in the answer to a tag change Reader already holds", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: cover });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    pictured(tagged({ added: ["old"], removed: [] })),
+    c.value,
+  );
+  expect(writes).toEqual([]);
+  expect(given?.properties["image_url"]).toBe(cover);
+  expect(given?.properties["thumbnail"]).toBe(heldThumbnail);
+});
+
+it("keeps the thumbnail a source holds in the answer to a change sent to Reader", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: cover });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  await onChange(
+    pictured({
+      ...change("updated", { description: "Summary" }),
+      tags: { added: ["new"], removed: [] },
+    }),
+    c.value,
+  );
+  expect(writes.map((write) => write.method)).toEqual(["PATCH"]);
+  expect(c.answer()?.properties["thumbnail"]).toBe(heldThumbnail);
+});
+
+it("leaves the thumbnail out of the answer once Reader's picture is another one", async () => {
+  const doc = rows.get("doc");
+  if (doc === undefined) throw new Error("fixture document missing");
+  rows.set("doc", { ...doc, image_url: "https://example.com/other.png" });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    pictured(tagged({ added: ["old"], removed: [] })),
+    c.value,
+  );
+  expect(given?.properties["thumbnail"]).toBeUndefined();
+});
+
+it("says Reader holds the other favorite, since Reader has none", async () => {
+  rows.set("highlight", {
+    id: "highlight",
+    category: "highlight",
+    parent_id: "doc",
+    content: "Passage",
+    notes: "",
+    tags: {},
+  });
+  const c = context();
+  await preflight({ purges: [] }, c.value);
+  const given = await onChange(
+    tagged({ added: [], removed: [] }, true, "readwise.highlight", "highlight"),
+    c.value,
+  );
+  expect(writes).toEqual([]);
+  expect(given?.favorite).toBe(false);
 });
 it.each([{ readwise_reader: false }, { readwise_reader_inbound_only: true }])(
   "keeps a write unsent and unacknowledged while Reader may not be written (%o)",
@@ -623,7 +770,7 @@ it("leaves highlight text and local trash unchanged at the vendor", async () => 
     ),
     c.value,
   );
-  expect(writes[0]?.body).toEqual({ notes: "", tags: [] });
+  expect(writes[0]?.body).toEqual({ notes: "" });
   expect(rows.get("highlight")?.content).toBe("Original");
 });
 it("does not recreate a known URL document deleted during create recovery", async () => {
@@ -822,7 +969,6 @@ it.each([
   ["author", "author", "Intended author", "Newer author"],
   ["description", "summary", "Intended summary", "Newer summary"],
   ["notes", "notes", "Intended note", "Newer note"],
-  ["tags", "tags", ["intended"], { newer: {} }],
   ["reader_location", "location", "later", "archive"],
   ["category", "category", "article", "email"],
   ["language", "language", "en", "fr"],

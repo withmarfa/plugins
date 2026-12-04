@@ -31,6 +31,7 @@ import {
   sourceType,
   highlightType,
   readerFileType,
+  readerPictureType,
   readerMutableSourceFields,
   readerMutableHighlightFields,
   type ContentJob,
@@ -252,6 +253,7 @@ export async function sync(
     sourceType,
     highlightType,
     readerFileType,
+    readerPictureType,
     readerMutableSourceFields,
     readerMutableHighlightFields,
     [...context.written("readwise.source")].sort(),
@@ -296,7 +298,8 @@ export async function sync(
       context.signal,
       { waitUntil: (until) => context.waitUntil(until) },
     );
-  const setting = config.pictures;
+  // Pictures are a kind of their own, which ships off.
+  const pictures = context.written(readerPictureType.id).length > 0;
   const content: ContentWork = options.content ?? {
     enqueue: enqueueContent,
     drain: (ctx, client, state) =>
@@ -304,9 +307,7 @@ export async function sync(
         now,
         exportClient,
         maxBytes: config.contentMaxBytes,
-        ...(setting !== "addresses" && {
-          pictures: pictureListing(pictureScope.state, setting),
-        }),
+        ...(pictures && { pictures: pictureListing(pictureScope.state) }),
       }),
   };
   const cached = new Map<string, ReaderDocument | undefined>();
@@ -595,8 +596,7 @@ export async function sync(
         );
         return false;
       }
-      if (setting !== "addresses")
-        await admitPictures(pictureScope.state, jobs, context.log);
+      if (pictures) await admitPictures(pictureScope.state, jobs, context.log);
     }
     for (const { type, entry } of entries) {
       await scope.upsert(type, [entry]);
@@ -905,9 +905,8 @@ export async function sync(
     await list();
     // Picture work has its own queue and limits, after the listing and
     // content work.
-    if (setting !== "addresses")
+    if (pictures)
       await drainPictures(context, reader, pictureScope.state, {
-        setting,
         account: config.account,
         contentState: queueScope.state,
         now,

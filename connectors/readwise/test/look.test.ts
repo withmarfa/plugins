@@ -23,7 +23,12 @@ let tokens = 0;
 beforeEach(async () => {
   token = `reader-fixture-token-${String(++tokens)}`;
   server = await new ScriptedServer("readwise", {
-    types: ["readwise.source", "readwise.highlight", "readwise.file"],
+    types: [
+      "readwise.source",
+      "readwise.highlight",
+      "readwise.file",
+      "readwise.picture",
+    ],
     edges: ["excerpt-of", "references", "attached-to"],
   }).start();
   harness = new Harness(server);
@@ -161,15 +166,20 @@ it("sends a Reader highlight's note and tags within a look", async () => {
     before = progress();
     server.edit(server.row("primary:highlight:11").id, {
       note: "Marfa note",
-      tags: ["marfa"],
     });
+    server.setTags(server.row("primary:highlight:11").id, ["marfa"]);
   });
 
   expect(vendor.writes).toEqual([
     {
       method: "PATCH",
       path: "/v3/update/hi-1/",
-      body: { notes: "Marfa note", tags: ["marfa"] },
+      body: { notes: "Marfa note" },
+    },
+    {
+      method: "PATCH",
+      path: "/v3/update/hi-1/",
+      body: { tags: ["marfa"] },
     },
   ]);
   expect(progress()).toBe(before);

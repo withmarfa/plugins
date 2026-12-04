@@ -136,6 +136,12 @@ function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
       async upsert(type: string, entries: readonly Entry[]) {
         for (const value of entries) {
           const prior = rows.get(value.source_id);
+          // Marfa keeps one row for a key in each type, so a write under
+          // another type than the row's own would make a second row.
+          if (prior !== undefined && prior.type !== type)
+            throw new Error(
+              `a second row ${value.source_id} was made as ${type}, held as ${prior.type}`,
+            );
           writes.push(value.source_id);
           let blob = prior?.properties["blob_ref"];
           if (value.file && value.file.key !== prior?.properties["file_key"]) {
@@ -181,7 +187,7 @@ function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
     who: keyof typeof agreed,
     jobs: ContentJob[],
     options: {
-      setting?: "save";
+      pictures?: true;
       limits?: ConstructorParameters<typeof PictureBudget>[1];
       land?: boolean;
     } = {},
@@ -189,17 +195,16 @@ function marfa(documents: ReaderDocument[], tier: "feed" | "library" = "feed") {
     const ctx = context(who);
     const state = checkpoint(who);
     if (jobs.length) await enqueueContent(state, jobs);
-    if (options.setting && jobs.length)
+    if (options.pictures && jobs.length)
       await admitPictures(state, jobs, ctx.log);
     await drainContent(ctx, reader, state, {
       now: () => clock,
-      ...(options.setting && {
-        pictures: pictureListing(state, options.setting),
+      ...(options.pictures && {
+        pictures: pictureListing(state),
       }),
     });
-    if (options.setting)
+    if (options.pictures)
       await drainPictures(ctx, reader, state, {
-        setting: options.setting,
         account: "sample",
         contentState: state,
         now: () => clock,
@@ -240,7 +245,7 @@ const thirdParty = doc(
 );
 
 describe("Reader pictures on other websites", () => {
-  it("plans, writes and lists them as before while the setting is unset", async () => {
+  it("plans, writes and lists them as before while the picture kind is off", async () => {
     const m = marfa([thirdParty]);
     await m.run("reader", [job("one")]);
     expect(m.manifests.get(`${key("one")}:content:manifest`)).toEqual([
@@ -271,13 +276,50 @@ describe("Reader pictures on other websites", () => {
     expect(m.states.reader.has("pictures")).toBe(false);
 
     const witness = marfa([thirdParty]);
-    await witness.run("reader", [job("one")], { setting: "save" });
+    await witness.run("reader", [job("one")], { pictures: true });
     expect(witness.fetch).toHaveBeenCalledWith(a, expect.anything());
   });
 
+  it("saves a picture as a readwise.picture row attached to its document, and no file row", async () => {
+    const m = marfa([thirdParty]);
+    await m.run("reader", [job("one")], { pictures: true });
+    const saved = [...m.rows.values()].filter(
+      (row) => row.properties["resource_kind"] === "picture",
+    );
+    expect(saved.map((row) => row.type)).toEqual(["readwise.picture"]);
+    expect(saved[0]?.source_id).toBe(pictureKey("one", a));
+    await m.run("export", [job("one", "r2")]);
+    expect(m.picture("one", a)).toMatchObject({
+      kind: "picture",
+      status: "kept",
+    });
+  });
+
+  it.each([
+    ["off", undefined],
+    ["on", true as const],
+  ])(
+    "still counts a picture an earlier release saved as a readwise.file row, with the picture kind %s",
+    async (_, pictures) => {
+      const m = marfa([thirdParty]);
+      await m.run("reader", [job("one")], { pictures: true });
+      const row = m.rows.get(pictureKey("one", a));
+      if (row === undefined) throw new Error("picture row missing");
+      (row as { type: string }).type = "readwise.file";
+      const before = m.fetch.mock.calls.length;
+      await m.run("reader", [job("one", "r2")], pictures && { pictures });
+      expect(m.fetch.mock.calls).toHaveLength(before);
+      expect(m.picture("one", a)).toMatchObject({
+        kind: "picture",
+        status: "kept",
+      });
+      expect(m.rows.get(pictureKey("one", a))?.type).toBe("readwise.file");
+    },
+  );
+
   it("lists a picture Reader saved as kept when a run with Reader off writes the manifest", async () => {
     const m = marfa([thirdParty]);
-    await m.run("reader", [job("one")], { setting: "save" });
+    await m.run("reader", [job("one")], { pictures: true });
     await m.run("export", [job("one", "r2")]);
     expect(m.picture("one", a)).toMatchObject({
       kind: "picture",
@@ -304,14 +346,14 @@ describe("Reader pictures on other websites", () => {
     );
     for (let round = 0; round < 4; round++) {
       await m.run("reader", round === 0 ? [job("one")] : [], {
-        setting: "save",
+        pictures: true,
       });
       await m.run("export", [job("one")]);
     }
     const manifests = () =>
       m.uploads.filter((one) => one.endsWith(":manifest"));
     const settled = manifests().length;
-    await m.run("reader", [job("one")], { setting: "save" });
+    await m.run("reader", [job("one")], { pictures: true });
     await m.run("export", [job("one")]);
     expect(manifests()).toHaveLength(settled);
     expect(m.fetch.mock.calls.map(([address]) => address)).toEqual([
@@ -341,11 +383,11 @@ describe("Reader pictures on other websites", () => {
 
   it("repairs a saved picture that lacks its link and lists it as kept only once it has one", async () => {
     const m = marfa([thirdParty]);
-    await m.run("reader", [job("one")], { setting: "save", land: false });
-    await m.run("reader", [], { setting: "save" });
+    await m.run("reader", [job("one")], { pictures: true, land: false });
+    await m.run("reader", [], { pictures: true });
     expect(m.picture("one", a)?.status).not.toBe("kept");
     m.tick(day);
-    await m.run("reader", [], { setting: "save" });
+    await m.run("reader", [], { pictures: true });
     expect(m.picture("one", a)?.status).toBe("kept");
     expect(m.fetch).toHaveBeenCalledTimes(1);
   });
@@ -360,7 +402,6 @@ describe("Reader pictures on other websites", () => {
     await admitPictures(state, [job("one")], ctx.log);
     await drainContent(ctx, m.reader, state);
     await drainPictures(ctx, m.reader, state, {
-      setting: "save",
       account: "sample",
       contentState: state,
       fetch: m.fetch,
@@ -383,7 +424,7 @@ describe("Reader pictures on other websites", () => {
       old.map((one) => job(one.id)),
     );
     const limits = { pictures: 2, bytes: 1024, ms: 60_000 };
-    await m.run("reader", [], { setting: "save", limits });
+    await m.run("reader", [], { pictures: true, limits });
     expect(m.fetch).toHaveBeenCalledTimes(2);
     const calls = m.reader.calls;
 
@@ -393,7 +434,7 @@ describe("Reader pictures on other websites", () => {
       source_id: key("e"),
       properties: { account: "sample", canonical_key: key("e") },
     } as Item);
-    await m.run("reader", [job("e")], { setting: "save", limits });
+    await m.run("reader", [job("e")], { pictures: true, limits });
     expect(
       m.rows.get(`${key("e")}:content:manifest`)?.properties["preservation"],
     ).toBe("accounted");
@@ -406,7 +447,7 @@ describe("Reader pictures on other websites", () => {
   it("saves the pictures of a document in the feed as of one in the library", async () => {
     for (const tier of ["feed", "library"] as const) {
       const held = marfa([thirdParty], tier);
-      await held.run("reader", [job("one")], { setting: "save" });
+      await held.run("reader", [job("one")], { pictures: true });
       expect(held.fetch).toHaveBeenCalledTimes(1);
       expect(held.rows.get(pictureKey("one", a))).toBeDefined();
     }
@@ -432,7 +473,7 @@ describe("Reader pictures on other websites", () => {
       (_, at) => `<img src="https://p.test/${String(at)}.png">`,
     ).join("");
     const m = marfa([doc("one", `${many}<img src="http://p.test/plain.png">`)]);
-    await m.run("reader", [job("one")], { setting: "save" });
+    await m.run("reader", [job("one")], { pictures: true });
     expect(m.fetch).toHaveBeenCalledTimes(50);
     expect(m.picture("one", "https://p.test/50.png")).toMatchObject({
       status: "deliberately-unkept",
@@ -448,16 +489,32 @@ describe("Reader pictures on other websites", () => {
     const m = marfa([thirdParty]);
     await m.run("reader", [job("one")]);
     m.reader.failures = 3;
-    await m.run("reader", [], { setting: "save" });
-    await m.run("reader", [], { setting: "save" });
+    await m.run("reader", [], { pictures: true });
+    await m.run("reader", [], { pictures: true });
     expect(m.reader.failures).toBe(2);
     for (let run = 0; run < 3; run++) {
       m.tick(day);
-      await m.run("reader", [], { setting: "save" });
+      await m.run("reader", [], { pictures: true });
     }
     expect(m.reader.failures).toBe(0);
     m.tick(day);
-    await m.run("reader", [], { setting: "save" });
+    await m.run("reader", [], { pictures: true });
+    expect(m.picture("one", a)?.status).toBe("kept");
+  });
+
+  it("repairs an unattached picture an earlier release saved as a readwise.file row under that type, making no second row", async () => {
+    const m = marfa([thirdParty]);
+    await m.run("reader", [job("one")], { pictures: true, land: false });
+    const row = m.rows.get(pictureKey("one", a));
+    if (row === undefined) throw new Error("picture row missing");
+    (row as { type: string }).type = "readwise.file";
+    const before = m.writes.length;
+    m.tick(day);
+    await m.run("reader", [], { pictures: true });
+    expect(m.writes.slice(before)).toContain(pictureKey("one", a));
+    expect(m.rows.get(pictureKey("one", a))?.type).toBe("readwise.file");
+    m.tick(day);
+    await m.run("reader", [], { pictures: true });
     expect(m.picture("one", a)?.status).toBe("kept");
   });
 
@@ -465,10 +522,10 @@ describe("Reader pictures on other websites", () => {
     const m = marfa([thirdParty]);
     const repairs = () =>
       m.writes.filter((one) => one === pictureKey("one", a)).length;
-    await m.run("reader", [job("one")], { setting: "save", land: false });
+    await m.run("reader", [job("one")], { pictures: true, land: false });
     for (let run = 0; run < 10; run++) {
       m.tick(day);
-      await m.run("reader", [], { setting: "save", land: false });
+      await m.run("reader", [], { pictures: true, land: false });
     }
     expect(repairs()).toBe(1 + 5);
     expect(m.conditions).toContain(
@@ -480,12 +537,12 @@ describe("Reader pictures on other websites", () => {
     });
   });
 
-  it("clears unreadable picture progress while the setting is off", async () => {
+  it("clears unreadable picture progress while the picture kind is off", async () => {
     const m = marfa([thirdParty]);
-    m.states.reader.set("pictures", { setting: "save", queue: "garbage" });
+    m.states.reader.set("pictures", { on: true, queue: "garbage" });
     await pausePictures(m.checkpoint("reader"));
     expect(m.states.reader.get("pictures")).toEqual({
-      setting: "addresses",
+      on: false,
       queue: [],
       refused: {},
     });
@@ -494,9 +551,9 @@ describe("Reader pictures on other websites", () => {
   it("starts again from an empty queue when picture progress is unreadable, so the listing goes on", async () => {
     const m = marfa([thirdParty]);
     m.states.reader.set("pictures", "garbage");
-    await m.run("reader", [job("one")], { setting: "save" });
+    await m.run("reader", [job("one")], { pictures: true });
     expect(m.conditions).toContain("readwise:reader-pictures-invalid");
-    await m.run("reader", [], { setting: "save" });
+    await m.run("reader", [], { pictures: true });
     expect(m.picture("one", a)?.status).toBe("kept");
   });
 });

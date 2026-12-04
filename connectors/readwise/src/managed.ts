@@ -63,7 +63,6 @@ export function exportPolicy(
     "highlighted_at",
     "readwise_created_at",
     "readwise_updated_at",
-    "is_favorite",
     "is_discard",
     "external_id",
     "asin",

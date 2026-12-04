@@ -5,6 +5,8 @@ import {
   ConnectorUnderProof,
   registration,
   rowsOf,
+  setTags,
+  tagsOf,
   type Item,
 } from "./connector.js";
 import { enrichmentPollMs, type ProofServer } from "./server.js";
@@ -331,7 +333,9 @@ export async function proveReadwiseWithReader(
       "reader fixture: clearing annotations reaches Reader and uncertain updates reconcile without duplicate writes",
       async () => {
         const highlight = await row("adoption:highlight:11");
-        await patch(highlight, { note: "", tags: [] });
+        await patch(highlight, { note: "" });
+        // Tags are Marfa tags, taken away as a person takes them away.
+        await setTags(admin, highlight.id, []);
         await once(reader);
         assert.equal(vendor.documents.get("hi-1")?.notes, "");
         assert.deepEqual(vendor.documents.get("hi-1")?.tags, {});
@@ -351,6 +355,22 @@ export async function proveReadwiseWithReader(
           document.title,
         );
         return "explicit empty annotation and committed-response-loss recovered by GET, no second write";
+      },
+    );
+    await verify(
+      "reader fixture: a tag added in Marfa reaches Reader for a row Reader manages, and is a Marfa tag only",
+      async () => {
+        const highlight = await row("adoption:highlight:11");
+        await setTags(admin, highlight.id, ["added-in-marfa"]);
+        await once(reader);
+        assert.deepEqual(
+          Object.keys(vendor.documents.get("hi-1")?.tags ?? {}),
+          ["added-in-marfa"],
+        );
+        const held = await row("adoption:highlight:11");
+        assert.deepEqual(await tagsOf(admin, held.id), ["added-in-marfa"]);
+        assert.ok(!("tags" in held.properties));
+        return "the tag is on the Reader highlight and on the Marfa row, and the row has no tags property";
       },
     );
     await verify(

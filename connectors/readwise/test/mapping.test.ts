@@ -92,13 +92,16 @@ describe("Readwise mapping", () => {
     const entry = mapHighlight("one", 42, first(parsed.highlights));
     expect(entry.properties).toMatchObject({
       text: highlight.text,
-      tags: ["Reading", "日本語"],
       locator_type: "time",
       start_location: "23",
       external_id: "reader-highlight",
       readwise_source_id: "42",
     });
     expect(entry.properties["note"]).toBeUndefined();
+    expect(entry.tags).toEqual(["Reading", "日本語"]);
+    expect(entry.favorite).toBe(false);
+    expect(entry.properties).not.toHaveProperty("tags");
+    expect(entry.properties).not.toHaveProperty("is_favorite");
     expect(entry.occurred_at).toBe(highlight.highlighted_at);
     expect(entry.connections).toEqual({
       "excerpt-of": [{ type: "readwise.source", id: "one:source:42" }],

@@ -4,9 +4,12 @@ import type { MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  edit,
   hostMintedKey,
   installedAsKindOf,
   rowsOf,
+  setTags,
+  tagsOf,
   type Item,
 } from "./connector.js";
 
@@ -25,13 +28,15 @@ export async function proveReadwise(
     location: 17,
     location_type: "time_offset",
     color: "yellow",
-    tags: ["reading"],
+    tags: [{ name: "reading" }],
+    is_favorite: true,
   };
   const book = {
     user_book_id: 42,
     title: "A source",
     source: "reader",
     external_id: "reader-document-42",
+    book_tags: [{ name: "to-read" }],
     highlights: [highlight],
   };
   const vendor = createServer((request, response) => {
@@ -165,6 +170,61 @@ export async function proveReadwise(
         if ((await row("proof:highlight:42")).state !== "active")
           throw new Error("Readwise restoration left its highlight archived");
         return "the same highlight is active again";
+      },
+    );
+    await check(
+      "readwise: tags and a favorite land as Marfa tags, are no properties, and follow the export as it changes",
+      async () => {
+        const imported = await row("proof:highlight:42");
+        const source = await row("proof:source:42");
+        const landed = {
+          highlight: (await tagsOf(marfa, imported.id)).join(),
+          source: (await tagsOf(marfa, source.id)).join(),
+        };
+        if (
+          landed.highlight !== "favorite,reading" ||
+          landed.source !== "to-read" ||
+          "tags" in imported.properties ||
+          "is_favorite" in imported.properties ||
+          "tags" in source.properties
+        )
+          throw new Error(
+            `the highlight holds ${landed.highlight}, the source ${landed.source}, and the properties ${JSON.stringify(imported.properties)}`,
+          );
+        highlight.tags = [{ name: "reading" }, { name: "quoted" }];
+        highlight.is_favorite = false;
+        highlight.updated_at = new Date().toISOString();
+        await once();
+        const after = (await tagsOf(marfa, imported.id)).join();
+        if (after !== "quoted,reading")
+          throw new Error(`after the change the highlight holds ${after}`);
+        return `first ${landed.highlight}, then ${after}; the source holds ${landed.source}`;
+      },
+    );
+    await check(
+      "readwise: a row left with the old tags and favorite properties and no Marfa tags has them as Marfa tags and a favorite after the next run, and the properties are cleared",
+      async () => {
+        highlight.tags = [{ name: "reading" }, { name: "quoted" }];
+        highlight.is_favorite = true;
+        highlight.updated_at = new Date().toISOString();
+        const imported = await row("proof:highlight:42");
+        // As the earlier release left the row: its tags and favorite are
+        // properties, and Marfa holds none.
+        await setTags(marfa, imported.id, []);
+        await edit(marfa, await row("proof:highlight:42"), {
+          tags: ["reading", "quoted"],
+          is_favorite: true,
+        });
+        await once();
+        const after = await row("proof:highlight:42");
+        const tags = (await tagsOf(marfa, after.id)).join();
+        if (tags !== "favorite,quoted,reading")
+          throw new Error(`the highlight holds the tags ${tags}`);
+        if ("tags" in after.properties || "is_favorite" in after.properties)
+          throw new Error(
+            `the old properties stand: ${JSON.stringify(after.properties)}`,
+          );
+        return `the highlight holds ${tags}, with no tags or is_favorite property`;
       },
     );
     await check(

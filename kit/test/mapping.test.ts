@@ -233,6 +233,27 @@ describe("a kind turned off", () => {
   });
 });
 
+describe("a kind the connector ships turned off", () => {
+  it("reads nothing and writes nothing until the owner turns it on, and goes back to off when the owner's choice is cleared", async () => {
+    const held = vendor([one, two]);
+    held.tagKind = { enabled: false };
+    expect(await quiet(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rows).toHaveLength(0);
+    expect(harness.server.requestsTo("POST", "/items/bulk")).toHaveLength(0);
+
+    harness.server.mapping.version = 2;
+    harness.server.mapping.kinds["entry"] = { enabled: true };
+    expect(await quiet(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rows).toHaveLength(2);
+
+    held.entries = [{ ...one, properties: { ...one.properties, title: "1" } }];
+    harness.server.mapping.version = 3;
+    delete harness.server.mapping.kinds["entry"];
+    expect(await quiet(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["title"]).toBe("One");
+  });
+});
+
 describe("a rewrite the owner asks for", () => {
   it("moves the kind's rows to its target and is cleared by number, and one left unfinished is not cleared", async () => {
     const held = vendor([one, two]);

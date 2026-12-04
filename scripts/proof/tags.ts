@@ -11,6 +11,8 @@ import {
   item,
   registration,
   rowsOf,
+  setTags,
+  tagsOf,
 } from "./connector.js";
 import { connectorKey } from "./host.js";
 import { installerKeyAt } from "./install.js";
@@ -23,26 +25,6 @@ interface Carried {
   changed: string[];
   tags?: { added: string[]; removed: string[] };
   favorite?: boolean;
-}
-
-async function tagsOf(marfa: MarfaClient, id: string): Promise<string[]> {
-  const { data, error } = await marfa.GET("/items/{id}", {
-    params: { path: { id } },
-  });
-  assert.ok(data, JSON.stringify(error));
-  return [...data.metadata.tags].sort();
-}
-
-async function setTags(
-  marfa: MarfaClient,
-  id: string,
-  tags: string[],
-): Promise<void> {
-  const { error, response } = await marfa.PUT("/items/{id}/tags", {
-    params: { path: { id } },
-    body: { tags },
-  });
-  assert.ok(response.ok, JSON.stringify(error));
 }
 
 const sorted = (tags: readonly string[]): string[] => [...tags].sort();

@@ -24,7 +24,7 @@
     "labels": {
       "type": "array",
       "items_type": "string",
-      "description": "The task's Todoist labels, by name."
+      "description": "No longer written: the task's Todoist labels are its Marfa tags."
     },
     "child_order": {
       "type": "integer",

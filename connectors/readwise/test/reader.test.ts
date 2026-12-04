@@ -33,9 +33,10 @@ describe("shared Reader mapping", () => {
       category: "podcast",
       reader_location: "unknown",
       reader_reading_progress: 0.3,
-      tags: ["日本語"],
       notes: "",
     });
+    expect(mapped.entry.properties).not.toHaveProperty("tags");
+    expect(mapped.entry.tags).toEqual(["日本語"]);
     expect(mapped.entry.properties["readwise_id"]).toBeUndefined();
     expect(highlightType.fields["readwise_id"]?.required).not.toBe(true);
   });

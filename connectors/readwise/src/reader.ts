@@ -209,14 +209,13 @@ export const readerMutableSourceFields = [
   "author",
   "description",
   "notes",
-  "tags",
   "reader_location",
   "category",
   "language",
   "published_at",
   "image_url",
 ] as const;
-export const readerMutableHighlightFields = ["note", "tags"] as const;
+export const readerMutableHighlightFields = ["note"] as const;
 export function isReaderManaged(
   type: string,
   value: Readonly<Record<string, unknown>>,
@@ -296,6 +295,7 @@ function mapped(
           "description",
           "notes",
           "tags",
+          "is_favorite",
           "url",
           "image_url",
           "category",
@@ -315,7 +315,6 @@ function mapped(
     reader_managed: true,
     reader_parent_id: row.parent_id,
     category: row.category,
-    tags: Object.keys(row.tags ?? {}),
     reader_metadata: Object.fromEntries(
       Object.entries({
         title: row.title,
@@ -342,6 +341,8 @@ function mapped(
     textFiles: [],
     conditions: [],
   };
+  // Reader's tags are the row's tags.
+  result.entry.tags = Object.keys(row.tags ?? {});
   if (kind === "document")
     Object.assign(values, {
       title: row.title?.trim() ? row.title : `Reader document ${row.id}`,

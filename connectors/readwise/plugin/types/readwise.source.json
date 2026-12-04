@@ -20,7 +20,7 @@
     "tags": {
       "type": "array",
       "items_type": "string",
-      "description": "Trimmed, distinct Readwise tag names, preserving case and Unicode."
+      "description": "No longer written: the connector clears it. Readwise tags are the row's Marfa tags."
     },
     "readable_title": {
       "type": "string",

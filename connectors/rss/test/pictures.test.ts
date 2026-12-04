@@ -151,6 +151,10 @@ describe("the pictures an entry points to", () => {
       types: ["rss.entry", "rss.picture"],
       edges: ["attached-to"],
     }).start();
+    // The picture kind ships off, so the owner turns it on; the test of the
+    // kind off takes the choice back.
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["picture"] = { enabled: true };
     feeds = createHttp((req, res) => {
       const path = new URL(req.url ?? "/", "http://feeds.test").pathname;
       const items = documents[path];
@@ -177,10 +181,7 @@ describe("the pictures an entry points to", () => {
     await new Promise((done) => feeds.close(done));
   });
 
-  function environment(
-    setting: string | null,
-    paths: string[],
-  ): Record<string, unknown> {
+  function environment(paths: string[]): Record<string, unknown> {
     return {
       PATH: process.env["PATH"],
       MARFA_API_URL: marfa.url,
@@ -190,17 +191,15 @@ describe("the pictures an entry points to", () => {
         .join("\n"),
       rss_private_hosts: "localhost",
       NODE_EXTRA_CA_CERTS: certificate,
-      ...(setting !== null && { rss_pictures: setting }),
     };
   }
 
   async function once(
-    setting: string | null = "save",
     paths = ["/one.json"],
   ): Promise<{ code: number | null; output: string }> {
     try {
       const { stderr } = await run("node", [built, "--once"], {
-        env: marfa.processEnv(environment(setting, paths)),
+        env: marfa.processEnv(environment(paths)),
         timeout: 60_000,
         maxBuffer: 16 * 1024 * 1024,
       });
@@ -236,42 +235,42 @@ describe("the pictures an entry points to", () => {
       over?: number;
     };
 
-  it("saves nothing and fetches nothing while the setting is addresses", async () => {
+  it("saves nothing and fetches nothing while the picture kind is off, and keeps the entry's text", async () => {
+    delete marfa.mapping.kinds["picture"];
+    marfa.mapping.version = 2;
     pictures["/a.png"] = { body: png(1) };
     documents["/one.json"] = [
       { id: "e1", title: "One", content_html: img(at("/a.png")) },
     ];
-    for (const setting of [null, "addresses"]) {
-      expect((await once(setting)).code).toBe(0);
-    }
-    expect(asked).toEqual([]);
+    expect((await once()).code).toBe(0);
+    // The entry's own thumbnail is the one fetch: the address is refused for
+    // good, since the fixture is not a picture that decodes, so it is not asked
+    // for again.
+    expect(asked).toEqual(["/a.png"]);
     expect(entry("e1").properties).not.toHaveProperty("rss_pictures");
     expect(entry("e1").properties["body"]).toContain(at("/a.png"));
     expect(marfa.rows.filter((row) => row.type === "rss.picture")).toEqual([]);
     expect(marfa.uploads).toBe(0);
+
+    // Turned on, the entries it already holds are looked at.
+    marfa.mapping.kinds["picture"] = { enabled: true };
+    marfa.mapping.version = 3;
+    asked = [];
+    expect((await once()).code).toBe(0);
+    expect(asked).toEqual(["/a.png"]);
+    expect(filesOf("e1")).toHaveLength(1);
   });
 
-  it("takes the key its host mints, which writes the picture type whatever the setting, and refuses one that cannot", async () => {
+  it("takes the key its host mints, which writes the picture type whether or not the kind is on, and refuses one that cannot", async () => {
     documents["/one.json"] = [{ id: "e1", title: "One" }];
-    expect((await once("addresses")).code).toBe(0);
+    expect((await once()).code).toBe(0);
 
-    // A key for the entry type alone, whatever the setting.
+    // A key for the entry type alone.
     await marfa.stop();
     marfa = await new ScriptedServer("rss", { types: ["rss.entry"] }).start();
-    for (const setting of ["addresses", "save"]) {
-      const narrow = await once(setting);
-      expect(narrow.code).toBe(3);
-      expect(narrow.output).toContain("rss.picture");
-    }
-    expect(marfa.rows).toEqual([]);
-  });
-
-  it("refuses a setting it does not know, before any feed is read", async () => {
-    const result = await once("everything");
-    expect(result.code).toBe(4);
-    expect(result.output).toContain(
-      "Pictures (rss_pictures) is not one of its choices",
-    );
+    const narrow = await once();
+    expect(narrow.code).toBe(3);
+    expect(narrow.output).toContain("rss.picture");
     expect(marfa.rows).toEqual([]);
   });
 
@@ -429,6 +428,9 @@ describe("the pictures an entry points to", () => {
     expect(manifest("e1").not_kept).toEqual({
       [at("/flaky.png")]: "fetch_failed",
     });
+    // Neither the picture nor its entry's thumbnail is asked for again at
+    // once: a failed thumbnail waits a while, so that entries that keep
+    // failing do not hold back the rest.
     asked = [];
     expect((await once()).code).toBe(0);
     expect(asked).toEqual([]);
@@ -476,7 +478,8 @@ describe("the pictures an entry points to", () => {
     }));
     const result = await once();
     expect(result.code).toBe(0);
-    expect(asked).toHaveLength(maxPicturesPerRun);
+    // Each entry's first picture is asked for once more, for its thumbnail.
+    expect(asked).toHaveLength(maxPicturesPerRun + entries);
     const saved = marfa.rows.filter((row) => row.type === "rss.picture");
     expect(saved).toHaveLength(maxPicturesPerRun);
     const pending = Array.from(
@@ -695,7 +698,7 @@ describe("the pictures an entry points to", () => {
       },
     ];
     const child = spawn("node", [built, "--once"], {
-      env: marfa.processEnv(environment("save", ["/one.json"])),
+      env: marfa.processEnv(environment(["/one.json"])),
       stdio: "ignore",
     });
     const exited = new Promise<void>((done) =>
@@ -719,7 +722,9 @@ describe("the pictures an entry points to", () => {
     pictures["/b.png"] = { body: png(2) };
     asked = [];
     expect((await once()).code).toBe(0);
-    expect(asked).toEqual(["/b.png"]);
+    // The stopped run kept no mark of the entry's thumbnail, so it is asked
+    // for again before the picture.
+    expect(asked).toEqual(["/a.png", "/b.png"]);
     expect(rows()).toHaveLength(2);
     expect(filesOf("e1")).toHaveLength(2);
     expect(manifest("e1").saved).toHaveLength(2);
@@ -763,6 +768,8 @@ describe("the pictures an entry points to", () => {
       [at("/slow.png")]: "bad_status",
     });
 
+    // The entry's thumbnail waits for the host to relent: nothing is asked
+    // for in the next run.
     asked = [];
     expect((await once()).code).toBe(0);
     expect(asked).toEqual([]);
@@ -862,15 +869,15 @@ describe("the pictures an entry points to", () => {
     );
     asked = [];
     const refused = await once();
-    // The feeds are not failed, the new entry is written, and nothing is
-    // fetched or changed for the pictures.
+    // The feeds are not failed, the new entry is written, and no picture is
+    // fetched or changed; the new entry's thumbnail is the one ask.
     expect(refused.code).toBe(0);
     expect(refused.output).toContain(
       "the pictures could not be saved this run",
     );
     expect(refused.output).toContain("rate_limited");
     expect(entry("e2")).toBeDefined();
-    expect(asked).toEqual([]);
+    expect(asked).toEqual(["/b.png"]);
     expect(filesOf("e1")).toHaveLength(1);
     expect(
       marfa.rows
@@ -879,6 +886,7 @@ describe("the pictures an entry points to", () => {
     ).toEqual(versions);
 
     marfa.stopRefusing();
+    asked = [];
     expect((await once()).code).toBe(0);
     expect(asked).toEqual(["/b.png"]);
     expect(filesOf("e1")).toHaveLength(1);
@@ -920,7 +928,7 @@ describe("the pictures an entry points to", () => {
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
     const other = `http://127.0.0.1:${String(port)}/two.json`;
-    expect((await once("save", ["/one.json", other])).code).toBe(0);
+    expect((await once(["/one.json", other])).code).toBe(0);
 
     expect(filesOf("e1")).toHaveLength(1);
     expect(manifest("e1").saved).toEqual([at("/a.png")]);
@@ -928,7 +936,9 @@ describe("the pictures an entry points to", () => {
     expect(manifest("e2").not_kept).toEqual({
       [at("/b.png")]: "private_address",
     });
-    expect(asked).toEqual(["/a.png"]);
+    // The first feed's thumbnail and picture; the second feed's host is not
+    // one it may fetch from, so nothing of it is asked for.
+    expect(asked).toEqual(["/a.png", "/a.png"]);
   });
 });
 
@@ -1107,7 +1117,6 @@ describe("the time a pass over pictures may take", () => {
       },
     };
     const done = await savePictures(context as never, {
-      setting: "save",
       privateHosts: new Set(),
       now: () => clock,
       fetch: () => {

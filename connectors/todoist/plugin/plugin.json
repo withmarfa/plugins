@@ -9,7 +9,14 @@
     "source": "todoist",
     "source_name": "Todoist",
     "source_mark": "simple-icons:todoist",
-    "kinds": [{ "name": "task", "type": "todoist.task", "direction": "both" }],
+    "kinds": [
+      {
+        "name": "task",
+        "type": "todoist.task",
+        "direction": "both",
+        "tags": true
+      }
+    ],
     "settings": [
       {
         "name": "todoist_api_token",

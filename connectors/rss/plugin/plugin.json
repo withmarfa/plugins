@@ -11,7 +11,12 @@
     "source_mark": "simple-icons:rss",
     "kinds": [
       { "name": "entry", "type": "rss.entry", "direction": "in" },
-      { "name": "picture", "type": "rss.picture", "direction": "in" }
+      {
+        "name": "picture",
+        "type": "rss.picture",
+        "direction": "in",
+        "default_mapping": { "enabled": false }
+      }
     ],
     "edge_types": ["attached-to"],
     "settings": [
@@ -27,14 +32,6 @@
         "label": "Private hosts",
         "kind": "text",
         "required": false
-      },
-      {
-        "name": "rss_pictures",
-        "label": "Pictures",
-        "kind": "choice",
-        "default": "addresses",
-        "required": false,
-        "choices": ["addresses", "save"]
       }
     ],
     "runs": { "on": "host" }

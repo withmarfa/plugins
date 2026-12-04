@@ -4048,6 +4048,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const vendor = vendorTagsOf(entry, choice);
         due.set(id, {
           spec,
+          entry,
           ...(vendor !== undefined && { vendor }),
           quiet: !marfaChanged(id, spec),
         });
@@ -4095,9 +4096,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           throw new Stopped();
       },
       spec: (type) => specs.get(type),
-      owns: (spec, item) => forRow(spec, item).owned !== false,
-      carries: (spec, item) =>
-        connector.onChange === undefined || !forRow(spec, item).twoWay
+      owns: (spec, item, entry) => forRow(spec, item, entry).owned !== false,
+      carries: (spec, item, entry) =>
+        connector.onChange === undefined || !forRow(spec, item, entry).twoWay
           ? "never"
           : outbound.has(item.id)
             ? "later"

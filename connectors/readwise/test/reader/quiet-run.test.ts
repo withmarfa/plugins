@@ -12,7 +12,12 @@ quietRun({
   sizes: [20, 420],
   async hold(size) {
     const marfa = await new ScriptedServer("readwise", {
-      types: ["readwise.source", "readwise.highlight", "readwise.file"],
+      types: [
+        "readwise.source",
+        "readwise.highlight",
+        "readwise.file",
+        "readwise.picture",
+      ],
       edges: ["excerpt-of", "references", "attached-to"],
     }).start();
     const vendor = await readwiseVendor({ incremental: true });

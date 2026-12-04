@@ -18,6 +18,10 @@
       "type": "string",
       "required": true,
       "description": "A hash of what identifies the feed in the connector's configuration, its name there or else its address, the same for every entry of one feed, which names the feed where its address may not go."
+    },
+    "rss_pictures": {
+      "type": "object",
+      "description": "What became of each picture address in the entry's text and image: those saved, those left for the next run, and those not kept with a reason, beside a hash of the text they were read from. The connector sets it; the addresses are not secrets, and signed ones should not be in a feed."
     }
   },
   "display_hints": {

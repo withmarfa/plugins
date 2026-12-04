@@ -250,6 +250,26 @@ it("keeps the tags in a field where the owner maps them to one, and removes no M
   expect(held.entry.tags.sort()).toEqual(["a", "b", "mine"]);
 });
 
+it("reads a row's policy with the entry the vendor sent, so tags land where the policy owns a row only while it is written", async () => {
+  const held = bookmarks(["a"]);
+  // Owned while an entry is written, as a connector that mirrors some rows.
+  held.policy = (_item, entry) => (entry === undefined ? { owned: false } : {});
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  expect(tagsOf(row.id)).toEqual(["a"]);
+
+  held.entry.tags = ["a", "b"];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagsOf(row.id)).toEqual(["a", "b"]);
+
+  // The policy owns nothing without an entry, so a change made in Marfa
+  // with no entry of the vendor's in that run waits.
+  harness.server.setTags(row.id, ["a", "b", "mine"]);
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held)).toEqual([]);
+});
+
 it("reads in full when the choice changes, through written", async () => {
   const held = bookmarks();
   const seen: string[][] = [];

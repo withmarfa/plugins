@@ -854,7 +854,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
     return {
       kind,
-      enabled: entry?.enabled ?? true,
+      enabled: entry?.enabled ?? kind.enabled ?? true,
       target: entry?.target_type ?? kind.type.id,
     };
   });
@@ -888,7 +888,10 @@ export async function planKinds<E extends SettingsDeclaration>(
     if (!enabled) {
       plans.set(own, {
         ...base,
-        off: `the owner turned the kind ${label} off, so it brings nothing`,
+        off:
+          mapping.kinds[kind.name ?? ""]?.enabled === false
+            ? `the owner turned the kind ${label} off, so it brings nothing`
+            : `the kind ${label} ships off until the owner turns it on, so it brings nothing`,
       });
       continue;
     }

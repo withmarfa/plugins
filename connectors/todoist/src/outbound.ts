@@ -73,8 +73,6 @@ export interface TaskArgs {
   description: string;
   priority: number;
   due: Due | null;
-  // Absent where the row holds none, which `differing` reads as no labels.
-  labels?: string[];
   // Absent where the row holds none; null in a diff where the row ended it.
   // Todoist takes it as the due's text, never as a field of its own.
   recurrence_text?: string | null;
@@ -99,11 +97,6 @@ export function argsOf(item: Item, timeZone: string): TaskArgs {
     description: typeof p["description"] === "string" ? p["description"] : "",
     priority: priorityFor(p["priority"]),
     due: dueFor(p["due_at"], p["precision"], timeZone),
-    ...(Array.isArray(p["labels"]) && {
-      labels: p["labels"].filter(
-        (label): label is string => typeof label === "string",
-      ),
-    }),
     ...(typeof p["recurrence_text"] === "string" &&
       p["recurrence_text"] !== "" && { recurrence_text: p["recurrence_text"] }),
   };
@@ -114,7 +107,6 @@ export function argsOf(item: Item, timeZone: string): TaskArgs {
 // write, so a row that did not change one never sends it, and the task keeps
 // what Todoist holds.
 const whenChanged = {
-  labels: "labels",
   recurrence_text: "recurrence_text",
 } as const satisfies Partial<Record<keyof TaskArgs, string>>;
 
@@ -127,11 +119,6 @@ export function onlyChanged(
     if (!changed.has(field)) Reflect.deleteProperty(out, arg);
   }
   return out;
-}
-
-function sameSet(a: readonly string[], b: readonly string[]): boolean {
-  const held = new Set(b);
-  return new Set(a).size === held.size && a.every((item) => held.has(item));
 }
 
 export function differing(
@@ -148,8 +135,6 @@ export function differing(
   const have = dueOf(task.due, timeZone);
   const want = dueOf(wanted.due, timeZone);
   if (JSON.stringify(have) !== JSON.stringify(want)) out.due = wanted.due;
-  const labels = wanted.labels ?? [];
-  if (!sameSet(labels, task.labels ?? [])) out.labels = labels;
   if (wanted.recurrence_text !== recurrenceTextOf(task.due)) {
     out.recurrence_text = wanted.recurrence_text ?? null;
   }
@@ -402,9 +387,15 @@ async function carried(
   const lang = langFor(context, todoist);
   let taskId = linkOf(item);
 
+  if (change.tags !== undefined) {
+    if (taskId !== undefined)
+      await tagged(item, kind, change.tags, taskId, todoist);
+    return;
+  }
+
   if (kind === "archived" && change.changed.size === 0) return;
 
-  // A task made in this run has its labels, project, section and recurrence
+  // A task made in this run has its project, section and recurrence
   // from the create, or the Inbox where its project was gone, which a move
   // would undo. One a run made, linked and left unfinished comes with every
   // field changed, so only what differs from the task is sent, and a project
@@ -462,6 +453,50 @@ async function carried(
   );
 }
 
+/**
+ * Applies the tags added and removed in Marfa to the labels the task holds
+ * now, one at a time, so a label a person gave the task in Todoist since is
+ * kept. Nothing is sent where the task already holds the result.
+ */
+async function tagged(
+  item: Item,
+  kind: Change["kind"],
+  tags: NonNullable<Change["tags"]>,
+  taskId: string,
+  todoist: Door,
+): Promise<void> {
+  const task = await held(taskId, kind, todoist);
+  if (task === undefined) return;
+  const have = task.labels ?? [];
+  const removed = new Set(tags.removed);
+  const labels = [
+    ...have.filter((label) => !removed.has(label)),
+    ...tags.added.filter(
+      (label) => !have.includes(label) && !removed.has(label),
+    ),
+  ];
+  if (
+    labels.length === have.length &&
+    labels.every((label) => have.includes(label))
+  )
+    return;
+  // The task's own moment is in the id, since a tag write moves no version of
+  // the row: a label added, removed and added again is three commands.
+  const answer = await todoist.one(
+    "item_update",
+    uuidFor(
+      item.id,
+      "item_update:labels",
+      task.updated_at ?? "",
+      have.join("\n"),
+      labels.join("\n"),
+    ),
+    { id: taskId, labels },
+  );
+  if (answer !== "ok")
+    throw notTaken(answer, `changing the labels of task ${taskId}`);
+}
+
 async function remade(
   change: Change,
   context: WatchContext<OutboundSettings>,
@@ -499,6 +534,7 @@ async function remade(
     context,
     change.refused,
     taskId,
+    change.tags?.added,
   );
   const task = await held(made, change.kind, todoist);
   if (task === undefined) return true;
@@ -743,6 +779,7 @@ async function add(
   context: WatchContext<OutboundSettings>,
   refused: string | undefined,
   replacing?: string,
+  labels?: readonly string[],
 ): Promise<string> {
   // `again` makes a restore a new create, not the first create's answer
   // again, and a create after a refused one a new command, since the refused
@@ -773,7 +810,13 @@ async function add(
       type: "item_add",
       uuid,
       temp_id: tempId,
-      args: { ...args, ...where },
+      args: {
+        ...args,
+        ...where,
+        // A task made again has none of the labels it had, so the row's
+        // tags go with the create.
+        ...(labels !== undefined && labels.length > 0 && { labels }),
+      },
     },
   ]);
   let status = answer.sync_status[uuid];
