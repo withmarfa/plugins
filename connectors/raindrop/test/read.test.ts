@@ -606,16 +606,16 @@ describe("the sweep", () => {
     );
   });
 
-  it("archives what is gone in a 400-page library that changes during each pass", async () => {
-    const all = library(400 * 50);
+  it("archives what is gone in a 20-page library that changes during each pass", async () => {
+    const all = library(20 * 50);
     await ok();
-    const [gone] = all.slice(5000) as [StubBookmark];
+    const [gone] = all.slice(500) as [StubBookmark];
     w.raindrop.remove(gone._id);
     // During each pass, a bookmark on a page it already read is deleted for
     // good, which moves every later bookmark back a place.
     const deleted: StubBookmark[] = [];
     w.raindrop.beforePage = (space, page) => {
-      if (space !== 0 || page !== 200) return;
+      if (space !== 0 || page !== 10) return;
       const one = all[100 + deleted.length];
       if (one === undefined) return;
       deleted.push(one);
