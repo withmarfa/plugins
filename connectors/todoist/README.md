@@ -18,6 +18,8 @@ A task you make in Marfa is sent to Todoist as a command with a `uuid` and a `te
 
 While a create has no answer, the connector does not read Todoist in full, because a task made by the lost command cannot yet be told from one made in Todoist. The run reports the condition `create-unanswered`, and the next run reads Todoist once the task is linked. A change you make to the row after a failed create reaches Todoist one run later.
 
+The wait ends after 14 days from the first run that waited, since Todoist then forgets the `uuid` and the task the create made can no longer be linked. The connector then reads again, reports `create-unanswered-expired` with the row's ID, and a task that create made may be read as a second row. While Read only is on, a create without an answer is kept and never sent again, and the connector reads nothing until you settle it: the run reports `create-suspended`. Turn Read only off, and the next run links the task and reads.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install todoist`.
