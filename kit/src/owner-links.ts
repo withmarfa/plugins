@@ -34,8 +34,7 @@ export class OwnerLinks {
     }
   }
 
-  // How many links this run gave up to stay within the cap.
-  get given(): number {
+  get givenUp(): number {
     return this.dropped;
   }
 

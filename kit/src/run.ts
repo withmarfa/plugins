@@ -5659,10 +5659,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${String(ownersCopies)} ${ownersCopies === 1 ? "entry is the vendor's copy" : "entries are the vendor's copies"} of the owner's items that Marfa no longer gives this connector, purged or no longer synced, so ${ownersCopies === 1 ? "it is" : "they are"} not written`,
     );
   }
-  if (ownerLinks.given > 0) {
+  if (ownerLinks.givenUp > 0) {
     raised.set(
       "owner-links-given-up",
-      `${String(ownerLinks.given)} of the oldest links of the owner's items were given up, since the state keeps at most ${String(ownerLinksCap)} of each type: the vendor's copies of those items may be written as this connector's rows`,
+      `${String(ownerLinks.givenUp)} of the oldest links of the owner's items were given up, since the state keeps at most ${String(ownerLinksCap)} of each type: the vendor's copies of those items may be written as this connector's rows`,
     );
   }
   const remembered = all.reduce((sum, rows) => sum + rows.remembered, 0);

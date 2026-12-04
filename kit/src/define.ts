@@ -313,6 +313,8 @@ export interface RunContext<E extends SettingsDeclaration> {
    *   included.
    * - `includeUnlinked` adds visible rows from other sources without a link or
    *   natural key.
+   * - The owner's items on a mapped kind's target are listed only where the
+   *   mapping sets `owner_items` and they sync.
    * - `edges` reads each row's outbound edges (`Item.edges`, the first page per
    *   type), in pages of 500 rows.
    */
@@ -389,6 +391,7 @@ export type ChangeKind =
 
 export interface Change {
   readonly kind: ChangeKind;
+  /** Where the owner's items sync, one of them, whose `source` and `source_id` are not the connector's. */
   readonly item: Item;
   /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
