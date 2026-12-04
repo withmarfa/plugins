@@ -430,6 +430,62 @@ describe("a move between collections", () => {
     ]);
     expect(JSON.stringify(problems())).toContain("sits in one collection");
   });
+
+  it("is declined into a collection the account can only view, and put back", async () => {
+    const a = w.raindrop.collection("A");
+    const shared = w.raindrop.collection("Shared", {
+      access: { level: 2, draggable: false },
+    });
+    const one = w.raindrop.bookmark("One", { collection: { $id: a._id } });
+    const two = w.raindrop.bookmark("Two", { collection: { $id: a._id } });
+    await ok();
+    const moved = bookmarkRow(one._id);
+    w.marfa.removeEdge(edgeOf(moved.id, "in-collection"));
+    w.marfa.drawEdge(moved.id, collectionRow(shared._id).id, "in-collection");
+    const added = bookmarkRow(two._id);
+    w.marfa.drawEdge(added.id, collectionRow(shared._id).id, "in-collection");
+    await ok();
+    for (const row of [moved, added]) {
+      expect(problems()[`declined:${row.id}`]).toContain("can only view");
+    }
+    await ok();
+    expect(writes()).toEqual([]);
+    for (const row of [moved, added]) {
+      expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+        collectionRow(a._id).id,
+      ]);
+    }
+  });
+
+  it("is declined out of a collection the account can only view, and put back", async () => {
+    const a = w.raindrop.collection("A");
+    const shared = w.raindrop.collection("Shared", {
+      access: { level: 1, draggable: false },
+    });
+    const one = w.raindrop.bookmark("One", {
+      collection: { $id: shared._id },
+    });
+    const two = w.raindrop.bookmark("Two", {
+      collection: { $id: shared._id },
+    });
+    await ok();
+    const moved = bookmarkRow(one._id);
+    w.marfa.removeEdge(edgeOf(moved.id, "in-collection"));
+    w.marfa.drawEdge(moved.id, collectionRow(a._id).id, "in-collection");
+    const unsorted = bookmarkRow(two._id);
+    w.marfa.removeEdge(edgeOf(unsorted.id, "in-collection"));
+    await ok();
+    for (const row of [moved, unsorted]) {
+      expect(problems()[`declined:${row.id}`]).toContain("can only view");
+    }
+    await ok();
+    expect(writes()).toEqual([]);
+    for (const row of [moved, unsorted]) {
+      expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+        collectionRow(shared._id).id,
+      ]);
+    }
+  });
 });
 
 describe("a trash, purge and restore made in Marfa", () => {
@@ -645,6 +701,46 @@ describe("a collection", () => {
     await ok();
     expect(writes()).toEqual([]);
     expect(collectionRow(theirs._id).properties["title"]).toBe("Theirs");
+  });
+
+  it("Raindrop does not let the account move is declined and put back under its parent", async () => {
+    const top = w.raindrop.collection("Top");
+    const other = w.raindrop.collection("Other");
+    const theirs = w.raindrop.collection("Theirs", {
+      parent: { $id: top._id },
+      access: { level: 3, draggable: false },
+    });
+    await ok();
+    const row = collectionRow(theirs._id);
+    w.marfa.removeEdge(edgeOf(collectionRow(top._id).id, "parent-of"));
+    w.marfa.drawEdge(collectionRow(other._id).id, row.id, "parent-of");
+    await ok();
+    expect(problems()[`declined:${row.id}`]).toContain("move it");
+    await ok();
+    expect(writes()).toEqual([]);
+    expect(
+      w.marfa.edges
+        .filter((one) => one.edge_type === "parent-of" && one.to_id === row.id)
+        .map((one) => one.from_id),
+    ).toEqual([collectionRow(top._id).id]);
+  });
+
+  it("in a collection the account can only view stays trashed in Marfa when its trash is declined", async () => {
+    const shared = w.raindrop.collection("Shared", {
+      access: { level: 1, draggable: false },
+    });
+    const one = w.raindrop.bookmark("One", {
+      collection: { $id: shared._id },
+    });
+    await ok();
+    w.marfa.trash(bookmarkRow(one._id).id);
+    await ok();
+    expect(problems()[`declined:${bookmarkRow(one._id).id}`]).toContain(
+      "can only view",
+    );
+    await ok();
+    expect(writes()).toEqual([]);
+    expect(bookmarkRow(one._id).state).toBe("trashed");
   });
 
   it("trashed in Marfa is deleted with those nested in it, its bookmarks left in Unsorted", async () => {

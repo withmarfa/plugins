@@ -822,8 +822,9 @@ async function bookmarkMaking(
 /**
  * The collection a change puts the bookmark in: the one it is in, less those
  * removed, plus those added. A bookmark sits in one collection, so where that
- * leaves more than one, the first one added is kept, the rest are taken back
- * by the answer, and a condition says so; where it leaves none, Unsorted.
+ * leaves more than one, the first one added wins over the one it was in, the
+ * rest are taken back by the answer, and a condition says so; where it leaves
+ * none, Unsorted.
  */
 function movedTo(
   change: Change,
