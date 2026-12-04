@@ -3719,68 +3719,34 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return parts.join("; ");
   };
-  // Undoes a declined change's connections under a mark kept before the
-  // first write, and keeps the connections waiting while the row's edges
-  // still differ from what was agreed.
+  // Undoes a declined change's connections, one write for each type, and
+  // keeps the connections waiting while the row's edges still differ from
+  // what was agreed, so the next run works out what is left afresh.
   const undoDeclined = async (
     item: Item,
     undo: Undo,
-    message: string,
   ): Promise<{ landed: string[]; waits: string[] }> => {
-    const before = store.get(item.id);
-    if (before === undefined) return { landed: [], waits: [] };
-    store.set(item.id, {
-      ...before,
-      puttingBack: { message, connections: undo },
-      waiting: {
-        ...before.waiting,
-        [connectionsKey]:
-          before.waiting?.[connectionsKey] ?? clock.now().toISOString(),
-      },
-    });
-    await store.flush([item.id], check);
     const edgesNow = async () =>
       (await connections.edgesOf([item.id])).get(item.id)?.edges ?? [];
-    const left = await connections.putBackDeclined(
+    const { landed, waits } = await connections.putBackDeclined(
       item,
       undo,
       await edgesNow(),
     );
-    const after = store.get(item.id) ?? before;
-    const next: Agreement = { ...after };
-    Reflect.deleteProperty(next, "puttingBack");
-    const waits = Object.keys(left);
-    if (waits.length > 0)
-      next.puttingBack = { message, connections: { ...left } };
+    const after = store.get(item.id);
     if (
+      after !== undefined &&
       waits.length === 0 &&
       !(await connections.differ(item, after, await edgesNow()))
     ) {
+      const next: Agreement = { ...after };
       const waiting = { ...after.waiting };
       Reflect.deleteProperty(waiting, connectionsKey);
       Reflect.deleteProperty(next, "waiting");
       if (Object.keys(waiting).length > 0) next.waiting = waiting;
+      store.set(item.id, next);
     }
-    store.set(item.id, next);
-    return {
-      landed: Object.keys(undo).filter((type) => !waits.includes(type)),
-      waits,
-    };
-  };
-  // A put-back a run left partway is finished before any change is worked
-  // out, so a half-undone change is never carried as one a person made.
-  const finishPutBack = async (item: Item): Promise<void> => {
-    const marked = store.get(item.id)?.puttingBack;
-    if (marked === undefined) return;
-    const { landed, waits } = await undoDeclined(
-      item,
-      marked.connections,
-      marked.message,
-    );
-    raised.set(
-      `declined:${item.id}`,
-      declinedMessage(marked.message, [], landed, waits),
-    );
+    return { landed, waits };
   };
   const decline = async (
     kind: Spec,
@@ -3794,12 +3760,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed.length === 0 || item.state === "trashed"
         ? []
         : await rows.putBack(item.id, changed);
-    const message = capBytes(logger.redact(error.message), reasonBytes);
     const undo = moved === undefined ? {} : undoOf(moved);
     const { landed, waits } =
       Object.keys(undo).length === 0
         ? { landed: [], waits: [] }
-        : await undoDeclined(item, undo, message);
+        : await undoDeclined(item, undo);
     raised.set(
       `declined:${item.id}`,
       declinedMessage(error.message, back, landed, waits),
@@ -4280,8 +4245,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (plan.skip === "untold") store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
-    await finishPutBack(current);
-    agreement = store.get(current.id) ?? agreement;
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&

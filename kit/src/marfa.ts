@@ -1086,6 +1086,42 @@ export class Marfa {
     throw refusal(response, error);
   }
 
+  /** Sets the row's edges of one type to `targets` in one write, leaving
+   *  its other edge types, at the version read. */
+  async setEdges(
+    id: string,
+    version: number,
+    edgeType: string,
+    targets: readonly string[],
+  ): Promise<void> {
+    const { error, response } = await this.client.PATCH("/items/{id}", {
+      params: { path: { id } },
+      body: {
+        version,
+        version_match: "exact",
+        edges: { [edgeType]: [...targets] },
+      },
+    });
+    if (response.ok) return;
+    throw refusal(response, error);
+  }
+
+  /** Moves one end of an edge to another row in one write, keeping the
+   *  edge's id, at the edge's version read. */
+  async moveEdge(
+    id: string,
+    version: number,
+    end: "from_id" | "to_id",
+    to: string,
+  ): Promise<void> {
+    const { error, response } = await this.client.PATCH("/edges/{id}", {
+      params: { path: { id } },
+      body: { version, [end]: to },
+    });
+    if (response.ok) return;
+    throw refusal(response, error);
+  }
+
   /** `/items?type=` matches subtypes, so callers filter by exact type. With
    *  `edges`, each row carries its outbound edges (`include=edges`), the
    *  first page of each edge type. */

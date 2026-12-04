@@ -66,13 +66,6 @@ export interface Agreement {
    *  change is carried: its fields were never agreed. */
   made?: string;
   connections?: Record<string, string[]>;
-  /** A declined change's connections being undone, kept before the first
-   *  write, so a run that stops partway is finished before any change is
-   *  worked out, and the vendor's message for the condition. */
-  puttingBack?: {
-    message: string;
-    connections: Record<string, { remove: string[]; redraw: string[] }>;
-  };
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   /** The change the vendor refused, as a mark of what it sent, and why,

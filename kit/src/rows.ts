@@ -1124,9 +1124,6 @@ export class Rows {
       ...(value !== undefined && { link: value }),
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.pending !== undefined && { pending: was.pending }),
-      ...(was?.puttingBack !== undefined && {
-        puttingBack: was.puttingBack,
-      }),
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&
         carriable(agreement.waiting) && { refused: was.refused }),

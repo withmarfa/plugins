@@ -293,6 +293,8 @@ export class ScriptedServer {
   url = "";
   rows: Row[] = [];
   edges: EdgeRow[] = [];
+  /** Each `PATCH /items/{id}` that set edges, by row, as sent. */
+  edgeSets: { id: string; edges: object }[] = [];
   readonly edgeTypes = new Map<string, Record<string, unknown>>([
     [
       "attached-to",
@@ -2303,6 +2305,30 @@ export class ScriptedServer {
       });
       return;
     }
+    if (method === "PATCH" && parts[0] === "edges" && parts[1] !== undefined) {
+      const edge = this.edges.find((candidate) => candidate.id === parts[1]);
+      if (edge === undefined) {
+        refuse(404, "edge_not_found");
+        return;
+      }
+      if (input["version"] !== edge.version) {
+        refuse(409, "version_conflict");
+        return;
+      }
+      try {
+        const moved = this.updateEdge(edge.id, {
+          ...(typeof input["from_id"] === "string" && {
+            from_id: input["from_id"],
+          }),
+          ...(typeof input["to_id"] === "string" && { to_id: input["to_id"] }),
+        });
+        send(200, { edge: moved });
+      } catch (error) {
+        if (!(error instanceof ScriptedRefusal)) throw error;
+        refuse(error.status, error.code);
+      }
+      return;
+    }
     if (method === "DELETE" && parts[0] === "edges" && parts[1] !== undefined) {
       const edge = this.edges.find((candidate) => candidate.id === parts[1]);
       if (edge === undefined) {
@@ -3572,6 +3598,11 @@ export class ScriptedServer {
       refuse(400, "missing_required_field");
       return;
     }
+    const edgeSets = input["edges"];
+    if (typeof edgeSets === "object" && edgeSets !== null) {
+      this.setEdgesOf(row, version, input, edgeSets, send, refuse);
+      return;
+    }
     const properties = (input["properties"] ?? {}) as Record<string, unknown>;
     if (input["retype"] === true && typeof input["type"] === "string") {
       if (this.permission(input["type"]) !== "write") {
@@ -3701,6 +3732,55 @@ export class ScriptedServer {
       item: { ...this.wire(row), edges: this.hydrated(row.id) },
       metadata: this.metadata(row),
       ...(unchanged && { acknowledged: true }),
+    });
+  }
+
+  /** `PATCH /items/{id}` carrying only `edges`: each type named is set to
+   *  the targets listed, keeping an edge to one still listed, and all of it
+   *  lands or none. Edges do not count toward the row's version. */
+  private setEdgesOf(
+    row: Row,
+    version: number,
+    input: Record<string, unknown>,
+    edgeSets: object,
+    send: Send,
+    refuse: Refuse,
+  ): void {
+    this.edgeSets.push({ id: row.id, edges: edgeSets });
+    if (
+      version !== row.version &&
+      (input["version_match"] === "exact" || input["properties"] === undefined)
+    ) {
+      refuse(409, "version_conflict");
+      return;
+    }
+    const edges = [...this.edges];
+    const logged = this.log.length;
+    for (const [type, listed] of Object.entries(edgeSets)) {
+      const wanted = new Set(listed as string[]);
+      for (const edge of this.edges.filter(
+        (edge) =>
+          edge.from_id === row.id &&
+          edge.edge_type === type &&
+          !wanted.has(edge.to_id),
+      ))
+        this.removeEdge(edge.id);
+      for (const target of wanted) {
+        const result = this.upsertEdge(
+          { from_id: row.id, to_id: target, edge_type: type },
+          0,
+        );
+        if (result.outcome === "errored") {
+          this.edges = edges;
+          this.log.length = logged;
+          refuse(400, result.error?.code ?? "unknown");
+          return;
+        }
+      }
+    }
+    send(200, {
+      item: { ...this.wire(row), edges: this.hydrated(row.id) },
+      metadata: this.metadata(row),
     });
   }
 }

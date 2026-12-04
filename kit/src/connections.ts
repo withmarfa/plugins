@@ -155,8 +155,9 @@ export async function readEdges(
  * declared kind and the edge's other end. That end can move only where the
  * other holds one edge of the kind, `one-to-one` or `one-to-many` as
  * declared; and an edge the row it reached has already agreed is a move a
- * run has carried, or a change to the edge's properties. The kit never
- * updates an edge itself.
+ * run has carried, or a change to the edge's properties. The kit moves an
+ * edge only to put back a declined change, and then only its other end, to
+ * the row it had agreed.
  */
 export function mayHaveLeft(
   kinds: Iterable<ConnectionDefinition>,
@@ -647,18 +648,20 @@ export class Connections {
   }
 
   /**
-   * Undoes what a declined change carried, removing each edge it added
-   * before drawing again any it removed, and leaves every other edge as it
-   * stands. Answers what is left undone, by type, where a write was refused
-   * or held.
+   * Undoes what a declined change carried with one write for each
+   * connection type, so a stop leaves the type as it stood or as put back,
+   * never between: the one edge it added is removed, the one it removed is
+   * drawn again, a moved one is moved back, and anything more sets the row's
+   * edges of the type whole. Every other edge stays as it stands. Answers the
+   * types whose write landed and those whose write was refused or held.
    */
   async putBackDeclined(
     item: Item,
     undo: Undo,
     edges: readonly Edge[],
-  ): Promise<Undo> {
-    const left: Record<string, { remove: string[]; redraw: string[] }> = {};
-    const adds: { type: string; target: string }[] = [];
+  ): Promise<{ landed: string[]; waits: string[] }> {
+    const landed: string[] = [];
+    const waits: string[] = [];
     for (const [type, { remove, redraw }] of Object.entries(undo)) {
       const kind = this.kinds.get(type);
       if (kind === undefined) continue;
@@ -667,34 +670,138 @@ export class Connections {
         kind,
         new Set([...remove, ...redraw]),
       );
-      const kept = { remove: [] as string[], redraw: [] as string[] };
-      left[type] = kept;
-      for (const target of remove) {
-        const edge = current.get(target);
-        if (
-          edge !== undefined &&
-          !(await this.disconnect(edge, item, type, target))
-        )
-          kept.remove.push(target);
+      const removing = remove.filter((target) => current.has(target));
+      // A target purged meanwhile is not drawn again; the vendor's next
+      // entry says where the row sits.
+      const absent = redraw.filter((target) => !current.has(target));
+      const gone = await this.absent(absent);
+      const drawing = absent.filter((target) => !gone.has(target));
+      if (removing.length === 0 && drawing.length === 0) continue;
+      const done = await this.undoOnce(
+        item,
+        kind,
+        edges,
+        current,
+        removing,
+        drawing,
+      );
+      (done ? landed : waits).push(type);
+    }
+    return { landed, waits };
+  }
+
+  /** One write that removes `removing` and draws `drawing` on the row's
+   *  edges of the kind, answering whether it landed. */
+  private async undoOnce(
+    item: Item,
+    kind: ConnectionDefinition,
+    edges: readonly Edge[],
+    current: ReadonlyMap<string, string>,
+    removing: readonly string[],
+    drawing: readonly string[],
+  ): Promise<boolean> {
+    const [taken] = removing;
+    const [drawn] = drawing;
+    if (removing.length === 1 && drawing.length === 0 && taken !== undefined) {
+      const edge = current.get(taken);
+      return (
+        edge !== undefined &&
+        (await this.disconnect(edge, item, kind.id, taken))
+      );
+    }
+    if (removing.length === 0 && drawing.length === 1 && drawn !== undefined) {
+      return (
+        (await this.link([{ item, type: kind.id, target: drawn }])).length === 0
+      );
+    }
+    const wire = wireOf(kind.id);
+    // Where the row holds one edge of the kind, its far end moves.
+    const movable =
+      kind.cardinality === "many-to-one" || kind.cardinality === "one-to-one";
+    const moved =
+      removing.length === 1 && drawing.length === 1 && movable
+        ? edges.find((edge) => edge.id === current.get(taken ?? ""))
+        : undefined;
+    if (moved === undefined && wire.inbound) {
+      // Several edges into the row are held by the rows at their other
+      // end, which no one write sets.
+      return false;
+    }
+    if (this.hooks.fenced() || this.signal.aborted) throw new Stopped();
+    const found = this.rowOf(item.id);
+    if (found !== undefined && suspended(found.spec, found.item)) {
+      this.hooks.omitted?.();
+      return false;
+    }
+    const named = [...removing, ...drawing].join(", ");
+    try {
+      if (moved !== undefined && drawn !== undefined) {
+        if ((await this.freshOwned(item.id)) === undefined) return false;
+        await this.marfa.moveEdge(
+          moved.id,
+          moved.version,
+          wire.inbound ? "from_id" : "to_id",
+          drawn,
+        );
+        return true;
       }
-      for (const target of redraw) {
-        if (!current.has(target)) adds.push({ type, target });
+      return await this.setWhole(item, wire.edge, kind.id, removing, drawing);
+    } catch (error) {
+      if (
+        !(error instanceof Refusal) ||
+        error.status === undefined ||
+        causeOf(error) !== "refused"
+      )
+        throw error;
+      this.refused(item, kind.id, named, `${error.code}, ${error.detail}`);
+      return false;
+    }
+  }
+
+  /**
+   * Sets the row's edges of the type whole, from the edges it holds as read
+   * just before the write: those less the ones removed, with the ones drawn.
+   * Each other edge of the type stays, such as one a person drew meanwhile.
+   * The write names the row's version read with them, and is made once more
+   * where a field changed in between.
+   */
+  private async setWhole(
+    item: Item,
+    edgeType: string,
+    type: string,
+    removing: readonly string[],
+    drawing: readonly string[],
+  ): Promise<boolean> {
+    for (let attempt = 0; ; attempt += 1) {
+      const found = await this.freshOwned(item.id);
+      if (found === undefined) return false;
+      const fresh =
+        found.spec.policy === undefined
+          ? await this.marfa.item(item.id)
+          : found.item;
+      if (fresh === undefined || fresh.state === "trashed") return false;
+      const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
+      const targets = new Set(
+        edges
+          .filter((edge) => edge.edge_type === type && edge.from_id === item.id)
+          .map((edge) => edge.to_id)
+          .filter((target) => !removing.includes(target)),
+      );
+      for (const target of drawing) targets.add(target);
+      try {
+        await this.marfa.setEdges(item.id, fresh.version, edgeType, [
+          ...targets,
+        ]);
+        return true;
+      } catch (error) {
+        if (
+          attempt > 0 ||
+          !(error instanceof Refusal) ||
+          error.code !== "version_conflict"
+        )
+          throw error;
       }
     }
-    // A target purged meanwhile is not drawn again; the vendor's next entry
-    // says where the row sits.
-    const gone = await this.absent([...new Set(adds.map((add) => add.target))]);
-    const refused = await this.link(
-      adds
-        .filter((add) => !gone.has(add.target))
-        .map((add) => ({ item, type: add.type, target: add.target })),
-    );
-    for (const one of refused) left[one.type]?.redraw.push(one.target);
-    return Object.fromEntries(
-      Object.entries(left).filter(
-        ([, kept]) => kept.remove.length > 0 || kept.redraw.length > 0,
-      ),
-    );
   }
 
   async changes(
