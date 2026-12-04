@@ -554,6 +554,7 @@ export class GitHubStub {
   }
 
   // A transfer makes a new issue (new id, node and number; old times, author, text and comment copies) and the old node stops resolving: its comments answer 404 and its address 301.
+  // GitHub documents the 301, the `TransferredEvent` and the `issues.transferred` delivery (read 2026-12-04); the copies' new nodes and old times and the lag below are assumed.
   // `lagging` hides the TransferredEvent until `settleTransfers`; `late` also keeps the old issue as it was; `late` with `showing` shows the event while the old issue still answers 200.
   transfer(
     issue: Issue,

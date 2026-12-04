@@ -20,9 +20,9 @@ import {
 import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
 
-// A transfer gives an issue a new node, number and address, and copies its comments with new nodes and the old times.
-// The old address answering 301 to the new issue is the proof; titles are never matched.
-// GitHub shows the new issue before it records the transfer, so a possible mid-transfer issue is not written until known.
+// A transfer gives an issue a new node, number and address and keeps its comments. The old address answering 301 to the new issue is the proof; titles are never matched.
+// GitHub documents both, with the `TransferredEvent` and the `issues.transferred` delivery (docs.github.com "Transferring an issue to another repository", REST "Get an issue", GraphQL schema, read 2026-12-04).
+// Not documented, so assumed and guarded: that the comment copies get new nodes and keep their old times, and that the new issue shows before its `TransferredEvent`, so a possible mid-transfer issue is not written until known.
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
