@@ -1044,6 +1044,75 @@ describe("what a run finds linked to many targets", () => {
   });
 });
 
+describe("connections a declined change carried", () => {
+  it("are put back to what was agreed, a moved one included, and the condition names them", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3), filed(4, 2)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const four = harness.server.row("a:4");
+    const [moved, removed] = harness.server.edges.filter(
+      (candidate) => candidate.to_id === two.id,
+    );
+    if (moved === undefined || removed === undefined) throw new Error("edges");
+    harness.server.updateEdge(moved.id, { to_id: three.id });
+    harness.server.removeEdge(removed.id);
+    harness.server.edit(one.id, { title: "Mine now" });
+    held.declined = new Set([one.id, four.id]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(listOf(1)).toEqual(["a:2"]);
+    expect(listOf(4)).toEqual(["a:2"]);
+    expect(harness.server.byId(one.id).properties["title"]).toBe("Entry 1");
+    const problems = harness.problems();
+    expect(problems[`declined:${one.id}`]).toContain("not the vendor's");
+    expect(problems[`declined:${one.id}`]).toContain("test.in-list");
+    expect(problems[`declined:${four.id}`]).toContain("test.in-list");
+    expect(harness.agreement(one.id)?.["connections"]).toEqual({
+      "test.in-list": [two.id],
+    });
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(listOf(1)).toEqual(["a:2"]);
+  });
+
+  it("are carried again once a person draws them again and the vendor takes them", async () => {
+    const held = listing([filed(1, 2), filed(2), filed(3)]);
+    await harness.twoWay(held);
+    expect(await harness.twoWay(held)).toBe(0);
+    const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const edge = harness.server.edges.find(
+      (candidate) => candidate.to_id === two.id,
+    );
+    if (edge === undefined) throw new Error("no edge");
+    harness.server.updateEdge(edge.id, { to_id: three.id });
+    held.declined = new Set([one.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(listOf(1)).toEqual(["a:2"]);
+
+    held.declined = undefined;
+    held.changes.length = 0;
+    const back = harness.server.edges.find(
+      (candidate) => candidate.from_id === one.id,
+    );
+    harness.server.updateEdge(back?.id ?? "", { to_id: three.id });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes[0]?.connections?.["test.in-list"]?.added.map(
+        (row) => row.id,
+      ),
+    ).toEqual([three.id]);
+    expect(listOf(1)).toEqual(["a:3"]);
+  });
+});
+
 describe("connections the vendor answers after a carry", () => {
   it("are what it holds: one it would not take is taken back in Marfa, and nothing more is carried", async () => {
     const held = connected([entry(1), entry(2), entry(3)]);

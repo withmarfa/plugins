@@ -628,6 +628,46 @@ export class Connections {
     return next;
   }
 
+  /**
+   * Puts back what was agreed for the connection types a declined change
+   * carried, removing every edge before drawing any. Answers the types it
+   * changed, and whether every removal and drawing landed.
+   */
+  async putBackDeclined(
+    item: Item,
+    agreement: Agreement,
+    edges: readonly Edge[],
+    types: readonly string[],
+  ): Promise<{ restored: string[]; settled: boolean }> {
+    const restored: string[] = [];
+    const adds: { type: string; target: string }[] = [];
+    let settled = true;
+    for (const type of types) {
+      const kind = this.kinds.get(type);
+      if (kind === undefined) continue;
+      const agreed = new Set(agreement.connections?.[type] ?? []);
+      const current = await this.own(edges, kind, agreed);
+      const add = [...agreed].filter((target) => !current.has(target));
+      const remove = [...current].filter(([target]) => !agreed.has(target));
+      if (add.length === 0 && remove.length === 0) continue;
+      restored.push(type);
+      for (const [target, edge] of remove) {
+        if (!(await this.disconnect(edge, item, type, target))) settled = false;
+      }
+      for (const target of add) adds.push({ type, target });
+    }
+    // A target purged meanwhile is not drawn again; the vendor's next entry
+    // says where the row sits.
+    const gone = await this.absent([...new Set(adds.map((add) => add.target))]);
+    const refused = await this.link(
+      adds
+        .filter((add) => !gone.has(add.target))
+        .map((add) => ({ item, type: add.type, target: add.target })),
+    );
+    if (refused.length > 0) settled = false;
+    return { restored, settled };
+  }
+
   async changes(
     item: Item,
     spec: Spec,

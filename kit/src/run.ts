@@ -3701,23 +3701,42 @@ export async function runOnce<E extends SettingsDeclaration>(
     item: Item,
     changed: readonly string[],
     error: Declined,
+    moved?: Carried,
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
     const back =
       changed.length === 0 || item.state === "trashed"
         ? []
         : await rows.putBack(item.id, changed);
+    const agreed = store.get(item.id);
+    const carriedTypes = Object.keys(moved?.connections ?? {});
+    const connected =
+      agreed === undefined || carriedTypes.length === 0
+        ? { restored: [], settled: true }
+        : await connections.putBackDeclined(
+            item,
+            agreed,
+            (await connections.edgesOf([item.id])).get(item.id)?.edges ?? [],
+            carriedTypes,
+          );
+    const named = [
+      ...back.map(namedField),
+      ...connected.restored.map((type) => `the ${type} connections`),
+    ];
     raised.set(
       `declined:${item.id}`,
-      back.length === 0
+      named.length === 0
         ? error.message
-        : `${error.message}; ${back.map(namedField).join(", ")} ${back.length === 1 ? "was" : "were"} put back`,
+        : `${error.message}; ${named.join(", ")} ${named.length === 1 && back.length === 1 ? "was" : "were"} put back`,
     );
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
     for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
+    }
+    if (carriedTypes.length > 0 && connected.settled) {
+      Reflect.deleteProperty(waiting, connectionsKey);
     }
     const next: Agreement = {
       ...withoutWaiting(agreement),
@@ -4314,7 +4333,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     } catch (error) {
       if (error instanceof Declined) {
-        await decline(kind, current, changed, error);
+        await decline(
+          kind,
+          current,
+          changed,
+          error,
+          connected ? moved : undefined,
+        );
         return;
       }
       if (error instanceof Unreachable) {
