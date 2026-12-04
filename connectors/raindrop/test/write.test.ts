@@ -457,6 +457,30 @@ describe("a move between collections", () => {
     }
   });
 
+  it("made in Marfa in a collection the account can only view is declined, stays there, and is never made in Unsorted", async () => {
+    const shared = w.raindrop.collection("Shared", {
+      access: { level: 1, draggable: false },
+    });
+    await ok();
+    const row = person(bookmarkType, {
+      url: "https://example.org/a",
+      title: "A page",
+    });
+    w.marfa.drawEdge(row.id, collectionRow(shared._id).id, "in-collection");
+    await ok();
+    expect(problems()[`declined:${row.id}`]).toContain("can only view");
+    expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+      collectionRow(shared._id).id,
+    ]);
+    w.marfa.edit(row.id, { title: "A page, retitled" });
+    await ok();
+    expect(writes()).toEqual([]);
+    expect(w.raindrop.bookmarks.size).toBe(0);
+    expect(w.marfa.targetsOf(row.id, "in-collection")).toEqual([
+      collectionRow(shared._id).id,
+    ]);
+  });
+
   it("is declined out of a collection the account can only view, and put back", async () => {
     const a = w.raindrop.collection("A");
     const shared = w.raindrop.collection("Shared", {

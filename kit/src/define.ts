@@ -935,9 +935,10 @@ export interface Connector<
    * waits for the next.
    * Where the vendor is not to take the change at all, such as an edit to
    * something another person wrote there, throw `Declined`: the fields and
-   * connections it carried are put back to what was agreed, the row's state
-   * stays as Marfa has it, the message is raised as a condition, and
-   * nothing is tried again until the row changes again.
+   * connections it carried are put back to what was agreed, a create's
+   * connections excepted, the row's state stays as Marfa has it, the
+   * message is raised as a condition, and nothing is tried again until the
+   * row changes again.
    * For a purge, the answer's `changed_at` keeps the purge remembered past
    * the vendor's own change, such as a close.
    */

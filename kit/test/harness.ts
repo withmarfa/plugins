@@ -150,6 +150,8 @@ export interface Vendor {
    *  takes it, and acknowledges it after. */
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
+  /** Called while the vendor holds a change, before it answers. */
+  duringChange?: ((change: Change) => void) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
   /** Thrown once the row is linked, as a step after the create fails. */
@@ -355,6 +357,7 @@ export function twoWayConnector(held: Vendor) {
     },
     async onChange(change, context) {
       held.changes.push(change);
+      held.duringChange?.(change);
       const intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??

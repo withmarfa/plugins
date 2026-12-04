@@ -190,6 +190,24 @@ export interface Carried {
   readonly unplaced: boolean;
 }
 
+/** What undoes a declined change's connections, by type: the targets it
+ *  added, to remove, and those it removed, to draw again. */
+export type Undo = Readonly<
+  Record<string, { readonly remove: string[]; readonly redraw: string[] }>
+>;
+
+export function undoOf(moved: Carried): Undo {
+  return Object.fromEntries(
+    Object.entries(moved.connections).map(([type, carried]) => [
+      type,
+      {
+        remove: carried.added.map((row) => row.id),
+        redraw: carried.removed.map((row) => row.id),
+      },
+    ]),
+  );
+}
+
 /** The connections from the connector's rows, against what was agreed by
  *  target id, so the kit's own writes are never mistaken for a change. */
 export class Connections {
@@ -629,32 +647,39 @@ export class Connections {
   }
 
   /**
-   * Puts back what was agreed for the connection types a declined change
-   * carried, removing every edge before drawing any. Answers the types it
-   * changed, and whether every removal and drawing landed.
+   * Undoes what a declined change carried, removing each edge it added
+   * before drawing again any it removed, and leaves every other edge as it
+   * stands. Answers what is left undone, by type, where a write was refused
+   * or held.
    */
   async putBackDeclined(
     item: Item,
-    agreement: Agreement,
+    undo: Undo,
     edges: readonly Edge[],
-    types: readonly string[],
-  ): Promise<{ restored: string[]; settled: boolean }> {
-    const restored: string[] = [];
+  ): Promise<Undo> {
+    const left: Record<string, { remove: string[]; redraw: string[] }> = {};
     const adds: { type: string; target: string }[] = [];
-    let settled = true;
-    for (const type of types) {
+    for (const [type, { remove, redraw }] of Object.entries(undo)) {
       const kind = this.kinds.get(type);
       if (kind === undefined) continue;
-      const agreed = new Set(agreement.connections?.[type] ?? []);
-      const current = await this.own(edges, kind, agreed);
-      const add = [...agreed].filter((target) => !current.has(target));
-      const remove = [...current].filter(([target]) => !agreed.has(target));
-      if (add.length === 0 && remove.length === 0) continue;
-      restored.push(type);
-      for (const [target, edge] of remove) {
-        if (!(await this.disconnect(edge, item, type, target))) settled = false;
+      const current = await this.own(
+        edges,
+        kind,
+        new Set([...remove, ...redraw]),
+      );
+      const kept = { remove: [] as string[], redraw: [] as string[] };
+      left[type] = kept;
+      for (const target of remove) {
+        const edge = current.get(target);
+        if (
+          edge !== undefined &&
+          !(await this.disconnect(edge, item, type, target))
+        )
+          kept.remove.push(target);
       }
-      for (const target of add) adds.push({ type, target });
+      for (const target of redraw) {
+        if (!current.has(target)) adds.push({ type, target });
+      }
     }
     // A target purged meanwhile is not drawn again; the vendor's next entry
     // says where the row sits.
@@ -664,8 +689,12 @@ export class Connections {
         .filter((add) => !gone.has(add.target))
         .map((add) => ({ item, type: add.type, target: add.target })),
     );
-    if (refused.length > 0) settled = false;
-    return { restored, settled };
+    for (const one of refused) left[one.type]?.redraw.push(one.target);
+    return Object.fromEntries(
+      Object.entries(left).filter(
+        ([, kept]) => kept.remove.length > 0 || kept.redraw.length > 0,
+      ),
+    );
   }
 
   async changes(

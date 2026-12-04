@@ -37,7 +37,9 @@ import {
   connectionsKey,
   mayHaveLeft,
   readEdges,
+  undoOf,
   type Carried,
+  type Undo,
 } from "./connections.js";
 import { collect, type Collected } from "./inbound.js";
 import { cap, keepSecret, reportCap, type Logger } from "./log.js";
@@ -3696,6 +3698,90 @@ export async function runOnce<E extends SettingsDeclaration>(
   // its link taken, is carried by the link the two sides agreed.
   const byAgreedLink = (kind: Spec, item: Item, agreement: Agreement): Item =>
     agreement.link === undefined ? item : linkedAs(kind, item, agreement.link);
+  const declinedMessage = (
+    message: string,
+    fields: readonly string[],
+    landed: readonly string[],
+    waits: readonly string[],
+  ): string => {
+    const named = [
+      ...fields.map(namedField),
+      ...landed.map((type) => `the ${type} connections`),
+    ];
+    const parts = [message];
+    if (named.length > 0)
+      parts.push(
+        `${named.join(", ")} ${named.length === 1 && fields.length === 1 ? "was" : "were"} put back`,
+      );
+    if (waits.length > 0)
+      parts.push(
+        `the put-back of ${waits.map((type) => `the ${type} connections`).join(", ")} is waiting`,
+      );
+    return parts.join("; ");
+  };
+  // Undoes a declined change's connections under a mark kept before the
+  // first write, and keeps the connections waiting while the row's edges
+  // still differ from what was agreed.
+  const undoDeclined = async (
+    item: Item,
+    undo: Undo,
+    message: string,
+  ): Promise<{ landed: string[]; waits: string[] }> => {
+    const before = store.get(item.id);
+    if (before === undefined) return { landed: [], waits: [] };
+    store.set(item.id, {
+      ...before,
+      puttingBack: { message, connections: undo },
+      waiting: {
+        ...before.waiting,
+        [connectionsKey]:
+          before.waiting?.[connectionsKey] ?? clock.now().toISOString(),
+      },
+    });
+    await store.flush([item.id], check);
+    const edgesNow = async () =>
+      (await connections.edgesOf([item.id])).get(item.id)?.edges ?? [];
+    const left = await connections.putBackDeclined(
+      item,
+      undo,
+      await edgesNow(),
+    );
+    const after = store.get(item.id) ?? before;
+    const next: Agreement = { ...after };
+    Reflect.deleteProperty(next, "puttingBack");
+    const waits = Object.keys(left);
+    if (waits.length > 0)
+      next.puttingBack = { message, connections: { ...left } };
+    if (
+      waits.length === 0 &&
+      !(await connections.differ(item, after, await edgesNow()))
+    ) {
+      const waiting = { ...after.waiting };
+      Reflect.deleteProperty(waiting, connectionsKey);
+      Reflect.deleteProperty(next, "waiting");
+      if (Object.keys(waiting).length > 0) next.waiting = waiting;
+    }
+    store.set(item.id, next);
+    return {
+      landed: Object.keys(undo).filter((type) => !waits.includes(type)),
+      waits,
+    };
+  };
+  // A put-back a run left partway is finished before any change is worked
+  // out, so a half-undone change is never carried as one a person made.
+  const finishPutBack = async (item: Item): Promise<void> => {
+    const marked = store.get(item.id)?.puttingBack;
+    if (marked === undefined) return;
+    const { landed, waits } = await undoDeclined(
+      item,
+      marked.connections,
+      marked.message,
+    );
+    raised.set(
+      `declined:${item.id}`,
+      declinedMessage(marked.message, [], landed, waits),
+    );
+  };
   const decline = async (
     kind: Spec,
     item: Item,
@@ -3708,35 +3794,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       changed.length === 0 || item.state === "trashed"
         ? []
         : await rows.putBack(item.id, changed);
-    const agreed = store.get(item.id);
-    const carriedTypes = Object.keys(moved?.connections ?? {});
-    const connected =
-      agreed === undefined || carriedTypes.length === 0
-        ? { restored: [], settled: true }
-        : await connections.putBackDeclined(
-            item,
-            agreed,
-            (await connections.edgesOf([item.id])).get(item.id)?.edges ?? [],
-            carriedTypes,
-          );
-    const named = [
-      ...back.map(namedField),
-      ...connected.restored.map((type) => `the ${type} connections`),
-    ];
+    const message = capBytes(logger.redact(error.message), reasonBytes);
+    const undo = moved === undefined ? {} : undoOf(moved);
+    const { landed, waits } =
+      Object.keys(undo).length === 0
+        ? { landed: [], waits: [] }
+        : await undoDeclined(item, undo, message);
     raised.set(
       `declined:${item.id}`,
-      named.length === 0
-        ? error.message
-        : `${error.message}; ${named.join(", ")} ${named.length === 1 && back.length === 1 ? "was" : "were"} put back`,
+      declinedMessage(error.message, back, landed, waits),
     );
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
     for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
-    }
-    if (carriedTypes.length > 0 && connected.settled) {
-      Reflect.deleteProperty(waiting, connectionsKey);
     }
     const next: Agreement = {
       ...withoutWaiting(agreement),
@@ -4208,6 +4280,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (plan.skip === "untold") store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
+    await finishPutBack(current);
+    agreement = store.get(current.id) ?? agreement;
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
@@ -4333,12 +4407,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     } catch (error) {
       if (error instanceof Declined) {
+        // The vendor holds none of a create's connections: they stay as
+        // drawn, and are carried with the create once the row changes.
         await decline(
           kind,
           current,
           changed,
           error,
-          connected ? moved : undefined,
+          connected && changeKind !== "created" ? moved : undefined,
         );
         return;
       }
@@ -5021,6 +5097,35 @@ export async function runOnce<E extends SettingsDeclaration>(
       await saveOutbound();
     }
     recorded = true;
+    // A replay the vendor declines is declined as any change is, and its
+    // intent let go: nothing is sent again until the row changes again.
+    const declineReplay = async (
+      record: OutboundRecord,
+      change: Change,
+      live: Item | undefined,
+      own: boolean,
+      error: Declined,
+    ): Promise<void> => {
+      const id = change.item.id;
+      if (change.kind === "purged") {
+        raised.set(`declined:${id}`, error.message);
+        purged.delete(id);
+      } else {
+        const item = live ?? change.item;
+        const { spec, rows } = lane(item.type);
+        if (live !== undefined) rows.adopt(live);
+        await decline(
+          forRow(spec, item),
+          item,
+          [...change.changed],
+          error,
+          own && change.kind !== "created" && record.operation !== "remake"
+            ? record.moved
+            : undefined,
+        );
+      }
+      await finishOutbound(id);
+    };
     for (const record of [...outbound.values()]) {
       const captured = restoreChange(record.change);
       const id = captured.item.id;
@@ -5174,7 +5279,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             },
           });
         }
-        if (error instanceof Refused || error instanceof Declined) {
+        if (error instanceof Declined) {
+          await declineReplay(record, change, live, over === undefined, error);
+          continue;
+        }
+        if (error instanceof Refused) {
           raised.set(`outbound-pending:${id}`, error.message);
           continue;
         }
