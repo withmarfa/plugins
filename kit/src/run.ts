@@ -3719,9 +3719,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     return parts.join("; ");
   };
-  // Undoes a declined change's connections, one write for each type, and
-  // keeps the connections waiting while the row's edges still differ from
-  // what was agreed, so the next run works out what is left afresh.
+  // Undoes a declined change's connections, one write for each type where
+  // Marfa allows it, and keeps the connections waiting while the row's edges
+  // still differ from what was agreed, so the next run works out what is
+  // left afresh.
   const undoDeclined = async (
     item: Item,
     undo: Undo,

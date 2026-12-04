@@ -652,8 +652,11 @@ export class Connections {
    * connection type, so a stop leaves the type as it stood or as put back,
    * never between: the one edge it added is removed, the one it removed is
    * drawn again, a moved one is moved back, and anything more sets the row's
-   * edges of the type whole. Every other edge stays as it stands. Answers the
-   * types whose write landed and those whose write was refused or held.
+   * edges of the type whole. Where the row holds an edge of the type to a
+   * row the key cannot read, which no whole set may name, the edges are
+   * drawn again and then removed one by one. Every other edge stays as it
+   * stands. Answers the types whose writes landed and those whose write was
+   * refused or held.
    */
   async putBackDeclined(
     item: Item,
@@ -690,8 +693,8 @@ export class Connections {
     return { landed, waits };
   }
 
-  /** One write that removes `removing` and draws `drawing` on the row's
-   *  edges of the kind, answering whether it landed. */
+  /** Removes `removing` and draws `drawing` on the row's edges of the kind,
+   *  in one write where it can, answering whether it landed. */
   private async undoOnce(
     item: Item,
     kind: ConnectionDefinition,
@@ -745,7 +748,14 @@ export class Connections {
         );
         return true;
       }
-      return await this.setWhole(item, wire.edge, kind.id, removing, drawing);
+      const whole = await this.setWhole(
+        item,
+        wire.edge,
+        kind.id,
+        removing,
+        drawing,
+      );
+      if (whole !== "unreadable") return whole;
     } catch (error) {
       if (
         !(error instanceof Refusal) ||
@@ -756,6 +766,40 @@ export class Connections {
       this.refused(item, kind.id, named, `${error.code}, ${error.detail}`);
       return false;
     }
+    return await this.edgeByEdge(item, kind.id, removing, drawing);
+  }
+
+  /**
+   * Draws again each edge the declined change removed, then removes each it
+   * added. A stop between leaves the row holding both, which the next run
+   * reads as the declined addition alone: never a removal no one made.
+   */
+  private async edgeByEdge(
+    item: Item,
+    type: string,
+    removing: readonly string[],
+    drawing: readonly string[],
+  ): Promise<boolean> {
+    const refused = await this.link(
+      drawing.map((target) => ({ item, type, target })),
+    );
+    if (refused.length > 0) return false;
+    const edges = (await this.edgesOf([item.id])).get(item.id)?.edges ?? [];
+    let done = true;
+    for (const target of removing) {
+      const edge = edges.find(
+        (one) =>
+          one.edge_type === type &&
+          one.from_id === item.id &&
+          one.to_id === target,
+      );
+      if (
+        edge !== undefined &&
+        !(await this.disconnect(edge.id, item, type, target))
+      )
+        done = false;
+    }
+    return done;
   }
 
   /**
@@ -763,7 +807,9 @@ export class Connections {
    * just before the write: those less the ones removed, with the ones drawn.
    * Each other edge of the type stays, such as one a person drew meanwhile.
    * The write names the row's version read with them, and is made once more
-   * where a field changed in between.
+   * where a field changed in between. Marfa refuses the write where the key
+   * cannot read a target, such as the owner's own row, so it is not sent
+   * then, and the answer is `unreadable`.
    */
   private async setWhole(
     item: Item,
@@ -771,7 +817,7 @@ export class Connections {
     type: string,
     removing: readonly string[],
     drawing: readonly string[],
-  ): Promise<boolean> {
+  ): Promise<boolean | "unreadable"> {
     for (let attempt = 0; ; attempt += 1) {
       const found = await this.freshOwned(item.id);
       if (found === undefined) return false;
@@ -788,6 +834,11 @@ export class Connections {
           .filter((target) => !removing.includes(target)),
       );
       for (const target of drawing) targets.add(target);
+      for (const target of targets) {
+        // A row in the bin reads as missing here too, which the edge by edge
+        // writes put back as well.
+        if ((await this.marfa.item(target)) === undefined) return "unreadable";
+      }
       try {
         await this.marfa.setEdges(item.id, fresh.version, edgeType, [
           ...targets,

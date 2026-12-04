@@ -2469,6 +2469,7 @@ export class ScriptedServer {
       if (method === "GET" && parts.length === 2) {
         if (
           row === undefined ||
+          this.permission(row.type) === "none" ||
           (row.state === "trashed" && url.searchParams.get("state") !== "any")
         ) {
           refuse(404, "item_not_found");
@@ -3753,6 +3754,17 @@ export class ScriptedServer {
     ) {
       refuse(409, "version_conflict");
       return;
+    }
+    // Every target listed, kept or new, is read as the key reads it, and one
+    // it may not read is a missing one (`inline_gates`).
+    for (const listed of Object.values(edgeSets) as string[][]) {
+      for (const target of listed) {
+        const end = this.rows.find((candidate) => candidate.id === target);
+        if (end === undefined || this.permission(end.type) === "none") {
+          refuse(404, "item_not_found");
+          return;
+        }
+      }
     }
     const edges = [...this.edges];
     const logged = this.log.length;
