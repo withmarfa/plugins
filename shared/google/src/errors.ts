@@ -19,16 +19,13 @@ export interface Condition {
 
 export interface GoogleErrorDetail {
   readonly status?: number | undefined;
-  /** Google's own word for it: an `error` code or an error's `reason`. */
   readonly reason?: string | undefined;
-  /** When Google said to ask again, as an ISO time. */
   readonly retryAt?: string | undefined;
-  /** What a run raises so the person can see it and what to do. */
   readonly condition?: Condition | undefined;
   readonly cause?: unknown;
 }
 
-/** An error whose message never holds a token or an `Authorization` header. */
+/** The message never holds a token or an `Authorization` header. */
 export class GoogleError extends Error {
   override name = "GoogleError";
   readonly status: number | undefined;
@@ -52,11 +49,13 @@ export class GoogleError extends Error {
   }
 }
 
-/** The longest Google can ask to wait before the wait is not believed. */
+// A longer wait than this is not believed.
 const longestWaitMs = 24 * 60 * 60 * 1000;
 
-/** `Retry-After` as an ISO time, or `undefined` for a value that is missing,
- *  past or not a time. */
+/**
+ * `Retry-After` as an ISO time, or `undefined` when missing, past or not a
+ * time.
+ */
 export function retryAfter(
   header: string | null,
   now: number,
@@ -68,7 +67,6 @@ export function retryAfter(
   return new Date(Math.min(at, now + longestWaitMs)).toISOString();
 }
 
-/** A text cut to `limit`, so Google's words never crowd out the rest. */
 export function brief(text: string, limit = 200): string {
   const one = text.replace(/\s+/g, " ").trim();
   return one.length <= limit ? one : `${one.slice(0, limit - 1)}…`;
@@ -82,7 +80,7 @@ interface Said {
   readonly reason: string | undefined;
 }
 
-/** Google's error body is `{error:{code,message,errors:[{reason}]}}`. */
+// Google's error body: `{error:{code,message,errors:[{reason}]}}`.
 function said(body: unknown): Said {
   if (typeof body !== "object" || body === null) {
     return { message: undefined, reason: undefined };
@@ -108,8 +106,6 @@ function said(body: unknown): Said {
   };
 }
 
-/** What an API answer that was not a success is, from its status, parsed
- *  body (`undefined` where it was not JSON) and `Retry-After`. */
 export function classify(
   status: number,
   body: unknown,
@@ -141,12 +137,10 @@ export function classify(
 }
 
 /**
- * What a connector's `onChange` throws for a Google error: `Unreachable` for
- * one that can pass or that waits on the usage limit, with Google's deadline
- * where it gave one, and `Refused` for one that will not change by sending
- * again. Any other error, and one that ends the sign-in, is not a change's
- * to answer, so this returns `undefined` and the connector lets it fail the
- * run.
+ * What `onChange` throws for a Google error: `Unreachable` for one that can
+ * pass or waits on the usage limit, `Refused` for one that sending again will
+ * not change. Any other error, and one that ends the sign-in, returns
+ * `undefined`, so the connector lets it fail the run.
  */
 export function toChangeError(
   error: unknown,

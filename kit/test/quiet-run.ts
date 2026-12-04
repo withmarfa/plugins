@@ -1,28 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { ScriptedServer } from "./scripted-server.js";
 
-/** The most a quiet run's requests to Marfa may grow for each row held. */
 export const rowsPerRequest = 200;
 
-/** A connector, its vendor holding `size` of its items, ready to run. */
 export interface Held {
   readonly marfa: ScriptedServer;
-  /** One run of the connector, which throws if it fails. */
   run(): Promise<void>;
   stop(): Promise<void>;
 }
 
 export interface QuietRun {
-  /** Starts Marfa and the vendor, the vendor holding `size` items. */
   hold(size: number): Promise<Held>;
-  /** Two sizes, the larger holding a few hundred rows more in Marfa. */
   sizes: readonly [number, number];
-  /** Runs the first sync takes before a run finds nothing new. */
   settle?: number;
 }
 
-/** The requests one run sends to Marfa once nothing changed at the vendor,
- *  and the rows Marfa then holds. */
 export async function quietCost(
   connector: QuietRun,
   size: number,
@@ -48,11 +40,6 @@ export async function quietCost(
   }
 }
 
-/**
- * The test every connector runs: a run that finds nothing new at the vendor
- * sends Marfa no more than one request more for each 200 rows Marfa holds,
- * so what it asks costs little however much the connector has written.
- */
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {

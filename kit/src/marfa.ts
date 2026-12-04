@@ -17,8 +17,8 @@ import type {
 } from "./mapping.js";
 
 export type BulkResult = components["schemas"]["BulkResultEntry"];
-/** The schema types a delivery's headers as pairs, but the fetch client's
- *  response type turns every tuple into an array, so a row is read as one. */
+// The schema types a delivery's headers as pairs, but the fetch client's
+// response type turns every tuple into an array, so a row is read as one.
 export type InboundDeliveryRow = Omit<
   components["schemas"]["InboundDelivery"],
   "headers"
@@ -32,30 +32,32 @@ export type Preview = components["schemas"]["ConnectorPreview"];
 export type Tombstone = components["schemas"]["Tombstone"];
 export type Edge = components["schemas"]["Edge"];
 
-/** The tag Marfa gives the copy it writes when two edits to a
- *  `keep_both_copies` property collide. */
+/**
+ * The tag Marfa gives the copy it writes when two edits to a `keep_both_copies`
+ * property collide.
+ */
 export const conflictedCopyTag = "conflicted-copy";
 export type EdgeType = components["schemas"]["EdgeType"];
 export type TableRowOperation = components["schemas"]["RowOperation"];
 export type TableRowRecord = components["schemas"]["TableRow"];
 export type RowBatchResult = components["schemas"]["RowBatchResult"];
 
-/** Edges one bulk request carries, well inside the door's 5000. */
+// Edges one bulk request carries, well inside the door's 5000.
 const edgePage = 1000;
 
-/** The server's cap on the ids one bulk read names. */
+// The server's cap on the ids one bulk read names.
 const bulkGetIds = 100;
 
-/** The server's cap on the keys one lookup names. */
+// The server's cap on the keys one lookup names.
 const lookupCap = 500;
 
-/** The server's cap on the rows a page of a listing holds. */
+// The server's cap on the rows a page of a listing holds.
 const listingPage = 500;
 
-/** The most rows a page of a table's rows holds. */
+// The most rows a page of a table's rows holds.
 const tablePage = 1000;
 
-/** The server's caps on the conditions and the length of a filter. */
+// The server's caps on the conditions and the length of a filter.
 const filterConditions = 10;
 const filterLength = 2048;
 
@@ -63,8 +65,6 @@ function edgeCondition(inbound: boolean, edgeType: string, id: string): string {
   return `${inbound ? "backref" : "edge"}[${edgeType}] eq ${JSON.stringify(id)}`;
 }
 
-/** The ids cut into groups whose conditions, joined by `OR`, one filter
- *  takes. */
 function filterGroups(
   ids: readonly string[],
   most: number,
@@ -93,8 +93,8 @@ export type RunReport = NonNullable<
   operations["reportConnectorRun"]["requestBody"]
 >["content"]["application/json"];
 
-/** `status` is absent on one entry of a bulk answer, which the page's own
- *  status does not describe. */
+// `status` is absent on one entry of a bulk answer, which the page's own status
+// does not describe.
 export class Refusal extends Error {
   override name = "Refusal";
 
@@ -103,7 +103,6 @@ export class Refusal extends Error {
     readonly code: string,
     readonly detail: string,
     readonly details: Readonly<Record<string, unknown>> = {},
-    /** What a `Retry-After` named, where the answer carried one. */
     readonly retryAfterMs?: number | undefined,
   ) {
     super(
@@ -112,9 +111,10 @@ export class Refusal extends Error {
   }
 }
 
-/** A call that got no answer from Marfa: the connection was refused, cut
- *  or timed out, or could not be made. A timeout carries no cause; any
- *  other keeps the transport's, so it reads as the error it replaces. */
+/**
+ * A call that got no answer from Marfa: refused, cut, timed out or never made.
+ * A timeout carries no cause; any other keeps the transport's.
+ */
 export class MarfaUnreachable extends Error {
   override name = "MarfaUnreachable";
 
@@ -130,24 +130,27 @@ export class MarfaUnreachable extends Error {
     this.fault = options?.fault;
   }
 
-  /** The request ran out of time, as against being refused or cut. */
   readonly timedOut: boolean;
 
-  /** Says what is wrong with the address where the transport names it: a
-   *  host that is not found, or a certificate or TLS handshake refused. It
-   *  may mend, so a start exits 1, or tries again under --every, and a
-   *  running connector waits it out. */
+  /**
+   * What is wrong with the address where the transport names it: a host not
+   * found, or a certificate or TLS handshake refused. It may mend, so a start
+   * exits 1, or tries again under --every, and a running connector waits it
+   * out.
+   */
   readonly fault: string | undefined;
 }
 
-/** The key no longer reaches what the connector writes, found on a run:
- *  every later write would be refused too. */
+/**
+ * The key no longer reaches what the connector writes, found on a run: every
+ * later write would be refused too.
+ */
 export class KeyNarrowed extends Error {
   override name = "KeyNarrowed";
 }
 
-/** What a key holds on a type by its type map, as Marfa resolves it: an
- *  exact entry first, then the wildcard with the longest root, `*` last. */
+// An exact entry first, then the wildcard with the longest root, `*` last, as
+// Marfa resolves it.
 export function typeLevel(key: Key, type: string): string | undefined {
   const held = key.type_permissions;
   if (Object.hasOwn(held, type)) return held[type];
@@ -170,8 +173,6 @@ export function typeLevel(key: Key, type: string): string | undefined {
   return best;
 }
 
-/** What the key may not write of the connector's own types and connections,
- *  each named with its family. */
 export function keyNarrowerThanTypes(
   key: Key,
   types: ReadonlySet<string>,
@@ -187,14 +188,14 @@ export function keyNarrowerThanTypes(
   ];
 }
 
-/** The address cannot be used whatever Marfa does: it redirects, or is not a
- *  URL. No retry mends it. */
+/**
+ * The address cannot be used whatever Marfa does: it redirects, or is not a
+ * URL. No retry mends it.
+ */
 export class MarfaAddress extends Error {
   override name = "MarfaAddress";
 }
 
-/** What the transport's code says is wrong with the address, for a code a
- *  start refuses and a running connector waits out. */
 const faults = new Map<string, string>([
   ["ENOTFOUND", "the host was not found"],
   ["EPROTO", "the TLS handshake was refused"],
@@ -215,7 +216,8 @@ function transportError(error: TypeError): Error {
   const code = (value: unknown): unknown =>
     value instanceof Error ? (value as NodeJS.ErrnoException).code : undefined;
   const named = code(cause) ?? code(error);
-  // A redirect is the one failure undici gives no code, only this message.
+  // A redirect is the one failure undici gives no code, only this message (Node
+  // 26).
   if (cause instanceof Error && cause.message === "unexpected redirect") {
     return new MarfaAddress("the server redirected the request", { cause });
   }
@@ -228,16 +230,19 @@ function transportError(error: TypeError): Error {
   });
 }
 
-/** How long a call may take: `whole`, `ms` for all of it; `quiet`, `ms`
- *  without a byte of its body sent, and `ms` for the answer after the last,
- *  so a large upload is never cut off for its size. */
+/**
+ * How long a call may take: `whole`, `ms` for all of it; `quiet`, `ms` without
+ * a byte of its body sent, and `ms` for the answer after the last, so a large
+ * upload is never cut off for its size.
+ */
 export type Timing = "whole" | "quiet";
 
-/** The transport for every call to Marfa: a call that gets no answer fails
- *  as `MarfaUnreachable` or, where the address itself is at fault, as
- *  `MarfaAddress`. A timeout is wrapped whoever's timer it was, and a call
- *  its caller aborted is left as it was. `signal`, where given, ends every
- *  call made through it. */
+/**
+ * The transport for every call to Marfa: a call that gets no answer fails as
+ * `MarfaUnreachable` or, where the address is at fault, `MarfaAddress`. A
+ * timeout is wrapped whoever's timer it was, and a call its caller aborted is
+ * left as it was.
+ */
 export function marfaFetch(
   ms: number,
   signal?: AbortSignal,
@@ -327,8 +332,6 @@ export function causeOf(error: unknown): Cause {
   return "run";
 }
 
-/** What is wrong with the address, where the transport said, however deep
- *  in the error. */
 export function faultOf(error: unknown): string | undefined {
   for (
     let at: unknown = error, depth = 0;
@@ -340,7 +343,6 @@ export function faultOf(error: unknown): string | undefined {
   return undefined;
 }
 
-/** The wait a refusal asked for, however deep in the error it sits. */
 export function retryAfterOf(error: unknown): number | undefined {
   for (
     let at: unknown = error, depth = 0;
@@ -365,8 +367,6 @@ function retryAfter(response: Response): number | undefined {
   return Number.isFinite(at) ? Math.max(0, at - from) : undefined;
 }
 
-/** A guarded write's outcome: a version or tag race, a row gone, or a
- *  refusal to report; anything else is thrown. */
 function written(
   ok: boolean,
   response: Response,
@@ -410,17 +410,15 @@ export interface NewRow {
   occurred_at?: string;
 }
 
-/** The longest a run's report is given to land, which no fence cuts short. */
 const reportMs = 15_000;
 
 export class Marfa {
   private readonly client: MarfaClient;
   private readonly uploads: MarfaClient;
 
-  /** `clientFor` makes a client every call of which `signal` ends, which is
-   *  how a run's calls are held to its hold: the hold's signal aborts when
-   *  the hold can no longer be trusted, so a write sent just before that
-   *  cannot land after the hold lapsed. */
+  // `clientFor` makes a client every call of which `signal` ends: the hold's
+  // signal aborts when the hold can no longer be trusted, so a write sent just
+  // before cannot land after the hold lapsed.
   constructor(
     private readonly clientFor: (
       signal?: AbortSignal,
@@ -434,18 +432,10 @@ export class Marfa {
     this.uploads = clientFor(signal, "quiet");
   }
 
-  /** This connection, every call of which but the run's report ends with
-   *  `signal`. */
   scoped(signal: AbortSignal): Marfa {
     return new Marfa(this.clientFor, signal, this.root, this.types);
   }
 
-  /**
-   * This connection, naming each of the connector's types as the mapping
-   * writes it: a type sent is the kind's target, and an item answered is
-   * named by the kind's own type, so the rest of the kit names rows as the
-   * connector does.
-   */
   withTypes(types: TypeMap): Marfa {
     return new Marfa(this.clientFor, this.signal, this.root, types);
   }
@@ -454,14 +444,12 @@ export class Marfa {
     return this.types?.out(type) ?? type;
   }
 
-  /** An item answered, named by the connector's own type. */
   seen<T extends Item>(item: T): T {
     return this.types?.item(item) ?? item;
   }
 
   private unmapped: Marfa | undefined;
 
-  /** This connection, naming types as they are given. */
   get raw(): Marfa {
     return (this.unmapped ??= new Marfa(
       this.clientFor,
@@ -470,9 +458,6 @@ export class Marfa {
     ));
   }
 
-  /** A lookup on each type a mapped kind's rows are held as: its target, and
-   *  its own type, which keeps the rows written before the mapping until a
-   *  rewrite moves them. */
   private async lookupMapped(
     type: string,
     by:
@@ -519,8 +504,6 @@ export class Marfa {
     return found;
   }
 
-  /** For each target whose rows hold their link only as a property, the
-   *  ids of the connector's rows by link, read once. */
   private readonly heldLinks = new Map<string, Promise<Map<string, string>>>();
 
   private linksOf(target: string, field: string): Promise<Map<string, string>> {
@@ -556,8 +539,6 @@ export class Marfa {
     return held;
   }
 
-  /** Notes the link a row now holds, where its target's rows hold their
-   *  link only as a property. */
   private noteLink(item: Item): void {
     const field = this.types?.heldLink(item.type);
     const held = this.heldLinks.get(item.type);
@@ -569,7 +550,6 @@ export class Marfa {
     });
   }
 
-  /** The owner's mapping of the connector's kinds, as its own key reads it. */
   async mapping(plugin: string, signal?: AbortSignal): Promise<Mapping> {
     const { data, error, response } = await this.client.GET(
       "/plugins/{name}/connector/mapping",
@@ -582,8 +562,6 @@ export class Marfa {
     return data;
   }
 
-  /** What the owner chose for the plugin's connector: paused, run now, and
-   *  the previews that wait. */
   async control(plugin: string, signal?: AbortSignal): Promise<Control> {
     const { data, error, response } = await this.client.GET(
       "/plugins/{name}/connector",
@@ -596,7 +574,6 @@ export class Marfa {
     return data;
   }
 
-  /** The mapping previews that wait on the connector, oldest first. */
   async pendingPreviews(
     plugin: string,
     signal?: AbortSignal,
@@ -612,7 +589,6 @@ export class Marfa {
     return data.data;
   }
 
-  /** Answers a preview with the item as it would land, or why it cannot. */
   async answerPreview(
     plugin: string,
     id: string,
@@ -630,7 +606,6 @@ export class Marfa {
     if (data === undefined) throw refusal(response, error);
   }
 
-  /** Clears a rewrite the connector carried out, answering those that wait. */
   async rewriteDone(plugin: string, number: number): Promise<Rewrite[]> {
     const { data, error, response } = await this.client.POST(
       "/plugins/{name}/connector/mapping/rewrite/done",
@@ -640,8 +615,6 @@ export class Marfa {
     return data.rewrites;
   }
 
-  /** Moves a row to another type, setting the properties named and clearing
-   *  the ones listed, at the version read. Sends the types as named. */
   async retype(
     id: string,
     version: number,
@@ -664,8 +637,6 @@ export class Marfa {
     return data.item;
   }
 
-  /** A registered type with every field it inherits, or `undefined` where
-   *  the instance holds none by that id, or will not show it. */
   async resolvedType(id: string): Promise<ResolvedType | undefined> {
     const fields = new Set<string>();
     const tables = new Set<string>();
@@ -723,7 +694,6 @@ export class Marfa {
     return data.id;
   }
 
-  /** The types the connector's registration holds read only. */
   async readOnlyTypes(id: string, signal?: AbortSignal): Promise<string[]> {
     const { data, error, response } = await this.client.GET(
       "/connectors/{id}",
@@ -733,16 +703,12 @@ export class Marfa {
     return data.read_only_types;
   }
 
-  /** The types the key's own registration holds read only, where it is
-   *  registered. */
   async heldReadOnlyTypes(keyId: string): Promise<string[] | undefined> {
     const { data, error, response } = await this.client.GET("/connectors");
     if (data === undefined) throw refusal(response, error);
     return data.data.find((one) => one.key_id === keyId)?.read_only_types;
   }
 
-  /** The connector's settings, its secrets opened, as its own key reads
-   *  them. */
   async settings(id: string, signal?: AbortSignal): Promise<HeldSettings> {
     const { data, error, response } = await this.client.GET(
       "/connectors/{id}/settings",
@@ -779,7 +745,6 @@ export class Marfa {
     return data;
   }
 
-  /** What the key, read again now, may not write of these. */
   async narrower(
     types: ReadonlySet<string>,
     connections: ReadonlySet<string>,
@@ -823,7 +788,6 @@ export class Marfa {
     return data;
   }
 
-  /** Every row of one of an item's tables, in the table's own order. */
   async tableRows(id: string, table: string): Promise<TableRowRecord[]> {
     const rows: TableRowRecord[] = [];
     const walk = pages(async (cursor) => {
@@ -868,7 +832,6 @@ export class Marfa {
     return data;
   }
 
-  /** Every edge type the instance holds, which the door answers in one page. */
   async edgeTypes(): Promise<EdgeType[]> {
     const { data, error, response } = await this.client.GET("/edge-types");
     if (data === undefined) throw refusal(response, error);
@@ -935,8 +898,6 @@ export class Marfa {
     return edges;
   }
 
-  /** The edges of one type that point at a row, which a lookup does not
-   *  carry. */
   async edgesInto(id: string, edgeType: string): Promise<Edge[]> {
     const edges: Edge[] = [];
     const walk = pages(async (cursor) => {
@@ -1031,7 +992,6 @@ export class Marfa {
     }
   }
 
-  /** Makes an inbound endpoint, answering its path in full this once. */
   async createEndpoint(
     id: string,
     options: { label?: string; duplicateHeader?: string },
@@ -1074,7 +1034,6 @@ export class Marfa {
     return data;
   }
 
-  /** Removes an edge; one already gone is as good. */
   async disconnect(id: string, sourceVersion?: number): Promise<void> {
     const { error, response } = await this.client.DELETE("/edges/{id}", {
       params: { path: { id } },
@@ -1086,8 +1045,6 @@ export class Marfa {
     throw refusal(response, error);
   }
 
-  /** Sets the row's edges of one type to `targets` in one write, leaving
-   *  its other edge types, at the version read. */
   async setEdges(
     id: string,
     version: number,
@@ -1106,8 +1063,6 @@ export class Marfa {
     throw refusal(response, error);
   }
 
-  /** Moves one end of an edge to another row in one write, keeping the
-   *  edge's id, at the edge's version read. */
   async moveEdge(
     id: string,
     version: number,
@@ -1122,9 +1077,7 @@ export class Marfa {
     throw refusal(response, error);
   }
 
-  /** `/items?type=` matches subtypes, so callers filter by exact type. With
-   *  `edges`, each row carries its outbound edges (`include=edges`), the
-   *  first page of each edge type. */
+  // `/items?type=` matches subtypes, so callers filter by exact type.
   async ownRows(
     type: string,
     state: "any" | "active" = "any",
@@ -1158,16 +1111,11 @@ export class Marfa {
     return rows;
   }
 
-  /**
-   * For each target, the active rows of a type that hold an edge of the type
-   * to it, or with `inbound` that it holds one to. A filter names at most
-   * ten targets, joined by `OR`, so many targets are first sought in a
-   * listing of the edge type, which is given up once it takes as many pages
-   * as the filters would take requests: never more than twice the cheaper
-   * read. A row's own edges say which of a filter's targets it holds; an
-   * inbound filter names one target, since a row's inbound edges are not
-   * listed with it.
-   */
+  // A filter names at most ten targets joined by `OR`, so many targets are
+  // first sought in a listing of the edge type, given up once it takes as many
+  // pages as the filters would take requests: never more than twice the cheaper
+  // read. An inbound filter names one target, since a row's inbound edges are
+  // not listed with it.
   async connectedTo(
     type: string,
     edgeType: string,
@@ -1346,8 +1294,6 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  /** One readable row, including its current writer and the bin when
-   * verifying a recorded write. */
   async item(id: string, includeWriter = false): Promise<Item | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
       params: {
@@ -1360,7 +1306,6 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  /** A row's tags, or `undefined` once it is purged or in the bin. */
   async tags(id: string): Promise<string[] | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
       params: { path: { id } },
@@ -1370,8 +1315,6 @@ export class Marfa {
     return data.metadata.tags;
   }
 
-  /** A row as the connector names it and as the server holds it, with its
-   *  tags, or `undefined` once it is purged or in the bin. */
   async tagged(
     id: string,
   ): Promise<{ item: Item; raw: Item; tags: string[] } | undefined> {
@@ -1387,8 +1330,6 @@ export class Marfa {
     };
   }
 
-  /** `tagged` for many rows, 100 to a request. A row in the bin or purged
-   *  is left out. */
   async taggedMany(
     ids: readonly string[],
   ): Promise<Map<string, { item: Item; raw: Item; tags: string[] }>> {
@@ -1418,7 +1359,6 @@ export class Marfa {
     return found;
   }
 
-  /** Replaces a row's tags only while it holds `read`. */
   async replaceTags(
     id: string,
     tags: readonly string[],
@@ -1434,7 +1374,6 @@ export class Marfa {
     return written(data !== undefined, response, error);
   }
 
-  /** Writes one property of a row as the server names it, at `version`. */
   async writeField(
     id: string,
     version: number,
@@ -1522,10 +1461,8 @@ export class Marfa {
     return data;
   }
 
-  /** Creates rows through the bulk door, each claiming at version 0 that
-   *  no row holds its natural key, and each answered on its own. A create
-   *  names no tier: the server gives the tier the owner's mapping chose for
-   *  the kind, the feed by default. */
+  // A create names no tier: the server gives the one the owner's mapping chose
+  // for the kind, the feed by default.
   async create(
     type: string,
     source: string,
@@ -1668,7 +1605,6 @@ export class Marfa {
         elsewhere: false;
         until: string;
         renewed: boolean;
-        /** How long the instance holds it, in milliseconds. */
         ttlMs: number;
       }
     | { elsewhere: true; until: string }
@@ -1755,7 +1691,6 @@ export class Marfa {
     return data.data;
   }
 
-  /** The connector's agreements, page by page, or only those waiting. */
   agreements(
     id: string,
     signal: AbortSignal,

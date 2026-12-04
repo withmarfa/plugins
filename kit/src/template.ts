@@ -1,22 +1,12 @@
 import type { Environment } from "minijinja-js";
 
-/**
- * How much work one render may do, in MiniJinja's fuel: each instruction
- * costs some, and so does building a long value. A template that loops or
- * grows runs out within milliseconds, so this is the render's time bound,
- * and it holds the same on every machine.
- */
 export const templateFuel = 100_000;
 
-/** The longest text a render may give, in Unicode characters: the most a
- *  string field takes where it names no `max_length` of its own. */
 export const templateCharacters = 100_000;
 
 let loaded: Promise<typeof import("minijinja-js")> | undefined;
 let engine: Environment | undefined;
 
-/** Loads the template engine, which a mapping with no template never needs:
- *  its WebAssembly is read from disk on first use. */
 export async function loadTemplates(): Promise<void> {
   loaded ??= import("minijinja-js");
   const { Environment } = await loaded;
@@ -31,8 +21,6 @@ export async function loadTemplates(): Promise<void> {
   engine = made;
 }
 
-/** The names a template reads from the values it is given, none where it
- *  does not parse: a render says what is wrong with it. */
 export function templateNames(source: string): string[] {
   if (engine === undefined) return [];
   try {
@@ -47,10 +35,10 @@ export type Rendered =
   | { readonly text?: undefined; readonly fault: string };
 
 /**
- * Renders a template against the values given and nothing else: no loader
- * is set, so `include`, `import` and `extends` find nothing, and no global
- * reads the environment, a file or the network. A name the values do not
- * hold is an error. A render that runs out of fuel, or gives more than
+ * Renders a template against the values given and nothing else: no loader, so
+ * `include`, `import` and `extends` find nothing, and no global reads the
+ * environment, a file or the network. A name the values do not hold is an
+ * error. A render that runs out of fuel, or gives more than
  * `templateCharacters`, is cut off.
  */
 export function render(
@@ -88,8 +76,6 @@ export function render(
   return { text };
 }
 
-/** Unicode characters, as Marfa counts a string's length: a surrogate pair
- *  is one. */
 function characters(text: string): number {
   let count = 0;
   for (let at = 0; at < text.length; at += 1) {

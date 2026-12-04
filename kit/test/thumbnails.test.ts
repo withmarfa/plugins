@@ -26,7 +26,6 @@ import {
   withOrientation,
 } from "./picture-fixtures.js";
 
-/** The thumbnail, or a failed test naming why there was none. */
 async function made(
   bytes: Uint8Array,
   options?: { maxBytes?: number },
@@ -130,7 +129,8 @@ describe("how a PNG is read", () => {
     for (let x = 0; x < thumbnail.width; x += 1) {
       const [red, green, blue, alpha] = pixel(thumbnail, x, 100);
       if (alpha > 0) near([red, green, blue], [255, green, blue], 2);
-      // The clear half was white; averaged straight, its edge pixels would be grey or pink.
+      // The clear half was white; averaged straight, its edge pixels would be
+      // grey or pink.
       if (alpha > 0 && alpha < 255) near([green, blue], [0, 0], 2);
     }
   });
@@ -280,7 +280,8 @@ describe("a camera's orientation", () => {
   const stored = jpeg(halves(120, 60, [255, 0, 0, 255], [0, 0, 255, 255]), 95);
 
   it("turns a picture stored on its side upright", async () => {
-    // Orientation 6: the stored left edge is the top once turned 90 degrees clockwise.
+    // Orientation 6: the stored left edge is the top once turned 90 degrees
+    // clockwise.
     const thumbnail = await made(withOrientation(stored, 6));
     expect([thumbnail.width, thumbnail.height]).toEqual([60, 120]);
     near(pixel(thumbnail, 30, 5), [255, 0, 0, 255], 60);
@@ -330,7 +331,8 @@ describe("a camera's orientation", () => {
 
 describe("the size limit", () => {
   it("steps quality and then size down until the thumbnail fits, whatever the picture", async () => {
-    // Noise is the worst a picture can be: at 256 pixels it cannot reach 8 KiB at any quality.
+    // Noise is the worst a picture can be: at 256 pixels it cannot reach 8 KiB
+    // at any quality.
     const thumbnail = await made(jpeg(noise(1200, 900), 90));
     expect(thumbnail.bytes.length).toBeLessThanOrEqual(maxThumbnailBytes);
     expect(thumbnail.bytes.length).toBeGreaterThan(1000);
@@ -384,7 +386,6 @@ describe("what is refused, and why", () => {
     b.writeUInt32BE(n);
     return b;
   };
-  /** A PNG that claims a size and holds no pixels. */
   const claims = (width: number, height: number): Uint8Array =>
     header(
       "\x89PNG\r\n\x1a\n",
@@ -431,7 +432,8 @@ describe("what is refused, and why", () => {
   });
 
   it("does not refuse a picture of exactly 25 million pixels for its size", async () => {
-    // The header is good and the pixels are missing, so it is read, and fails there.
+    // The header is good and the pixels are missing, so it is read, and fails
+    // there.
     expect(await refusal(claims(5000, 5000))).toBe("undecodable");
   });
 
@@ -518,7 +520,8 @@ describe("what is refused, and why", () => {
   });
 
   it("refuses an animated WebP, which its decoder does not read, and does not crash", async () => {
-    // Two lossless 32 by 24 frames, red and then blue, made by an encoder that writes animations.
+    // Two lossless 32 by 24 frames, red and then blue, made by an encoder that
+    // writes animations.
     const animated = Buffer.from(
       "UklGRoQAAABXRUJQVlA4WAoAAAACAAAAHwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAB8AABcAAGQAAAJWUDhMDwAAAC8fwAUABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAB8AABcAAGQAAABWUDhMDwAAAC8fwAUABxDR//4HIqL/AQA=",
       "base64",
@@ -542,11 +545,9 @@ describe("the key that says when to make a thumbnail again", () => {
   });
 });
 
-/** A picture from `test/pictures`, made by other encoders than the kit's. */
 const picture = (name: string): Uint8Array =>
   new Uint8Array(readFileSync(new URL(`pictures/${name}`, import.meta.url)));
 
-/** The mean red, green and blue of 8-bit RGBA. */
 const mean = (data: Uint8Array): number[] => {
   const sum = [0, 0, 0];
   for (let at = 0; at < data.length; at += 4)
@@ -621,8 +622,6 @@ describe("JPEGs as other encoders write them", () => {
 
 describe("a thumbnail from an address", () => {
   const source = jpeg(scene(800, 600));
-  /** A thumbnail the kit made, as a row holds it. */
-  /** The thumbnail of `source` made from https://img.example/a.jpg. */
   const kept = async (): Promise<string> => {
     const result = await thumbnailFetcher(() =>
       Promise.resolve(picture(source, "https://img.example/a.jpg")),
@@ -691,7 +690,6 @@ describe("a thumbnail from an address", () => {
       });
       return { count, fromAddress };
     };
-    /** A data URI of `mime` over `length` bytes that start with `lead`. */
     const dataUri = (mime: string, lead: number[], length: number): string => {
       const bytes = new Uint8Array(length);
       bytes.set(lead);
@@ -709,7 +707,8 @@ describe("a thumbnail from an address", () => {
         maxBytes: 250,
       });
       expect(count.fetched).toBe(1);
-      // Made again, so it fits the limit, or refused for it, never the held one.
+      // Made again, so it fits the limit, or refused for it, never the held
+      // one.
       if (result.ok) {
         expect(result.changed).toBe(true);
         if (result.changed) expect(result.byte_length).toBeLessThanOrEqual(250);

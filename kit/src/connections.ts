@@ -31,11 +31,8 @@ function targetOf(key: string): Target {
   return { type: key.slice(0, at), id: key.slice(at + 1) };
 }
 
-/** Rows read at once for their inbound edges, one by one. */
 const inboundReads = 8;
 
-/** Fewer rows than this are read one by one, all in one batch at once,
- *  rather than through a listing whose pages are read in turn. */
 const listedFrom = 8;
 
 interface Inbound {
@@ -44,7 +41,6 @@ interface Inbound {
   readonly edges: Edge[];
 }
 
-/** An edge turned about, as the declaration reads it from the row's side. */
 function turnedAbout(edge: Edge, kind: ConnectionDefinition): Edge {
   return {
     ...edge,
@@ -54,16 +50,11 @@ function turnedAbout(edge: Edge, kind: ConnectionDefinition): Edge {
   };
 }
 
-/**
- * The inbound edges of the rows, which a lookup does not carry. A listing of
- * the edge type, indexed by target, costs a request for every 500 edges of
- * that type in the instance, the ones the key may not read included, and so
- * serves many rows; one request for each row serves few. The listing is given
- * up when it takes more pages than the rows would take requests, so a small
- * run in an instance with many edges of the type never costs more than twice
- * the rows. Only the edges that point at a row asked about are kept, whatever
- * else the listing holds.
- */
+// A listing of the edge type costs a request for every 500 edges of that type
+// in the instance, the ones the key may not read included, and so serves many
+// rows; one request for each row serves few. It is given up when it takes more
+// pages than the rows would take requests, so a small run never costs more than
+// twice the rows. Only the edges that point at a row asked about are kept.
 async function readInbound(
   marfa: Marfa,
   reads: readonly Inbound[],
@@ -111,12 +102,9 @@ async function readInbound(
   }
 }
 
-/**
- * The edges of the declared connections at each row, every one read from the
- * row's side as the declaration is: an edge the row is the target of, for a
- * connection that is the reverse name of a shipped type, comes back turned
- * about, naming the other row as its target, with the edge's own id.
- */
+// Every edge is read from the row's side as the declaration is: an edge the row
+// is the target of, for a connection that is the reverse name of a shipped
+// type, comes back turned about.
 export async function readEdges(
   marfa: Marfa,
   type: string,
@@ -150,15 +138,11 @@ export async function readEdges(
   return found;
 }
 
-/**
- * The `edge.updated` frames that may have moved the connector's own end, by
- * declared kind and the edge's other end. That end can move only where the
- * other holds one edge of the kind, `one-to-one` or `one-to-many` as
- * declared; and an edge the row it reached has already agreed is a move a
- * run has carried, or a change to the edge's properties. The kit moves an
- * edge only to put back a declined change, and then only its other end, to
- * the row it had agreed.
- */
+// An edge's other end can move only where the other holds one edge of the kind
+// (`one-to-one` or `one-to-many`); an edge the row it reached has already
+// agreed is a move a run has carried, or a change to the edge's properties. The
+// kit moves an edge only to put back a declined change, and then only its other
+// end, to the row it had agreed.
 export function mayHaveLeft(
   kinds: Iterable<ConnectionDefinition>,
   updated: readonly Updated[],
@@ -191,8 +175,6 @@ export interface Carried {
   readonly unplaced: boolean;
 }
 
-/** What undoes a declined change's connections, by type: the targets it
- *  added, to remove, and those it removed, to draw again. */
 export type Undo = Readonly<
   Record<string, { readonly remove: string[]; readonly redraw: string[] }>
 >;
@@ -209,8 +191,6 @@ export function undoOf(moved: Carried): Undo {
   );
 }
 
-/** The connections from the connector's rows, against what was agreed by
- *  target id, so the kit's own writes are never mistaken for a change. */
 export class Connections {
   constructor(
     private readonly marfa: Marfa,
@@ -222,7 +202,6 @@ export class Connections {
     private readonly retired: ReadonlySet<string> = new Set(),
   ) {}
 
-  /** Whether a connection of the row's type is one it no longer writes. */
   isRetired(row: string, connection: string): boolean {
     return this.retired.has(`${row} ${connection}`);
   }
@@ -234,7 +213,10 @@ export class Connections {
     );
   }
 
-  /** The connections a row of this type is read and put back through; a retired one is only cleared, never adopted. */
+  /**
+   * The connections a row of this type is read and put back through; a retired
+   * one is only cleared, never adopted.
+   */
   typesFrom(type: string): string[] {
     return [...this.kinds.values()]
       .filter(
@@ -254,11 +236,8 @@ export class Connections {
     return readEdges(this.marfa, type, ids, this.kinds.values());
   }
 
-  /**
-   * For each of the rows, the rows whose trash takes it into the bin through
-   * a declared connection that cascades: a `cascade` edge's target goes with
-   * its source, a `with-hosts` edge's source with its target.
-   */
+  // A `cascade` edge's target goes with its source, a `with-hosts` edge's
+  // source with its target.
   async above(ids: readonly string[]): Promise<Map<string, Set<string>>> {
     const found = await this.edgesOf(ids);
     const result = new Map<string, Set<string>>();
@@ -282,13 +261,9 @@ export class Connections {
     return result;
   }
 
-  /**
-   * The rows a person moved an edge away from, by when, which the edge's
-   * `edge.updated` does not name: it carries the edge only as it stands. For
-   * each edge that may have left one, every agreement the connector keeps is
-   * read once, for the rows that agreed the edge's other end; the row that
-   * agreed it is the one it left.
-   */
+  // `edge.updated` carries the edge only as it stands, so the row a person
+  // moved it away from is found among the agreements: the one that agreed the
+  // edge's other end.
   async leftBehind(updated: readonly Updated[]): Promise<Map<string, string>> {
     const sought = mayHaveLeft(this.kinds.values(), updated, (id) =>
       this.store.get(id),
@@ -484,7 +459,8 @@ export class Connections {
     known: ReadonlySet<string>,
     placing = false,
   ): Promise<Map<string, string>> {
-    // References, excerpts and notes about a row are shared with links people make themselves, even between
+    // References, excerpts and notes about a row are shared with links people
+    // make themselves, even between
     // the connector's own types. Only its agreed or requested targets belong
     // to this connector's reconciliation, and, for a create the connection
     // places, the edges it is made under.
@@ -535,12 +511,9 @@ export class Connections {
     return false;
   }
 
-  /**
-   * Puts back what was agreed for each row's mirrored connections, removing
-   * every edge across the rows before drawing any: an edge a person moved
-   * from one row to another leaves the row it reached before the row it left
-   * draws it again, which a target holding one edge needs.
-   */
+  // Every edge across the rows is removed before any is drawn: an edge a person
+  // moved from one row to another leaves the row it reached before the row it
+  // left draws it again, which a target holding one edge needs.
   async putBack(
     rows: readonly {
       item: Item;
@@ -647,17 +620,12 @@ export class Connections {
     return next;
   }
 
-  /**
-   * Undoes what a declined change carried with one write for each
-   * connection type, so a stop leaves the type as it stood or as put back,
-   * never between: the one edge it added is removed, the one it removed is
-   * drawn again, a moved one is moved back, and anything more sets the row's
-   * edges of the type whole. Where the row holds an edge of the type to a
-   * row the key cannot read, which no whole set may name, the edges are
-   * drawn again and then removed one by one. Every other edge stays as it
-   * stands. Answers the types whose writes landed and those whose write was
-   * refused or held.
-   */
+  // One write for each connection type, so a stop leaves the type as it stood
+  // or as put back, never between: the one edge added is removed, the one
+  // removed drawn again, a moved one moved back, and anything more sets the
+  // row's edges of the type whole. Where the row holds an edge of the type to a
+  // row the key cannot read, which no whole set may name, the edges are drawn
+  // again and then removed one by one.
   async putBackDeclined(
     item: Item,
     undo: Undo,
@@ -693,8 +661,6 @@ export class Connections {
     return { landed, waits };
   }
 
-  /** Removes `removing` and draws `drawing` on the row's edges of the kind,
-   *  in one write where it can, answering whether it landed. */
   private async undoOnce(
     item: Item,
     kind: ConnectionDefinition,
@@ -769,11 +735,8 @@ export class Connections {
     return await this.edgeByEdge(item, kind.id, removing, drawing);
   }
 
-  /**
-   * Draws again each edge the declined change removed, then removes each it
-   * added. A stop between leaves the row holding both, which the next run
-   * reads as the declined addition alone: never a removal no one made.
-   */
+  // A stop between leaves the row holding both, which the next run reads as the
+  // declined addition alone: never a removal no one made.
   private async edgeByEdge(
     item: Item,
     type: string,
@@ -802,15 +765,12 @@ export class Connections {
     return done;
   }
 
-  /**
-   * Sets the row's edges of the type whole, from the edges it holds as read
-   * just before the write: those less the ones removed, with the ones drawn.
-   * Each other edge of the type stays, such as one a person drew meanwhile.
-   * The write names the row's version read with them, and is made once more
-   * where a field changed in between. Marfa refuses the write where the key
-   * cannot read a target, such as the owner's own row, so it is not sent
-   * then, and the answer is `unreadable`.
-   */
+  // Sets the row's edges of the type whole from those read just before the
+  // write, less the removed, with the drawn; each other edge of the type stays,
+  // such as one a person drew meanwhile. The write names the version read and
+  // is made once more where a field changed in between. Marfa refuses it where
+  // the key cannot read a target, such as the owner's own row, so it is not
+  // sent then and the answer is `unreadable`.
   private async setWhole(
     item: Item,
     edgeType: string,
@@ -985,8 +945,6 @@ export class Connections {
     return new Set(ids.filter((id) => !rows.has(id)));
   }
 
-  /** The rows the agreed connections of each type the vendor holds read
-   *  only name, as told: where the row sits at the vendor. */
   async placementOf(
     item: Item,
     spec: Spec,

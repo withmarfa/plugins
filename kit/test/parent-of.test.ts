@@ -22,7 +22,6 @@ afterEach(async () => {
   await harness.close();
 });
 
-/** The child's side of the instance's `parent-of`. */
 const childOf: ConnectionDefinition = {
   id: "child-of",
   cardinality: "many-to-one",
@@ -39,7 +38,6 @@ const parentOf: ConnectionDefinition = {
   to_type_constraints: ["test.entry"],
 };
 
-/** An exception names its series, or an empty list for an ordinary event. */
 function exception(n: number, series?: number): Entry {
   return {
     source_id: `a:${String(n)}`,
@@ -53,7 +51,6 @@ function exception(n: number, series?: number): Entry {
   };
 }
 
-/** The series carries no connection: Google names it from the exception. */
 function series(n: number): Entry {
   return {
     source_id: `a:${String(n)}`,
@@ -559,7 +556,6 @@ describe("a declaration of parent-of", () => {
   });
 });
 
-/** The `GET /items/{id}/backrefs` requests so far. */
 function backrefReads(): number {
   return harness.server.requests.filter(
     (request) =>
@@ -572,7 +568,6 @@ function edgePages(): number {
   return harness.server.requestsTo("GET", "/edges").length;
 }
 
-/** A series, `exceptions` of its exceptions, and plain events up to `rows`. */
 function crowded(rows: number, exceptions: number): Entry[] {
   return [
     series(1),
@@ -654,7 +649,8 @@ describe("reading the connections of a calendar's rows", () => {
         (request) =>
           request.path === "/edges" || request.path.endsWith("/backrefs"),
       );
-    // Eight rows: the listing gives up after eight pages, then each row is read.
+    // Eight rows: the listing gives up after eight pages, then each row is
+    // read.
     expect(reads.filter((request) => request.path === "/edges")).toHaveLength(
       8,
     );

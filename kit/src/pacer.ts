@@ -1,14 +1,11 @@
 import { Unreachable } from "./rows.js";
 
 /**
- * The clocks a pacer reads and the way it sleeps. A connector uses the
- * system's; a test supplies its own, so that it counts waits and never
- * measures time.
+ * The clocks a pacer reads and the way it sleeps; a test supplies its own, so
+ * that it counts waits and never measures time.
  */
 export interface PacerClock {
-  /** Milliseconds on a clock that only moves forward. */
   now(): number;
-  /** Milliseconds since the Unix epoch, to compare with what a vendor says. */
   wall(): number;
   /** Resolves after `ms`; rejects with the signal's reason once it aborts. */
   sleep(ms: number, signal: AbortSignal): Promise<void>;
@@ -17,8 +14,10 @@ export interface PacerClock {
 export interface PacerOptions {
   /** The most requests the pacer starts in any 60 seconds. */
   readonly perMinute: number;
-  /** The header names a vendor uses, lowercase. The reset is read as Unix
-   *  seconds when it is above a billion, and as seconds from now otherwise. */
+  /**
+   * The header names a vendor uses, lowercase. The reset is read as Unix
+   * seconds when it is above a billion, and as seconds from now otherwise.
+   */
   readonly headers?: {
     readonly limit?: string;
     readonly remaining?: string;
@@ -26,8 +25,9 @@ export interface PacerOptions {
   };
   /** How long to wait after a 429 with no usable guidance. Default 60,000. */
   readonly defaultRetryMs?: number;
-  /** The longest wait the pacer takes from a vendor's word. Default one
-   *  hour. */
+  /**
+   * The longest wait the pacer takes from a vendor's word. Default one hour.
+   */
   readonly maxRetryMs?: number;
   readonly clock?: PacerClock;
 }
@@ -35,9 +35,10 @@ export interface PacerOptions {
 export interface PacerCall {
   /** The run's `signal`: a stop ends any wait at once. */
   readonly signal: AbortSignal;
-  /** The run context's `waitUntil`. With it, a vendor's pause is waited out
-   *  durably and the request goes on; without it the pacer throws
-   *  `Unreachable` with the deadline. */
+  /**
+   * With it, a vendor's pause is waited out durably and the request goes on;
+   * without it the pacer throws `Unreachable` with the deadline.
+   */
   readonly waitUntil?: (retryAt: string) => Promise<void>;
 }
 
@@ -71,11 +72,8 @@ const systemClock: PacerClock = {
 interface Observed {
   readonly remaining: number;
   readonly limit: number | undefined;
-  /** When the vendor's count starts again, as this machine's wall clock. */
   readonly resetsAt: number | undefined;
-  /** Where the monotonic clock stood when it was read. */
   readonly at: number;
-  /** Requests started since it was read. */
   started: number;
 }
 
@@ -88,10 +86,8 @@ const whole = (value: string | null): number | undefined =>
  * Paces a connector's requests to one vendor: a budget of requests a minute,
  * slower as the vendor says the shared budget runs low, and a wait on `429`
  * that follows the vendor's own words. One pacer serves every request to one
- * vendor account, so that concurrent requests share one budget; it is not
- * shared between connectors.
- *
- * `run` wraps a request. It never reads an answer's body except to drop a
+ * vendor account, so concurrent requests share one budget; it is not shared
+ * between connectors. `run` never reads an answer's body except to drop a
  * `429`'s.
  */
 export class Pacer {
@@ -100,11 +96,8 @@ export class Pacer {
   private readonly names: { limit: string; remaining: string; reset: string };
   private readonly defaultRetryMs: number;
   private readonly maxRetryMs: number;
-  /** When each request in the last minute started. */
   private started: number[] = [];
-  /** No request starts before this, on the monotonic clock. */
   private notBefore = 0;
-  /** No request starts before this, by the wall clock: a vendor's pause. */
   private pausedUntil = 0;
   private observed: Observed | undefined;
 
@@ -123,12 +116,10 @@ export class Pacer {
   }
 
   /**
-   * Sends one request under the budget and returns its answer. A `429` is
-   * not returned: the pacer waits as long as the vendor said, durably, and
-   * sends the request again.
-   *
-   * @param attempt makes the request each time it is sent; build its own
-   *   time limit inside it, since a wait can come before it.
+   * Sends one request under the budget and returns its answer. A `429` is not
+   * returned: the pacer waits as long as the vendor said, durably, and sends the
+   * request again. `attempt` makes the request each time; build its own time
+   * limit inside it, since a wait can come before it.
    */
   async run(
     attempt: () => Promise<Response>,
@@ -150,8 +141,7 @@ export class Pacer {
     }
   }
 
-  /** Reads the vendor's remaining-requests headers from an answer, for a
-   *  connector whose transport is not `fetch`. `run` calls it itself. */
+  /** For a connector whose transport is not `fetch`; `run` calls it itself. */
   observe(headers: Headers): void {
     const remaining = whole(headers.get(this.names.remaining));
     if (remaining === undefined) return;
@@ -170,7 +160,6 @@ export class Pacer {
     return this.clock.wall() + this.defaultRetryMs;
   }
 
-  /** How far the vendor's clock is ahead of this one, from its `Date`. */
   private skew(headers: Headers): number {
     const date = headers.get("date");
     const said = date === null ? NaN : Date.parse(date);
@@ -188,8 +177,6 @@ export class Pacer {
     return at > wall ? Math.min(at, wall + this.maxRetryMs) : undefined;
   }
 
-  /** When a request refused with 429 may go again: Retry-After, then the
-   *  reset header, then the default. */
   private retryAt(headers: Headers): number {
     const wall = this.clock.wall();
     const header = headers.get("retry-after")?.trim() ?? "";
@@ -198,7 +185,8 @@ export class Pacer {
       at = wall + Number(header) * 1000;
     } else {
       const date = Date.parse(header);
-      // An HTTP date has letters; "-3" is not one, whatever Date.parse makes of it.
+      // An HTTP date has letters; "-3" is not one, whatever Date.parse makes of
+      // it.
       if (/[A-Za-z]/.test(header) && Number.isFinite(date)) {
         const corrected = date - this.skew(headers);
         at = corrected > wall ? corrected : undefined;
@@ -215,11 +203,7 @@ export class Pacer {
     this.pausedUntil = Math.max(this.pausedUntil, until);
   }
 
-  /**
-   * Resolves when one more request may start, and counts it, for a connector
-   * that sends its own requests and handles a `429` itself. `run` is this
-   * and more.
-   */
+  /** For a connector that sends its own requests and handles a `429` itself. */
   async permit(call: PacerCall): Promise<void> {
     for (;;) {
       call.signal.throwIfAborted();
@@ -263,9 +247,6 @@ export class Pacer {
     }
   }
 
-  /** Spreads what the vendor says is left over the time until it resets,
-   *  or pauses until then when none is left. A request that starts counts
-   *  against what was read. */
   private space(now: number, wall: number, starting: boolean): void {
     const seen = this.observed;
     if (seen === undefined) return;

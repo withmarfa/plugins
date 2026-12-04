@@ -215,23 +215,15 @@ describe("htmlToMarkdown", () => {
       ).toBe(maxHtmlElements - 10);
     });
 
-    // A time bound fails on a slow or busy machine, and a ratio of two
-    // timings fails under load too, so these count work and not time. They
-    // count two kinds, both of which depend only on the input: the characters
-    // a conversion hands to the string methods that read their whole text
-    // (replace, split, match, search, indexOf and includes), and the steps it
-    // takes through the parsed tree (the sibling, child and list getters of
-    // the DOM turndown parses with). Linear work grows with the input, so
-    // doubling it doubles the count; a conversion that scans the whole output
-    // again for every element, or walks back over the earlier siblings of
-    // every item, grows four times. The inputs are a quarter and a half of the
-    // limit, and each character or node may be read a fixed number of times at
-    // most: the largest input measured about 14 reads a character and about
-    // 17 steps an element, and quadratic work does either many thousands of
-    // times. What this does not count is copying inside the engine, such as
-    // turndown joining a list's items, which grows faster than its input near
-    // the limit (an ordered list of 24,000 items takes six times what 12,000
-    // do); the limit bounds it and it is not ours to fix here.
+    // Counts work, not time, since a time bound fails on a slow or busy
+    // machine. It counts the characters a conversion hands to the string
+    // methods that read their whole text, and the steps it takes through the
+    // parsed tree. Linear work doubles when the input does; a conversion that
+    // rescans the output for every element grows four times. Each character or
+    // node may be read a fixed number of times at most (the largest input
+    // measured about 14 reads a character and 17 steps an element). Copying
+    // inside turndown, such as joining a list's items, is not counted: it grows
+    // faster than its input near the limit, which the limit bounds.
     const scans = [
       "replace",
       "replaceAll",
@@ -256,12 +248,10 @@ describe("htmlToMarkdown", () => {
       "previousElementSibling",
     ] as const;
 
-    // The DOM package's getters cannot be redefined (it makes them
-    // non-configurable), so the steps are counted on the nodes themselves:
-    // while `run` is going, `createDocument` hands back a tree whose every
-    // node has a prototype of its own that counts and then calls the getter it
-    // sits in front of. Turndown parses through this same module, and the
-    // nodes are discarded with the conversion.
+    // The DOM package's getters are non-configurable, so steps are counted on
+    // the nodes themselves: while `run` is going, `createDocument` hands back a
+    // tree whose every node has a prototype that counts and then calls the
+    // getter in front of it.
     const domino = createRequire(
       createRequire(import.meta.url).resolve("turndown"),
     )("@mixmark-io/domino") as {
@@ -316,9 +306,8 @@ describe("htmlToMarkdown", () => {
       };
     };
 
-    // Patches the string prototype and the parser only while `run` is going,
-    // which is synchronous, and puts both back in `finally`, so nothing
-    // leaks into another test.
+    // Patches the string prototype and the parser only while the synchronous
+    // `run` is going, and puts both back in `finally`.
     const measure = (
       run: () => void,
     ): { characters: number; steps: number } => {

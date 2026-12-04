@@ -374,7 +374,6 @@ describe("a registration the server lost", () => {
 });
 
 describe("a type of the connector's the server lost", () => {
-  /** The owner installs the plugin again as the connector registers again. */
   function reinstalledOnRegistering(): void {
     const answer = harness.server.beforeAnswer;
     harness.server.beforeAnswer = async (request) => {
@@ -522,7 +521,8 @@ describe("a run that failed because Marfa was unreachable", () => {
     await harness.clock.wake(15_000);
     await harness.clock.wake(40 * minute);
     await until(() => harness.server.runs.length === 4);
-    // The third failure in a row waits the full eight intervals, and does not ask.
+    // The third failure in a row waits the full eight intervals, and does not
+    // ask.
     await harness.clock.sleeping(80 * minute);
     expect(harness.clock.requested.filter((ms) => ms === 15_000)).toHaveLength(
       1,

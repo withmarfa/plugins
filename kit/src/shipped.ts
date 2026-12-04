@@ -1,14 +1,11 @@
 import type { ConnectionDefinition } from "./define.js";
 
 /**
- * A connection type the instance ships and a connector declares without
- * registering it. `inbound` marks a declared id that is the shipped type's
- * reverse name: the connector's row is then the edge's target, and the
- * declaration reads from that row's side, as every declaration does, so its
- * ends are swapped and its cardinality turned about.
+ * `inbound` marks a declared id that is the shipped type's reverse name: the
+ * connector's row is then the edge's target, and the declaration reads from
+ * that row's side, so its ends are swapped and its cardinality turned about.
  */
 export interface Shipped {
-  /** The instance's edge type that the connection writes. */
   readonly edge: string;
   readonly inbound: boolean;
 }
@@ -29,21 +26,16 @@ export function shippedConnection(id: string): Shipped | undefined {
   return shipped.get(id);
 }
 
-/** How a declared connection reaches the instance's edges. */
 export function wireOf(id: string): Shipped {
   return shipped.get(id) ?? { edge: id, inbound: false };
 }
 
-/** The instance's edge types the connections write, which a key's edge
- *  permissions name. */
 export function edgeTypesOf(
   connections: readonly Pick<ConnectionDefinition, "id">[],
 ): Set<string> {
   return new Set(connections.map((kind) => wireOf(kind.id).edge));
 }
 
-/** For each edge type the connections write, the end of its edges that is
- *  the connector's row: the source, or for an inbound connection the target. */
 export function endsOf(
   connections: readonly Pick<ConnectionDefinition, "id">[],
 ): Map<string, "from" | "to"> {
@@ -55,7 +47,6 @@ export function endsOf(
   );
 }
 
-/** A cardinality as the other end of the edge reads it. */
 export function turned(
   cardinality: ConnectionDefinition["cardinality"],
 ): ConnectionDefinition["cardinality"] {

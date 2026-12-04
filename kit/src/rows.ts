@@ -47,14 +47,12 @@ export interface Counts {
   conflicts: number;
 }
 
-/** The links or keys an entry's row was known by, newest first. */
 function earlier(entry: Entry): string[] {
   return [entry.movedFrom ?? []].flat().filter((before) => before !== "");
 }
 
 type Counted = "created" | "archived" | "updated" | "unchanged";
 
-/** Which count wins when a run reaches one row more than once. */
 const STRENGTH: Readonly<Record<Counted, number>> = {
   created: 4,
   archived: 3,
@@ -72,18 +70,19 @@ export class LinkTaken extends Error {
 }
 
 /**
- * Thrown by `onChange` or `remake` where the vendor cannot take the row's
- * change now but may later, such as a rate limit, a server error or no
- * answer: nothing is agreed, the change is sent again next run, and this
- * one goes on, its message raised as a condition. Changes
- * thrown with one `scope`, the part of the vendor they all wait on, raise
- * one condition between them, saying how many wait, so the message names
- * the scope rather than the row.
+ * Thrown by `onChange` or `remake` where the vendor cannot take the change now
+ * but may later, such as a rate limit, a server error or no answer: nothing is
+ * agreed and the change is sent again next run. Changes thrown with one
+ * `scope`, the part of the vendor they all wait on, raise one condition
+ * between them, saying how many wait.
  */
 export class Unreachable extends Error {
   override name = "Unreachable";
   readonly scope: string | undefined;
-  /** Pause all vendor callbacks until this durable deadline, including after restart. */
+  /**
+   * Pause all vendor callbacks until this durable deadline, including after
+   * restart.
+   */
   readonly retryAt: string | undefined;
   readonly requestNotApplied: true | undefined;
 
@@ -101,24 +100,22 @@ export class Unreachable extends Error {
 }
 
 /**
- * Thrown by `onChange` or `remake` where the vendor answered that it will
- * not take the row's change as it stands, such as a value it does not
- * accept or a row the account may not change. Nothing is agreed: the
- * change waits, the run goes on, and a condition names the row and the
- * message, the vendor's reason. The same change is not sent again; one
- * that differs, once the row changes, is. A purge, which cannot change, is
- * asked again a day after its refusal.
+ * Thrown by `onChange` or `remake` where the vendor will not take the change as
+ * it stands, such as a value it does not accept: nothing is agreed, a
+ * condition names the row and the vendor's reason, and the same change is not
+ * sent again; one that differs, once the row changes, is. A purge is asked
+ * again a day after its refusal.
  */
 export class Refused extends Error {
   override name = "Refused";
 }
 
 /**
- * Thrown by `onChange` or `remake` where the vendor is not to take the
- * row's change at all, such as an edit to something another person wrote:
- * the fields it changed are put back to what was agreed, its state stays
- * as Marfa has it, nothing is tried again until the row changes again, and
- * the message, naming the row, is raised as a condition.
+ * Thrown by `onChange` or `remake` where the vendor is not to take the change
+ * at all, such as an edit to something another person wrote: the fields it
+ * changed are put back to what was agreed, the state stays as Marfa has it,
+ * nothing is tried again until the row changes again, and the message is
+ * raised as a condition.
  */
 export class Declined extends Error {
   override name = "Declined";
@@ -127,7 +124,9 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
-  /** Runtime admission for an identity whose durable write cannot yet recover. */
+  /**
+   * Runtime admission for an identity whose durable write cannot yet recover.
+   */
   readonly suspended?: (
     item: Item | undefined,
     entry: Entry | undefined,
@@ -141,9 +140,6 @@ export interface Spec {
   readonly source: string;
   readonly link: string | undefined;
   readonly fields: readonly string[];
-  /** Fields the connector declares that the server's type lacks and the
-   *  key may not add: dropped from what the vendor says, so a row keeps
-   *  whatever it holds under them. */
   readonly omitted: ReadonlySet<string>;
   readonly readOnly: ReadonlySet<string>;
   readonly derived: ReadonlySet<string>;
@@ -152,18 +148,10 @@ export interface Spec {
   readonly revive: boolean;
   readonly archived?: import("./define.js").Kind["archived"];
   readonly connections: ReadonlySet<string>;
-  /** Connections the kind declares that the mapping leaves out, since the
-   *  edge type no longer takes one end: dropped from what the vendor says. */
   readonly unfit?: ReadonlySet<string>;
-  /** Why the kind brings nothing this run, by the owner's mapping: its rows
-   *  and their agreements are left alone, and nothing is carried. */
   readonly off?: string;
-  /** How the kind's fields land on its target's, where they do not land one
-   *  for one by name. */
   readonly fieldMap?: FieldMap;
-  /** What the kind's tags and favorite do, where it declares them. */
   readonly tags?: TagChoice;
-  /** The status field on the kind's own type. */
   readonly statusField?: string;
   /** The vendor can also use an enum, such as an event's status. */
   readonly outboundStatusField?: string;
@@ -220,7 +208,6 @@ export function forRow(
   };
 }
 
-/** Whether the kind says a row's stored value for a field is one it cannot read. */
 export function unreadableIn(
   kind: Spec,
   field: string,
@@ -229,9 +216,8 @@ export function unreadableIn(
   return kind.unreadable?.(field, held(properties, field)) === true;
 }
 
-/** Whether a field takes the vendor's value whatever Marfa holds, so a change
- *  made to it in Marfa is put back and never carried: a read-only field, or
- *  one whose stored value the kind cannot read. */
+// A field the vendor's value replaces whatever Marfa holds: a change made to it
+// in Marfa is put back, never carried.
 export function mirrors(
   kind: Spec,
   field: string,
@@ -240,7 +226,6 @@ export function mirrors(
   return kind.readOnly.has(field) || unreadableIn(kind, field, properties);
 }
 
-/** The condition the owner sees for fields put back from the vendor. */
 export function putBackText(id: string, fields: readonly string[]): string {
   return `${fields.map(namedField).join(", ")} on ${id} ${fields.length === 1 ? "was" : "were"} changed in Marfa and put back from the vendor, whose value is the one kept`;
 }
@@ -275,8 +260,6 @@ const raced = new Set([
  *  condition stands for as long as the vendor names it. */
 const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 
-/** The rows one call of `upsert` or `archive` wrote, and how many of them
- *  were refused, by code, apart from those the retry journal took. */
 interface Batch {
   tried: number;
   refused: number;
@@ -288,8 +271,8 @@ function batch(): Batch {
   return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
 }
 
-/** A bulk request's bounds, well inside the door's 5000 entries and
- *  16 MiB; a page refused for its size is split in two. */
+// A bulk request's bounds, well inside the door's 5000 entries and 16 MiB; a
+// page refused for its size is split in two.
 const pageEntries = 500;
 const pageBytes = 4 * 1024 * 1024;
 
@@ -314,10 +297,9 @@ function paged(creates: readonly NewRow[]): NewRow[][] {
   return pages;
 }
 
-/** A file's bytes as they reach Marfa, and whether an upload that failed
- *  did so on the vendor's side: its stream broke, or the upload went quiet
- *  while it waited on the vendor. Anything else that cut the upload off,
- *  such as Marfa resetting the connection, is Marfa's. */
+// An upload that failed on the vendor's side (its stream broke, or the upload
+// went quiet while it waited on the vendor) is told apart from one Marfa cut
+// off, such as by resetting the connection.
 function vendorRead(bytes: Uint8Array | ReadableStream<Uint8Array>): {
   body: Uint8Array | ReadableStream<Uint8Array>;
   failed: (error: unknown) => boolean;
@@ -361,8 +343,6 @@ function vendorRead(bytes: Uint8Array | ReadableStream<Uint8Array>): {
 }
 
 export interface Hooks {
-  /** What the key, read again once a run, may not write of the
-   *  connector's types and connections. */
   narrowed(): Promise<string[]>;
   refused(sourceId: string, reason: string): void;
   inboundRefused?(): void;
@@ -392,8 +372,6 @@ export class Rows {
     skipped: 0,
     conflicts: 0,
   };
-  /** What this run has counted each row as. A row is counted once, in
-   *  the strongest state any of its writes reached. */
   private readonly counted = new Map<string, Counted>();
   held = 0;
   seeded = 0;
@@ -404,7 +382,6 @@ export class Rows {
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
   readonly reached = new Set<string>();
-  /** The entries written this run, by row, for their tags. */
   readonly tagged = new Map<string, Entry>();
   private readonly files = new WeakMap<
     Entry,
@@ -951,14 +928,11 @@ export class Rows {
     }
   }
 
-  /**
-   * An archived row comes back when the vendor moves it out of its own
-   * archive, or sends it again after this connector archived it. The
-   * agreement is saved after the archive, so a host that replaces the key
-   * between the two writes leaves it saying active. The sign-in that
-   * archived the row decides. A server that does not say who did still
-   * follows the agreement.
-   */
+  // An archived row comes back when the vendor moves it out of its own archive,
+  // or sends it again after this connector archived it. The agreement is saved
+  // after the archive, so a host that replaces the key between the two writes
+  // leaves it saying active: the sign-in that archived the row decides, and a
+  // server that does not say who did still follows the agreement.
   private async reopens(
     entry: Entry,
     found: Item,
@@ -990,7 +964,6 @@ export class Rows {
     );
   }
 
-  /** The fields whose change is the vendor's doing to the row. */
   private activity(): string[] {
     return this.kind.fields.filter((field) => !this.kind.derived.has(field));
   }
@@ -1023,7 +996,6 @@ export class Rows {
     return this.withStatus(entry, row.properties, agreement, merged, kind);
   }
 
-  /** The paired status literals on top of `merge`. */
   private withStatus(
     entry: Entry,
     rowProperties: Readonly<Record<string, unknown>>,
@@ -1216,10 +1188,6 @@ export class Rows {
     }
   }
 
-  /** Sets derived fields on the rows held, apart from any entry: where the
-   *  vendor's own answer is not to hand, such as a container no longer read.
-   *  With `when`, only on a row that holds those values at the version the
-   *  write lands on. */
   async derive(
     keys: readonly string[],
     given: Readonly<Record<string, unknown>>,
@@ -1603,9 +1571,7 @@ export class Rows {
     return [];
   }
 
-  /** The vendor has been told about a row once the connector agreed on it
-   *  with the vendor, under the link it carries: a row made by hand with a
-   *  link's value has not. */
+  // A row made by hand with a link's value has not been told to the vendor.
   async told(items: readonly Item[]): Promise<Set<string>> {
     const own = items.filter((item) => item.type === this.kind.type);
     await this.store.fetch(own.map((item) => item.id));
@@ -1675,7 +1641,8 @@ export class Rows {
             mark(held(captured.properties, field)) ||
           mark(held(row.properties, field)) === mark(held(said, field)),
       );
-      // Recovery may see an answer already applied before an agreement ACK was lost.
+      // Recovery may see an answer already applied before an agreement ACK was
+      // lost.
       if (recovering) {
         const agreement = this.store.get(id);
         if (agreement !== undefined) {
@@ -1710,7 +1677,8 @@ export class Rows {
           literalOf(captured.properties, status) !==
           literalOf(row.properties, status)
         ) {
-          // The answer describes the version sent. A later edit remains on the row.
+          // The answer describes the version sent. A later edit remains on the
+          // row.
           if (
             paired !== undefined &&
             (original === null || typeof original === "string")

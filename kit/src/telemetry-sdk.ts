@@ -1,7 +1,3 @@
-/**
- * Every OpenTelemetry import in the kit, loaded by `telemetry.ts` only once
- * the settings turn telemetry on.
- */
 import {
   ROOT_CONTEXT,
   SeverityNumber,
@@ -141,10 +137,9 @@ function redactLogRecord(
 }
 
 /**
- * The one place telemetry leaves the process. Each record is redacted here,
- * as it is sent, with every secret the log knows by then, so a secret kept
- * after a record was made is redacted from it too. A failed export is
- * warned of once in the process's life, and never fails a run.
+ * The one place telemetry leaves the process. Each record is redacted as it is
+ * sent with every secret the log knows by then. A failed export is warned of
+ * once and never fails a run.
  */
 class Redacting<T> {
   constructor(
@@ -183,11 +178,6 @@ class Redacting<T> {
   }
 }
 
-/**
- * Exports a trace for a failed run whatever the ratio, and a succeeded or
- * stopped one at the ratio. A run's trace is its one span, so deciding on
- * the span decides the trace.
- */
 class Sampled implements SpanProcessor {
   constructor(
     private readonly inner: SpanProcessor,
@@ -237,7 +227,6 @@ export function exporting(
   const resource = resourceFromAttributes({
     "service.name": settings.serviceName ?? connectorName,
     "marfa.connector.name": connectorName,
-    // As the server labels its own.
     "deployment.environment": "production",
   });
   const bounded = {
@@ -254,8 +243,8 @@ export function exporting(
               url: settings.tracesEndpoint,
               headers: { ...settings.tracesHeaders },
               timeoutMillis: exportTimeoutMs,
-              // The request timeout starts only once the socket connects; the
-              // socket timeout also bounds a connect that never completes.
+              // Keep the socket timeout: it also bounds a connect that never
+              // completes.
               httpAgentOptions: { timeout: exportTimeoutMs },
             }),
             (span) => redactSpan(span, redact),
@@ -277,8 +266,8 @@ export function exporting(
             url: settings.logsEndpoint,
             headers: { ...settings.logsHeaders },
             timeoutMillis: exportTimeoutMs,
-            // The request timeout starts only once the socket connects; the
-            // socket timeout also bounds a connect that never completes.
+            // Keep the socket timeout: it also bounds a connect that never
+            // completes.
             httpAgentOptions: { timeout: exportTimeoutMs },
           }),
           (record) => redactLogRecord(record, redact),
@@ -299,7 +288,6 @@ export function exporting(
       "marfa.connector.outcome",
       result === undefined ? "failed" : outcomeOf(result),
     );
-    // A run that threw failed as surely as one that reported a failure.
     if (result === undefined || result.failure !== undefined) {
       const failure = result === undefined ? thrown : result.failure;
       span.recordException(

@@ -315,8 +315,6 @@ describe("a rewrite the owner asks for", () => {
 });
 
 describe("a rewrite back from a former target", () => {
-  /** Both rows written, then mapped onto the target and rewritten there,
-   *  then mapped back to the kind's own type with a second rewrite asked. */
   async function mappedBack(held: Vendor): Promise<string[]> {
     expect(await harness.twoWay(held)).toBe(0);
     const ids = [harness.server.row("a:1").id, harness.server.row("a:2").id];

@@ -3,36 +3,24 @@ import type { Logger } from "./log.js";
 import type { RunResult, Trigger } from "./run.js";
 import type { Clock } from "./runtime.js";
 
-/** The longest one export may take, retries included. An export that runs
- *  out of it is dropped. */
 export const exportTimeoutMs = 1500;
 
-/** The longest telemetry holds up the end of a process: an export already
- *  under way, then the last one. */
 export const telemetryBoundMs = 2 * exportTimeoutMs;
 
-/**
- * The settings, read as Marfa's server reads them: present only when
- * `OTEL_EXPORTER_OTLP_ENDPOINT` is set, which is what turns telemetry on.
- */
 export interface TelemetrySettings {
   readonly serviceName: string | undefined;
   readonly tracesEndpoint: string;
   readonly logsEndpoint: string;
   readonly tracesHeaders: Readonly<Record<string, string>>;
   readonly logsHeaders: Readonly<Record<string, string>>;
-  /** The share of succeeded runs whose trace is exported. */
   readonly sampleRatio: number;
 }
 
 export interface Telemetry {
-  /** Does the run inside a trace of its own, which records how it ended. */
   run(trigger: Trigger, work: () => Promise<RunResult>): Promise<RunResult>;
-  /** Sends what waits, giving up after {@link telemetryBoundMs}. */
   shutdown(): Promise<void>;
 }
 
-/** Off: nothing is loaded, and a run is only the run. */
 export const noTelemetry: Telemetry = {
   run: (_trigger, work) => work(),
   shutdown: () => Promise.resolve(),
@@ -77,7 +65,6 @@ function ratioOf(value: string): number | undefined {
     : undefined;
 }
 
-/** As OTLP exporters resolve the general endpoint themselves. */
 function signalUrl(
   own: string | undefined,
   general: string,
@@ -87,9 +74,8 @@ function signalUrl(
 }
 
 /**
- * Every setting is checked whether telemetry is on or not, as the server
- * checks them, and a refusal names the setting and never its value, which
- * may hold a credential.
+ * Every setting is checked whether telemetry is on or not; a refusal names the
+ * setting and never its value, which may hold a credential.
  */
 export function readTelemetry(
   env: Readonly<Record<string, string | undefined>>,
@@ -124,8 +110,6 @@ export function readTelemetry(
   if (ratio === undefined) {
     problems.push("MARFA_OTEL_SAMPLE_RATIO must be a number from 0 to 1");
   }
-  // A signal's own endpoint only refines the general endpoint, which turns
-  // telemetry on.
   if (general === undefined) {
     for (const [name, value] of [
       ["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", traces],
@@ -148,9 +132,6 @@ export function readTelemetry(
   };
 }
 
-/** A header usually carries the collector's credential. One too short to
- *  redact without redacting ordinary words is left out, as the kit's own
- *  secrets are refused. */
 export function telemetrySecrets(settings: TelemetrySettings): string[] {
   return [
     ...new Set([
@@ -160,11 +141,6 @@ export function telemetrySecrets(settings: TelemetrySettings): string[] {
   ].filter((value) => value.length >= shortestSecret);
 }
 
-/**
- * Loads the OpenTelemetry SDK, which happens only here, once telemetry is
- * configured. A failure to load or start it leaves the connector running
- * without it, with a warning.
- */
 export async function startTelemetry(
   settings: TelemetrySettings,
   connectorName: string,

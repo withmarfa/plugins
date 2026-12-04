@@ -80,46 +80,38 @@ const heartbeatMs = 60_000;
 
 const beatTimeoutMs = 15_000;
 
-/** A round of heartbeat and renewal never starts closer to the last than
- *  this, however long that one ran. */
+// A round of heartbeat and renewal never starts closer to the last than this,
+// however long that one ran.
 const minimumBeatGapMs = 1000;
 
-/** A registration lost again within this long of being made again is not
- *  made a third time. */
+// A registration lost again within this long of being made again is not made a
+// third time.
 const reregisterAfterMs = 300_000;
 
-/** The longest a `Retry-After` holds the start back. */
 const longestRetryAfterMs = 300_000;
 
-/** How far an ask of Marfa after an outage is spread, as a share of its
- *  wait, and how long the first run after an answer is spread over. */
 const probeJitter = 0.2;
 const afterAnswerMs = 5000;
 
-/** How often a connector asks whether Marfa answers again after a run it
- *  could not finish for want of an answer. */
 const probeMs = 15_000;
 
 function startBackoff(intervalMs: number, attempts: number): number {
   return Math.min(intervalMs, 60_000) * Math.min(2 ** (attempts - 1), 8);
 }
 
-/** An app's key stays that app's, so the connector refuses it before it
- *  registers anything. */
+// An app's key stays that app's, so the connector refuses it before it
+// registers anything.
 function appKeyProblem(key: Key, guide: string): string | undefined {
   return key.oauth_client_id === undefined
     ? undefined
     : `the key ${key.id} is refused: an app made it, and it stays that app's. Start the connector with the key its connector host mints for it, as ${guide} says.`;
 }
 
-/** Where an owner is told to mint the connector's key. */
 function keyGuide(connector: Pick<Connector, "readme">): string {
   return connector.readme ?? "the template's README";
 }
 
-/** A connector's key writes under the connector's source as its own, as the
- *  key a connector host mints does, and claims no other: a claim reaches rows
- *  that are not the connector's. */
+// A claim on another source reaches rows that are not the connector's.
 function keySourceProblem(
   key: Key,
   source: string,
@@ -164,8 +156,6 @@ function keyWiderThanTypes(
   return wider;
 }
 
-/** How a declaration of a shipped type's reverse name differs from the
- *  type, which it reads from the other end. */
 function inboundDifferences(
   connection: ConnectionDefinition,
   held: EdgeType,
@@ -185,13 +175,11 @@ function inboundDifferences(
   return differences;
 }
 
-/**
- * Reads each connection type the connector writes as the instance serves it,
- * and holds it to what this build carries. Registers nothing: installing the
- * plugin registered the ones the instance does not ship. A type that is
- * missing or differs, beyond endpoints the installed type takes wider, stops
- * the start, since an edge written to it would be refused or wrongly typed.
- */
+// Holds each connection type to what this build carries; registers nothing,
+// since installing the plugin registered the ones the instance does not ship. A
+// type that is missing or differs, beyond endpoints the installed type takes
+// wider, stops the start, since an edge written to it would be refused or
+// wrongly typed.
 async function checkConnections(
   plugin: string,
   connections: readonly ConnectionDefinition[],
@@ -255,7 +243,6 @@ async function checkConnections(
     : differenceProblem(plugin, problems.join("; "));
 }
 
-/** Every way the key is wrong at once, so one new key mends them all. */
 function keyProblems<E extends SettingsDeclaration>(
   connector: Connector<E>,
   key: Key,
@@ -278,13 +265,9 @@ function keyProblems<E extends SettingsDeclaration>(
   return problems.length === 0 ? undefined : problems.join(" ");
 }
 
-/**
- * Gives the source the name and mark the connector declares, where the source
- * has none set: a name or mark an owner chose in an app outlasts a restart.
- * Marfa refusing it never stops the start, since the rows sync under their code
- * all the same; the next start asks again. An answer that does not come, or a
- * key Marfa refuses, ends the attempt as it ends any other call of the start.
- */
+// A name or mark an owner chose in an app outlasts a restart, so these apply
+// only where the source has none. Marfa refusing it never stops the start,
+// since the rows sync under their code all the same; the next start asks again.
 async function nameSource<E extends SettingsDeclaration>(
   connector: Connector<E>,
   marfa: Marfa,
@@ -311,16 +294,12 @@ async function nameSource<E extends SettingsDeclaration>(
   }
 }
 
-/**
- * Checks the key, registers, reads the settings, then checks the installed
- * types against the build. The settings' door is the registration's, so until
- * they are read the registration holds every type read only, and no edit is
- * taken that the settings might not carry back; the first run registers again
- * with the types its settings carry back. They are read before anything else
- * Marfa answers, so a secret an answer echoes is already redacted. Setup runs
- * no run, so it keeps what the registration holds, which a connector running
- * beside it set from its settings.
- */
+// The settings' door is the registration's, so until they are read the
+// registration holds every type read only, and no edit is taken that the
+// settings might not carry back; the first run registers again with the types
+// its settings carry back. They are read before anything else Marfa answers, so
+// a secret an answer echoes is already redacted. Setup runs no run, so it keeps
+// what the registration holds.
 async function registerAndCheck<E extends SettingsDeclaration>(
   connector: Connector<E>,
   marfa: Marfa,
@@ -392,8 +371,6 @@ async function registerAndCheck<E extends SettingsDeclaration>(
   };
 }
 
-/** A key refused before the connector registered, so there is no
- *  registration to report the failure against. */
 interface Unregistered {
   readonly refusal: string;
 }
@@ -402,11 +379,9 @@ interface Started {
   readonly id: string;
   readonly keyId: string;
   readonly keyCreatedAt: string;
-  /** The settings as read on registering, which the first run uses. */
   readonly held: HeldSettings | undefined;
   readonly narrowed: Narrowed | undefined;
   readonly problem: string | undefined;
-  /** Whether the problem is the key, which Marfa or the kit refused. */
   readonly keyRefused: boolean;
 }
 
@@ -504,12 +479,9 @@ function helpOf<E extends SettingsDeclaration>(
   ];
 }
 
-/**
- * Says why the connector cannot start and the process is ending. The text is
- * made safe to leave the machine first, with the secrets removed, any JSON
- * value replaced and its length bounded, so the log line and its copy in the
- * OpenTelemetry logs are the same text.
- */
+// The text is made safe to leave the machine first, with secrets removed, any
+// JSON value replaced and its length bounded, so the log line and its copy in
+// the OpenTelemetry logs are the same text.
 function cannotStart(logger: Logger, problem: string): void {
   logger.error(cap(withoutBodies(logger.redact(problem))));
 }
@@ -521,8 +493,6 @@ function addressProblem(error: unknown, server: string): string {
     : `could not start: MARFA_API_URL (${server}) cannot be used, since ${fault} (${describe(error)}). Check the address, and that the server's certificate is one this machine trusts.`;
 }
 
-/** Said once a connector that has run cannot reach Marfa for a fault in the
- *  address, which may mend itself, so it waits. */
 function faultWarning(error: unknown): string | undefined {
   const fault = faultOf(error);
   return fault === undefined
@@ -541,9 +511,8 @@ function startProblem(error: unknown, server: string, guide: string): string {
   return `could not start against the server at MARFA_API_URL (${server}): ${describe(error)}`;
 }
 
-/** Why the settings door refused this key, where it did: `404` for a key a
- *  connector host did not mint, or `403` for a caller that is not the
- *  registration's key. */
+// `404` for a key a connector host did not mint, or `403` for a caller that is
+// not the registration's key.
 function settingsRefusal(
   error: unknown,
   connector: Pick<Connector, "name" | "readme">,
@@ -555,9 +524,6 @@ function settingsRefusal(
   return undefined;
 }
 
-/** What makes the connector a run's settings build differ from the one its
- *  key and installed plugin were checked against, which is the definition's
- *  fault, never the settings'. */
 function shapeProblem<E extends SettingsDeclaration>(
   widest: Connector<E>,
   shaped: Connector<E>,
@@ -600,10 +566,7 @@ function shapeProblem<E extends SettingsDeclaration>(
 }
 
 interface Shared<E extends SettingsDeclaration> {
-  /** The connector in its widest shape, which the key, the installed types
-   *  and the registration are held to. */
   readonly connector: Connector<E>;
-  /** The connector as the settings a run reads make it. */
   readonly build: (values: SettingValues<E>) => Connector<E>;
   readonly environment: Environment;
   readonly schedule: Exclude<Schedule, { mode: "help" }>;
@@ -612,18 +575,11 @@ interface Shared<E extends SettingsDeclaration> {
   readonly clock: Runtime["clock"];
   readonly random: () => number;
   readonly stop: AbortController;
-  /** Wakes the schedule when the host asks for a run now. */
   readonly wake: Wake;
   readonly print: (text: string) => void;
   readonly telemetry: Telemetry;
 }
 
-/**
- * Starts a connector and answers the code its process exits with, as
- * `exitCode` names them. `definition` is the connector, or, for one whose
- * shape depends on its settings, the function that builds it from them, with
- * `widest` the settings that give its widest shape.
- */
 export async function start<E extends SettingsDeclaration>(
   definition: Connector<E> | ConnectorOf<E>,
   runtime: Runtime,
@@ -716,7 +672,6 @@ export async function start<E extends SettingsDeclaration>(
   }
 }
 
-/** The start, once the environment is read. */
 async function started<E extends SettingsDeclaration>(
   runtime: Runtime,
   shared: Shared<E>,
@@ -746,27 +701,20 @@ async function started<E extends SettingsDeclaration>(
   }
 }
 
-/** Why a session ended that no run mends. */
 type Halt =
   Ended | "settings" | "unhosted" | "definition" | "keyRefused" | "paused";
 
-/** Why a key that no connector host minted for the plugin's connector is
- *  refused, and how the owner gets the one that is. */
 function notHostKey(connector: Pick<Connector, "name" | "readme">): string {
   return `MARFA_API_KEY is not the key a connector host minted for the ${connector.name} plugin's connector, or the plugin no longer holds it. Install the plugin, assign its connector to a host, and start the connector with the key the host mints, as ${keyGuide(connector)} says.`;
 }
 
-/** Said when the settings door answers that this key is not the one a
- *  connector host minted for the plugin's connector. */
 function unhostedProblem(
   connector: Pick<Connector, "name" | "readme">,
 ): string {
   return `Marfa will not give this connector its settings: ${notHostKey(connector)}`;
 }
 
-/** Registers, then runs, until the process is told to stop or its key or
- *  registration is lost. Answers `registration` where registering again
- *  would mend it. */
+// Answers `registration` where registering again would mend it.
 async function serve<E extends SettingsDeclaration>(
   shared: Shared<E>,
 ): Promise<number | "registration"> {
@@ -833,7 +781,6 @@ async function serve<E extends SettingsDeclaration>(
   const connectorId = started.id;
   logger.info(`registered as ${connectorId}`);
 
-  // A start that cannot go on is the registration's failed run.
   const refuseStart = async (problem: string): Promise<void> => {
     const at = clock.now().toISOString();
     cannotStart(logger, problem);
@@ -854,8 +801,6 @@ async function serve<E extends SettingsDeclaration>(
   }
   if (stopped()) return exitCode.stopped;
 
-  /** Reads the settings, their secrets redacted from every later line as
-   *  soon as they arrive. The first read takes what registering read. */
   let fresh = started.held;
   let settingsRead = fresh !== undefined;
   const readHeld = async (
@@ -1000,8 +945,6 @@ async function serve<E extends SettingsDeclaration>(
     await beatInFlight;
   })();
 
-  // The run's connector and settings, as the last settings read made them;
-  // the look between runs reads with these.
   const setup: RunSetup<E> = {
     connector,
     values: {} as SettingValues<E>,
@@ -1025,13 +968,9 @@ async function serve<E extends SettingsDeclaration>(
     settled: false,
     cursor: undefined,
   });
-  /**
-   * Reads the settings and builds the run's connector from them, so a value
-   * the owner changed between runs is the next run's. Settings the connector
-   * cannot run with stop the session before anything is read or written.
-   * Answers a failed run where Marfa did not answer, and nothing where the
-   * session ends.
-   */
+  // A value the owner changed between runs is the next run's. Settings the
+  // connector cannot run with stop the session before anything is read or
+  // written.
   let keyChecked = true;
   const prepare = async (): Promise<RunResult | undefined> => {
     // A key widened since the last run would write past its connector.
@@ -1137,9 +1076,6 @@ async function serve<E extends SettingsDeclaration>(
   // A key that is no plugin connector's has no choices of an owner to read.
   let unowned = false;
   let controlFailing = false;
-  /** What the owner chose for the connector, read once as a run starts.
-   *  Answers nothing where the key is no plugin connector's, or Marfa did
-   *  not answer, and the run goes ahead as scheduled. */
   const controlled = async (): Promise<Control | undefined> => {
     if (unowned) return undefined;
     try {
@@ -1171,8 +1107,6 @@ async function serve<E extends SettingsDeclaration>(
       return undefined;
     }
   };
-  /** Answers the mapping previews the owner's choices say wait. Writes
-   *  nothing, so it needs no hold. */
   const answerWaiting = async (control: Control | undefined): Promise<void> => {
     if (control === undefined || control.paused || control.previews === 0)
       return;
@@ -1185,8 +1119,6 @@ async function serve<E extends SettingsDeclaration>(
       signal: lasting,
     });
   };
-  /** What a look between runs does besides reading Marfa's log: answers
-   *  the previews that wait, so one is answered within a look. */
   const previewsOnLook = async (): Promise<void> => {
     const control = await controlled();
     if (over()) return;

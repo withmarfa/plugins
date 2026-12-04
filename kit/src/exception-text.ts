@@ -1,7 +1,5 @@
 const removed = "[removed]";
 
-/** The text after `from` up to the end of the JSON value that opens there,
- *  or to the end of the text when the value is cut short. */
 function endOfValue(text: string, from: number): number {
   let depth = 0;
   let inString = false;
@@ -23,10 +21,9 @@ function endOfValue(text: string, from: number): number {
 }
 
 /**
- * Takes each JSON object or array out of a message. A vendor's refusal often
- * quotes the request it refused or the item it could not take, and what the
- * connector sent or read is a person's. A bracket opens a value only when
- * what follows it can begin one, so `[redacted]` and `[ERR_CODE]` stay.
+ * Takes each JSON object or array out of a message, since a vendor's refusal
+ * often quotes a person's request. A bracket opens a value only when what
+ * follows can begin one, so `[redacted]` and `[ERR_CODE]` stay.
  */
 export function withoutBodies(text: string): string {
   let out = "";

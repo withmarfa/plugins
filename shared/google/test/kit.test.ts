@@ -45,8 +45,6 @@ function connector(scopes: string[], reads?: () => void) {
   });
 }
 
-/** A two-way connector that writes one row for the account, then fails
- *  where asked, and sends each row made in Marfa to Google. */
 function writer(fails = false) {
   return defineConnector({
     name: "test",
@@ -97,7 +95,6 @@ function signedIn(token = freshToken()) {
 const posts = (): number =>
   stub.api.filter((call) => call.method === "POST").length;
 
-/** Everything the run said and reported, where a secret must not be. */
 function reported(): string {
   return [
     ...harness.lines,

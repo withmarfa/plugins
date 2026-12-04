@@ -10,8 +10,8 @@ import { exampleType } from "./example-type.js";
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
 
-// Keep this test when you rewrite the example: give `hold` your vendor's stub
-// holding `size` items, and `sizes` two sizes a few hundred rows apart.
+// Keep this when you rewrite the example: `hold` starts your vendor's stub with
+// `size` items; `sizes` are two sizes a few hundred rows apart.
 quietRun({
   sizes: [20, 420],
   async hold(size) {

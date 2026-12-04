@@ -21,12 +21,12 @@ export interface OutboundRecord {
   requestNotApplied?: true;
   answer?: Entry;
   confirmationAgreement?: Agreement;
-  /** The person's trash or purge of the row that the acknowledgment
-   *  settled in place of an unanswered create or remake. */
   superseding?: CapturedChange;
-  /** The unanswered create's or remake's own step, kept once a trash or
-   *  purge that overtook it advanced the intent to another request, and
-   *  handed back if the row is restored before that request is answered. */
+  /**
+   * The unanswered create's or remake's own step, kept once a trash or purge
+   * that overtook it advanced the intent, and handed back if the row is
+   * restored first.
+   */
   original?: OriginalStep;
 }
 
@@ -89,7 +89,6 @@ function isObject(value: unknown): boolean {
   return value !== null && typeof value === "object";
 }
 
-/** A superseding change is the same row's trash or purge. */
 function overtakes(value: unknown, change: CapturedChange): boolean {
   if (!isObject(value)) return false;
   const kind: unknown = Reflect.get(value as object, "kind");

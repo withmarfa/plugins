@@ -19,24 +19,30 @@ import {
   webpDecoderWasm,
 } from "./codec-wasm.js";
 
-/** The most bytes a thumbnail may hold: what Marfa's `thumbnail` field takes. */
+/**
+ * The most bytes a thumbnail may hold: what Marfa's `thumbnail` field takes.
+ */
 export const maxThumbnailBytes = 16 * 1024;
 
-/** The size a thumbnail aims at. A picture that cannot reach it in a good
- *  size and quality takes the next step down, to the limit above at most. */
+/**
+ * The size a thumbnail aims at; a picture that cannot reach it takes the next
+ * step down, to the limit at most.
+ */
 export const thumbnailAimBytes = 8 * 1024;
 
-/** The long side, in pixels, of a thumbnail of a larger picture. */
 export const thumbnailLongSide = 256;
 
-/** The most pixels a picture may have: 25 million, which covers a 24-megapixel
- *  phone photo. Decoders allocate working memory far beyond the picture's own
- *  size; the kit's README gives the peak measured at this limit. */
+/**
+ * The most pixels a picture may have, which covers a 24-megapixel phone photo.
+ * Decoders allocate working memory far beyond the picture's own size; the kit's
+ * README gives the peak at this limit.
+ */
 export const maxThumbnailPixels = 25_000_000;
 
-/** The most pixels a CMYK or YCCK JPEG may have. `jpeg-js` keeps such a
- *  picture's coefficients in the heap, and one not subsampled at 25 million
- *  pixels needs most of the connector's 512 MB, an error no run can catch. */
+/**
+ * The most pixels a CMYK or YCCK JPEG may have: `jpeg-js` keeps such a
+ * picture's coefficients in the heap, an error no run can catch.
+ */
 export const maxInkJpegPixels = 16_000_000;
 
 /**
@@ -67,11 +73,12 @@ export interface ThumbnailOptions {
 
 export interface MadeThumbnail {
   readonly ok: true;
-  /** `data:image/jpeg;base64,...` or `data:image/png;base64,...`, as Marfa's
-   *  `thumbnail` field takes it. */
+  /**
+   * `data:image/jpeg;base64,...` or `data:image/png;base64,...`, as Marfa's
+   * `thumbnail` field takes it.
+   */
   readonly uri: string;
   readonly mime_type: "image/jpeg" | "image/png";
-  /** The bytes the data URI carries, at most 16 KiB. */
   readonly byte_length: number;
   readonly width: number;
   readonly height: number;
@@ -88,13 +95,9 @@ class TooLarge extends Error {
   override name = "TooLarge";
 }
 
-/** A picture's pixels, a row at a time, as 8-bit RGBA with alpha not
- *  multiplied in. Reading by row keeps a decoder's own layout from being
- *  copied whole. */
 interface Source {
   readonly width: number;
   readonly height: number;
-  /** Row `y`, in `scratch` or in a view of the decoder's own memory. */
   row(y: number, scratch: Uint8Array): Uint8Array | Uint8ClampedArray;
 }
 
@@ -111,18 +114,14 @@ function rgbaSource(
   };
 }
 
-// ---- JPEG ----
-
-/** What a picture codec hands back, 8-bit RGBA. The codecs' own types name
- *  the browser's `ImageData`, which this project's types do not have. */
+// The codecs' own types name the browser's `ImageData`, which this project's
+// types lack.
 interface Image {
   width: number;
   height: number;
   data: Uint8ClampedArray;
 }
 
-/** The picture exactly, as the buffer a codec copies into its own memory:
- *  the picture's own buffer when it is all of it. */
 function exact(bytes: Uint8Array): ArrayBuffer {
   return (
     bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
@@ -134,13 +133,9 @@ function exact(bytes: Uint8Array): ArrayBuffer {
   ) as ArrayBuffer;
 }
 
-/**
- * What the codecs build a picture's pixels into. Node has no `ImageData`, and
- * a codec that finds none defines its own inside its own scope, where a
- * global then holds that codec's first copy, WebAssembly memory and all,
- * for good. The class is defined here, outside every codec, before one
- * starts.
- */
+// Node has no `ImageData`, and `@jsquash/jpeg` 1.6.0 defines its own global
+// when it finds none, which then holds that codec's first copy, WebAssembly
+// memory and all, for good. It is defined here, before any codec starts.
 function provideImageData(): void {
   const scope = globalThis as { ImageData?: unknown };
   scope.ImageData ??= class ImageData {
@@ -165,22 +160,16 @@ type JpegDecoderFactory = (options: {
 
 let jpegDecoderWasmBytes: ArrayBuffer | undefined;
 
-/**
- * What libjpeg warns of that loses nothing of the picture: bytes between
- * segments, which it skips, and a header it does not know. Every other
- * warning means data was lost or filled in, grey where the decoder could not
- * read, and a thumbnail of that is worse than none.
- */
+// libjpeg warnings that lose nothing: bytes between segments, which it skips,
+// and a header it does not know. Any other warning means data was lost or
+// filled in, and a thumbnail of that is worse than none.
 const harmlessJpegWarning =
   /^(?:Corrupt JPEG data: \d+ extraneous bytes before marker 0x[0-9a-f]{2}|Warning: unknown JFIF revision number \d+\.\d+|Corrupt JPEG data: bad ICC marker)$/;
 
-/**
- * The picture as the JPEG decoder reads it. Each picture gets a decoder of
- * its own, so that what it holds, a large part of a gigabyte for a large
- * picture, goes with it and a failed read leaves nothing behind. The decoder
- * repairs a damaged file as it reads and tells so only in a warning, which
- * refuses the picture unless it is harmless.
- */
+// Each picture gets a decoder of its own, so that what it holds goes with it
+// and a failed read leaves nothing behind. The decoder repairs a damaged file
+// as it reads and tells so only in a warning, which refuses the picture unless
+// harmless.
 async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
   provideImageData();
   jpegDecoderWasmBytes ??= jpegDecoderWasm();
@@ -203,7 +192,6 @@ async function decodeJpeg(bytes: Uint8Array): Promise<Image> {
   return image;
 }
 
-/** How many components the frame of a JPEG names, or 0 where none is found. */
 function jpegComponents(bytes: Uint8Array): number {
   let at = 2;
   while (at + 4 <= bytes.length && bytes[at] === 0xff) {
@@ -225,12 +213,9 @@ function jpegComponents(bytes: Uint8Array): number {
   return 0;
 }
 
-/**
- * A CMYK or YCCK JPEG, which mozjpeg as built cannot turn into RGB, read by
- * `jpeg-js` instead: it turns the inks of an Adobe file into RGB and refuses
- * four components with no Adobe marker, whose meaning it cannot know. Its
- * strict mode refuses a damaged file rather than repair it.
- */
+// mozjpeg as built cannot turn CMYK or YCCK into RGB, so `jpeg-js` reads them:
+// it turns the inks of an Adobe file into RGB and refuses four components with
+// no Adobe marker. Strict mode refuses a damaged file rather than repair it.
 function inkJpegSource(bytes: Uint8Array): Source {
   const { width, height, data } = jpegJs.decode(bytes, {
     useTArray: true,
@@ -273,7 +258,6 @@ async function jpegSource(bytes: Uint8Array): Promise<Source> {
   return rgbaSource(width, height, data);
 }
 
-/** The orientation (1 to 8) an Exif block in a JPEG names, or 1. */
 function jpegOrientation(bytes: Uint8Array): number {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 2;
@@ -304,7 +288,6 @@ function jpegOrientation(bytes: Uint8Array): number {
   return 1;
 }
 
-/** Tag 0x0112 of the first image directory of a TIFF structure. */
 function exifOrientation(tiff: DataView): number {
   if (tiff.byteLength < 14) return 1;
   const little = tiff.getUint16(0) === 0x4949;
@@ -323,8 +306,6 @@ function exifOrientation(tiff: DataView): number {
   }
   return 1;
 }
-
-// ---- PNG ----
 
 const bitScale = (depth: number): Uint8Array => {
   const top = (1 << depth) - 1;
@@ -355,7 +336,6 @@ function pngSource(bytes: Uint8Array): Source {
   if (channels === 4 && depth === 8) {
     return rgbaSource(width, height, data as Uint8Array);
   }
-  /** The sample `i` of row `y`, as the file holds it. */
   const raw =
     depth === 8 || depth === 16
       ? (y: number, i: number): number => data[y * width * channels + i] ?? 0
@@ -364,7 +344,6 @@ function pngSource(bytes: Uint8Array): Source {
           const byte = data[y * perRow + (bit >> 3)] ?? 0;
           return (byte >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
         };
-  /** The 8-bit value of a raw sample of a picture that is not indexed. */
   const eight = (value: number): number =>
     depth === 16 ? value >> 8 : (scale?.[value] ?? value);
   return {
@@ -411,8 +390,6 @@ function pngSource(bytes: Uint8Array): Source {
   };
 }
 
-// ---- GIF ----
-
 function gifSource(bytes: Uint8Array): Source {
   const reader = new GifReader(bytes);
   if (reader.numFrames() < 1) throw new Undecodable("no frame");
@@ -423,12 +400,9 @@ function gifSource(bytes: Uint8Array): Source {
   return rgbaSource(width, height, pixels);
 }
 
-// ---- WebP ----
-
 let webpReady: Promise<void> | undefined;
 
-/** Starts the decoder's WebAssembly once; a connector that never meets a WebP
- *  never pays for it. */
+// Starts the decoder's WebAssembly once, and only for a WebP.
 function startWebp(): Promise<void> {
   provideImageData();
   webpReady ??= initWebp({ wasmBinary: webpDecoderWasm() });
@@ -444,18 +418,12 @@ async function webpSource(bytes: Uint8Array): Promise<Source> {
   return rgbaSource(image.width, image.height, image.data);
 }
 
-// ---- Resizing ----
-
 interface Spans {
-  /** The first destination cell each source pixel falls in. */
   readonly first: Int32Array;
-  /** The share of the source pixel in that cell, and in the next. */
   readonly weight: Float64Array;
   readonly rest: Float64Array;
 }
 
-/** Where each of `from` source pixels lands among `to` cells, `to` at most
- *  `from`: a cell's weights over the pixels that meet it add up to 1. */
 function spans(from: number, to: number): Spans {
   const first = new Int32Array(from);
   const weight = new Float64Array(from);
@@ -477,12 +445,9 @@ function spans(from: number, to: number): Spans {
 interface Pixels {
   readonly width: number;
   readonly height: number;
-  /** 8-bit RGBA, alpha not multiplied in. */
   readonly data: Uint8Array;
 }
 
-/** The picture's thumbnail size: its long side `longSide` or less, never
- *  larger than the picture. */
 function fit(
   width: number,
   height: number,
@@ -495,11 +460,8 @@ function fit(
   ];
 }
 
-/**
- * The picture at `toWidth` by `toHeight`, no larger than itself, each new
- * pixel the average of the area it covers, weighted by alpha so that what is
- * clear does not tint what is not.
- */
+// Averages the area each new pixel covers, weighted by alpha so that what is
+// clear does not tint what is not.
 function resize(source: Source, toWidth: number, toHeight: number): Pixels {
   const { width, height } = source;
   const columns = spans(width, toWidth);
@@ -554,7 +516,6 @@ function resize(source: Source, toWidth: number, toHeight: number): Pixels {
   return { width: toWidth, height: toHeight, data };
 }
 
-/** The picture turned upright, from the orientation a camera recorded. */
 function upright(pixels: Pixels, orientation: number): Pixels {
   if (orientation === 1) return pixels;
   const { width, height, data } = pixels;
@@ -584,12 +545,9 @@ function upright(pixels: Pixels, orientation: number): Pixels {
   return { width: toWidth, height: toHeight, data: out };
 }
 
-// ---- Encoding ----
-
 const jpegQualities = [80, 65, 50, 35];
 const jpegSizes = [256, 192, 128, 96, 64];
 
-/** The pixels as JPEG sees them, with what is clear laid on white. */
 function flattened(pixels: Pixels): Pixels {
   const data = new Uint8Array(pixels.data.length);
   for (let at = 0; at < data.length; at += 4) {
@@ -606,9 +564,6 @@ function flattened(pixels: Pixels): Pixels {
 
 let jpegEncoderReady: Promise<void> | undefined;
 
-/** The pixels as a JPEG of `quality`, from the encoder that ships beside the
- *  decoder. It starts its WebAssembly once, and only for a picture that
- *  needs a JPEG. */
 async function encodeJpegImage(
   pixels: Pixels,
   quality: number,
@@ -649,9 +604,6 @@ function made(
   };
 }
 
-/** The thumbnail of an upright 256-pixel picture: a PNG when something is
- *  clear and the PNG fits, otherwise a JPEG, stepping quality and then size
- *  down until it is under `aim`, or under `cap` when nothing gets to `aim`. */
 async function encode(base: Pixels, cap: number): Promise<Thumbnail> {
   const translucent = base.data.some(
     (value, at) => at % 4 === 3 && value < 255,
@@ -706,9 +658,6 @@ const signatures: Record<string, (bytes: Uint8Array) => boolean> = {
     new TextDecoder().decode(bytes.subarray(8, 12)) === "WEBP",
 };
 
-/** Whether a thumbnail a row holds is one Marfa's `thumbnail` field takes
- *  and the caller's limit allows: a PNG, JPEG or WebP data URI of canonical
- *  base64, with that format's first bytes, of at most `cap` bytes decoded. */
 function holdsThumbnail(uri: string, cap: number): boolean {
   const found =
     /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})$/.exec(uri);
@@ -727,18 +676,17 @@ function holdsThumbnail(uri: string, cap: number): boolean {
 }
 
 /**
- * Makes a small picture from a bigger one: a data URI that Marfa's
- * `thumbnail` field takes, of at most 16 KiB. It reads JPEG, PNG, GIF (the
- * first frame) and WebP, turns a JPEG upright from its Exif orientation,
- * scales the picture to about 256 pixels on its long side by averaging, and
- * encodes a PNG for a picture with something clear in it when that fits,
- * otherwise a JPEG, aiming at 8 KiB and stepping quality, then size, down
- * until it fits.
+ * Makes a small picture from a bigger one: a data URI that Marfa's `thumbnail`
+ * field takes, of at most 16 KiB. It reads JPEG, PNG, GIF (first frame) and
+ * WebP, turns a JPEG upright from its Exif orientation, scales to about 256
+ * pixels on the long side, and encodes a PNG for a picture with something
+ * clear in it when that fits, otherwise a JPEG aiming at 8 KiB and stepping
+ * quality, then size, down until it fits.
  *
  * It returns why it made nothing, and throws only for a limit that is not a
- * positive whole number. It reads no file and starts no process or worker.
- * A picture at the pixel limit takes several hundred megabytes of resident
- * memory to decode; the kit's README gives the peaks.
+ * positive whole number. It reads no file and starts no process or worker. A
+ * picture at the pixel limit takes several hundred megabytes of resident memory
+ * to decode; the kit's README gives the peaks.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
@@ -763,11 +711,8 @@ export async function makeThumbnail(
   return await encode(pixels, cap);
 }
 
-/**
- * The upright picture at thumbnail size, or why it could not be read. The
- * decoded picture, many times larger, lives only inside this function, so
- * it is free to go before anything is encoded.
- */
+// The decoded picture, many times larger, lives only inside this function, so
+// it can be freed before anything is encoded.
 async function reduced(
   bytes: Uint8Array,
   type: "image/jpeg" | "image/png" | "image/gif" | "image/webp",
@@ -792,17 +737,12 @@ async function reduced(
   return upright(resize(source, width, height), orientation);
 }
 
-// ---- A thumbnail that is made again only when the address changes ----
-
-/** Changes when a key made by `thumbnailKey` must be made again, because how
- *  thumbnails are made has. */
 const thumbnailVersion = 1;
 
 /**
- * The key a connector keeps for a row's thumbnail: the same for the same
- * address, and different for another. A vendor changes a picture's address,
- * or its query, when the picture changes, so a connector that keeps the key
- * makes a new thumbnail only then.
+ * The same for the same address, and different for another: a connector that
+ * keeps the key makes a new thumbnail only when the vendor changes the
+ * picture's address.
  */
 export function thumbnailKey(address: string): string {
   return `thumb${String(thumbnailVersion)}:${createHash("sha256")
@@ -811,14 +751,13 @@ export function thumbnailKey(address: string): string {
     .slice(0, 16)}`;
 }
 
-// A thumbnail carries the key of the address it was made from, so whether a
-// row's thumbnail is the picture at the row's address is read from the
-// thumbnail itself: in a JPEG a comment right after the start, and in a PNG a
-// text chunk right after the header. Pictures show the same with them.
+// A thumbnail carries the key of the address it was made from, in a JPEG
+// comment right after the start and in a PNG text chunk right after the header,
+// so whether a row's thumbnail is the picture at its address is read from the
+// thumbnail itself.
 
 const stampWord = "marfa";
 const stampPattern = /^thumb\d+:[0-9a-f]{16}$/;
-/** The bytes a stamp adds at most: a PNG's text chunk of a key. */
 const stampBytes = 12 + stampWord.length + 1 + thumbnailKey("").length;
 const pngHeaderEnd = 8 + 25;
 
@@ -862,8 +801,8 @@ function stamped(
 }
 
 /**
- * The key of the address a thumbnail was made from, as `thumbnailKey` gives
- * it, when `thumbnailFromAddress` made it; otherwise nothing.
+ * The key of the address `thumbnailFromAddress` made a thumbnail from;
+ * otherwise nothing.
  */
 export function thumbnailMadeFrom(uri: string): string | undefined {
   const found = /^data:image\/(png|jpeg);base64,/.exec(uri);
@@ -893,39 +832,37 @@ export function thumbnailMadeFrom(uri: string): string | undefined {
 }
 
 export interface ThumbnailFromAddressOptions extends ThumbnailOptions {
-  /** Limits of the picture's fetch: the signal, the time and the size. */
   readonly picture?: PictureOptions;
-  /** The thumbnail the row holds now. When it was made from this address
-   *  and Marfa takes it within `maxBytes`, nothing is fetched and it is the
-   *  result; anything else is made again. */
+  /**
+   * The thumbnail the row holds now. When it was made from this address and
+   * Marfa takes it within `maxBytes`, nothing is fetched and it is the result;
+   * anything else is made again.
+   */
   readonly since?: string | undefined;
 }
 
 export type ThumbnailFromAddress =
   | {
       readonly ok: true;
-      /** The address has not changed: `uri` is the one kept. */
       readonly changed: false;
       readonly key: string;
       readonly uri: string;
     }
   | (MadeThumbnail & {
       readonly changed: true;
-      /** To keep with the thumbnail, from the address asked for. */
       readonly key: string;
-      /** Where the picture was, after redirects. */
       readonly url: string;
     })
   | {
       readonly ok: false;
       readonly reason: PictureRefusal | ThumbnailRefusal;
-      /** The HTTP status of the answer, as for `fetchPicture`. */
       readonly status?: number;
     };
 
-/** A step that fetches with `fetch` and makes the thumbnail; exported for
- *  tests, which supply their own `fetch`. A connector uses
- *  `thumbnailFromAddress`. */
+/**
+ * Exported for tests, which supply their own `fetch`; a connector uses
+ * `thumbnailFromAddress`.
+ */
 export function thumbnailFetcher(
   fetch: (address: string, options?: PictureOptions) => Promise<Picture>,
 ): (
@@ -978,36 +915,37 @@ export function thumbnailFetcher(
 /**
  * Fetches a picture from a web address, as `fetchPicture` does, and makes its
  * thumbnail in one step, carrying the key of the address. It gives
- * `fetchPicture`'s refusals and `makeThumbnail`'s, and throws as they do.
- * With `since` set to the thumbnail the row holds, it fetches nothing when
- * that thumbnail was made from this address and fits the limit.
+ * `fetchPicture`'s refusals and `makeThumbnail`'s, and throws as they do. With
+ * `since` set to the thumbnail the row holds, it fetches nothing when that
+ * thumbnail was made from this address and fits the limit.
  */
 export const thumbnailFromAddress = thumbnailFetcher(fetchPicture);
 
 /** How long a refusal for the host's answer about a picture is kept. */
 export const thumbnailRetryAfterMs = 7 * 24 * 60 * 60 * 1000;
 
-/** How long a row whose picture failed in a way that may pass waits before
- *  it is asked again, so a few rows that keep failing do not use up each
- *  run's turns and hold back the rows behind them. */
+/**
+ * How long a row whose picture failed in a way that may pass waits before it is
+ * asked again, so rows that keep failing do not use up each run's turns.
+ */
 export const thumbnailFailureRetryMs = 30 * 60 * 1000;
 
-/** The most refusals a connector keeps, the oldest going first. */
 export const maxThumbnailRefusals = 1024;
 
-/** A refusal a connector keeps for a row, by the row's key. */
 export interface ThumbnailRefusalKept {
-  /** The key of the address that was refused: another address is tried. */
   readonly key: string;
-  /** When the refusal ends, as an ISO date; without it, when the address
-   *  changes. */
+  /**
+   * When the refusal ends, as an ISO date; without it, when the address
+   * changes.
+   */
   readonly until?: string;
-  /** When the refusal was kept, as an ISO date, which orders the oldest to
-   *  go first at the cap. One without it goes first. */
+  /**
+   * When the refusal was kept, as an ISO date, which orders the oldest to go
+   * first at the cap; one without it goes first.
+   */
   readonly at?: string;
 }
 
-/** The refusals a connector keeps in its state, by its key for each row. */
 export type ThumbnailRefusals = Record<string, ThumbnailRefusalKept>;
 
 const sameAddress = new Set([
@@ -1053,7 +991,6 @@ export function thumbnailRefusalHolds(
   return "soon";
 }
 
-/** Whether the refusals hold one for this row and address now. */
 export function thumbnailRefused(
   id: string,
   address: string,
@@ -1101,12 +1038,10 @@ export function withHeldThumbnail<
 }
 
 export interface RowThumbnailOptions {
-  /** The thumbnail the row holds now. */
   readonly thumbnail?: string | undefined;
   /** What the connector kept: read, and changed by what this call learns of
    *  the row. */
   readonly refusals: ThumbnailRefusals;
-  /** The fetch's limits and signal. */
   readonly picture?: PictureOptions;
   /** The clock a refusal's end is read by; for tests. */
   readonly now?: () => number;
@@ -1115,12 +1050,12 @@ export interface RowThumbnailOptions {
 }
 
 export type RowThumbnail =
-  /** `uri` is what the row holds, or what was made of the address. */
   | { readonly state: "held" | "made"; readonly uri: string }
-  /** A refusal is kept for the address, from before or made now. */
   | { readonly state: "refused" }
-  /** The picture could not be had, and may be later: the row waits
-   *  `thumbnailFailureRetryMs`, and then it is asked again. */
+  /**
+   * The picture could not be had, and may be later: the row waits
+   * `thumbnailFailureRetryMs`.
+   */
   | {
       readonly state: "failed";
       readonly reason: PictureRefusal | ThumbnailRefusal;
@@ -1129,20 +1064,17 @@ export type RowThumbnail =
 
 /**
  * The thumbnail of one row's image, as the kit asks a connector to keep it: a
- * thumbnail is made only when the row's was made from another address, and a
- * refusal that will come again is remembered, so it is not fetched every run.
- * A failure that may pass is remembered for a short while too, so rows that
- * keep failing do not use up every run. What is kept stays within
- * `maxThumbnailRefusals`, the oldest going first.
+ * thumbnail is made only when the row's was made from another address, a
+ * refusal that will come again is remembered so it is not fetched every run,
+ * and a failure that may pass is remembered for a short while. What is kept
+ * stays within `maxThumbnailRefusals`, the oldest going first.
  *
  * `id` is the connector's key for the row. The result is `held` when the row's
  * own thumbnail stands, `made` for a new one, `refused` when `refusals` keeps
- * the address's refusal or wait, or one is kept now
- * (`thumbnailRefusalHolds`), and `failed` for a failure that may pass, which
- * is kept for `thumbnailFailureRetryMs`. The `refusals` object is changed in
- * place; a made thumbnail clears the row's refusal.
- *
- * Throws only when the `picture` signal aborts.
+ * the address's refusal or wait, or one is kept now (`thumbnailRefusalHolds`),
+ * and `failed` for a failure that may pass, kept for
+ * `thumbnailFailureRetryMs`. `refusals` is changed in place; a made thumbnail
+ * clears the row's refusal. Throws only when the `picture` signal aborts.
  */
 export async function rowThumbnail(
   id: string,
@@ -1187,14 +1119,12 @@ export async function rowThumbnail(
 }
 
 /**
- * The order a connector gives its rows their turns in: every key once, in the
- * order of the keys, from the first one after `cursor` round to the last one
- * up to it. A connector with more rows to try than it has turns for keeps the
- * last key it tried as `cursor` and passes it back the next run, so each run
- * carries on where the last stopped and every row has its turn within a few
- * runs, however many rows come before it and whatever the record of refusals
- * has dropped. `cursor` is a key of a row that may have gone, and anything
- * else is no cursor: the turns start at the first key.
+ * The order a connector gives its rows their turns in: every key once, from
+ * the first after `cursor` round to the last up to it. A connector with more
+ * rows than turns keeps the last key it tried as `cursor` and passes it back
+ * the next run, so every row has its turn within a few runs whatever the record
+ * of refusals has dropped. `cursor` is a key of a row that may have gone, and
+ * anything else is no cursor: the turns start at the first key.
  */
 export function thumbnailTurns(
   ids: Iterable<string>,
@@ -1204,7 +1134,6 @@ export function thumbnailTurns(
   if (typeof cursor !== "string") return sorted;
   let low = 0;
   let high = sorted.length;
-  // The first key after the cursor, by bisection.
   while (low < high) {
     const middle = (low + high) >> 1;
     if ((sorted[middle] ?? "") <= cursor) low = middle + 1;
@@ -1213,7 +1142,6 @@ export function thumbnailTurns(
   return [...sorted.slice(low), ...sorted.slice(0, low)];
 }
 
-/** Drops the oldest refusals past `maxThumbnailRefusals`, never `spare`. */
 function capRefusals(refusals: ThumbnailRefusals, spare?: string): void {
   const ids = Object.keys(refusals);
   if (ids.length <= maxThumbnailRefusals) return;
@@ -1225,9 +1153,10 @@ function capRefusals(refusals: ThumbnailRefusals, spare?: string): void {
   for (const id of oldest) Reflect.deleteProperty(refusals, id);
 }
 
-/** Drops the refusals of rows not in `keep`, so what a connector keeps
- *  follows the rows it holds, and those past `maxThumbnailRefusals`, the
- *  oldest first. */
+/**
+ * Drops the refusals of rows not in `keep`, and those past
+ * `maxThumbnailRefusals`, the oldest first.
+ */
 export function forgetRefusals(
   refusals: ThumbnailRefusals,
   keep: ReadonlySet<string>,

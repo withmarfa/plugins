@@ -19,7 +19,6 @@ import { verifyHmac } from "../src/verify.js";
 import type { Clock, Runtime } from "../src/runtime.js";
 import { ScriptedServer } from "./scripted-server.js";
 
-/** An address nothing listens on: a port that was free a moment ago. */
 export async function closedUrl(): Promise<string> {
   const server = createServer();
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -117,7 +116,6 @@ export const noteType: TypeDefinition = {
   description: "A note from the test vendor.",
 };
 
-/** `toString` is a name every object answers. */
 export const testFields = ["title", "note", "link", "vendor_id", "toString"];
 
 export const testSettings = [
@@ -146,18 +144,13 @@ export interface Vendor {
   runs: number;
   changes: Change[];
   answer?: ((change: Change) => Entry | undefined) | undefined;
-  /** onChange keeps each change in the outbound journal before the vendor
-   *  takes it, and acknowledges it after. */
   journaled?: boolean;
   duringRemake?: (() => void) | undefined;
-  /** Called while the vendor holds a change, before it answers. */
   duringChange?: ((change: Change) => void) | undefined;
   failAfter?: Error | undefined;
   pushFail?: { id: string; error: Error } | undefined;
-  /** Thrown once the row is linked, as a step after the create fails. */
   failAfterLink?: { id: string; error: Error } | undefined;
   remakeFail?: { id: string; error: Error } | undefined;
-  /** What a journaled remake acknowledges as the vendor's entry. */
   remakeAnswer?: Entry | undefined;
   unreachable?: Set<string> | undefined;
   refused?: Map<string, string> | undefined;
@@ -168,7 +161,6 @@ export interface Vendor {
   remakes?: { change: Change; runsBefore: number }[];
   hints?: (ReadonlySet<string> | undefined)[];
   revive?: boolean;
-  /** Whether the vendor holds a row archived, as its properties say. */
   archivedWhen?:
     ((properties: Readonly<Record<string, unknown>>) => boolean) | undefined;
   connections?: ConnectionDefinition[];
@@ -181,7 +173,6 @@ export interface Vendor {
     values: Record<string, unknown>;
     when?: Record<string, unknown>;
   };
-  /** Runs just before the two-way connector's derive, as a person's edit. */
   beforeDerive?: () => void;
   ask?:
     { connection: string; target: Target; rows?: "told" | "all" } | undefined;
@@ -193,23 +184,15 @@ export interface Vendor {
         rows?: "told" | "all";
       }
     | undefined;
-  /** Each `askEach` answer: every target's rows' vendor ids, sorted. */
   eachAnswers?: Record<string, string[]>[];
   askHeld?: boolean;
   heldAnswers?: string[][];
-  /** The two-way kind's own type in place of `linkedType`, under its id. */
   kindType?: TypeDefinition;
   kindFields?: string[];
-  /** The rows of a second two-way kind, `note`, of `noteType`. */
   notes?: Entry[];
-  /** Whether the kind carries the vendor's tags and favorite, and whether it
-   *  ships on. */
   tagKind?: { tags?: boolean; favorite?: boolean; enabled?: boolean };
-  /** The two-way kind's direction, `both` when unset. */
   direction?: "in" | "out" | "both";
-  /** The two-way connector's read in place of its upsert of `entries`. */
   twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
-  /** Per-row field policy, including first-agreement and observe. */
   policy?: (
     item: Item | undefined,
     entry: Entry | undefined,
@@ -538,7 +521,6 @@ export const secretToken = "tok_vendor_secret_value";
 
 export class Harness {
   readonly lines: string[] = [];
-  /** What the connector printed on standard output. */
   readonly printed: string[] = [];
   readonly clock = new ManualClock();
   requestTimeoutMs = 5000;
@@ -561,9 +543,6 @@ export class Harness {
     await this.server.stop();
   }
 
-  /** A runtime whose environment holds what `values` names in capitals.
-   *  Where it names a setting, in lowercase, the server's settings become
-   *  those it names beside the test token; otherwise they stay as set. */
   runtime(
     argv: readonly string[],
     values: Readonly<Record<string, unknown>> = {},
@@ -610,7 +589,6 @@ export class Harness {
     this.stopListener?.();
   }
 
-  /** The host's `SIGUSR2`: a run now. */
   wake(): void {
     this.wakeListener?.();
   }

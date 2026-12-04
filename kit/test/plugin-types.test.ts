@@ -28,8 +28,6 @@ const entry = {
 const differ = "the installed plugin's types differ from this build";
 const update = "marfa plugins install test";
 
-/** The type as an older build of the plugin held it, before it gained `note`
- *  and `link`. */
 function older(more: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     ...testType,
@@ -41,7 +39,6 @@ function older(more: Record<string, unknown> = {}): Record<string, unknown> {
   };
 }
 
-/** Every request that would register or change a type or an edge type. */
 function registrations(): string[] {
   return harness.server.requests
     .filter(

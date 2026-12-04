@@ -23,12 +23,11 @@ import { grantFor, type Credentials, type Grant } from "./grant.js";
 import { largest, readText, send } from "./token.js";
 
 /**
- * What a run hands a Google connector: a run's, or an `onChange`'s,
- * `remake`'s or `preflight`'s, context. A run's also has `forScope`, `held`
- * and `hints`, with which the first run keeps the account; the others
- * have not, so they only check against an account a run kept. A context
- * from the run's `forScope` has `held` without `forScope`, cannot keep the
- * account, and is refused.
+ * What a run hands a Google connector. A run's context also has `forScope`,
+ * `held` and `hints`, with which the first run keeps the account; `onChange`,
+ * `remake` and `preflight` only check against an account a run kept. A context
+ * from `forScope` has `held` without `forScope`, cannot keep the account, and
+ * is refused.
  */
 export interface GoogleContext {
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -60,40 +59,34 @@ export interface GoogleContext {
   readonly hints?: unknown;
 }
 
-/** What a connector signs in to Google for. */
 export interface GoogleNeeds {
-  /** The connector's plugin name, which the conditions tell the owner to
-   *  sign in with `marfa plugins sign-in`. */
   readonly plugin: string;
-  /** The connector's `source`. Only rows written under it hold the account
-   *  in their `source_id`; another source's rows are never read for it. */
+  /**
+   * Only rows written under this source hold the account in their `source_id`.
+   */
   readonly source: string;
-  /** Every scope the connector needs. */
   readonly scopes: readonly string[];
-  /** The connector's own types, whose rows hold the account in their
-   *  `source_id`. Read where no account is kept, as after the connector's
-   *  state was cleared, so rows from another account are not taken over. */
+  /**
+   * Read where no account is kept, so rows from another account are not taken
+   * over.
+   */
   readonly types: readonly string[];
 }
 
-/** What `ready` found out about the grant. */
 export interface Access {
-  /** The Google account's stable `sub`; put it in each `source_id`, as
-   *  `<sub>:<id>`, so two accounts never share a row. */
+  /** The account's stable `sub`; put it in each `source_id` as `<sub>:<id>`. */
   readonly account: string;
-  /** The scopes the grant holds, or `undefined` where Google did not say. */
   readonly granted: readonly string[] | undefined;
-  /** The scopes this connector declared that the grant lacks. */
   readonly missing: readonly string[];
-  /** Whether the connector may do what needs `scope`. */
   has(scope: string): boolean;
 }
 
 const accountKey = "google_account";
 const accountScope = "google:account";
 
-/** The wanted scopes a grant does not hold. Where Google said which scopes
- *  it holds nowhere, none is known to be missing. */
+/**
+ * Where Google said which scopes it holds nowhere, none is known to be missing.
+ */
 export function missingScopes(
   granted: ReadonlySet<string> | undefined,
   wanted: readonly string[],
@@ -110,9 +103,6 @@ function otherAccount(plugin: string): GoogleError {
   );
 }
 
-/** A row the connector wrote for another account: it is of the
- *  connector's own source, and its `source_id` begins with an account other
- *  than `sub`. */
 function fromAnother(
   row: { readonly source: string; readonly source_id?: string | undefined },
   source: string,
@@ -125,10 +115,8 @@ function fromAnother(
 }
 
 /**
- * A connector's Google sign-in for one run, `onChange`, `remake` or
- * `preflight`. The grant itself lives as long as the process, so a
- * refreshed access token is reused across runs and a grant Google ended
- * stays ended.
+ * A connector's Google sign-in for one run. The grant lives as long as the
+ * process, so a refreshed token is reused and a grant Google ended stays ended.
  */
 export function connectGoogle(
   context: GoogleContext,
@@ -202,12 +190,10 @@ export class Google {
   ) {}
 
   /**
-   * Refreshes the access token if need be and checks the grant: the account
-   * is the one the rows came from, and each scope the connector declared was
-   * granted. Throws, after raising its condition, where Google no longer
-   * accepts the grant or the account differs, so call it before reading or
-   * writing anything. A missing scope raises one condition each and is
-   * listed in `missing`; the connector does nothing that needs it.
+   * Refreshes the access token if need be and checks the grant. Throws, after
+   * raising its condition, where Google no longer accepts the grant or the
+   * account differs, so call it before reading or writing. A missing scope raises
+   * one condition each and is listed in `missing`.
    */
   async ready(): Promise<Access> {
     const { grant, context } = this;
@@ -236,10 +222,9 @@ export class Google {
   }
 
   /**
-   * Sends a request with the access token, within the run's signal and a
-   * time limit, once the account is checked as `ready` checks it. A 401
-   * refreshes the token once and sends the request once more; any other
-   * answer, a refusal included, is returned as it is.
+   * Sends a request with the access token, within the run's signal and a time
+   * limit, once the account is checked. A 401 refreshes the token and sends once
+   * more; any other answer is returned as it is.
    */
   async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input);
@@ -250,13 +235,14 @@ export class Google {
     return this.guarded(() => this.request(url, init));
   }
 
-  /** The JSON Google answered, `undefined` for an empty body. Throws a
-   *  `GoogleError` for any answer that is not a success. */
+  /**
+   * The JSON Google answered, `undefined` for an empty body. Throws a
+   * `GoogleError` for a non-success.
+   */
   async json(input: string | URL, init: RequestInit = {}): Promise<unknown> {
     return this.parsed(await this.fetch(input, init));
   }
 
-  // `Lent`, for the grant.
   get signal(): AbortSignal {
     return this.context.signal;
   }
@@ -265,12 +251,9 @@ export class Google {
     return this.context.secret;
   }
 
-  /**
-   * The account, checked once for this handle before anything else is sent:
-   * against the account the connector kept, or, where it kept none, against
-   * the rows it holds, and then kept before the run writes a row. A check
-   * that failed is made again on the next call.
-   */
+  // Checked once per handle before anything else is sent, against the kept
+  // account or, where none is kept, the rows held, and kept before a row is
+  // written. A failed check is made again on the next call.
   private account(): Promise<string> {
     this.checked ??= this.guarded(() => this.check()).catch(
       (error: unknown) => {
@@ -394,12 +377,10 @@ export class Google {
     return notices;
   }
 
-  /**
-   * Raises the condition of an error that carries one, then rethrows it. An
-   * error that only the owner can mend, a token or client Google refuses or
-   * a grant for another account, is rethrown as `SettingsRefused`, so the
-   * connector stops until the owner signs in again or changes the settings.
-   */
+  // Raises the condition of an error that carries one, then rethrows it. One
+  // only
+  // the owner can mend (a refused token or client, a grant for another account)
+  // is rethrown as `SettingsRefused`, so the connector stops until they act.
   private async guarded<T>(work: () => Promise<T>): Promise<T> {
     try {
       return await work();

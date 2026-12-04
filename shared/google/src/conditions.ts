@@ -1,8 +1,7 @@
 import type { Condition } from "./errors.js";
 
-/** At most 500 characters each, the longest the kit keeps. */
+// At most 500 characters each, the longest the kit keeps.
 
-/** What signs the owner in, as every message names it. */
 function signIn(plugin: string): string {
   return `\`marfa plugins sign-in ${plugin}\``;
 }
@@ -49,7 +48,6 @@ export function newTokenCondition(plugin: string): Condition {
   };
 }
 
-/** A time as the person reads it in a message: `2026-10-30 at 09:00 UTC`. */
 export function when(at: Date): string {
   const iso = at.toISOString();
   return `${iso.slice(0, 10)} at ${iso.slice(11, 16)} UTC`;

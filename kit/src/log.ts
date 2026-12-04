@@ -16,7 +16,6 @@ function spelledAs(secret: string): string[] {
 
 export type Level = "info" | "warn" | "error";
 
-/** Takes each line the log writes, redacted, without its timestamp. */
 export type LineSink = (level: Level, message: string, at: Date) => void;
 
 export class Logger {
@@ -48,7 +47,6 @@ export class Logger {
     );
   }
 
-  /** Hands every later line to `sink` as well. */
   tee(sink: LineSink): void {
     this.sink = sink;
   }

@@ -25,7 +25,6 @@ export function idToken(sub: string): string {
   return `${part({ alg: "RS256", typ: "JWT" })}.${part({ sub, iss: "https://accounts.google.com" })}.c2lnbmF0dXJl`;
 }
 
-/** Stands in for Google's authorization, token, userinfo and API hosts. */
 export class GoogleStub {
   readonly token: Received[] = [];
   readonly userinfo: Received[] = [];
@@ -94,7 +93,6 @@ export class GoogleStub {
     return this.onApi(call) ?? { json: { ok: true } };
   }
 
-  /** A good answer, with an access token of its own each time. */
   granted(extra: Record<string, unknown> = {}): Reply {
     this.issued += 1;
     return {
@@ -120,16 +118,11 @@ export interface Captured {
   readonly lines: string[];
   readonly conditions: Map<string, string>;
   readonly secrets: string[];
-  /** What the instance keeps of the connector's state, durable at once. */
   readonly state: Map<string, unknown>;
-  /** The rows the instance holds, by type: their source and `source_id`. */
   readonly rows: Map<string, Held[]>;
   abort(): void;
 }
 
-/** What a run hands a connector, with everything it logs and keeps
- *  captured; `watch` hands what `onChange` is handed instead, without
- *  `forScope`, `held` and `hints`. */
 export function captured(
   env: Record<string, string | undefined>,
   state = new Map<string, unknown>(),
@@ -183,15 +176,13 @@ export function captured(
   };
 }
 
-/** The client as a connector's settings hold it. */
 export const clientSettings = {
   google_client_id: "client-id.apps.googleusercontent.com",
   google_client_secret: "GOCSPX-client-secret-value",
 } as const;
 
 let counter = 0;
-/** A refresh token no earlier test used, so a test starts with a new grant,
- *  as a restarted connector does. */
+// A refresh token no earlier test used, so a test starts with a new grant.
 export function freshToken(): string {
   counter += 1;
   return `1//refresh-token-for-test-number-${String(counter)}`;

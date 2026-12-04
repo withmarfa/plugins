@@ -1,4 +1,3 @@
-/** Hosts and paths that serve a counting pixel, which is no picture. */
 const trackers: readonly RegExp[] = [
   /^([a-z0-9-]+\.)*feedburner\.com\/~(ff|r)\//i,
   /^([a-z0-9-]+\.)*feedsportal\.com\//i,
@@ -14,7 +13,6 @@ const trackers: readonly RegExp[] = [
   /^([a-z0-9-]+\.)*list-manage\.com\/track\//i,
 ];
 
-/** Whether the address is one a known tracker serves a counting pixel from. */
 export function isTracker(address: string): boolean {
   const url = URL.parse(address);
   if (url === null) return false;
