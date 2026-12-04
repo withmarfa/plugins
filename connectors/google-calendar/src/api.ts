@@ -145,7 +145,9 @@ export class CalendarApi {
       : `${events}/${encodeURIComponent(eventId)}`;
   }
 
-  // Google answers 409 where the calendar already holds the id, deleted or not.
+  // 409 `duplicate` where the calendar already holds the id
+  // (developers.google.com/workspace/calendar/api/guides/errors, read 2026-12-04).
+  // Deleted events stay readable, so a deleted id is taken to answer 409 too; no page says so.
   // The create's own id is how a lost answer is found again: do not replace it with an id Google makes.
   async insert(calendarId: string, event: Json): Promise<Json> {
     const made = await this.write(
@@ -160,7 +162,8 @@ export class CalendarApi {
     return made;
   }
 
-  // Google answers 412 where the event changed since `etag`.
+  // 412 `conditionNotMet` where `If-Match` holds a stale etag
+  // (developers.google.com/workspace/calendar/api/guides/version-resources, read 2026-12-04).
   async patch(
     calendarId: string,
     eventId: string,
@@ -199,7 +202,7 @@ export class CalendarApi {
     }
   }
 
-  // Google answers 412 where the event changed since `etag`.
+  // The move page names no `If-Match`: 412 is taken to answer as for `patch`.
   async move(
     calendarId: string,
     eventId: string,
