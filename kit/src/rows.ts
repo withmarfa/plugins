@@ -1996,8 +1996,7 @@ export class Rows {
     const shared = this.kind.ownerItems;
     if (shared !== undefined && ownersItem(this.kind, item)) {
       if (other === undefined) {
-        if (shared.sync)
-          this.ownerLinks?.add(this.kind.type, value);
+        if (shared.sync) this.ownerLinks?.add(this.kind.type, value);
         this.byLink.set(value, item.id);
         return;
       }
