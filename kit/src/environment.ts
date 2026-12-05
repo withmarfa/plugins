@@ -7,13 +7,22 @@ import type {
 import { confirmSetting, confirmSettingProblem } from "./holds.js";
 import { shippedConnection, wireOf } from "./shipped.js";
 
+// Marks a `ConfigurationError` or a `SettingsRefused` so the kit finds one a
+// connector's own copy of this package made, which `instanceof` would not.
+const configurationMark = Symbol.for(
+  "@withmarfa/connector/configuration-error",
+);
+const refusedMark = Symbol.for("@withmarfa/connector/settings-refused");
+
+/** What a wrong definition or setup throws while `main` builds it: exit 2. */
 export class ConfigurationError extends Error {
   override name = "ConfigurationError";
+  readonly [configurationMark] = true;
 }
 
-// Marks a `SettingsRefused` so the kit finds one a connector's own copy of this
-// package made, which `instanceof` would not.
-const refusedMark = Symbol.for("@withmarfa/connector/settings-refused");
+export function configurationError(error: unknown): error is Error {
+  return error instanceof Error && configurationMark in error;
+}
 
 /**
  * What a run throws when the settings cannot work and only the owner can mend

@@ -4,8 +4,8 @@ import {
   exitCode,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
-// The kit the package imports, so the error the check throws is the one it knows.
-import { start as begin } from "../../../kit/dist/main.js";
+// The kit's source, a copy apart from the built kit the package throws from.
+import { start as begin } from "../../../kit/src/main.js";
 import { start } from "../../../kit/test/installed.js";
 import { Harness, testFields, testType } from "../../../kit/test/harness.js";
 import {
