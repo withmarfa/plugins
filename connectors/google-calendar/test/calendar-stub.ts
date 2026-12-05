@@ -263,7 +263,9 @@ export class CalendarStub {
       (call.method === "PATCH" ? this.madeUp(store, id) : undefined);
     if (found === undefined) return refusal(404, "Not Found");
     if (call.ifMatch !== undefined && call.ifMatch !== found.event["etag"]) {
-      return refusal(412, "Precondition Failed", "conditionNotMet");
+      return call.method === "PATCH"
+        ? refusal(412, "Precondition check failed.", "failedPrecondition")
+        : refusal(412, "Precondition Failed", "conditionNotMet");
     }
     if (match[3] !== undefined) return this.moved(call, calendar, id, found);
     if (call.method === "DELETE") {
@@ -274,8 +276,7 @@ export class CalendarStub {
       return [204, {}];
     }
     if (call.method !== "PATCH") return refusal(405, "method");
-    // Google keeps a deleted split series only as a stub and refuses every
-    // write that would bring it back.
+    // Stands in for Google's refusal to restore a deleted split piece, which a live calendar has not shown.
     if (found.event["status"] === "cancelled" && splitPiece.test(id)) {
       return refusal(400, "Bad Request", "badRequest");
     }

@@ -1517,7 +1517,7 @@ async function splitAgain(
 const splitPiece = /_R\d{8}(?:T\d{6}Z?)?$/;
 
 // Narrow on purpose: a 400 for any other event is a refusal, since making it anew would drop what Google holds of it.
-// No Google page names this 400 (read 2026-12-04).
+// No Google page names this 400 for a deleted `_R` piece, and a live calendar has not shown it (2026-12-05).
 function lostSplit(error: unknown, eventId: string): boolean {
   return (
     error instanceof GoogleError &&

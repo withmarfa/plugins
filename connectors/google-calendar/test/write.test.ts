@@ -909,7 +909,18 @@ describe("an edit made in Marfa", () => {
     const one = await read();
     server.edit(one.id, { title: "Long lunch" });
     calendar.failNext((call) => call.method === "PATCH", 412, {
-      error: { code: 412, message: "Precondition Failed" },
+      error: {
+        code: 412,
+        message: "Precondition check failed.",
+        errors: [
+          {
+            domain: "global",
+            reason: "failedPrecondition",
+            message: "Precondition check failed.",
+          },
+        ],
+        status: "FAILED_PRECONDITION",
+      },
     });
 
     await landed();
