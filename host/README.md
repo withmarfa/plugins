@@ -89,6 +89,10 @@ finish within 30 seconds, and starts it again at once on the new interval. A
 paused connector isn't started for the change; it starts on the new interval
 when you resume it.
 
+A Marfa older than v0.0.129 doesn't say how often a connector runs. The host
+starts no connector for it, and `status` tells you to update Marfa. The
+connector starts at the next poll after Marfa gives an interval.
+
 ## Status, logs and uninstall
 
 ```sh

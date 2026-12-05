@@ -94,6 +94,22 @@ function describeExit(exit: Exit): string {
   return `exited ${String(exit.code)}${meaning === undefined ? "" : ` (${meaning})`}`;
 }
 
+const shortestEveryMinutes = 5;
+const longestEveryMinutes = 1440;
+const intervalRefusedDetail =
+  "Marfa did not say how often it runs; update Marfa to v0.0.129 or later";
+
+// A Marfa older than v0.0.129 leaves `run_every_minutes` out.
+function runInterval(entry: Assigned): number | undefined {
+  const every: unknown = entry.run_every_minutes;
+  return typeof every === "number" &&
+    Number.isInteger(every) &&
+    every >= shortestEveryMinutes &&
+    every <= longestEveryMinutes
+    ? every
+    : undefined;
+}
+
 const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
 const fenceReason = "the operating-system sandbox can start again";
@@ -168,6 +184,7 @@ interface Slot {
   unchecked: number;
   uncheckedUntil?: number | undefined;
   noCodeVersion?: string | undefined;
+  intervalRefused?: string | undefined;
   // A non-zero exit not yet weighed against `registration_id`.
   pending?:
     (Exit & { at: number; on: number; line: string | undefined }) | undefined;
@@ -182,7 +199,7 @@ export interface ConnectorStatus {
   version: string;
   state: "running" | "stopped";
   detail: string;
-  everyMinutes: number;
+  everyMinutes?: number;
   pid?: number;
   launch?: string;
   sandboxed?: boolean;
@@ -493,6 +510,12 @@ export class Supervisor {
       if (slot.seenAt <= slot.pausedOn) return;
       slot.pausedOn = undefined;
     }
+    const everyMinutes = runInterval(entry);
+    if (everyMinutes === undefined) {
+      await this.refuseInterval(slot, entry);
+      return;
+    }
+    slot.intervalRefused = undefined;
     if (slot.running !== undefined) slot.running.pauseWoken = false;
     const request = entry.run_requested_at;
     const asked = request !== null && request !== slot.actedRequest;
@@ -508,7 +531,7 @@ export class Supervisor {
       if (running.stopping) return;
       const current =
         running.sha256 === code.sha256 && running.version === entry.version;
-      const everyChanged = running.everyMinutes !== entry.run_every_minutes;
+      const everyChanged = running.everyMinutes !== everyMinutes;
       const replaced = current && this.inputsReplaced(slot, running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
       if (
@@ -533,7 +556,7 @@ export class Supervisor {
             ? `version ${entry.version} replaces ${running.version}`
             : running.fence === true
               ? fenceReason
-              : `its run interval changed from ${String(running.everyMinutes)} to ${String(entry.run_every_minutes)} minutes`,
+              : `its run interval changed from ${String(running.everyMinutes)} to ${String(everyMinutes)} minutes`,
       );
       if (replaced)
         slot.replacements = {
@@ -542,7 +565,7 @@ export class Supervisor {
         };
       slot.crashes = 0;
       slot.restartAt = undefined;
-      await this.start(slot, file, code, request);
+      await this.start(slot, file, code, request, everyMinutes);
       return;
     }
     if (asked && slot.restartAt !== undefined) {
@@ -554,7 +577,20 @@ export class Supervisor {
     if (slot.uncheckedUntil !== undefined && now < slot.uncheckedUntil) return;
     const file = await this.fetchCode(slot, code);
     if (file === undefined) return;
-    await this.start(slot, file, code, request);
+    await this.start(slot, file, code, request, everyMinutes);
+  }
+
+  private async refuseInterval(slot: Slot, entry: Assigned): Promise<void> {
+    const given: unknown = entry.run_every_minutes;
+    const value = given === undefined ? "missing" : JSON.stringify(given);
+    await this.stopChild(slot, "Marfa did not say how often it runs");
+    slot.crashes = 0;
+    slot.restartAt = undefined;
+    if (slot.intervalRefused === value) return;
+    slot.intervalRefused = value;
+    this.log(
+      `${slot.plugin}: Marfa did not say how often it runs (run_every_minutes is ${value}), so it does not start; update Marfa to v0.0.129 or later`,
+    );
   }
 
   // One running is woken once, so its next run start reads the pause and it stops itself after the run under way.
@@ -711,6 +747,7 @@ export class Supervisor {
     file: string,
     code: Code,
     request: string | null,
+    everyMinutes: number,
   ): Promise<void> {
     const { plugin, entry } = slot;
     const home = this.options.home;
@@ -829,14 +866,14 @@ export class Supervisor {
       plugin,
       file,
       childEnvironment(this.options.env, this.options.origin, key),
-      entry.run_every_minutes,
+      everyMinutes,
       mode,
     );
     const running: Running = {
       child,
       version: entry.version,
       sha256: code.sha256,
-      everyMinutes: entry.run_every_minutes,
+      everyMinutes,
       startedAt: this.now(),
       startedOn: this.wall(),
       stopping: false,
@@ -1019,10 +1056,11 @@ export class Supervisor {
       .map((slot): ConnectorStatus => {
         const { entry, running } = slot;
         const exit = slot.lastExit;
+        const every = running?.everyMinutes ?? runInterval(entry);
         const base = {
           plugin: slot.plugin,
           version: entry.version,
-          everyMinutes: running?.everyMinutes ?? entry.run_every_minutes,
+          ...(every !== undefined && { everyMinutes: every }),
           ...(exit !== undefined && {
             lastExit: `${describeExit(exit)} at ${iso(exit.on)}`,
           }),
@@ -1058,6 +1096,7 @@ export class Supervisor {
           return stopped(
             "it stopped itself for a pause; it starts again once Marfa says it is not paused",
           );
+        if (every === undefined) return stopped(intervalRefusedDetail);
         const hold = slot.hold;
         if (hold?.kind === "definition")
           return stopped(

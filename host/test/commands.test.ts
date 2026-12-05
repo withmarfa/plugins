@@ -674,6 +674,33 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(io.lines.join("\n")).not.toContain("marfa_k1");
   });
 
+  it("prints no interval line for a status file written by an older host", async () => {
+    const home = await linked();
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [
+          {
+            plugin: "rss",
+            version: "0.0.1",
+            state: "running",
+            detail: "running",
+            pid: 4242,
+            since: "2026-11-23T08:59:00.000Z",
+          },
+        ],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, undefined);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines.join("\n")).not.toContain("runs every");
+    expect(io.lines.join("\n")).not.toContain("undefined");
+  });
+
   it("shows the running host's fallback warning after the status command updates", async () => {
     const home = await linked();
     writeFileSync(

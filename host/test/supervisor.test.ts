@@ -15,6 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 import { writeSecret, writeWhole } from "../src/files.js";
 import { takeInputs } from "../src/inputs.js";
 import { maxHeapMb, permissionFlags } from "../src/permission-flags.js";
+import type { Assigned } from "../src/marfa.js";
 import {
   assigned,
   connectorCode,
@@ -27,6 +28,12 @@ import {
 } from "./helpers.js";
 
 const minute = 60_000;
+
+function withoutInterval(entry: Assigned): Assigned {
+  const copy: Partial<Assigned> = { ...entry };
+  delete copy.run_every_minutes;
+  return copy as Assigned;
+}
 
 describe("the connector host's supervisor", () => {
   it("reserves each launch before spawn across offline restarts, including two starts in the same mode", async () => {
@@ -733,6 +740,133 @@ describe("the connector host's supervisor", () => {
       expect(supervisor.status().connectors[1]).toMatchObject({
         plugin: "news",
         everyMinutes: 60,
+      });
+    });
+
+    it("restarts exactly once, at the new interval, when the interval changes with the version", async () => {
+      const { api, server, step, poll, starts, spawned } = supervised();
+      const first = server.serve("rss-1", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", first)];
+      await step();
+      await until(() => starts("rss").length === 1);
+      const second = server.serve("rss-2", `${connectorCode()}// two\n`);
+      api.connectors = [
+        assigned("rss", "0.0.2", second, { run_every_minutes: 30 }),
+      ];
+      await poll();
+      await until(() => starts("rss").length === 2);
+      await poll();
+      await poll();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(spawned("rss")).toBe(2);
+      expect(starts("rss")[1]?.args).toEqual(["--every", "30m"]);
+    });
+
+    describe("when Marfa gives no usable interval", () => {
+      const refused =
+        "rss: Marfa did not say how often it runs (run_every_minutes is missing), so it does not start; update Marfa to v0.0.129 or later";
+
+      it("starts nothing for a Marfa that omits the field, says why once, and says it in status", async () => {
+        const { api, server, step, poll, spawned, lines, supervisor } =
+          supervised();
+        const code = server.serve("rss-1", connectorCode());
+        api.connectors = [withoutInterval(assigned("rss", "0.0.1", code))];
+        await step();
+        await poll();
+        await poll();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(spawned("rss")).toBe(0);
+        expect(api.keys).toHaveLength(0);
+        expect(lines.filter((line) => line === refused)).toHaveLength(1);
+        const [one] = supervisor.status().connectors;
+        expect(one).toMatchObject({
+          state: "stopped",
+          detail:
+            "Marfa did not say how often it runs; update Marfa to v0.0.129 or later",
+        });
+        expect(one).not.toHaveProperty("everyMinutes");
+      });
+
+      it.each([4, 1441, 15.5, 0, -15, null, "15"])(
+        "starts nothing for %j",
+        async (value) => {
+          const { api, server, step, poll, spawned, lines, supervisor } =
+            supervised();
+          const code = server.serve("rss-1", connectorCode());
+          api.connectors = [
+            assigned("rss", "0.0.1", code, {
+              run_every_minutes: value as number,
+            }),
+          ];
+          await step();
+          await poll();
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          expect(spawned("rss")).toBe(0);
+          expect(
+            lines.filter((line) => line.includes("does not start")),
+          ).toEqual([
+            `rss: Marfa did not say how often it runs (run_every_minutes is ${JSON.stringify(value)}), so it does not start; update Marfa to v0.0.129 or later`,
+          ]);
+          expect(supervisor.status().connectors[0]?.detail).toContain(
+            "v0.0.129",
+          );
+        },
+      );
+
+      it("logs again for a different value, and starts normally once a valid one arrives", async () => {
+        const { api, server, step, poll, starts, lines, supervisor } =
+          supervised();
+        const code = server.serve("rss-1", connectorCode());
+        api.connectors = [
+          assigned("rss", "0.0.1", code, { run_every_minutes: 3 }),
+        ];
+        await step();
+        api.connectors = [
+          assigned("rss", "0.0.1", code, { run_every_minutes: 2000 }),
+        ];
+        await poll();
+        expect(lines.filter((line) => line.includes("does not start"))).toEqual(
+          [
+            "rss: Marfa did not say how often it runs (run_every_minutes is 3), so it does not start; update Marfa to v0.0.129 or later",
+            "rss: Marfa did not say how often it runs (run_every_minutes is 2000), so it does not start; update Marfa to v0.0.129 or later",
+          ],
+        );
+        expect(starts("rss")).toHaveLength(0);
+        api.connectors = [
+          assigned("rss", "0.0.1", code, { run_every_minutes: 20 }),
+        ];
+        await poll();
+        await until(() => starts("rss").length === 1);
+        expect(starts("rss")[0]?.args).toEqual(["--every", "20m"]);
+        expect(supervisor.status().connectors[0]).toMatchObject({
+          state: "running",
+          everyMinutes: 20,
+        });
+      });
+
+      it("starts normally when the field arrives after a poll without it", async () => {
+        const { api, server, step, poll, starts, lines } = supervised();
+        const code = server.serve("rss-1", connectorCode());
+        api.connectors = [withoutInterval(assigned("rss", "0.0.1", code))];
+        await step();
+        expect(starts("rss")).toHaveLength(0);
+        expect(lines).toContain(refused);
+        api.connectors = [assigned("rss", "0.0.1", code)];
+        await poll();
+        await until(() => starts("rss").length === 1);
+        expect(starts("rss")[0]?.args).toEqual(["--every", "15m"]);
+      });
+
+      it("keeps a paused connector paused without complaint", async () => {
+        const { api, server, step, poll, spawned, lines } = supervised();
+        const code = server.serve("rss-1", connectorCode());
+        api.connectors = [
+          withoutInterval(assigned("rss", "0.0.1", code, { paused: true })),
+        ];
+        await step();
+        await poll();
+        expect(spawned("rss")).toBe(0);
+        expect(lines).not.toContain(refused);
       });
     });
 
