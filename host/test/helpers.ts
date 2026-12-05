@@ -145,7 +145,7 @@ export function assigned(
       source: plugin,
       source_name: plugin,
       kinds: [{ name: "entry", type: `${plugin}.entry`, direction: "in" }],
-      runs: { on: "host" },
+      runs: { on: "host", every_minutes: 15 },
       ...(code !== undefined && { code }),
     },
     registration_id: null,
@@ -154,6 +154,7 @@ export function assigned(
     sandbox_start_sequence: 0,
     paused: false,
     run_requested_at: null,
+    run_every_minutes: 15,
     ...over,
   };
 }
