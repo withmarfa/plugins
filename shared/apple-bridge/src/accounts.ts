@@ -122,6 +122,10 @@ function fingerprint(
  * Call it with every answer that lists accounts, before using the answer. An
  * allowed change, such as a new account, updates the record, which the kit
  * keeps only when the run succeeds.
+ *
+ * Pass the full list of the Mac's accounts on every call: an account left out
+ * reads as gone, and a call whose list loses nothing spends the owner's value,
+ * so calls with lists that differ never let a run read.
  */
 export function guardAccounts(
   state: Pick<State, "get" | "set">,

@@ -125,6 +125,22 @@ describe("guardAccounts", () => {
     guard(state, [other]);
   });
 
+  it("lets every call of a run that passes the full list through on one value", () => {
+    const state = memory();
+    guard(state, [icloud, other]);
+    const value = valueIn(refusal(state, [other]));
+    guard(state, [other], { [setting]: value });
+    guard(state, [other], { [setting]: value });
+    guard(state, [other], { [setting]: value });
+  });
+
+  it("reads an account a call leaves out as gone", () => {
+    const state = memory();
+    guard(state, [icloud, other]);
+    guard(state, [icloud, other]);
+    expect(refusal(state, [icloud]).message).toContain("Work (missing)");
+  });
+
   it("refuses a value for another change", () => {
     const state = memory();
     guard(state, [icloud, other]);
