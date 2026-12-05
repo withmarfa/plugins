@@ -172,7 +172,7 @@ it("lets a value left after its batch release no later batch", async () => {
   expect(await f.once({ [confirm]: first })).toBe(1);
   expect(f.deleted).toHaveLength(30);
   expect(held()).toContain(
-    `test_confirm_deletes is ${first}, which confirmed an earlier batch`,
+    `test_confirm_deletes is ${first}, which was set for an earlier batch`,
   );
 });
 

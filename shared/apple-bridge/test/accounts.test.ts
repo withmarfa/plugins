@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { SettingsRefused } from "@withmarfa/connector";
 import {
-  BridgeUnavailable,
+  AccountsChanged,
+  checkAccountsSetting,
   confirmAccountsName,
   confirmAccountsSetting,
   guardAccounts,
@@ -33,17 +35,17 @@ function refusal(
   state: ReturnType<typeof memory>,
   accounts: BridgeAccount[],
   env: Record<string, unknown> = {},
-): BridgeUnavailable {
+): AccountsChanged {
   try {
     guard(state, accounts, env);
   } catch (error) {
-    expect(error).toBeInstanceOf(BridgeUnavailable);
-    return error as BridgeUnavailable;
+    expect(error).toBeInstanceOf(AccountsChanged);
+    return error as AccountsChanged;
   }
   throw new Error("expected the guard to refuse");
 }
 
-function valueIn(error: BridgeUnavailable): string {
+function valueIn(error: AccountsChanged): string {
   const value = new RegExp(`${setting}=(\\d+:[0-9a-f]{12})`).exec(
     error.message,
   );
@@ -93,7 +95,7 @@ describe("guardAccounts", () => {
     guard(state, [icloud, other]);
     const error = refusal(state, [other]);
     expect(error.reason).toBe("account_changed");
-    expect(error.retry).toBe(false);
+    expect(error).toBeInstanceOf(SettingsRefused);
     expect(error.message).toContain("iCloud (missing)");
     expect(error.message).toContain(`${setting}=1:`);
   });
@@ -169,5 +171,84 @@ describe("guardAccounts", () => {
     const state = memory();
     guard(state, [icloud]);
     expect(refusal(state, []).message).toContain("iCloud (missing)");
+  });
+
+  it("puts the value first, so it survives the 500 characters a message keeps", () => {
+    const state = memory();
+    const many = Array.from({ length: 10 }, (_, at) => ({
+      id: `account-${String(at)}`,
+      active: true,
+      name: `A long account name that fills the message ${String(at)}`,
+    }));
+    guard(state, many);
+    const error = refusal(state, []);
+    expect(error.message.startsWith(`Set ${setting}=`)).toBe(true);
+    expect(error.message.length).toBeLessThanOrEqual(500);
+    expect(error.message).toMatch(
+      new RegExp(
+        `^Set ${setting}=\\d+:[0-9a-f]{12} for one run to read again\\. `,
+      ),
+    );
+    guard(state, [], { [setting]: valueIn(error) });
+  });
+
+  it("keeps the note on a stale value inside the message when the accounts fill it", () => {
+    const state = memory();
+    const many = Array.from({ length: 10 }, (_, at) => ({
+      id: `account-${String(at)}`,
+      active: true,
+      name: `A long account name that fills the message ${String(at)}`,
+    }));
+    guard(state, many);
+    const error = refusal(state, [], { [setting]: "10:000000000000" });
+    expect(error.message).toContain("confirms one change once");
+  });
+
+  it("does not let a value the owner set but no run used confirm a later change", () => {
+    const state = memory();
+    guard(state, [icloud, other]);
+    const v1 = valueIn(refusal(state, [other]));
+    // The owner sets v1, but the account is back before any run reads it.
+    guard(state, [icloud, other], { [setting]: v1 });
+    // The same account goes again weeks later, with v1 still set.
+    const again = refusal(state, [other], { [setting]: v1 });
+    expect(valueIn(again)).not.toBe(v1);
+    expect(again.message).toContain("confirms one change once");
+  });
+
+  it("leaves an empty setting and a spent value as they are", () => {
+    const state = memory();
+    guard(state, [icloud, other]);
+    guard(state, [icloud, other], { [setting]: "" });
+    const value = valueIn(refusal(state, [other]));
+    guard(state, [other], { [setting]: value });
+    guard(state, [other], { [setting]: value });
+    expect(state.get("apple_bridge_accounts")).toMatchObject({
+      confirmed: value,
+    });
+  });
+});
+
+describe("checkAccountsSetting", () => {
+  it("accepts the declaration the package makes", () => {
+    expect(() => {
+      checkAccountsSetting([confirmAccountsSetting(connector)], connector);
+    }).not.toThrow();
+  });
+
+  it("names a setting the connector does not declare", () => {
+    expect(() => {
+      checkAccountsSetting([], connector);
+    }).toThrow(`the setting ${setting}, which it does not declare`);
+  });
+
+  it("refuses the setting as a secret or as another kind", () => {
+    for (const wrong of [
+      { name: setting, label: "x", kind: "text", secret: true },
+      { name: setting, label: "x", kind: "number" },
+    ] as const)
+      expect(() => {
+        checkAccountsSetting([wrong], connector);
+      }).toThrow(`the setting ${setting} as text that is not secret`);
   });
 });

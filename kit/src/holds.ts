@@ -197,7 +197,7 @@ function stale(
 ): string {
   if (typeof given !== "string" || given === "") return "";
   return given === spent
-    ? ` ${setting} is ${given}, which confirmed an earlier batch and confirms nothing again.`
+    ? ` ${setting} is ${given}, which was set for an earlier batch and confirms nothing again.`
     : ` ${setting} is ${given}, which names another batch.`;
 }
 
@@ -221,9 +221,17 @@ interface HoldOptions {
 }
 
 export interface Settling {
+  /**
+   * The active rows of a kind. With `most`, listing stops once that many are
+   * found and `complete` is false: the kind holds at least `most` rows, and
+   * `keys` and `total` cover only those listed.
+   */
   readonly active: (
     type: string,
-  ) => Promise<{ keys: ReadonlySet<string>; total: number } | undefined>;
+    most?: number,
+  ) => Promise<
+    { keys: ReadonlySet<string>; total: number; complete: boolean } | undefined
+  >;
   readonly save: () => Promise<void>;
   readonly write: (type: string, keys: readonly string[]) => Promise<void>;
 }
@@ -434,9 +442,24 @@ export class Holds {
     const over: { type: string; doomed: string[]; total: number }[] = [];
     const uncounted = new Map<string, Map<string, string | undefined>>();
     for (const [type, held] of this.pending) {
-      const active = await settling.active(type);
+      // A batch takes every active row only when the kind holds no more rows
+      // than the batch has keys, so one row more than the batch is all that
+      // needs listing, unless the quarter rule needs the total or a key is
+      // only a hash.
+      const known = [...held.values()].filter(
+        (key): key is string => key !== undefined,
+      );
+      const small = held.size <= holdLimit && known.length === held.size;
+      const active = await settling.active(
+        type,
+        small ? held.size + 1 : undefined,
+      );
       if (active === undefined) {
         uncounted.set(type, held);
+        continue;
+      }
+      if (!active.complete) {
+        writes.set(type, known.sort());
         continue;
       }
       const doomed = matching(type, held, active.keys);
@@ -452,6 +475,14 @@ export class Holds {
       this.pending.set(type, held);
     };
     let value: string | undefined;
+    // A value set while nothing is held was set for a batch that has gone, and
+    // is spent, so it cannot confirm the same rows going again later.
+    if (over.length === 0 && uncounted.size === 0) {
+      const given =
+        this.options.env[confirmSetting(this.options.connector, "archives")];
+      if (typeof given === "string" && given !== "")
+        this.confirmed.archives = given;
+    }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
       const all = over.flatMap(({ type, doomed }) =>

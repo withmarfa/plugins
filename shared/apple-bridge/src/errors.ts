@@ -13,20 +13,35 @@ export function brief(text: string): string {
 }
 
 /**
- * The bridge could not read the app, or the accounts it reads changed. Nothing
- * was read, so a run that throws it archives nothing. Any message is the
- * bridge's own, or this package's, and holds no key.
+ * The bridge could not read the app. Nothing was read, so a run that throws it
+ * archives nothing. Any message is the bridge's own, or this package's, and
+ * holds no key.
  */
 export class BridgeUnavailable extends Error {
   override name = "BridgeUnavailable";
 
   constructor(
     message: string,
-    /** The bridge's `reason`, or `account_changed` for a changed account set. */
+    /** The bridge's `reason`. */
     readonly reason: string,
     /** Whether the same request may succeed soon. */
     readonly retry = false,
   ) {
+    super(brief(message));
+  }
+}
+
+/**
+ * The Apple accounts on this Mac are not the ones this connector read from
+ * before. Only the owner can confirm the change, so the process exits 4 and
+ * waits for the settings to change. Nothing was read, so a run that throws it
+ * archives nothing.
+ */
+export class AccountsChanged extends SettingsRefused {
+  override name = "AccountsChanged";
+  readonly reason = "account_changed";
+
+  constructor(message: string) {
     super(brief(message));
   }
 }

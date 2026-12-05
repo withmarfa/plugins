@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
-import type { Setting, State } from "@withmarfa/connector";
-import { BridgeUnavailable } from "./errors.js";
+import {
+  ConfigurationError,
+  type Setting,
+  type SettingsDeclaration,
+  type State,
+} from "@withmarfa/connector";
+import { AccountsChanged } from "./errors.js";
 
 const stateKey = "apple_bridge_accounts";
 
@@ -39,6 +44,28 @@ export function confirmAccountsSetting(connector: string): Setting {
     label: "Confirm a change of Apple accounts",
     kind: "text",
   };
+}
+
+/**
+ * Call it where the connector builds its definition, with its `settings` and
+ * name, so a connector that guards accounts without declaring
+ * `confirmAccountsSetting` fails at the start (exit 2) and not on the first
+ * change of account.
+ */
+export function checkAccountsSetting(
+  settings: SettingsDeclaration,
+  connector: string,
+): void {
+  const name = confirmAccountsName(connector);
+  const found = settings.find((one) => one.name === name);
+  if (found === undefined)
+    throw new ConfigurationError(
+      `the connector needs the setting ${name}, which it does not declare, since it guards Apple accounts`,
+    );
+  if (found.kind !== "text" || found.secret === true)
+    throw new ConfigurationError(
+      `the connector needs the setting ${name} as text that is not secret, since it guards Apple accounts`,
+    );
 }
 
 function recordedIn(value: unknown): Recorded | undefined {
@@ -86,10 +113,11 @@ function fingerprint(
  * Keeps the accounts the bridge has reported, so another Apple Account on this
  * Mac never reads as the same library. The first run records the set. A later
  * answer in which an account recorded as active is missing or inactive throws
- * `BridgeUnavailable` (`account_changed`) until the owner sets the connector's
+ * `AccountsChanged` (`account_changed`) until the owner sets the connector's
  * `<connector>_confirm_accounts` to the value the message names, for one run.
  * A confirmation names one change: the value hashes the last one spent, so a
- * spent value confirms nothing.
+ * spent value confirms nothing. A value set while no account is gone is spent
+ * too, so it cannot confirm the same account going later.
  *
  * Call it with every answer that lists accounts, before using the answer. An
  * allowed change, such as a new account, updates the record, which the kit
@@ -117,10 +145,14 @@ export function guardAccounts(
   const gone = before.accounts.filter(
     (one) => one.active && now.get(one.id)?.active !== true,
   );
+  const setting = confirmAccountsName(connector);
+  const given = env[setting];
   if (gone.length === 0) {
+    const confirmed =
+      typeof given === "string" && given !== "" ? given : before.confirmed;
     state.set(stateKey, {
       ...next,
-      ...(before.confirmed !== undefined && { confirmed: before.confirmed }),
+      ...(confirmed !== undefined && { confirmed }),
     });
     return;
   }
@@ -128,8 +160,6 @@ export function guardAccounts(
     gone.map((one) => one.id),
     before.confirmed,
   );
-  const setting = confirmAccountsName(connector);
-  const given = env[setting];
   if (given === value) {
     state.set(stateKey, { ...next, confirmed: value });
     return;
@@ -143,8 +173,7 @@ export function guardAccounts(
     typeof given === "string" && given !== ""
       ? ` ${setting} is set to a value for another change, and a value confirms one change once.`
       : "";
-  throw new BridgeUnavailable(
-    `The Apple accounts on this Mac changed: ${named.join(", ")}. This connector has read from ${gone.length === 1 ? "it" : "them"} before, so it reads nothing until you confirm. If that is expected, set ${setting}=${value} for one run.${stale}`,
-    "account_changed",
+  throw new AccountsChanged(
+    `Set ${setting}=${value} for one run to read again.${stale} The Apple accounts on this Mac changed: ${named.join(", ")}. This connector has read from ${gone.length === 1 ? "it" : "them"} before, so it reads nothing until you confirm.`,
   );
 }
