@@ -5036,6 +5036,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         preflighting = false;
       }
       check();
+      holds.preflighted();
       await saveOutbound();
     }
     recorded = true;

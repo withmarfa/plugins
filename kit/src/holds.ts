@@ -241,6 +241,7 @@ export class Holds {
   private releasing:
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
+  private deletesMatched = false;
 
   constructor(private readonly options: HoldOptions) {
     const kept = options.stored.releasing;
@@ -379,6 +380,7 @@ export class Holds {
     const value = confirmationOf(count, members, this.confirmed.deletes);
     const given = this.options.env[setting];
     if (given === value) {
+      this.deletesMatched = true;
       this.confirmed.deletes = value;
       this.options.info(
         `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
@@ -413,6 +415,17 @@ export class Holds {
     const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
+  }
+
+  // Called once preflight returns, when every holdDeletes of the run has been
+  // made: a value none of them used was set for a batch that has gone, and is
+  // spent, so it cannot release the same rows if they are trashed again.
+  preflighted(): void {
+    if (this.deletesMatched) return;
+    const given =
+      this.options.env[confirmSetting(this.options.connector, "deletes")];
+    if (typeof given === "string" && given !== "")
+      this.confirmed.deletes = given;
   }
 
   // Writes what an earlier run released and did not finish, before the run
