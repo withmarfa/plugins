@@ -276,8 +276,7 @@ export class CalendarStub {
       return [204, {}];
     }
     if (call.method !== "PATCH") return refusal(405, "method");
-    // Google keeps a deleted split series only as a stub and refuses every
-    // write that would bring it back.
+    // Stands in for Google's refusal to restore a deleted split piece, which a live calendar has not shown.
     if (found.event["status"] === "cancelled" && splitPiece.test(id)) {
       return refusal(400, "Bad Request", "badRequest");
     }

@@ -145,8 +145,8 @@ export class CalendarApi {
       : `${events}/${encodeURIComponent(eventId)}`;
   }
 
-  // 409 `duplicate` where the calendar already holds the id, live or deleted (answered by a live calendar, 2026-12-05;
-  // the errors guide names it, the `insert` reference does not). `get` returns a deleted event as `cancelled` then too.
+  // 409 `duplicate` where the calendar already holds the id, live or deleted (Calendar API v3, live check 2026-12-05;
+  // the errors guide names it, the `insert` reference does not).
   // The create's own id is how a lost answer is found again: do not replace it with an id Google makes.
   async insert(calendarId: string, event: Json): Promise<Json> {
     const made = await this.write(
@@ -161,8 +161,8 @@ export class CalendarApi {
     return made;
   }
 
-  // 412 where `If-Match` holds a stale etag (answered by a live calendar, 2026-12-05). The reason differs by method:
-  // `patch` answers `failedPrecondition`, `update`, `delete` and `move` answer `conditionNotMet`, so test the status alone.
+  // 412 where `If-Match` holds a stale etag (live calendar, 2026-12-05). The reason is `failedPrecondition` for `patch`
+  // and `conditionNotMet` for `delete` and `move`, so test the status alone.
   async patch(
     calendarId: string,
     eventId: string,
