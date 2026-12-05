@@ -434,9 +434,8 @@ export class Holds {
     await settling.save();
   }
 
-  // Only the keys counted are written or kept: one gathered that was not active
-  // when counted is dropped, and counts again only if the vendor reports it
-  // again.
+  // A key gathered that was not active when counted is not kept, and counts
+  // again only if the vendor reports it again.
   async settle(settling: Settling): Promise<void> {
     const writes = new Map<string, string[]>();
     const over: { type: string; doomed: string[]; total: number }[] = [];

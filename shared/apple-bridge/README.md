@@ -55,7 +55,7 @@ A run that is told to stop throws the stop, never one of these. No message, caus
 
 ## Another Apple Account
 
-A connector that reads accounts calls `guardAccounts(state, accounts, env, connector)` with each answer that lists them, before it uses the answer, and declares `confirmAccountsSetting(connector)` among its settings. It also calls `checkAccountsSetting(settings, connector)` where it builds its definition, so a connector that guards accounts without declaring the setting, or declares it as a secret or not as text, stops at the start with exit 2 and not on the first change of account.
+A connector that reads accounts calls `guardAccounts(state, accounts, env, connector)` with each answer that lists them, before it uses the answer, and declares `confirmAccountsSetting(connector)` among its settings. It also calls `checkAccountsSetting(settings, connector)` inside the function it hands to `main`, so a connector that guards accounts without declaring the setting, or declares it as a secret or not as text, stops at the start with exit 2 and not on the first change of account. Called before `main`, as in `main(connector())`, the error reaches no handler of the kit's, and the process exits 1.
 
 - **The first run** records the account set, with each account's `id` and `active` flag, under the state key `apple_bridge_accounts`.
 - **A later answer** that lacks an account recorded as active, or holds it as inactive, throws `AccountsChanged`, so the connector reads nothing from what may be another library. It exits 4, since only the owner can confirm the change.

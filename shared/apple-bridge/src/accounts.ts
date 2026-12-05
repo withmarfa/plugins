@@ -47,10 +47,10 @@ export function confirmAccountsSetting(connector: string): Setting {
 }
 
 /**
- * Call it where the connector builds its definition, with its `settings` and
- * name, so a connector that guards accounts without declaring
+ * Call it inside the function handed to `main`, with the connector's `settings`
+ * and name, so a connector that guards accounts without declaring
  * `confirmAccountsSetting` fails at the start (exit 2) and not on the first
- * change of account.
+ * change of account. Called before `main`, it exits 1.
  */
 export function checkAccountsSetting(
   settings: SettingsDeclaration,
