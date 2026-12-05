@@ -3,8 +3,7 @@ import type { Setting, SettingsDeclaration } from "./define.js";
 
 // A batch of deletes is held when it is more than this many, and more than this
 // share of the whole it is part of (as Marfa's own folder rule holds a mass
-// removal), so a small whole can still be emptied. Archives are held by the same
-// rule and also when they would take every row of a kind.
+// removal), so a small whole can still be emptied.
 export const holdLimit = 20;
 
 export const holdShare = 0.25;

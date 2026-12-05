@@ -50,7 +50,7 @@ const lists = await bridge.get("/v1/reminders/lists");
 
 A run that is told to stop throws the stop, never one of these. No message, cause or log line holds the key.
 
-Each of these is thrown before a connector reads anything, so a run that fails this way writes and archives nothing, and the answer of a bridge that could not read an app is never taken for an empty one.
+`get` throws each of these in place of the answer's data, so the answer of a bridge that could not read an app, or of a program that is not the bridge, is never taken for an empty one.
 
 ## Another Apple Account
 
@@ -58,5 +58,5 @@ A connector that reads accounts calls `guardAccounts(state, accounts, env, conne
 
 - **The first run** records the account set, with each account's `id` and `active` flag, under the state key `apple_bridge_accounts`.
 - **A later answer** that lacks an account recorded as active, or holds it as inactive, throws `BridgeUnavailable` with reason `account_changed`, so the connector reads nothing from what may be another library.
-- **The owner confirms** by setting `<connector>_confirm_accounts` to the value the message names, `<count>:<hash>`, for one run. The hash covers the accounts that changed and the last value spent, so a value confirms one change once, and a spent value confirms nothing later. As with the kit's archive hold, the value is spent only when the run succeeds.
+- **The owner confirms** by setting `<connector>_confirm_accounts` to the value the message names, `<count>:<hash>`, for one run. The hash covers the accounts that changed and the last value spent, so a value confirms one change once, and a spent value confirms nothing later. The value is spent only in a run whose state the kit keeps, which it does once every write in the run lands.
 - **A change that loses nothing**, such as a new account, updates the record with no confirmation.
