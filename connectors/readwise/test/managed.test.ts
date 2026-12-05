@@ -19,6 +19,7 @@ const row = (sourceId = "one:source:7"): Item => ({
   type: "readwise.source",
   state: "active",
   version: 1,
+  fingerprint: null,
   schema_version: 1,
   occurred_at: "2026-01-01T00:00:00Z",
   created_at: "2026-01-01T00:00:00Z",

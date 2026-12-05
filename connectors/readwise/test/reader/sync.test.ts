@@ -365,6 +365,7 @@ function stored(id: string, extra: Record<string, unknown> = {}): Item {
     type: "readwise.source",
     state: "active",
     version: 1,
+    fingerprint: null,
     schema_version: 1,
     occurred_at: stamp,
     created_at: stamp,
