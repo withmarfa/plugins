@@ -206,6 +206,7 @@ function change(
       properties: values,
       state: "active",
       version: 1,
+      fingerprint: null,
       schema_version: 1,
       occurred_at: "2026-10-15T00:00:00Z",
       created_at: "2026-10-15T00:00:00Z",
