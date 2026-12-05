@@ -145,6 +145,11 @@ export async function proveControl(url: string): Promise<void> {
   let running = await startRunning(url, key.key, bundle, notesUrl);
   try {
     await running.said("run succeeded");
+    // The connector logs its run before its report reaches Marfa.
+    await until(
+      async () => (await registration(owner, key.id)).last_run !== null,
+      () => `the first run was never reported:\n${running.log}`,
+    );
     await check(
       "control: a paused connector skips its run, reports nothing, leaves its rows and exits 0, and the owner cannot ask a paused connector to run",
       async () => {
