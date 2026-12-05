@@ -4,6 +4,7 @@ import {
   type RunContext,
   type SettingsDeclaration,
 } from "../src/define.js";
+import { archivesOverHold } from "../src/holds.js";
 import { ConfigurationError, checkDefinition } from "../src/environment.js";
 import { start } from "./installed.js";
 import { Harness, linkedType, testType } from "./harness.js";
@@ -187,10 +188,16 @@ it("holds again a batch that grew after its value was given", async () => {
 });
 
 it.each([
-  { size: 20, gone: 20, holds: false },
-  { size: 21, gone: 21, holds: true },
+  { size: 20, gone: 19, holds: false },
+  { size: 21, gone: 20, holds: false },
   { size: 100, gone: 25, holds: false },
   { size: 100, gone: 26, holds: true },
+  { size: 100, gone: 30, holds: true },
+  { size: 6, gone: 5, holds: false },
+  { size: 6, gone: 6, holds: true },
+  { size: 1, gone: 1, holds: true },
+  { size: 20, gone: 20, holds: true },
+  { size: 21, gone: 21, holds: true },
 ])(
   "of $size rows, holds $gone gone at once: $holds",
   async ({ size, gone, holds }) => {
@@ -203,6 +210,57 @@ it.each([
     expect(held() !== undefined).toBe(holds);
   },
 );
+
+it.each([
+  [0, 0, false],
+  [0, 6, false],
+  [5, 6, false],
+  [6, 6, true],
+  [20, 20, true],
+  [26, 100, true],
+  [25, 100, false],
+])("holds %i archives of %i active rows: %s", (count, size, holds) => {
+  expect(archivesOverHold(count, size)).toBe(holds);
+});
+
+it("never holds a kind with no active rows", async () => {
+  const f = fixture();
+  expect(await f.once()).toBe(0);
+  f.vendor({ gone: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+});
+
+it("holds a small kind that would lose every row, then archives it once confirmed", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ gone: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(6);
+  expect(held()).toContain("6 of the 6 active Entry rows");
+  expect(held()).toContain("test_confirm_archives=6:");
+  const first = value();
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 6))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["confirmed"]).toEqual({ archives: first });
+});
+
+it("archives some of a small kind at once, and holds the last of it", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: ["e5"], gone: names(0, 5) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(1);
+  expect(held()).toBeUndefined();
+  f.vendor({ gone: ["e5"] });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(1);
+  expect(held()).toContain("1 of the 1 active Entry rows");
+});
 
 it("counts only active rows the archives name", async () => {
   const f = fixture();

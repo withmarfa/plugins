@@ -387,6 +387,7 @@ describe("a read of what changed", () => {
 
   it("leaves a collection both listings leave out while Raindrop still answers for it", async () => {
     const odd = w.raindrop.collection("Odd");
+    w.raindrop.collection("Other");
     await ok();
     w.raindrop.unlisted.add(odd._id);
     await ok();
@@ -404,6 +405,7 @@ describe("the sweep", () => {
   it("archives a bookmark deleted for good, with its highlights, on the run after", async () => {
     const [a, b] = library(2) as [StubBookmark, StubBookmark];
     const mark = w.raindrop.highlight(a._id, "Gone with it");
+    w.raindrop.highlight(b._id, "Stays");
     await ok();
     w.raindrop.remove(a._id);
     await ok();
@@ -474,8 +476,9 @@ describe("the sweep", () => {
   });
 
   it("archives the highlights of a bookmark in Trash once Trash is emptied", async () => {
-    const [a] = library(3) as [StubBookmark];
+    const [a, b] = library(3) as [StubBookmark, StubBookmark];
     const mark = w.raindrop.highlight(a._id, "Marked");
+    w.raindrop.highlight(b._id, "Stays");
     w.raindrop.toTrash(a._id);
     await ok();
     expect(bookmarkRow(a).state).toBe("archived");

@@ -89,7 +89,7 @@ The connector keeps the account it first read. A token for another Raindrop acco
 
 The connector keeps to `raindrop_requests_per_minute`, reads Raindrop's `x-ratelimit-remaining` and `x-ratelimit-reset` headers to spread what is left over the time to the reset, and waits as long as Raindrop says when it answers that the connector has asked too often.
 
-A collection or highlight that Raindrop stops listing is archived in Marfa. When one run would archive more than 20 of them, and more than a quarter of those that are active, the connector holds the batch, archives nothing, and raises the condition `archives-held`, which gives the value to store in `raindrop_confirm_archives` to let that one batch through. A bookmark reported in Trash or confirmed missing can be archived independently of this hold.
+A collection or highlight that Raindrop stops listing is archived in Marfa. When one run would archive every active collection (or every active highlight), or more than 20 of them and more than a quarter of those that are active, the connector holds the batch, archives nothing, and raises the condition `archives-held`, which gives the value to store in `raindrop_confirm_archives` to let that one batch through. A bookmark reported in Trash or confirmed missing can be archived independently of this hold.
 
 ## Read more
 

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
 
-// A batch is held when it is more than this many, and more than this share of
-// the whole it is part of (as Marfa's own folder rule holds a mass removal), so
-// a small whole can still be emptied.
+// A batch of deletes is held when it is more than this many, and more than this
+// share of the whole it is part of (as Marfa's own folder rule holds a mass
+// removal), so a small whole can still be emptied. Archives are held by the same
+// rule and also when they would take every row of a kind.
 export const holdLimit = 20;
 
 export const holdShare = 0.25;
@@ -17,6 +18,14 @@ export function overHold(
   limit = holdLimit,
 ): boolean {
   return count > limit && count > size * holdShare;
+}
+
+// Archives are inferred from what the vendor no longer reports, and a source
+// that wrongly reads as empty reports every row gone, so a batch is also held
+// when it takes every active row of the kind, whatever the size of the kind.
+// Deletes are not held by this: a person trashed those rows in Marfa.
+export function archivesOverHold(count: number, size: number): boolean {
+  return overHold(count, size) || (count > 0 && count >= size);
 }
 
 // The count and a short hash of the members, in any order, after the
@@ -426,21 +435,13 @@ export class Holds {
     const over: { type: string; doomed: string[]; total: number }[] = [];
     const uncounted = new Map<string, Map<string, string | undefined>>();
     for (const [type, held] of this.pending) {
-      const keys = [...held.values()];
-      if (
-        held.size <= holdLimit &&
-        keys.every((key): key is string => key !== undefined)
-      ) {
-        writes.set(type, keys.sort());
-        continue;
-      }
       const active = await settling.active(type);
       if (active === undefined) {
         uncounted.set(type, held);
         continue;
       }
       const doomed = matching(type, held, active.keys);
-      if (overHold(doomed.length, active.total))
+      if (archivesOverHold(doomed.length, active.total))
         over.push({ type, doomed, total: active.total });
       else writes.set(type, doomed);
     }
@@ -494,7 +495,7 @@ export class Holds {
             : "them";
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to archive ${which}. ${vendor} reports ${listed.join(" and ")} gone, more than ${String(holdLimit)} rows and a quarter of a kind, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
+          `Set ${setting}=${offered} for one run to archive ${which}. ${vendor} reports ${listed.join(" and ")} gone, which is every active row of a kind or more than ${String(holdLimit)} rows and a quarter of one, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
         );
       }
     }

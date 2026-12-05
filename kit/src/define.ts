@@ -651,10 +651,10 @@ export interface Kind {
   /** Entries carry the vendor's favorite as `favorite`, kept as Marfa's `favorite` tag both ways. */
   readonly favorite?: boolean;
   /**
-   * Holds the run's archives of the kind when over 20 rows and a quarter of its
-   * active rows: none is written, the rest of the run is, and `archives-held`
-   * names the value the text setting `<connector>_confirm_archives` needs to
-   * pass that batch once.
+   * Holds the run's archives of the kind when they would take every active row
+   * of it, or are over 20 rows and a quarter of its active rows: none is
+   * written, the rest of the run is, and `archives-held` names the value the
+   * text setting `<connector>_confirm_archives` needs to pass that batch once.
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost.

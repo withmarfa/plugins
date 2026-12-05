@@ -128,6 +128,20 @@ describe("a large batch of archives", () => {
     expect(state(kept._id)).toBe("active");
   });
 
+  it("holds the last collection, whatever the library's size, until confirmed", async () => {
+    const only = w.raindrop.collection("Only");
+    await ok();
+    w.raindrop.removeCollection(only._id);
+    await ok();
+    expect(rowOf(`collection:${String(only._id)}`).state).toBe("active");
+    const confirm = /raindrop_confirm_archives=(\S+) for one run/.exec(
+      JSON.stringify(w.harness.problems()["archives-held"]),
+    )?.[1];
+    expect(confirm).toBeDefined();
+    await ok({ raindrop_confirm_archives: confirm });
+    expect(rowOf(`collection:${String(only._id)}`).state).toBe("archived");
+  });
+
   it("does not hold a few: a collection deleted is archived at once", async () => {
     const one = w.raindrop.collection("One");
     w.raindrop.collection("Two");
