@@ -263,7 +263,9 @@ export class CalendarStub {
       (call.method === "PATCH" ? this.madeUp(store, id) : undefined);
     if (found === undefined) return refusal(404, "Not Found");
     if (call.ifMatch !== undefined && call.ifMatch !== found.event["etag"]) {
-      return refusal(412, "Precondition Failed", "conditionNotMet");
+      return call.method === "PATCH"
+        ? refusal(412, "Precondition check failed.", "failedPrecondition")
+        : refusal(412, "Precondition Failed", "conditionNotMet");
     }
     if (match[3] !== undefined) return this.moved(call, calendar, id, found);
     if (call.method === "DELETE") {
