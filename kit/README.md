@@ -38,6 +38,7 @@ A connector does four things, and the kit carries all but the vendor's side of e
 | `connections`, `retired`                            | Connection types between the connector's own rows, and connections a row once wrote and no longer does.                                                                                                                                                                             |
 | `settings`, `signIn`, `checkEnv`                    | The settings the connector reads, how Marfa signs it in to its service, and a check that refuses settings the connector can tell are wrong on sight.                                                                                                                                |
 | `run`, `onChange`, `remake`, `preflight`, `carries` | The vendor read and the two-way hooks.                                                                                                                                                                                                                                              |
+| `changed`                                           | Whether the vendor changed since the last scheduled run read it, which starts that run before its interval ([`changed`](#changed)).                                                                                                                                                 |
 | `inbound`, `setup`, `readme`                        | Webhooks, one-time setup with the vendor, and the path of the connector's own README.                                                                                                                                                                                               |
 
 - A connector declares each type in its widest shape, because the key a host mints writes only the types of its kinds. A definition that changes with a setting takes the settings as `connector(settings)`. `main.ts` hands `connector` itself to `main`, which builds it again from the settings Marfa holds at the start of every run. The definition exports `widest`, the settings that give it its widest shape, which the generator builds it from.
@@ -531,6 +532,39 @@ A run cut short by SIGTERM or SIGINT is not reported, since a run's outcome is o
 - **A host that is not found,** an untrusted or expired certificate or a refused TLS handshake may mend, as when the connector starts before the network is up. At start it is tried again as a Marfa that does not answer is, and once running it is waited out, each with a warning that names `MARFA_API_URL` and the cause. Under `--once` it exits with code 1.
 - **A registration the server no longer holds,** which any door can say (the settings door included, once it has answered for the registration), is made again. So is the check of the connector's types after one of them is deleted from the instance while it runs, which stops the process with exit code 1 naming the type unless the plugin has been installed again. A connector running without fields the installed type lacks checks its types again before each scheduled run, and a second loss within five minutes stops it with exit code 1.
 - **A connector that receives webhooks or carries changes back** also looks between runs, every ten seconds unless `--look-every` says otherwise, as in `--every 15m --look-every 30s`.
+
+### `changed`
+
+A connector reads its vendor at its scheduled run, so a change made at the vendor waits up to the interval. A connector whose vendor can say cheaply that something changed, such as one with a revision or an ETag, declares `changed(context)`, and the scheduled run starts at the next look instead.
+
+```ts
+// The revision the last whole read of the vendor carried. At module level,
+// because the kit builds the definition again at the start of every run.
+let read: string | undefined;
+
+export function connector() {
+  return defineConnector({
+    // ...
+    async run(context) {
+      const library = await vendor.library(context.env, context.signal);
+      // ... upsert and archive what the library holds ...
+      if (context.hints === undefined) read = library.revision;
+    },
+    async changed({ env, signal }) {
+      return (await vendor.revision(env, signal)) !== read;
+    },
+  });
+}
+```
+
+- **When it is asked.** Under `--every`, at each look between runs, after the kit has looked at the deliveries and at Marfa's log and found nothing waiting. A change that waits in Marfa starts the look's own run first, and `changed` is asked at the next look that finds nothing. Previews are answered before either, as on any look. `--once` never asks it.
+- **What it is handed.** `context` holds `env`, the settings as the last run read them, a `signal` and a `log` with `info` and `warn`. A look holds no hold on the registration, so `changed` writes nothing to Marfa, the vendor or the connector's state. Keep what it compares in memory, at module level and not in the closure of `connector()`: `main` builds a definition it is handed as a function again at the start of every run, so a value kept inside it is lost at the next run. Set it only in a run that read the vendor whole, where `context.hints` is `undefined`: a run that a look started reads only what its hints name, so a value it set would hide the rest of the vendor's change until the schedule.
+- **What `true` starts.** The scheduled run, now: a whole read with `context.hints` `undefined`, archives written, conditions cleared, reported as any scheduled run is. The next run is counted from it.
+- **After a failed run.** `changed` isn't asked after a scheduled run that failed, until a scheduled run succeeds. The back-off after a failed run therefore stands, whatever the vendor does meanwhile.
+- **Doubling.** A run that `changed` started, and that wrote nothing to Marfa and carried nothing to the vendor, makes the kit wait before `changed` may start another: two look intervals from that run, then four, doubling up to the run interval. `changed` is still asked at each look. A scheduled run that changed a row, a connection, a tag or a table row in Marfa, or carried a change to the vendor, ends the wait, and so does a look where `changed` answers `false`. A run on its interval that moved nothing restarts a wait that is under way and starts none. So a connector whose `changed` is always `true` runs as often as its interval says, and no more.
+- **After a carry.** One early run follows a run that carried a change to the vendor, and it isn't a loop: the value the connector remembers was read before its own write, so the next look sees a change. That run reads the vendor whole, remembers the new value and writes nothing, so `changed` answers `false` at the look after it. If it answers `true` again instead, the wait above applies.
+- **Errors.** A throw from `changed`, or no answer within ten seconds, is logged once, and again only after it has answered. It starts no run and stops none: the connector keeps to its schedule. `signal` aborts at those ten seconds and on a stop, so hand it to every call.
+- **Which connectors.** `changed` is for a connector that looks between runs. One that neither receives webhooks nor carries changes back is refused at start with exit code 2. A connector whose settings turn the carry-back off has no look while they do, and `changed` isn't asked.
 
 ### Pause, run now and previews
 

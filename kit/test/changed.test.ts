@@ -231,6 +231,24 @@ describe("changed, for a connector that looks between runs", () => {
     expect(await exit).toBe(0);
   });
 
+  it("starts a run at the first true after a run on its interval that moved nothing", async () => {
+    const held = vendor([one]);
+    const check = checked(false);
+    const exit = running(held, check, ["--every", "30s"]);
+    await harness.clock.sleeping(look);
+    await looked();
+    await looked();
+    await harness.clock.wake(look);
+    await until(() => held.runs === 2);
+    await harness.clock.sleeping(look);
+    expect(harness.lastRun().summary).toContain("unchanged 1");
+    check.answer = true;
+    await looked();
+    expect(askedBetween(check)).toEqual([2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("counts a run that wrote only a connection as one that wrote", async () => {
     const held = vendor([
       one,
@@ -329,6 +347,38 @@ describe("changed, for a connector that looks between runs", () => {
     ]);
     await looked();
     expect(check.runs[2]).toEqual({ whole: true, asked: 1 });
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("follows a carry to the vendor with one early run, and waits before a second", async () => {
+    const held = vendor([one]);
+    // As a connector whose remembered revision predates its own write.
+    let carried = false;
+    held.duringChange = () => {
+      carried = true;
+    };
+    const check = checked(() => Promise.resolve(carried));
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    await looked();
+    expect(harness.lastRun().summary).toContain("pushed 1");
+    held.entries = [
+      { ...one, properties: { ...one.properties, title: "Edited" } },
+    ];
+    await looked();
+    expect(check.runs.map((run) => run.whole)).toEqual([true, false, true]);
+    expect(harness.lastRun().summary).toContain(
+      "created 0, updated 0, archived 0, unchanged 1",
+    );
+
+    // The follow-up run moved nothing, so a true straight after it starts
+    // none; the look after that one does.
+    await looked();
+    expect(check.runs).toHaveLength(3);
+    await looked();
+    expect(check.runs).toHaveLength(4);
     harness.stop();
     expect(await exit).toBe(0);
   });

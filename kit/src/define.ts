@@ -719,10 +719,12 @@ export interface Connector<
    * vendor doubles the wait before it may start another, from twice the look
    * interval up to the run's. A run that did, or a `false`, ends the wait.
    *
-   * It holds no hold on the registration, so it writes nothing: keep what it
-   * compares in memory, set only by a run that read the vendor whole
-   * (`context.hints` is `undefined`). A throw, or no answer in ten seconds, is
-   * logged once and starts no run.
+   * It holds no hold on the registration, so it writes nothing. Keep what it
+   * compares at module level, since a `ConnectorOf` is built again at every run
+   * start, and set it only in a run that read the vendor whole (`context.hints`
+   * is `undefined`).
+   *
+   * A throw, or no answer in ten seconds, is logged once and starts no run.
    */
   changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
