@@ -27,10 +27,15 @@ interface Recorded {
 
 /** The setting that confirms an account change, by the connector's name. */
 export function confirmAccountsName(connector: string): string {
-  const stem = connector
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
+  let stem = "";
+  for (const char of connector.toLowerCase()) {
+    if ((char >= "a" && char <= "z") || (char >= "0" && char <= "9")) {
+      stem += char;
+    } else if (stem !== "" && !stem.endsWith("_")) {
+      stem += "_";
+    }
+  }
+  if (stem.endsWith("_")) stem = stem.slice(0, -1);
   return `${stem}_confirm_accounts`;
 }
 

@@ -63,6 +63,35 @@ describe("guardAccounts", () => {
     });
   });
 
+  it("names the setting from any connector name, however long", () => {
+    const reference = (name: string) =>
+      `${name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")}_confirm_accounts`;
+    for (const name of [
+      "apple-reminders",
+      "Apple Reminders",
+      "--apple__reminders--",
+      "__a",
+      "a__",
+      "ab12",
+      "a-1-b",
+      "caf\u00e9-\u{1F600}-x",
+      "---",
+      "",
+    ]) {
+      expect(confirmAccountsName(name)).toBe(reference(name));
+    }
+    expect(confirmAccountsName("---")).toBe("_confirm_accounts");
+
+    const long = "_".repeat(200_000);
+    expect(confirmAccountsName(`${long}a${long}-`)).toBe("a_confirm_accounts");
+    expect(confirmAccountsName(`${"a-".repeat(100_000)}-${long}`)).toBe(
+      `${"a_".repeat(99_999)}a_confirm_accounts`,
+    );
+  });
+
   it("records the set on the first run and lets it through", () => {
     const state = memory();
     guard(state, [icloud, { ...other, active: false }]);
