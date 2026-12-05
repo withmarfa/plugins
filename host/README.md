@@ -78,10 +78,25 @@ each check. `update` still works while the check is off.
 you start under your own supervisor: the service does not take it from your
 shell.
 
+## How often a connector runs
+
+Each connector runs on the interval Marfa gives it: the owner's choice from
+`marfa plugins interval <plugin> <minutes>`, or the interval the plugin declares,
+which is 15 minutes when it declares none. The host starts the connector with
+that interval and checks it at every poll. When it changes, the host stops the
+connector the way it stops one for a new version, letting a run under way
+finish within 30 seconds, and starts it again at once on the new interval. A
+paused connector isn't started for the change; it starts on the new interval
+when you resume it.
+
+A Marfa older than v0.0.129 doesn't say how often a connector runs. The host
+starts no connector for it, and `status` tells you to update Marfa. The
+connector starts at the next poll after Marfa gives an interval.
+
 ## Status, logs and uninstall
 
 ```sh
-marfa-connector-host status          # the host, and each connector it runs
+marfa-connector-host status          # the host, and each connector it runs and how often
 marfa-connector-host logs [<plugin>] # the host's log, or one connector's
 marfa-connector-host update          # install a newer release beside this one
 marfa-connector-host updates off     # turn the daily update check off (or on)

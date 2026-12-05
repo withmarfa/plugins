@@ -640,6 +640,7 @@ describe("the connector host's status, logs and uninstall", () => {
             version: "0.0.1",
             state: "running",
             detail: "running",
+            everyMinutes: 15,
             pid: 4242,
             since: "2026-11-23T08:59:00.000Z",
           },
@@ -648,6 +649,7 @@ describe("the connector host's status, logs and uninstall", () => {
             version: "0.0.3",
             state: "stopped",
             detail: "waiting to start again",
+            everyMinutes: 90,
             lastExit: "exited 1 (it failed) at 2026-11-23T08:59:30.000Z",
             nextStart: "2026-11-23T09:00:10.000Z",
           },
@@ -663,11 +665,40 @@ describe("the connector host's status, logs and uninstall", () => {
       `Running as process ${String(process.pid)}.`,
       "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
       "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
+      "  runs every 15 minutes",
       "github 0.0.3: waiting to start again",
+      "  runs every 90 minutes",
       "  last exit: exited 1 (it failed) at 2026-11-23T08:59:30.000Z",
       "  next start: 2026-11-23T09:00:10.000Z",
     ]);
     expect(io.lines.join("\n")).not.toContain("marfa_k1");
+  });
+
+  it("prints no interval line for a status file written by an older host", async () => {
+    const home = await linked();
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [
+          {
+            plugin: "rss",
+            version: "0.0.1",
+            state: "running",
+            detail: "running",
+            pid: 4242,
+            since: "2026-11-23T08:59:00.000Z",
+          },
+        ],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, undefined);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines.join("\n")).not.toContain("runs every");
+    expect(io.lines.join("\n")).not.toContain("undefined");
   });
 
   it("shows the running host's fallback warning after the status command updates", async () => {
@@ -683,6 +714,7 @@ describe("the connector host's status, logs and uninstall", () => {
             version: "0.0.1",
             state: "running",
             detail: "running",
+            everyMinutes: 15,
             pid: 4242,
             since: "2026-11-23T08:59:00.000Z",
             launch: "/previous-release/lib/node",
@@ -693,6 +725,7 @@ describe("the connector host's status, logs and uninstall", () => {
             version: "0.0.3",
             state: "running",
             detail: "running",
+            everyMinutes: 5,
             pid: 4243,
             since: "2026-11-23T08:59:00.000Z",
             launch: "/usr/bin/sandbox-exec",
@@ -709,8 +742,10 @@ describe("the connector host's status, logs and uninstall", () => {
       `Running as process ${String(process.pid)}.`,
       "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
       "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
+      "  runs every 15 minutes",
       sandboxWarning,
       "github 0.0.3: running as process 4243 since 2026-11-23T08:59:00.000Z",
+      "  runs every 5 minutes",
     ]);
   });
 

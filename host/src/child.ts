@@ -4,8 +4,13 @@ import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
 import type { Mode } from "./sandbox.js";
 
-export function childArguments(file: string): string[] {
-  return [...permissionFlags(file), file, "--every", "15m"];
+export function childArguments(file: string, everyMinutes: number): string[] {
+  return [
+    ...permissionFlags(file),
+    file,
+    "--every",
+    `${String(everyMinutes)}m`,
+  ];
 }
 
 // The signal that wakes a connector for a run now. Not `SIGUSR1`: under the
@@ -56,6 +61,7 @@ export type Spawn = (
   plugin: string,
   file: string,
   env: Record<string, string>,
+  everyMinutes: number,
   mode?: Mode,
 ) => Child;
 
@@ -63,11 +69,11 @@ export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
 ): Spawn {
-  return (plugin, file, env, mode) => {
+  return (plugin, file, env, everyMinutes, mode) => {
     // The permission model compares real paths, so a link in the folder's
     // path would refuse the file it names.
     const real = realpathSync(file);
-    const args = childArguments(real);
+    const args = childArguments(real, everyMinutes);
     const node = realpathSync(execPath);
     const log = logOf(plugin);
     const write = (chunk: Buffer): void => {
