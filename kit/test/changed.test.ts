@@ -1,0 +1,390 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { start } from "./installed.js";
+import type { ChangedContext } from "../src/define.js";
+import { Early } from "../src/early.js";
+import { Logger } from "../src/log.js";
+import {
+  Harness,
+  ManualClock,
+  secretToken,
+  testConnector,
+  testSettings,
+  twoWayConnector,
+  vendor,
+  type Vendor,
+} from "./harness.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+const one = {
+  source_id: "a:1",
+  properties: { title: "One", vendor_id: "v1" },
+};
+const look = 10_000;
+
+async function until(holds: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (!holds()) {
+    if (Date.now() > deadline) throw new Error("the condition never held");
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+}
+
+type Context = ChangedContext<typeof testSettings>;
+
+interface Checked {
+  answer: boolean | Error | ((context: Context) => Promise<boolean>);
+  asked: number;
+  contexts: Context[];
+  // For each run, whether it read whole, and how often `changed` had been asked.
+  runs: { whole: boolean; asked: number }[];
+}
+
+function checked(answer: Checked["answer"] = false): Checked {
+  return { answer, asked: 0, contexts: [], runs: [] };
+}
+
+function watching(held: Vendor, check: Checked) {
+  const base = twoWayConnector(held);
+  return {
+    ...base,
+    run: async (context: Parameters<typeof base.run>[0]) => {
+      check.runs.push({
+        whole: context.hints === undefined,
+        asked: check.asked,
+      });
+      await base.run(context);
+    },
+    changed: async (context: Context) => {
+      check.asked += 1;
+      check.contexts.push(context);
+      const { answer } = check;
+      if (answer instanceof Error) throw answer;
+      return typeof answer === "function" ? answer(context) : answer;
+    },
+  };
+}
+
+function running(
+  held: Vendor,
+  check: Checked,
+  argv: readonly string[] = ["--every", "15m"],
+): Promise<number> {
+  return start(watching(held, check), harness.runtime(argv));
+}
+
+// One look: its sleep ends, and the connector is asleep for the next.
+async function looked(): Promise<void> {
+  await harness.clock.wake(look);
+  await harness.clock.sleeping(look);
+}
+
+// How many times `changed` was asked between each run and the one before.
+function askedBetween(check: Checked): number[] {
+  return check.runs
+    .slice(1)
+    .map((run, at) => run.asked - (check.runs[at]?.asked ?? 0));
+}
+
+describe("changed, for a connector that looks between runs", () => {
+  it("starts the scheduled run at a look when it answers true, as a scheduled run in every way", async () => {
+    const held = vendor([one]);
+    held.conditions = [["vendor-slow", "the vendor answers slowly"]];
+    const check = checked();
+    const exit = running(held, check, ["--every", "30s"]);
+    await harness.clock.sleeping(look);
+    expect(held.runs).toBe(1);
+    expect(harness.problems()).toHaveProperty("vendor-slow");
+
+    held.conditions = [];
+    held.entries = [];
+    held.archived = ["v1"];
+    check.answer = true;
+    await looked();
+    expect(check.runs).toEqual([
+      { whole: true, asked: 0 },
+      { whole: true, asked: 1 },
+    ]);
+    expect(harness.server.row("a:1").state).toBe("archived");
+    expect(harness.problems()).not.toHaveProperty("vendor-slow");
+    expect(harness.lines.join("\n")).toContain(
+      "the connector says its vendor changed, so the scheduled run starts now",
+    );
+
+    // The interval is counted from the early run: two looks later the first
+    // run's interval has passed and no run starts, and the third look's sleep
+    // ends at the early run's.
+    check.answer = false;
+    await looked();
+    await looked();
+    expect(held.runs).toBe(2);
+    await harness.clock.wake(look);
+    await until(() => held.runs === 3);
+    expect(check.runs[2]).toEqual({ whole: true, asked: 3 });
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("starts no run while it answers false", async () => {
+    const held = vendor([one]);
+    const check = checked(false);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    for (let at = 0; at < 3; at += 1) await looked();
+    expect(check.asked).toBe(3);
+    expect(held.runs).toBe(1);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("is handed the settings, a signal and a log that reaches the connector's own", async () => {
+    const held = vendor([one]);
+    const check = checked((context) => {
+      context.log.info("asked the vendor");
+      context.log.warn(`the vendor's token is ${context.env.test_token}`);
+      return Promise.resolve(false);
+    });
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    await looked();
+    const context = check.contexts[0];
+    expect(Object.keys(context ?? {}).sort()).toEqual(["env", "log", "signal"]);
+    expect(context?.env.test_token).toBe(secretToken);
+    expect(context?.signal.aborted).toBe(false);
+    const lines = harness.lines.join("\n");
+    expect(lines).toContain("asked the vendor");
+    expect(lines).toContain("the vendor's token is");
+    expect(lines).not.toContain(secretToken);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("is not asked after a failed scheduled run, until one succeeds", async () => {
+    const held = vendor([one]);
+    held.fail = new Error("the vendor is down");
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    expect(harness.lastRun().outcome).toBe("failed");
+    for (let at = 0; at < 3; at += 1) await looked();
+    expect(check.asked).toBe(0);
+    expect(held.runs).toBe(1);
+
+    held.fail = undefined;
+    harness.wake();
+    await until(() => held.runs === 2);
+    await harness.clock.sleeping(look);
+    expect(harness.lastRun().outcome).toBe("succeeded");
+    await harness.clock.wake(look);
+    await until(() => held.runs === 3);
+    expect(check.runs[2]).toEqual({ whole: true, asked: 1 });
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("doubles the wait after each early run that moved nothing, and ends at one run an interval", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check, ["--every", "40s"]);
+    await harness.clock.sleeping(look);
+    // Enough looks for the wait to reach the interval and three runs to
+    // follow on it.
+    for (let at = 0; at < 20; at += 1) await looked();
+    // One look, then two, then the interval's own three looks, where the
+    // fourth sleep ends at the interval and starts its run unasked.
+    expect(askedBetween(check).slice(0, 6)).toEqual([1, 2, 3, 3, 3, 3]);
+    expect(check.runs.every((run) => run.whole)).toBe(true);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("starts the next early run at once after a false, and after a run that wrote to Marfa", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    // The first early run and the second, two looks after it.
+    for (let at = 0; at < 3; at += 1) await looked();
+    expect(askedBetween(check)).toEqual([1, 2]);
+
+    check.answer = false;
+    await looked();
+    check.answer = true;
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 2]);
+
+    // That run moved nothing, so the next waits two looks, and writes.
+    held.entries = [{ ...one, properties: { ...one.properties, note: "n" } }];
+    await looked();
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 2, 2]);
+    expect(harness.server.row("a:1").properties["note"]).toBe("n");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 2, 2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("counts a run that wrote only a connection as one that wrote", async () => {
+    const held = vendor([
+      one,
+      { source_id: "a:2", properties: { title: "Two", vendor_id: "v2" } },
+    ]);
+    held.connections = [
+      {
+        id: "test.blocks",
+        cardinality: "many-to-many",
+        from_type_constraints: ["test.entry"],
+        to_type_constraints: ["test.entry"],
+      },
+    ];
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "test.blocks": "write" },
+    };
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    // The first early run moves nothing, so the second is two looks later.
+    await looked();
+    held.entries = [
+      {
+        ...one,
+        connections: { "test.blocks": [{ type: "test.entry", id: "v2" }] },
+      },
+      { source_id: "a:2", properties: { title: "Two", vendor_id: "v2" } },
+    ];
+    await looked();
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2]);
+    expect(harness.server.edges).toHaveLength(1);
+    expect(harness.lastRun().summary).toContain("updated 0");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("logs an error once until it answers again, and starts no run for it", async () => {
+    const held = vendor([one]);
+    const check = checked(new Error(`no answer with ${secretToken}`));
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    for (let at = 0; at < 3; at += 1) await looked();
+    const said = (text: string): number =>
+      harness.lines.filter((line) => line.includes(text)).length;
+    expect(check.asked).toBe(3);
+    expect(held.runs).toBe(1);
+    expect(said("could not say whether its vendor changed")).toBe(1);
+    expect(harness.lines.join("\n")).not.toContain(secretToken);
+
+    check.answer = false;
+    await looked();
+    expect(said("can say again whether its vendor changed")).toBe(1);
+    check.answer = new Error("no answer");
+    await looked();
+    expect(said("could not say whether its vendor changed")).toBe(2);
+    expect(held.runs).toBe(1);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("lets a stop through while it is asked, with no error logged", async () => {
+    const held = vendor([one]);
+    const check = checked(
+      (context) =>
+        new Promise((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        }),
+    );
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    await harness.clock.wake(look);
+    await until(() => check.asked === 1);
+    harness.stop();
+    expect(await exit).toBe(0);
+    expect(held.runs).toBe(1);
+    expect(harness.lines.join("\n")).not.toContain("could not say");
+  });
+
+  it("leaves a change waiting in Marfa to the look's own run, and is asked only once nothing waits", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    await looked();
+    expect(held.changes).toHaveLength(1);
+    expect(check.runs).toEqual([
+      { whole: true, asked: 0 },
+      { whole: false, asked: 0 },
+    ]);
+    await looked();
+    expect(check.runs[2]).toEqual({ whole: true, asked: 1 });
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+});
+
+describe("changed, where the kit never asks it", () => {
+  it("is refused at start for a connector that does not look between runs", async () => {
+    harness.server.installs = false;
+    const definition = {
+      ...testConnector(vendor([])),
+      changed: () => Promise.resolve(false),
+    };
+    for (const argv of [["--every", "15m"], ["--once"]]) {
+      harness.lines.length = 0;
+      expect(await start(definition, harness.runtime(argv))).toBe(2);
+      expect(harness.lines.join("\n")).toContain(
+        "changed is for a connector that receives webhooks or carries changes back, which this one does not",
+      );
+    }
+    expect(harness.server.requests).toEqual([]);
+  });
+
+  it("is not asked under --once", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    expect(await running(held, check, ["--once"])).toBe(0);
+    expect(held.runs).toBe(1);
+    expect(check.asked).toBe(0);
+  });
+});
+
+describe("the limit on an answer", () => {
+  it("takes a check that never answers as an error, so the looks go on", async () => {
+    const lines: string[] = [];
+    const clock = new ManualClock();
+    const early = new Early(
+      look,
+      900_000,
+      new Logger((line) => lines.push(line), clock),
+      clock,
+      20,
+    );
+    const signals: AbortSignal[] = [];
+    const connector = {
+      ...twoWayConnector(vendor([])),
+      changed: (context: Context) => {
+        signals.push(context.signal);
+        return new Promise<boolean>(() => undefined);
+      },
+    };
+    const values = { test_token: secretToken, test_region: undefined };
+    const stop = new AbortController();
+    expect(await early.asks(connector, values, stop.signal)).toBe(false);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(lines.join("\n")).toContain(
+      "could not say whether its vendor changed",
+    );
+  });
+});

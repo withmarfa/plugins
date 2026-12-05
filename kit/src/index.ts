@@ -10,6 +10,7 @@ export {
   type OutboundJournal,
   type ScopedRunContext,
   type Change,
+  type ChangedContext,
   type ChangeKind,
   type Connected,
   type ConnectionDefinition,

@@ -178,6 +178,9 @@ export interface RunResult {
   readonly retryAfterMs: number | undefined;
   readonly cursor: string | undefined;
   readonly settled: boolean;
+  // Whether it changed a row, connection, tag or table row in Marfa, or
+  // carried a change to the vendor.
+  readonly moved: boolean;
   readonly failure?: unknown;
 }
 
@@ -1719,6 +1722,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   given: RunSetup<E>,
   trigger: Trigger,
 ): Promise<RunResult> {
+  const writesBefore = given.marfa.writes;
   const applied = await applyMapping(given);
   const setup: RunSetup<E> =
     applied.plan === undefined
@@ -5960,6 +5964,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           ? undefined
           : retryAfterOf(failure),
     settled,
+    moved: given.marfa.writes > writesBefore || pushed > 0,
     cursor: pastLog && saved ? read?.cursor : acknowledged.cursor,
     ...(failure !== undefined && !stopped && { failure }),
   };
