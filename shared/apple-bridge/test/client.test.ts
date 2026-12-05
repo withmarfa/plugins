@@ -11,7 +11,13 @@ import {
   largestAnswer,
 } from "../src/index.js";
 import { canonicalRequest, sign } from "../src/wire.js";
-import { BridgeStub, vectorKey, vectorKeyBytes } from "./stub.js";
+import {
+  BridgeStub,
+  everything,
+  thrown,
+  vectorKey,
+  vectorKeyBytes,
+} from "./stub.js";
 
 const plugin = "apple-reminders";
 let stub: BridgeStub;
@@ -31,22 +37,6 @@ function client(extra: Partial<Parameters<typeof connectBridge>[0]> = {}) {
     signal: new AbortController().signal,
     ...extra,
   });
-}
-
-async function thrown(promise: Promise<unknown>): Promise<unknown> {
-  return promise.then(
-    () => undefined,
-    (error: unknown) => error,
-  );
-}
-
-// Every message, cause and field an error carries, as one string.
-function everything(error: unknown): string {
-  const parts: string[] = [];
-  for (let at: unknown = error; at instanceof Error; at = at.cause) {
-    parts.push(at.message, at.stack ?? "", JSON.stringify(at));
-  }
-  return parts.join("\n");
 }
 
 function refusedBecause(error: unknown) {

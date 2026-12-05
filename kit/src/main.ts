@@ -16,6 +16,7 @@ import {
   type Environment,
 } from "./environment.js";
 import { controlReadMs, Wake } from "./control.js";
+import { Early } from "./early.js";
 import { exitCode } from "./exit.js";
 import {
   defaulted,
@@ -395,6 +396,8 @@ function looks<E extends SettingsDeclaration>(
   );
 }
 
+// Answers whether the connector's `changed` asks for the scheduled run now.
+// `early` is left out after a failed scheduled run, so its back-off stands.
 async function awaitChanges<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   held: (trigger: Trigger) => Promise<RunResult | undefined>,
@@ -403,7 +406,8 @@ async function awaitChanges<E extends SettingsDeclaration>(
   everyMs: number,
   next: number,
   cursor: string | undefined,
-): Promise<void> {
+  early: Early | undefined,
+): Promise<boolean> {
   const { clock, signal, marfa, connectorId, logger, connector } = setup;
   // Read through a call, since the signal can abort while a sleep waits.
   const stopped = (): boolean => signal.aborted;
@@ -411,11 +415,11 @@ async function awaitChanges<E extends SettingsDeclaration>(
   let peeked = cursor;
   while (!stopped()) {
     const left = next - clock.now().getTime();
-    if (left <= 0) return;
+    if (left <= 0) return false;
     const woken = await wake.sleep(Math.min(left, everyMs), signal);
-    if (woken || stopped() || clock.now().getTime() >= next) return;
+    if (woken || stopped() || clock.now().getTime() >= next) return false;
     await previews();
-    if (stopped()) return;
+    if (stopped()) return false;
     let waiting = false;
     try {
       if (connector.inbound !== undefined) {
@@ -430,7 +434,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
       if (unreachable) logger.info("the look between runs is answered again");
       unreachable = false;
     } catch (error) {
-      if (stopped()) return;
+      if (stopped()) return false;
       // A type or registration the server lost is found by a run, which ends
       // the process to register again and check its types.
       if (causeOf(error) === "registration") waiting = true;
@@ -442,14 +446,20 @@ async function awaitChanges<E extends SettingsDeclaration>(
         continue;
       }
     }
-    if (!waiting || stopped()) continue;
+    if (stopped()) return false;
+    if (!waiting) {
+      const asked = await early?.asks(setup.connector, setup.values, signal);
+      if (asked === true) return !stopped();
+      continue;
+    }
     const run = await held("look");
     if (run === undefined || !run.succeeded || !run.settled) {
       await wake.sleep(Math.max(0, next - clock.now().getTime()), signal);
-      return;
+      return false;
     }
     peeked = run.cursor;
   }
+  return false;
 }
 
 function helpOf<E extends SettingsDeclaration>(
@@ -609,14 +619,15 @@ export async function start<E extends SettingsDeclaration>(
     }
     environment = readEnvironment(runtime.env);
     telemetrySettings = readTelemetry(runtime.env);
-    if (schedule.mode === "every" && schedule.lookGiven) {
+    const lookGiven = schedule.mode === "every" && schedule.lookGiven;
+    if (lookGiven || connector.changed !== undefined) {
       const values = defaulted(
         connector.settings ?? ([] as unknown as E),
         widestValues,
       );
       if (!looks(build(values), values)) {
         throw new ConfigurationError(
-          "--look-every is for a connector that receives webhooks or carries changes back, which this one does not",
+          `${lookGiven ? "--look-every" : "changed"} is for a connector that receives webhooks or carries changes back, which this one does not`,
         );
       }
     }
@@ -964,6 +975,7 @@ async function serve<E extends SettingsDeclaration>(
     cause: causeOf(error),
     retryAfterMs: retryAfterOf(error),
     settled: false,
+    moved: false,
     cursor: undefined,
   });
   // A value the owner changed between runs is the next run's. Settings the
@@ -1291,6 +1303,13 @@ async function serve<E extends SettingsDeclaration>(
       // the backoff gives.
       let hurried = false;
       let first = true;
+      const early = new Early(
+        schedule.lookMs,
+        schedule.intervalMs,
+        logger,
+        clock,
+      );
+      let startsEarly = false;
       while (!over()) {
         if (!first && setup.narrowed !== undefined) {
           const problem = await narrowAgain();
@@ -1302,6 +1321,8 @@ async function serve<E extends SettingsDeclaration>(
           }
         }
         first = false;
+        const startedEarly = startsEarly;
+        startsEarly = false;
         const run = await held("schedule");
         if (over()) break;
         if (run === undefined) {
@@ -1312,6 +1333,7 @@ async function serve<E extends SettingsDeclaration>(
           continue;
         }
         failures = run.succeeded ? 0 : failures + 1;
+        if (run.succeeded) early.ran(run.moved, startedEarly);
         if (run.cause !== "marfa") hurried = false;
         if (run.cause === "marfa" && !hurried) {
           hurried = true;
@@ -1330,7 +1352,7 @@ async function serve<E extends SettingsDeclaration>(
           await wake.sleep(wait, lasting);
           continue;
         }
-        await awaitChanges(
+        startsEarly = await awaitChanges(
           setup,
           held,
           previewsOnLook,
@@ -1338,7 +1360,13 @@ async function serve<E extends SettingsDeclaration>(
           schedule.lookMs,
           next,
           run.cursor,
+          run.succeeded ? early : undefined,
         );
+        if (startsEarly) {
+          logger.info(
+            "the connector says its vendor changed, so the scheduled run starts now",
+          );
+        }
       }
     }
   } finally {

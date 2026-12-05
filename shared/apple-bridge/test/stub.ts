@@ -10,10 +10,27 @@ export const vectorKeyBytes: Buffer = (() => {
   return bytes;
 })();
 
+export async function thrown(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
+// Every message, cause and field an error carries, as one string.
+export function everything(error: unknown): string {
+  const parts: string[] = [];
+  for (let at: unknown = error; at instanceof Error; at = at.cause) {
+    parts.push(at.message, at.stack ?? "", JSON.stringify(at));
+  }
+  return parts.join("\n");
+}
+
 export interface Seen {
   readonly method: string | undefined;
   readonly target: string | undefined;
   readonly headers: IncomingMessage["headers"];
+  readonly body: Buffer;
 }
 
 export interface Answer {
@@ -26,12 +43,16 @@ export interface Answer {
   readonly signedBody?: string;
   /** Never answers. */
   readonly hang?: true;
+  /** Reads the whole request, then closes the connection with no answer. */
+  readonly drop?: true;
 }
 
 /** A stand-in for the bridge on 127.0.0.1, answering as told. */
 export class BridgeStub {
   readonly seen: Seen[] = [];
   answer: Answer = { status: 200, body: "{}" };
+  /** Called once a request has arrived whole, before it is answered. */
+  arrived: (() => void) | undefined;
   private server: Server | undefined;
   private port = 0;
 
@@ -42,40 +63,51 @@ export class BridgeStub {
   async start(): Promise<this> {
     const other = Buffer.alloc(32, 7);
     this.server = createServer((request, response) => {
-      this.seen.push({
-        method: request.method,
-        target: request.url,
-        headers: request.headers,
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        this.seen.push({
+          method: request.method,
+          target: request.url,
+          headers: request.headers,
+          body: Buffer.concat(chunks),
+        });
+        this.arrived?.();
+        const {
+          status,
+          body,
+          signature = "valid",
+          headers,
+          hang,
+          drop,
+          signedBody,
+        } = this.answer;
+        if (hang) return;
+        if (drop) {
+          request.socket.destroy();
+          return;
+        }
+        const bytes = typeof body === "string" ? Buffer.from(body) : body;
+        const authorization = request.headers.authorization ?? "";
+        const nonce = /nonce=([0-9a-f]{32})/.exec(authorization)?.[1] ?? "";
+        const out: Record<string, string> = {
+          "Content-Type": "application/json",
+          ...headers,
+        };
+        if (signature !== "none") {
+          const sig = sign(
+            signature === "valid" ? vectorKeyBytes : other,
+            canonicalResponse({
+              nonce,
+              status,
+              body: signedBody === undefined ? bytes : Buffer.from(signedBody),
+            }),
+          );
+          out["MarfaBridge-Signature"] = `v1 ${sig}`;
+        }
+        response.writeHead(status, out);
+        response.end(bytes);
       });
-      const {
-        status,
-        body,
-        signature = "valid",
-        headers,
-        hang,
-        signedBody,
-      } = this.answer;
-      if (hang) return;
-      const bytes = typeof body === "string" ? Buffer.from(body) : body;
-      const authorization = request.headers.authorization ?? "";
-      const nonce = /nonce=([0-9a-f]{32})/.exec(authorization)?.[1] ?? "";
-      const out: Record<string, string> = {
-        "Content-Type": "application/json",
-        ...headers,
-      };
-      if (signature !== "none") {
-        const sig = sign(
-          signature === "valid" ? vectorKeyBytes : other,
-          canonicalResponse({
-            nonce,
-            status,
-            body: signedBody === undefined ? bytes : Buffer.from(signedBody),
-          }),
-        );
-        out["MarfaBridge-Signature"] = `v1 ${sig}`;
-      }
-      response.writeHead(status, out);
-      response.end(bytes);
     });
     await new Promise<void>((done) =>
       this.server?.listen(0, "127.0.0.1", done),

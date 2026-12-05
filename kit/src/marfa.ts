@@ -345,6 +345,10 @@ function retryAfter(response: Response): number | undefined {
   return Number.isFinite(at) ? Math.max(0, at - from) : undefined;
 }
 
+function changed(result: BulkResult): boolean {
+  return result.outcome === "created" || result.outcome === "updated";
+}
+
 function written(
   ok: boolean,
   response: Response,
@@ -405,17 +409,37 @@ export class Marfa {
     private readonly signal?: AbortSignal,
     private readonly root: MarfaClient = clientFor(),
     private readonly types?: TypeMap,
+    private readonly landed: { writes: number } = { writes: 0 },
   ) {
     this.client = signal === undefined ? root : clientFor(signal);
     this.uploads = clientFor(signal, "quiet");
   }
 
   scoped(signal: AbortSignal): Marfa {
-    return new Marfa(this.clientFor, signal, this.root, this.types);
+    return new Marfa(
+      this.clientFor,
+      signal,
+      this.root,
+      this.types,
+      this.landed,
+    );
   }
 
   withTypes(types: TypeMap): Marfa {
-    return new Marfa(this.clientFor, this.signal, this.root, types);
+    return new Marfa(
+      this.clientFor,
+      this.signal,
+      this.root,
+      types,
+      this.landed,
+    );
+  }
+
+  // The writes of rows, connections, tags and table rows that changed
+  // something, by this client and every copy made from it. The kit's own
+  // records (state, agreements, reports) are not among them.
+  get writes(): number {
+    return this.landed.writes;
   }
 
   private out(type: string): string {
@@ -433,6 +457,8 @@ export class Marfa {
       this.clientFor,
       this.signal,
       this.root,
+      undefined,
+      this.landed,
     ));
   }
 
@@ -615,6 +641,7 @@ export class Marfa {
       },
     });
     if (data === undefined) throw refusal(response, error);
+    this.landed.writes += 1;
     return data.item;
   }
 
@@ -822,6 +849,7 @@ export class Marfa {
       },
     );
     if (data === undefined) throw refusal(response, error);
+    if (data.batch !== null) this.landed.writes += 1;
     return data;
   }
 
@@ -955,6 +983,7 @@ export class Marfa {
         body: { edges: [...page], atomic: false },
       });
       if (data === undefined) throw refusal(response, error);
+      this.landed.writes += data.results.filter(changed).length;
       results.push(
         ...data.results.map((result) => ({
           ...result,
@@ -979,6 +1008,7 @@ export class Marfa {
         return;
       throw failed;
     }
+    this.landed.writes += 1;
   }
 
   async createEndpoint(
@@ -1030,6 +1060,7 @@ export class Marfa {
         querySerializer: () => `from_version=${String(sourceVersion)}`,
       }),
     });
+    if (response.ok) this.landed.writes += 1;
     if (response.ok || response.status === 404) return;
     throw refusal(response, error);
   }
@@ -1048,8 +1079,8 @@ export class Marfa {
         edges: { [edgeType]: [...targets] },
       },
     });
-    if (response.ok) return;
-    throw refusal(response, error);
+    if (!response.ok) throw refusal(response, error);
+    this.landed.writes += 1;
   }
 
   async moveEdge(
@@ -1062,8 +1093,8 @@ export class Marfa {
       params: { path: { id } },
       body: { version, [end]: to },
     });
-    if (response.ok) return;
-    throw refusal(response, error);
+    if (!response.ok) throw refusal(response, error);
+    this.landed.writes += 1;
   }
 
   /**
@@ -1304,6 +1335,7 @@ export class Marfa {
       },
     );
     if (data === undefined) throw refusal(response, error);
+    this.landed.writes += 1;
     return this.seen(data.item);
   }
 
@@ -1384,6 +1416,7 @@ export class Marfa {
         body: { tags: [...tags], read_tags: [...read] },
       },
     );
+    if (data !== undefined) this.landed.writes += 1;
     return written(data !== undefined, response, error);
   }
 
@@ -1397,6 +1430,8 @@ export class Marfa {
       params: { path: { id } },
       body: { version, properties: { [field]: value } },
     });
+    if (data !== undefined && data.acknowledged !== true)
+      this.landed.writes += 1;
     return written(data !== undefined, response, error);
   }
 
@@ -1443,6 +1478,7 @@ export class Marfa {
       },
     });
     if (data === undefined) throw refusal(response, error);
+    if (data.acknowledged !== true) this.landed.writes += 1;
     this.noteLink(data.item);
     return this.seen(data.item);
   }
@@ -1498,6 +1534,7 @@ export class Marfa {
       },
     });
     if (data === undefined) throw refusal(response, error);
+    this.landed.writes += data.results.filter(changed).length;
     return data.results;
   }
 
@@ -1524,6 +1561,7 @@ export class Marfa {
       },
     });
     if (data === undefined) throw refusal(response, error);
+    if (data.acknowledged !== true) this.landed.writes += 1;
     this.noteLink(data.item);
     // Marfa answers a write that leaves the item as it stood this way, and
     // writes no version for it.

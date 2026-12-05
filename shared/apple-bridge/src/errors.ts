@@ -32,6 +32,76 @@ export class BridgeUnavailable extends Error {
 }
 
 /**
+ * The bridge has nothing at the target: a reminder or list that is gone, or a
+ * route it does not serve. Nothing was written.
+ */
+export class BridgeNotFound extends BridgeUnavailable {
+  override name = "BridgeNotFound";
+}
+
+/**
+ * The bridge no longer holds the snapshot a page of a read belongs to, so the
+ * read starts again from its first page.
+ */
+export class BridgeSnapshotExpired extends BridgeUnavailable {
+  override name = "BridgeSnapshotExpired";
+
+  constructor(message: string) {
+    super(message, "snapshot_expired", true);
+  }
+}
+
+/**
+ * The reminder or list changed since the connector read it, so the bridge
+ * wrote nothing. It carries the one the bridge holds now.
+ */
+export class BridgeConflict extends Error {
+  override name = "BridgeConflict";
+
+  constructor(
+    message: string,
+    readonly reminder: unknown,
+    readonly list: unknown,
+  ) {
+    super(brief(message));
+  }
+}
+
+/**
+ * The bridge will not make this write, and wrote nothing: `code` is the
+ * bridge's, such as `shared_list`, or `too_large` for a body this package
+ * refused before it sent anything.
+ */
+export class BridgeRejected extends Error {
+  override name = "BridgeRejected";
+
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(brief(message));
+  }
+}
+
+/**
+ * No signed answer says whether the write was made: it may be in the app or
+ * not. Never agree it as not made; ask again with the same `request`.
+ */
+export class BridgeOutcomeUnknown extends Error {
+  override name = "BridgeOutcomeUnknown";
+
+  constructor(message?: string, options?: { cause: unknown }) {
+    super(
+      brief(
+        message ??
+          "The Apple bridge did not say whether it made the change, so it may or may not be in the app.",
+      ),
+      options,
+    );
+  }
+}
+
+/**
  * The Apple accounts on this Mac are not the ones this connector read from
  * before. Only the owner can confirm the change, so the process exits 4 and
  * waits for the settings to change. Nothing was read, so a run that throws it
@@ -69,7 +139,10 @@ export class BridgeRefused extends SettingsRefused {
   override name = "BridgeRefused";
 }
 
-/** The bridge is not listening, or did not answer in time. */
+/**
+ * The bridge is not listening, or did not answer a read in time. Thrown for a
+ * write only where nothing was sent.
+ */
 export class BridgeUnreachable extends Error {
   override name = "BridgeUnreachable";
 
