@@ -110,14 +110,16 @@ function fingerprint(
 }
 
 /**
- * Keeps the accounts the bridge has reported, so another Apple Account on this
- * Mac never reads as the same library. The first run records the set. A later
- * answer in which an account recorded as active is missing or inactive throws
- * `AccountsChanged` (`account_changed`) until the owner sets the connector's
- * `<connector>_confirm_accounts` to the value the message names, for one run.
- * A confirmation names one change: the value hashes the last one spent, so a
- * spent value confirms nothing. A value set while no account is gone is spent
- * too, so it cannot confirm the same account going later.
+ * Keeps another Apple Account on this Mac from reading as the same library.
+ *
+ * The first run records the set. A later answer in which an account recorded
+ * as active is missing or inactive throws `AccountsChanged` (`account_changed`)
+ * until the owner sets `<connector>_confirm_accounts` to the value the message
+ * names, for one run.
+ *
+ * A value confirms one change once, since it hashes the last value spent. A
+ * value set while no account is gone is spent too, so it cannot confirm the
+ * same account going later.
  *
  * Call it with every answer that lists accounts, before using the answer. An
  * allowed change, such as a new account, updates the record, which the kit
