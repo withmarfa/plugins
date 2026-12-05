@@ -52,6 +52,34 @@ describe("the protocol's test vector", () => {
     expect(sign(key, requestCanonical)).toBe(requestSignature);
   });
 
+  // Made by the protocol's method outside this package, as the vector above
+  // was, with the same key, time and nonce.
+  it("signs the method, the target and the hash of a body's bytes", () => {
+    const body = Buffer.from(
+      '{"request":"0b6f3f0c-6a51-4a0e-9d0b-3c1f5a7e2d10","title":"Café"}',
+    );
+    expect(body.byteLength).toBe(66);
+    const canonical = canonicalRequest({
+      ...vector,
+      method: "POST",
+      target: "/v1/reminders/reminders",
+      body,
+    });
+    expect(canonical).toBe(
+      [
+        "v1",
+        "POST",
+        "/v1/reminders/reminders",
+        "1764936000",
+        "00112233445566778899aabbccddeeff",
+        "2f7a0ee9b980c62f171bb8983077423701332ad3c8114beeffb9ee0fc9cbe835",
+      ].join("\n"),
+    );
+    expect(sign(key, canonical)).toBe(
+      "ck8_7NklbuL9bKP5NjO_hbfh2WJYZLPikTBjBuxalOU",
+    );
+  });
+
   it("makes the Authorization header", () => {
     expect(
       authorization({
