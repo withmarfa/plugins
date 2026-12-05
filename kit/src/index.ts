@@ -47,7 +47,7 @@ export {
 export { type DeleteBatch, type Deleting, type DeletingFrom } from "./holds.js";
 export { main } from "./main.js";
 export { exitCode } from "./exit.js";
-export { SettingsRefused } from "./environment.js";
+export { ConfigurationError, SettingsRefused } from "./environment.js";
 export {
   AccessTokenRefused,
   accessTokenRefused,

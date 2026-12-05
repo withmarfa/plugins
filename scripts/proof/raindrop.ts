@@ -92,6 +92,9 @@ export async function proveRaindrop(
     const loose = must(library[1], "bookmark");
     const binned = raindrop.bookmark("Binned", { collection: { $id: -99 } });
     const passage = raindrop.highlight(article._id, "A passage", "teal");
+    // A second highlight, so deleting the article's does not empty the kind,
+    // which the archive hold would keep until confirmed.
+    raindrop.highlight(loose._id, "Another passage");
 
     await check(
       "raindrop: a first import stopped partway takes up its read a page early and ends with every bookmark once",

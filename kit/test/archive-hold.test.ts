@@ -4,6 +4,7 @@ import {
   type RunContext,
   type SettingsDeclaration,
 } from "../src/define.js";
+import { archivesOverHold } from "../src/holds.js";
 import { ConfigurationError, checkDefinition } from "../src/environment.js";
 import { start } from "./installed.js";
 import { Harness, linkedType, testType } from "./harness.js";
@@ -139,7 +140,29 @@ it("lets a setting left after its batch release no later batch", async () => {
   expect(f.active(names(30, 52))).toBe(22);
   expect(held()).toContain("22 of the 50 active Entry rows");
   expect(held()).toContain(
-    `test_confirm_archives is ${first}, which confirmed an earlier batch`,
+    `test_confirm_archives is ${first}, which was set for an earlier batch`,
+  );
+  expect(value()).not.toBe(first);
+});
+
+it("lets a value set for a batch that returned before any run used it confirm nothing later", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once()).toBe(0);
+  const first = value();
+  // The vendor sends the rows again before the first run with the value.
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(held()).toBeUndefined();
+  // Weeks later the same rows go again, with the value still set.
+  f.vendor({ held: names(30, 40), gone: names(0, 30) });
+  expect(await f.once({ [confirm]: first })).toBe(0);
+  expect(f.active(names(0, 30))).toBe(30);
+  expect(held()).toContain("30 of the 40 active Entry rows");
+  expect(held()).toContain(
+    `test_confirm_archives is ${first}, which was set for an earlier batch`,
   );
   expect(value()).not.toBe(first);
 });
@@ -187,10 +210,16 @@ it("holds again a batch that grew after its value was given", async () => {
 });
 
 it.each([
-  { size: 20, gone: 20, holds: false },
-  { size: 21, gone: 21, holds: true },
+  { size: 20, gone: 19, holds: false },
+  { size: 21, gone: 20, holds: false },
   { size: 100, gone: 25, holds: false },
   { size: 100, gone: 26, holds: true },
+  { size: 100, gone: 30, holds: true },
+  { size: 6, gone: 5, holds: false },
+  { size: 6, gone: 6, holds: true },
+  { size: 1, gone: 1, holds: true },
+  { size: 20, gone: 20, holds: true },
+  { size: 21, gone: 21, holds: true },
 ])(
   "of $size rows, holds $gone gone at once: $holds",
   async ({ size, gone, holds }) => {
@@ -203,6 +232,57 @@ it.each([
     expect(held() !== undefined).toBe(holds);
   },
 );
+
+it.each([
+  [0, 0, false],
+  [0, 6, false],
+  [5, 6, false],
+  [6, 6, true],
+  [20, 20, true],
+  [26, 100, true],
+  [25, 100, false],
+])("holds %i archives of %i active rows: %s", (count, size, holds) => {
+  expect(archivesOverHold(count, size)).toBe(holds);
+});
+
+it("never holds a kind with no active rows", async () => {
+  const f = fixture();
+  expect(await f.once()).toBe(0);
+  f.vendor({ gone: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["gathered"]).toBeUndefined();
+});
+
+it("holds a small kind that would lose every row, then archives it once confirmed", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ gone: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(6);
+  expect(held()).toContain("6 of the 6 active Entry rows");
+  expect(held()).toContain("test_confirm_archives=6:");
+  const first = value();
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 6))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(harness.kept()["confirmed"]).toEqual({ archives: first });
+});
+
+it("archives some of a small kind at once, and holds the last of it", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 6) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ held: ["e5"], gone: names(0, 5) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(1);
+  expect(held()).toBeUndefined();
+  f.vendor({ gone: ["e5"] });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 6))).toBe(1);
+  expect(held()).toContain("1 of the 1 active Entry rows");
+});
 
 it("counts only active rows the archives name", async () => {
   const f = fixture();
@@ -441,4 +521,51 @@ it("refuses a kind that holds its archives without its setting", () => {
   }).toThrow(
     "the setting test_confirm_archives, which it does not declare, since a kind holds its archives",
   );
+});
+
+// The run's reads of a kind's active rows, by the rows each page asked for.
+function listed(): number[] {
+  return harness.server
+    .requestsTo("GET", "/items")
+    .filter(
+      (request) =>
+        request.query.get("type") === testType.id &&
+        request.query.get("state") === "active",
+    )
+    .map((request) => Number(request.query.get("limit")));
+}
+
+it("lists at most two rows to archive one row of a large kind", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 300) });
+  expect(await f.once()).toBe(0);
+  harness.server.requests = [];
+  f.vendor({ held: names(1, 300), gone: ["e0"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("e0")).toBe("archived");
+  expect(held()).toBeUndefined();
+  // One read of the kind, asked for two rows: the one archived and one more.
+  expect(listed()).toEqual([2]);
+});
+
+it("lists the whole kind when the quarter rule needs the total", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 300) });
+  expect(await f.once()).toBe(0);
+  harness.server.requests = [];
+  f.vendor({ held: names(21, 300), gone: names(0, 21) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 21))).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(listed().at(-1)).toBe(500);
+});
+
+it("holds the last rows of a kind though more than a batch were listed first", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 3) });
+  expect(await f.once()).toBe(0);
+  f.vendor({ gone: names(0, 3) });
+  expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 3))).toBe(3);
+  expect(held()).toContain("3 of the 3 active Entry rows");
 });

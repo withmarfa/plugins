@@ -1066,20 +1066,44 @@ export class Marfa {
     throw refusal(response, error);
   }
 
-  // `/items?type=` matches subtypes, so callers filter by exact type.
+  /**
+   * `/items?type=` matches subtypes, so callers filter by exact type.
+   *
+   * With `bound`, listing stops once `most` rows that `counts` accepts are
+   * listed, the first page asking for no more than `most` rows. The rows
+   * returned are then only those listed.
+   */
   async ownRows(
     type: string,
     state: "any" | "active" = "any",
     edges = false,
+    bound?: { most: number; counts: (row: Item) => boolean },
   ): Promise<Item[]> {
-    if (this.types !== undefined) {
-      const rows: Item[] = [];
-      for (const read of this.types.reads(type))
-        for (const row of await this.raw.ownRows(read, state, edges))
-          rows.push(this.seen(row));
-      return rows;
-    }
     const rows: Item[] = [];
+    let counted = 0;
+    for (const read of this.types?.reads(type) ?? [type]) {
+      const walk = (this.types === undefined ? this : this.raw).walkOwnRows(
+        read,
+        state,
+        edges,
+        bound?.most,
+      );
+      for await (const found of walk) {
+        const row = this.seen(found);
+        rows.push(row);
+        if (bound?.counts(row) === true && (counted += 1) >= bound.most)
+          return rows;
+      }
+    }
+    return rows;
+  }
+
+  private async *walkOwnRows(
+    type: string,
+    state: "any" | "active",
+    edges: boolean,
+    first = listingPage,
+  ): AsyncGenerator<Item> {
     const walk = pages(async (cursor) => {
       const { data, error, response } = await this.client.GET("/items", {
         params: {
@@ -1087,7 +1111,8 @@ export class Marfa {
             type,
             state,
             ...(edges && { include: "edges" }),
-            limit: listingPage,
+            limit:
+              cursor === undefined ? Math.min(first, listingPage) : listingPage,
             ...(cursor !== undefined && { cursor }),
           },
         },
@@ -1096,8 +1121,7 @@ export class Marfa {
       return data;
     });
     // A page asked for without `include` carries bare items.
-    for await (const row of walk) rows.push("item" in row ? row.item : row);
-    return rows;
+    for await (const row of walk) yield "item" in row ? row.item : row;
   }
 
   // A filter names at most ten targets joined by `OR`, so many targets are

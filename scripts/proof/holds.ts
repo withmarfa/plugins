@@ -103,7 +103,7 @@ export async function proveHolds(
         assert.equal(again.code, 0, again.output);
         assert.equal(await active(names(0, 40)), 40);
         const stale = (await problems())["archives-held"];
-        assert.ok(stale?.includes("which confirmed an earlier batch"), stale);
+        assert.ok(stale?.includes("which was set for an earlier batch"), stale);
         return "30 of 41 held while e40 was written; the value released them; left set, it released none of 40 later";
       },
     );

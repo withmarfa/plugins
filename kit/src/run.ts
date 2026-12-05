@@ -2781,26 +2781,34 @@ export async function runOnce<E extends SettingsDeclaration>(
         options,
       )
     ).get(target.id) ?? [];
-  const heldRows: RunContext<E>["held"] = async (type, options) => {
+  const listHeld = async (
+    type: string,
+    options: Parameters<RunContext<E>["held"]>[1],
+    most?: number,
+  ) => {
     const { rows, spec } = lane(type);
     if (spec.off !== undefined) return [];
     const state = options?.state ?? "active";
+    const wanted = (row: Item) =>
+      row.type === type &&
+      (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
+      (state === "any" || row.state === "active") &&
+      (options?.includeUnlinked === true ||
+        (spec.link === undefined ||
+        (state === "any" && row.source === spec.source)
+          ? row.source === spec.source
+          : rows.linkOf(row.properties) !== undefined));
+    const owned = (row: Item) =>
+      forRow(spec, row).owned !== false || !ownersItem(spec, row);
     const found = await setup.marfa.ownRows(
       type,
       state,
       options?.edges === true,
+      most === undefined
+        ? undefined
+        : { most, counts: (row) => wanted(row) && owned(row) },
     );
-    const listed = found.filter(
-      (row) =>
-        row.type === type &&
-        (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
-        (state === "any" || row.state === "active") &&
-        (options?.includeUnlinked === true ||
-          (spec.link === undefined ||
-          (state === "any" && row.source === spec.source)
-            ? row.source === spec.source
-            : rows.linkOf(row.properties) !== undefined)),
-    );
+    const listed = found.filter(wanted);
     // Every row is indexed before any is answered, so an owner's item whose
     // link a row of the connector holds is found whatever the listing order.
     for (const row of listed) {
@@ -2809,12 +2817,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       delete bare.edges;
       rows.adopt(bare);
     }
-    return listed
-      .filter(
-        (row) => forRow(spec, row).owned !== false || !ownersItem(spec, row),
-      )
-      .map((row) => structuredClone(row));
+    return listed.filter(owned).map((row) => structuredClone(row));
   };
+  const heldRows: RunContext<E>["held"] = (type, options) =>
+    listHeld(type, options);
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");
@@ -4610,11 +4616,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedOutbound.delete(id);
   };
   const settling: Settling = {
-    active: (type) =>
+    active: (type, most) =>
       unscoped(async () => {
         const { rows, spec } = lane(type);
         if (spec.off !== undefined) return undefined;
-        const found = await heldRows(type, { state: "active" });
+        // An owner's item that syncs is owned by what the whole listing holds.
+        const bound = spec.ownerItems?.sync === true ? undefined : most;
+        const found = await listHeld(type, { state: "active" }, bound);
         const keys = new Set(
           found.flatMap((row) => {
             const key =
@@ -4624,7 +4632,11 @@ export async function runOnce<E extends SettingsDeclaration>(
             return typeof key === "string" ? [key] : [];
           }),
         );
-        return { keys, total: found.length };
+        return {
+          keys,
+          total: found.length,
+          complete: bound === undefined || found.length < bound,
+        };
       }),
     save: () => unscoped(saveOutbound),
     write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
@@ -5024,6 +5036,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         preflighting = false;
       }
       check();
+      holds.preflighted();
       await saveOutbound();
     }
     recorded = true;

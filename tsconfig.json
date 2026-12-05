@@ -8,6 +8,9 @@
       "path": "host"
     },
     {
+      "path": "shared/apple-bridge"
+    },
+    {
       "path": "shared/google"
     },
     {

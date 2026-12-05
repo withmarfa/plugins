@@ -44,8 +44,14 @@ function marfa(active: Iterable<string>, total?: number) {
   const saves: KeptHolds[] = [];
   let holder: Holds | undefined;
   const settling: Settling = {
-    active: () =>
-      Promise.resolve({ keys: new Set(rows), total: total ?? rows.size }),
+    active: (_type, most) => {
+      const listed = [...rows].slice(0, most);
+      return Promise.resolve({
+        keys: new Set(listed),
+        total: total ?? listed.length,
+        complete: most === undefined || listed.length < most,
+      });
+    },
     save: () => {
       if (holder !== undefined) saves.push(holder.kept());
       return Promise.resolve();

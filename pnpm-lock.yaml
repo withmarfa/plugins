@@ -202,6 +202,12 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  shared/apple-bridge:
+    dependencies:
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+
   shared/google:
     dependencies:
       '@withmarfa/connector':

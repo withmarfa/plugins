@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
 
-// A batch is held when it is more than this many, and more than this share of
-// the whole it is part of (as Marfa's own folder rule holds a mass removal), so
-// a small whole can still be emptied.
+// A batch of deletes is held when it is more than this many, and more than this
+// share of the whole it is part of (as Marfa's own folder rule holds a mass
+// removal), so a small whole can still be emptied.
 export const holdLimit = 20;
 
 export const holdShare = 0.25;
@@ -17,6 +17,14 @@ export function overHold(
   limit = holdLimit,
 ): boolean {
   return count > limit && count > size * holdShare;
+}
+
+// Archives are inferred from what the vendor no longer reports, and a source
+// that wrongly reads as empty reports every row gone, so a batch is also held
+// when it takes every active row of the kind, whatever the size of the kind.
+// Deletes are not held by this: a person trashed those rows in Marfa.
+export function archivesOverHold(count: number, size: number): boolean {
+  return overHold(count, size) || (count > 0 && count >= size);
 }
 
 // The count and a short hash of the members, in any order, after the
@@ -189,7 +197,7 @@ function stale(
 ): string {
   if (typeof given !== "string" || given === "") return "";
   return given === spent
-    ? ` ${setting} is ${given}, which confirmed an earlier batch and confirms nothing again.`
+    ? ` ${setting} is ${given}, which was set for an earlier batch and confirms nothing again.`
     : ` ${setting} is ${given}, which names another batch.`;
 }
 
@@ -213,9 +221,17 @@ interface HoldOptions {
 }
 
 export interface Settling {
+  /**
+   * The active rows of a kind. With `most`, listing stops once that many are
+   * found and `complete` is false: the kind holds at least `most` rows, and
+   * `keys` and `total` cover only those listed.
+   */
   readonly active: (
     type: string,
-  ) => Promise<{ keys: ReadonlySet<string>; total: number } | undefined>;
+    most?: number,
+  ) => Promise<
+    { keys: ReadonlySet<string>; total: number; complete: boolean } | undefined
+  >;
   readonly save: () => Promise<void>;
   readonly write: (type: string, keys: readonly string[]) => Promise<void>;
 }
@@ -225,6 +241,7 @@ export class Holds {
   private releasing:
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
+  private deletesMatched = false;
 
   constructor(private readonly options: HoldOptions) {
     const kept = options.stored.releasing;
@@ -363,6 +380,7 @@ export class Holds {
     const value = confirmationOf(count, members, this.confirmed.deletes);
     const given = this.options.env[setting];
     if (given === value) {
+      this.deletesMatched = true;
       this.confirmed.deletes = value;
       this.options.info(
         `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
@@ -399,6 +417,17 @@ export class Holds {
     throw new Error(message);
   }
 
+  // Called once preflight returns, when every holdDeletes of the run has been
+  // made: a value none of them used was set for a batch that has gone, and is
+  // spent, so it cannot release the same rows if they are trashed again.
+  preflighted(): void {
+    if (this.deletesMatched) return;
+    const given =
+      this.options.env[confirmSetting(this.options.connector, "deletes")];
+    if (typeof given === "string" && given !== "")
+      this.confirmed.deletes = given;
+  }
+
   // Writes what an earlier run released and did not finish, before the run
   // writes anything else.
   async finish(settling: Settling): Promise<void> {
@@ -418,29 +447,35 @@ export class Holds {
     await settling.save();
   }
 
-  // Only the keys counted are written or kept: one gathered that was not active
-  // when counted is dropped, and counts again only if the vendor reports it
-  // again.
+  // A key gathered that was not active when counted is not kept, and counts
+  // again only if the vendor reports it again.
   async settle(settling: Settling): Promise<void> {
     const writes = new Map<string, string[]>();
     const over: { type: string; doomed: string[]; total: number }[] = [];
     const uncounted = new Map<string, Map<string, string | undefined>>();
     for (const [type, held] of this.pending) {
-      const keys = [...held.values()];
-      if (
-        held.size <= holdLimit &&
-        keys.every((key): key is string => key !== undefined)
-      ) {
-        writes.set(type, keys.sort());
-        continue;
-      }
-      const active = await settling.active(type);
+      // A batch takes every active row only when the kind holds no more rows
+      // than the batch has keys, so one row more than the batch is all that
+      // needs listing, unless the quarter rule needs the total or a key is
+      // only a hash.
+      const known = [...held.values()].filter(
+        (key): key is string => key !== undefined,
+      );
+      const small = held.size <= holdLimit && known.length === held.size;
+      const active = await settling.active(
+        type,
+        small ? held.size + 1 : undefined,
+      );
       if (active === undefined) {
         uncounted.set(type, held);
         continue;
       }
+      if (!active.complete) {
+        writes.set(type, known.sort());
+        continue;
+      }
       const doomed = matching(type, held, active.keys);
-      if (overHold(doomed.length, active.total))
+      if (archivesOverHold(doomed.length, active.total))
         over.push({ type, doomed, total: active.total });
       else writes.set(type, doomed);
     }
@@ -452,6 +487,14 @@ export class Holds {
       this.pending.set(type, held);
     };
     let value: string | undefined;
+    // A value set while nothing is held was set for a batch that has gone, and
+    // is spent, so it cannot confirm the same rows going again later.
+    if (over.length === 0 && uncounted.size === 0) {
+      const given =
+        this.options.env[confirmSetting(this.options.connector, "archives")];
+      if (typeof given === "string" && given !== "")
+        this.confirmed.archives = given;
+    }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
       const all = over.flatMap(({ type, doomed }) =>
@@ -494,7 +537,7 @@ export class Holds {
             : "them";
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to archive ${which}. ${vendor} reports ${listed.join(" and ")} gone, more than ${String(holdLimit)} rows and a quarter of a kind, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
+          `Set ${setting}=${offered} for one run to archive ${which}. ${vendor} reports ${listed.join(" and ")} gone, which is every active row of a kind or more than ${String(holdLimit)} rows and a quarter of one, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
         );
       }
     }

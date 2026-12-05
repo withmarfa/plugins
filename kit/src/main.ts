@@ -11,6 +11,7 @@ import {
   checkDefinition,
   settingsRefused,
   ConfigurationError,
+  configurationError,
   readEnvironment,
   type Environment,
 } from "./environment.js";
@@ -620,7 +621,7 @@ export async function start<E extends SettingsDeclaration>(
       }
     }
   } catch (error) {
-    if (!(error instanceof ConfigurationError)) throw error;
+    if (!configurationError(error)) throw error;
     new Logger(write, clock).error(error.message);
     return exitCode.definition;
   }

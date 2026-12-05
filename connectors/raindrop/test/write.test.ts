@@ -954,6 +954,7 @@ describe("a highlight", () => {
   it("restored while Raindrop still has it is not made again", async () => {
     const one = w.raindrop.bookmark("One");
     const h = w.raindrop.highlight(one._id, "A passage");
+    w.raindrop.highlight(w.raindrop.bookmark("Two")._id, "Stays");
     await ok();
     const row = rowOf(`highlight:${h._id}`);
     const kept = w.raindrop.bookmarks.get(one._id)?.highlights ?? [];

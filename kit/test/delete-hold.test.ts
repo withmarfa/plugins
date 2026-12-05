@@ -172,7 +172,7 @@ it("lets a value left after its batch release no later batch", async () => {
   expect(await f.once({ [confirm]: first })).toBe(1);
   expect(f.deleted).toHaveLength(30);
   expect(held()).toContain(
-    `test_confirm_deletes is ${first}, which confirmed an earlier batch`,
+    `test_confirm_deletes is ${first}, which was set for an earlier batch`,
   );
 });
 
@@ -187,6 +187,43 @@ it("holds again a batch that grew after its value was given", async () => {
   expect(f.deleted).toEqual([]);
   expect(held()).toContain("31 of the 100 entries");
   expect(held()).toContain("which names another batch");
+});
+
+it("spends a value its batch never used, so the same rows trashed again are held again", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  for (let at = 0; at < 30; at += 1)
+    harness.server.restore(harness.server.row(`e${String(at)}`).id);
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
+  trash(0, 30);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  expect(f.deleted).toEqual([]);
+  expect(value()).not.toBe(first);
+  expect(held()).toContain(
+    `test_confirm_deletes is ${first}, which was set for an earlier batch`,
+  );
+});
+
+it("releases the batch a value was set for in the run that holds it, and spends that value", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toHaveLength(30);
+  expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
+  f.size(70);
+  trash(30, 60);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  const second = value();
+  expect(await f.once({ [confirm]: second }), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toHaveLength(60);
+  expect(harness.kept()["confirmed"]).toEqual({ deletes: second });
 });
 
 it("lets a value for a batch of trashes release no purge of the same rows", async () => {
