@@ -121,6 +121,7 @@ interface Running {
   child: Child;
   version: string;
   sha256: string;
+  everyMinutes: number;
   startedAt: number;
   startedOn: number;
   stopping: boolean;
@@ -181,6 +182,7 @@ export interface ConnectorStatus {
   version: string;
   state: "running" | "stopped";
   detail: string;
+  everyMinutes: number;
   pid?: number;
   launch?: string;
   sandboxed?: boolean;
@@ -506,9 +508,13 @@ export class Supervisor {
       if (running.stopping) return;
       const current =
         running.sha256 === code.sha256 && running.version === entry.version;
+      const everyChanged = running.everyMinutes !== entry.run_every_minutes;
       const replaced = current && this.inputsReplaced(slot, running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
-      if ((current && !replaced && running.fence !== true) || waiting) {
+      if (
+        (current && !replaced && running.fence !== true && !everyChanged) ||
+        waiting
+      ) {
         if (asked) this.wakeFor(slot, request, now);
         if (current) await this.checkFence(slot, running, now);
         return;
@@ -523,9 +529,11 @@ export class Supervisor {
         slot,
         replaced
           ? inputsReplacedReason
-          : current
-            ? fenceReason
-            : `version ${entry.version} replaces ${running.version}`,
+          : !current
+            ? `version ${entry.version} replaces ${running.version}`
+            : running.fence === true
+              ? fenceReason
+              : `its run interval changed from ${String(running.everyMinutes)} to ${String(entry.run_every_minutes)} minutes`,
       );
       if (replaced)
         slot.replacements = {
@@ -821,12 +829,14 @@ export class Supervisor {
       plugin,
       file,
       childEnvironment(this.options.env, this.options.origin, key),
+      entry.run_every_minutes,
       mode,
     );
     const running: Running = {
       child,
       version: entry.version,
       sha256: code.sha256,
+      everyMinutes: entry.run_every_minutes,
       startedAt: this.now(),
       startedOn: this.wall(),
       stopping: false,
@@ -1012,6 +1022,7 @@ export class Supervisor {
         const base = {
           plugin: slot.plugin,
           version: entry.version,
+          everyMinutes: running?.everyMinutes ?? entry.run_every_minutes,
           ...(exit !== undefined && {
             lastExit: `${describeExit(exit)} at ${iso(exit.on)}`,
           }),

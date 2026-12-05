@@ -488,6 +488,59 @@ export async function proveConnectorHost(
     );
 
     await check(
+      "connector-host: the interval the owner sets reaches the host at its next poll, which restarts the connector at it once, and clearing it returns the plugin's interval",
+      async () => {
+        const every = async (): Promise<string> => {
+          const now = await running.connectorPid("rss");
+          if (now === undefined) return "";
+          return (await run("ps", ["-o", "command=", "-p", String(now)]))
+            .stdout;
+        };
+        const restartedAt = async (minutes: number): Promise<void> => {
+          await until(
+            async () => {
+              const now = await running.connectorPid("rss");
+              return (
+                now !== undefined &&
+                now !== pid &&
+                (await every()).includes(` --every ${String(minutes)}m`)
+              );
+            },
+            () =>
+              `the connector never ran every ${String(minutes)}m:\n${running.log}`,
+          );
+          pid = await running.connectorPid("rss");
+        };
+        if (!(await every()).includes(" --every 15m"))
+          throw new Error(
+            `it did not start at the plugin's 15m:\n${await every()}`,
+          );
+        const set = await runMarfa(["plugins", "interval", "rss", "30"], {
+          env: owner,
+        });
+        if (set.code !== 0)
+          throw new Error(`marfa plugins interval exited ${String(set.code)}`);
+        await restartedAt(30);
+        const cleared = await runMarfa(
+          ["plugins", "interval", "rss", "--default"],
+          { env: owner },
+        );
+        if (cleared.code !== 0)
+          throw new Error(
+            `marfa plugins interval --default exited ${String(cleared.code)}`,
+          );
+        await restartedAt(15);
+        const restarts =
+          running.log.split("its run interval changed").length - 1;
+        if (restarts !== 2 || running.log.includes("starts again in"))
+          throw new Error(
+            `${String(restarts)} interval restarts, or a back-off:\n${running.log}`,
+          );
+        return "the connector ran every 15m, then every 30m after the owner's setting and every 15m after it was cleared, each time through one stop and start with no back-off";
+      },
+    );
+
+    await check(
       "connector-host: pausing a connector with a run under way wakes it once and never stops it, the run finishes and reports, and the process then exits 0 on its own, which status shows as paused by the owner",
       async () => {
         // The run reads two feeds one after the other and holds on the second

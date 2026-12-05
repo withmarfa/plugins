@@ -261,11 +261,12 @@ export function supervised(
             : () => Promise.resolve({ mode: decision }),
       },
     }),
-    spawn: (plugin, file, childEnv, mode) =>
+    spawn: (plugin, file, childEnv, everyMinutes, mode) =>
       spawn(
         plugin,
         file,
         childEnv,
+        everyMinutes,
         typeof decision === "function" ? undefined : mode,
       ),
     log: (line) => lines.push(line),

@@ -636,6 +636,153 @@ describe("the connector host's supervisor", () => {
     expect(started?.args).toEqual(["--every", "15m"]);
   });
 
+  describe("the run interval", () => {
+    it("starts each connector at the interval Marfa answers for it", async () => {
+      const { api, server, step, starts, supervisor } = supervised();
+      api.connectors = [
+        assigned("rss", "0.0.1", server.serve("rss-1", connectorCode()), {
+          run_every_minutes: 5,
+        }),
+        assigned("news", "0.0.1", server.serve("news-1", connectorCode()), {
+          run_every_minutes: 1440,
+        }),
+      ];
+      await step();
+      await until(
+        () => starts("rss").length === 1 && starts("news").length === 1,
+      );
+      expect(starts("rss")[0]?.args).toEqual(["--every", "5m"]);
+      expect(starts("news")[0]?.args).toEqual(["--every", "1440m"]);
+      expect(
+        supervisor.status().connectors.map((one) => one.everyMinutes),
+      ).toEqual([5, 1440]);
+    });
+
+    it("restarts a running connector once, through the graceful stop, when the interval changes", async () => {
+      const { api, server, step, poll, starts, home, lines, spawned } =
+        supervised();
+      const code = server.serve("rss-1", connectorCode());
+      api.connectors = [assigned("rss", "0.0.1", code)];
+      await step();
+      await until(() => starts("rss").length === 1);
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { run_every_minutes: 30 }),
+      ];
+      await poll();
+      await until(() => starts("rss").length === 2);
+      expect(logOf(home, "rss")).toContain("TERM");
+      expect(lines).toContain(
+        "rss: stopping, since its run interval changed from 15 to 30 minutes",
+      );
+      expect(starts("rss")[1]?.args).toEqual(["--every", "30m"]);
+      expect(api.keys).toHaveLength(1);
+      await poll();
+      await poll();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(spawned("rss")).toBe(2);
+      expect(logOf(home, "rss").split("TERM")).toHaveLength(2);
+    });
+
+    it("never restarts a connector whose interval is unchanged", async () => {
+      const { api, server, step, poll, starts, home, spawned } = supervised();
+      const code = server.serve("rss-1", connectorCode());
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { run_every_minutes: 45 }),
+      ];
+      await step();
+      await until(() => starts("rss").length === 1);
+      for (let looks = 0; looks < 3; looks++) {
+        api.connectors = [
+          assigned("rss", "0.0.1", code, { run_every_minutes: 45 }),
+        ];
+        await poll();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(spawned("rss")).toBe(1);
+      expect(logOf(home, "rss")).not.toContain("TERM");
+    });
+
+    it("restarts at once, with no crash back-off, and leaves the other connector alone", async () => {
+      const { api, server, step, poll, starts, lines, supervisor, spawned } =
+        supervised();
+      const rss = server.serve("rss-1", connectorCode());
+      const news = server.serve("news-1", connectorCode());
+      api.connectors = [
+        assigned("rss", "0.0.1", rss),
+        assigned("news", "0.0.1", news, { run_every_minutes: 60 }),
+      ];
+      await step();
+      await until(
+        () => starts("rss").length === 1 && starts("news").length === 1,
+      );
+      api.connectors = [
+        assigned("rss", "0.0.1", rss, { run_every_minutes: 5 }),
+        assigned("news", "0.0.1", news, { run_every_minutes: 60 }),
+      ];
+      await poll();
+      await until(() => starts("rss").length === 2);
+      expect(starts("rss")[1]?.args).toEqual(["--every", "5m"]);
+      expect(spawned("news")).toBe(1);
+      expect(lines.join("\n")).not.toContain("starts again in");
+      expect(supervisor.status().connectors[0]).toMatchObject({
+        plugin: "rss",
+        state: "running",
+        everyMinutes: 5,
+      });
+      expect(supervisor.status().connectors[0]).not.toHaveProperty("nextStart");
+      expect(supervisor.status().connectors[1]).toMatchObject({
+        plugin: "news",
+        everyMinutes: 60,
+      });
+    });
+
+    it("starts no paused connector for an interval change", async () => {
+      const { api, server, step, poll, spawned, supervisor } = supervised();
+      const code = server.serve("rss-1", connectorCode());
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { paused: true, run_every_minutes: 15 }),
+      ];
+      await step();
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { paused: true, run_every_minutes: 30 }),
+      ];
+      await poll();
+      await poll();
+      expect(spawned("rss")).toBe(0);
+      expect(supervisor.status().connectors[0]).toMatchObject({
+        state: "stopped",
+        detail: "paused by the owner",
+        everyMinutes: 30,
+      });
+    });
+
+    it("lets a running connector finish for a pause that comes with a new interval, then starts it at that interval once resumed", async () => {
+      const { api, server, step, poll, starts, home, clock, supervisor } =
+        supervised();
+      const code = server.serve("rss-1", connectorCode("stops-when-woken"));
+      api.connectors = [assigned("rss", "0.0.1", code)];
+      await step();
+      await until(() => starts("rss").length === 1);
+      clock.advance(minute);
+      api.connectors = [
+        assigned("rss", "0.0.1", code, {
+          paused: true,
+          run_every_minutes: 30,
+        }),
+      ];
+      await poll();
+      await until(() => supervisor.status().connectors[0]?.state === "stopped");
+      expect(logOf(home, "rss")).not.toContain("TERM");
+      expect(starts("rss")).toHaveLength(1);
+      api.connectors = [
+        assigned("rss", "0.0.1", code, { run_every_minutes: 30 }),
+      ];
+      await poll();
+      await until(() => starts("rss").length === 2);
+      expect(starts("rss")[1]?.args).toEqual(["--every", "30m"]);
+    });
+  });
+
   it("gives the connector exactly its listed environment", async () => {
     const env = {
       PATH: process.env["PATH"],

@@ -344,6 +344,7 @@ function connectorLines(status: HostStatus): string[] {
     return ["No connector is assigned to this host."];
   return status.connectors.flatMap((one) => [
     `${one.plugin} ${one.version}: ${one.state === "running" ? `running${one.pid === undefined ? "" : ` as process ${String(one.pid)}`} since ${one.since ?? "now"}` : one.detail}`,
+    `  runs every ${String(one.everyMinutes)} minutes`,
     ...(one.state === "running" && one.sandboxed === false
       ? [sandboxWarning]
       : []),

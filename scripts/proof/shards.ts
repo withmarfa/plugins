@@ -47,7 +47,7 @@ export const GROUPS = [
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
   { name: "todoist-mapping", instance: "own", statements: 6, seconds: 10 },
   { name: "owner-items", instance: "own", statements: 11 },
-  { name: "connector-host", instance: "own", statements: 7, seconds: 240 },
+  { name: "connector-host", instance: "own", statements: 8, seconds: 390 },
   {
     name: "readwise-with-reader",
     instance: "own",
