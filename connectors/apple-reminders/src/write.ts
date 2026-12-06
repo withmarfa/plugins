@@ -20,6 +20,7 @@ import {
   type JsonValue,
   type OutboundIntent,
   type PreflightContext,
+  type RunContext,
   type WatchContext,
 } from "@withmarfa/connector";
 import { answerOf, uuidFor, type Answer } from "./answers.js";
@@ -36,6 +37,7 @@ import {
   priorityOf,
   readLists,
   reminderEntry,
+  reminderType,
   untitledList,
   untitledReminder,
 } from "./rows.js";
@@ -382,6 +384,47 @@ interface Undoing {
 }
 
 type Kept = Making | Undoing;
+
+/**
+ * What the run's read leaves for the outbound journal: a list or reminder an
+ * unanswered create may have made, which the next run links to its row rather
+ * than reads in as a twin, and one a kept delete is about to take.
+ */
+export async function unclaimed(
+  context: Pick<RunContext<Settings>, "pendingOutbound" | "known">,
+  library: Library,
+): Promise<{ lists: Set<string>; reminders: Set<string> }> {
+  const lists = new Set<string>();
+  const reminders = new Set<string>();
+  for (const held of context.pendingOutbound()) {
+    if (held.acknowledged || held.requestNotApplied === true) continue;
+    const kept = keptOf(held.request);
+    if (kept === undefined) continue;
+    if (kept.op === "delete") {
+      (kept.kind === "list" ? lists : reminders).add(kept.id);
+      continue;
+    }
+    const { body } = kept;
+    if (kept.kind === "list") {
+      for (const list of library.lists)
+        if (list.name === body["name"]) lists.add(list.id);
+      continue;
+    }
+    const list = typeof body["list"] === "string" ? body["list"] : library.defaultList;
+    for (const reminder of library.reminders)
+      if ((reminder.title ?? "") === body["title"] && reminder.list === list)
+        reminders.add(reminder.id);
+  }
+  // One already linked to a row is that row's, whatever its title.
+  for (const [type, ids] of [
+    [listType.id, lists],
+    [reminderType.id, reminders],
+  ] as const) {
+    if (ids.size === 0) continue;
+    for (const id of await context.known(type, [...ids])) ids.delete(id);
+  }
+  return { lists, reminders };
+}
 
 function keptOf(value: JsonValue): Kept | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))

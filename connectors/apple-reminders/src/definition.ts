@@ -22,7 +22,7 @@ import {
 } from "./rows.js";
 import { sessionFor } from "./session.js";
 import { name, settings, type Settings } from "./settings.js";
-import { carry, preflight, remake, type Writing } from "./write.js";
+import { carry, preflight, remake, unclaimed, type Writing } from "./write.js";
 
 const source = "apple-reminders";
 
@@ -176,8 +176,10 @@ export function connectorWith(memory: Memory) {
           listIds.has(one.list),
         );
         const { hints } = context;
+        const left = await unclaimed(context, library);
         const wanted = (type: string, id: string): boolean =>
-          hints === undefined || hints.get(type)?.has(id) === true;
+          !(type === listType.id ? left.lists : left.reminders).has(id) &&
+          (hints === undefined || hints.get(type)?.has(id) === true);
         const handedLists = lists.filter((one) => wanted(listType.id, one.id));
         const handed = reminders.filter((one) =>
           wanted(reminderType.id, one.id),
