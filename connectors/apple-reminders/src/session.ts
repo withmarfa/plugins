@@ -1,6 +1,15 @@
-import { connectBridge, guardAccounts, type Bridge } from "@withmarfa/apple-bridge";
+import {
+  connectBridge,
+  guardAccounts,
+  type Bridge,
+} from "@withmarfa/apple-bridge";
 import type { SettingValues, State } from "@withmarfa/connector";
-import { readLibrary, type Library, type List, type Reminder } from "./library.js";
+import {
+  readLibrary,
+  type Library,
+  type List,
+  type Reminder,
+} from "./library.js";
 import { takeUp, type Memory } from "./memory.js";
 import { name, type Settings } from "./settings.js";
 

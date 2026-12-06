@@ -87,8 +87,7 @@ function hasParts(rule: Repeat["rules"][number]): boolean {
 export function repeatsOf(repeat: Repeat | null): string | null {
   if (repeat === null) return null;
   const said = repeat.rules.map((rule) => {
-    const unit =
-      rule.frequency === null ? undefined : units[rule.frequency];
+    const unit = rule.frequency === null ? undefined : units[rule.frequency];
     if (!repeat.decoded || unit === undefined)
       return "Repeats by a rule Marfa can't read in full";
     const every = rule.interval ?? 1;
@@ -146,7 +145,12 @@ export function recurrenceOf(
   const day = Number(date.slice(8, 10));
   if (unit === "month" && day > 28) return null;
   if (unit === "year" && date.slice(5) === "02-29") return null;
-  const freq = { day: "DAILY", week: "WEEKLY", month: "MONTHLY", year: "YEARLY" }[unit];
+  const freq = {
+    day: "DAILY",
+    week: "WEEKLY",
+    month: "MONTHLY",
+    year: "YEARLY",
+  }[unit];
   return [
     `RRULE:FREQ=${freq}${interval === 1 ? "" : `;INTERVAL=${String(interval)}`}`,
   ];
@@ -172,7 +176,9 @@ export function reminderEntry(reminder: Reminder, library: Library): Entry {
       reminder_id: reminder.id,
       title,
       description:
-        reminder.notes === null || reminder.notes === "" ? null : reminder.notes,
+        reminder.notes === null || reminder.notes === ""
+          ? null
+          : reminder.notes,
       status: reminder.completed ? "completed" : "not_started",
       completed_at: reminder.completed ? reminder.completionDate : null,
       ...fieldsOfDue(reminder.due, library.timeZone),

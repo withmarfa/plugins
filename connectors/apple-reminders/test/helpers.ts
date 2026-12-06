@@ -8,7 +8,10 @@ export async function ok(
   settings?: Record<string, unknown>,
 ): Promise<void> {
   const code = await w.once(settings);
-  expect(code, `${JSON.stringify(w.harness.lastRun())}\n${w.harness.lines.join("\n")}`).toBe(0);
+  expect(
+    code,
+    `${JSON.stringify(w.harness.lastRun())}\n${w.harness.lines.join("\n")}`,
+  ).toBe(0);
 }
 
 export const reminderRow = (w: World, id: string): Row =>

@@ -187,7 +187,9 @@ describe("statuses and priorities Reminders can't hold", () => {
 
 describe("tags and the flag", () => {
   it("adds and removes tags one at a time, and sets the flag from favorite", async () => {
-    const one = w.bridge.reminder("Tagged", w.inbox, { tags: ["home", "kept"] });
+    const one = w.bridge.reminder("Tagged", w.inbox, {
+      tags: ["home", "kept"],
+    });
     await ok(w);
     const row = reminderRow(w, one.id);
     w.marfa.setTags(row.id, ["kept", "work", "favorite"]);
@@ -230,7 +232,9 @@ describe("a reminder made in Marfa", () => {
     w.marfa.drawEdge(parent.id, child.id, "parent-of");
     await ok(w);
     await ok(w);
-    const madeParent = String(w.marfa.byId(parent.id).properties["reminder_id"]);
+    const madeParent = String(
+      w.marfa.byId(parent.id).properties["reminder_id"],
+    );
     const madeChild = String(w.marfa.byId(child.id).properties["reminder_id"]);
     expect(w.bridge.reminders.get(madeParent)).toMatchObject({
       title: "Trip",
@@ -261,9 +265,8 @@ describe("a reminder made in Marfa", () => {
     const named = person(w, reminderType, { title: "Named" });
     await ok(w, { apple_reminders_new_list: "Work" });
     const listOf = (id: string): string | undefined =>
-      w.bridge.reminders.get(
-        String(w.marfa.byId(id).properties["reminder_id"]),
-      )?.list;
+      w.bridge.reminders.get(String(w.marfa.byId(id).properties["reminder_id"]))
+        ?.list;
     expect(listOf(loose.id)).toBe(w.inbox.id);
     expect(listOf(named.id)).toBe(work.id);
   });

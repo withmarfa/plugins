@@ -50,7 +50,13 @@ function utcOf(date: string, time: string): number {
   const [, year, month, day] = calendarDate.exec(date) ?? [];
   const [, hour, minute] = wallTime.exec(time) ?? [];
   const at = new Date(
-    Date.UTC(2000, Number(month) - 1, Number(day), Number(hour), Number(minute)),
+    Date.UTC(
+      2000,
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+    ),
   );
   // Date.UTC reads a year below 100 as 19xx, so the year is set apart.
   at.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
@@ -67,10 +73,17 @@ function offsetAt(at: number, timeZone: string): number {
  * clocks skip reads by the offset before the change, and one they show twice
  * is the earlier of the two.
  */
-export function instantOf(date: string, time: string, timeZone: string): number {
+export function instantOf(
+  date: string,
+  time: string,
+  timeZone: string,
+): number {
   const wall = utcOf(date, time);
   const day = 86_400_000;
-  const candidates = [offsetAt(wall - day, timeZone), offsetAt(wall + day, timeZone)]
+  const candidates = [
+    offsetAt(wall - day, timeZone),
+    offsetAt(wall + day, timeZone),
+  ]
     .map((offset) => wall - offset)
     .filter((at) => {
       const shown = wallOf(at, timeZone);
@@ -88,7 +101,8 @@ export interface DueFields {
 
 /** The task's fields for a date as Reminders holds it, where `macZone` is the zone a floating time is read in. */
 export function fieldsOfDue(due: Due | null, macZone: string): DueFields {
-  if (due === null) return { due_at: null, precision: null, due_timezone: null };
+  if (due === null)
+    return { due_at: null, precision: null, due_timezone: null };
   if (due.time === null)
     return { due_at: due.date, precision: "day", due_timezone: null };
   const zone = due.timeZone ?? macZone;

@@ -126,7 +126,9 @@ async function answerFor(
     return error;
   if (error instanceof LinkTaken) return new Refused(error.message);
   if (error instanceof UnsendableDate)
-    return new Refused(`Reminders can't take the due date of ${named(item)}: ${error.message}`);
+    return new Refused(
+      `Reminders can't take the due date of ${named(item)}: ${error.message}`,
+    );
   if (error instanceof BridgeConflict)
     return new Unreachable(
       `${named(item)} changed in Reminders since it was read, so the next run reads it again`,
@@ -145,7 +147,9 @@ async function answerFor(
     });
   if (error instanceof BridgeRejected) {
     if (declinedCodes.has(error.code))
-      return new Declined(`Reminders doesn't take this change to ${named(item)}: ${error.message}`);
+      return new Declined(
+        `Reminders doesn't take this change to ${named(item)}: ${error.message}`,
+      );
     if (waitingCodes.has(error.code))
       return new Unreachable(
         `${named(item)} repeats otherwise than this run read, so the next run reads it again`,
@@ -219,7 +223,9 @@ async function guarded<T>(
 }
 
 function decline(item: Item, reason: string): Declined {
-  return new Declined(`Marfa doesn't change ${named(item)} in Reminders: ${reason}`);
+  return new Declined(
+    `Marfa doesn't change ${named(item)} in Reminders: ${reason}`,
+  );
 }
 
 /** Declines a write to a list Marfa may not change, as the library this run read says. */
@@ -307,7 +313,11 @@ function deletedMarks(context: WriteContext): string[] {
     : [];
 }
 
-function markDeleted(context: WriteContext, id: string, deleted: boolean): void {
+function markDeleted(
+  context: WriteContext,
+  id: string,
+  deleted: boolean,
+): void {
   const marks = deletedMarks(context).filter((one) => one !== id);
   if (deleted) marks.push(id);
   context.state.set(deletedKey, marks.slice(-mostDeleted));
@@ -410,7 +420,8 @@ export async function unclaimed(
         if (list.name === body["name"]) lists.add(list.id);
       continue;
     }
-    const list = typeof body["list"] === "string" ? body["list"] : library.defaultList;
+    const list =
+      typeof body["list"] === "string" ? body["list"] : library.defaultList;
     for (const reminder of library.reminders)
       if ((reminder.title ?? "") === body["title"] && reminder.list === list)
         reminders.add(reminder.id);
@@ -453,7 +464,10 @@ function createTarget(kind: Making["kind"]): string {
   return kind === "list" ? "/v1/reminders/lists" : "/v1/reminders/reminders";
 }
 
-async function entryOf(answer: Answer, session: Session): Promise<Entry | undefined> {
+async function entryOf(
+  answer: Answer,
+  session: Session,
+): Promise<Entry | undefined> {
   const library = await session.library();
   if (answer.reminder !== null) return reminderEntry(answer.reminder, library);
   if (answer.list !== null) return listEntry(answer.list, library);
@@ -475,18 +489,28 @@ async function settle(
   const kept = keptOf(held.request);
   if (kept?.op !== "create") throw unknownWrite(item);
   sending(kept.body);
-  const answer = answerOf(await session.bridge.send(createTarget(kept.kind), kept.body));
-  if (answer.id === undefined) throw new Unreachable(`The Apple bridge made ${named(item)} without naming it, so the next run asks again`);
+  const answer = answerOf(
+    await session.bridge.send(createTarget(kept.kind), kept.body),
+  );
+  if (answer.id === undefined)
+    throw new Unreachable(
+      `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
+    );
   session.took(answer);
   await context.setLink(item, answer.id);
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
     return undefined;
   }
-  const missed = answer.notApplied.filter((one) => one.code !== "capability_off");
+  const missed = answer.notApplied.filter(
+    (one) => one.code !== "capability_off",
+  );
   for (const one of answer.notApplied) {
     if (one.code === "capability_off")
-      context.log.condition(`apple-bridge-capability:${capabilityOf[one.part] ?? one.part}`, one.message);
+      context.log.condition(
+        `apple-bridge-capability:${capabilityOf[one.part] ?? one.part}`,
+        one.message,
+      );
   }
   if (missed.length > 0)
     throw new Unreachable(
@@ -503,7 +527,8 @@ async function newListFor(
   library: Library,
 ): Promise<string | undefined> {
   const wanted = context.env.apple_reminders_new_list;
-  if (wanted === undefined || wanted === "") return library.defaultList ?? undefined;
+  if (wanted === undefined || wanted === "")
+    return library.defaultList ?? undefined;
   const lists = readLists(library);
   const byId = lists.find((one) => one.id === wanted);
   const byName = lists.filter((one) => one.name === wanted);
@@ -576,7 +601,9 @@ async function createReminder(
   const parentReminder = parent === null ? undefined : session.reminder(parent);
   let list = movedTo(change, undefined, context);
   if (list !== undefined && session.list(list) === undefined)
-    throw new Refused(`Reminders no longer has the list ${named(item)} is in, so it isn't made`);
+    throw new Refused(
+      `Reminders no longer has the list ${named(item)} is in, so it isn't made`,
+    );
   list ??= parentReminder?.list ?? (await newListFor(item, context, library));
   if (list !== undefined) checkList(item, session.list(list));
   if (parentReminder !== undefined)
@@ -647,7 +674,11 @@ function setOf(
     if (notes !== (current.notes === "" ? null : current.notes))
       set["notes"] = notes;
   }
-  if (changed.has("due_at") || changed.has("precision") || changed.has("due_timezone")) {
+  if (
+    changed.has("due_at") ||
+    changed.has("precision") ||
+    changed.has("due_timezone")
+  ) {
     const due = dueOfFields(
       p["due_at"],
       p["precision"],
@@ -655,7 +686,8 @@ function setOf(
       current.due,
       library.timeZone,
     );
-    if (!sameDue(due, current.due)) set["due"] = due === null ? null : { ...due };
+    if (!sameDue(due, current.due))
+      set["due"] = due === null ? null : { ...due };
   }
   if (changed.has("priority")) {
     const priority = priorityNumber(p["priority"]);
@@ -680,7 +712,8 @@ function setOf(
     const held =
       current.section === null
         ? null
-        : (list?.sections.find((one) => one.id === current.section)?.name ?? null);
+        : (list?.sections.find((one) => one.id === current.section)?.name ??
+          null);
     if (name !== held) set["section"] = name;
   }
   if (change.favorite !== undefined && change.favorite !== current.flagged)
@@ -753,7 +786,10 @@ async function changeReminder(
     if (target !== undefined && target !== current.list) {
       const to = session.list(target);
       if (to === undefined)
-        throw decline(item, "Reminders no longer has the list it was moved to.");
+        throw decline(
+          item,
+          "Reminders no longer has the list it was moved to.",
+        );
       checkList(item, to);
       set["list"] = target;
     }
@@ -764,18 +800,30 @@ async function changeReminder(
       if (parent !== null) {
         const above = session.reminder(parent);
         if (above === undefined)
-          throw decline(item, "Reminders no longer holds the reminder it was put under.");
+          throw decline(
+            item,
+            "Reminders no longer holds the reminder it was put under.",
+          );
         checkList(item, session.list(above.list));
       }
       set["parent"] = parent;
     }
   }
 
-  if (Object.keys(set).length === 0 && tags === undefined && occurrence === undefined)
+  if (
+    Object.keys(set).length === 0 &&
+    tags === undefined &&
+    occurrence === undefined
+  )
     return repeating ? undefined : reminderEntry(current, library);
 
   const body: Record<string, JsonValue> = {
-    request: uuidFor(item.id, "change", current.etag, JSON.stringify([set, tags, occurrence])),
+    request: uuidFor(
+      item.id,
+      "change",
+      current.etag,
+      JSON.stringify([set, tags, occurrence]),
+    ),
     etag: current.etag,
   };
   if (Object.keys(set).length > 0) body["set"] = set;
@@ -850,7 +898,8 @@ async function changeList(
   if (!change.changed.has("title")) return listEntry(current, library);
   checkRow(item, current, writing);
   const name = textOf(item, "title") ?? "";
-  if (name === "" || name === (current.name ?? "")) return listEntry(current, library);
+  if (name === "" || name === (current.name ?? ""))
+    return listEntry(current, library);
   const body = {
     request: uuidFor(item.id, "rename", current.etag, name),
     etag: current.etag,
@@ -861,7 +910,9 @@ async function changeList(
     await session.bridge.send(`/v1/reminders/lists/${link}/change`, body),
   );
   session.took(answer);
-  return answer.list === null ? undefined : listEntry(answer.list, await session.library());
+  return answer.list === null
+    ? undefined
+    : listEntry(answer.list, await session.library());
 }
 
 async function deleteList(
@@ -883,7 +934,10 @@ async function deleteList(
       item,
       `the list holds ${String(held)} reminder${held === 1 ? "" : "s"}, and Reminders deletes a list's reminders with it. Empty it, or delete it in Reminders.`,
     );
-  const body = { request: uuidFor(item.id, "delete", current.etag), etag: current.etag };
+  const body = {
+    request: uuidFor(item.id, "delete", current.etag),
+    etag: current.etag,
+  };
   sending(body);
   try {
     await session.bridge.send(`/v1/reminders/lists/${link}/delete`, body);
@@ -912,7 +966,9 @@ async function overtaken(
     undoing = kept;
   } else {
     sending(kept.body);
-    const answer = answerOf(await session.bridge.send(createTarget(kept.kind), kept.body));
+    const answer = answerOf(
+      await session.bridge.send(createTarget(kept.kind), kept.body),
+    );
     session.took(answer);
     if (answer.id !== undefined && answer.made !== "deleted") {
       undoing = { op: "delete", kind: kept.kind, id: answer.id };
@@ -1002,7 +1058,10 @@ async function remade(
   sending({ ...body, restore: true });
   try {
     const answer = answerOf(
-      await session.bridge.send(`/v1/reminders/reminders/${link}/restore`, body),
+      await session.bridge.send(
+        `/v1/reminders/reminders/${link}/restore`,
+        body,
+      ),
     );
     session.took(answer);
     markDeleted(context, link, false);

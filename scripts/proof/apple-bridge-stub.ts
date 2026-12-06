@@ -1,4 +1,9 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createHmac,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -91,7 +96,13 @@ export function keyBytes(key: string): Buffer {
 /** The protocol's request signature. */
 export function requestSignature(
   key: Buffer,
-  parts: { method: string; target: string; ts: string; nonce: string; body: Buffer },
+  parts: {
+    method: string;
+    target: string;
+    ts: string;
+    nonce: string;
+    body: Buffer;
+  },
 ): string {
   const canonical = [
     "v1",
@@ -132,7 +143,9 @@ function sorted(value: unknown): unknown {
 
 function hash(value: unknown): string {
   return base64url(
-    createHash("sha256").update(JSON.stringify(sorted(value))).digest(),
+    createHash("sha256")
+      .update(JSON.stringify(sorted(value)))
+      .digest(),
   );
 }
 
@@ -144,8 +157,10 @@ function sameDue(a: StubDue | null, b: StubDue | null): boolean {
 function nextDate(date: string, rule: StubRule): string {
   const at = new Date(`${date}T00:00:00.000Z`);
   if (rule.frequency === 0) at.setUTCDate(at.getUTCDate() + rule.interval);
-  else if (rule.frequency === 1) at.setUTCDate(at.getUTCDate() + 7 * rule.interval);
-  else if (rule.frequency === 2) at.setUTCMonth(at.getUTCMonth() + rule.interval);
+  else if (rule.frequency === 1)
+    at.setUTCDate(at.getUTCDate() + 7 * rule.interval);
+  else if (rule.frequency === 2)
+    at.setUTCMonth(at.getUTCMonth() + rule.interval);
   else at.setUTCFullYear(at.getUTCFullYear() + rule.interval);
   return at.toISOString().slice(0, 10);
 }
@@ -282,16 +297,25 @@ export class AppleBridgeStub {
   }
 
   account(name = "iCloud", active = true): StubAccount {
-    const account: StubAccount = { id: uuid(), name, active, kind: "icloud", type: 2 };
+    const account: StubAccount = {
+      id: uuid(),
+      name,
+      active,
+      kind: "icloud",
+      type: 2,
+    };
     this.accounts.push(account);
     return account;
   }
 
   list(
     name: string,
-    options: Partial<Omit<StubList, "id" | "name">> & { sectionNames?: string[] } = {},
+    options: Partial<Omit<StubList, "id" | "name">> & {
+      sectionNames?: string[];
+    } = {},
   ): StubList {
-    const account = options.account ?? this.accounts[0]?.id ?? this.account().id;
+    const account =
+      options.account ?? this.accounts[0]?.id ?? this.account().id;
     const list: StubList = {
       id: uuid(),
       account,
@@ -368,6 +392,17 @@ export class AppleBridgeStub {
     this.remove(this.must(id));
   }
 
+  /** Brings a reminder back from Recently Deleted on the phone. */
+  restoreOnPhone(id: string): StubReminder {
+    const gone = this.deleted.get(id);
+    if (gone === undefined)
+      throw new Error(`the stub deleted no reminder ${id}`);
+    this.deleted.delete(id);
+    const back = { ...gone, changedAt: this.now() };
+    this.reminders.set(id, back);
+    return back;
+  }
+
   /** Recently Deleted lets a reminder go for good. */
   forget(id: string): void {
     this.deleted.delete(id);
@@ -379,7 +414,8 @@ export class AppleBridgeStub {
 
   private must(id: string): StubReminder {
     const found = this.reminders.get(id);
-    if (found === undefined) throw new Error(`the stub holds no reminder ${id}`);
+    if (found === undefined)
+      throw new Error(`the stub holds no reminder ${id}`);
     return found;
   }
 
@@ -525,7 +561,10 @@ export class AppleBridgeStub {
     };
     const pages: Json[] = [];
     for (let at = 0; at === 0 || at < reminders.length; at += this.pageSize)
-      pages.push({ ...head, reminders: reminders.slice(at, at + this.pageSize) });
+      pages.push({
+        ...head,
+        reminders: reminders.slice(at, at + this.pageSize),
+      });
     return pages;
   }
 
@@ -551,7 +590,9 @@ export class AppleBridgeStub {
       sig === undefined ||
       !timingSafeEqual(
         Buffer.from(sig),
-        Buffer.from(requestSignature(this.key, { method, target, ts, nonce, body })),
+        Buffer.from(
+          requestSignature(this.key, { method, target, ts, nonce, body }),
+        ),
       )
     )
       return this.unsigned(401, {
@@ -560,7 +601,8 @@ export class AppleBridgeStub {
       });
     let parsed: unknown;
     try {
-      parsed = body.length === 0 ? undefined : JSON.parse(body.toString("utf8"));
+      parsed =
+        body.length === 0 ? undefined : JSON.parse(body.toString("utf8"));
     } catch {
       parsed = undefined;
     }
@@ -615,7 +657,8 @@ export class AppleBridgeStub {
     if (method === "GET") {
       if (path === "/v1/status") return this.status();
       this.readable();
-      if (path === "/v1/reminders/revision") return { revision: this.revision() };
+      if (path === "/v1/reminders/revision")
+        return { revision: this.revision() };
       if (path === "/v1/reminders/library") return this.page(query.get("page"));
       throw notFound();
     }
@@ -624,11 +667,17 @@ export class AppleBridgeStub {
     const id = "([0-9A-F-]{36})";
     let found: RegExpExecArray | null;
     if (path === "/v1/reminders/reminders") return this.create(input);
-    if ((found = new RegExp(`^/v1/reminders/reminders/${id}/change$`).exec(path)))
+    if (
+      (found = new RegExp(`^/v1/reminders/reminders/${id}/change$`).exec(path))
+    )
       return this.change(found[1] ?? "", input);
-    if ((found = new RegExp(`^/v1/reminders/reminders/${id}/delete$`).exec(path)))
+    if (
+      (found = new RegExp(`^/v1/reminders/reminders/${id}/delete$`).exec(path))
+    )
       return this.delete(found[1] ?? "", input);
-    if ((found = new RegExp(`^/v1/reminders/reminders/${id}/restore$`).exec(path)))
+    if (
+      (found = new RegExp(`^/v1/reminders/reminders/${id}/restore$`).exec(path))
+    )
       return this.restore(found[1] ?? "", input);
     if (path === "/v1/reminders/lists") return this.createList(input);
     if ((found = new RegExp(`^/v1/reminders/lists/${id}/change$`).exec(path)))
@@ -642,12 +691,16 @@ export class AppleBridgeStub {
     const messages: Record<string, string> = {};
     for (const [name, on] of Object.entries(this.capabilities))
       if (!on || !this.access)
-        messages[name] = `The bridge stopped writing ${name} on this Mac. Run apple-bridge test reminders to test it again.`;
+        messages[name] =
+          `The bridge stopped writing ${name} on this Mac. Run apple-bridge test reminders to test it again.`;
     return {
       app: "reminders",
       available: this.unavailable === undefined,
       capabilities: Object.fromEntries(
-        Object.entries(this.capabilities).map(([name, on]) => [name, on && this.access]),
+        Object.entries(this.capabilities).map(([name, on]) => [
+          name,
+          on && this.access,
+        ]),
       ),
       capabilityMessages: messages,
       message: this.unavailable === undefined ? null : "Unavailable.",
@@ -694,7 +747,10 @@ export class AppleBridgeStub {
     const one = pages[at] ?? {};
     return {
       ...one,
-      next: at + 1 < pages.length ? `${snapshot?.token ?? ""}.${String(at + 1)}` : null,
+      next:
+        at + 1 < pages.length
+          ? `${snapshot?.token ?? ""}.${String(at + 1)}`
+          : null,
     };
   }
 
@@ -739,11 +795,16 @@ export class AppleBridgeStub {
     const timeZone = due["timeZone"];
     if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))
       throw refused("invalid_date");
-    if (Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw refused("invalid_date");
-    if (time !== null && (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)))
+    if (Number.isNaN(Date.parse(`${date}T00:00:00Z`)))
+      throw refused("invalid_date");
+    if (
+      time !== null &&
+      (typeof time !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
+    )
       throw refused("invalid_date");
     if (timeZone !== null) {
-      if (typeof timeZone !== "string" || time === null) throw refused("invalid_date");
+      if (typeof timeZone !== "string" || time === null)
+        throw refused("invalid_date");
       try {
         new Intl.DateTimeFormat("en-US", { timeZone });
       } catch {
@@ -756,14 +817,27 @@ export class AppleBridgeStub {
   private checkTags(tags: unknown): string[] {
     if (!Array.isArray(tags)) throw refused("invalid_request");
     for (const tag of tags)
-      if (typeof tag !== "string" || tag.length === 0 || tag.length > 100 || /[\s#]/u.test(tag))
-        throw refused("invalid_tag", "Reminders removes spaces and # from a tag.");
+      if (
+        typeof tag !== "string" ||
+        tag.length === 0 ||
+        tag.length > 100 ||
+        /[\s#]/u.test(tag)
+      )
+        throw refused(
+          "invalid_tag",
+          "Reminders removes spaces and # from a tag.",
+        );
     return tags as string[];
   }
 
-  private capable(part: string, onCreate: boolean, notApplied: Json[]): boolean {
+  private capable(
+    part: string,
+    onCreate: boolean,
+    notApplied: Json[],
+  ): boolean {
     const capability = capabilityFor[part];
-    if (capability === undefined || this.capabilities[capability] !== false) return true;
+    if (capability === undefined || this.capabilities[capability] !== false)
+      return true;
     const message = `The bridge stopped writing ${capability} on this Mac. Run apple-bridge test reminders to test it again.`;
     if (!onCreate) throw refused("capability_off", message);
     notApplied.push({ code: "capability_off", message, part });
@@ -819,10 +893,21 @@ export class AppleBridgeStub {
       if (live !== undefined) {
         const notApplied: Json[] = [];
         this.rich(live, input, notApplied, true);
-        return { id: made, made: "already", notApplied, ...this.answerFor(live) };
+        return {
+          id: made,
+          made: "already",
+          notApplied,
+          ...this.answerFor(live),
+        };
       }
       if (this.deleted.has(made))
-        return { id: made, list: null, made: "deleted", notApplied: [], reminder: null };
+        return {
+          id: made,
+          list: null,
+          made: "deleted",
+          notApplied: [],
+          reminder: null,
+        };
     }
     const list = this.writableList(input["list"] ?? this.defaultList);
     let parent: StubReminder | undefined;
@@ -832,11 +917,20 @@ export class AppleBridgeStub {
       if (parent.parent !== null) throw refused("nested_subtask");
       if (parent.list !== list.id) throw refused("parent_in_another_list");
     }
-    if (input["section"] !== undefined && input["section"] !== null && input["parent"] != null)
+    if (
+      input["section"] !== undefined &&
+      input["section"] !== null &&
+      input["parent"] != null
+    )
       throw refused("section_on_subtask");
     const due = input["due"] === undefined ? null : this.checkDue(input["due"]);
     const priority = input["priority"] ?? 0;
-    if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 9)
+    if (
+      typeof priority !== "number" ||
+      !Number.isInteger(priority) ||
+      priority < 0 ||
+      priority > 9
+    )
       throw refused("invalid_priority");
     if (input["tags"] !== undefined) this.checkTags(input["tags"]);
     const id = uuid();
@@ -883,14 +977,28 @@ export class AppleBridgeStub {
         if (!held.has(tag.toLowerCase())) next.push(tag);
       this.apply(reminder, "tags", next, notApplied);
     }
-    if (input["flagged"] === true && this.capable("flagged", onCreate, notApplied))
+    if (
+      input["flagged"] === true &&
+      this.capable("flagged", onCreate, notApplied)
+    )
       this.apply(reminder, "flagged", true, notApplied);
-    if (typeof input["parent"] === "string" && this.capable("parent", onCreate, notApplied))
+    if (
+      typeof input["parent"] === "string" &&
+      this.capable("parent", onCreate, notApplied)
+    )
       this.apply(reminder, "parent", input["parent"], notApplied);
-    if (typeof input["section"] === "string" && this.capable("section", onCreate, notApplied)) {
+    if (
+      typeof input["section"] === "string" &&
+      this.capable("section", onCreate, notApplied)
+    ) {
       const list = this.lists.get(reminder.list);
       if (list !== undefined)
-        this.apply(reminder, "section", this.sectionIn(list, input["section"]), notApplied);
+        this.apply(
+          reminder,
+          "section",
+          this.sectionIn(list, input["section"]),
+          notApplied,
+        );
     }
   }
 
@@ -898,10 +1006,12 @@ export class AppleBridgeStub {
     const reminder = this.reminders.get(id);
     if (reminder === undefined) throw notFound();
     const set = (input["set"] ?? {}) as Json;
-    if (typeof set !== "object" || Array.isArray(set)) throw refused("invalid_request");
+    if (typeof set !== "object" || Array.isArray(set))
+      throw refused("invalid_request");
     for (const key of Object.keys(set))
       if (!setFields.has(key)) throw refused("invalid_request");
-    const tags = input["tags"] as { add?: unknown; remove?: unknown } | undefined;
+    const tags = input["tags"] as
+      { add?: unknown; remove?: unknown } | undefined;
     const occurrence = input["occurrence"] ?? null;
     this.writableList(reminder.list);
     if (set["list"] !== undefined) this.writableList(set["list"]);
@@ -914,44 +1024,77 @@ export class AppleBridgeStub {
     if (input["etag"] !== this.etagOf(reminder))
       throw new Refusal(409, {
         error: "conflict",
-        message: "The reminder changed in Reminders after it was last read. Nothing was written.",
+        message:
+          "The reminder changed in Reminders after it was last read. Nothing was written.",
         ...this.answerFor(reminder),
       });
-    if (occurrence !== null && (set["completed"] !== undefined || set["due"] !== undefined))
+    if (
+      occurrence !== null &&
+      (set["completed"] !== undefined || set["due"] !== undefined)
+    )
       throw refused("invalid_request");
     for (const part of Object.keys(set)) this.capable(part, false, []);
     if (tags !== undefined) this.capable("tags", false, []);
     const add = tags?.add === undefined ? [] : this.checkTags(tags.add);
-    const remove = tags?.remove === undefined ? [] : this.checkTags(tags.remove);
+    const remove =
+      tags?.remove === undefined ? [] : this.checkTags(tags.remove);
     if (parent !== undefined) {
-      if (parent.parent !== null || parent.id === reminder.id) throw refused("nested_subtask");
-      if ([...this.reminders.values()].some((one) => one.parent === reminder.id))
+      if (parent.parent !== null || parent.id === reminder.id)
         throw refused("nested_subtask");
-      const into = typeof set["list"] === "string" ? set["list"] : reminder.list;
+      if (
+        [...this.reminders.values()].some((one) => one.parent === reminder.id)
+      )
+        throw refused("nested_subtask");
+      const into =
+        typeof set["list"] === "string" ? set["list"] : reminder.list;
       if (parent.list !== into) throw refused("parent_in_another_list");
     }
-    const parentAfter = set["parent"] === undefined ? reminder.parent : set["parent"];
-    if (set["list"] !== undefined && set["list"] !== reminder.list && parentAfter !== null)
+    const parentAfter =
+      set["parent"] === undefined ? reminder.parent : set["parent"];
+    if (
+      set["list"] !== undefined &&
+      set["list"] !== reminder.list &&
+      parentAfter !== null
+    )
       throw refused("subtask_moves_with_parent");
     if (typeof set["section"] === "string" && parentAfter !== null)
       throw refused("section_on_subtask");
-    const due = set["due"] === undefined ? undefined : this.checkDue(set["due"]);
+    const due =
+      set["due"] === undefined ? undefined : this.checkDue(set["due"]);
     if (set["priority"] !== undefined) {
       const priority = set["priority"];
-      if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 9)
+      if (
+        typeof priority !== "number" ||
+        !Number.isInteger(priority) ||
+        priority < 0 ||
+        priority > 9
+      )
         throw refused("invalid_priority");
     }
     if (set["completed"] === true && reminder.repeat !== null)
       throw refused("repeating_needs_occurrence");
     if (occurrence !== null) {
-      if (reminder.repeat === null || !sameDue(reminder.due, occurrence as StubDue))
+      if (
+        reminder.repeat === null ||
+        !sameDue(reminder.due, occurrence as StubDue)
+      )
         throw refused("not_repeating_occurrence");
     }
     const notApplied: Json[] = [];
     const before = JSON.stringify(this.served(reminder));
-    for (const part of ["title", "notes", "priority", "url", "flagged", "parent", "list"])
-      if (set[part] !== undefined) this.apply(reminder, part, set[part], notApplied);
-    if (set["url"] !== undefined) reminder.urlSource = set["url"] === null ? null : "field";
+    for (const part of [
+      "title",
+      "notes",
+      "priority",
+      "url",
+      "flagged",
+      "parent",
+      "list",
+    ])
+      if (set[part] !== undefined)
+        this.apply(reminder, part, set[part], notApplied);
+    if (set["url"] !== undefined)
+      reminder.urlSource = set["url"] === null ? null : "field";
     if (due !== undefined) {
       if (reminder.start !== null && sameDue(reminder.start, reminder.due))
         reminder.start = due === null ? null : { ...due };
@@ -972,7 +1115,8 @@ export class AppleBridgeStub {
         notApplied,
       );
     }
-    if (set["list"] !== undefined && set["section"] === undefined) reminder.section = null;
+    if (set["list"] !== undefined && set["section"] === undefined)
+      reminder.section = null;
     if (add.length > 0 || remove.length > 0) {
       const gone = new Set(remove.map((one) => one.toLowerCase()));
       const next = reminder.tags.filter((one) => !gone.has(one.toLowerCase()));
@@ -981,7 +1125,8 @@ export class AppleBridgeStub {
       this.apply(reminder, "tags", next, notApplied);
     }
     if (occurrence !== null) this.completeOccurrence(reminder);
-    if (JSON.stringify(this.served(reminder)) !== before) reminder.changedAt = this.now();
+    if (JSON.stringify(this.served(reminder)) !== before)
+      reminder.changedAt = this.now();
     return { notApplied, ...this.answerFor(reminder) };
   }
 
@@ -992,14 +1137,17 @@ export class AppleBridgeStub {
       throw notFound();
     }
     this.writableList(reminder.list);
-    const expected = new Set(Array.isArray(input["subtasks"]) ? input["subtasks"] : []);
+    const expected = new Set(
+      Array.isArray(input["subtasks"]) ? input["subtasks"] : [],
+    );
     const unexpected = [...this.reminders.values()].some(
       (one) => one.parent === id && !expected.has(one.id),
     );
     if (input["etag"] !== this.etagOf(reminder) || unexpected)
       throw new Refusal(409, {
         error: "conflict",
-        message: "The reminder changed in Reminders after it was last read. Nothing was written.",
+        message:
+          "The reminder changed in Reminders after it was last read. Nothing was written.",
         ...this.answerFor(reminder),
       });
     this.remove(reminder);
@@ -1014,10 +1162,16 @@ export class AppleBridgeStub {
     if (gone === undefined) throw notFound();
     const list = this.writableList(input["list"]);
     if (this.capabilities["restore"] === false)
-      throw refused("capability_off", "The bridge stopped restoring reminders on this Mac.");
+      throw refused(
+        "capability_off",
+        "The bridge stopped restoring reminders on this Mac.",
+      );
     this.deleted.delete(id);
     const restored = { ...gone, list: list.id, changedAt: this.now() };
-    if (restored.parent !== null && this.reminders.get(restored.parent)?.list !== list.id)
+    if (
+      restored.parent !== null &&
+      this.reminders.get(restored.parent)?.list !== list.id
+    )
       restored.parent = null;
     if (list.id !== gone.list) restored.section = null;
     this.reminders.set(id, restored);
@@ -1038,7 +1192,8 @@ export class AppleBridgeStub {
     const account =
       typeof input["account"] === "string"
         ? input["account"]
-        : (this.lists.get(this.defaultList ?? "")?.account ?? this.accounts[0]?.id);
+        : (this.lists.get(this.defaultList ?? "")?.account ??
+          this.accounts[0]?.id);
     if (!this.accounts.some((one) => one.id === account && one.active))
       throw refused("account_not_found");
     const list = this.list(input["name"], { account: account ?? "" });
@@ -1055,7 +1210,8 @@ export class AppleBridgeStub {
       throw new Refusal(409, {
         error: "conflict",
         list: this.servedList(list),
-        message: "The list changed in Reminders after it was last read. Nothing was written.",
+        message:
+          "The list changed in Reminders after it was last read. Nothing was written.",
         reminder: null,
       });
     if (typeof input["name"] !== "string" || input["name"] === "")
@@ -1072,7 +1228,8 @@ export class AppleBridgeStub {
       throw new Refusal(409, {
         error: "conflict",
         list: this.servedList(list),
-        message: "The list changed in Reminders after it was last read. Nothing was written.",
+        message:
+          "The list changed in Reminders after it was last read. Nothing was written.",
         reminder: null,
       });
     if ([...this.reminders.values()].some((one) => one.list === id))

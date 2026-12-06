@@ -6,5 +6,8 @@
     "tsBuildInfoFile": "dist/tsconfig.tsbuildinfo"
   },
   "include": ["src", "src/*.json"],
-  "references": [{ "path": "../../kit" }, { "path": "../../shared/apple-bridge" }]
+  "references": [
+    { "path": "../../kit" },
+    { "path": "../../shared/apple-bridge" }
+  ]
 }

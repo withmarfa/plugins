@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { listOf, Malformed, reminderOf, type List, type Reminder } from "./library.js";
+import {
+  listOf,
+  Malformed,
+  reminderOf,
+  type List,
+  type Reminder,
+} from "./library.js";
 
 export interface NotApplied {
   readonly part: string;

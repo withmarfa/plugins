@@ -165,8 +165,7 @@ export function listOf(value: unknown): List {
     name: maybeText(one["name"], "a list"),
     group: maybeText(one["group"], "a list"),
     shared: flag(one["shared"], "a list"),
-    readOnly:
-      one["readOnly"] === null ? null : flag(one["readOnly"], "a list"),
+    readOnly: one["readOnly"] === null ? null : flag(one["readOnly"], "a list"),
     color: maybeText(one["color"], "a list"),
     sections: (maybeArray(one["sections"], "a list") ?? []).map((section) => {
       const read = object(section, "a section");
