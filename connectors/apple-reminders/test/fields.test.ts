@@ -303,6 +303,20 @@ describe("a reminder made in Marfa", () => {
     expect(w.bridge.reminders.size).toBe(2);
   });
 
+  it("says the section comes off the row when Reminders refused it inside the bridge", async () => {
+    const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
+    await ok(w);
+    const row = person(w, reminderType, { title: "Sorted", section: "Soon" });
+    w.marfa.drawEdge(row.id, listRow(w, errands.id).id, "in-collection");
+    w.bridge.refusedInProcess.set("section", "section_ambiguous");
+    await ok(w);
+    const made = String(w.marfa.byId(row.id).properties["reminder_id"]);
+    expect(w.bridge.reminders.get(made)?.section).toBeNull();
+    expect(problem(w, "apple-reminders-not-kept:")).toContain(
+      "The section comes off the row in Marfa at its next change.",
+    );
+  });
+
   it("is made in the section and time zone a person gave it", async () => {
     const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
     await ok(w);

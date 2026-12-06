@@ -227,7 +227,9 @@ function missedParts(
     else if (creating && one.code !== "not_changed")
       context.log.condition(
         `apple-reminders-not-kept:${item.id}:${one.part}`,
-        `Reminders made ${named(item)} without its ${one.part}: ${one.message}`,
+        one.part === "section"
+          ? `Reminders made ${named(item)} without its section: ${one.message} The section comes off the row in Marfa at its next change.`
+          : `Reminders made ${named(item)} without its ${one.part}: ${one.message}`,
       );
     else missed.push(one);
   }
