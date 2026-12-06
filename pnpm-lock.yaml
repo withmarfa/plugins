@@ -36,6 +36,15 @@ importers:
         specifier: ^2.9.1
         version: 2.9.1
 
+  connectors/apple-reminders:
+    dependencies:
+      '@withmarfa/apple-bridge':
+        specifier: workspace:*
+        version: link:../../shared/apple-bridge
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+
   connectors/github:
     dependencies:
       '@octokit/auth-app':

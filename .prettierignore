@@ -1,2 +1,5 @@
 pnpm-lock.yaml
 .vitest/
+
+# Byte-for-byte copies of the Apple bridge's fixtures, so a diff against them shows drift.
+connectors/apple-reminders/test/fixtures/reminders-writes/

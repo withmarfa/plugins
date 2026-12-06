@@ -1,0 +1,17 @@
+{
+  "about" : "A delete of a list that holds no reminder.",
+  "answer" : {
+    "body" : {
+      "deleted" : true
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+      "request" : "list-3"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists/B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D/delete"
+  }
+}

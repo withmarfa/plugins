@@ -1,0 +1,18 @@
+{
+  "about" : "A restore that saved twice and didn't show in the read-back.",
+  "answer" : {
+    "body" : {
+      "error" : "outcome_unknown",
+      "message" : "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show it after the save. Read the reminders again before sending it again."
+    },
+    "status" : 504
+  },
+  "request" : {
+    "body" : {
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "request" : "restore-1"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/restore"
+  }
+}

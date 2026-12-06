@@ -1,0 +1,21 @@
+{
+  "about" : "A write that didn't finish inside the bridge's deadline. It may still be applied.",
+  "answer" : {
+    "body" : {
+      "error" : "outcome_unknown",
+      "message" : "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show it after the save. Read the reminders again before sending it again."
+    },
+    "status" : 504
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "title" : "Collect the parcel today"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

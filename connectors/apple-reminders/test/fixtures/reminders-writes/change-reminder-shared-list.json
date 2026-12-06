@@ -1,0 +1,22 @@
+{
+  "about" : "A change to a reminder in a shared list.",
+  "answer" : {
+    "body" : {
+      "code" : "shared_list",
+      "error" : "refused",
+      "message" : "The list \"Family\" is shared, and the bridge never writes to a shared list."
+    },
+    "status" : 422
+  },
+  "request" : {
+    "body" : {
+      "etag" : "3HXvGBv3hdCxbommXWWZlmwqC4_w6gxAYZBXLlcs3Ks",
+      "request" : "change-1",
+      "set" : {
+        "title" : "Collect the parcel today"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

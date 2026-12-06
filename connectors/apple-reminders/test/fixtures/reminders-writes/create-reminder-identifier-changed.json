@@ -1,0 +1,35 @@
+{
+  "about" : "A create whose reminder holds another identifier after its save than the one recorded before it. The answer names the identifier Reminders holds, and the same request finds it.",
+  "answer" : {
+    "body" : {
+      "error" : "outcome_unknown",
+      "id" : "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D",
+      "message" : "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show it after the save. Read the reminders again before sending it again."
+    },
+    "status" : 504
+  },
+  "request" : {
+    "body" : {
+      "completed" : false,
+      "due" : {
+        "date" : "2031-03-14",
+        "time" : "09:30",
+        "timeZone" : "Europe/London"
+      },
+      "flagged" : true,
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "notes" : "Bring the slip",
+      "parent" : null,
+      "priority" : 1,
+      "request" : "create-1",
+      "section" : "This week",
+      "tags" : [
+        "errand"
+      ],
+      "title" : "Collect the parcel",
+      "url" : "https://example.com/tracking"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders"
+  }
+}

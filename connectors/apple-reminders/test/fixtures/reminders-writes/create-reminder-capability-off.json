@@ -1,0 +1,89 @@
+{
+  "about" : "A create while the flag capability is off: the reminder is made and the flag is not.",
+  "answer" : {
+    "body" : {
+      "id" : "2B9B55AF-3C4D-4E5F-8A6B-7C8D9E0F1A2B",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
+          {
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
+          },
+          {
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
+          }
+        ],
+        "shared" : false,
+        "smartType" : null
+      },
+      "made" : "new",
+      "notApplied" : [
+        {
+          "code" : "capability_off",
+          "message" : "The bridge stopped writing the flag, because a change it made didn't show in Reminders. To turn it on again, run apple-bridge test reminders, or quit and reopen the bridge.",
+          "part" : "flagged"
+        }
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : null,
+        "earlyReminders" : [
+
+        ],
+        "etag" : "42wYZmS7ZdWYJZHzDyqnM3EkynhwXhXMaNieA6Ndqts",
+        "flagged" : false,
+        "id" : "2B9B55AF-3C4D-4E5F-8A6B-7C8D9E0F1A2B",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : null,
+        "parent" : null,
+        "position" : 0,
+        "priority" : 0,
+        "repeat" : null,
+        "section" : null,
+        "start" : null,
+        "tags" : [
+
+        ],
+        "title" : "Collect the parcel",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : null,
+        "urlSource" : null
+      }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "flagged" : true,
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "request" : "create-4",
+      "title" : "Collect the parcel"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders"
+  }
+}

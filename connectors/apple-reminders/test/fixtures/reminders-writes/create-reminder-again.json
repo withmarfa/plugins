@@ -1,0 +1,103 @@
+{
+  "about" : "The same create sent again after its answer was lost. Nothing new is made.",
+  "answer" : {
+    "body" : {
+      "id" : "2B9B55AF-3C4D-4E5F-8A6B-7C8D9E0F1A2B",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
+          {
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
+          },
+          {
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
+          }
+        ],
+        "shared" : false,
+        "smartType" : null
+      },
+      "made" : "already",
+      "notApplied" : [
+
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "earlyReminders" : [
+
+        ],
+        "etag" : "AGyULjeQBQzOB7_vDjLoK1sz0yMHRtzPOnBYUmM2tEc",
+        "flagged" : true,
+        "id" : "2B9B55AF-3C4D-4E5F-8A6B-7C8D9E0F1A2B",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : "Bring the slip",
+        "parent" : null,
+        "position" : 0,
+        "priority" : 1,
+        "repeat" : null,
+        "section" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+        "start" : null,
+        "tags" : [
+          "errand"
+        ],
+        "title" : "Collect the parcel",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : "https://example.com/tracking",
+        "urlSource" : "field"
+      }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "completed" : false,
+      "due" : {
+        "date" : "2031-03-14",
+        "time" : "09:30",
+        "timeZone" : "Europe/London"
+      },
+      "flagged" : true,
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "notes" : "Bring the slip",
+      "parent" : null,
+      "priority" : 1,
+      "request" : "create-1",
+      "section" : "This week",
+      "tags" : [
+        "errand"
+      ],
+      "title" : "Collect the parcel",
+      "url" : "https://example.com/tracking"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders"
+  }
+}

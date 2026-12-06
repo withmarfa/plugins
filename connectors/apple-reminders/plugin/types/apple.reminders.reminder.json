@@ -1,0 +1,46 @@
+{
+  "id": "apple.reminders.reminder",
+  "label": "Apple Reminder",
+  "description": "A reminder in Apple Reminders on a Mac, read and written through the Apple bridge: a task whose title, notes, due date, priority and completion are the core task's.",
+  "parent": "core.task",
+  "link_field": "reminder_id",
+  "fields": {
+    "reminder_id": {
+      "type": "string",
+      "description": "Reminders' own identifier for the reminder, an uppercase UUID. A row without one has not been made in Reminders yet."
+    },
+    "due_timezone": {
+      "type": "string",
+      "description": "The time zone of a timed due date, as an IANA name such as Europe/London. Absent for a date with no time, and for a time that floats with the device's zone."
+    },
+    "section": {
+      "type": "string",
+      "description": "The name of the reminder's section in its list. A name its list doesn't have makes the section there."
+    },
+    "section_id": {
+      "type": "string",
+      "description": "Reminders' identifier for the reminder's section."
+    },
+    "list_id": {
+      "type": "string",
+      "description": "Reminders' identifier for the list the reminder is in."
+    },
+    "account_id": {
+      "type": "string",
+      "description": "Reminders' identifier for the account the reminder belongs to."
+    },
+    "repeats": {
+      "type": "string",
+      "description": "How the reminder repeats, in words, as Reminders holds the rule. Reminders' own: a change made in Marfa is put back."
+    },
+    "editable": {
+      "type": "boolean",
+      "description": "Whether Marfa may change the reminder in Reminders: false for a reminder in a shared or read-only list."
+    },
+    "uneditable_reason": {
+      "type": "string",
+      "description": "Why editable is false."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

@@ -1,0 +1,451 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import { connectorWith } from "../src/definition.js";
+import {
+  confirmation,
+  listRow,
+  ok,
+  person,
+  problem,
+  problems,
+  reminderRow,
+  writes,
+} from "./helpers.js";
+import { listType, reminderType, world, type World } from "./world.js";
+
+let w: World;
+
+beforeEach(async () => {
+  w = await world();
+});
+
+afterEach(async () => {
+  await w.close();
+});
+
+const daily = [{ frequency: 0, interval: 1 }];
+const firstDue = {
+  date: "2031-03-14",
+  time: "08:00",
+  timeZone: "Europe/London",
+};
+
+describe("a repeating reminder", () => {
+  it("completed in Marfa uses up one occurrence, and the row comes back open on its next date, the copy arriving completed", async () => {
+    const series = w.bridge.reminder("Water the plants", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    const allDay = w.bridge.reminder("Read", w.inbox, {
+      repeat: [{ frequency: 1, interval: 2 }],
+      due: { date: "2031-03-14", time: null, timeZone: null },
+    });
+    await ok(w);
+    const row = reminderRow(w, series.id);
+    // A task's rule advances in UTC, so a time in London's zone, which moves
+    // with summer time, can't be stated as one.
+    expect(row.properties["repeats"]).toBe("Every day");
+    expect(row.properties["recurrence"]).toBeUndefined();
+    expect(reminderRow(w, allDay.id).properties).toMatchObject({
+      repeats: "Every 2 weeks",
+      recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2"],
+    });
+    w.marfa.edit(row.id, { status: "completed" });
+    await ok(w);
+    const [change] = writes(w, /\/change$/);
+    expect(change?.body).toMatchObject({ occurrence: firstDue });
+    expect((change?.body as Record<string, unknown>)["set"]).toBeUndefined();
+    await ok(w);
+    expect(reminderRow(w, series.id).properties).toMatchObject({
+      status: "not_started",
+      due_at: "2031-03-15T08:00:00.000Z",
+    });
+    const copies = w.marfa.rows.filter(
+      (one) =>
+        one.type === reminderType &&
+        one.properties["title"] === "Water the plants" &&
+        one.properties["status"] === "completed",
+    );
+    expect(copies).toHaveLength(1);
+    await ok(w);
+    expect(writes(w)).toHaveLength(1);
+    expect(w.bridge.reminders.size).toBe(3);
+  });
+
+  it("completed on both sides between two runs uses up one occurrence", async () => {
+    const series = w.bridge.reminder("Stretch", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    await ok(w);
+    w.bridge.completeOnPhone(series.id);
+    w.marfa.edit(reminderRow(w, series.id).id, { status: "completed" });
+    await ok(w);
+    await ok(w);
+    expect(writes(w)).toEqual([]);
+    expect(w.bridge.reminders.get(series.id)?.due?.date).toBe("2031-03-15");
+    expect(w.bridge.reminders.size).toBe(2);
+    expect(reminderRow(w, series.id).properties).toMatchObject({
+      status: "not_started",
+      due_at: "2031-03-15T08:00:00.000Z",
+    });
+  });
+
+  it("cancelled in Marfa completes that occurrence", async () => {
+    const series = w.bridge.reminder("Bins", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, series.id).id, { status: "canceled" });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(series.id)?.due?.date).toBe("2031-03-15");
+    expect(reminderRow(w, series.id).properties["status"]).toBe("not_started");
+  });
+
+  it("waits, with no occurrence known, until a run has read it", async () => {
+    const series = w.bridge.reminder("New", w.inbox, {
+      repeat: daily,
+      due: firstDue,
+    });
+    await ok(w);
+    w.memory.staged = undefined;
+    w.memory.occurrences = new Map();
+    w.marfa.edit(reminderRow(w, series.id).id, { status: "completed" });
+    await ok(w);
+    expect(writes(w)).toEqual([]);
+    expect(problem(w, "")).toContain("waits for the next run");
+    await ok(w);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+    expect(w.bridge.reminders.get(series.id)?.due?.date).toBe("2031-03-15");
+  });
+});
+
+describe("a trash and a restore", () => {
+  it("deletes the reminder, and a restore brings the same one back by its id, keeping an edit made beside the trash", async () => {
+    const one = w.bridge.reminder("Keep me", w.inbox, { tags: ["home"] });
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.edit(row.id, { title: "Kept and edited" });
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+    expect(w.bridge.deleted.has(one.id)).toBe(true);
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("trashed");
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+    expect(writes(w, /^\/v1\/reminders\/reminders$/)).toEqual([]);
+    expect(w.bridge.reminders.get(one.id)).toMatchObject({
+      title: "Kept and edited",
+      tags: ["home"],
+    });
+    expect(w.marfa.byId(row.id)).toMatchObject({ state: "active" });
+    expect(w.marfa.byId(row.id).properties["reminder_id"]).toBe(one.id);
+  });
+
+  it("makes the reminder again only when Recently Deleted no longer has it", async () => {
+    const one = w.bridge.reminder("Long gone", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.bridge.forget(one.id);
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(problem(w, "apple-reminders-remade:")).toContain("made it again");
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["reminder_id"]);
+    expect(link).not.toBe(one.id);
+    expect(w.bridge.reminders.get(link)?.title).toBe("Long gone");
+    expect(w.bridge.reminders.size).toBe(2);
+  });
+
+  it("leaves the reminder in Reminders on a purge whose trash never reached it", async () => {
+    const one = w.bridge.reminder("Purged", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.marfa.purgeById(reminderRow(w, one.id).id);
+    await ok(w);
+    expect(writes(w)).toEqual([]);
+    expect(w.bridge.reminders.has(one.id)).toBe(true);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("declines a purge of a reminder brought back on the phone after its trash", async () => {
+    const one = w.bridge.reminder("Back", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.bridge.restoreOnPhone(one.id);
+    await ok(w);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(true);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("declines a purge of a reminder brought back on the phone after a run that carried its trash failed", async () => {
+    const trashed = w.bridge.reminder("Back", w.inbox);
+    const edited = w.bridge.reminder("Edited", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, trashed.id);
+    w.marfa.trash(row.id);
+    w.marfa.edit(reminderRow(w, edited.id).id, { title: "Edited again" });
+    // Another program answers on the bridge's port once the trash has landed.
+    w.bridge.beforeWrite = (target) => {
+      if (target.includes(edited.id)) w.bridge.impostor = true;
+    };
+    expect(await w.once()).not.toBe(0);
+    expect(w.bridge.reminders.has(trashed.id)).toBe(false);
+    w.bridge.beforeWrite = undefined;
+    w.bridge.impostor = false;
+    w.bridge.restoreOnPhone(trashed.id);
+    await ok(w);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(trashed.id)).toBe(true);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("declines a purge of a reminder brought back on the phone after the delete of its lost create got no answer", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Back" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Back",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.deleted.has(made.id)).toBe(true);
+    w.bridge.restoreOnPhone(made.id);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(true);
+    expect(writes(w, /\/delete$/)).toHaveLength(1);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("does not delete again a reminder brought back on the phone while a trash's delete waits for its answer", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Back again" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Back again",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.deleted.has(made.id)).toBe(true);
+    w.bridge.restoreOnPhone(made.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(true);
+    expect(writes(w, /\/delete$/)).toHaveLength(1);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("deletes what a lost create made when the row is purged before the next run", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Purged soon" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Purged soon",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(false);
+    expect(problem(w, "declined:")).toBe("");
+  });
+
+  it("settles a purge after its trash, the reminder already in Recently Deleted", async () => {
+    const one = w.bridge.reminder("Gone", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(writes(w, /\/delete$/)).toHaveLength(1);
+    expect(w.bridge.deleted.has(one.id)).toBe(true);
+    expect(problem(w, "declined:")).toBe("");
+  });
+
+  it("deletes a parent with the subtasks it names", async () => {
+    const parent = w.bridge.reminder("Parent", w.inbox);
+    const child = w.bridge.reminder("Child", w.inbox, { parent: parent.id });
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.marfa.trash(reminderRow(w, parent.id).id);
+    await ok(w);
+    const [deleted] = writes(w, /\/delete$/);
+    expect(deleted?.body).toMatchObject({ subtasks: [child.id] });
+    expect(w.bridge.reminders.has(child.id)).toBe(false);
+  });
+});
+
+describe("a list deleted in Reminders", () => {
+  it("is made again when its row, made in Marfa, is restored", async () => {
+    await ok(w);
+    const row = person(w, listType, { title: "Made here" });
+    await ok(w);
+    const first = String(w.marfa.byId(row.id).properties["list_id"]);
+    expect(w.bridge.lists.has(first)).toBe(true);
+    w.bridge.lists.delete(first);
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("archived");
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(problem(w, "apple-reminders-remade:")).toContain("made it again");
+    await ok(w);
+    const again = String(w.marfa.byId(row.id).properties["list_id"]);
+    expect(again).not.toBe(first);
+    expect(w.bridge.lists.get(again)?.name).toBe("Made here");
+    expect(w.marfa.byId(row.id).state).toBe("active");
+    expect(writes(w, /^\/v1\/reminders\/lists$/)).toHaveLength(2);
+  });
+});
+
+describe("the holds", () => {
+  it("holds a large batch of archives until the owner confirms it", async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.reminder(`Reminder ${String(at)}`, w.inbox),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    await ok(w);
+    expect(reminderRow(w, all[0]?.id ?? "").state).toBe("active");
+    const value = confirmation(
+      w,
+      "archives-held",
+      "apple_reminders_confirm_archives",
+    );
+    await ok(w, { apple_reminders_confirm_archives: value });
+    expect(reminderRow(w, all[0]?.id ?? "").state).toBe("archived");
+    expect(reminderRow(w, all[29]?.id ?? "").state).toBe("active");
+  });
+
+  it("holds a large batch of deletes until the owner confirms it", async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.reminder(`Reminder ${String(at)}`, w.inbox),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25))
+      w.marfa.trash(reminderRow(w, one.id).id);
+    expect(await w.once()).not.toBe(0);
+    expect(writes(w)).toEqual([]);
+    const value = confirmation(
+      w,
+      "deletes-held",
+      "apple_reminders_confirm_deletes",
+    );
+    await ok(w, { apple_reminders_confirm_deletes: value });
+    expect(w.bridge.reminders.size).toBe(5);
+  });
+});
+
+describe("the owner's own tasks", () => {
+  it("makes an owner's core.task in the default list, and declines one in a shared list with no editable on the row", async () => {
+    const shared = w.bridge.list("Family", { shared: true });
+    await ok(w);
+    w.marfa.mapping = {
+      version: 1,
+      kinds: {
+        reminder: {
+          enabled: true,
+          target_type: "core.task",
+          owner_items: true,
+        },
+      },
+      rewrites: [],
+    };
+    const mine = person(w, "core.task", { title: "My own task" });
+    const theirs = person(w, "core.task", { title: "For the family" });
+    w.marfa.drawEdge(theirs.id, listRow(w, shared.id).id, "in-collection");
+    await ok(w);
+    await ok(w);
+    const link = w.marfa.byId(mine.id).properties["reminder_id"];
+    expect(typeof link).toBe("string");
+    expect(w.bridge.reminders.get(String(link))).toMatchObject({
+      title: "My own task",
+      list: w.inbox.id,
+    });
+    expect(w.marfa.byId(mine.id).source).toBe("person");
+    expect(w.marfa.byId(theirs.id).properties["reminder_id"]).toBeUndefined();
+    expect(problem(w, "declined:")).toContain("shared");
+  });
+});
+
+describe("the vendor-change check", () => {
+  it("says Reminders changed only after a scheduled run's read", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox);
+    const built = connectorWith(w.memory)();
+    const ask = (): Promise<boolean> | undefined =>
+      built.changed?.({
+        env: {
+          apple_bridge_key: stubKey,
+          apple_bridge_port: w.bridge.port,
+          apple_reminders_read_only: false,
+          apple_reminders_confirm_accounts: undefined,
+          apple_reminders_confirm_archives: undefined,
+          apple_reminders_confirm_deletes: undefined,
+          apple_reminders_new_list: undefined,
+        },
+        signal: new AbortController().signal,
+        log: { info: () => undefined, warn: () => undefined },
+      });
+    expect(await ask()).toBe(true);
+    await ok(w);
+    expect(await ask()).toBe(false);
+    w.bridge.completeOnPhone(one.id);
+    expect(await ask()).toBe(true);
+    await ok(w);
+    expect(await ask()).toBe(false);
+  });
+});
+
+describe("one run", () => {
+  it("reads the library once before its first carry, and again to upsert and archive", async () => {
+    const one = w.bridge.reminder("Edit me", w.inbox);
+    const two = w.bridge.reminder("Trash me", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const before = w.bridge.libraryReads;
+    w.marfa.edit(reminderRow(w, one.id).id, { title: "Edited" });
+    w.marfa.trash(reminderRow(w, two.id).id);
+    person(w, reminderType, { title: "Made" });
+    await ok(w);
+    expect(w.bridge.libraryReads - before).toBe(2);
+    expect(Object.keys(problems(w))).toEqual([]);
+  });
+
+  it("does not archive a reminder restored earlier in the run", async () => {
+    const one = w.bridge.reminder("Back again", w.inbox);
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("active");
+    expect(w.bridge.reminders.has(one.id)).toBe(true);
+  });
+});

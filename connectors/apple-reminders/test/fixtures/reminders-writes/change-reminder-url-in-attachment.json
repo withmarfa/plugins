@@ -1,0 +1,104 @@
+{
+  "about" : "A URL change on a reminder whose URL is a rich link. The other parts are applied, the URL isn't.",
+  "answer" : {
+    "body" : {
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
+          {
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
+          },
+          {
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
+          }
+        ],
+        "shared" : false,
+        "smartType" : null
+      },
+      "notApplied" : [
+        {
+          "code" : "url_in_attachment",
+          "message" : "The reminder's URL is a rich link, which the bridge reads and doesn't change. Change it in Reminders.",
+          "part" : "url"
+        }
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+          {
+            "copy" : false,
+            "date" : null,
+            "interval" : 0,
+            "location" : null,
+            "type" : "interval",
+            "vehicleEvent" : null
+          }
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "earlyReminders" : [
+
+        ],
+        "etag" : "vrh6glkaD-EAwAIKbSLjr9WhfU-ggHmTo3Rlmsqj5tg",
+        "flagged" : false,
+        "id" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : "Bring the slip",
+        "parent" : null,
+        "position" : 0,
+        "priority" : 1,
+        "repeat" : null,
+        "section" : null,
+        "start" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "tags" : [
+          "someday"
+        ],
+        "title" : "Collect the parcel",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : "https://example.com/rich-link",
+        "urlSource" : "attachment"
+      }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "vEaAjE3prv-FBjGcqfajKfAViDS16Imu2RazWd-bCVE",
+      "request" : "change-1",
+      "set" : {
+        "priority" : 1,
+        "url" : "https://example.com/other"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

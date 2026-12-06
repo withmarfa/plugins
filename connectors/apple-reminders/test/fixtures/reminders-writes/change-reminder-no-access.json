@@ -1,0 +1,23 @@
+{
+  "about" : "A write while the bridge has no full access to Reminders.",
+  "answer" : {
+    "body" : {
+      "error" : "unavailable",
+      "message" : "The bridge needs full access to Reminders to change them. Allow it for Test Bridge in System Settings > Privacy & Security > Reminders.",
+      "reason" : "reminders_access",
+      "retry" : false
+    },
+    "status" : 503
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "title" : "Collect the parcel today"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

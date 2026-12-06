@@ -89,15 +89,21 @@ export class BridgeRejected extends Error {
  */
 export class BridgeOutcomeUnknown extends Error {
   override name = "BridgeOutcomeUnknown";
+  /**
+   * The identifier the app holds for what a create made, where the bridge's
+   * signed `504 outcome_unknown` names one.
+   */
+  readonly id: string | undefined;
 
-  constructor(message?: string, options?: { cause: unknown }) {
+  constructor(message?: string, options?: { cause?: unknown; id?: string }) {
     super(
       brief(
         message ??
           "The Apple bridge did not say whether it made the change, so it may or may not be in the app.",
       ),
-      options,
+      options?.cause === undefined ? undefined : { cause: options.cause },
     );
+    this.id = options?.id;
   }
 }
 

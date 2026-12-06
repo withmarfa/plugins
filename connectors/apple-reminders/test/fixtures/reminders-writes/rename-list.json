@@ -1,0 +1,34 @@
+{
+  "about" : "A list's new name.",
+  "answer" : {
+    "body" : {
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "color" : "#1BADF8",
+        "etag" : "pgadLaq_A7krRu6ta-3FfhQT4VHBHTWK3fBlPSDenCM",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "kind" : "list",
+        "name" : "House",
+        "readOnly" : false,
+        "sections" : [
+
+        ],
+        "shared" : false,
+        "smartType" : null
+      }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+      "name" : "House",
+      "request" : "list-2"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists/B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D/change"
+  }
+}

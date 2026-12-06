@@ -1,0 +1,20 @@
+{
+  "about" : "A delete that names the subtask it takes.",
+  "answer" : {
+    "body" : {
+      "deleted" : true
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "delete-1",
+      "subtasks" : [
+        "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D"
+      ]
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/delete"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "about" : "A section name two sections of the list match.",
+  "answer" : {
+    "body" : {
+      "code" : "section_ambiguous",
+      "error" : "refused",
+      "message" : "More than one section of the list is named \"LATER\". Rename one in Reminders."
+    },
+    "status" : 422
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "section" : "LATER"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

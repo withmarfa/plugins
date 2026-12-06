@@ -1,0 +1,21 @@
+{
+  "about" : "A change to a reminder Reminders doesn't hold.",
+  "answer" : {
+    "body" : {
+      "error" : "not_found",
+      "message" : "Reminders has no such reminder. It may have been deleted."
+    },
+    "status" : 404
+  },
+  "request" : {
+    "body" : {
+      "etag" : "an-etag-read-earlier",
+      "request" : "change-1",
+      "set" : {
+        "title" : "Collect the parcel today"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

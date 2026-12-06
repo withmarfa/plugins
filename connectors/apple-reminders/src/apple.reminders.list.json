@@ -1,0 +1,51 @@
+{
+  "id": "apple.reminders.list",
+  "label": "Apple Reminders List",
+  "description": "A list in Apple Reminders on a Mac, read and written through the Apple bridge. Its reminders join it with in-collection.",
+  "parent": "core.collection",
+  "link_field": "list_id",
+  "fields": {
+    "list_id": {
+      "type": "string",
+      "description": "Reminders' own identifier for the list, an uppercase UUID. A row without one has not been made in Reminders yet."
+    },
+    "color": {
+      "type": "string",
+      "description": "The list's color as #RRGGBB."
+    },
+    "sections": {
+      "type": "array",
+      "items_type": "string",
+      "description": "The names of the list's sections, in the list's order."
+    },
+    "group": {
+      "type": "string",
+      "description": "The name of the group of lists that holds the list."
+    },
+    "group_id": {
+      "type": "string",
+      "description": "Reminders' identifier for that group."
+    },
+    "shared": {
+      "type": "boolean",
+      "description": "Whether the list is shared with other people."
+    },
+    "editable": {
+      "type": "boolean",
+      "description": "Whether Marfa may change the list in Reminders: false for a shared or read-only list."
+    },
+    "uneditable_reason": {
+      "type": "string",
+      "description": "Why editable is false."
+    },
+    "account_id": {
+      "type": "string",
+      "description": "Reminders' identifier for the account the list belongs to."
+    },
+    "account_name": {
+      "type": "string",
+      "description": "The name of that account, such as iCloud."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

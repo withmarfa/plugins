@@ -1,0 +1,24 @@
+{
+  "about" : "Completing an occurrence the reminder no longer has: it was completed elsewhere or moved.",
+  "answer" : {
+    "body" : {
+      "code" : "not_repeating_occurrence",
+      "error" : "refused",
+      "message" : "The reminder is no longer due on the date this completion names, so nothing was completed."
+    },
+    "status" : 422
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "occurrence" : {
+        "date" : "2031-03-13",
+        "time" : "09:30",
+        "timeZone" : "Europe/London"
+      },
+      "request" : "change-1"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

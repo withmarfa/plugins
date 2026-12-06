@@ -35,6 +35,9 @@
       "path": "connectors/raindrop"
     },
     {
+      "path": "connectors/apple-reminders"
+    },
+    {
       "path": "scripts"
     }
   ]
