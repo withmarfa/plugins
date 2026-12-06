@@ -138,7 +138,7 @@ async function send(
 const repeating = { repeat: [{ frequency: 0, interval: 1 }] };
 
 // The state each case starts from, as the bridge's fixture test sets it up.
-const cases: Record<string, (fixture: Fixture) => Promise<void> | void> = {
+const cases: Record<string, (fixture: Fixture) => unknown> = {
   "create-reminder": () => undefined,
   "create-reminder-again": async (fixture) => {
     await send(fixture.request.target, fixture.request.body);
