@@ -242,6 +242,8 @@ export class AppleBridgeStub {
     restore: true,
   };
   writeLimit: string[] | null = null;
+  /** Writes refused as `outside_limit` since the stub started. */
+  refusedOutside = 0;
   /** Reminders per page of the library. */
   pageSize = 500;
   /** Every read answers this `503` while set. */
@@ -728,7 +730,7 @@ export class AppleBridgeStub {
         reminders: this.access ? "fullAccess" : "denied",
       },
       reason: this.unavailable ?? null,
-      writeLimit: { lists: this.writeLimit, refused: 0 },
+      writeLimit: { lists: this.writeLimit, refused: this.refusedOutside },
     };
   }
 
@@ -799,8 +801,10 @@ export class AppleBridgeStub {
     if (list.kind !== "list") throw refused("not_a_list");
     if (list.shared) throw refused("shared_list", "The list is shared.");
     if (list.readOnly === true) throw refused("read_only_list");
-    if (this.writeLimit !== null && !this.writeLimit.includes(list.id))
+    if (this.writeLimit !== null && !this.writeLimit.includes(list.id)) {
+      this.refusedOutside += 1;
       throw refused("outside_limit");
+    }
     return list;
   }
 
