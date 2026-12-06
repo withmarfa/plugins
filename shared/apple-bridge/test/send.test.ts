@@ -224,6 +224,20 @@ describe("a write whose outcome no signed answer gives", () => {
     quiet(error);
   });
 
+  it("carries the identifier a signed 504 outcome_unknown names, and none from another answer", async () => {
+    const id = "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D";
+    for (const [answer, named] of [
+      [signed(504, { error: "outcome_unknown", id }), id],
+      [signed(504, { error: "outcome_unknown" }), undefined],
+      [signed(504, { error: "gateway", id }), undefined],
+    ] as const) {
+      stub.answer = answer;
+      const error = await thrown(client().send(create, body));
+      expect(error).toBeInstanceOf(BridgeOutcomeUnknown);
+      expect((error as BridgeOutcomeUnknown).id).toBe(named);
+    }
+  });
+
   it("throws it when no answer comes in time, where a read throws BridgeUnreachable", async () => {
     stub.answer = { status: 200, body: "{}", hang: true };
     const error = await thrown(client({ timeoutMs: 100 }).send(create, body));

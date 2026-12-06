@@ -202,8 +202,12 @@ export function connectBridge(options: BridgeOptions): Bridge {
       (status < 400 || status >= 500) &&
       status !== 503
     ) {
+      if (status !== 504 || code !== "outcome_unknown")
+        return new BridgeOutcomeUnknown();
+      const id = text(parsed, "id");
       return new BridgeOutcomeUnknown(
-        status === 504 && code === "outcome_unknown" ? message : undefined,
+        message,
+        id === undefined ? undefined : { id },
       );
     }
     if (status === 409 && code === "conflict") {
