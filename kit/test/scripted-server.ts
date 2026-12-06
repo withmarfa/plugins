@@ -430,6 +430,9 @@ export class ScriptedServer {
   settings: Record<string, unknown> = {};
   unreadable = new Set<string>();
   secrets = new Set<string>();
+  /** The settings a sign-in names for its client secret and token, which Marfa
+   *  answers as set with no value, whatever they hold. */
+  withheld = new Set<string>(["google_client_secret", "google_refresh_token"]);
   missing: string[] = [];
   /** Whether a connector host minted the key, which alone reads the settings
    *  door; others get `404`. */
@@ -1599,13 +1602,19 @@ export class ScriptedServer {
       }
       this.settingsReads += 1;
       const names = [
-        ...new Set([...Object.keys(this.settings), ...this.unreadable]),
+        ...new Set([
+          ...Object.keys(this.settings),
+          ...this.unreadable,
+          ...this.withheld,
+        ]),
       ];
       send(200, {
         plugin: this.source,
         settings: names.map((name) => {
           const unreadable = this.unreadable.has(name);
-          const value = unreadable ? null : (this.settings[name] ?? null);
+          const withheld = !unreadable && this.withheld.has(name);
+          const value =
+            unreadable || withheld ? null : (this.settings[name] ?? null);
           return {
             name,
             kind:
@@ -1614,10 +1623,10 @@ export class ScriptedServer {
                 : typeof value === "number"
                   ? "number"
                   : "text",
-            secret: unreadable || this.secrets.has(name),
+            secret: unreadable || withheld || this.secrets.has(name),
             required: false,
             value,
-            set: value !== null,
+            set: withheld || value !== null,
             unreadable,
           };
         }),

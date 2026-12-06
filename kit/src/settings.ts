@@ -122,7 +122,9 @@ export function defaulted<E extends SettingsDeclaration>(
   return values as SettingValues<E>;
 }
 
-// The reason names each setting by label and name, and never a value.
+// A required setting is missing where Marfa lists it in `missing`, or where
+// the answer holds no value and does not say it is set. The reason names each
+// setting by label and name, and never a value.
 export function readSettings<E extends SettingsDeclaration>(
   declared: E,
   held: HeldSettings,
@@ -137,7 +139,11 @@ export function readSettings<E extends SettingsDeclaration>(
     let value: unknown = answered?.value ?? undefined;
     value = withDefault(setting, value);
     if (value === undefined) {
-      if (setting.required === true) missing.add(setting.name);
+      // Marfa answers a sign-in's secrets with no value but as set: a held
+      // setting with no value is not a missing one.
+      if (setting.required === true && answered?.set !== true) {
+        missing.add(setting.name);
+      }
       values[setting.name] = undefined;
       continue;
     }

@@ -332,6 +332,84 @@ describe("the settings Marfa answers", () => {
     });
   });
 
+  it("runs where Marfa holds a sign-in's secrets and answers neither value", () => {
+    const signedIn = [
+      { name: "g_id", label: "Client ID", kind: "text", required: true },
+      {
+        name: "g_secret",
+        label: "Client secret",
+        kind: "text",
+        secret: true,
+        required: true,
+      },
+      { name: "g_token", label: "Token", kind: "text", secret: true },
+    ] as const satisfies SettingsDeclaration;
+    const read = readSettings(signedIn, {
+      plugin: "test",
+      settings: [
+        { name: "g_id", value: "client-id", set: true },
+        { name: "g_secret", value: null, set: true, secret: true },
+        { name: "g_token", value: null, set: true, secret: true },
+      ],
+      missing: [],
+    });
+    expect(read.problem).toBeUndefined();
+    expect(read.values).toEqual({
+      g_id: "client-id",
+      g_secret: undefined,
+      g_token: undefined,
+    });
+  });
+
+  it("refuses where Marfa names the client secret missing, as before", () => {
+    const read = readSettings(
+      [
+        {
+          name: "g_secret",
+          label: "Client secret",
+          kind: "text",
+          secret: true,
+          required: true,
+        },
+      ] as const satisfies SettingsDeclaration,
+      {
+        plugin: "test",
+        settings: [{ name: "g_secret", value: null, set: false, secret: true }],
+        missing: ["g_secret"],
+      },
+    );
+    expect(read.problem).toBe(
+      "the connector cannot run with its settings: a required setting is not set: Client secret (g_secret). Set it with `marfa plugins secret test g_secret`",
+    );
+  });
+
+  it("takes a required setting with no value as missing unless Marfa says it is set, as an older Marfa that sends no `set` does", () => {
+    const required = [
+      { name: "g_a", label: "A", kind: "text", secret: true, required: true },
+      { name: "g_b", label: "B", kind: "text", required: true },
+      { name: "g_c", label: "C", kind: "text", secret: true, required: true },
+    ] as const satisfies SettingsDeclaration;
+    const read = readSettings(required, {
+      plugin: "test",
+      settings: [
+        { name: "g_a", value: null },
+        { name: "g_b", value: null, set: false },
+        { name: "g_c", value: null, set: true },
+      ],
+      missing: [],
+    });
+    expect(read.problem).toContain(
+      "required settings are not set: A (g_a), B (g_b).",
+    );
+    expect(read.problem).not.toContain("g_c");
+    const listed = readSettings(required, {
+      plugin: "test",
+      settings: [{ name: "g_c", value: null, set: true }],
+      missing: ["g_c"],
+    });
+    expect(listed.problem).toContain("C (g_c)");
+  });
+
   it("keeps every secret long enough to redact for the log, and none shorter", () => {
     expect(
       secretsOf(
