@@ -67,6 +67,7 @@ export type SettingKind = "text" | "number" | "boolean" | "choice";
  * A setting as the plugin's manifest declares it. `name` matches
  * `^[a-z][a-z0-9_]*$`, at most 64 characters; `label` is 1 to 100. A secret is
  * `text` with no `default`, and is kept out of every log line and report.
+ * `multiline` is for a `text` setting whose value spans lines, such as a PEM key.
  *
  * `choices` only for `choice`. A required setting fails the start when unset.
  */
@@ -75,6 +76,7 @@ export interface Setting {
   readonly label: string;
   readonly kind: SettingKind;
   readonly secret?: boolean;
+  readonly multiline?: boolean;
   readonly default?: string | number | boolean;
   readonly required?: boolean;
   readonly choices?: readonly string[];

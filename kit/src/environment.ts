@@ -168,6 +168,14 @@ function settingProblems(settings: readonly Setting[]): string[] {
       `a secret setting to be text, where ${wrongKind.map((setting) => setting.name).join(", ")} is not`,
     );
   }
+  const multilineWrongKind = settings.filter(
+    (setting) => setting.multiline === true && setting.kind !== "text",
+  );
+  if (multilineWrongKind.length > 0) {
+    problems.push(
+      `multiline to be on a text setting, where ${multilineWrongKind.map((setting) => setting.name).join(", ")} is not`,
+    );
+  }
   const withDefault = secrets.filter(
     (setting) => setting.default !== undefined,
   );

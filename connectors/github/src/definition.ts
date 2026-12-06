@@ -55,6 +55,7 @@ const githubSettings = [
     label: "GitHub App private key",
     kind: "text",
     secret: true,
+    multiline: true,
   },
   {
     name: "github_webhook_secret",

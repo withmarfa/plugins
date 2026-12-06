@@ -216,6 +216,31 @@ describe("the generated plugin folder of each connector", () => {
     expect(bare.connector.settings).toEqual([]);
   });
 
+  it("writes multiline for a setting that declares it true, and nothing for one that does not", async () => {
+    const place = await repository({
+      lines: [
+        "lines",
+        {
+          extra: `settings: [
+            { name: "lines_key", label: "Key", kind: "text", secret: true, multiline: true },
+            { name: "lines_list", label: "List", kind: "text", multiline: false },
+            { name: "lines_name", label: "Name", kind: "text" },
+          ]`,
+        },
+      ],
+    });
+    const made = await written(place);
+    const { settings } = manifest(
+      made.get("connectors/lines/plugin/plugin.json"),
+    ).connector;
+    expect(
+      manifest(made.get("connectors/lines/plugin/plugin.json"))["marfa"],
+    ).toBe("0.0.133");
+    expect(settings[0]).toMatchObject({ name: "lines_key", multiline: true });
+    expect(settings[1]).not.toHaveProperty("multiline");
+    expect(settings[2]).not.toHaveProperty("multiline");
+  });
+
   it("writes default_mapping.enabled false for a kind that ships off, and nothing for one that ships on", async () => {
     const place = await repository({
       quiet: [
