@@ -1,0 +1,72 @@
+{
+  "name": "apple-reminders",
+  "title": "Apple Reminders",
+  "description": "Reminders and lists from Apple Reminders on a Mac, kept in step both ways through the Apple bridge.",
+  "mark": "simple-icons:apple",
+  "maker": "WithMarfa",
+  "marfa": "0.0.123",
+  "connector": {
+    "source": "apple-reminders",
+    "source_name": "Apple Reminders",
+    "source_mark": "simple-icons:apple",
+    "kinds": [
+      {
+        "name": "reminder",
+        "type": "apple.reminders.reminder",
+        "direction": "both",
+        "tags": true,
+        "favorite": true
+      },
+      { "name": "list", "type": "apple.reminders.list", "direction": "both" }
+    ],
+    "edge_types": ["in-collection", "parent-of"],
+    "settings": [
+      {
+        "name": "apple_bridge_key",
+        "label": "Apple bridge key",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "apple_bridge_port",
+        "label": "Apple bridge port",
+        "kind": "number",
+        "default": 47219,
+        "required": false
+      },
+      {
+        "name": "apple_reminders_confirm_accounts",
+        "label": "Confirm a change of Apple accounts",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_reminders_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_reminders_confirm_deletes",
+        "label": "Confirm a large batch of deletes",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_reminders_read_only",
+        "label": "Keep Reminders read only",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "apple_reminders_new_list",
+        "label": "List for new reminders, by id or exact name",
+        "kind": "text",
+        "required": false
+      }
+    ],
+    "runs": { "on": "host" }
+  }
+}
