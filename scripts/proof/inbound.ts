@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { marfaProgram } from "../release/plugins.ts";
-import { managerKeyAt } from "./host.js";
+import { managerKeyAt, setSettings } from "./host.js";
 import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import { deliverySettled, restorationSettled } from "./inbound-wait.js";
@@ -28,6 +28,8 @@ export async function serveThings(): Promise<{
   url: string;
   things: Map<string, string>;
   asked: string[];
+  /** Moves the revision `/revision` answers, as a change to the things does. */
+  touch: () => void;
   close: () => Promise<void>;
 }> {
   const things = new Map([
@@ -35,6 +37,7 @@ export async function serveThings(): Promise<{
     ["t2", "Second"],
   ]);
   const asked: string[] = [];
+  let revision = 1;
   const server = createServer((req, res) => {
     const path = req.url ?? "";
     asked.push(path);
@@ -42,6 +45,10 @@ export async function serveThings(): Promise<{
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(body));
     };
+    if (path === "/revision") {
+      json(200, { revision });
+      return;
+    }
     if (path === "/things") {
       json(
         200,
@@ -59,6 +66,9 @@ export async function serveThings(): Promise<{
     url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`,
     things,
     asked,
+    touch: () => {
+      revision += 1;
+    },
     close: () =>
       new Promise((done) => {
         server.closeAllConnections();
@@ -427,6 +437,82 @@ export async function proveInbound(
         } finally {
           launched.kill("SIGTERM");
           await exited;
+        }
+      },
+    );
+
+    await check(
+      "inbound: a connector that can ask its vendor's revision reads a change no delivery named within a look, by a scheduled run, and starts no run while the revision stands",
+      async () => {
+        await setSettings(url, "proof-inbound", {
+          ...env,
+          proof_revision: true,
+        });
+        const launched = await launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1s"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: url,
+            MARFA_API_KEY: key.key,
+          },
+          stdio: "ignore",
+        });
+        const exited = launched.exited.then((exit) => exit.code);
+        const reportedAt = async (): Promise<string | undefined> =>
+          (await lastRun(manager, key.id)).reported_at;
+        // Counted in looks, each of which asks the revision once.
+        const looks = async (count: number, what: string): Promise<void> => {
+          vendor.asked.length = 0;
+          await until(
+            () =>
+              Promise.resolve(
+                vendor.asked.filter((path) => path === "/revision").length >=
+                  count,
+              ),
+            what,
+          );
+        };
+        try {
+          const before = await reportedAt();
+          await until(
+            async () => (await reportedAt()) !== before,
+            "the scheduled run",
+          );
+          const scheduled = await reportedAt();
+          await looks(3, "the looks before the vendor changed");
+          if ((await reportedAt()) !== scheduled) {
+            throw new Error("a run started while the revision stood");
+          }
+          vendor.things.set("t4", "Fourth");
+          vendor.touch();
+          vendor.asked.length = 0;
+          const changedAt = Date.now();
+          await until(
+            async () =>
+              (await rowsOf(marfa, "proof.thing", "proof-inbound")).has("t4") &&
+              (await reportedAt()) !== scheduled,
+            "t4 being written",
+          );
+          const took = Date.now() - changedAt;
+          if (!vendor.asked.includes("/things")) {
+            throw new Error(`the run asked for ${vendor.asked.join()}`);
+          }
+          const early = await reportedAt();
+          await looks(3, "the looks after the early run");
+          if (
+            (await reportedAt()) !== early ||
+            vendor.asked.includes("/things")
+          ) {
+            throw new Error(
+              `a run followed the early one; the vendor was asked for ${vendor.asked.join()}`,
+            );
+          }
+          return `t4 was written ${String(took)} ms after the vendor changed, by a run that read /things whole; three looks before it and three after asked the revision and started no run`;
+        } finally {
+          launched.kill("SIGTERM");
+          await exited;
+          await setSettings(url, "proof-inbound", env);
         }
       },
     );

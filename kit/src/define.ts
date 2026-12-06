@@ -519,6 +519,14 @@ export interface PreflightContext<
   readonly holdDeletes: (batch: DeleteBatch) => void;
 }
 
+export interface ChangedContext<E extends SettingsDeclaration> {
+  /** The settings as the last run read them. */
+  readonly env: SettingValues<E>;
+  /** Aborts on a stop, and after the ten seconds an answer may take; hand it to every vendor call. */
+  readonly signal: AbortSignal;
+  readonly log: Pick<Log, "info" | "warn">;
+}
+
 export interface LocalCallback {
   readonly url: string;
   readonly callback: string;
@@ -699,6 +707,26 @@ export interface Connector<
     context: SetupContext<E>,
   ) => Promise<Readonly<Record<string, string>>>;
   run(context: RunContext<E>): Promise<void>;
+  /**
+   * Says whether the vendor changed since the last scheduled run read it; `true` starts the scheduled run now.
+   *
+   * Asked under `--every` at each look between runs that finds nothing waiting
+   * in Marfa. Declaring it is enough for the kit to look between runs. Not
+   * asked after a failed scheduled run until one succeeds.
+   *
+   * A run it started that wrote nothing to Marfa and carried nothing to the
+   * vendor doubles the wait before it may start another, from twice the look
+   * interval up to the run's. Only a run that did either ends the wait; a
+   * `false` leaves it.
+   *
+   * It holds no hold on the registration, so it writes nothing. Keep what it
+   * compares at module level, since a `ConnectorOf` is built again at every run
+   * start, and set it only in a run that read the vendor whole (`context.hints`
+   * is `undefined`).
+   *
+   * A throw, or no answer in ten seconds, is logged once and starts no run.
+   */
+  changed?(context: ChangedContext<E>): Promise<boolean>;
   /**
    * Runs before any outbound callback with two lists, each change as `onChange`
    * sees it: every pending purge (not-due retries, cascade observations,

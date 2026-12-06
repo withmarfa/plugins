@@ -7,6 +7,21 @@ interface Thing {
   title: string;
 }
 
+// The vendor's revision as the last whole read found it. At module level,
+// since the kit builds a definition handed to it as a function at every run.
+let read: number | undefined;
+
+async function revisionOf(
+  vendor: string,
+  signal: AbortSignal,
+): Promise<number> {
+  const response = await fetch(new URL("revision", vendor), { signal });
+  if (!response.ok) {
+    throw new Error(`the stub vendor answered ${String(response.status)}`);
+  }
+  return ((await response.json()) as { revision: number }).revision;
+}
+
 export const connector = defineConnector({
   name: "proof-inbound",
   description: "Things from the proof's stub vendor, and its webhooks.",
@@ -42,6 +57,7 @@ export const connector = defineConnector({
       kind: "text",
     },
     { name: "proof_setup_fails", label: "Proof setup fails", kind: "text" },
+    { name: "proof_revision", label: "Proof revision", kind: "boolean" },
   ],
   // Hands the proof the address it made, which the kit keeps out of the
   // log, so the proof can post to it.
@@ -68,6 +84,11 @@ export const connector = defineConnector({
       }
       return response.json();
     };
+    // Before the things, so a change made while they are read is seen at the
+    // next look.
+    if (hints === undefined && env.proof_revision === true) {
+      read = await revisionOf(env.proof_vendor_url, signal);
+    }
     const things =
       hints === undefined
         ? ((await fetched("things")) as Thing[])
@@ -84,6 +105,10 @@ export const connector = defineConnector({
         properties: { title: thing.title },
       })),
     );
+  },
+  async changed({ env, signal }) {
+    if (env.proof_revision !== true) return false;
+    return (await revisionOf(env.proof_vendor_url, signal)) !== read;
   },
   inbound: {
     verify: (delivery, env) =>
