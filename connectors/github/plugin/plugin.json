@@ -4,7 +4,7 @@
   "description": "Repositories, issues, discussions, comments, pull requests, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
   "mark": "simple-icons:github",
   "maker": "WithMarfa",
-  "marfa": "0.0.123",
+  "marfa": "0.0.133",
   "connector": {
     "source": "github",
     "source_name": "GitHub",
