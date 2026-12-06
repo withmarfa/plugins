@@ -232,6 +232,14 @@ class Refusal extends Error {
 const refused = (code: string, message = `Refused: ${code}.`): Refusal =>
   new Refusal(422, { code, error: "refused", message });
 
+const outcomeUnknown = (id?: string): Refusal =>
+  new Refusal(504, {
+    error: "outcome_unknown",
+    ...(id !== undefined && { id }),
+    message:
+      "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show it after the save. Read the reminders again before sending it again.",
+  });
+
 const notFound = (): Refusal =>
   new Refusal(404, {
     error: "not_found",
@@ -288,9 +296,23 @@ export class AppleBridgeStub {
   unavailable: string | undefined;
   /** Signs answers with another key, as a program that took the port would. */
   impostor = false;
-  /** The parts a write's read-back finds unchanged, as when Reminders drops them. */
+  /** The parts every save of which returns an error, so they aren't written. */
   readonly dropped = new Set<string>();
-  /** The parts the save through ReminderKit refuses inside the process, by refusal code, after the basic fields landed. */
+  /**
+   * The parts a save returns for and the read-back doesn't show: a change's or a
+   * create's field, `name` for a list's rename, `restore`, or `create` for a
+   * new reminder or list, which is held in `hidden`.
+   */
+  readonly unshown = new Set<string>();
+  /** Made, and not yet shown by a read of the library. */
+  readonly hidden = new Set<string>();
+  /** The identifier the next new reminder or list holds after its save, instead of the one first recorded. */
+  savedIdentifier: string | undefined;
+  /**
+   * The parts the save through ReminderKit refuses inside the process, by
+   * refusal code. With no basic field saved before it, a change is answered
+   * with the refusal itself.
+   */
   readonly refusedInProcess = new Map<string, string>();
   /** The next write whose target matches is applied, and its answer is lost. */
   loseNext: RegExp | undefined;
@@ -616,12 +638,15 @@ export class AppleBridgeStub {
 
   private library(): Json[] {
     const reminders = [...this.reminders.values()]
+      .filter((one) => !this.hidden.has(one.id))
       .sort((a, b) => (a.id < b.id ? -1 : 1))
       .map((one) => this.served(one));
     const head = {
       accounts: this.accounts,
       defaultList: this.access ? this.defaultList : null,
-      lists: [...this.lists.values()].map((one) => this.servedList(one)),
+      lists: [...this.lists.values()]
+        .filter((one) => !this.hidden.has(one.id))
+        .map((one) => this.servedList(one)),
       revision: this.revision(),
       timeZone: this.timeZone,
     };
@@ -678,11 +703,9 @@ export class AppleBridgeStub {
       answer = this.route(method, target, parsed);
       if (method === "POST" && this.loseNext?.test(target) === true) {
         this.loseNext = undefined;
-        status = 504;
-        answer = {
-          error: "outcome_unknown",
-          message: "The write didn't finish in time.",
-        };
+        const lost = outcomeUnknown();
+        status = lost.status;
+        answer = lost.body;
       }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
@@ -771,7 +794,11 @@ export class AppleBridgeStub {
         reminders: this.access ? "fullAccess" : "denied",
       },
       reason: this.unavailable ?? null,
-      writeLimit: { lists: this.writeLimit, refused: this.refusedOutside },
+      writeLimit: {
+        lists: this.writeLimit,
+        readable: true,
+        refused: this.refusedOutside,
+      },
     };
   }
 
@@ -934,11 +961,14 @@ export class AppleBridgeStub {
       notApplied.push({ code: refusal, message: `Refused: ${refusal}.`, part });
       return;
     }
-    if (this.dropped.has(part)) {
+    const unshown = this.unshown.has(part);
+    if (unshown || this.dropped.has(part)) {
       if (before !== JSON.stringify(value))
         notApplied.push({
-          code: "not_changed",
-          message: `Reminders didn't keep the change to ${part}.`,
+          code: unshown ? "outcome_unknown" : "not_changed",
+          message: unshown
+            ? `Reminders saved the change to ${part} and didn't show it in time.`
+            : `Reminders refused to save the change to ${part}.`,
           part,
         });
       return;
@@ -1008,7 +1038,9 @@ export class AppleBridgeStub {
       !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(input["url"])
     )
       throw refused("invalid_url");
-    const id = uuid();
+    const saved = this.savedIdentifier;
+    this.savedIdentifier = undefined;
+    const id = saved ?? uuid();
     this.journal.set(request, id);
     const at = this.now();
     const reminder: StubReminder = {
@@ -1033,6 +1065,12 @@ export class AppleBridgeStub {
       alarms: alarmAt(due),
     };
     this.reminders.set(id, reminder);
+    // The bridge answers before its save through ReminderKit, so a retry finishes those parts.
+    if (saved !== undefined) throw outcomeUnknown(id);
+    if (this.unshown.delete("create")) {
+      this.hidden.add(id);
+      throw outcomeUnknown(id);
+    }
     const notApplied: Json[] = [];
     this.rich(reminder, input, notApplied, true);
     return { id, made: "new", notApplied, ...this.answerFor(reminder) };
@@ -1165,6 +1203,15 @@ export class AppleBridgeStub {
       )
         throw refused("not_repeating_occurrence");
     }
+    const richParts = [
+      ...["flagged", "parent", "section"].filter((one) => one in set),
+      ...(add.length > 0 || remove.length > 0 ? ["tags"] : []),
+    ];
+    if (Object.keys(set).every((one) => richParts.includes(one)))
+      for (const part of richParts) {
+        const code = this.refusedInProcess.get(part);
+        if (code !== undefined) throw this.refusal(code, reminder);
+      }
     const notApplied: Json[] = [];
     const before = JSON.stringify(this.served(reminder));
     for (const part of [
@@ -1228,6 +1275,25 @@ export class AppleBridgeStub {
     return { notApplied, ...this.answerFor(reminder) };
   }
 
+  private refusal(code: string, reminder: StubReminder): Refusal {
+    if (code === "conflict")
+      return new Refusal(409, {
+        error: "conflict",
+        message:
+          "The reminder moved to another list in Reminders after it was last read. Nothing was written.",
+        ...this.answerFor(reminder),
+      });
+    if (code === "not_found") return notFound();
+    if (code === "sharing_unknown")
+      return new Refusal(503, {
+        error: "unavailable",
+        message: "The bridge can't check whether the list is shared.",
+        reason: "sharing_unknown",
+        retry: false,
+      });
+    return refused(code);
+  }
+
   private delete(id: string, input: Json): Json {
     const reminder = this.reminders.get(id);
     if (reminder === undefined) {
@@ -1264,6 +1330,7 @@ export class AppleBridgeStub {
         "capability_off",
         "The bridge stopped restoring reminders on this Mac.",
       );
+    if (this.unshown.has("restore")) throw outcomeUnknown();
     this.deleted.delete(id);
     const restored = { ...gone, list: list.id, changedAt: this.now() };
     if (
@@ -1294,9 +1361,19 @@ export class AppleBridgeStub {
           this.accounts[0]?.id);
     if (!this.accounts.some((one) => one.id === account && one.active))
       throw refused("account_not_found");
-    const list = this.list(input["name"], { account: account ?? "" });
+    const saved = this.savedIdentifier;
+    this.savedIdentifier = undefined;
+    const list = this.list(input["name"], {
+      account: account ?? "",
+      ...(saved !== undefined && { id: saved }),
+    });
     this.journal.set(request, list.id);
     if (this.writeLimit !== null) this.writeLimit.push(list.id);
+    if (saved !== undefined) throw outcomeUnknown(list.id);
+    if (this.unshown.delete("create")) {
+      this.hidden.add(list.id);
+      throw outcomeUnknown(list.id);
+    }
     return { id: list.id, list: this.servedList(list), made: "new" };
   }
 
@@ -1314,6 +1391,7 @@ export class AppleBridgeStub {
       });
     if (typeof input["name"] !== "string" || input["name"] === "")
       throw refused("invalid_request");
+    if (this.unshown.has("name")) throw outcomeUnknown();
     list.name = input["name"];
     return { list: this.servedList(list) };
   }

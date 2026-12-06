@@ -3,7 +3,7 @@
   "answer" : {
     "body" : {
       "error" : "outcome_unknown",
-      "message" : "The write didn't finish in time. It may still be applied. Read the reminders again before sending it again."
+      "message" : "The bridge can't tell whether the write was applied: it didn't finish in time, or Reminders didn't show it after the save. Read the reminders again before sending it again."
     },
     "status" : 504
   },

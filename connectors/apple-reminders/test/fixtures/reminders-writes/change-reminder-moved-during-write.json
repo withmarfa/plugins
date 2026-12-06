@@ -1,7 +1,8 @@
 {
-  "about" : "A change whose tags didn't show in the read-back, saved twice. The other parts were applied.",
+  "about" : "A change to a reminder moved to another list in Reminders between the database read and the save.",
   "answer" : {
     "body" : {
+      "error" : "conflict",
       "list" : {
         "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
         "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
@@ -26,13 +27,7 @@
         "shared" : false,
         "smartType" : null
       },
-      "notApplied" : [
-        {
-          "code" : "not_changed",
-          "message" : "Reminders didn't keep the change to the tags. Nothing else in the change was lost.",
-          "part" : "tags"
-        }
-      ],
+      "message" : "The reminder moved to another list in Reminders after it was last read. Nothing was written.",
       "reminder" : {
         "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
         "alarms" : [
@@ -60,14 +55,14 @@
         "earlyReminders" : [
 
         ],
-        "etag" : "l8i3HdJEeKspuI8cb5SlSCA3k7PlpOfHrzA_XtZuQ7I",
+        "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
         "flagged" : false,
         "id" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
         "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
         "notes" : "Bring the slip",
         "parent" : null,
         "position" : 0,
-        "priority" : 1,
+        "priority" : 5,
         "repeat" : null,
         "section" : null,
         "start" : {
@@ -87,15 +82,12 @@
         "urlSource" : null
       }
     },
-    "status" : 200
+    "status" : 409
   },
   "request" : {
     "body" : {
       "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
       "request" : "change-1",
-      "set" : {
-        "priority" : 1
-      },
       "tags" : {
         "add" : [
           "errand"

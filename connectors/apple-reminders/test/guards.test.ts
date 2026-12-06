@@ -99,7 +99,7 @@ describe("a change that half lands", () => {
     const one = w.bridge.reminder("Plan", w.inbox);
     await ok(w);
     const row = reminderRow(w, one.id);
-    w.bridge.dropped.add("priority");
+    w.bridge.unshown.add("priority");
     w.marfa.edit(row.id, { title: "Plan it", priority: "high" });
     await ok(w);
     expect(w.bridge.reminders.get(one.id)).toMatchObject({
@@ -107,7 +107,7 @@ describe("a change that half lands", () => {
       priority: 0,
     });
     expect(problem(w, "")).toContain("priority");
-    w.bridge.dropped.clear();
+    w.bridge.unshown.clear();
     await ok(w);
     const changes = writes(w, /\/change$/);
     expect(changes).toHaveLength(2);

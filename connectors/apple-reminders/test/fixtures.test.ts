@@ -168,9 +168,28 @@ const cases: Record<string, (fixture: Fixture) => unknown> = {
     parcel();
     stub.access = false;
   },
-  "change-reminder-part-not-applied": () => {
+  "change-reminder-part-not-saved": () => {
     parcel();
     stub.dropped.add("tags");
+  },
+  "change-reminder-part-not-shown": () => {
+    parcel();
+    stub.unshown.add("tags");
+  },
+  "change-reminder-moved-during-write": () => {
+    parcel();
+    stub.refusedInProcess.set("tags", "conflict");
+  },
+  "create-reminder-identifier-changed": () => {
+    stub.savedIdentifier = childId;
+  },
+  "rename-list-not-shown": () => {
+    stub.unshown.add("name");
+  },
+  "restore-reminder-not-shown": () => {
+    stub.reminder("Collect the parcel", list(errands), { id: parcelId });
+    stub.deleteOnPhone(parcelId);
+    stub.unshown.add("restore");
   },
   "change-reminder-capability-off": () => {
     parcel();
@@ -241,6 +260,11 @@ function read(body: Json, made: boolean): unknown {
   const list = body["list"] as Json | null | undefined;
   const sections = (list?.["sections"] ?? []) as Json[];
   return {
+    // What an unknown outcome says, and the identifier a create's holds.
+    unknown:
+      body["error"] === "outcome_unknown"
+        ? [body["id"] ?? null, body["message"]]
+        : null,
     code: body["code"] ?? null,
     error: body["error"] ?? null,
     reason: body["reason"] ?? null,
