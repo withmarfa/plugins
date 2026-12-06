@@ -214,6 +214,45 @@ describe("a trash and a restore", () => {
     expect(problem(w, "declined:")).toContain("still in Reminders");
   });
 
+  it("declines a purge of a reminder brought back on the phone after the delete of its lost create got no answer", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Back" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Back",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.deleted.has(made.id)).toBe(true);
+    w.bridge.restoreOnPhone(made.id);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(true);
+    expect(writes(w, /\/delete$/)).toHaveLength(1);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
+  it("deletes what a lost create made when the row is purged before the next run", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Purged soon" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Purged soon",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.marfa.purgeById(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(false);
+    expect(problem(w, "declined:")).toBe("");
+  });
+
   it("settles a purge after its trash, the reminder already in Recently Deleted", async () => {
     const one = w.bridge.reminder("Gone", w.inbox);
     w.bridge.reminder("Other", w.inbox);

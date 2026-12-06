@@ -256,6 +256,13 @@ function decline(item: Item, reason: string): Declined {
   );
 }
 
+function stillInReminders(item: Item): Declined {
+  return decline(
+    item,
+    "it is still in Reminders, so it stays there. Delete it in Reminders if you no longer want it.",
+  );
+}
+
 function checkList(item: Item, list: List | undefined): void {
   if (list === undefined)
     throw decline(item, "Reminders no longer lists the list it is in.");
@@ -369,7 +376,7 @@ async function carried(
   if (held !== undefined) {
     if (held.acknowledged) return undefined;
     return deleting
-      ? overtaken(held, context, session, sending)
+      ? overtaken(held, kind, context, session, sending)
       : (await settle(held, context, session, sending)).entry;
   }
   const link = linkOf(item);
@@ -861,11 +868,7 @@ async function deleteReminder(
   // The kit doesn't say whether the trash reached Reminders, and a run that
   // fails keeps no state, so a live reminder may be one brought back on the
   // phone, which a purge must not delete.
-  if (change.kind === "purged")
-    throw decline(
-      item,
-      "it is still in Reminders, so it stays there. Delete it in Reminders if you no longer want it.",
-    );
+  if (change.kind === "purged") throw stillInReminders(item);
   checkRow(item, session.list(current.list), writing);
   const subtasks = session.subtasksOf(link);
   const body = {
@@ -957,6 +960,7 @@ async function deleteList(
 // sent again, which the bridge answers with what it made, and that is deleted.
 async function overtaken(
   held: OutboundIntent,
+  kind: Change["kind"],
   context: WriteContext,
   session: Session,
   sending: Sending,
@@ -967,6 +971,15 @@ async function overtaken(
   let undoing: Undoing | undefined;
   let token = held.token;
   if (kept.op === "delete") {
+    // An earlier run may have sent this delete and lost its answer, so a live
+    // reminder may be one brought back on the phone, as in `deleteReminder`.
+    await session.library();
+    if (
+      kind === "purged" &&
+      kept.kind === "reminder" &&
+      session.reminder(kept.id) !== undefined
+    )
+      throw stillInReminders(item);
     undoing = kept;
   } else {
     sending(kept.body);
