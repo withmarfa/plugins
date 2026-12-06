@@ -25,6 +25,7 @@
         "label": "Feeds",
         "kind": "text",
         "secret": true,
+        "multiline": true,
         "required": true
       },
       {

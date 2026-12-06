@@ -120,6 +120,7 @@ function manifestOf(connector: Connector): Record<string, unknown> {
         label: setting.label,
         kind: setting.kind,
         ...(setting.secret === true ? { secret: true } : {}),
+        ...(setting.multiline === true ? { multiline: true } : {}),
         ...(setting.default === undefined ? {} : { default: setting.default }),
         required: setting.required === true,
         ...(setting.choices === undefined

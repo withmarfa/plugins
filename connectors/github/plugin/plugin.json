@@ -65,6 +65,7 @@
         "label": "GitHub App private key",
         "kind": "text",
         "secret": true,
+        "multiline": true,
         "required": false
       },
       {

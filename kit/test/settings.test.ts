@@ -103,6 +103,36 @@ describe("the settings a connector declares", () => {
     ).toMatch(/to be text, where flag is not.*no default, where flag has one/);
   });
 
+  it("takes multiline on a text setting, secret or not, and refuses it on any other kind", () => {
+    expect(
+      refusal([
+        {
+          name: "key",
+          label: "Key",
+          kind: "text",
+          secret: true,
+          multiline: true,
+        },
+        { name: "list", label: "List", kind: "text", multiline: true },
+      ]),
+    ).toBeUndefined();
+    expect(
+      refusal([
+        { name: "pin", label: "Pin", kind: "number", multiline: true },
+        { name: "flag", label: "Flag", kind: "boolean", multiline: true },
+        {
+          name: "mode",
+          label: "Mode",
+          kind: "choice",
+          choices: ["a"],
+          multiline: true,
+        },
+      ]),
+    ).toMatch(
+      /multiline to be on a text setting, where pin, flag, mode is not/,
+    );
+  });
+
   it("refuses a name that is not lowercase snake case, one longer than 64 characters and one given twice", () => {
     for (const name of ["Upper", "1st", "has-dash", "has space", "", "é"]) {
       expect(refusal([{ name, label: "L", kind: "text" }])).toMatch(

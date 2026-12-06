@@ -123,6 +123,7 @@ export function connector() {
         kind: "text",
         // A secret, since a private feed's address carries its token.
         secret: true,
+        multiline: true,
         required: true,
       },
       { name: "rss_private_hosts", label: "Private hosts", kind: "text" },
