@@ -488,6 +488,26 @@ describe("a create sent again after its answer was lost", () => {
     expect(w.bridge.reminders.size).toBe(1);
   });
 
+  it("sends again a basic field the first answer couldn't show, never taking it off the row", async () => {
+    await ok(w);
+    w.bridge.droppedOnCreate.add("due");
+    const row = person(w, reminderType, {
+      title: "First",
+      due_at: "2031-06-02",
+      precision: "day",
+    });
+    await w.once();
+    const made = firstMade();
+    expect(w.bridge.reminders.get(made)?.due).toBeNull();
+    await ok(w);
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(row.id).properties["due_at"]).toBe("2031-06-02");
+    expect(w.bridge.reminders.get(made)?.due?.date).toBe("2031-06-02");
+    expect(w.bridge.reminders.size).toBe(1);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
   it("takes a list renamed on the phone in between", async () => {
     await ok(w);
     w.bridge.loseNext = listCreates;

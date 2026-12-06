@@ -415,6 +415,8 @@ interface Making {
   readonly body: Record<string, JsonValue>;
   // What the bridge says Reminders holds for it, while it isn't finished.
   readonly id?: string;
+  // Basic fields its first answer couldn't show, which a retry never agrees as sent.
+  readonly unshown?: readonly string[];
 }
 
 interface Undoing {
@@ -478,7 +480,9 @@ export async function unclaimed(
 function keptOf(value: JsonValue): Kept | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return undefined;
-  const { op, kind, body, id } = value as Readonly<Record<string, JsonValue>>;
+  const { op, kind, body, id, unshown } = value as Readonly<
+    Record<string, JsonValue>
+  >;
   if (kind !== "reminder" && kind !== "list") return undefined;
   if (
     op === "create" &&
@@ -492,6 +496,9 @@ function keptOf(value: JsonValue): Kept | undefined {
       kind,
       body: body as Record<string, JsonValue>,
       ...(typeof id === "string" && { id }),
+      ...(Array.isArray(unshown) && {
+        unshown: unshown.filter((one) => typeof one === "string"),
+      }),
     };
   if (op === "delete" && typeof id === "string") return { op, kind, id };
   return undefined;
@@ -538,10 +545,11 @@ async function settle(
   sending(kept.body);
   // Kept before the link, so no run reads the library into the row, or
   // archives it, while the create is unfinished.
-  const link = async (id: string): Promise<void> => {
-    if (kept.id !== id)
+  const link = async (id: string, unshown?: string[]): Promise<void> => {
+    const parts = [...new Set([...(kept.unshown ?? []), ...(unshown ?? [])])];
+    if (kept.id !== id || parts.length !== (kept.unshown ?? []).length)
       await context.outbound.advance(item.id, held.token, {
-        request: { ...kept, id },
+        request: { ...kept, id, ...(parts.length > 0 && { unshown: parts }) },
         baseline: null,
       });
     await context.setLink(item, id);
@@ -568,27 +576,96 @@ async function settle(
   }
   const missed = missedParts(item, answer, context, true);
   if (missed.length > 0) {
-    await link(answer.id);
+    await link(
+      answer.id,
+      missed.map((one) => one.part),
+    );
     throw new Unreachable(
       `Reminders doesn't show ${named(item)} with its ${missed.map((one) => one.part).join(", ")} yet, so the next run asks again`,
     );
   }
   await context.setLink(item, answer.id);
+  const finished =
+    answer.made === "already"
+      ? await resendUnshown(item, answer, kept, session, context, sending)
+      : answer;
   const entry = await entryOf(
-    answer.made === "already" ? asSent(answer, kept.body) : answer,
+    answer.made === "already"
+      ? asSent(finished, kept.body, kept.unshown ?? [])
+      : finished,
     session,
   );
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, held: true };
 }
 
+// A retry finds the reminder made, but finishes only the parts ReminderKit
+// writes: a basic field the first answer couldn't show, and Reminders doesn't
+// hold as sent, goes again as a change, so neither side is left without it.
+async function resendUnshown(
+  item: Item,
+  answer: Answer,
+  kept: Making,
+  session: Session,
+  context: WriteContext,
+  sending: Sending,
+): Promise<Answer> {
+  const reminder = answer.reminder;
+  if (reminder === null || answer.id === undefined) return answer;
+  const held = reminder as unknown as Readonly<Record<string, unknown>>;
+  const set: Record<string, JsonValue> = {};
+  for (const part of kept.unshown ?? []) {
+    if (!(part in kept.body)) continue;
+    const value = kept.body[part] ?? null;
+    if (
+      JSON.stringify(canonical(held[part] ?? null)) !==
+      JSON.stringify(canonical(value))
+    )
+      set[part] = value;
+  }
+  if (Object.keys(set).length === 0) return answer;
+  const body: Record<string, JsonValue> = {
+    request: uuidFor(item.id, "resend", answer.id, JSON.stringify(set)),
+    etag: reminder.etag,
+    set,
+  };
+  sending(body);
+  const changed = answerOf(
+    await session.bridge.send(
+      `/v1/reminders/reminders/${answer.id}/change`,
+      body,
+    ),
+  );
+  session.took(changed);
+  const missed = missedParts(item, changed, context);
+  if (missed.length > 0)
+    throw new Unreachable(
+      `Reminders doesn't show the ${missed.map((one) => one.part).join(", ")} of ${named(item)} yet, so the next run sends it again`,
+    );
+  return { ...answer, reminder: changed.reminder ?? reminder };
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([, one]) => one !== null && one !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([key, one]) => [key, canonical(one)]),
+    );
+  return value;
+}
+
 // A create an earlier try made, with the fields the save writes itself as
 // they were sent: what the phone changed since then reads in as Reminders'
-// change, for the kit's conflict rule. The parts it writes through ReminderKit
-// stay as answered, so one Reminders didn't take is never agreed.
+// change, for the kit's conflict rule. The parts it writes through ReminderKit,
+// and a basic field an earlier answer couldn't show, stay as answered, so one
+// Reminders didn't take is never agreed and the row's value is sent again.
 function asSent(
   answer: Answer,
   body: Readonly<Record<string, JsonValue>>,
+  unshown: readonly string[],
 ): Answer {
   const text = (key: string): string | null => {
     const value = body[key];
@@ -596,27 +673,37 @@ function asSent(
   };
   const due = body["due"];
   const priority = body["priority"];
+  const sent = (part: string): boolean => !unshown.includes(part);
+  const reminder = answer.reminder;
+  const list = answer.list;
   return {
     ...answer,
     reminder:
-      answer.reminder === null
+      reminder === null
         ? null
         : {
-            ...answer.reminder,
-            title: text("title"),
-            notes: text("notes"),
-            due:
-              typeof due === "object" && due !== null && !Array.isArray(due)
+            ...reminder,
+            title: sent("title") ? text("title") : reminder.title,
+            notes: sent("notes") ? text("notes") : reminder.notes,
+            due: !sent("due")
+              ? reminder.due
+              : typeof due === "object" && due !== null && !Array.isArray(due)
                 ? (due as unknown as Due)
                 : null,
-            priority: typeof priority === "number" ? priority : 0,
-            url: text("url"),
-            completed: body["completed"] === true,
+            priority: !sent("priority")
+              ? reminder.priority
+              : typeof priority === "number"
+                ? priority
+                : 0,
+            url: sent("url") ? text("url") : reminder.url,
+            completed: sent("completed")
+              ? body["completed"] === true
+              : reminder.completed,
           },
     list:
-      answer.list === null || answer.reminder !== null
-        ? answer.list
-        : { ...answer.list, name: text("name") },
+      list === null || reminder !== null
+        ? list
+        : { ...list, name: sent("name") ? text("name") : list.name },
   };
 }
 

@@ -316,6 +316,10 @@ export class AppleBridgeStub {
   readonly refusedInProcess = new Map<string, string>();
   /** The next write whose target matches is applied, and its answer is lost. */
   loseNext: RegExp | undefined;
+  /** Basic fields the next new reminder's save doesn't keep, each answered `outcome_unknown`. */
+  readonly droppedOnCreate = new Set<
+    "title" | "notes" | "due" | "priority" | "url"
+  >();
   /** The next page asked for answers `409 snapshot_expired`. */
   expireNextPage = false;
   /** Called with each write's target before the bridge acts on it, as the phone may change a reminder then. */
@@ -1072,6 +1076,20 @@ export class AppleBridgeStub {
       throw outcomeUnknown(id);
     }
     const notApplied: Json[] = [];
+    for (const part of this.droppedOnCreate) {
+      if (part === "priority") reminder.priority = 0;
+      else if (part === "due") {
+        reminder.due = null;
+        reminder.start = null;
+        reminder.alarms = [];
+      } else if (part !== "title") reminder[part] = null;
+      notApplied.push({
+        part,
+        code: "outcome_unknown",
+        message: `Reminders doesn't show the ${part} yet.`,
+      });
+    }
+    this.droppedOnCreate.clear();
     this.rich(reminder, input, notApplied, true);
     return { id, made: "new", notApplied, ...this.answerFor(reminder) };
   }
