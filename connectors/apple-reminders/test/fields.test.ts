@@ -282,6 +282,29 @@ describe("a reminder made in Marfa", () => {
     ]);
   });
 
+  it("is made in the section and time zone a person gave it", async () => {
+    const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
+    await ok(w);
+    const row = person(w, reminderType, {
+      title: "Sorted",
+      section: "Soon",
+      due_at: "2031-04-01T15:00:00.000Z",
+      precision: "time",
+      due_timezone: "Asia/Tokyo",
+    });
+    w.marfa.drawEdge(row.id, listRow(w, errands.id).id, "in-collection");
+    await ok(w);
+    const made = w.bridge.reminders.get(
+      String(w.marfa.byId(row.id).properties["reminder_id"]),
+    );
+    expect(made?.section).toBe(errands.sections[0]?.id);
+    expect(made?.due).toEqual({
+      date: "2031-04-02",
+      time: "00:00",
+      timeZone: "Asia/Tokyo",
+    });
+  });
+
   it("goes to the default list with no list, or the list apple_reminders_new_list names", async () => {
     const work = w.bridge.list("Work");
     await ok(w);

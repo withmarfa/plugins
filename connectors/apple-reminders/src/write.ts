@@ -76,7 +76,7 @@ function linkOf(item: Item): string | undefined {
   return textOf(item, isList(item) ? "list_id" : "reminder_id");
 }
 
-/** Whether the row is the connector's own, so its own fields can be read. */
+/** Whether the row is under the connector's source, so the values it derived there (`editable`, `list_id`) are its own; an owner's item holds none. */
 function own(item: Item, writing: Writing): boolean {
   return item.source === writing.source;
 }
@@ -546,7 +546,6 @@ function newListFor(
 
 function reminderBody(
   change: Change,
-  writing: Writing,
   library: Library,
   list: string | undefined,
   parent: string | null,
@@ -554,19 +553,18 @@ function reminderBody(
 ): Record<string, JsonValue> {
   const { item } = change;
   const p = item.properties;
-  const mine = own(item, writing);
   const tags = sendableTags(change.tags?.added);
   checkTags(item, tags);
   const due = dueOfFields(
     p["due_at"],
     p["precision"],
-    mine ? p["due_timezone"] : undefined,
+    p["due_timezone"],
     undefined,
     library.timeZone,
   );
   const status = p["status"];
   const priority = priorityNumber(p["priority"]);
-  const section = mine ? textOf(item, "section") : undefined;
+  const section = textOf(item, "section");
   const body: Record<string, JsonValue> = {
     request,
     title: typeof p["title"] === "string" ? p["title"] : "",
@@ -615,7 +613,6 @@ async function createReminder(
   ];
   const body = reminderBody(
     change,
-    writing,
     library,
     list,
     parentReminder === undefined ? null : parentReminder.id,
@@ -657,11 +654,9 @@ function setOf(
   current: Reminder,
   library: Library,
   context: WriteContext,
-  writing: Writing,
 ): Record<string, JsonValue> {
   const { item, changed } = change;
   const p = item.properties;
-  const mine = own(item, writing);
   const set: Record<string, JsonValue> = {};
   if (changed.has("title")) {
     const title = typeof p["title"] === "string" ? p["title"] : "";
@@ -682,7 +677,7 @@ function setOf(
     const due = dueOfFields(
       p["due_at"],
       p["precision"],
-      mine ? p["due_timezone"] : undefined,
+      p["due_timezone"],
       current.due,
       library.timeZone,
     );
@@ -706,7 +701,7 @@ function setOf(
       set["url"] = url;
     }
   }
-  if (mine && changed.has("section")) {
+  if (changed.has("section")) {
     const name = textOf(item, "section") ?? null;
     const list = library.lists.find((one) => one.id === current.list);
     const held =
@@ -745,7 +740,7 @@ async function changeReminder(
   )
     return undefined;
   checkRow(item, session.list(current.list), writing);
-  const set = setOf(change, current, library, context, writing);
+  const set = setOf(change, current, library, context);
 
   let occurrence: Due | undefined;
   let repeating = false;
