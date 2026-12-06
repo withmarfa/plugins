@@ -574,15 +574,50 @@ async function settle(
     );
   }
   await context.setLink(item, answer.id);
-  // Agreed as sent, not as answered: what the phone changed since the earlier
-  // try then reads in as Reminders' change, for the kit's conflict rule.
-  if (answer.made === "already") {
-    await context.outbound.acknowledge(item.id, held.token);
-    return { entry: undefined, held: true };
-  }
-  const entry = await entryOf(answer, session);
+  const entry = await entryOf(
+    answer.made === "already" ? asSent(answer, kept.body) : answer,
+    session,
+  );
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, held: true };
+}
+
+// A create an earlier try made, with the fields the save writes itself as
+// they were sent: what the phone changed since then reads in as Reminders'
+// change, for the kit's conflict rule. The parts it writes through ReminderKit
+// stay as answered, so one Reminders didn't take is never agreed.
+function asSent(
+  answer: Answer,
+  body: Readonly<Record<string, JsonValue>>,
+): Answer {
+  const text = (key: string): string | null => {
+    const value = body[key];
+    return typeof value === "string" ? value : null;
+  };
+  const due = body["due"];
+  const priority = body["priority"];
+  return {
+    ...answer,
+    reminder:
+      answer.reminder === null
+        ? null
+        : {
+            ...answer.reminder,
+            title: text("title"),
+            notes: text("notes"),
+            due:
+              typeof due === "object" && due !== null && !Array.isArray(due)
+                ? (due as unknown as Due)
+                : null,
+            priority: typeof priority === "number" ? priority : 0,
+            url: text("url"),
+            completed: body["completed"] === true,
+          },
+    list:
+      answer.list === null || answer.reminder !== null
+        ? answer.list
+        : { ...answer.list, name: text("name") },
+  };
 }
 
 // A row whose create is unfinished may name no reminder or list, or one

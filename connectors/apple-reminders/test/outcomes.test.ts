@@ -488,6 +488,47 @@ describe("a create sent again after its answer was lost", () => {
     expect(w.bridge.reminders.size).toBe(1);
   });
 
+  it("takes a list renamed on the phone in between", async () => {
+    await ok(w);
+    w.bridge.loseNext = listCreates;
+    const row = person(w, listType, { title: "First" });
+    await ok(w);
+    const made = [...w.bridge.lists.values()].find(
+      (one) => one.name === "First",
+    );
+    if (made === undefined) throw new Error("no list made");
+    made.name = "Phone";
+    await ok(w);
+    await ok(w);
+    await ok(w);
+    expect(linkOf(row.id, "list_id")).toBe(made.id);
+    expect(w.bridge.lists.get(made.id)?.name).toBe("Phone");
+    expect(w.marfa.byId(row.id).properties["title"]).toBe("Phone");
+  });
+
+  it("keeps on the row the section and tags Reminders didn't take", async () => {
+    const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
+    await ok(w);
+    w.bridge.loseNext = creates;
+    w.bridge.refusedInProcess.set("section", "section_ambiguous");
+    w.bridge.capabilities["tags"] = false;
+    const row = person(w, reminderType, { title: "First", section: "Soon" });
+    w.marfa.drawEdge(row.id, listRow(w, errands.id).id, "in-collection");
+    w.marfa.setTags(row.id, ["kept"]);
+    await ok(w);
+    const made = firstMade();
+    await ok(w);
+    await ok(w);
+    await ok(w);
+    expect(linkOf(row.id)).toBe(made);
+    expect(w.bridge.reminders.get(made)).toMatchObject({
+      section: null,
+      tags: [],
+    });
+    expect(w.marfa.byId(row.id).properties["section"]).toBe("Soon");
+    expect(tagsOf(w, row.id)).toEqual(["kept"]);
+  });
+
   for (const [later, wins] of [
     ["in Marfa", "Second"],
     ["on the phone", "Phone"],
