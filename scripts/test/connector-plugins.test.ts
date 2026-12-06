@@ -234,7 +234,7 @@ describe("the generated plugin folder of each connector", () => {
       made.get("connectors/lines/plugin/plugin.json"),
     ).connector;
     expect(
-      manifest(made.get("connectors/lines/plugin/plugin.json")).marfa,
+      manifest(made.get("connectors/lines/plugin/plugin.json"))["marfa"],
     ).toBe("0.0.133");
     expect(settings[0]).toMatchObject({ name: "lines_key", multiline: true });
     expect(settings[1]).not.toHaveProperty("multiline");
