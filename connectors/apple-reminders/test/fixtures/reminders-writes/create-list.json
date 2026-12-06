@@ -1,33 +1,36 @@
 {
-  "about": "A new list in the account of Reminders' default list.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/lists",
-    "body": {
-      "request": "list-1",
-      "name": "Marfa"
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "id": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "color": "#1BADF8",
-        "etag": "vH-d_dflYu0T98VxmODgf6zXaBzYZanHAXB_Uk8oK5A",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "kind": "list",
-        "name": "Marfa",
-        "readOnly": false,
-        "sections": [],
-        "shared": false,
-        "smartType": null
+  "about" : "A new list in the default list's account.",
+  "answer" : {
+    "body" : {
+      "id" : "3A5C7E9F-2B4D-4F6A-8C0E-1A3B5C7D9E0F",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "3A5C7E9F-2B4D-4F6A-8C0E-1A3B5C7D9E0F",
+        "color" : "#1BADF8",
+        "etag" : "QlXxXbLnkXwibYGzPGZKJq5TIOnuCcdVIZErbq75e_4",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "3A5C7E9F-2B4D-4F6A-8C0E-1A3B5C7D9E0F",
+        "kind" : "list",
+        "name" : "Groceries",
+        "readOnly" : false,
+        "sections" : [
+
+        ],
+        "shared" : false,
+        "smartType" : null
       },
-      "made": "new"
-    }
+      "made" : "new"
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "account" : null,
+      "name" : "Groceries",
+      "request" : "list-1"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists"
   }
 }

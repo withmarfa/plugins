@@ -1,32 +1,34 @@
 {
-  "about": "A list renamed.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/lists/D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F/change",
-    "body": {
-      "request": "list-2",
-      "etag": "vH-d_dflYu0T98VxmODgf6zXaBzYZanHAXB_Uk8oK5A",
-      "name": "Marfa tasks"
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "color": "#1BADF8",
-        "etag": "7zE7f1R6IZ0Bs1SUcwQL-d1z-6OhjjcnZg3cQNDMNBU",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "kind": "list",
-        "name": "Marfa tasks",
-        "readOnly": false,
-        "sections": [],
-        "shared": false,
-        "smartType": null
+  "about" : "A list's new name.",
+  "answer" : {
+    "body" : {
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "color" : "#1BADF8",
+        "etag" : "pgadLaq_A7krRu6ta-3FfhQT4VHBHTWK3fBlPSDenCM",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "kind" : "list",
+        "name" : "House",
+        "readOnly" : false,
+        "sections" : [
+
+        ],
+        "shared" : false,
+        "smartType" : null
       }
-    }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+      "name" : "House",
+      "request" : "list-2"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists/B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D/change"
   }
 }

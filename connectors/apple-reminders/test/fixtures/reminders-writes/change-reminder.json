@@ -1,92 +1,113 @@
 {
-  "about": "A change of basic fields, tags and the section. The section's name matches without case.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
-    "body": {
-      "request": "change-1",
-      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
-      "set": {
-        "title": "Collect the parcel from the depot",
-        "due": {
-          "date": "2031-03-15",
-          "time": null,
-          "timeZone": null
-        },
-        "section": "later"
+  "about" : "A change of basic fields, tags and the section. The section's name matches without case.",
+  "answer" : {
+    "body" : {
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
+          {
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
+          },
+          {
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
+          }
+        ],
+        "shared" : false,
+        "smartType" : null
       },
-      "tags": {
-        "add": [
+      "notApplied" : [
+
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+          {
+            "copy" : false,
+            "date" : null,
+            "interval" : 0,
+            "location" : null,
+            "type" : "interval",
+            "vehicleEvent" : null
+          }
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : {
+          "date" : "2031-03-15",
+          "time" : null,
+          "timeZone" : null
+        },
+        "earlyReminders" : [
+
+        ],
+        "etag" : "hJuE7erarQuLNUGbqJ5V4qcFOTVrqauCnuLYM9zGnwQ",
+        "flagged" : false,
+        "id" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : "Bring the slip",
+        "parent" : null,
+        "position" : 0,
+        "priority" : 5,
+        "repeat" : null,
+        "section" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+        "start" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "tags" : [
           "errand"
         ],
-        "remove": [
+        "title" : "Collect the parcel from the depot",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : null,
+        "urlSource" : null
+      }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "due" : {
+          "date" : "2031-03-15",
+          "time" : null,
+          "timeZone" : null
+        },
+        "section" : "later",
+        "title" : "Collect the parcel from the depot"
+      },
+      "tags" : {
+        "add" : [
+          "errand"
+        ],
+        "remove" : [
           "someday"
         ]
       }
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "color": "#1BADF8",
-        "etag": "l4B3P-eV18bOT2bLyuy5Q-lVwWpfrVYgfFrL3Uh6H1w",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "kind": "list",
-        "name": "Errands",
-        "readOnly": false,
-        "sections": [
-          {
-            "id": "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
-            "name": "This week"
-          },
-          {
-            "id": "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
-            "name": "Later"
-          }
-        ],
-        "shared": false,
-        "smartType": null
-      },
-      "notApplied": [],
-      "reminder": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "alarms": [],
-        "attachments": [],
-        "changedAt": "2026-12-05T16:20:31Z",
-        "completed": false,
-        "completionDate": null,
-        "creationDate": "2026-12-05T16:20:31Z",
-        "due": {
-          "date": "2031-03-15",
-          "time": null,
-          "timeZone": null
-        },
-        "earlyReminders": [],
-        "etag": "dKe8C7U0Mn8sCQU5qVALLs3i7y4wXr74hN9GztQ7pak",
-        "flagged": false,
-        "id": "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
-        "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "notes": null,
-        "parent": null,
-        "position": 0,
-        "priority": 0,
-        "repeat": null,
-        "section": "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
-        "start": null,
-        "tags": [
-          "errand"
-        ],
-        "title": "Collect the parcel from the depot",
-        "unreadable": [],
-        "urgent": null,
-        "url": null,
-        "urlSource": null
-      }
-    }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
   }
 }

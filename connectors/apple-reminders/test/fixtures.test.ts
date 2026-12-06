@@ -3,21 +3,21 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  alarmAt,
   AppleBridgeStub,
   keyBytes,
   requestSignature,
   stubKey,
   stubPlugin,
-  type StubDue,
-  type StubList,
+  type StubReminder,
 } from "../../../scripts/proof/apple-bridge-stub.js";
 import { answerOf } from "../src/answers.js";
 
-// Each fixture of the bridge's write protocol, sent to the stub bridge, which
-// must answer as the bridge does: the same status, the same shape and the
-// values the case is about. The fixtures' `etag`s are the bridge's own hashes,
-// so a request that the case means to match is sent with the stub's.
+// Each fixture of the bridge's write protocol, sent to the stub bridge set up
+// as the bridge's own fixture test sets up its fake (`WriteFixtureTests` in
+// withmarfa/apple-bridge), must get the bridge's answer: the same status, the
+// same fields and the values a connector reads. The fixtures' `etag`s are the
+// bridge's own hashes, so a request that carries one the case means to match
+// is sent with the stub's.
 
 type Json = Record<string, unknown>;
 
@@ -36,15 +36,76 @@ const fixtures = readdirSync(folder)
     fixture: JSON.parse(readFileSync(join(folder, name), "utf8")) as Fixture,
   }));
 
+const account = "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C";
+const errands = "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A";
+const home = "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D";
+const family = "C3E5A7B9-D1F2-4B3C-9D4E-5F6A7B8C9D0E";
+const parcelId = "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F";
+const childId = "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D";
+const due = { date: "2031-03-14", time: "09:30", timeZone: "Europe/London" };
+
 let stub: AppleBridgeStub;
 
 beforeEach(async () => {
   stub = await new AppleBridgeStub().start();
+  stub.accounts.push({
+    id: account,
+    name: "iCloud",
+    active: true,
+    kind: "icloud",
+    type: 2,
+  });
+  stub.list("Errands", {
+    id: errands,
+    account,
+    sections: [
+      { id: "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A", name: "This week" },
+      { id: "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B", name: "Later" },
+    ],
+  });
+  stub.list("Home", { id: home, account });
+  stub.list("Family", { id: family, account, shared: true });
+  stub.defaultList = errands;
 });
 
 afterEach(async () => {
   await stub.close();
 });
+
+function list(id: string) {
+  const found = stub.lists.get(id);
+  if (found === undefined) throw new Error(`no list ${id}`);
+  return found;
+}
+
+function parcel(edit: Partial<StubReminder> = {}): StubReminder {
+  return stub.reminder("Collect the parcel", list(edit.list ?? errands), {
+    id: parcelId,
+    notes: "Bring the slip",
+    due,
+    start: { ...due },
+    priority: 5,
+    tags: ["someday"],
+    alarms: [
+      {
+        copy: false,
+        date: null,
+        interval: 0,
+        location: null,
+        type: "interval",
+        vehicleEvent: null,
+      },
+    ],
+    ...edit,
+  });
+}
+
+function child(): void {
+  stub.reminder("Print the label", list(errands), {
+    id: childId,
+    parent: parcelId,
+  });
+}
 
 async function send(
   target: string,
@@ -74,184 +135,111 @@ async function send(
   return { status: response.status, body: (await response.json()) as Json };
 }
 
-function objectsIn(body: Json, key: string): Json[] {
-  const value = body[key];
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? [value as Json]
-    : [];
-}
+const repeating = { repeat: [{ frequency: 0, interval: 1 }] };
 
-function text(value: unknown, otherwise: string): string {
-  return typeof value === "string" ? value : otherwise;
-}
-
-function seedList(given: Json): StubList {
-  const id = String(given["id"]);
-  const found = stub.lists.get(id);
-  if (found !== undefined) return found;
-  return stub.list(text(given["name"], "A list"), {
-    id,
-    account: text(given["account"], stub.accounts[0]?.id ?? ""),
-    shared: given["shared"] === true,
-    readOnly: given["readOnly"] === true,
-    sections: (Array.isArray(given["sections"]) ? given["sections"] : []).map(
-      (section) => ({
-        id: String((section as Json)["id"]),
-        name: (section as Json)["name"] as string | null,
-      }),
-    ),
-  });
-}
-
-function targetId(target: string): string | undefined {
-  return /\/([0-9A-F-]{36})\//.exec(target)?.[1];
-}
-
-// The state each case starts from, beyond the lists and reminder the
-// fixture itself names.
-const before: Record<string, (fixture: Fixture) => Promise<void> | void> = {
-  "change-reminder-capability-off": () => {
-    stub.capabilities["tags"] = false;
-  },
-  "change-reminder-no-access": () => {
-    stub.access = false;
-  },
-  "change-reminder-not-found": (fixture) => {
-    stub.deleteOnPhone(targetId(fixture.request.target) ?? "");
-  },
-  "change-reminder-outcome-unknown": () => {
-    stub.loseNext = /\/change$/;
-  },
-  "change-reminder-outside-limit": () => {
-    stub.writeLimit = [];
-  },
-  "change-reminder-part-not-applied": () => {
-    stub.dropped.add("flagged");
-  },
-  "change-reminder-shared-list": (fixture) => {
-    const into = String((fixture.request.body["set"] as Json)["list"]);
-    const list = stub.lists.get(into);
-    if (list !== undefined) list.shared = true;
-  },
-  "complete-occurrence": (fixture) => {
-    repeating(fixture, fixture.request.body["occurrence"] as StubDue);
-  },
-  "complete-occurrence-gone": (fixture) => {
-    const occurrence = fixture.request.body["occurrence"] as StubDue;
-    repeating(fixture, { ...occurrence, date: "2031-03-15" });
-  },
-  "complete-repeating-needs-occurrence": (fixture) => {
-    repeating(fixture, {
-      date: "2031-03-14",
-      time: "08:00",
-      timeZone: "Europe/London",
-    });
-  },
+// The state each case starts from, as the bridge's fixture test sets it up.
+const cases: Record<string, (fixture: Fixture) => Promise<void> | void> = {
+  "create-reminder": () => undefined,
   "create-reminder-again": async (fixture) => {
     await send(fixture.request.target, fixture.request.body);
-  },
-  "create-reminder-capability-off": () => {
-    stub.capabilities["tags"] = false;
   },
   "create-reminder-since-deleted": async (fixture) => {
     const made = await send(fixture.request.target, fixture.request.body);
     stub.deleteOnPhone(String(made.body["id"]));
   },
-  "delete-list-not-empty": (fixture) => {
-    const list = stub.lists.get(targetId(fixture.request.target) ?? "");
-    if (list !== undefined) stub.reminder("Inside", list);
+  "create-reminder-default-list": () => undefined,
+  "create-reminder-subtask": () => parcel(),
+  "create-reminder-capability-off": () => {
+    stub.capabilities["flag"] = false;
   },
-  "delete-reminder-unexpected-subtask": (fixture) => {
-    const parent = stub.reminders.get(targetId(fixture.request.target) ?? "");
-    const list = stub.lists.get(parent?.list ?? "");
-    if (list !== undefined)
-      stub.reminder("Another step", list, { parent: parent?.id ?? null });
+  "change-reminder": () => parcel(),
+  "change-reminder-new-section": () => parcel(),
+  "change-reminder-move": () => parcel(),
+  "change-reminder-conflict": () => parcel(),
+  "change-reminder-not-found": () => undefined,
+  "change-reminder-shared-list": () => parcel({ list: family }),
+  "change-reminder-outside-limit": () => {
+    parcel();
+    stub.writeLimit = [errands];
   },
-  "restore-reminder": (fixture) => {
-    stub.deleteOnPhone(targetId(fixture.request.target) ?? "");
+  "change-reminder-invalid-date": () => parcel(),
+  "change-reminder-invalid-tag": () => parcel(),
+  "change-reminder-no-access": () => {
+    parcel();
+    stub.access = false;
   },
+  "change-reminder-part-not-applied": () => {
+    parcel();
+    stub.dropped.add("tags");
+  },
+  "change-reminder-capability-off": () => {
+    parcel();
+    stub.capabilities["sections"] = false;
+  },
+  "change-reminder-url-in-attachment": () =>
+    parcel({ url: "https://example.com/rich-link", urlSource: "attachment" }),
+  "change-reminder-section-ambiguous": () => {
+    parcel();
+    list(errands).sections.push({
+      id: "7E9F1A2B-3C4D-4E5F-8A6B-9C0D1E2F3A4B",
+      name: "later",
+    });
+  },
+  "change-reminder-parent-moves-with-subtasks": () => {
+    parcel();
+    child();
+  },
+  "change-reminder-outcome-unknown": () => {
+    parcel();
+    stub.loseNext = /\/change$/;
+  },
+  "complete-occurrence": () => parcel(repeating),
+  "complete-occurrence-gone": () => parcel(repeating),
+  "complete-repeating-needs-occurrence": () => parcel(repeating),
+  "delete-reminder": () => {
+    parcel();
+    child();
+  },
+  "delete-reminder-unexpected-subtask": () => {
+    parcel();
+    child();
+  },
+  // The bridge's fake holds a deleted reminder with nothing but its title.
+  "restore-reminder": () => {
+    stub.reminder("Collect the parcel", list(errands), { id: parcelId });
+    stub.deleteOnPhone(parcelId);
+  },
+  "restore-reminder-already": () => parcel(),
+  "create-list": () => undefined,
+  "rename-list": () => undefined,
+  "rename-list-conflict": () => undefined,
+  "delete-list": () => undefined,
+  "delete-list-not-empty": () => parcel(),
 };
 
-function repeating(fixture: Fixture, due: StubDue): void {
-  const reminder = stub.reminders.get(targetId(fixture.request.target) ?? "");
-  if (reminder === undefined) throw new Error("no reminder to repeat");
-  Object.assign(reminder, {
-    due,
-    start: { ...due },
-    repeat: [{ frequency: 0, interval: 1 }],
-    alarms: alarmAt(due),
-  });
-}
-
-async function seed(name: string, fixture: Fixture): Promise<void> {
-  const { body: request, target } = fixture.request;
-  const answer = fixture.answer.body;
-  const lists = [...objectsIn(answer, "list")];
-  const shown = [...objectsIn(answer, "reminder")];
-  const account = text(
-    lists[0]?.["account"],
-    "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+// The fields an answer holds, and the fields of its reminder and list, as the
+// protocol names them. A start date and alarms, which the bridge's fake fills
+// its own way and a connector doesn't carry, are compared only as fields.
+function shape(body: Json): unknown {
+  const keys = (value: unknown): unknown =>
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? Object.keys(value).sort()
+      : value === null
+        ? null
+        : typeof value;
+  return Object.fromEntries(
+    Object.keys(body)
+      .sort()
+      .map((key) => [key, keys(body[key])]),
   );
-  stub.accounts.push({
-    id: account,
-    name: "iCloud",
-    active: true,
-    kind: "icloud",
-    type: 2,
-  });
-  for (const list of lists) seedList(list);
-  const home =
-    stub.lists.get(text(request["list"], text(lists[0]?.["id"], ""))) ??
-    seedList({
-      id: request["list"] ?? "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-      name: "Errands",
-      account,
-    });
-  const set = (request["set"] ?? {}) as Json;
-  if (typeof set["list"] === "string")
-    seedList({ id: set["list"], name: "Elsewhere", account });
-  stub.defaultList = text(lists[0]?.["id"], home.id);
-  if (typeof request["parent"] === "string")
-    stub.reminder("The parent", home, { id: request["parent"] });
-  const id = targetId(target);
-  if (id !== undefined && target.startsWith("/v1/reminders/reminders/")) {
-    const was = shown[0] ?? {};
-    stub.reminder(
-      text(was["title"], "A reminder"),
-      stub.lists.get(text(was["list"], "")) ?? home,
-      {
-        id,
-        ...(typeof was["notes"] === "string" && { notes: was["notes"] }),
-      },
-    );
-    for (const subtask of Array.isArray(request["subtasks"])
-      ? request["subtasks"]
-      : [])
-      stub.reminder("A step", home, { id: String(subtask), parent: id });
-  }
-  if (id !== undefined && target.startsWith("/v1/reminders/lists/"))
-    seedList({ id, name: "Marfa", account });
-  await before[name]?.(fixture);
 }
 
-// The shape of a value: its keys, each key's shape and an array's items, with
-// every scalar alike, since a field may hold null on one side and a value on
-// the other in the same case.
-function shape(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(shape);
-  if (typeof value === "object" && value !== null)
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((key) => [key, shape((value as Json)[key])]),
-    );
-  return "value";
-}
-
-// A list a create made has an id of the bridge's own.
-const what = (body: Json, made: boolean): unknown => {
+// What a connector reads from an answer. A section is compared by its name,
+// and a list a create made by its name, since the ids are each bridge's own.
+function read(body: Json, made: boolean): unknown {
   const reminder = body["reminder"] as Json | null | undefined;
   const list = body["list"] as Json | null | undefined;
+  const sections = (list?.["sections"] ?? []) as Json[];
   return {
     code: body["code"] ?? null,
     error: body["error"] ?? null,
@@ -259,51 +247,65 @@ const what = (body: Json, made: boolean): unknown => {
     made: body["made"] ?? null,
     restored: body["restored"] ?? null,
     deleted: body["deleted"] ?? null,
-    notApplied: (Array.isArray(body["notApplied"])
-      ? body["notApplied"]
-      : []
-    ).map((one) => [(one as Json)["part"], (one as Json)["code"]]),
+    notApplied: ((body["notApplied"] ?? []) as Json[]).map((one) => [
+      one["part"],
+      one["code"],
+    ]),
     reminder:
       reminder === null || reminder === undefined
         ? null
         : {
             title: reminder["title"],
+            notes: reminder["notes"],
             list: reminder["list"],
             parent: reminder["parent"],
             due: reminder["due"],
             completed: reminder["completed"],
+            priority: reminder["priority"],
             flagged: reminder["flagged"],
+            url: reminder["url"],
+            urlSource: reminder["urlSource"],
             tags: reminder["tags"],
-            section: reminder["section"],
+            section:
+              sections.find((one) => one["id"] === reminder["section"])?.[
+                "name"
+              ] ?? null,
           },
     list:
       list === null || list === undefined
         ? null
-        : { id: made ? "made" : list["id"], name: list["name"] },
+        : {
+            id: made ? "made" : list["id"],
+            name: list["name"],
+            sections: sections.map((one) => one["name"]),
+          },
   };
-};
+}
 
 describe("the stub bridge answers each fixture of the write protocol as the bridge does", () => {
+  it("has a case for every fixture", () => {
+    expect(fixtures.map(({ name }) => name).sort()).toEqual(
+      Object.keys(cases).sort(),
+    );
+  });
+
   for (const { name, fixture } of fixtures) {
     it(`${name}: ${fixture.about}`, async () => {
-      await seed(name, fixture);
+      await cases[name]?.(fixture);
       const body = { ...fixture.request.body };
-      const id = targetId(fixture.request.target);
-      const conflict =
-        fixture.answer.status === 409 &&
-        fixture.answer.body["error"] === "conflict";
-      if (typeof body["etag"] === "string" && id !== undefined && !conflict) {
+      const id = /\/([0-9A-F-]{36})\//.exec(fixture.request.target)?.[1];
+      if (body["etag"] !== "an-etag-read-earlier" && id !== undefined) {
         const reminder = stub.reminders.get(id);
-        const list = stub.lists.get(id);
+        const held = stub.lists.get(id);
         if (reminder !== undefined) body["etag"] = stub.etagOf(reminder);
-        else if (list !== undefined)
-          body["etag"] = stub.servedList(list)["etag"];
+        else if (held !== undefined)
+          body["etag"] = stub.servedList(held)["etag"];
       }
       const answer = await send(fixture.request.target, body);
+      const made = fixture.request.target === "/v1/reminders/lists";
       expect(answer.status).toBe(fixture.answer.status);
       expect(shape(answer.body)).toEqual(shape(fixture.answer.body));
-      const made = fixture.request.target === "/v1/reminders/lists";
-      expect(what(answer.body, made)).toEqual(what(fixture.answer.body, made));
+      expect(read(answer.body, made)).toEqual(read(fixture.answer.body, made));
       // The connector reads every answer the bridge gives a write.
       if (fixture.answer.status === 200)
         expect(() => answerOf(fixture.answer.body)).not.toThrow();

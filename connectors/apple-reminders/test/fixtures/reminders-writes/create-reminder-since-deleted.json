@@ -1,35 +1,39 @@
 {
-  "about": "The same request sent again, after the reminder it made was deleted in Reminders.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders",
-    "body": {
-      "request": "0b7e7e3a-5a0f-4f0c-9d3e-2f6f6f1f8a01",
-      "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-      "title": "Collect the parcel",
-      "notes": "Bring the card they left.",
-      "due": {
-        "date": "2031-03-14",
-        "time": "09:30",
-        "timeZone": "Europe/London"
+  "about" : "The same create sent again after the reminder it made was deleted. Nothing is made.",
+  "answer" : {
+    "body" : {
+      "id" : "2B9B55AF-3C4D-4E5F-8A6B-7C8D9E0F1A2B",
+      "list" : null,
+      "made" : "deleted",
+      "notApplied" : [
+
+      ],
+      "reminder" : null
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "completed" : false,
+      "due" : {
+        "date" : "2031-03-14",
+        "time" : "09:30",
+        "timeZone" : "Europe/London"
       },
-      "priority": 1,
-      "url": "https://example.com/parcel",
-      "tags": [
+      "flagged" : true,
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "notes" : "Bring the slip",
+      "parent" : null,
+      "priority" : 1,
+      "request" : "create-1",
+      "section" : "This week",
+      "tags" : [
         "errand"
       ],
-      "flagged": true,
-      "section": "This week"
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "id": "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
-      "list": null,
-      "made": "deleted",
-      "notApplied": [],
-      "reminder": null
-    }
+      "title" : "Collect the parcel",
+      "url" : "https://example.com/tracking"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders"
   }
 }

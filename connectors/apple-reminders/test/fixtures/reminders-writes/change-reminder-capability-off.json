@@ -1,24 +1,22 @@
 {
-  "about": "A change that needs a capability that is off. Nothing is written.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
-    "body": {
-      "request": "change-8",
-      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
-      "tags": {
-        "add": [
-          "errand"
-        ]
-      }
-    }
+  "about" : "A change that needs the sections capability while it is off.",
+  "answer" : {
+    "body" : {
+      "code" : "capability_off",
+      "error" : "refused",
+      "message" : "The bridge stopped writing sections, because a change it made didn't show in Reminders. To turn it on again, run apple-bridge test reminders, or quit and reopen the bridge."
+    },
+    "status" : 422
   },
-  "answer": {
-    "status": 422,
-    "body": {
-      "code": "capability_off",
-      "error": "refused",
-      "message": "The bridge stopped writing tags on this Mac, because a tag it wrote didn't show in Reminders. Run apple-bridge test reminders to test it again."
-    }
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "section" : "Later"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
   }
 }

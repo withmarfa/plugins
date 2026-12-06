@@ -23,7 +23,7 @@ import {
   type RunContext,
   type WatchContext,
 } from "@withmarfa/connector";
-import { answerOf, uuidFor, type Answer } from "./answers.js";
+import { answerOf, uuidFor, type Answer, type NotApplied } from "./answers.js";
 import { dueOfFields, sameDue, UnsendableDate } from "./dates.js";
 import type { Due, Library, List, Reminder } from "./library.js";
 import { keptOccurrence, type Memory } from "./memory.js";
@@ -89,6 +89,7 @@ const declinedCodes = new Set([
   "parent_in_another_list",
   "parent_not_found",
   "subtask_moves_with_parent",
+  "parent_moves_with_subtasks",
   "section_ambiguous",
   "section_on_subtask",
   "list_not_empty",
@@ -203,6 +204,31 @@ async function capabilitiesOff(
         : `The Apple bridge has stopped writing ${capability} on this Mac.`,
     );
   }
+}
+
+// A part the bridge won't write however often it is sent, for a feature that
+// is off or a URL a rich link holds, raises a condition; the rest are sent
+// again.
+function missedParts(
+  item: Item,
+  answer: Answer,
+  context: WriteContext,
+): NotApplied[] {
+  const missed: NotApplied[] = [];
+  for (const one of answer.notApplied) {
+    if (one.code === "capability_off")
+      context.log.condition(
+        `apple-bridge-capability:${capabilityOf[one.part] ?? one.part}`,
+        one.message,
+      );
+    else if (one.code === "url_in_attachment")
+      context.log.condition(
+        `apple-reminders-rich-link:${item.id}`,
+        `${named(item)} holds a rich link in Reminders, which Marfa doesn't change, so its URL there stays as it is`,
+      );
+    else missed.push(one);
+  }
+  return missed;
 }
 
 async function guarded<T>(
@@ -495,16 +521,7 @@ async function settle(
     await context.outbound.acknowledge(item.id, held.token);
     return undefined;
   }
-  const missed = answer.notApplied.filter(
-    (one) => one.code !== "capability_off",
-  );
-  for (const one of answer.notApplied) {
-    if (one.code === "capability_off")
-      context.log.condition(
-        `apple-bridge-capability:${capabilityOf[one.part] ?? one.part}`,
-        one.message,
-      );
-  }
+  const missed = missedParts(item, answer, context);
   if (missed.length > 0)
     throw new Unreachable(
       `Reminders made ${named(item)} without its ${missed.map((one) => one.part).join(", ")}, so the next run sends ${missed.length === 1 ? "it" : "them"} again`,
@@ -825,9 +842,10 @@ async function changeReminder(
     await session.bridge.send(`/v1/reminders/reminders/${link}/change`, body),
   );
   session.took(answer);
-  if (answer.notApplied.length > 0)
+  const missed = missedParts(item, answer, context);
+  if (missed.length > 0)
     throw new Unreachable(
-      `Reminders didn't keep the ${answer.notApplied.map((one) => one.part).join(", ")} of ${named(item)}, so the next run sends ${answer.notApplied.length === 1 ? "it" : "them"} again`,
+      `Reminders didn't keep the ${missed.map((one) => one.part).join(", ")} of ${named(item)}, so the next run sends ${missed.length === 1 ? "it" : "them"} again`,
     );
   // A repeating reminder's completion is answered by the next read, which
   // brings the series back open on its next date.

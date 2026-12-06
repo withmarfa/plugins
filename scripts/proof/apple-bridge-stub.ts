@@ -156,19 +156,57 @@ function sameDue(a: StubDue | null, b: StubDue | null): boolean {
   return a.date === b.date && a.time === b.time && a.timeZone === b.timeZone;
 }
 
-/** The alarm the bridge gives a timed due date it writes, at the due time. */
+/**
+ * The alert the bridge gives a due time it writes, in the form Reminders
+ * holds: a dated alarm for a floating time, and one 0 seconds from the due
+ * date for a time in a zone. An all-day date gets none.
+ */
 export function alarmAt(due: StubDue | null): unknown[] {
   if (due?.time == null) return [];
   return [
-    {
-      copy: false,
-      date: { ...due },
-      interval: null,
-      location: null,
-      type: "date",
-      vehicleEvent: null,
-    },
+    due.timeZone === null
+      ? {
+          copy: false,
+          date: { ...due },
+          interval: null,
+          location: null,
+          type: "date",
+          vehicleEvent: null,
+        }
+      : {
+          copy: false,
+          date: null,
+          interval: 0,
+          location: null,
+          type: "interval",
+          vehicleEvent: null,
+        },
   ];
+}
+
+// When the due date moves, a dated alarm at the old due time moves with it,
+// and a due time that has no alert yet gets one; every other alarm stays.
+function alarmsAfter(
+  alarms: unknown[],
+  was: StubDue | null,
+  due: StubDue | null,
+): unknown[] {
+  const moved = alarms.map((alarm) => {
+    const one = alarm as Json;
+    return one["type"] === "date" &&
+      due?.time != null &&
+      sameDue(one["date"] as StubDue | null, was)
+      ? { ...one, date: { ...due } }
+      : alarm;
+  });
+  const alerted = moved.some((alarm) => {
+    const one = alarm as Json;
+    return (
+      (one["type"] === "date" && sameDue(one["date"] as StubDue | null, due)) ||
+      (one["type"] === "interval" && one["interval"] === 0)
+    );
+  });
+  return alerted ? moved : [...moved, ...alarmAt(due)];
 }
 
 function nextDate(date: string, rule: StubRule): string {
@@ -464,10 +502,11 @@ export class AppleBridgeStub {
       changedAt: at,
     };
     this.reminders.set(copy.id, copy);
+    const was = series.due;
     const due = { ...series.due, date: nextDate(series.due.date, rule) };
     series.due = due;
     if (series.start !== null) series.start = { ...due };
-    if (series.alarms.length > 0) series.alarms = alarmAt(due);
+    series.alarms = alarmsAfter(series.alarms, was, due);
     series.changedAt = at;
   }
 
@@ -957,6 +996,11 @@ export class AppleBridgeStub {
     )
       throw refused("invalid_priority");
     if (input["tags"] !== undefined) this.checkTags(input["tags"]);
+    if (
+      typeof input["url"] === "string" &&
+      !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(input["url"])
+    )
+      throw refused("invalid_url");
     const id = uuid();
     this.journal.set(request, id);
     const at = this.now();
@@ -1078,13 +1122,19 @@ export class AppleBridgeStub {
       set["parent"] === undefined ? reminder.parent : set["parent"];
     // A reminder that is a subtask moves only with its parent; one that
     // becomes a subtask moves to its parent's list in the same write.
-    if (
-      set["list"] !== undefined &&
-      set["list"] !== reminder.list &&
-      reminder.parent !== null &&
-      parentAfter !== null
-    )
+    const moving = set["list"] !== undefined && set["list"] !== reminder.list;
+    if (moving && reminder.parent !== null && parentAfter !== null)
       throw refused("subtask_moves_with_parent");
+    if (
+      moving &&
+      [...this.reminders.values()].some((one) => one.parent === reminder.id)
+    )
+      throw refused("parent_moves_with_subtasks");
+    if (
+      typeof set["url"] === "string" &&
+      !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(set["url"])
+    )
+      throw refused("invalid_url");
     if (typeof set["section"] === "string" && parentAfter !== null)
       throw refused("section_on_subtask");
     const due =
@@ -1114,20 +1164,32 @@ export class AppleBridgeStub {
       "title",
       "notes",
       "priority",
-      "url",
       "flagged",
       "parent",
       "list",
     ])
       if (set[part] !== undefined)
         this.apply(reminder, part, set[part], notApplied);
-    if (set["url"] !== undefined)
-      reminder.urlSource = set["url"] === null ? null : "field";
-    if (due !== undefined) {
-      if (reminder.start !== null && sameDue(reminder.start, reminder.due))
+    // A URL a rich link holds is the attachment's, and isn't written.
+    if (set["url"] !== undefined && set["url"] !== reminder.url) {
+      if (reminder.urlSource === "attachment") {
+        notApplied.push({
+          code: "url_in_attachment",
+          message:
+            "The reminder's URL is a rich link, which the bridge doesn't change.",
+          part: "url",
+        });
+      } else {
+        this.apply(reminder, "url", set["url"], notApplied);
+        reminder.urlSource = reminder.url === null ? null : "field";
+      }
+    }
+    if (due !== undefined && !sameDue(due, reminder.due)) {
+      const was = reminder.due;
+      if (reminder.start !== null && sameDue(reminder.start, was))
         reminder.start = due === null ? null : { ...due };
       this.apply(reminder, "due", due, notApplied);
-      reminder.alarms = alarmAt(reminder.due);
+      reminder.alarms = alarmsAfter(reminder.alarms, was, reminder.due);
     }
     if (set["completed"] !== undefined) {
       this.apply(reminder, "completed", set["completed"], notApplied);

@@ -1,22 +1,22 @@
 {
-  "about": "A change to a reminder in a list outside the owner's write limit.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
-    "body": {
-      "request": "change-6",
-      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
-      "set": {
-        "title": "Collect the parcel from the depot"
-      }
-    }
+  "about" : "A move to a list outside the owner's write limit.",
+  "answer" : {
+    "body" : {
+      "code" : "outside_limit",
+      "error" : "refused",
+      "message" : "The list \"Home\" is outside the lists this plugin may write. Change the limit with apple-bridge limit."
+    },
+    "status" : 422
   },
-  "answer": {
-    "status": 422,
-    "body": {
-      "code": "outside_limit",
-      "error": "refused",
-      "message": "The list \"Errands\" is outside the lists this plugin may write. Change the limit with apple-bridge limit."
-    }
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "list" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
   }
 }

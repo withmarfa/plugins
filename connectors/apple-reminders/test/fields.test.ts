@@ -407,6 +407,25 @@ describe("lists", () => {
   });
 });
 
+describe("a parent with subtasks", () => {
+  it("is not moved to another list, since Reminders keeps a parent's subtasks with it", async () => {
+    const work = w.bridge.list("Work");
+    const parent = w.bridge.reminder("Parent", w.inbox);
+    w.bridge.reminder("Step", w.inbox, { parent: parent.id });
+    await ok(w);
+    const row = reminderRow(w, parent.id);
+    w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+    w.marfa.drawEdge(row.id, listRow(w, work.id).id, "in-collection");
+    await ok(w);
+    expect(w.bridge.reminders.get(parent.id)?.list).toBe(w.inbox.id);
+    expect(problem(w, "declined:")).toContain("subtasks");
+    await ok(w);
+    expect(targets(w, row.id, "in-collection")).toEqual([
+      listRow(w, w.inbox.id).id,
+    ]);
+  });
+});
+
 describe("sections", () => {
   it("sets, changes, clears and makes a section by name, and declines an ambiguous one", async () => {
     const errands = w.bridge.list("Errands", {

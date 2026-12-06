@@ -1,0 +1,24 @@
+{
+  "about" : "A tag Reminders would clean into another tag.",
+  "answer" : {
+    "body" : {
+      "code" : "invalid_tag",
+      "error" : "refused",
+      "message" : "A tag's name is 1 to 100 characters with no space and no #. Reminders would write another tag."
+    },
+    "status" : 422
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "tags" : {
+        "add" : [
+          "two words"
+        ]
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
+  }
+}

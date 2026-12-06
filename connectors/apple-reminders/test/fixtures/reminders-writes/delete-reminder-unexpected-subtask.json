@@ -1,73 +1,98 @@
 {
-  "about": "A delete of a reminder that has a subtask the caller didn't name. Nothing is deleted.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders/4D0A6C8E-2B4D-4F6A-8C0E-2A4C6E8A0C2E/delete",
-    "body": {
-      "request": "delete-2",
-      "etag": "qHLh57M2vnzLSs4eazW90dduUwkZoGYvaVHbBd57kKg",
-      "subtasks": [
-        "5E1B7D9F-3C5E-4A7B-9D1F-3B5D7F9B1D3F"
-      ]
-    }
-  },
-  "answer": {
-    "status": 409,
-    "body": {
-      "error": "conflict",
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "color": "#1BADF8",
-        "etag": "l4B3P-eV18bOT2bLyuy5Q-lVwWpfrVYgfFrL3Uh6H1w",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "kind": "list",
-        "name": "Errands",
-        "readOnly": false,
-        "sections": [
+  "about" : "A delete of a reminder that has a subtask the request doesn't name.",
+  "answer" : {
+    "body" : {
+      "error" : "conflict",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
           {
-            "id": "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
-            "name": "This week"
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
           },
           {
-            "id": "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
-            "name": "Later"
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
           }
         ],
-        "shared": false,
-        "smartType": null
+        "shared" : false,
+        "smartType" : null
       },
-      "message": "The reminder has a subtask this delete doesn't name. Nothing was deleted.",
-      "reminder": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "alarms": [],
-        "attachments": [],
-        "changedAt": "2026-12-05T16:20:31Z",
-        "completed": false,
-        "completionDate": null,
-        "creationDate": "2026-12-05T16:20:31Z",
-        "due": null,
-        "earlyReminders": [],
-        "etag": "qHLh57M2vnzLSs4eazW90dduUwkZoGYvaVHbBd57kKg",
-        "flagged": false,
-        "id": "4D0A6C8E-2B4D-4F6A-8C0E-2A4C6E8A0C2E",
-        "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "notes": null,
-        "parent": null,
-        "position": 0,
-        "priority": 0,
-        "repeat": null,
-        "section": null,
-        "start": null,
-        "tags": [],
-        "title": "Sort out the parcel",
-        "unreadable": [],
-        "urgent": null,
-        "url": null,
-        "urlSource": null
+      "message" : "The reminder has a subtask this delete doesn't name. Nothing was deleted.",
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+          {
+            "copy" : false,
+            "date" : null,
+            "interval" : 0,
+            "location" : null,
+            "type" : "interval",
+            "vehicleEvent" : null
+          }
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "earlyReminders" : [
+
+        ],
+        "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+        "flagged" : false,
+        "id" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : "Bring the slip",
+        "parent" : null,
+        "position" : 0,
+        "priority" : 5,
+        "repeat" : null,
+        "section" : null,
+        "start" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "tags" : [
+          "someday"
+        ],
+        "title" : "Collect the parcel",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : null,
+        "urlSource" : null
       }
-    }
+    },
+    "status" : 409
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "delete-1",
+      "subtasks" : [
+
+      ]
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/delete"
   }
 }

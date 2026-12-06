@@ -1,17 +1,17 @@
 {
-  "about": "A delete of a list that holds no reminder.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/lists/D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F/delete",
-    "body": {
-      "request": "list-4",
-      "etag": "vH-d_dflYu0T98VxmODgf6zXaBzYZanHAXB_Uk8oK5A"
-    }
+  "about" : "A delete of a list that holds no reminder.",
+  "answer" : {
+    "body" : {
+      "deleted" : true
+    },
+    "status" : 200
   },
-  "answer": {
-    "status": 200,
-    "body": {
-      "deleted": true
-    }
+  "request" : {
+    "body" : {
+      "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+      "request" : "list-3"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists/B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D/delete"
   }
 }

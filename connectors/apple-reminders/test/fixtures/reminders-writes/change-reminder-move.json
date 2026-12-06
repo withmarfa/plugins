@@ -1,63 +1,92 @@
 {
-  "about": "A move to another list.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
-    "body": {
-      "request": "change-4",
-      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
-      "set": {
-        "list": "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D"
-      }
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
-        "color": "#1BADF8",
-        "etag": "nL8Zub0eJTIMkSrPN9YYTVA1DeKspGNgh2J2YUKoeSQ",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
-        "kind": "list",
-        "name": "Home",
-        "readOnly": false,
-        "sections": [],
-        "shared": false,
-        "smartType": null
+  "about" : "A move to another list.",
+  "answer" : {
+    "body" : {
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "color" : "#1BADF8",
+        "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "kind" : "list",
+        "name" : "Home",
+        "readOnly" : false,
+        "sections" : [
+
+        ],
+        "shared" : false,
+        "smartType" : null
       },
-      "notApplied": [],
-      "reminder": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "alarms": [],
-        "attachments": [],
-        "changedAt": "2026-12-05T16:20:31Z",
-        "completed": false,
-        "completionDate": null,
-        "creationDate": "2026-12-05T16:20:31Z",
-        "due": null,
-        "earlyReminders": [],
-        "etag": "6E24I4DH3CtdWxG-HnVTSk7rcSQsOnAGRHB20c2TFmI",
-        "flagged": false,
-        "id": "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
-        "list": "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
-        "notes": null,
-        "parent": null,
-        "position": 0,
-        "priority": 0,
-        "repeat": null,
-        "section": null,
-        "start": null,
-        "tags": [],
-        "title": "Collect the parcel",
-        "unreadable": [],
-        "urgent": null,
-        "url": null,
-        "urlSource": null
+      "notApplied" : [
+
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+          {
+            "copy" : false,
+            "date" : null,
+            "interval" : 0,
+            "location" : null,
+            "type" : "interval",
+            "vehicleEvent" : null
+          }
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "earlyReminders" : [
+
+        ],
+        "etag" : "cQo2qB7VwFjeUwo5Sp4y0nO4o9DdcZgSFTwWvTRYxVI",
+        "flagged" : false,
+        "id" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "list" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "notes" : "Bring the slip",
+        "parent" : null,
+        "position" : 0,
+        "priority" : 5,
+        "repeat" : null,
+        "section" : null,
+        "start" : {
+          "date" : "2031-03-14",
+          "time" : "09:30",
+          "timeZone" : "Europe/London"
+        },
+        "tags" : [
+          "someday"
+        ],
+        "title" : "Collect the parcel",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : null,
+        "urlSource" : null
       }
-    }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "etag" : "9--TKejAtYBUxhmJuKlMfCjQtnK7IMMau-0Nv2VzLDQ",
+      "request" : "change-1",
+      "set" : {
+        "list" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D"
+      }
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change"
   }
 }

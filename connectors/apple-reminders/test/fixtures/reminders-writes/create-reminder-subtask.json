@@ -1,73 +1,85 @@
 {
-  "about": "A create under a parent reminder in the same list.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/reminders",
-    "body": {
-      "request": "create-subtask-1",
-      "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-      "title": "Find the card",
-      "parent": "4D0A6C8E-2B4D-4F6A-8C0E-2A4C6E8A0C2E"
-    }
-  },
-  "answer": {
-    "status": 200,
-    "body": {
-      "id": "5E1B7D9F-3C5E-4A7B-9D1F-3B5D7F9B1D3F",
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "color": "#1BADF8",
-        "etag": "l4B3P-eV18bOT2bLyuy5Q-lVwWpfrVYgfFrL3Uh6H1w",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "kind": "list",
-        "name": "Errands",
-        "readOnly": false,
-        "sections": [
+  "about" : "A create under a parent reminder in the same list.",
+  "answer" : {
+    "body" : {
+      "id" : "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color" : "#1BADF8",
+        "etag" : "wlJJicAUv3uXFq3m1isWqEtHvg8qscu9N5DjcfZlDE0",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind" : "list",
+        "name" : "Errands",
+        "readOnly" : false,
+        "sections" : [
           {
-            "id": "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
-            "name": "This week"
+            "id" : "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name" : "This week"
           },
           {
-            "id": "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
-            "name": "Later"
+            "id" : "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name" : "Later"
           }
         ],
-        "shared": false,
-        "smartType": null
+        "shared" : false,
+        "smartType" : null
       },
-      "made": "new",
-      "notApplied": [],
-      "reminder": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "alarms": [],
-        "attachments": [],
-        "changedAt": "2026-12-05T16:20:31Z",
-        "completed": false,
-        "completionDate": null,
-        "creationDate": "2026-12-05T16:20:31Z",
-        "due": null,
-        "earlyReminders": [],
-        "etag": "KkGz75OGXQ-Y8jA0Pqz41OmC4uMYXktQ9toMv64JfII",
-        "flagged": false,
-        "id": "5E1B7D9F-3C5E-4A7B-9D1F-3B5D7F9B1D3F",
-        "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
-        "notes": null,
-        "parent": "4D0A6C8E-2B4D-4F6A-8C0E-2A4C6E8A0C2E",
-        "position": 2,
-        "priority": 0,
-        "repeat": null,
-        "section": null,
-        "start": null,
-        "tags": [],
-        "title": "Find the card",
-        "unreadable": [],
-        "urgent": null,
-        "url": null,
-        "urlSource": null
+      "made" : "new",
+      "notApplied" : [
+
+      ],
+      "reminder" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms" : [
+
+        ],
+        "attachments" : [
+
+        ],
+        "changedAt" : "2026-12-05T16:20:31.250Z",
+        "completed" : false,
+        "completionDate" : null,
+        "creationDate" : "2026-12-05T16:20:29.000Z",
+        "due" : null,
+        "earlyReminders" : [
+
+        ],
+        "etag" : "VOUMlGYJYNYBsof2xPPiw9pXnGR5ZCH17ZXXCXSRMks",
+        "flagged" : false,
+        "id" : "4D0A6B8C-1E2F-4A3B-9C4D-5E6F7A8B9C0D",
+        "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes" : null,
+        "parent" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "position" : 0,
+        "priority" : 0,
+        "repeat" : null,
+        "section" : null,
+        "start" : null,
+        "tags" : [
+
+        ],
+        "title" : "Print the label",
+        "unreadable" : [
+
+        ],
+        "urgent" : false,
+        "url" : null,
+        "urlSource" : null
       }
-    }
+    },
+    "status" : 200
+  },
+  "request" : {
+    "body" : {
+      "list" : "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "parent" : "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+      "request" : "create-3",
+      "title" : "Print the label"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/reminders"
   }
 }

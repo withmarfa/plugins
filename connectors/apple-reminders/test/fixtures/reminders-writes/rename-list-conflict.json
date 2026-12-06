@@ -1,35 +1,37 @@
 {
-  "about": "A rename whose etag is no longer the current one.",
-  "request": {
-    "method": "POST",
-    "target": "/v1/reminders/lists/D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F/change",
-    "body": {
-      "request": "list-3",
-      "etag": "vH-d_dflYu0T98VxmODgf6zXaBzYZanHAXB_Uk8oK5A",
-      "name": "Marfa tasks"
-    }
-  },
-  "answer": {
-    "status": 409,
-    "body": {
-      "error": "conflict",
-      "list": {
-        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
-        "ckIdentifier": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "color": "#1BADF8",
-        "etag": "Ylvm8I1O3hPze8BAxnAhVvIjjQmHLsTH0lCb5VYcDfo",
-        "externalIdentifier": null,
-        "group": null,
-        "id": "D4F6B8CA-E2A3-4C4D-8E5F-6A7B8C9D0E1F",
-        "kind": "list",
-        "name": "Work",
-        "readOnly": false,
-        "sections": [],
-        "shared": false,
-        "smartType": null
+  "about" : "A rename whose etag isn't the current one.",
+  "answer" : {
+    "body" : {
+      "error" : "conflict",
+      "list" : {
+        "account" : "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "color" : "#1BADF8",
+        "etag" : "uY2DfnTAGJO01ltun1yGkTDTDR2u-b8jQB7Pq6wyogo",
+        "externalIdentifier" : null,
+        "group" : null,
+        "id" : "B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D",
+        "kind" : "list",
+        "name" : "Home",
+        "readOnly" : false,
+        "sections" : [
+
+        ],
+        "shared" : false,
+        "smartType" : null
       },
-      "message": "The list changed in Reminders after it was last read. Nothing was written.",
-      "reminder": null
-    }
+      "message" : "The list changed in Reminders after it was last read. Nothing was written.",
+      "reminder" : null
+    },
+    "status" : 409
+  },
+  "request" : {
+    "body" : {
+      "etag" : "an-etag-read-earlier",
+      "name" : "House",
+      "request" : "list-2"
+    },
+    "method" : "POST",
+    "target" : "/v1/reminders/lists/B7D1A2C3-4E5F-4A6B-8C7D-0E1F2A3B4C5D/change"
   }
 }
