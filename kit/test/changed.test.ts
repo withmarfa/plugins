@@ -380,7 +380,7 @@ describe("changed, for a connector that looks between runs", () => {
     expect(await exit).toBe(0);
   });
 
-  it("ends the wait after a look's run that carried to the vendor", async () => {
+  it("keeps the wait after a look's run that carried to the vendor, so no whole read repeats its carry", async () => {
     const held = vendor([one]);
     const check = checked(true);
     const exit = running(held, check);
@@ -395,8 +395,15 @@ describe("changed, for a connector that looks between runs", () => {
     await harness.clock.sleeping(look);
     expect(check.runs[3]?.whole).toBe(false);
     expect(harness.lastRun().summary).toContain("pushed 1");
+    // The vendor now differs from what the last early run read, so `changed`
+    // says true, but the look's run already carried that change: the wait of
+    // four looks from the last early run still stands.
     await looked();
-    expect(askedBetween(check)).toEqual([1, 2, 0, 1]);
+    await looked();
+    expect(held.runs).toBe(4);
+    await looked();
+    expect(held.runs).toBe(5);
+    expect(check.runs[4]?.whole).toBe(true);
     harness.stop();
     expect(await exit).toBe(0);
   });

@@ -24,7 +24,7 @@ export class Early {
   private waitMs: number;
   private idleAt: number | undefined;
   private failing = false;
-  // Whether `changed` has said true since the last scheduled run.
+  // Whether `changed` has said true since the last run `ran` was told of.
   private said = false;
 
   constructor(
@@ -38,9 +38,11 @@ export class Early {
   }
 
   // Told of each scheduled run that succeeded, and whether `changed` started
-  // it, and of each look's run that moved something. A run on its interval restarts a wait under way only while `changed`
-  // still says true: one that is always true then ends at one run an interval,
-  // and one gone quiet is heard at once however many such runs passed.
+  // it. A look's run never ends a wait: the next early run would read the
+  // vendor again for what that run already carried. A run on its interval
+  // restarts a wait under way only while `changed` still says true: one that is
+  // always true then ends at one run an interval, and one gone quiet is heard
+  // at once however many such runs passed.
   ran(moved: boolean, early: boolean): void {
     const { said } = this;
     this.said = false;
