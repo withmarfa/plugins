@@ -282,6 +282,27 @@ describe("a reminder made in Marfa", () => {
     ]);
   });
 
+  it("is made and settled without the parent Reminders refused inside the bridge, which Marfa takes back", async () => {
+    const parent = w.bridge.reminder("Trip", w.inbox);
+    await ok(w);
+    const child = person(w, reminderType, { title: "Book trains" });
+    w.marfa.drawEdge(reminderRow(w, parent.id).id, child.id, "parent-of");
+    // The phone moved the parent to another list between the bridge's check and its save.
+    w.bridge.refusedInProcess.set("parent", "parent_in_another_list");
+    await ok(w);
+    const made = String(w.marfa.byId(child.id).properties["reminder_id"]);
+    expect(w.bridge.reminders.get(made)).toMatchObject({
+      title: "Book trains",
+      parent: null,
+    });
+    expect(problem(w, "apple-reminders-not-kept:")).toContain("parent");
+    await ok(w);
+    await ok(w);
+    expect(writes(w, /^\/v1\/reminders\/reminders$/)).toHaveLength(1);
+    expect(targets(w, reminderRow(w, parent.id).id, "parent-of")).toEqual([]);
+    expect(w.bridge.reminders.size).toBe(2);
+  });
+
   it("is made in the section and time zone a person gave it", async () => {
     const errands = w.bridge.list("Errands", { sectionNames: ["Soon"] });
     await ok(w);

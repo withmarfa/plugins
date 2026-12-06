@@ -54,10 +54,6 @@ export interface Writing {
 // Tags Marfa keeps for itself, never sent to Reminders.
 const ownTags = new Set(["favorite", "conflicted-copy"]);
 
-const deletedKey = "deleted";
-// Enough for every trash a run might carry; the oldest go first.
-const mostDeleted = 2000;
-
 function textOf(item: Item, key: string): string | undefined {
   const value = item.properties[key];
   return typeof value === "string" && value !== "" ? value : undefined;
@@ -208,11 +204,13 @@ async function capabilitiesOff(
 
 // A part the bridge won't write however often it is sent, for a feature that
 // is off or a URL a rich link holds, raises a condition; the rest are sent
-// again.
+// again. On a create, so does a part the save refused inside the bridge: each
+// retry finds the reminder made and is refused the same way.
 function missedParts(
   item: Item,
   answer: Answer,
   context: WriteContext,
+  creating = false,
 ): NotApplied[] {
   const missed: NotApplied[] = [];
   for (const one of answer.notApplied) {
@@ -225,6 +223,11 @@ function missedParts(
       context.log.condition(
         `apple-reminders-rich-link:${item.id}`,
         `${named(item)} holds a rich link in Reminders, which Marfa doesn't change, so its URL there stays as it is`,
+      );
+    else if (creating && one.code !== "not_changed")
+      context.log.condition(
+        `apple-reminders-not-kept:${item.id}:${one.part}`,
+        `Reminders made ${named(item)} without its ${one.part}: ${one.message}`,
       );
     else missed.push(one);
   }
@@ -329,23 +332,6 @@ function sendableTags(tags: readonly string[] | undefined): string[] {
   return (tags ?? []).filter((tag) => !ownTags.has(tag));
 }
 
-function deletedMarks(context: WriteContext): string[] {
-  const kept = context.state.get(deletedKey);
-  return Array.isArray(kept)
-    ? kept.filter((one): one is string => typeof one === "string")
-    : [];
-}
-
-function markDeleted(
-  context: WriteContext,
-  id: string,
-  deleted: boolean,
-): void {
-  const marks = deletedMarks(context).filter((one) => one !== id);
-  if (deleted) marks.push(id);
-  context.state.set(deletedKey, marks.slice(-mostDeleted));
-}
-
 export function carry(
   change: Change,
   context: WriteContext,
@@ -384,15 +370,16 @@ async function carried(
     if (held.acknowledged) return undefined;
     return deleting
       ? overtaken(held, context, session, sending)
-      : settle(held, context, session, sending);
+      : (await settle(held, context, session, sending)).entry;
   }
   const link = linkOf(item);
   if (link === undefined) {
     // Every create is journaled first, so a trash with nothing held has nothing to delete.
     if (deleting) return undefined;
-    return isList(item)
-      ? createList(change, context, session, sending)
-      : createReminder(change, context, session, writing, sending, "create");
+    const created = isList(item)
+      ? await createList(change, context, session, sending, "create")
+      : await createReminder(change, context, session, sending, "create");
+    return created.entry;
   }
   if (isList(item)) {
     return deleting
@@ -400,7 +387,7 @@ async function carried(
       : changeList(change, link, session, writing, sending);
   }
   return deleting
-    ? deleteReminder(change, link, context, session, writing, sending)
+    ? deleteReminder(change, link, session, writing, sending)
     : changeReminder(change, link, context, session, writing, sending);
 }
 
@@ -495,6 +482,12 @@ async function entryOf(
   return undefined;
 }
 
+interface Settled {
+  readonly entry: Entry | undefined;
+  // Whether Reminders holds what the create made: `false` when it was made and deleted since.
+  readonly held: boolean;
+}
+
 // Sends a kept create, which the bridge makes once for its `request`, links
 // the row and answers what Reminders holds. A part Reminders didn't keep is
 // sent again with the same create next run, which finishes what is missing.
@@ -503,7 +496,7 @@ async function settle(
   context: WriteContext,
   session: Session,
   sending: Sending,
-): Promise<Entry | undefined> {
+): Promise<Settled> {
   const { item } = held.change;
   const kept = keptOf(held.request);
   if (kept?.op !== "create") throw unknownWrite(item);
@@ -519,16 +512,16 @@ async function settle(
   await context.setLink(item, answer.id);
   if (answer.made === "deleted") {
     await context.outbound.acknowledge(item.id, held.token);
-    return undefined;
+    return { entry: undefined, held: false };
   }
-  const missed = missedParts(item, answer, context);
+  const missed = missedParts(item, answer, context, true);
   if (missed.length > 0)
     throw new Unreachable(
       `Reminders made ${named(item)} without its ${missed.map((one) => one.part).join(", ")}, so the next run sends ${missed.length === 1 ? "it" : "them"} again`,
     );
   const entry = await entryOf(answer, session);
   await context.outbound.acknowledge(item.id, held.token, entry);
-  return entry;
+  return { entry, held: true };
 }
 
 function newListFor(
@@ -599,10 +592,9 @@ async function createReminder(
   change: Change,
   context: WriteContext,
   session: Session,
-  writing: Writing,
   sending: Sending,
   why: "create" | "remake",
-): Promise<Entry | undefined> {
+): Promise<Settled> {
   const { item } = change;
   const library = await session.library();
   const parent = parentAfter(change, null);
@@ -640,15 +632,17 @@ async function createList(
   context: WriteContext,
   session: Session,
   sending: Sending,
-): Promise<Entry | undefined> {
+  why: "create" | "remake",
+): Promise<Settled> {
   const { item } = change;
   await session.library();
   const again = [
+    ...(why === "remake" ? [linkOf(item) ?? ""] : []),
     ...(change.attempted === undefined ? [] : [change.attempted]),
     ...(change.refused === undefined ? [] : [change.refused]),
   ];
   const body: Record<string, JsonValue> = {
-    request: uuidFor(item.id, "create", ...again),
+    request: uuidFor(item.id, why, ...again),
     name: textOf(item, "title") ?? untitledList,
   };
   const held = await context.outbound.save(change, {
@@ -856,7 +850,6 @@ async function changeReminder(
 async function deleteReminder(
   change: Change,
   link: string,
-  context: WriteContext,
   session: Session,
   writing: Writing,
   sending: Sending,
@@ -865,10 +858,13 @@ async function deleteReminder(
   await session.library();
   const current = session.reminder(link);
   if (current === undefined) return undefined;
-  if (change.kind === "purged" && deletedMarks(context).includes(link))
+  // The kit doesn't say whether the trash reached Reminders, and a run that
+  // fails keeps no state, so a live reminder may be one brought back on the
+  // phone, which a purge must not delete.
+  if (change.kind === "purged")
     throw decline(
       item,
-      "it was deleted in Reminders when it went to the bin in Marfa, and has since been brought back there, so it stays.",
+      "it is still in Reminders, so it stays there. Delete it in Reminders if you no longer want it.",
     );
   checkRow(item, session.list(current.list), writing);
   const subtasks = session.subtasksOf(link);
@@ -886,7 +882,6 @@ async function deleteReminder(
   }
   session.dropReminder(link);
   for (const one of subtasks) session.dropReminder(one);
-  markDeleted(context, link, change.kind === "trashed");
   return undefined;
 }
 
@@ -1033,8 +1028,8 @@ async function remade(
   const { item } = change;
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
-    if (!held.acknowledged) await settle(held, context, session, sending);
-    return true;
+    if (held.acknowledged) return true;
+    return (await settle(held, context, session, sending)).held;
   }
   const link = linkOf(item);
   if (link === undefined) return false;
@@ -1042,7 +1037,8 @@ async function remade(
   if (isList(item)) {
     if (session.list(link) !== undefined) return false;
     // A deleted list can't be brought back, so it is made again.
-    await createList(change, context, session, sending);
+    const made = await createList(change, context, session, sending, "remake");
+    if (!made.held) return false;
     context.log.condition(
       `apple-reminders-remade:${item.id}`,
       `Reminders had deleted the list ${named(item)} for good, so Marfa made it again`,
@@ -1071,7 +1067,6 @@ async function remade(
       ),
     );
     session.took(answer);
-    markDeleted(context, link, false);
     return false;
   } catch (error) {
     const gone =
@@ -1081,8 +1076,14 @@ async function remade(
     if (error instanceof BridgeRejected)
       await capabilitiesOff({ restore: true }, context, session);
   }
-  await createReminder(change, context, session, writing, sending, "remake");
-  markDeleted(context, link, false);
+  const made = await createReminder(
+    change,
+    context,
+    session,
+    sending,
+    "remake",
+  );
+  if (!made.held) return false;
   context.log.condition(
     `apple-reminders-remade:${item.id}`,
     `Reminders couldn't bring back ${named(item)} from Recently Deleted, so Marfa made it again; its alarms, attachments and repeat rule stay with the one that was deleted`,
@@ -1132,7 +1133,8 @@ export async function preflight(
       continue;
     }
     const reminder = session.reminder(link);
-    if (reminder === undefined) continue;
+    // A purge of a live reminder is declined, so it deletes nothing.
+    if (reminder === undefined || kind === "purged") continue;
     const takes = session.subtasksOf(link).map((one) => `reminder:${one}`);
     const deleting: Deleting = {
       id: `reminder:${link}`,
