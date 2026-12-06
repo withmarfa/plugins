@@ -353,7 +353,7 @@ describe("the look, for connections", () => {
 });
 
 describe("--look-every", () => {
-  it("is refused for a connector that neither receives webhooks nor carries changes back", async () => {
+  it("is refused for a connector that neither receives webhooks, carries changes back nor declares changed", async () => {
     harness.server.installs = false;
     expect(
       await start(
@@ -362,7 +362,7 @@ describe("--look-every", () => {
       ),
     ).toBe(2);
     expect(harness.lines.join("\n")).toContain(
-      "--look-every is for a connector that receives webhooks or carries changes back",
+      "--look-every is for a connector that receives webhooks, carries changes back or declares changed",
     );
     expect(harness.server.requests).toEqual([]);
     harness.server.installs = true;
@@ -409,7 +409,7 @@ describe("--look-every, for a connector whose carry-back depends on a setting", 
   }
 
   const refusal =
-    "--look-every is for a connector that receives webhooks or carries changes back";
+    "--look-every is for a connector that receives webhooks, carries changes back or declares changed";
   const flag = (extra: Partial<Setting>): Setting => ({
     name: "carry",
     label: "Carry",

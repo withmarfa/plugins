@@ -439,24 +439,67 @@ describe("changed, for a connector that looks between runs", () => {
   });
 });
 
-describe("changed, where the kit never asks it", () => {
-  it("is refused at start for a connector that does not look between runs", async () => {
-    harness.server.installs = false;
-    const definition = {
-      ...testConnector(vendor([])),
-      changed: () => Promise.resolve(false),
-    };
-    for (const argv of [["--every", "15m"], ["--once"]]) {
-      harness.lines.length = 0;
-      expect(await start(definition, harness.runtime(argv))).toBe(2);
-      expect(harness.lines.join("\n")).toContain(
-        "changed is for a connector that receives webhooks or carries changes back, which this one does not",
-      );
-    }
-    expect(harness.server.requests).toEqual([]);
-  });
+describe("changed, for a connector with no inbound that carries nothing back", () => {
+  const marfaLooks = (): number =>
+    harness.server.requestsTo("GET", "/events").length +
+    harness.server.requestsTo("GET", "/connectors/connector-1/deliveries")
+      .length;
 
-  it("is not asked under --once", async () => {
+  it.each([
+    ["only reads its vendor", testConnector],
+    [
+      "has its carry-back turned off",
+      (held: Vendor) => ({ ...twoWayConnector(held), carries: () => [] }),
+    ],
+  ])(
+    "looks between runs where it %s, and a true starts the run",
+    async (_, built) => {
+      const held = vendor([one]);
+      let answer = false;
+      let asked = 0;
+      const definition = {
+        ...built(held),
+        changed: () => {
+          asked += 1;
+          return Promise.resolve(answer);
+        },
+      };
+      const exit = start(
+        definition,
+        harness.runtime(["--every", "15m", "--look-every", "10s"]),
+      );
+      await harness.clock.sleeping(look);
+      const before = marfaLooks();
+      await looked();
+      expect(asked).toBe(1);
+      expect(held.runs).toBe(1);
+      // Nothing to carry back and no deliveries, so neither is asked about.
+      expect(marfaLooks()).toBe(before);
+
+      answer = true;
+      await looked();
+      expect(held.runs).toBe(2);
+      harness.stop();
+      expect(await exit, harness.lines.join("\n")).toBe(0);
+    },
+  );
+
+  it("reads Marfa's log at a look where it carries back, as the witness", async () => {
+    const check = checked(false);
+    const exit = running(vendor([one]), check);
+    await harness.clock.sleeping(look);
+    const before = harness.server.requestsTo("GET", "/events").length;
+    await looked();
+    expect(harness.server.requestsTo("GET", "/events").length).toBeGreaterThan(
+      before,
+    );
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+});
+
+describe("changed, under --once", () => {
+  it("is not asked", async () => {
     const held = vendor([one]);
     const check = checked(true);
     expect(await running(held, check, ["--once"])).toBe(0);

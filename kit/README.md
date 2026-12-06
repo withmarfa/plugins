@@ -511,13 +511,13 @@ The answer carries the address in full this once, as `path` and as `url` (the ad
 
 The environment is `MARFA_API_URL`, `MARFA_API_KEY` and, optionally, the [telemetry](#telemetry) settings. The kit reads nothing else from it. The connector keeps no file: its state is on the instance.
 
-| Flag                      | Runs                                                                                                                                                                         |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--once`                  | One run, then exit.                                                                                                                                                          |
-| `--every <interval>`      | A long-lived process. The interval is a whole number with `s`, `m` or `h`, such as `30s`, `15m` or `1h`.                                                                     |
-| `--look-every <interval>` | After `--every`: how often the connector looks between runs (ten seconds by default). It is refused for a connector that neither receives webhooks nor carries changes back. |
-| `--setup`                 | Setup, once, by hand, for a connector with `setup`.                                                                                                                          |
-| `--help`                  | Prints the usage.                                                                                                                                                            |
+| Flag                      | Runs                                                                                                                                                                                                         |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--once`                  | One run, then exit.                                                                                                                                                                                          |
+| `--every <interval>`      | A long-lived process. The interval is a whole number with `s`, `m` or `h`, such as `30s`, `15m` or `1h`.                                                                                                     |
+| `--look-every <interval>` | After `--every`: how often the connector looks between runs (ten seconds by default). It is refused for a connector that neither receives webhooks, carries changes back nor declares [`changed`](#changed). |
+| `--setup`                 | Setup, once, by hand, for a connector with `setup`.                                                                                                                                                          |
+| `--help`                  | Prints the usage.                                                                                                                                                                                            |
 
 ### `--once`
 
@@ -531,7 +531,7 @@ A run cut short by SIGTERM or SIGINT is not reported, since a run's outcome is o
 - **A key the server refuses,** one narrowed so it no longer writes the connector's types, or one widened past what the kit accepts, which it reads back before each run, stops the process with exit code 3. A setting changed to a value the connector cannot use stops it with exit code 4. Exit code 2 is for an address that cannot be used: a redirect or a malformed URL.
 - **A host that is not found,** an untrusted or expired certificate or a refused TLS handshake may mend, as when the connector starts before the network is up. At start it is tried again as a Marfa that does not answer is, and once running it is waited out, each with a warning that names `MARFA_API_URL` and the cause. Under `--once` it exits with code 1.
 - **A registration the server no longer holds,** which any door can say (the settings door included, once it has answered for the registration), is made again. So is the check of the connector's types after one of them is deleted from the instance while it runs, which stops the process with exit code 1 naming the type unless the plugin has been installed again. A connector running without fields the installed type lacks checks its types again before each scheduled run, and a second loss within five minutes stops it with exit code 1.
-- **A connector that receives webhooks or carries changes back** also looks between runs, every ten seconds unless `--look-every` says otherwise, as in `--every 15m --look-every 30s`.
+- **A connector that receives webhooks, carries changes back or declares [`changed`](#changed)** also looks between runs, every ten seconds unless `--look-every` says otherwise, as in `--every 15m --look-every 30s`.
 
 ### `changed`
 
@@ -564,7 +564,7 @@ export function connector() {
 - **Doubling.** A run that `changed` started, and that wrote nothing to Marfa and carried nothing to the vendor, makes the kit wait before `changed` may start another: two look intervals from that run, then four, doubling up to the run interval. `changed` is still asked at each look. Only a run that changed a row, a connection, a tag or a table row in Marfa, or carried a change to the vendor, ends the wait, whether it was a scheduled run or one a look started. A `false` leaves the wait, so a `changed` that flips between `true` and `false` goes on doubling. The wait is counted from the last run `changed` started that moved nothing, so a `true` after a longer quiet spell starts a run at once. A run on its interval that moved nothing counts the wait from itself instead only if `changed` answered `true` since the run before it, and never lengthens the wait. So a connector whose `changed` is always `true` runs as often as its interval says, and no more.
 - **After a carry.** One early run follows a run that carried a change to the vendor, and it isn't a loop: the value the connector remembers was read before its own write, so the next look sees a change. That run reads the vendor whole, remembers the new value and writes nothing, so `changed` answers `false` at the look after it. If it answers `true` again instead, the wait above applies.
 - **Errors.** A throw from `changed`, or no answer within ten seconds, is logged once, and again only after it has answered. It starts no run and stops none: the connector keeps to its schedule. `signal` aborts at those ten seconds and on a stop, so hand it to every call.
-- **Which connectors.** `changed` is for a connector that looks between runs. One that neither receives webhooks nor carries changes back is refused at start with exit code 2. A connector whose settings turn the carry-back off has no look while they do, and `changed` isn't asked.
+- **Which connectors.** Any: declaring `changed` is enough for the kit to look between runs, so a connector that only reads its vendor, or whose settings turn its carry-back off, still hears of a vendor change within a look. With no webhooks and nothing to carry back, a look asks only `changed` and answers previews.
 
 ### Pause, run now and previews
 

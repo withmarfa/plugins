@@ -384,7 +384,8 @@ interface Started {
   readonly keyRefused: boolean;
 }
 
-function looks<E extends SettingsDeclaration>(
+// Whether a look has Marfa to ask: for deliveries, or for changes to carry back.
+function watchesMarfa<E extends SettingsDeclaration>(
   connector: Connector<E>,
   values: SettingValues<E>,
 ): boolean {
@@ -394,6 +395,13 @@ function looks<E extends SettingsDeclaration>(
       (spec) => spec.twoWay,
     )
   );
+}
+
+function looks<E extends SettingsDeclaration>(
+  connector: Connector<E>,
+  values: SettingValues<E>,
+): boolean {
+  return connector.changed !== undefined || watchesMarfa(connector, values);
 }
 
 // Answers whether the connector's `changed` asks for the scheduled run now.
@@ -426,7 +434,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
         waiting =
           (await marfa.pendingDeliveries(connectorId, 1, signal)).length > 0;
       }
-      if (!waiting) {
+      if (!waiting && watchesMarfa(setup.connector, setup.values)) {
         const log = await waitingInMarfa(setup, peeked);
         waiting = log.waiting;
         if (!waiting) peeked = log.cursor;
@@ -621,14 +629,14 @@ export async function start<E extends SettingsDeclaration>(
     environment = readEnvironment(runtime.env);
     telemetrySettings = readTelemetry(runtime.env);
     const lookGiven = schedule.mode === "every" && schedule.lookGiven;
-    if (lookGiven || connector.changed !== undefined) {
+    if (lookGiven) {
       const values = defaulted(
         connector.settings ?? ([] as unknown as E),
         widestValues,
       );
       if (!looks(build(values), values)) {
         throw new ConfigurationError(
-          `${lookGiven ? "--look-every" : "changed"} is for a connector that receives webhooks or carries changes back, which this one does not`,
+          "--look-every is for a connector that receives webhooks, carries changes back or declares changed, which this one does not",
         );
       }
     }

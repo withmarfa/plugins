@@ -711,9 +711,8 @@ export interface Connector<
    * Says whether the vendor changed since the last scheduled run read it; `true` starts the scheduled run now.
    *
    * Asked under `--every` at each look between runs that finds nothing waiting
-   * in Marfa. Refused at start (exit 2) for a connector that neither receives
-   * webhooks nor carries changes back, and not asked while its settings leave
-   * it neither. Not asked after a failed scheduled run until one succeeds.
+   * in Marfa. Declaring it is enough for the kit to look between runs. Not
+   * asked after a failed scheduled run until one succeeds.
    *
    * A run it started that wrote nothing to Marfa and carried nothing to the
    * vendor doubles the wait before it may start another, from twice the look
@@ -806,8 +805,8 @@ export interface Connector<
  * rebuilt from the settings at each run start, and for the start's checks from
  * the settings giving its widest shape, where an unset one reads `undefined`.
  *
- * The `--look-every` and `changed` checks build it as a run would, from
- * defaults with those settings over them.
+ * The `--look-every` check builds it as a run would, from defaults with those
+ * settings over them.
  */
 export type ConnectorOf<E extends SettingsDeclaration> = (
   settings: SettingValues<E>,
