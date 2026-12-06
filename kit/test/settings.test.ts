@@ -383,6 +383,33 @@ describe("the settings Marfa answers", () => {
     );
   });
 
+  it("takes a required setting with no value as missing unless Marfa says it is set, as an older Marfa that sends no `set` does", () => {
+    const required = [
+      { name: "g_a", label: "A", kind: "text", secret: true, required: true },
+      { name: "g_b", label: "B", kind: "text", required: true },
+      { name: "g_c", label: "C", kind: "text", secret: true, required: true },
+    ] as const satisfies SettingsDeclaration;
+    const read = readSettings(required, {
+      plugin: "test",
+      settings: [
+        { name: "g_a", value: null },
+        { name: "g_b", value: null, set: false },
+        { name: "g_c", value: null, set: true },
+      ],
+      missing: [],
+    });
+    expect(read.problem).toContain(
+      "required settings are not set: A (g_a), B (g_b).",
+    );
+    expect(read.problem).not.toContain("g_c");
+    const listed = readSettings(required, {
+      plugin: "test",
+      settings: [{ name: "g_c", value: null, set: true }],
+      missing: ["g_c"],
+    });
+    expect(listed.problem).toContain("C (g_c)");
+  });
+
   it("keeps every secret long enough to redact for the log, and none shorter", () => {
     expect(
       secretsOf(
