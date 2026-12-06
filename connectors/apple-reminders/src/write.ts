@@ -174,7 +174,7 @@ async function capabilitiesOff(
     return;
   }
   const read = (key: string): Readonly<Record<string, unknown>> => {
-    const value =
+    const value: unknown =
       typeof status === "object" && status !== null
         ? Reflect.get(status, key)
         : undefined;
@@ -521,11 +521,11 @@ async function settle(
   return entry;
 }
 
-async function newListFor(
+function newListFor(
   item: Item,
   context: WriteContext,
   library: Library,
-): Promise<string | undefined> {
+): string | undefined {
   const wanted = context.env.apple_reminders_new_list;
   if (wanted === undefined || wanted === "")
     return library.defaultList ?? undefined;
@@ -604,7 +604,7 @@ async function createReminder(
     throw new Refused(
       `Reminders no longer has the list ${named(item)} is in, so it isn't made`,
     );
-  list ??= parentReminder?.list ?? (await newListFor(item, context, library));
+  list ??= parentReminder?.list ?? newListFor(item, context, library);
   if (list !== undefined) checkList(item, session.list(list));
   if (parentReminder !== undefined)
     checkList(item, session.list(parentReminder.list));
@@ -805,6 +805,10 @@ async function changeReminder(
             "Reminders no longer holds the reminder it was put under.",
           );
         checkList(item, session.list(above.list));
+        // A subtask is in its parent's list, so one put under a parent in
+        // another list moves there with the same write.
+        if (set["list"] === undefined && above.list !== current.list)
+          set["list"] = above.list;
       }
       set["parent"] = parent;
     }
@@ -1048,7 +1052,7 @@ async function remade(
   const wanted = [drawn, was].find(
     (one) => one !== undefined && session.list(one) !== undefined,
   );
-  const list = wanted ?? (await newListFor(item, context, library));
+  const list = wanted ?? newListFor(item, context, library);
   if (list === undefined)
     throw new Unreachable(
       `Reminders names no default list, so ${named(item)} waits to be restored`,

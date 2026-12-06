@@ -257,6 +257,31 @@ describe("a reminder made in Marfa", () => {
     ]);
   });
 
+  it("puts a subtask made before its parent was linked under the parent, in the parent's list", async () => {
+    const errands = w.bridge.list("Errands");
+    await ok(w);
+    const parent = person(w, reminderType, { title: "Pack" });
+    w.marfa.drawEdge(parent.id, listRow(w, errands.id).id, "in-collection");
+    const child = person(w, reminderType, { title: "Find the passport" });
+    w.marfa.drawEdge(parent.id, child.id, "parent-of");
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    await w.once();
+    await ok(w);
+    await ok(w);
+    const madeParent = String(
+      w.marfa.byId(parent.id).properties["reminder_id"],
+    );
+    const madeChild = String(w.marfa.byId(child.id).properties["reminder_id"]);
+    expect(w.bridge.reminders.get(madeChild)).toMatchObject({
+      parent: madeParent,
+      list: errands.id,
+    });
+    expect(w.bridge.reminders.size).toBe(2);
+    expect(targets(w, child.id, "in-collection")).toEqual([
+      listRow(w, errands.id).id,
+    ]);
+  });
+
   it("goes to the default list with no list, or the list apple_reminders_new_list names", async () => {
     const work = w.bridge.list("Work");
     await ok(w);

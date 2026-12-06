@@ -7,7 +7,6 @@ import {
   defineConnector,
   type Connector,
   type RunContext,
-  type SettingValues,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
 import { newMemory, stage, type Memory } from "./memory.js";
@@ -43,7 +42,7 @@ async function archiveGone(
 /** The connector, keeping what it compares between runs in `memory`. */
 export function connectorWith(memory: Memory) {
   const writing: Writing = { source, memory };
-  return (_settings?: SettingValues<Settings>): Connector<Settings> => {
+  return (): Connector<Settings> => {
     checkAccountsSetting(settings, name);
     return defineConnector({
       name,

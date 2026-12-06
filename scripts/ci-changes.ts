@@ -19,6 +19,7 @@ type Connector = (match: RegExpExecArray) => string | undefined;
 const connectorOf: Connector = (match) => match[1];
 
 export const proofFilesTestsReach = [
+  "apple-bridge-stub",
   "check",
   "checkpoint",
   "checkpoint-connector",

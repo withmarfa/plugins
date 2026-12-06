@@ -285,7 +285,11 @@ export class AppleBridgeStub {
     this.server = undefined;
     if (server === undefined) return;
     server.closeAllConnections();
-    await new Promise<void>((done) => server.close(() => done()));
+    await new Promise<void>((done) => {
+      server.close(() => {
+        done();
+      });
+    });
   }
 
   // --- The library, as a test sets it up and as the phone changes it ---
@@ -610,11 +614,7 @@ export class AppleBridgeStub {
     let answer: unknown;
     try {
       answer = this.route(method, target, parsed);
-      if (
-        method === "POST" &&
-        this.loseNext !== undefined &&
-        this.loseNext.test(target)
-      ) {
+      if (method === "POST" && this.loseNext?.test(target) === true) {
         this.loseNext = undefined;
         status = 504;
         answer = {
@@ -1051,9 +1051,12 @@ export class AppleBridgeStub {
     }
     const parentAfter =
       set["parent"] === undefined ? reminder.parent : set["parent"];
+    // A reminder that is a subtask moves only with its parent; one that
+    // becomes a subtask moves to its parent's list in the same write.
     if (
       set["list"] !== undefined &&
       set["list"] !== reminder.list &&
+      reminder.parent !== null &&
       parentAfter !== null
     )
       throw refused("subtask_moves_with_parent");
@@ -1111,7 +1114,7 @@ export class AppleBridgeStub {
         "section",
         set["section"] === null || list === undefined
           ? null
-          : this.sectionIn(list, String(set["section"])),
+          : this.sectionIn(list, set["section"] as string),
         notApplied,
       );
     }
