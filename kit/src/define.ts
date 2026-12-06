@@ -717,7 +717,8 @@ export interface Connector<
    *
    * A run it started that wrote nothing to Marfa and carried nothing to the
    * vendor doubles the wait before it may start another, from twice the look
-   * interval up to the run's. A run that did, or a `false`, ends the wait.
+   * interval up to the run's. Only a run that did either ends the wait; a
+   * `false` leaves it.
    *
    * It holds no hold on the registration, so it writes nothing. Keep what it
    * compares at module level, since a `ConnectorOf` is built again at every run

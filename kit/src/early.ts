@@ -24,6 +24,8 @@ export class Early {
   private waitMs: number;
   private idleAt: number | undefined;
   private failing = false;
+  // Whether `changed` has said true since the last scheduled run.
+  private said = false;
 
   constructor(
     private readonly lookMs: number,
@@ -36,21 +38,21 @@ export class Early {
   }
 
   // Told of each scheduled run that succeeded, and whether `changed` started
-  // it. A run on its interval that moved nothing restarts a wait under way, so
-  // a `changed` that is always true ends at one run an interval.
+  // it, and of each look's run that moved something. A run on its interval restarts a wait under way only while `changed`
+  // still says true: one that is always true then ends at one run an interval,
+  // and one gone quiet is heard at once however many such runs passed.
   ran(moved: boolean, early: boolean): void {
+    const { said } = this;
+    this.said = false;
     if (moved) {
-      this.rest();
-      return;
+      this.waitMs = this.lookMs;
+      this.idleAt = undefined;
+    } else if (early) {
+      this.idleAt = this.clock.now().getTime();
+      this.waitMs = Math.min(this.waitMs * 2, this.intervalMs);
+    } else if (said && this.idleAt !== undefined) {
+      this.idleAt = this.clock.now().getTime();
     }
-    if (!early && this.idleAt === undefined) return;
-    this.idleAt = this.clock.now().getTime();
-    this.waitMs = Math.min(this.waitMs * 2, this.intervalMs);
-  }
-
-  private rest(): void {
-    this.waitMs = this.lookMs;
-    this.idleAt = undefined;
   }
 
   // Whether the scheduled run starts now.
@@ -95,10 +97,8 @@ export class Early {
       logger.info("the connector can say again whether its vendor changed");
     }
     this.failing = false;
-    if (!answer) {
-      this.rest();
-      return false;
-    }
+    if (!answer) return false;
+    this.said = true;
     return (
       this.idleAt === undefined ||
       this.clock.now().getTime() - this.idleAt >= this.waitMs

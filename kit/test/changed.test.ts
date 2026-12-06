@@ -204,7 +204,7 @@ describe("changed, for a connector that looks between runs", () => {
     expect(await exit).toBe(0);
   });
 
-  it("starts the next early run at once after a false, and after a run that wrote to Marfa", async () => {
+  it("keeps the wait through a false, starts a true that comes after it at once, and ends it after a run that wrote to Marfa", async () => {
     const held = vendor([one]);
     const check = checked(true);
     const exit = running(held, check);
@@ -213,18 +213,52 @@ describe("changed, for a connector that looks between runs", () => {
     for (let at = 0; at < 3; at += 1) await looked();
     expect(askedBetween(check)).toEqual([1, 2]);
 
+    // The wait is four looks: a true two looks after the false starts none.
     check.answer = false;
     await looked();
     check.answer = true;
-    await looked();
-    expect(askedBetween(check)).toEqual([1, 2, 2]);
+    for (let at = 0; at < 3; at += 1) await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 4]);
 
-    // That run moved nothing, so the next waits two looks, and writes.
+    // Quiet for longer than the wait of eight, then a change the run writes.
+    check.answer = false;
+    for (let at = 0; at < 9; at += 1) await looked();
     held.entries = [{ ...one, properties: { ...one.properties, note: "n" } }];
+    check.answer = true;
     await looked();
-    await looked();
-    expect(askedBetween(check)).toEqual([1, 2, 2, 2]);
+    expect(askedBetween(check)).toEqual([1, 2, 4, 10]);
     expect(harness.server.row("a:1").properties["note"]).toBe("n");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 4, 10, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("goes on doubling while the answer flips between true and false", async () => {
+    const held = vendor([one]);
+    // True, false, false, over and over, as a revision that moves with data the
+    // run does not write.
+    const check = checked(() => Promise.resolve(check.asked % 3 === 1));
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    for (let at = 0; at < 19; at += 1) await looked();
+    expect(askedBetween(check)).toEqual([1, 3, 6, 9]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("starts a run at once for a true after a quiet spell, though runs on the interval came between", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check, ["--every", "30s"]);
+    await harness.clock.sleeping(look);
+    // Two early runs, which bring the wait to the interval.
+    for (let at = 0; at < 3; at += 1) await looked();
+    // Two runs on the interval, each after two looks that hear nothing.
+    check.answer = false;
+    for (let at = 0; at < 6; at += 1) await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 2, 2]);
+    check.answer = true;
     await looked();
     expect(askedBetween(check)).toEqual([1, 2, 2, 2, 1]);
     harness.stop();
@@ -285,6 +319,27 @@ describe("changed, for a connector that looks between runs", () => {
     expect(harness.lastRun().summary).toContain("updated 0");
     await looked();
     expect(askedBetween(check)).toEqual([1, 2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("ends the wait after a look's run that carried to the vendor", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    // Two early runs that move nothing bring the wait to four looks.
+    for (let at = 0; at < 3; at += 1) await looked();
+    expect(askedBetween(check)).toEqual([1, 2]);
+
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    await harness.clock.wake(look);
+    await until(() => held.runs === 4);
+    await harness.clock.sleeping(look);
+    expect(check.runs[3]?.whole).toBe(false);
+    expect(harness.lastRun().summary).toContain("pushed 1");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 0, 1]);
     harness.stop();
     expect(await exit).toBe(0);
   });

@@ -457,6 +457,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
       await wake.sleep(Math.max(0, next - clock.now().getTime()), signal);
       return false;
     }
+    if (run.moved) early?.ran(true, false);
     peeked = run.cursor;
   }
   return false;
