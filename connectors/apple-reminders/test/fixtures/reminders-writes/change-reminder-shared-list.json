@@ -1,0 +1,22 @@
+{
+  "about": "A move into a shared list is refused.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
+    "body": {
+      "request": "change-5",
+      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
+      "set": {
+        "list": "C3E5A7B9-D1F2-4B3C-9D4E-5F6A7B8C9D0E"
+      }
+    }
+  },
+  "answer": {
+    "status": 422,
+    "body": {
+      "code": "shared_list",
+      "error": "refused",
+      "message": "The list \"Family\" is shared, and the bridge never writes to a shared list."
+    }
+  }
+}

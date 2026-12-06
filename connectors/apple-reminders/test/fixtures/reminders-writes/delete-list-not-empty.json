@@ -1,0 +1,19 @@
+{
+  "about": "A delete of a list that holds a reminder. Nothing is deleted.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/lists/6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A/delete",
+    "body": {
+      "request": "list-5",
+      "etag": "l4B3P-eV18bOT2bLyuy5Q-lVwWpfrVYgfFrL3Uh6H1w"
+    }
+  },
+  "answer": {
+    "status": 422,
+    "body": {
+      "code": "list_not_empty",
+      "error": "refused",
+      "message": "The list \"Errands\" still holds reminders, and deleting it would delete them. Move or delete them first."
+    }
+  }
+}

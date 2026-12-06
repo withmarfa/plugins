@@ -65,6 +65,8 @@ export interface StubReminder {
   repeat: StubRule[] | null;
   creationDate: string;
   changedAt: string;
+  /** Alarms the reminder holds, each as the library serves it. */
+  alarms: unknown[];
 }
 
 export interface StubRequest {
@@ -152,6 +154,21 @@ function hash(value: unknown): string {
 function sameDue(a: StubDue | null, b: StubDue | null): boolean {
   if (a === null || b === null) return a === b;
   return a.date === b.date && a.time === b.time && a.timeZone === b.timeZone;
+}
+
+/** The alarm the bridge gives a timed due date it writes, at the due time. */
+export function alarmAt(due: StubDue | null): unknown[] {
+  if (due?.time == null) return [];
+  return [
+    {
+      copy: false,
+      date: { ...due },
+      interval: null,
+      location: null,
+      type: "date",
+      vehicleEvent: null,
+    },
+  ];
 }
 
 function nextDate(date: string, rule: StubRule): string {
@@ -314,14 +331,14 @@ export class AppleBridgeStub {
 
   list(
     name: string,
-    options: Partial<Omit<StubList, "id" | "name">> & {
+    options: Partial<Omit<StubList, "name">> & {
       sectionNames?: string[];
     } = {},
   ): StubList {
     const account =
       options.account ?? this.accounts[0]?.id ?? this.account().id;
     const list: StubList = {
-      id: uuid(),
+      id: options.id ?? uuid(),
       account,
       name,
       kind: options.kind ?? "list",
@@ -342,7 +359,7 @@ export class AppleBridgeStub {
   reminder(
     title: string,
     list: StubList,
-    options: Partial<Omit<StubReminder, "id" | "title" | "list">> = {},
+    options: Partial<Omit<StubReminder, "title" | "list">> = {},
   ): StubReminder {
     const at = this.now();
     const reminder: StubReminder = {
@@ -364,6 +381,7 @@ export class AppleBridgeStub {
       repeat: null,
       creationDate: at,
       changedAt: at,
+      alarms: [],
       ...options,
     };
     if (reminder.url !== null && reminder.urlSource === null)
@@ -447,6 +465,7 @@ export class AppleBridgeStub {
     const due = { ...series.due, date: nextDate(series.due.date, rule) };
     series.due = due;
     if (series.start !== null) series.start = { ...due };
+    if (series.alarms.length > 0) series.alarms = alarmAt(due);
     series.changedAt = at;
   }
 
@@ -474,7 +493,7 @@ export class AppleBridgeStub {
     const list = this.lists.get(reminder.list);
     return {
       account: list?.account ?? null,
-      alarms: [],
+      alarms: reminder.alarms,
       attachments: [],
       changedAt: reminder.changedAt,
       completed: reminder.completed,
@@ -795,7 +814,8 @@ export class AppleBridgeStub {
     const timeZone = due["timeZone"];
     if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date))
       throw refused("invalid_date");
-    if (Number.isNaN(Date.parse(`${date}T00:00:00Z`)))
+    const day = new Date(`${date}T00:00:00Z`);
+    if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date)
       throw refused("invalid_date");
     if (
       time !== null &&
@@ -955,6 +975,7 @@ export class AppleBridgeStub {
       repeat: null,
       creationDate: at,
       changedAt: at,
+      alarms: alarmAt(due),
     };
     this.reminders.set(id, reminder);
     const notApplied: Json[] = [];
@@ -1102,6 +1123,7 @@ export class AppleBridgeStub {
       if (reminder.start !== null && sameDue(reminder.start, reminder.due))
         reminder.start = due === null ? null : { ...due };
       this.apply(reminder, "due", due, notApplied);
+      reminder.alarms = alarmAt(reminder.due);
     }
     if (set["completed"] !== undefined) {
       this.apply(reminder, "completed", set["completed"], notApplied);

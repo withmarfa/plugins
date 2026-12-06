@@ -1,0 +1,21 @@
+{
+  "about": "A write that didn't finish inside the write deadline.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders/9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F/change",
+    "body": {
+      "request": "change-11",
+      "etag": "0VZI2Hlg-BeBi3O9O6cPTYq-DEl01GZcfMaHai08xBM",
+      "set": {
+        "title": "Collect the parcel from the depot"
+      }
+    }
+  },
+  "answer": {
+    "status": 504,
+    "body": {
+      "error": "outcome_unknown",
+      "message": "The write didn't finish in time. It may still be applied. Read the reminders again before sending it again."
+    }
+  }
+}

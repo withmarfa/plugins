@@ -1,0 +1,24 @@
+{
+  "about": "Completing an occurrence the reminder no longer has: it was completed somewhere else. Nothing is written.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders/7A3D9FB1-5E7A-4C9D-9F3B-5D7F9B1D3F5B/change",
+    "body": {
+      "request": "occurrence-2",
+      "etag": "yKylSmET_II-v-axm8d09GoxwVUJxLLI3e9sCjPkNfc",
+      "occurrence": {
+        "date": "2031-03-14",
+        "time": "08:00",
+        "timeZone": "Europe/London"
+      }
+    }
+  },
+  "answer": {
+    "status": 422,
+    "body": {
+      "code": "not_repeating_occurrence",
+      "error": "refused",
+      "message": "The reminder is no longer due on the date this completion names, so nothing was completed."
+    }
+  }
+}

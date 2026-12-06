@@ -1,0 +1,22 @@
+{
+  "about": "A plain completion of a reminder that repeats.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders/7A3D9FB1-5E7A-4C9D-9F3B-5D7F9B1D3F5B/change",
+    "body": {
+      "request": "occurrence-3",
+      "etag": "eYOnOqdJ2OeD8WP-sdb0l6M0eA5WoioQJ91Hy0gEsjg",
+      "set": {
+        "completed": true
+      }
+    }
+  },
+  "answer": {
+    "status": 422,
+    "body": {
+      "code": "repeating_needs_occurrence",
+      "error": "refused",
+      "message": "The reminder repeats, so a completion must name the due date of the occurrence it completes."
+    }
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "about": "A create that asks for a tag while the tags capability is off. The reminder is made without it.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders",
+    "body": {
+      "request": "create-tags-off-1",
+      "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+      "title": "Collect the parcel",
+      "tags": [
+        "errand"
+      ]
+    }
+  },
+  "answer": {
+    "status": 200,
+    "body": {
+      "id": "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+      "list": {
+        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "ckIdentifier": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "color": "#1BADF8",
+        "etag": "l4B3P-eV18bOT2bLyuy5Q-lVwWpfrVYgfFrL3Uh6H1w",
+        "externalIdentifier": null,
+        "group": null,
+        "id": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "kind": "list",
+        "name": "Errands",
+        "readOnly": false,
+        "sections": [
+          {
+            "id": "E5A7C9DB-F3B4-4D5E-9F6A-7B8C9D0E1F2A",
+            "name": "This week"
+          },
+          {
+            "id": "F6B8DAEC-A4C5-4E6F-8A7B-8C9D0E1F2A3B",
+            "name": "Later"
+          }
+        ],
+        "shared": false,
+        "smartType": null
+      },
+      "made": "new",
+      "notApplied": [
+        {
+          "code": "capability_off",
+          "message": "The bridge stopped writing tags on this Mac, because a tag it wrote didn't show in Reminders. Run apple-bridge test reminders to test it again.",
+          "part": "tags"
+        }
+      ],
+      "reminder": {
+        "account": "0F8E2B1C-6D4A-4E7B-9A3C-5D2E1F0A9B8C",
+        "alarms": [],
+        "attachments": [],
+        "changedAt": "2026-12-05T16:20:31Z",
+        "completed": false,
+        "completionDate": null,
+        "creationDate": "2026-12-05T16:20:31Z",
+        "due": null,
+        "earlyReminders": [],
+        "etag": "Cjoch13XT_md6O5n4T07XZcMfwiimFCfWWDRQoAtLX4",
+        "flagged": false,
+        "id": "9C1D3E5F-7A9B-4C1D-8E3F-5A7B9C1D3E5F",
+        "list": "6A2C9E4F-1B3D-4C5E-8F7A-9B0C1D2E3F4A",
+        "notes": null,
+        "parent": null,
+        "position": 0,
+        "priority": 0,
+        "repeat": null,
+        "section": null,
+        "start": null,
+        "tags": [],
+        "title": "Collect the parcel",
+        "unreadable": [],
+        "urgent": null,
+        "url": null,
+        "urlSource": null
+      }
+    }
+  }
+}

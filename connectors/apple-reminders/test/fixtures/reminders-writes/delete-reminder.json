@@ -1,0 +1,20 @@
+{
+  "about": "A delete of a reminder and the one subtask the caller knows it has.",
+  "request": {
+    "method": "POST",
+    "target": "/v1/reminders/reminders/4D0A6C8E-2B4D-4F6A-8C0E-2A4C6E8A0C2E/delete",
+    "body": {
+      "request": "delete-1",
+      "etag": "qHLh57M2vnzLSs4eazW90dduUwkZoGYvaVHbBd57kKg",
+      "subtasks": [
+        "5E1B7D9F-3C5E-4A7B-9D1F-3B5D7F9B1D3F"
+      ]
+    }
+  },
+  "answer": {
+    "status": 200,
+    "body": {
+      "deleted": true
+    }
+  }
+}
