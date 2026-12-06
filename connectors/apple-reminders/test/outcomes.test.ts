@@ -461,6 +461,68 @@ describe("a write that names what such a create made", () => {
   });
 });
 
+describe("a create sent again after its answer was lost", () => {
+  const firstMade = (): string => {
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "First",
+    );
+    if (made === undefined) throw new Error("no reminder made");
+    return made.id;
+  };
+
+  it("takes a change made on the phone in between, so both sides agree", async () => {
+    await ok(w);
+    w.bridge.loseNext = creates;
+    const row = person(w, reminderType, { title: "First" });
+    await ok(w);
+    const made = firstMade();
+    w.harness.clock.advance(1000);
+    w.bridge.edit(made, { title: "Phone" });
+    await ok(w);
+    await ok(w);
+    await ok(w);
+    expect(linkOf(row.id)).toBe(made);
+    expect(w.bridge.reminders.get(made)?.title).toBe("Phone");
+    expect(w.marfa.byId(row.id).properties["title"]).toBe("Phone");
+    expect(writes(w, creates)).toHaveLength(2);
+    expect(w.bridge.reminders.size).toBe(1);
+  });
+
+  for (const [later, wins] of [
+    ["in Marfa", "Second"],
+    ["on the phone", "Phone"],
+  ] as const) {
+    it(`gives the title to the later edit, here the one ${later}, when both changed it`, async () => {
+      await ok(w);
+      w.bridge.loseNext = creates;
+      const row = person(w, reminderType, { title: "First" });
+      await ok(w);
+      const made = firstMade();
+      // The instance's clock starts hours before the bridge's, so an edit
+      // made in Marfa is the earlier one until it is moved past the phone's.
+      if (later === "on the phone") w.marfa.edit(row.id, { title: "Second" });
+      w.harness.clock.advance(1000);
+      w.bridge.edit(made, { title: "Phone" });
+      if (later === "in Marfa") {
+        w.marfa.advance(24 * 60 * 60 * 1000);
+        w.marfa.edit(row.id, { title: "Second" });
+      }
+      await ok(w);
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.get(made)?.title).toBe(wins);
+      expect(w.marfa.byId(row.id).properties["title"]).toBe(wins);
+      const changes = writes(w, /\/change$/);
+      if (wins === "Second") {
+        expect(changes).toHaveLength(1);
+        expect(changes[0]?.body).toMatchObject({ set: { title: "Second" } });
+      } else {
+        expect(changes).toEqual([]);
+      }
+    });
+  }
+});
+
 describe("a write saved and not shown", () => {
   it("renames the list at the next run", async () => {
     const made = w.bridge.list("Home");

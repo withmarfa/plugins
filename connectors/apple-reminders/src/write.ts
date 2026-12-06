@@ -574,6 +574,12 @@ async function settle(
     );
   }
   await context.setLink(item, answer.id);
+  // Agreed as sent, not as answered: what the phone changed since the earlier
+  // try then reads in as Reminders' change, for the kit's conflict rule.
+  if (answer.made === "already") {
+    await context.outbound.acknowledge(item.id, held.token);
+    return { entry: undefined, held: true };
+  }
   const entry = await entryOf(answer, session);
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, held: true };
