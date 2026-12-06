@@ -551,10 +551,8 @@ async function settle(
     sent = await session.bridge.send(createTarget(kept.kind), kept.body);
   } catch (error) {
     // The same `request` finds what the bridge named, and finishes it.
-    if (error instanceof BridgeOutcomeUnknown && error.id !== undefined) {
+    if (error instanceof BridgeOutcomeUnknown && error.id !== undefined)
       await link(error.id);
-      session.named(error.id);
-    }
     throw error;
   }
   const answer = answerOf(sent);
@@ -581,17 +579,34 @@ async function settle(
   return { entry, held: true };
 }
 
-// A write that names what a create's `504` named waits for a read that holds it.
+// A row whose create is unfinished may name no reminder or list, or one
+// Reminders doesn't show yet, so a write that puts something in it or under
+// it waits until Reminders shows it.
 function waitFor(
   item: Item,
+  rows: readonly Item[] | undefined,
+  context: WriteContext,
   session: Session,
-  ...ids: (string | null | undefined)[]
 ): void {
-  if (ids.some((id) => typeof id === "string" && session.awaits(id)))
+  for (const row of rows ?? []) {
+    const held = context.outbound.get(row.id);
+    if (held === undefined || held.acknowledged) continue;
+    const kept = keptOf(held.request);
+    if (kept?.op !== "create") continue;
+    const link = linkOf(row) ?? kept.id;
+    if (
+      link !== undefined &&
+      (session.reminder(link) ?? session.list(link)) !== undefined
+    )
+      continue;
     throw new Unreachable(
       `${named(item)} waits for the reminder or list it goes in, which Reminders doesn't show yet`,
     );
+  }
 }
+
+const drawn = (change: Change, type: string): readonly Item[] | undefined =>
+  change.connections?.[type]?.added;
 
 function newListFor(
   item: Item,
@@ -668,8 +683,13 @@ async function createReminder(
   const library = await session.library();
   const parent = parentAfter(change, null);
   const parentReminder = parent === null ? undefined : session.reminder(parent);
+  waitFor(
+    item,
+    [...(drawn(change, childOf) ?? []), ...(drawn(change, inCollection) ?? [])],
+    context,
+    session,
+  );
   let list = movedTo(change, undefined, context);
-  waitFor(item, session, parent, list);
   if (list !== undefined && session.list(list) === undefined)
     throw new Refused(
       `Reminders no longer has the list ${named(item)} is in, so it isn't made`,
@@ -850,8 +870,8 @@ async function changeReminder(
   }
 
   if (change.connections?.[inCollection] !== undefined) {
+    waitFor(item, drawn(change, inCollection), context, session);
     const target = movedTo(change, current.list, context);
-    waitFor(item, session, target);
     if (target !== undefined && target !== current.list) {
       const to = session.list(target);
       if (to === undefined)
@@ -864,8 +884,8 @@ async function changeReminder(
     }
   }
   if (change.connections?.[childOf] !== undefined) {
+    waitFor(item, drawn(change, childOf), context, session);
     const parent = parentAfter(change, current.parent);
-    waitFor(item, session, parent);
     if (parent !== current.parent) {
       if (parent !== null) {
         const above = session.reminder(parent);
@@ -1120,10 +1140,10 @@ async function remade(
     return true;
   }
   if (session.reminder(link) !== undefined) return false;
-  const drawn = movedTo(change, undefined, context);
-  waitFor(item, session, drawn);
+  waitFor(item, drawn(change, inCollection), context, session);
+  const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "list_id") : undefined;
-  const wanted = [drawn, was].find(
+  const wanted = [into, was].find(
     (one) => one !== undefined && session.list(one) !== undefined,
   );
   const list = wanted ?? newListFor(item, context, library);

@@ -300,7 +300,7 @@ describe("a write that names what such a create made", () => {
       w.bridge.hidden.clear();
       await ok(w);
       await ok(w);
-      expect(problem(w, "refused:")).toBe("");
+      expect(problem(w, "change-refused:")).toBe("");
       expect(w.bridge.reminders.get(String(linkOf(one.id)))?.list).toBe(
         linkOf(list.id, "list_id"),
       );
@@ -335,6 +335,108 @@ describe("a write that names what such a create made", () => {
       expect(w.bridge.reminders.get(put.id)?.parent).toBe(linkOf(parent.id));
     });
   }
+
+  describe("while the create's retry loses its answer", () => {
+    it("waits for it: a subtask of the reminder", async () => {
+      await ok(w);
+      w.bridge.unshown.add("create");
+      const parent = person(w, reminderType, { title: "Pack" });
+      await ok(w);
+      const child = person(w, reminderType, { title: "Find the passport" });
+      w.marfa.drawEdge(parent.id, child.id, "parent-of");
+      w.bridge.loseNext = creates;
+      await ok(w);
+      expect(targets(w, parent.id, "parent-of")).toEqual([child.id]);
+      w.bridge.hidden.clear();
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.size).toBe(2);
+      expect(w.bridge.reminders.get(String(linkOf(child.id)))?.parent).toBe(
+        linkOf(parent.id),
+      );
+      expect(targets(w, parent.id, "parent-of")).toEqual([child.id]);
+    });
+
+    it("waits for it: a reminder in the list", async () => {
+      await ok(w);
+      w.bridge.unshown.add("create");
+      const list = person(w, listType, { title: "Trip" });
+      await ok(w);
+      const one = person(w, reminderType, { title: "Tickets" });
+      w.marfa.drawEdge(one.id, list.id, "in-collection");
+      w.bridge.loseNext = listCreates;
+      await ok(w);
+      expect(problem(w, "change-refused:")).toBe("");
+      expect(writes(w, creates)).toEqual([]);
+      w.bridge.hidden.clear();
+      await ok(w);
+      await ok(w);
+      expect(problem(w, "change-refused:")).toBe("");
+      expect(w.bridge.reminders.get(String(linkOf(one.id)))?.list).toBe(
+        linkOf(list.id, "list_id"),
+      );
+    });
+
+    it("waits for it: a move into the list and a new parent for reminders already there", async () => {
+      const moved = w.bridge.reminder("Moved", w.inbox);
+      const put = w.bridge.reminder("Put under", w.inbox);
+      await ok(w);
+      w.bridge.unshown.add("create");
+      const list = person(w, listType, { title: "Trip" });
+      await ok(w);
+      const movedRow = reminderRow(w, moved.id);
+      w.marfa.removeEdge(edgeOf(w, movedRow.id, "in-collection"));
+      w.marfa.drawEdge(movedRow.id, list.id, "in-collection");
+      w.bridge.loseNext = listCreates;
+      await ok(w);
+      expect(problem(w, "declined:")).toBe("");
+      expect(targets(w, movedRow.id, "in-collection")).toEqual([list.id]);
+      w.bridge.hidden.clear();
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.get(moved.id)?.list).toBe(
+        linkOf(list.id, "list_id"),
+      );
+
+      w.bridge.unshown.add("create");
+      const parent = person(w, reminderType, { title: "Pack" });
+      await ok(w);
+      const putRow = reminderRow(w, put.id);
+      w.marfa.drawEdge(parent.id, putRow.id, "parent-of");
+      w.bridge.loseNext = creates;
+      await ok(w);
+      expect(problem(w, "declined:")).toBe("");
+      expect(targets(w, parent.id, "parent-of")).toEqual([putRow.id]);
+      w.bridge.hidden.clear();
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.get(put.id)?.parent).toBe(linkOf(parent.id));
+    });
+
+    it("waits for it: a restore into the list", async () => {
+      const one = w.bridge.reminder("Back", w.inbox);
+      w.bridge.reminder("Other", w.inbox);
+      await ok(w);
+      const row = reminderRow(w, one.id);
+      w.marfa.trash(row.id);
+      await ok(w);
+      w.bridge.unshown.add("create");
+      const list = person(w, listType, { title: "Trip" });
+      await ok(w);
+      w.marfa.removeEdge(edgeOf(w, row.id, "in-collection"));
+      w.marfa.drawEdge(row.id, list.id, "in-collection");
+      w.marfa.restore(row.id);
+      w.bridge.loseNext = listCreates;
+      await ok(w);
+      expect(writes(w, /\/restore$/)).toEqual([]);
+      w.bridge.hidden.clear();
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.reminders.get(one.id)?.list).toBe(
+        linkOf(list.id, "list_id"),
+      );
+    });
+  });
 
   it("waits for it: a restore into a list made and not shown yet", async () => {
     const one = w.bridge.reminder("Back", w.inbox);

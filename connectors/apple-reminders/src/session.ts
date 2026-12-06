@@ -28,7 +28,6 @@ export class Session {
   private reading: Promise<Library> | undefined;
   private readonly reminders = new Map<string, Reminder>();
   private readonly lists = new Map<string, List>();
-  private readonly made = new Set<string>();
 
   constructor(
     private readonly context: SessionContext,
@@ -83,15 +82,6 @@ export class Session {
       this.reminders.set(answer.reminder.id, answer.reminder);
     if (answer.list !== undefined && answer.list !== null)
       this.lists.set(answer.list.id, answer.list);
-  }
-
-  // A reminder or list a create's `504` named: this run read the library before it.
-  named(id: string): void {
-    this.made.add(id);
-  }
-
-  awaits(id: string): boolean {
-    return this.made.has(id) && !this.reminders.has(id) && !this.lists.has(id);
   }
 
   dropReminder(id: string): void {
