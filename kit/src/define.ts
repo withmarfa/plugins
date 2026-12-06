@@ -85,9 +85,9 @@ export type SettingsDeclaration = readonly Setting[];
 /**
  * Sign-in through Marfa: the owner sets the client ID and secret as the two
  * settings named, runs `marfa plugins sign-in <name>`, and Marfa keeps the token
- * as the third. The client secret and the token are secrets, and Marfa answers
- * the connector neither value: it reads each as set or not set, so
- * `ctx.env` holds `undefined` for both, whatever their declared type.
+ * as the third. The client secret and the token are secrets, and Marfa may
+ * answer the connector either value as `null` while saying it is set, so
+ * `ctx.env` can hold `undefined` for both, whatever their declared type.
  */
 export interface SignIn {
   readonly kind: "oauth2";

@@ -139,8 +139,8 @@ export function readSettings<E extends SettingsDeclaration>(
     let value: unknown = answered?.value ?? undefined;
     value = withDefault(setting, value);
     if (value === undefined) {
-      // Marfa never answers the value of a sign-in's secrets, and says they
-      // are set: a held setting with no value is not a missing one.
+      // Marfa answers a sign-in's secrets with no value but as set: a held
+      // setting with no value is not a missing one.
       if (setting.required === true && answered?.set !== true) {
         missing.add(setting.name);
       }
