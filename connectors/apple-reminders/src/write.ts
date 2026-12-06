@@ -202,10 +202,19 @@ async function capabilitiesOff(
   }
 }
 
+// The codes of a part that may land when sent again.
+const passingParts = new Set([
+  "not_changed",
+  "outcome_unknown",
+  "conflict",
+  "not_found",
+  "sharing_unknown",
+]);
+
 // A part the bridge won't write however often it is sent, for a feature that
 // is off or a URL a rich link holds, raises a condition; the rest are sent
-// again. On a create, so does a part the save refused inside the bridge: each
-// retry finds the reminder made and is refused the same way.
+// again. On a create, so does a part the save refused inside the bridge for
+// what the reminder is: each retry finds it made and is refused the same way.
 function missedParts(
   item: Item,
   answer: Answer,
@@ -224,7 +233,7 @@ function missedParts(
         `apple-reminders-rich-link:${item.id}`,
         `${named(item)} holds a rich link in Reminders, which Marfa doesn't change, so its URL there stays as it is`,
       );
-    else if (creating && one.code !== "not_changed")
+    else if (creating && !passingParts.has(one.code))
       context.log.condition(
         `apple-reminders-not-kept:${item.id}:${one.part}`,
         one.part === "section"
@@ -404,6 +413,8 @@ interface Making {
   readonly op: "create";
   readonly kind: "reminder" | "list";
   readonly body: Record<string, JsonValue>;
+  // What the bridge says Reminders holds for it, while it isn't finished.
+  readonly id?: string;
 }
 
 interface Undoing {
@@ -414,15 +425,21 @@ interface Undoing {
 
 type Kept = Making | Undoing;
 
-// What the run's read leaves for the outbound journal: a list or reminder an
-// unanswered create may have made, which the next run links to its row rather
-// than reads in as a twin, and one a kept delete is about to take.
+// What the run's read leaves for the outbound journal: what an unanswered
+// create may have made, which would read in as a twin, and what a kept delete
+// is about to take. `made` is what an unfinished create linked: reading it in
+// takes off the row what is yet to be written, and unlisted is not gone.
 export async function unclaimed(
   context: Pick<RunContext<Settings>, "pendingOutbound" | "known">,
   library: Library,
-): Promise<{ lists: Set<string>; reminders: Set<string> }> {
+): Promise<{
+  lists: Set<string>;
+  reminders: Set<string>;
+  made: Set<string>;
+}> {
   const lists = new Set<string>();
   const reminders = new Set<string>();
+  const made = new Set<string>();
   for (const held of context.pendingOutbound()) {
     if (held.acknowledged || held.requestNotApplied === true) continue;
     const kept = keptOf(held.request);
@@ -432,6 +449,10 @@ export async function unclaimed(
       continue;
     }
     const { body } = kept;
+    if (kept.id !== undefined) {
+      made.add(kept.id);
+      continue;
+    }
     if (kept.kind === "list") {
       for (const list of library.lists)
         if (list.name === body["name"]) lists.add(list.id);
@@ -451,7 +472,7 @@ export async function unclaimed(
     if (ids.size === 0) continue;
     for (const id of await context.known(type, [...ids])) ids.delete(id);
   }
-  return { lists, reminders };
+  return { lists, reminders, made };
 }
 
 function keptOf(value: JsonValue): Kept | undefined {
@@ -466,7 +487,12 @@ function keptOf(value: JsonValue): Kept | undefined {
     !Array.isArray(body) &&
     typeof (body as Readonly<Record<string, JsonValue>>)["request"] === "string"
   )
-    return { op, kind, body: body as Record<string, JsonValue> };
+    return {
+      op,
+      kind,
+      body: body as Record<string, JsonValue>,
+      ...(typeof id === "string" && { id }),
+    };
   if (op === "delete" && typeof id === "string") return { op, kind, id };
   return undefined;
 }
@@ -510,27 +536,61 @@ async function settle(
   const kept = keptOf(held.request);
   if (kept?.op !== "create") throw unknownWrite(item);
   sending(kept.body);
-  const answer = answerOf(
-    await session.bridge.send(createTarget(kept.kind), kept.body),
-  );
+  // Kept before the link, so no run reads the library into the row, or
+  // archives it, while the create is unfinished.
+  const link = async (id: string): Promise<void> => {
+    if (kept.id !== id)
+      await context.outbound.advance(item.id, held.token, {
+        request: { ...kept, id },
+        baseline: null,
+      });
+    await context.setLink(item, id);
+  };
+  let sent: unknown;
+  try {
+    sent = await session.bridge.send(createTarget(kept.kind), kept.body);
+  } catch (error) {
+    // The same `request` finds what the bridge named, and finishes it.
+    if (error instanceof BridgeOutcomeUnknown && error.id !== undefined) {
+      await link(error.id);
+      session.named(error.id);
+    }
+    throw error;
+  }
+  const answer = answerOf(sent);
   if (answer.id === undefined)
     throw new Unreachable(
       `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
     );
   session.took(answer);
-  await context.setLink(item, answer.id);
   if (answer.made === "deleted") {
+    await context.setLink(item, answer.id);
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };
   }
   const missed = missedParts(item, answer, context, true);
-  if (missed.length > 0)
+  if (missed.length > 0) {
+    await link(answer.id);
     throw new Unreachable(
-      `Reminders made ${named(item)} without its ${missed.map((one) => one.part).join(", ")}, so the next run sends ${missed.length === 1 ? "it" : "them"} again`,
+      `Reminders doesn't show ${named(item)} with its ${missed.map((one) => one.part).join(", ")} yet, so the next run asks again`,
     );
+  }
+  await context.setLink(item, answer.id);
   const entry = await entryOf(answer, session);
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, held: true };
+}
+
+// A write that names what a create's `504` named waits for a read that holds it.
+function waitFor(
+  item: Item,
+  session: Session,
+  ...ids: (string | null | undefined)[]
+): void {
+  if (ids.some((id) => typeof id === "string" && session.awaits(id)))
+    throw new Unreachable(
+      `${named(item)} waits for the reminder or list it goes in, which Reminders doesn't show yet`,
+    );
 }
 
 function newListFor(
@@ -609,6 +669,7 @@ async function createReminder(
   const parent = parentAfter(change, null);
   const parentReminder = parent === null ? undefined : session.reminder(parent);
   let list = movedTo(change, undefined, context);
+  waitFor(item, session, parent, list);
   if (list !== undefined && session.list(list) === undefined)
     throw new Refused(
       `Reminders no longer has the list ${named(item)} is in, so it isn't made`,
@@ -790,6 +851,7 @@ async function changeReminder(
 
   if (change.connections?.[inCollection] !== undefined) {
     const target = movedTo(change, current.list, context);
+    waitFor(item, session, target);
     if (target !== undefined && target !== current.list) {
       const to = session.list(target);
       if (to === undefined)
@@ -803,6 +865,7 @@ async function changeReminder(
   }
   if (change.connections?.[childOf] !== undefined) {
     const parent = parentAfter(change, current.parent);
+    waitFor(item, session, parent);
     if (parent !== current.parent) {
       if (parent !== null) {
         const above = session.reminder(parent);
@@ -848,7 +911,7 @@ async function changeReminder(
   const missed = missedParts(item, answer, context);
   if (missed.length > 0)
     throw new Unreachable(
-      `Reminders didn't keep the ${missed.map((one) => one.part).join(", ")} of ${named(item)}, so the next run sends ${missed.length === 1 ? "it" : "them"} again`,
+      `Reminders doesn't show the ${missed.map((one) => one.part).join(", ")} of ${named(item)} as changed, so the next run reads it again and sends what is missing`,
     );
   // A repeating reminder's completion is answered by the next read, which
   // brings the series back open on its next date.
@@ -1058,6 +1121,7 @@ async function remade(
   }
   if (session.reminder(link) !== undefined) return false;
   const drawn = movedTo(change, undefined, context);
+  waitFor(item, session, drawn);
   const was = own(item, writing) ? textOf(item, "list_id") : undefined;
   const wanted = [drawn, was].find(
     (one) => one !== undefined && session.list(one) !== undefined,

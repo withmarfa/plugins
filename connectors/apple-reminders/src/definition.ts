@@ -177,6 +177,7 @@ export function connectorWith(memory: Memory) {
         const left = await unclaimed(context, library);
         const wanted = (type: string, id: string): boolean =>
           !(type === listType.id ? left.lists : left.reminders).has(id) &&
+          !left.made.has(id) &&
           (hints === undefined || hints.get(type)?.has(id) === true);
         const handedLists = lists.filter((one) => wanted(listType.id, one.id));
         const handed = reminders.filter((one) =>
@@ -191,12 +192,17 @@ export function connectorWith(memory: Memory) {
           handed.map((one) => reminderEntry(one, library)),
         );
         if (hints === undefined) {
-          await archiveGone(context, listType.id, "list_id", listIds);
+          await archiveGone(
+            context,
+            listType.id,
+            "list_id",
+            new Set([...listIds, ...left.made]),
+          );
           await archiveGone(
             context,
             reminderType.id,
             "reminder_id",
-            new Set(reminders.map((one) => one.id)),
+            new Set([...reminders.map((one) => one.id), ...left.made]),
           );
           memory.revision = library.revision;
         }
