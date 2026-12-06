@@ -4,7 +4,6 @@ const calendarDate = /^(\d{4})-(\d{2})-(\d{2})$/;
 const wallTime = /^(\d{2}):(\d{2})$/;
 const minuteMs = 60_000;
 
-/** A due date Marfa cannot send, with the reason for the owner. */
 export class UnsendableDate extends Error {
   override name = "UnsendableDate";
 }
@@ -68,11 +67,9 @@ function offsetAt(at: number, timeZone: string): number {
   return utcOf(wall.date, wall.time) - Math.floor(at / minuteMs) * minuteMs;
 }
 
-/**
- * The instant a clock in the zone shows as this date and time. A time the
- * clocks skip reads by the offset before the change, and one they show twice
- * is the earlier of the two.
- */
+// The instant a clock in the zone shows as this date and time. A time the
+// clocks skip reads by the offset before the change, and one they show twice
+// is the earlier of the two.
 export function instantOf(
   date: string,
   time: string,
@@ -99,7 +96,6 @@ export interface DueFields {
   readonly due_timezone: string | null;
 }
 
-/** The task's fields for a date as Reminders holds it, where `macZone` is the zone a floating time is read in. */
 export function fieldsOfDue(due: Due | null, macZone: string): DueFields {
   if (due === null)
     return { due_at: null, precision: null, due_timezone: null };
@@ -124,12 +120,10 @@ function checkedDate(date: string): string {
   return date;
 }
 
-/**
- * The date to send for a task's `due_at`, `precision` and `due_timezone`. A
- * calendar date, or any `precision` coarser than a time, is all-day. A time
- * with no zone keeps the form `served` has (floating stays floating, a zone
- * stays), and is in the Mac's zone for a reminder with none.
- */
+// The date to send for a task's `due_at`, `precision` and `due_timezone`. A
+// calendar date, or any `precision` coarser than a time, is all-day. A time
+// with no zone keeps the form `served` has (floating stays floating, a zone
+// stays), and is in the Mac's zone for a reminder with none.
 export function dueOfFields(
   dueAt: unknown,
   precision: unknown,

@@ -39,7 +39,6 @@ async function archiveGone(
   if (gone.length > 0) await context.archive(type, gone);
 }
 
-/** The connector, keeping what it compares between runs in `memory`. */
 export function connectorWith(memory: Memory) {
   const writing: Writing = { source, memory };
   return (): Connector<Settings> => {

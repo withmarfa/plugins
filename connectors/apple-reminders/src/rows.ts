@@ -17,7 +17,7 @@ export const listKey = (id: string): string => `list:${id}`;
 
 export type Priority = "low" | "medium" | "high";
 
-/** Reminders shows 1 to 4 as high, 5 as medium and 6 to 9 as low; 0 is none. */
+// Reminders shows 1 to 4 as high, 5 as medium and 6 to 9 as low; 0 is none.
 export function priorityOf(value: number): Priority | null {
   if (value >= 1 && value <= 4) return "high";
   if (value === 5) return "medium";
@@ -25,7 +25,7 @@ export function priorityOf(value: number): Priority | null {
   return null;
 }
 
-/** `urgent` has no place in Reminders, so it is sent as high. */
+// `urgent` has no place in Reminders, so it is sent as high.
 export function priorityNumber(word: unknown): number {
   switch (word) {
     case "low":
@@ -44,7 +44,6 @@ export function priorityWordOf(word: unknown): Priority | null {
   return priorityOf(priorityNumber(word));
 }
 
-/** Whether Marfa may write the list, and why not. */
 export function listEditability(list: List): {
   editable: boolean;
   reason: string | null;
@@ -59,7 +58,6 @@ export function listEditability(list: List): {
   return { editable: true, reason: null };
 }
 
-/** The lists the connector reads: ordinary lists of an active account. */
 export function readLists(library: Library): List[] {
   const active = new Set(
     library.accounts.filter((one) => one.active).map((one) => one.id),
@@ -83,7 +81,7 @@ function hasParts(rule: Repeat["rules"][number]): boolean {
   ].some((part) => part !== null && part.length > 0);
 }
 
-/** How the reminder repeats, in words. The frequencies are EventKit's numbers. */
+// How the reminder repeats, in words. The frequencies are EventKit's numbers.
 export function repeatsOf(repeat: Repeat | null): string | null {
   if (repeat === null) return null;
   const said = repeat.rules.map((rule) => {
@@ -115,11 +113,9 @@ function steady(at: number, timeZone: string): boolean {
   return offsets.size === 1;
 }
 
-/**
- * The rule as RFC 5545 lines, only where it can be stated exactly: a task's
- * rule starts at its `due_at` and advances in UTC, so a timed date needs a
- * zone with one offset all year.
- */
+// The rule as RFC 5545 lines, only where it can be stated exactly: a task's
+// rule starts at its `due_at` and advances in UTC, so a timed date needs a
+// zone with one offset all year.
 export function recurrenceOf(
   repeat: Repeat | null,
   due: Due | null,

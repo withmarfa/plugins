@@ -4,7 +4,6 @@ import {
   type BridgeAccount,
 } from "@withmarfa/apple-bridge";
 
-/** A date as the bridge serves and takes it: all-day, floating or timed in a zone. */
 export interface Due {
   readonly date: string;
   readonly time: string | null;
@@ -82,7 +81,6 @@ export interface Library {
   readonly reminders: readonly Reminder[];
 }
 
-/** An answer of the bridge that is not in the protocol's shape. */
 export class Malformed extends Error {
   override name = "Malformed";
 
@@ -232,7 +230,6 @@ const libraryRoute = "/v1/reminders/library";
 // times in a row fails the run rather than read for ever.
 const tries = 3;
 
-/** Every page of one snapshot of the library, or a thrown bridge error. */
 export async function readLibrary(bridge: Bridge): Promise<Library> {
   for (let attempt = 1; ; attempt += 1) {
     try {

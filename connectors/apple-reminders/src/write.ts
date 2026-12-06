@@ -76,7 +76,7 @@ function linkOf(item: Item): string | undefined {
   return textOf(item, isList(item) ? "list_id" : "reminder_id");
 }
 
-/** Whether the row is under the connector's source, so the values it derived there (`editable`, `list_id`) are its own; an owner's item holds none. */
+// Whether the row is under the connector's source, so the values it derived there (`editable`, `list_id`) are its own; an owner's item holds none.
 function own(item: Item, writing: Writing): boolean {
   return item.source === writing.source;
 }
@@ -109,7 +109,6 @@ const capabilityOf: Readonly<Record<string, string>> = {
   section: "sections",
 };
 
-/** What the kit is told for each of the bridge's answers to a write. */
 async function answerFor(
   error: unknown,
   item: Item,
@@ -228,7 +227,6 @@ function decline(item: Item, reason: string): Declined {
   );
 }
 
-/** Declines a write to a list Marfa may not change, as the library this run read says. */
 function checkList(item: Item, list: List | undefined): void {
   if (list === undefined)
     throw decline(item, "Reminders no longer lists the list it is in.");
@@ -236,7 +234,6 @@ function checkList(item: Item, list: List | undefined): void {
   if (!editable) throw decline(item, reason ?? "the list can't be changed.");
 }
 
-/** Declines a write to a row whose own `editable` is false, as well as by its list. */
 function checkRow(item: Item, list: List | undefined, writing: Writing): void {
   checkList(item, list);
   if (own(item, writing) && item.properties["editable"] === false)
@@ -264,7 +261,7 @@ function reminderLinks(items: readonly Item[] | undefined): string[] {
   return links;
 }
 
-/** The list a reminder ends in after the change's moves: one, since Reminders holds a reminder in one list. */
+// The list a reminder ends in after the change's moves: one, since Reminders holds a reminder in one list.
 function movedTo(
   change: Change,
   current: string | undefined,
@@ -395,11 +392,9 @@ interface Undoing {
 
 type Kept = Making | Undoing;
 
-/**
- * What the run's read leaves for the outbound journal: a list or reminder an
- * unanswered create may have made, which the next run links to its row rather
- * than reads in as a twin, and one a kept delete is about to take.
- */
+// What the run's read leaves for the outbound journal: a list or reminder an
+// unanswered create may have made, which the next run links to its row rather
+// than reads in as a twin, and one a kept delete is about to take.
 export async function unclaimed(
   context: Pick<RunContext<Settings>, "pendingOutbound" | "known">,
   library: Library,
@@ -474,11 +469,9 @@ async function entryOf(
   return undefined;
 }
 
-/**
- * Sends a kept create, which the bridge makes once for its `request`, links
- * the row and answers what Reminders holds. A part Reminders didn't keep is
- * sent again with the same create next run, which finishes what is missing.
- */
+// Sends a kept create, which the bridge makes once for its `request`, links
+// the row and answers what Reminders holds. A part Reminders didn't keep is
+// sent again with the same create next run, which finishes what is missing.
 async function settle(
   held: OutboundIntent,
   context: WriteContext,
@@ -648,7 +641,6 @@ async function createList(
   return settle(held, context, session, sending);
 }
 
-/** The fields of a change, as the bridge's `set` takes them, leaving out what Reminders already holds. */
 function setOf(
   change: Change,
   current: Reminder,
@@ -1010,11 +1002,9 @@ async function overtaken(
   return undefined;
 }
 
-/**
- * A restored row comes back as the same reminder: nothing is made while
- * Reminders holds it, a deleted one is restored by its id into the row's list,
- * and only one that can't come back is made again.
- */
+// A restored row comes back as the same reminder: nothing is made while
+// Reminders holds it, a deleted one is restored by its id into the row's list,
+// and only one that can't come back is made again.
 async function remade(
   change: Change,
   context: WriteContext,
@@ -1091,7 +1081,6 @@ interface Deleting {
 // More than this many, and more than a quarter of a whole, is held.
 const holdLimit = 20;
 
-/** Hands `holdDeletes` each list and the library as wholes, a parent's subtasks as what its delete takes. */
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];

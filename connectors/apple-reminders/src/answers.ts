@@ -13,7 +13,6 @@ export interface NotApplied {
   readonly message: string;
 }
 
-/** A write's answer, read as the protocol's "Reminders writes" gives it. */
 export interface Answer {
   readonly id: string | undefined;
   readonly made: string | undefined;
@@ -62,7 +61,7 @@ export function answerOf(value: unknown): Answer {
   };
 }
 
-/** A UUID made from its parts, so the same write sent again carries the same `request`. */
+// A UUID made from its parts, so the same write sent again carries the same `request`.
 export function uuidFor(...parts: readonly string[]): string {
   const digest = createHash("sha1").update(parts.join("\u0000")).digest("hex");
   const variant = ((parseInt(digest[16] ?? "0", 16) & 0x3) | 0x8).toString(16);

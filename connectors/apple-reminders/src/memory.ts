@@ -3,16 +3,12 @@ import { dueOf, type Due, type Reminder } from "./library.js";
 
 const occurrencesKey = "occurrences";
 
-/**
- * What the connector keeps between runs in its process. `main` builds the
- * definition again at every run start, so this lives outside it.
- */
+// What the connector keeps between runs in its process. `main` builds the
+// definition again at every run start, so this lives outside it.
 export interface Memory {
-  /** The revision the last scheduled run's library carried. */
   revision: string | undefined;
-  /** Each repeating reminder's due date as the run before this one left it on its row. */
+  // Each repeating reminder's due date as the run before this one left it on its row.
   occurrences: Map<string, Due> | undefined;
-  /** What this run left, taken up by the next run. */
   staged: Map<string, Due> | undefined;
 }
 
@@ -35,11 +31,9 @@ function fromState(value: unknown): Map<string, Due> {
   return kept;
 }
 
-/**
- * At a run's first need: what the run before left becomes what this run's
- * completions name. The state seeds it only after a start, because the kit
- * does not keep the state while a row write is held.
- */
+// At a run's first need: what the run before left becomes what this run's
+// completions name. The state seeds it only after a start, because the kit
+// does not keep the state while a row write is held.
 export function takeUp(memory: Memory, state: Pick<State, "get">): void {
   if (memory.staged !== undefined) {
     memory.occurrences = memory.staged;
@@ -48,10 +42,8 @@ export function takeUp(memory: Memory, state: Pick<State, "get">): void {
   memory.occurrences ??= fromState(state.get(occurrencesKey));
 }
 
-/**
- * Keeps the due date of each repeating reminder whose entry the run handed to
- * the kit, for the next run. A whole read drops every reminder it did not hand.
- */
+// Keeps the due date of each repeating reminder whose entry the run handed to
+// the kit, for the next run. A whole read drops every reminder it did not hand.
 export function stage(
   memory: Memory,
   state: Pick<State, "set">,

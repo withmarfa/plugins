@@ -19,11 +19,9 @@ interface SessionContext {
   readonly state: State;
 }
 
-/**
- * One run's view of Reminders: the library as last read, with each write's
- * answer taken in, so a later write in the run sends the `etag` the bridge
- * gave the one before.
- */
+// One run's view of Reminders: the library as last read, with each write's
+// answer taken in, so a later write in the run sends the `etag` the bridge
+// gave the one before.
 export class Session {
   readonly bridge: Bridge;
   private read: Library | undefined;
@@ -43,7 +41,6 @@ export class Session {
     });
   }
 
-  /** The library, read on first need in the run. */
   library(): Promise<Library> {
     if (this.read !== undefined) return Promise.resolve(this.current());
     this.reading ??= this.reread().finally(() => {
@@ -52,7 +49,6 @@ export class Session {
     return this.reading;
   }
 
-  /** Reads the library whole again, guarding the accounts before anything is used. */
   async reread(): Promise<Library> {
     const library = await readLibrary(this.bridge);
     guardAccounts(this.context.state, library.accounts, this.context.env, name);
@@ -81,7 +77,6 @@ export class Session {
     return this.lists.get(id);
   }
 
-  /** Takes in what a write's answer says Reminders now holds. */
   took(answer: { reminder?: Reminder | null; list?: List | null }): void {
     if (answer.reminder !== undefined && answer.reminder !== null)
       this.reminders.set(answer.reminder.id, answer.reminder);
