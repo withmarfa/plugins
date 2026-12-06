@@ -13,9 +13,9 @@ export function brief(text: string): string {
 }
 
 /**
- * The bridge could not read the app. Nothing was read, so a run that throws it
- * archives nothing. Any message is the bridge's own, or this package's, and
- * holds no key.
+ * The bridge could not read the app, or signed a refusal of a write. Nothing
+ * was read or written, so a run that throws it archives nothing. Any message
+ * is the bridge's own, or this package's, and holds no key.
  */
 export class BridgeUnavailable extends Error {
   override name = "BridgeUnavailable";
