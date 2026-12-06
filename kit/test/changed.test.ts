@@ -50,8 +50,12 @@ function checked(answer: Checked["answer"] = false): Checked {
   return { answer, asked: 0, contexts: [], runs: [] };
 }
 
-function watching(held: Vendor, check: Checked) {
-  const base = twoWayConnector(held);
+function watching(
+  held: Vendor,
+  check: Checked,
+  built: typeof testConnector | typeof twoWayConnector = twoWayConnector,
+) {
+  const base = built(held);
   return {
     ...base,
     run: async (context: Parameters<typeof base.run>[0]) => {
@@ -319,6 +323,59 @@ describe("changed, for a connector that looks between runs", () => {
     expect(harness.lastRun().summary).toContain("updated 0");
     await looked();
     expect(askedBetween(check)).toEqual([1, 2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("counts a run that wrote only a tag as one that wrote", async () => {
+    const held = vendor([{ ...one, tags: ["a"] }]);
+    held.tagKind = { tags: true };
+    const check = checked(true);
+    // Read only, since the look of a connector that carries tags back starts a
+    // run for the run's own tag write.
+    const exit = start(
+      watching(held, check, testConnector),
+      harness.runtime(["--every", "15m"]),
+    );
+    await harness.clock.sleeping(look);
+    // The first early run moves nothing, so the second is two looks later.
+    await looked();
+    held.entries = [{ ...one, tags: ["a", "b"] }];
+    await looked();
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2]);
+    expect(harness.server.tags.get(harness.server.row("a:1").id)).toContain(
+      "b",
+    );
+    expect(harness.lastRun().summary).toContain("updated 0");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 2, 1]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("counts a scheduled run that only carried to the vendor as one that moved", async () => {
+    const held = vendor([one]);
+    const check = checked(true);
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    // The first early run moves nothing, so the next look starts none.
+    await looked();
+    await looked();
+    expect(askedBetween(check)).toEqual([1]);
+
+    // Run now, before a look can find the edit.
+    harness.server.edit(harness.server.row("a:1").id, { title: "Edited" });
+    harness.wake();
+    await until(() => held.runs === 3);
+    await harness.clock.sleeping(look);
+    expect(check.runs[2]?.whole).toBe(true);
+    expect(harness.lastRun().summary).toContain(
+      "created 0, updated 0, archived 0",
+    );
+    expect(harness.lastRun().summary).toContain("pushed 1");
+    await looked();
+    expect(askedBetween(check)).toEqual([1, 1, 1]);
     harness.stop();
     expect(await exit).toBe(0);
   });
