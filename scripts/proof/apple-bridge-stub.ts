@@ -290,6 +290,8 @@ export class AppleBridgeStub {
   impostor = false;
   /** The parts a write's read-back finds unchanged, as when Reminders drops them. */
   readonly dropped = new Set<string>();
+  /** The parts the save through ReminderKit refuses inside the process, by refusal code, after the basic fields landed. */
+  readonly refusedInProcess = new Map<string, string>();
   /** The next write whose target matches is applied, and its answer is lost. */
   loseNext: RegExp | undefined;
   /** The next page asked for answers `409 snapshot_expired`. */
@@ -927,6 +929,11 @@ export class AppleBridgeStub {
     notApplied: Json[],
   ): void {
     const before = JSON.stringify((reminder as unknown as Json)[part]);
+    const refusal = this.refusedInProcess.get(part);
+    if (refusal !== undefined) {
+      notApplied.push({ code: refusal, message: `Refused: ${refusal}.`, part });
+      return;
+    }
     if (this.dropped.has(part)) {
       if (before !== JSON.stringify(value))
         notApplied.push({
