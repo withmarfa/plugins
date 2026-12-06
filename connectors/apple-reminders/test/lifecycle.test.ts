@@ -236,6 +236,27 @@ describe("a trash and a restore", () => {
     expect(problem(w, "declined:")).toContain("still in Reminders");
   });
 
+  it("does not delete again a reminder brought back on the phone while a trash's delete waits for its answer", async () => {
+    w.bridge.reminder("Other", w.inbox);
+    await ok(w);
+    w.bridge.loseNext = /^\/v1\/reminders\/reminders$/;
+    const row = person(w, reminderType, { title: "Back again" });
+    await w.once();
+    const made = [...w.bridge.reminders.values()].find(
+      (one) => one.title === "Back again",
+    );
+    if (made === undefined) throw new Error("not made");
+    w.marfa.trash(row.id);
+    w.bridge.loseNext = /\/delete$/;
+    await ok(w);
+    expect(w.bridge.deleted.has(made.id)).toBe(true);
+    w.bridge.restoreOnPhone(made.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(made.id)).toBe(true);
+    expect(writes(w, /\/delete$/)).toHaveLength(1);
+    expect(problem(w, "declined:")).toContain("still in Reminders");
+  });
+
   it("deletes what a lost create made when the row is purged before the next run", async () => {
     w.bridge.reminder("Other", w.inbox);
     await ok(w);

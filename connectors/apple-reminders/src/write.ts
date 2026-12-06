@@ -378,7 +378,7 @@ async function carried(
   if (held !== undefined) {
     if (held.acknowledged) return undefined;
     return deleting
-      ? overtaken(held, kind, context, session, sending)
+      ? overtaken(held, context, session, sending)
       : (await settle(held, context, session, sending)).entry;
   }
   const link = linkOf(item);
@@ -962,7 +962,6 @@ async function deleteList(
 // sent again, which the bridge answers with what it made, and that is deleted.
 async function overtaken(
   held: OutboundIntent,
-  kind: Change["kind"],
   context: WriteContext,
   session: Session,
   sending: Sending,
@@ -974,13 +973,10 @@ async function overtaken(
   let token = held.token;
   if (kept.op === "delete") {
     // An earlier run may have sent this delete and lost its answer, so a live
-    // reminder may be one brought back on the phone, as in `deleteReminder`.
+    // reminder may be one brought back on the phone, as in `deleteReminder`:
+    // a trash replayed here is declined as a purge is.
     await session.library();
-    if (
-      kind === "purged" &&
-      kept.kind === "reminder" &&
-      session.reminder(kept.id) !== undefined
-    )
+    if (kept.kind === "reminder" && session.reminder(kept.id) !== undefined)
       throw stillInReminders(item);
     undoing = kept;
   } else {
