@@ -557,6 +557,22 @@ export class Marfa {
     });
   }
 
+  // Installed plugins' connector sources. A source here is not an owner's
+  // (`plugins/reach-owner-source`); one a removed plugin's state still holds
+  // is not in this list.
+  async connectorSources(signal?: AbortSignal): Promise<ReadonlySet<string>> {
+    const { data, error, response } = await this.client.GET("/plugins", {
+      ...(signal !== undefined && { signal }),
+    });
+    if (data === undefined) throw refusal(response, error);
+    const sources = new Set<string>();
+    for (const plugin of data.data) {
+      const source = plugin.connector?.source;
+      if (source !== undefined && source !== "") sources.add(source);
+    }
+    return sources;
+  }
+
   async mapping(plugin: string, signal?: AbortSignal): Promise<Mapping> {
     const { data, error, response } = await this.client.GET(
       "/plugins/{name}/connector/mapping",

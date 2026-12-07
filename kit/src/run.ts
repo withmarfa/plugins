@@ -2785,6 +2785,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         options,
       )
     ).get(target.id) ?? [];
+  let connectorSources: Promise<ReadonlySet<string>> | undefined;
+  const sourcesConnectorsHold = () =>
+    (connectorSources ??= setup.marfa.connectorSources(setup.signal));
   const listHeld = async (
     type: string,
     options: Parameters<RunContext<E>["held"]>[1],
@@ -2794,12 +2797,15 @@ export async function runOnce<E extends SettingsDeclaration>(
     const { rows, spec } = lane(type);
     if (spec.off !== undefined) return [];
     const state = options?.state ?? "active";
-    // The archive hold's kind is this connector's rows, plus the owner's
-    // items it syncs. `held` keeps every linked row of the type.
+    const connectors =
+      scope === "connector" ? await sourcesConnectorsHold() : undefined;
+    // An owner's item is a source no connector holds. `held` keeps every
+    // linked row of the type.
     const connectorHolds = (row: Item): boolean => {
       const linked =
         spec.link === undefined || rows.linkOf(row.properties) !== undefined;
       if (row.source === spec.source) return linked;
+      if (connectors?.has(row.source) === true) return false;
       return (
         spec.link !== undefined &&
         linked &&

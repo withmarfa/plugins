@@ -496,6 +496,9 @@ export class ScriptedServer {
   /** Sources another connector holds, besides those keeping a state document
    *  or an agreement here (`plugins/reach-owner-source`). */
   readonly connectorSources = new Set<string>();
+  /** A mapped target's listing includes every source, as it does when the key
+   *  may read that type. */
+  listReadableSources = false;
   readonly formerTargets = new Map<string, Set<string>>();
   private readonly savedTargets = new Map<string, string>();
   mappingReads = 0;
@@ -1726,6 +1729,40 @@ export class ScriptedServer {
         send(200, held);
         return;
       }
+    }
+    if (method === "GET" && parts[0] === "plugins" && parts.length === 1) {
+      const at = this.now();
+      const sources = new Set([
+        ...this.connectorSources,
+        ...this.states.keys(),
+        ...this.agreementsBySource.keys(),
+      ]);
+      send(200, {
+        data: [...sources].sort().map((source) => ({
+          name: source.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "connector",
+          title: source,
+          description: "A connector.",
+          mark: "lucide:box",
+          maker: "Test",
+          marfa: "0.0.0",
+          version: "0.0.0",
+          types: [],
+          edge_types: [],
+          connector: {
+            source,
+            source_name: source,
+            kinds: [],
+            runs: { on: "host" },
+          },
+          connector_host: null,
+          fingerprint: "0".repeat(64),
+          installed_at: at,
+          installed_by: null,
+          updated_at: at,
+        })),
+        next_cursor: null,
+      });
+      return;
     }
     if (
       parts[0] === "plugins" &&
@@ -3380,6 +3417,14 @@ export class ScriptedServer {
       row.type,
     );
     if (granted === "read" || granted === "write") return false;
+    // A key that may read the type is answered every source on it.
+    if (
+      this.listReadableSources &&
+      Object.values(this.mapping.kinds).some(
+        (kind) => kind.enabled !== false && kind.target_type === row.type,
+      )
+    )
+      return false;
     const mapped = Object.entries(this.mapping.kinds).filter(
       ([, kind]) => kind.enabled !== false && kind.target_type === row.type,
     );

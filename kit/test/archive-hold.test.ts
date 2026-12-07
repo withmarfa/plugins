@@ -600,3 +600,67 @@ it("holds one connector emptying its kind when another maps onto the same linked
   expect(f.active(names(0, 3))).toBe(3);
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
+
+it("holds one connector emptying a two-way kind another connector also maps onto", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  // The key may read the shared type, so the listing includes the other
+  // connector's rows. The key's type map stays the kind's own type.
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(),
+  });
+  const once = () => start(connector, harness.runtime(["--once"]));
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      target,
+      "other",
+    );
+  }
+  harness.server.connectorSources.add("other");
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(row("e0")?.type).toBe(target);
+  gone = names(0, 3);
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
