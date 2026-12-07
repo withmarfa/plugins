@@ -643,7 +643,7 @@ it("holds one connector emptying a two-way kind another connector also maps onto
         await context.upsert(linkedType.id, names(0, 3).map(entry));
       else await context.archive(linkedType.id, gone);
     },
-    onChange: () => Promise.resolve(),
+    onChange: () => Promise.resolve(undefined),
   });
   const once = () => start(connector, harness.runtime(["--once"]));
   expect(await once(), harness.lines.join("\n")).toBe(0);
@@ -705,7 +705,7 @@ it("holds emptying a two-way kind when the other source is not an installed plug
         await context.upsert(linkedType.id, names(0, 3).map(entry));
       else await context.archive(linkedType.id, gone);
     },
-    onChange: () => Promise.resolve(),
+    onChange: () => Promise.resolve(undefined),
   });
   expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
   const kept = [
@@ -781,7 +781,7 @@ it("holds emptying a two-way kind when the server does not list held sources", a
         await context.upsert(linkedType.id, names(0, 3).map(entry));
       else await context.archive(linkedType.id, gone);
     },
-    onChange: () => Promise.resolve(),
+    onChange: () => Promise.resolve(undefined),
   });
   expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
   harness.server.states.set("kept", {});
@@ -844,7 +844,7 @@ it("archives the connector's rows when the owner's linked rows are not a connect
         await context.upsert(linkedType.id, names(0, 3).map(entry));
       else await context.archive(linkedType.id, gone);
     },
-    onChange: () => Promise.resolve(),
+    onChange: () => Promise.resolve(undefined),
   });
   expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
   for (const name of names(100, 110)) {
