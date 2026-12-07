@@ -2802,21 +2802,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     const state = options?.state ?? "active";
     const connectors =
       scope === "connector" ? await sourcesConnectorsHold() : undefined;
-    // An owner's item is a source no connector holds. `held` keeps every
+    // An owner's item is a source no connector holds. A row of another source
+    // on the kind's own type stays this connector's. `held` keeps every
     // linked row of the type.
     const connectorHolds = (row: Item): boolean => {
       const linked =
         spec.link === undefined || rows.linkOf(row.properties) !== undefined;
-      if (row.source === spec.source) return linked;
+      if (!linked) return false;
+      if (row.source === spec.source) return true;
       // No list, or the list names this source: it is not known to be the owner's.
       if (connectors === "unlisted" || connectors?.has(row.source) === true)
         return false;
-      return (
-        spec.link !== undefined &&
-        linked &&
-        spec.ownerItems?.sync === true &&
-        ownersItem(spec, row)
-      );
+      // An owner's item on a mapped type counts only where the kind syncs it.
+      if (!ownersItem(spec, row)) return true;
+      return spec.ownerItems?.sync === true;
     };
     const wanted = (row: Item) =>
       row.type === type &&

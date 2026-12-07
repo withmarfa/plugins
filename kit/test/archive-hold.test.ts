@@ -804,6 +804,33 @@ it("holds emptying a two-way kind when the server does not list held sources", a
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
 
+it("archives a row the owner made on the kind's own type", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 2) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.insert(
+    "made",
+    { title: "Made", vendor_id: "made" },
+    f.kind.id,
+    "person",
+  );
+  harness.server.connectorSources.add("other");
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      f.kind.id,
+      "other",
+    );
+  }
+  f.vendor({ held: names(0, 2), gone: ["made"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("made")).toBe("archived");
+  expect(f.active(names(0, 2))).toBe(2);
+  expect(f.active(names(100, 110))).toBe(10);
+  expect(held()).toBeUndefined();
+});
+
 it("archives the connector's rows when the owner's linked rows are not a connector's source", async () => {
   const target = "common.task";
   harness.server.installType({
