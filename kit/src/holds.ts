@@ -474,8 +474,8 @@ export class Holds {
         continue;
       }
       // More counted rows than this batch, so it is not a hold. A key the
-      // count leaves out is not written, including one the short listing
-      // never reached.
+      // connector holds is written, even when the short listing never
+      // reached it. A key the count leaves out is not.
       if (!active.complete) {
         writes.set(type, matching(type, held, active.keys));
         continue;
