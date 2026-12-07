@@ -2791,6 +2791,22 @@ export async function runOnce<E extends SettingsDeclaration>(
       setup.plugin ?? connector.name,
       setup.signal,
     ));
+  const connectorHoldsRow = (
+    spec: Spec,
+    rows: Rows,
+    connectors: ReadonlySet<string> | "unlisted",
+    row: Item,
+  ): boolean => {
+    const linked =
+      spec.link === undefined || rows.linkOf(row.properties) !== undefined;
+    if (!linked) return false;
+    if (row.source === spec.source) return true;
+    // No list, or the list names this source: it is not known to be the owner's.
+    if (connectors === "unlisted" || connectors.has(row.source)) return false;
+    // An owner's item on a mapped type counts only where the kind syncs it.
+    if (!ownersItem(spec, row)) return true;
+    return spec.ownerItems?.sync === true;
+  };
   const listHeld = async (
     type: string,
     options: Parameters<RunContext<E>["held"]>[1],
@@ -2805,18 +2821,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     // An owner's item is a source no connector holds. A row of another source
     // on the kind's own type stays this connector's. `held` keeps every
     // linked row of the type.
-    const connectorHolds = (row: Item): boolean => {
-      const linked =
-        spec.link === undefined || rows.linkOf(row.properties) !== undefined;
-      if (!linked) return false;
-      if (row.source === spec.source) return true;
-      // No list, or the list names this source: it is not known to be the owner's.
-      if (connectors === "unlisted" || connectors?.has(row.source) === true)
-        return false;
-      // An owner's item on a mapped type counts only where the kind syncs it.
-      if (!ownersItem(spec, row)) return true;
-      return spec.ownerItems?.sync === true;
-    };
+    const connectorHolds = (row: Item): boolean =>
+      connectors === undefined
+        ? false
+        : connectorHoldsRow(spec, rows, connectors, row);
     const wanted = (row: Item) =>
       row.type === type &&
       (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
@@ -4646,7 +4654,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     refusedOutbound.delete(id);
   };
   const settling: Settling = {
-    active: (type, most) =>
+    active: (type, most, among) =>
       unscoped(async () => {
         const { rows, spec } = lane(type);
         if (spec.off !== undefined) return undefined;
@@ -4658,20 +4666,42 @@ export async function runOnce<E extends SettingsDeclaration>(
           bound,
           "connector",
         );
+        const keyOf = (row: Item): string | undefined => {
+          const key =
+            spec.link === undefined
+              ? row.source_id
+              : rows.linkOf(row.properties);
+          return typeof key === "string" ? key : undefined;
+        };
         const keys = new Set(
           found.flatMap((row) => {
-            const key =
-              spec.link === undefined
-                ? row.source_id
-                : rows.linkOf(row.properties);
-            return typeof key === "string" ? [key] : [];
+            const key = keyOf(row);
+            return key === undefined ? [] : [key];
           }),
         );
-        return {
-          keys,
-          total: found.length,
-          complete: bound === undefined || found.length < bound,
-        };
+        const complete = bound === undefined || found.length < bound;
+        // The short listing can miss a batch key that sorts later, and it
+        // never proves a key belongs to another connector. Look the batch up.
+        if (!complete && among !== undefined && among.length > 0) {
+          const connectors = await sourcesConnectorsHold();
+          const looked = await setup.marfa.lookup(
+            type,
+            spec.link === undefined
+              ? { source: spec.source, source_ids: among }
+              : { links: [...among] },
+          );
+          for (const row of looked.data) {
+            if (
+              row.type !== type ||
+              row.state !== "active" ||
+              !connectorHoldsRow(spec, rows, connectors, row)
+            )
+              continue;
+            const key = keyOf(row);
+            if (key !== undefined) keys.add(key);
+          }
+        }
+        return { keys, total: found.length, complete };
       }),
     save: () => unscoped(saveOutbound),
     write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),

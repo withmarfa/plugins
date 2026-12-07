@@ -804,6 +804,44 @@ it("holds emptying a two-way kind when the server does not list held sources", a
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
 
+it("leaves another connector's row when a short listing would write the batch", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 5) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.connectorSources.add("other");
+  harness.server.insert(
+    "theirs",
+    { title: "Theirs", vendor_id: "theirs" },
+    f.kind.id,
+    "other",
+  );
+  f.vendor({ held: names(0, 5), gone: ["theirs"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("theirs")).toBe("active");
+  expect(f.active(names(0, 5))).toBe(5);
+  expect(held()).toBeUndefined();
+});
+
+it("archives this connector's row and not another's when more of its own remain", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 5) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.connectorSources.add("other");
+  harness.server.insert(
+    "theirs",
+    { title: "Theirs", vendor_id: "theirs" },
+    f.kind.id,
+    "other",
+  );
+  // e4 sorts after the short page, so the listing that stops early never sees it.
+  f.vendor({ held: names(0, 4), gone: ["e4", "theirs"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("e4")).toBe("archived");
+  expect(f.state("theirs")).toBe("active");
+  expect(f.active(names(0, 4))).toBe(4);
+  expect(held()).toBeUndefined();
+});
+
 it("archives a row the owner made on the kind's own type", async () => {
   const f = fixture({ linked: true });
   f.vendor({ held: names(0, 2) });
