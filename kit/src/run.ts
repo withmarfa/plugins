@@ -2789,19 +2789,35 @@ export async function runOnce<E extends SettingsDeclaration>(
     type: string,
     options: Parameters<RunContext<E>["held"]>[1],
     most?: number,
+    scope: "type" | "connector" = "type",
   ) => {
     const { rows, spec } = lane(type);
     if (spec.off !== undefined) return [];
     const state = options?.state ?? "active";
+    // The archive hold's kind is this connector's rows, plus the owner's
+    // items it syncs. `held` keeps every linked row of the type.
+    const connectorHolds = (row: Item): boolean => {
+      const linked =
+        spec.link === undefined || rows.linkOf(row.properties) !== undefined;
+      if (row.source === spec.source) return linked;
+      return (
+        spec.link !== undefined &&
+        linked &&
+        spec.ownerItems?.sync === true &&
+        ownersItem(spec, row)
+      );
+    };
     const wanted = (row: Item) =>
       row.type === type &&
       (spec.ownerItems?.sync === true || !ownersItem(spec, row)) &&
       (state === "any" || row.state === "active") &&
-      (options?.includeUnlinked === true ||
-        (spec.link === undefined ||
-        (state === "any" && row.source === spec.source)
-          ? row.source === spec.source
-          : rows.linkOf(row.properties) !== undefined));
+      (scope === "connector"
+        ? connectorHolds(row)
+        : options?.includeUnlinked === true ||
+          (spec.link === undefined ||
+          (state === "any" && row.source === spec.source)
+            ? row.source === spec.source
+            : rows.linkOf(row.properties) !== undefined));
     const owned = (row: Item) =>
       forRow(spec, row).owned !== false || !ownersItem(spec, row);
     const found = await setup.marfa.ownRows(
@@ -4626,7 +4642,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (spec.off !== undefined) return undefined;
         // An owner's item that syncs is owned by what the whole listing holds.
         const bound = spec.ownerItems?.sync === true ? undefined : most;
-        const found = await listHeld(type, { state: "active" }, bound);
+        const found = await listHeld(
+          type,
+          { state: "active" },
+          bound,
+          "connector",
+        );
         const keys = new Set(
           found.flatMap((row) => {
             const key =

@@ -667,7 +667,9 @@ export interface Kind {
    * text setting `<connector>_confirm_archives` needs to pass that batch once.
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
-   * ones are counted again next run, so none is lost.
+   * ones are counted again next run, so none is lost. The active rows are
+   * this connector's own, and the owner's items it syncs where the kind is
+   * two-way. Another connector's rows on the type do not count.
    */
   readonly holdArchives?: boolean;
 }

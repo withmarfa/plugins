@@ -27,7 +27,9 @@ const names = (from: number, to: number): string[] =>
 
 // A vendor holding entries of a kind that holds its archives, and of one that
 // does not, which names `gone` as deleted on each run.
-function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
+function fixture(
+  options: { hold?: boolean; linked?: boolean; name?: string } = {},
+) {
   const kind = options.linked === true ? linkedType : testType;
   const entry = (name: string) => ({
     source_id: name,
@@ -46,6 +48,7 @@ function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
     types: [
       {
         type: kind,
+        ...(options.name !== undefined && { name: options.name }),
         fields: ["title", "vendor_id"],
         ...(options.hold !== false && { holdArchives: true }),
       },
@@ -566,6 +569,34 @@ it("holds the last rows of a kind though more than a batch were listed first", a
   expect(await f.once()).toBe(0);
   f.vendor({ gone: names(0, 3) });
   expect(await f.once()).toBe(0);
+  expect(f.active(names(0, 3))).toBe(3);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("holds one connector emptying its kind when another maps onto the same linked type", async () => {
+  const f = fixture({ linked: true, name: "entry" });
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: f.kind.id,
+  };
+  f.vendor({ held: names(0, 3) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      f.kind.id,
+      "other",
+    );
+  }
+  harness.server.connectorSources.add("other");
+  let listed = 0;
+  f.reads(async (context) => {
+    listed = (await context.held(f.kind.id)).length;
+    await context.archive(f.kind.id, names(0, 3));
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(listed).toBe(13);
   expect(f.active(names(0, 3))).toBe(3);
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
