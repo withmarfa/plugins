@@ -2787,7 +2787,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     ).get(target.id) ?? [];
   let connectorSources: Promise<ReadonlySet<string>> | undefined;
   const sourcesConnectorsHold = () =>
-    (connectorSources ??= setup.marfa.connectorSources(setup.signal));
+    (connectorSources ??= setup.marfa.connectorSources(
+      setup.plugin ?? connector.name,
+      setup.signal,
+    ));
   const listHeld = async (
     type: string,
     options: Parameters<RunContext<E>["held"]>[1],

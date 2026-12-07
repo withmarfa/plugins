@@ -664,3 +664,78 @@ it("holds one connector emptying a two-way kind another connector also maps onto
   expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
+
+it("holds emptying a two-way kind when the other source is not an installed plugin", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(),
+  });
+  expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  const kept = [
+    ["state", (source: string) => harness.server.states.set(source, {})],
+    ["claim", (source: string) => harness.server.claimedSources.add(source)],
+    [
+      "registration",
+      (source: string) => harness.server.registrationSources.add(source),
+    ],
+    ["endpoint", (source: string) => harness.server.inboundSources.add(source)],
+  ] as const;
+  kept.forEach(([, mark], index) => {
+    const source = `kept${String(index)}`;
+    mark(source);
+    for (const name of names(100 + index * 10, 110 + index * 10)) {
+      harness.server.insert(
+        name,
+        { title: name, vendor_id: name },
+        target,
+        source,
+      );
+    }
+  });
+  gone = names(0, 3);
+  expect(
+    await start(connector, harness.runtime(["--once"])),
+    harness.lines.join("\n"),
+  ).toBe(0);
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});

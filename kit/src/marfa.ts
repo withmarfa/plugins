@@ -557,17 +557,29 @@ export class Marfa {
     });
   }
 
-  // Installed plugins' connector sources. A source here is not an owner's
-  // (`plugins/reach-owner-source`); one a removed plugin's state still holds
-  // is not in this list.
-  async connectorSources(signal?: AbortSignal): Promise<ReadonlySet<string>> {
+  // Sources a connector holds (`plugins/reach-owner-source`): the control
+  // answer's `held_sources` when the server sends it, and otherwise the
+  // installed plugins' connector sources.
+  async connectorSources(
+    plugin: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlySet<string>> {
+    const control = await this.control(plugin, signal);
+    const named = (control as { held_sources?: unknown }).held_sources;
+    if (Array.isArray(named)) {
+      const sources = new Set<string>();
+      for (const source of named) {
+        if (typeof source === "string" && source !== "") sources.add(source);
+      }
+      return sources;
+    }
     const { data, error, response } = await this.client.GET("/plugins", {
       ...(signal !== undefined && { signal }),
     });
     if (data === undefined) throw refusal(response, error);
     const sources = new Set<string>();
-    for (const plugin of data.data) {
-      const source = plugin.connector?.source;
+    for (const installed of data.data) {
+      const source = installed.connector?.source;
       if (source !== undefined && source !== "") sources.add(source);
     }
     return sources;
