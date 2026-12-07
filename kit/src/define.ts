@@ -668,8 +668,8 @@ export interface Kind {
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost. The active rows are
-   * this connector's own, and the owner's items it syncs where the kind is
-   * two-way. Another connector's rows on the type do not count.
+   * this connector's own, and, where the server names the sources a connector
+   * holds, the owner's items it syncs. Another connector's rows do not count.
    */
   readonly holdArchives?: boolean;
 }

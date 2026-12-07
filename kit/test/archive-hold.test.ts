@@ -803,3 +803,68 @@ it("holds emptying a two-way kind when the server does not list held sources", a
   expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
   expect(held()).toContain("3 of the 3 active Entry rows");
 });
+
+it("archives the connector's rows when the owner's linked rows are not a connector's source", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(),
+  });
+  expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      target,
+      "owner",
+    );
+  }
+  gone = names(0, 3);
+  expect(
+    await start(connector, harness.runtime(["--once"])),
+    harness.lines.join("\n"),
+  ).toBe(0);
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(names(0, 3).every((name) => row(name)?.state === "archived")).toBe(
+    true,
+  );
+  expect(row("e100")?.state).toBe("active");
+  expect(held()).toBeUndefined();
+});
