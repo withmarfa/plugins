@@ -222,13 +222,15 @@ interface HoldOptions {
 
 export interface Settling {
   /**
-   * The active rows of a kind. With `most`, listing stops once that many are
-   * found and `complete` is false: the kind holds at least `most` rows, and
-   * `keys` and `total` cover only those listed.
+   * The active rows of a kind the connector holds. With `most`, listing stops
+   * once that many are found and `complete` is false, and `total` is only
+   * those listed. `among` is a batch: `keys` includes any the connector holds,
+   * and no key it does not, even when the listing stopped first.
    */
   readonly active: (
     type: string,
     most?: number,
+    among?: readonly string[],
   ) => Promise<
     { keys: ReadonlySet<string>; total: number; complete: boolean } | undefined
   >;
@@ -465,13 +467,17 @@ export class Holds {
       const active = await settling.active(
         type,
         small ? held.size + 1 : undefined,
+        small ? known : undefined,
       );
       if (active === undefined) {
         uncounted.set(type, held);
         continue;
       }
+      // More counted rows than this batch, so it is not a hold. A key the
+      // connector holds is written, even when the short listing never
+      // reached it. A key the count leaves out is not.
       if (!active.complete) {
-        writes.set(type, known.sort());
+        writes.set(type, matching(type, held, active.keys));
         continue;
       }
       const doomed = matching(type, held, active.keys);

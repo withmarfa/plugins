@@ -27,7 +27,9 @@ const names = (from: number, to: number): string[] =>
 
 // A vendor holding entries of a kind that holds its archives, and of one that
 // does not, which names `gone` as deleted on each run.
-function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
+function fixture(
+  options: { hold?: boolean; linked?: boolean; name?: string } = {},
+) {
   const kind = options.linked === true ? linkedType : testType;
   const entry = (name: string) => ({
     source_id: name,
@@ -46,6 +48,7 @@ function fixture(options: { hold?: boolean; linked?: boolean } = {}) {
     types: [
       {
         type: kind,
+        ...(options.name !== undefined && { name: options.name }),
         fields: ["title", "vendor_id"],
         ...(options.hold !== false && { holdArchives: true }),
       },
@@ -568,4 +571,365 @@ it("holds the last rows of a kind though more than a batch were listed first", a
   expect(await f.once()).toBe(0);
   expect(f.active(names(0, 3))).toBe(3);
   expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("holds one connector emptying its kind when another maps onto the same linked type", async () => {
+  const f = fixture({ linked: true, name: "entry" });
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: f.kind.id,
+  };
+  f.vendor({ held: names(0, 3) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      f.kind.id,
+      "other",
+    );
+  }
+  harness.server.connectorSources.add("other");
+  let listed = 0;
+  f.reads(async (context) => {
+    listed = (await context.held(f.kind.id)).length;
+    await context.archive(f.kind.id, names(0, 3));
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(listed).toBe(13);
+  expect(f.active(names(0, 3))).toBe(3);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("holds one connector emptying a two-way kind another connector also maps onto", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  // The key may read the shared type, so the listing includes the other
+  // connector's rows. The key's type map stays the kind's own type.
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(undefined),
+  });
+  const once = () => start(connector, harness.runtime(["--once"]));
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      target,
+      "other",
+    );
+  }
+  harness.server.connectorSources.add("other");
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(row("e0")?.type).toBe(target);
+  gone = names(0, 3);
+  expect(await once(), harness.lines.join("\n")).toBe(0);
+  expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("holds emptying a two-way kind when the other source is not an installed plugin", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(undefined),
+  });
+  expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  const kept = [
+    ["state", (source: string) => harness.server.states.set(source, {})],
+    ["claim", (source: string) => harness.server.claimedSources.add(source)],
+    [
+      "registration",
+      (source: string) => harness.server.registrationSources.add(source),
+    ],
+    ["endpoint", (source: string) => harness.server.inboundSources.add(source)],
+  ] as const;
+  kept.forEach(([, mark], index) => {
+    const source = `kept${String(index)}`;
+    mark(source);
+    for (const name of names(100 + index * 10, 110 + index * 10)) {
+      harness.server.insert(
+        name,
+        { title: name, vendor_id: name },
+        target,
+        source,
+      );
+    }
+  });
+  gone = names(0, 3);
+  expect(
+    await start(connector, harness.runtime(["--once"])),
+    harness.lines.join("\n"),
+  ).toBe(0);
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("holds emptying a two-way kind when the server does not list held sources", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  harness.server.listReadableSources = true;
+  harness.server.omitHeldSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(undefined),
+  });
+  expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  harness.server.states.set("kept", {});
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      target,
+      "kept",
+    );
+  }
+  gone = names(0, 3);
+  expect(
+    await start(connector, harness.runtime(["--once"])),
+    harness.lines.join("\n"),
+  ).toBe(0);
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(names(0, 3).every((name) => row(name)?.state === "active")).toBe(true);
+  expect(held()).toContain("3 of the 3 active Entry rows");
+});
+
+it("leaves another connector's row when a short listing would write the batch", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 5) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.connectorSources.add("other");
+  harness.server.insert(
+    "theirs",
+    { title: "Theirs", vendor_id: "theirs" },
+    f.kind.id,
+    "other",
+  );
+  f.vendor({ held: names(0, 5), gone: ["theirs"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("theirs")).toBe("active");
+  expect(f.active(names(0, 5))).toBe(5);
+  expect(held()).toBeUndefined();
+});
+
+it("archives this connector's row and not another's when more of its own remain", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 5) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.connectorSources.add("other");
+  harness.server.insert(
+    "theirs",
+    { title: "Theirs", vendor_id: "theirs" },
+    f.kind.id,
+    "other",
+  );
+  // e4 sorts after the short page, so the listing that stops early never sees it.
+  f.vendor({ held: names(0, 4), gone: ["e4", "theirs"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("e4")).toBe("archived");
+  expect(f.state("theirs")).toBe("active");
+  expect(f.active(names(0, 4))).toBe(4);
+  expect(held()).toBeUndefined();
+});
+
+it("archives a row the owner made on the kind's own type", async () => {
+  const f = fixture({ linked: true });
+  f.vendor({ held: names(0, 2) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  harness.server.insert(
+    "made",
+    { title: "Made", vendor_id: "made" },
+    f.kind.id,
+    "person",
+  );
+  harness.server.connectorSources.add("other");
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      f.kind.id,
+      "other",
+    );
+  }
+  f.vendor({ held: names(0, 2), gone: ["made"] });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.state("made")).toBe("archived");
+  expect(f.active(names(0, 2))).toBe(2);
+  expect(f.active(names(100, 110))).toBe(10);
+  expect(held()).toBeUndefined();
+});
+
+it("archives the connector's rows when the owner's linked rows are not a connector's source", async () => {
+  const target = "common.task";
+  harness.server.installType({
+    id: target,
+    label: "Task",
+    link_field: "vendor_id",
+    fields: {
+      title: { type: "string", required: true },
+      vendor_id: { type: "string" },
+    },
+  });
+  harness.server.listReadableSources = true;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: target,
+    owner_items: true,
+  };
+  const entry = (name: string) => ({
+    source_id: name,
+    properties: { title: name, vendor_id: name },
+  });
+  let gone: string[] = [];
+  const connector = defineConnector({
+    name: "test",
+    source: "test",
+    settings,
+    types: [
+      {
+        name: "entry",
+        type: linkedType,
+        direction: "both",
+        fields: ["title", "vendor_id"],
+        holdArchives: true,
+      },
+    ],
+    run: async (context) => {
+      if (gone.length === 0)
+        await context.upsert(linkedType.id, names(0, 3).map(entry));
+      else await context.archive(linkedType.id, gone);
+    },
+    onChange: () => Promise.resolve(undefined),
+  });
+  expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  for (const name of names(100, 110)) {
+    harness.server.insert(
+      name,
+      { title: name, vendor_id: name },
+      target,
+      "owner",
+    );
+  }
+  gone = names(0, 3);
+  expect(
+    await start(connector, harness.runtime(["--once"])),
+    harness.lines.join("\n"),
+  ).toBe(0);
+  const row = (name: string) =>
+    harness.server.rows.find((one) => one.source_id === name);
+  expect(names(0, 3).every((name) => row(name)?.state === "archived")).toBe(
+    true,
+  );
+  expect(row("e100")?.state).toBe("active");
+  expect(held()).toBeUndefined();
 });

@@ -557,6 +557,25 @@ export class Marfa {
     });
   }
 
+  // `plugins/reach-owner-source`, from the control answer's `held_sources`.
+  // `"unlisted"` when the server omits it: the plugin list names only an
+  // installed connector's source, so a claim, a registration, a state
+  // document, an agreement or an inbound endpoint cannot be told from an
+  // owner's source.
+  async connectorSources(
+    plugin: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlySet<string> | "unlisted"> {
+    const control = await this.control(plugin, signal);
+    const named = (control as { held_sources?: unknown }).held_sources;
+    if (!Array.isArray(named)) return "unlisted";
+    const sources = new Set<string>();
+    for (const source of named) {
+      if (typeof source === "string" && source !== "") sources.add(source);
+    }
+    return sources;
+  }
+
   async mapping(plugin: string, signal?: AbortSignal): Promise<Mapping> {
     const { data, error, response } = await this.client.GET(
       "/plugins/{name}/connector/mapping",
