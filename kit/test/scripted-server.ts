@@ -504,6 +504,8 @@ export class ScriptedServer {
   /** A mapped target's listing includes every source, as it does when the key
    *  may read that type. */
   listReadableSources = false;
+  /** The control answer omits `held_sources`, as a server that has not sent it. */
+  omitHeldSources = false;
   readonly formerTargets = new Map<string, Set<string>>();
   private readonly savedTargets = new Map<string, string>();
   mappingReads = 0;
@@ -1694,7 +1696,7 @@ export class ScriptedServer {
         rewrites: this.mapping.rewrites.length,
         previews: this.previews.filter((one) => one.status === "pending")
           .length,
-        held_sources: this.heldSources(),
+        ...(this.omitHeldSources ? {} : { held_sources: this.heldSources() }),
       });
       return;
     }

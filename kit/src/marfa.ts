@@ -557,30 +557,21 @@ export class Marfa {
     });
   }
 
-  // Sources a connector holds (`plugins/reach-owner-source`): the control
-  // answer's `held_sources` when the server sends it, and otherwise the
-  // installed plugins' connector sources.
+  // `plugins/reach-owner-source`, from the control answer's `held_sources`.
+  // `"unlisted"` when the server omits it: the plugin list names only an
+  // installed connector's source, so a claim, a registration, a state
+  // document, an agreement or an inbound endpoint cannot be told from an
+  // owner's source.
   async connectorSources(
     plugin: string,
     signal?: AbortSignal,
-  ): Promise<ReadonlySet<string>> {
+  ): Promise<ReadonlySet<string> | "unlisted"> {
     const control = await this.control(plugin, signal);
     const named = (control as { held_sources?: unknown }).held_sources;
-    if (Array.isArray(named)) {
-      const sources = new Set<string>();
-      for (const source of named) {
-        if (typeof source === "string" && source !== "") sources.add(source);
-      }
-      return sources;
-    }
-    const { data, error, response } = await this.client.GET("/plugins", {
-      ...(signal !== undefined && { signal }),
-    });
-    if (data === undefined) throw refusal(response, error);
+    if (!Array.isArray(named)) return "unlisted";
     const sources = new Set<string>();
-    for (const installed of data.data) {
-      const source = installed.connector?.source;
-      if (source !== undefined && source !== "") sources.add(source);
+    for (const source of named) {
+      if (typeof source === "string" && source !== "") sources.add(source);
     }
     return sources;
   }

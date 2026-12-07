@@ -2785,7 +2785,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         options,
       )
     ).get(target.id) ?? [];
-  let connectorSources: Promise<ReadonlySet<string>> | undefined;
+  let connectorSources: Promise<ReadonlySet<string> | "unlisted"> | undefined;
   const sourcesConnectorsHold = () =>
     (connectorSources ??= setup.marfa.connectorSources(
       setup.plugin ?? connector.name,
@@ -2808,7 +2808,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const linked =
         spec.link === undefined || rows.linkOf(row.properties) !== undefined;
       if (row.source === spec.source) return linked;
-      if (connectors?.has(row.source) === true) return false;
+      // No list, or the list names this source: it is not known to be the owner's.
+      if (connectors === "unlisted" || connectors?.has(row.source) === true)
+        return false;
       return (
         spec.link !== undefined &&
         linked &&
