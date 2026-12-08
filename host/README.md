@@ -135,7 +135,8 @@ names what uses it:
 - A loaded service, under the host's name, runs a program from the folder, or
   doesn't show its program.
 - An update is putting a release in place.
-- Another process, such as a connector, runs from the folder.
+- Another process names the folder on its command line, such as a connector
+  that runs from it or a command that reads one of its files.
 
 If uninstall stopped the host's own service before it found the folder in use,
 it starts the service again.
