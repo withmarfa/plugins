@@ -638,14 +638,14 @@ describe("between scheduled runs", () => {
     const held = vendor([one]);
     const exit = harness.inbound(held, ["--every", "15m"]);
     await harness.clock.sleeping(10_000);
-    let refused = false;
+    let listed = 0;
     harness.server.beforeAnswer = (request) => {
       if (
-        !refused &&
         request.path === "/connectors/connector-1/deliveries" &&
         request.query.get("limit") === "200"
       ) {
-        refused = true;
+        listed += 1;
+        if (listed !== 2) return;
         harness.server.refuseNext(
           "GET /connectors/connector-1/deliveries",
           500,

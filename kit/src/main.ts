@@ -40,6 +40,8 @@ import {
   keyNarrowerThanTypes,
   type Key,
 } from "./marfa.js";
+import { runWaiting } from "./inbound.js";
+import { kindEnabled } from "./mapping.js";
 import { answerPreviews } from "./preview.js";
 import { Hold, type Ended } from "./hold.js";
 import {
@@ -404,6 +406,39 @@ function looks<E extends SettingsDeclaration>(
   return connector.changed !== undefined || watchesMarfa(connector, values);
 }
 
+// Whether a delivery waits that a run must take. The owner's mapping is read
+// afresh, so a kind turned on since the last run counts at once; one that
+// cannot be read leaves every delivery to a run.
+async function deliveriesNeedRun<E extends SettingsDeclaration>(
+  setup: RunSetup<E>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const { connector, marfa, connectorId, clock } = setup;
+  const inbound = connector.inbound;
+  if (inbound === undefined) return false;
+  let enabled: Set<string> | undefined;
+  try {
+    const mapping = await marfa.mapping(setup.plugin ?? connector.name, signal);
+    enabled = new Set(
+      connector.types
+        .filter((kind) => kindEnabled(kind, mapping))
+        .map((kind) => kind.type.id),
+    );
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
+  return runWaiting(
+    marfa,
+    connectorId,
+    inbound,
+    setup.values,
+    enabled,
+    new Set(connector.types.map((kind) => kind.type.id)),
+    signal,
+    clock,
+  );
+}
+
 // Answers whether the connector's `changed` asks for the scheduled run now.
 // `early` is left out after a failed scheduled run, so its back-off stands.
 async function awaitChanges<E extends SettingsDeclaration>(
@@ -416,7 +451,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
   cursor: string | undefined,
   early: Early | undefined,
 ): Promise<boolean> {
-  const { clock, signal, marfa, connectorId, logger, connector } = setup;
+  const { clock, signal, logger, connector } = setup;
   // Read through a call, since the signal can abort while a sleep waits.
   const stopped = (): boolean => signal.aborted;
   let unreachable = false;
@@ -431,8 +466,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
     let waiting = false;
     try {
       if (connector.inbound !== undefined) {
-        waiting =
-          (await marfa.pendingDeliveries(connectorId, 1, signal)).length > 0;
+        waiting = await deliveriesNeedRun(setup, signal);
       }
       if (!waiting && watchesMarfa(setup.connector, setup.values)) {
         const log = await waitingInMarfa(setup, peeked);

@@ -6,6 +6,7 @@ import type {
   Connector,
   Entry,
   Item,
+  Kind,
   SettingsDeclaration,
 } from "./define.js";
 import type { EdgeType } from "./marfa.js";
@@ -720,6 +721,13 @@ async function readByTemplates(
 
 const fileFields = ["blob_ref", "mime_type"];
 
+// Whether the owner's mapping has a kind on, or, where it says nothing, the
+// kind's own default.
+export function kindEnabled(kind: Kind, mapping: Mapping): boolean {
+  const entry = kind.name === undefined ? undefined : mapping.kinds[kind.name];
+  return entry?.enabled ?? kind.enabled ?? true;
+}
+
 // A kind is stopped alone, with a condition, where its target is gone, cannot
 // hold its file, or is another kind's type, since the kit could not tell their
 // rows apart.
@@ -736,7 +744,7 @@ export async function planKinds<E extends SettingsDeclaration>(
       kind.name === undefined ? undefined : mapping.kinds[kind.name];
     return {
       kind,
-      enabled: entry?.enabled ?? kind.enabled ?? true,
+      enabled: kindEnabled(kind, mapping),
       target: entry?.target_type ?? kind.type.id,
     };
   });

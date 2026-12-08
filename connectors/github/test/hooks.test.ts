@@ -573,7 +573,7 @@ describe("a run for deliveries", () => {
     const issue = github.addIssue(repository, { title: "Before" });
     const other = github.addIssue(repository, { title: "Untouched" });
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       const before = kept();
       github.asked.length = 0;
@@ -625,7 +625,7 @@ describe("a run for deliveries", () => {
     const discussion = github.addDiscussion(repository);
     const other = github.addDiscussion(repository, { title: "Untouched" });
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       github.asked.length = 0;
       const comment = github.addDiscussionComment(discussion, "Seen on GitHub");
@@ -664,7 +664,7 @@ describe("a run for deliveries", () => {
       const discussion = github.addDiscussion(repository);
       const comment = github.addDiscussionComment(discussion, "Before");
       await watching(async () => {
-        deliver("ping", {});
+        deliver("repository", { action: "edited" });
         await until(
           () => marfa.runs.length > 1,
           "the first run for deliveries",
@@ -886,7 +886,7 @@ describe("a run for deliveries", () => {
     if (comment === undefined || discussion === undefined)
       throw new Error("the fixture holds no discussion");
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       marfa.requests.length = 0;
       github.editDiscussionComment(comment, "After");
@@ -1128,7 +1128,7 @@ describe("a run for deliveries", () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository, { title: "On GitHub" });
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       github.asked.length = 0;
       marfa.edit(row(issue.node).id, { title: "Edited in Marfa" });
@@ -1150,7 +1150,7 @@ describe("a run for deliveries", () => {
     const here = github.addIssue(repository, { title: "Here" });
     const there = github.addIssue(other, { title: "There" });
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       other.installation = 99;
       // Every token is minted afresh, as once the cached ones expire.
@@ -1169,7 +1169,7 @@ describe("a run for deliveries", () => {
     const repository = github.addRepository("someone/tracker");
     const issue = github.addIssue(repository, { title: "On GitHub" });
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       const state = marfa.states.get("github")?.["state"] as {
         repositories: Record<string, Record<string, unknown>>;
@@ -1250,7 +1250,7 @@ describe("what the webhooks review found", () => {
     if (first === undefined) throw new Error("no repository");
     const child = github.addIssue(first);
     await watching(async () => {
-      deliver("ping", {});
+      deliver("repository", { action: "edited" });
       await until(() => marfa.runs.length > 1, "the first run for deliveries");
       const runs = marfa.runs.length;
       const before = marfa.requests.length;
