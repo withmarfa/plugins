@@ -569,6 +569,7 @@ export async function proveGitHub(
               (await lastRun(manager, key.id)).reported_at !== settled,
             "the first run for deliveries",
           );
+          const beforeEdit = (await lastRun(manager, key.id)).reported_at;
           github.asked.length = 0;
           github.edit(parent, { title: "Parent, renamed on GitHub" });
           const sentAt = Date.now();
@@ -597,6 +598,14 @@ export async function proveGitHub(
               `GitHub was asked for ${listed.map((one) => one.path).join()} and ${asked.join()}`,
             );
           }
+          // A run writes its rows and then reports, so the edit being written
+          // does not end the run that wrote it: its report must land first, or
+          // it counts as a run the push started.
+          await until(
+            async () =>
+              (await lastRun(manager, key.id)).reported_at !== beforeEdit,
+            "the run for the edit being reported",
+          );
           const reported = (await lastRun(manager, key.id)).reported_at;
           await post("push", { ref: "refs/heads/main" });
           await post("workflow_run", { action: "completed" });
