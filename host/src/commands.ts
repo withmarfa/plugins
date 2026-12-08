@@ -119,9 +119,21 @@ function unmake(root: string, made: string | undefined): void {
   }
 }
 
-function stopFor(service: Service | undefined): boolean {
+function stopService(
+  service: Service | undefined,
+  out: ((line: string) => void) | undefined,
+): boolean {
+  if (service === undefined) return false;
+  if (service.pid() !== undefined)
+    out?.(
+      "Stopping the service. This can take up to 70 seconds while the host stops its connectors.",
+    );
+  return service.stop();
+}
+
+function stopFor(service: Service | undefined, io: Io): boolean {
   try {
-    return service?.stop() ?? false;
+    return stopService(service, io.out);
   } catch (error) {
     if (error instanceof ServiceRefused)
       throw new ServiceRefused(`${error.message} The link was not used.`);
@@ -141,7 +153,7 @@ export async function install(
   const { origin, code } = parseLink(link);
   service?.service.check();
   ownRun(home, service?.service);
-  const stopped = stopFor(service?.service);
+  const stopped = stopFor(service?.service, io);
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
   let lock: Lock | undefined;
   let redeemed: Awaited<ReturnType<typeof redeem>>;
@@ -661,6 +673,7 @@ function removeAll(
 
 export interface UninstallOptions extends FolderWait {
   processes?: ListProcesses;
+  out?: (line: string) => void;
 }
 
 export async function uninstall(
@@ -677,7 +690,7 @@ export async function uninstall(
     if (linkInside(command, home.root)) rmSync(command);
     return;
   }
-  const stopped = service?.stop() ?? false;
+  const stopped = stopService(service, options.out);
   let lock: Lock;
   try {
     lock = await folderLock(

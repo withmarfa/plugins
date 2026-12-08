@@ -425,7 +425,7 @@ export function serviceFor(
       const found = own.loaded();
       if (found.kind !== "own") return false;
       const running = found.job.pid !== undefined;
-      tried(run, "launchctl", ["bootout", target(label)]);
+      const bootedOut = tried(run, "launchctl", ["bootout", target(label)]);
       if (
         untilGone(() => manager.read(label) === undefined, wait, now, runEndsMs)
       )
@@ -435,6 +435,10 @@ export function serviceFor(
       if (left.kind === "other")
         throw new ServiceRefused(
           `${still} ${label} is now ${left.what}, so this host started nothing.`,
+        );
+      if (!bootedOut && left.kind === "own")
+        throw new ServiceRefused(
+          `${still} launchctl bootout failed, so ${label} is still loaded. Run: launchctl bootout ${target(label)}`,
         );
       if (!running || !own.fileOurs())
         throw new ServiceRefused(

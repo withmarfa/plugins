@@ -281,7 +281,7 @@ async function main(args: string[]): Promise<number> {
           return 1;
         }
       }
-      await uninstall(home, service);
+      await uninstall(home, service, { out: io.out });
       io.out(
         "Removed. The host is still listed in your Marfa: remove it with `marfa hosts remove <host>` so its connectors can run elsewhere.",
       );

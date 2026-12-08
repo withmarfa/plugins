@@ -65,6 +65,9 @@ const redeemed = (key = "marfa_k1_host_secret") =>
     key_id: "key-1",
   });
 
+const stopping =
+  "Stopping the service. This can take up to 70 seconds while the host stops its connectors.";
+
 function freshHome(): Home {
   return new Home(join(scratch(), "Connector Host"));
 }
@@ -214,6 +217,29 @@ describe("installing the connector host", () => {
     expect(io.lines.join("\n")).not.toContain("marfa_k1_host_secret");
     expect(service.calls).toEqual(["install /node --disable-sigusr1 /main.js"]);
   });
+
+  it.each([
+    ["is running", 4242, [stopping]],
+    ["has no process", undefined, []],
+  ])(
+    "says it is stopping the service before it waits only when the service %s",
+    async (_when, pid, said) => {
+      const home = freshHome();
+      const io = printed();
+      const service = recordingService(scratch(), pid);
+      await install(
+        home,
+        "https://marfa.example.com/connect#code",
+        io,
+        { service, program: { args: ["/node"], home: undefined } },
+        () => Promise.resolve(redeemed()),
+      );
+      expect(io.lines.slice(0, said.length)).toEqual(said);
+      expect(io.lines[said.length]).toBe(
+        'Linked as "Studio Mac" to https://marfa.example.com.',
+      );
+    },
+  );
 
   it("replaces the identity on a new link and deletes every connector's key and code", async () => {
     const home = freshHome();
@@ -985,12 +1011,34 @@ describe("the connector host's status, logs and uninstall", () => {
     fake.refuse("so.marfa.connector-host");
     const service = launchdFor(home, userHome, fake);
     await expect(uninstall(home, service, {}, userHome)).rejects.toThrow(
-      `launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed. launchd did not load the service again while it was listed. Once launchctl print gui/501/so.marfa.connector-host finds nothing, run: launchctl bootstrap gui/501 '${file}'`,
+      "launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed. launchctl bootout failed, so so.marfa.connector-host is still loaded. Run: launchctl bootout gui/501/so.marfa.connector-host",
     );
     expect(existsSync(home.hostKey)).toBe(true);
     expect(existsSync(file)).toBe(true);
     expect(Object.keys(fake.jobs())).toEqual(["so.marfa.connector-host"]);
+    expect(fake.acted()).toEqual([
+      "launchctl bootout gui/501/so.marfa.connector-host",
+    ]);
   });
+
+  it.each([
+    ["is running", 4242, [stopping]],
+    ["has no process", undefined, []],
+  ])(
+    "says it is stopping the service before it waits only when the service %s",
+    async (_when, pid, said) => {
+      const home = await linked();
+      const service = recordingService(scratch(), pid);
+      writeFileSync(service.file, "service");
+      const lines: string[] = [];
+      await uninstall(home, service, {
+        processes: () => [],
+        out: (line) => lines.push(line),
+      });
+      expect(lines).toEqual(said);
+      expect(existsSync(home.root)).toBe(false);
+    },
+  );
 
   it("uninstalls once launchd lets go of its own job, which is slow to exit", async () => {
     const home = await linked();

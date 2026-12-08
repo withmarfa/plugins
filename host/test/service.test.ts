@@ -96,7 +96,7 @@ const managers = [
     stop: ["launchctl bootout gui/501/so.marfa.connector-host"],
     remove: ["launchctl bootout gui/501/so.marfa.connector-host"],
     refused:
-      "launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed.",
+      "launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed. launchctl bootout failed, so so.marfa.connector-host is still loaded. Run: launchctl bootout gui/501/so.marfa.connector-host",
   },
   {
     platform: "linux",
@@ -137,6 +137,16 @@ const managers = [
       "systemd still runs marfa-connector-host.service after systemctl --user stop, so nothing more was changed. Run: systemctl --user stop marfa-connector-host.service",
   },
 ] as const;
+
+function refusal(act: () => unknown): string {
+  try {
+    act();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ServiceRefused);
+    return (error as Error).message;
+  }
+  throw new Error("nothing was refused");
+}
 
 describe("the connector host's service", () => {
   it("is a LaunchAgent that starts at load, restarts only after a failure and runs in the background", () => {
@@ -630,7 +640,8 @@ describe("a host's own service", () => {
       manager.load(fake, file, hostRoot);
       fake.refuse(manager.name);
       const service = serviceIn(userHome, fake);
-      expect(() => service?.stop()).toThrow(manager.refused);
+      expect(refusal(() => service?.stop())).toBe(manager.refused);
+      expect(fake.acted()).toEqual(manager.stop);
       expect(() => service?.remove()).toThrow(ServiceRefused);
       expect(Object.keys(fake.jobs())).toEqual([manager.name]);
       expect(existsSync(file)).toBe(true);
@@ -819,13 +830,53 @@ describe("a LaunchAgent whose process is slow to exit", () => {
     });
   });
 
-  it("starts nothing when the job had no process", () => {
-    const { fake, service } = setUp(false);
-    fake.refuse(label);
-    expect(() => service?.stop()).toThrow(
+  it("starts nothing when its file no longer runs this host's program", () => {
+    const { file, fake, service } = setUp();
+    fake.slowExit(label, 1_000);
+    writeFileSync(
+      file,
+      launchAgent({ args: [hostProgram(otherRoot)], home: otherRoot }),
+    );
+    expect(refusal(() => service?.stop())).toBe(
       `${still} Run: launchctl bootout ${target}`,
     );
     expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
+  });
+
+  it.each([
+    ["a running job", true],
+    ["a job with no process", false],
+  ])(
+    "tries no bootstrap when launchctl bootout fails and %s stays loaded",
+    (_what, pid) => {
+      const { file, fake, service } = setUp(pid);
+      fake.refuse(label);
+      expect(refusal(() => service?.stop())).toBe(
+        `${still} launchctl bootout failed, so ${label} is still loaded. Run: launchctl bootout ${target}`,
+      );
+      expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
+      expect(fake.now()).toBeGreaterThanOrEqual(75_000);
+      expect(fake.now()).toBeLessThan(85_000);
+      expect(fake.jobs()).toEqual({
+        [label]: {
+          path: printedPath(file),
+          program: hostProgram(hostRoot),
+          ...(pid ? { pid: 4242 } : {}),
+        },
+      });
+    },
+  );
+
+  // launchd may report an error from `launchctl bootout` for a job that is still exiting, so a failure alone decides nothing.
+  it("still waits after launchctl bootout fails, and reports it stopped once the job leaves", () => {
+    const { fake, service } = setUp();
+    fake.refuse(label);
+    fake.after(20_000, () => {
+      fake.drop(label);
+    });
+    expect(service?.stop()).toBe(true);
+    expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
+    expect(fake.jobs()).toEqual({});
   });
 
   it("never starts another host's job that took the label meanwhile", () => {

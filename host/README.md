@@ -56,13 +56,16 @@ Installing again with a new link replaces the host's identity and deletes
 every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
-`run` they stop themselves. Either one waits for that `run` to stop before it
-uses the link or removes anything, which can take up to 70 seconds while the
-host stops its connectors. On macOS, `launchctl bootout` returns before the
-process exits, so they wait until launchd no longer lists the job. If it
-hasn't stopped within 75 seconds, nothing changes: the link stays unused,
-the service is started again if it was running, and the message says what to
-run once the `run` has stopped.
+`run` they stop themselves. Either one says it's stopping the service, then
+waits for that `run` to stop before it uses the link or removes anything,
+which can take up to 70 seconds while the host stops its connectors. On
+macOS, `launchctl bootout` returns before the process exits, so they wait
+until launchd no longer lists the job. If it hasn't stopped within 75
+seconds, nothing changes: the link stays unused, the service is started
+again if it was running, and the message says what to run once the `run` has
+stopped. If `launchctl bootout` failed and the job is still loaded, the
+service is left as it is and the message names the `launchctl bootout`
+command to run.
 
 ## Updates
 
