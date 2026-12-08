@@ -4,4 +4,4 @@
 
 **Not for:** a draft, which is never read, a tag with no release, or a release published before the connector first read the repository, since only releases from then on are written. A release deleted on GitHub is archived here.
 
-**Kind:** `release` ships off. To get a notice for each new release, turn it on and map it onto an update notice. Only releases published after it is turned on are written, so no backlog arrives.
+**Kind:** `release` ships off. To get a notice for each new release, turn it on and map it onto an update notice. Only releases published after the connector first reads a repository are written, so no backlog arrives.
