@@ -2786,6 +2786,11 @@ export class ScriptedServer {
     lastEventId: string | undefined,
     res: ServerResponse,
   ): void {
+    if ((query.get("type")?.split(",").length ?? 0) > 10) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_request" }));
+      return;
+    }
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",

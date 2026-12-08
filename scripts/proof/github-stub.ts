@@ -175,6 +175,22 @@ interface Grant {
 
 const defaultCategories = ["General", "Ideas", "Q&A"];
 
+export interface Release {
+  id: number;
+  node: string;
+  repository: string;
+  tag: string;
+  name: string | null;
+  body: string | null;
+  draft: boolean;
+  prerelease: boolean;
+  author: string | null;
+  created_at: string;
+  published_at: string | null;
+  updated_at: string | null;
+  deleted?: boolean;
+}
+
 export type Resource = "core" | "graphql";
 
 export interface Budget {
@@ -218,6 +234,9 @@ export class GitHubStub {
   checkPageSize = 100;
   missingPullRepository = false;
   comments: Comment[] = [];
+  releases: Release[] = [];
+  // GitHub lists drafts only to a token with push access, which an App holding Contents: read lacks.
+  draftsListed = false;
   discussions: Discussion[] = [];
   discussionComments: DiscussionComment[] = [];
   discussionPageSize = 50;
@@ -428,6 +447,33 @@ export class GitHubStub {
     pr.state = pr.pr_state === "open" ? "open" : "closed";
     this.pulls.push(pr);
     return pr;
+  }
+
+  addRelease(repository: Repository, fields: Partial<Release> = {}): Release {
+    const id = this.ids++;
+    const at = this.now();
+    const draft = fields.draft ?? false;
+    const made: Release = {
+      id,
+      node: `RE_${String(id)}`,
+      repository: repository.node,
+      tag: `v${String(id)}`,
+      name: `Release ${String(id)}`,
+      body: "Notes",
+      draft,
+      prerelease: false,
+      author: "someone",
+      created_at: at,
+      published_at: draft ? null : at,
+      updated_at: at,
+      ...fields,
+    };
+    this.releases.push(made);
+    return made;
+  }
+
+  editRelease(release: Release, fields: Partial<Release>): void {
+    Object.assign(release, fields, { updated_at: this.now() });
   }
 
   addComment(issue: Issue, body: string, user = "someone"): Comment {
@@ -1104,7 +1150,9 @@ export class GitHubStub {
           : method === "GET"
             ? "read"
             : "write";
-      const scope = /^\/repos\/[^/]+\/[^/]+\/git\//.test(path)
+      const scope = /^\/repos\/[^/]+\/[^/]+\/(?:git\/|releases(?:\/|$))/.test(
+        path,
+      )
         ? "contents"
         : /^\s*(?:query|mutation)\s+\w*Discussion/.test(
               String((body as { query?: unknown } | undefined)?.query),
@@ -1438,6 +1486,41 @@ export class GitHubStub {
           truncated: repository.treeTruncated === true,
         },
         { etag },
+      );
+      return;
+    }
+    if (
+      (match = /^\/repos\/([^/]+)\/([^/]+)\/releases$/.exec(path)) &&
+      method === "GET"
+    ) {
+      const repository = this.readable(req, match[1] ?? "", match[2] ?? "");
+      if (repository === undefined) {
+        send(404, { message: "Not Found" });
+        return;
+      }
+      page(
+        this.releases
+          .filter(
+            (one) =>
+              one.repository === repository.node &&
+              one.deleted !== true &&
+              (!one.draft || this.draftsListed),
+          )
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .map((one) => ({
+            id: one.id,
+            node_id: one.node,
+            tag_name: one.tag,
+            name: one.name,
+            body: one.body,
+            draft: one.draft,
+            prerelease: one.prerelease,
+            created_at: one.created_at,
+            published_at: one.published_at,
+            updated_at: one.updated_at,
+            html_url: `${this.address(repository)}/releases/tag/${one.tag}`,
+            author: one.author === null ? null : { login: one.author },
+          })),
       );
       return;
     }

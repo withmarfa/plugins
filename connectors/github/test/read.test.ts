@@ -19,6 +19,7 @@ const types = [
   "github.notification",
   "github.repository_file",
   "github.directory",
+  "github.release",
 ];
 const connections = [
   "github.in-repository",
