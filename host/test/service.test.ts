@@ -96,7 +96,7 @@ const managers = [
     stop: ["launchctl bootout gui/501/so.marfa.connector-host"],
     remove: ["launchctl bootout gui/501/so.marfa.connector-host"],
     refused:
-      "launchd still has gui/501/so.marfa.connector-host loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout gui/501/so.marfa.connector-host",
+      "launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed.",
   },
   {
     platform: "linux",
@@ -483,7 +483,8 @@ describe("a host's own service", () => {
         manager.uid,
         hostRoot,
         fake.run,
-        () => undefined,
+        fake.wait,
+        fake.now,
       );
 
     // Another home: the host was installed with --no-service under another HOME, and the user's real host is loaded from its own file.
@@ -703,7 +704,8 @@ describe("a host's own service", () => {
       501,
       hostRoot,
       fake.run,
-      () => undefined,
+      fake.wait,
+      fake.now,
     );
     expect(service?.pid()).toBe(4242);
     expect(service?.installed()).toBe(true);
@@ -736,5 +738,109 @@ describe("a host's own service", () => {
       );
       expect(service?.installed()).toBe(true);
     }
+  });
+});
+
+// launchd answers `bootout` at once and lists the job, with its process, until that exits.
+describe("a LaunchAgent whose process is slow to exit", () => {
+  const label = "so.marfa.connector-host";
+  const target = `gui/501/${label}`;
+  const setUp = (pid = true) => {
+    const userHome = scratch();
+    const file = written(
+      launchdFile(userHome),
+      launchAgent({ args: [hostProgram(hostRoot)], home: hostRoot }),
+    );
+    const fake = fakeManagers(scratch());
+    fake.load(label, {
+      path: printedPath(file),
+      program: hostProgram(hostRoot),
+      ...(pid ? { pid: 4242 } : {}),
+    });
+    const service = serviceFor(
+      "darwin",
+      {},
+      userHome,
+      501,
+      hostRoot,
+      fake.run,
+      fake.wait,
+      fake.now,
+    );
+    return { file, fake, service };
+  };
+  const still = `launchd still lists ${target} 75 seconds after launchctl bootout, so nothing more was changed.`;
+
+  it("waits for its own job to leave the record, and then reports it stopped", () => {
+    const { file, fake, service } = setUp();
+    // 40 reads half a second apart: the 20 seconds a host may take to stop its connectors.
+    fake.slowExit(label, 40);
+    expect(service?.stop()).toBe(true);
+    expect(fake.jobs()).toEqual({});
+    expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("removes its own file once the job has left the record", () => {
+    const { file, fake, service } = setUp();
+    fake.slowExit(label, 40);
+    service?.remove();
+    expect(fake.jobs()).toEqual({});
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("gives up after 75 seconds and leaves a job still listed loaded, naming the command for once it has gone", () => {
+    const { file, fake, service } = setUp();
+    fake.slowExit(label, 1_000);
+    expect(() => service?.stop()).toThrow(
+      `${still} launchd did not load the service again while it was listed. Once launchctl print ${target} finds nothing, run: launchctl bootstrap gui/501 '${file}'`,
+    );
+    expect(fake.now()).toBeGreaterThanOrEqual(75_000);
+    expect(fake.now()).toBeLessThan(85_000);
+    expect(Object.keys(fake.jobs())).toEqual([label]);
+    expect(existsSync(file)).toBe(true);
+  });
+
+  it("starts its own service again when the job leaves just after the wait ran out", () => {
+    const { file, fake, service } = setUp();
+    fake.slowExit(label, 1_000);
+    fake.after(76_000, () => {
+      fake.drop(label);
+    });
+    expect(() => service?.stop()).toThrow(
+      `${still} The service was started again.`,
+    );
+    expect(fake.jobs()).toEqual({
+      [label]: {
+        path: printedPath(file),
+        program: hostProgram(hostRoot),
+        pid: 4242,
+      },
+    });
+  });
+
+  it("starts nothing when the job had no process", () => {
+    const { fake, service } = setUp(false);
+    fake.refuse(label);
+    expect(() => service?.stop()).toThrow(
+      `${still} Run: launchctl bootout ${target}`,
+    );
+    expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
+  });
+
+  it("never starts another host's job that took the label meanwhile", () => {
+    const { fake, service } = setUp();
+    fake.slowExit(label, 1_000);
+    fake.after(75_000, () => {
+      fake.load(label, {
+        path: "/elsewhere/so.marfa.connector-host.plist",
+        program: hostProgram(otherRoot),
+        pid: 5151,
+      });
+    });
+    expect(() => service?.stop()).toThrow(
+      `${still} ${label} is now another host's service, which runs ${hostProgram(otherRoot)}, so this host started nothing.`,
+    );
+    expect(fake.acted()).toEqual([`launchctl bootout ${target}`]);
   });
 });

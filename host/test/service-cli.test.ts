@@ -36,6 +36,8 @@ const unload = darwin
   : `systemctl --user disable --now ${name}`;
 const shows = darwin ? "launchctl print" : "systemctl show";
 const printed = darwin ? printedPath : (file: string) => file;
+// launchd lists a job it does not unload for the whole 75-second wait, in real time here.
+const neverUnloadsMs = darwin ? 120_000 : undefined;
 
 function serviceFile(userHome: string): string {
   return darwin
@@ -158,32 +160,60 @@ describe.runIf(darwin || process.platform === "linux")(
         fake,
       });
       expect(ran.stderr).toBe("");
-      expect(ran.stdout).toContain(`This removes:\n  the service, ${file}\n`);
+      expect(ran.stdout).toContain(
+        `This removes:\n  the service ${name}, whose file is already gone\n`,
+      );
       expect(ran.status).toBe(0);
       expect(fake.jobs()).toEqual({});
     });
 
-    it("fails, naming its job, when the service manager keeps it loaded, and removes nothing", async () => {
+    it("uninstalls once the service manager lets go of its own job, which is slow to exit", async () => {
       const fake = fakeManagers(scratch());
       const userHome = scratch();
       const home = linkedHome();
       const file = writtenService(userHome, home.root);
       loaded(fake, file, home.root);
-      fake.refuse(name);
+      // launchd lists the job for 10 more reads, 5 seconds; `systemctl stop` returns once it has exited.
+      fake.slowExit(name, 10);
       const ran = await host(built, ["uninstall", "--yes"], {
         home: userHome,
         root: home.root,
         fake,
       });
-      expect(ran.status).toBe(1);
-      expect(ran.stderr).toContain(
-        `Run: ${darwin ? unload : `systemctl --user stop ${name}`}`,
-      );
-      expect(ran.stdout).not.toContain("Removed.");
-      expect(Object.keys(fake.jobs())).toEqual([name]);
-      expect(existsSync(file)).toBe(true);
-      expect(existsSync(home.hostKey)).toBe(true);
+      expect(ran.stderr).toBe("");
+      expect(ran.status).toBe(0);
+      expect(fake.jobs()).toEqual({});
+      expect(existsSync(file)).toBe(false);
+      expect(existsSync(home.root)).toBe(false);
     });
+
+    it(
+      "fails, naming its job, when the service manager keeps it loaded, and removes nothing",
+      async () => {
+        const fake = fakeManagers(scratch());
+        const userHome = scratch();
+        const home = linkedHome();
+        const file = writtenService(userHome, home.root);
+        loaded(fake, file, home.root);
+        fake.refuse(name);
+        const ran = await host(built, ["uninstall", "--yes"], {
+          home: userHome,
+          root: home.root,
+          fake,
+        });
+        expect(ran.status).toBe(1);
+        expect(ran.stderr).toContain(
+          darwin
+            ? `launchd still lists gui/${String(uid)}/${name} 75 seconds after launchctl bootout, so nothing more was changed.`
+            : `Run: systemctl --user stop ${name}`,
+        );
+        expect(ran.stdout).not.toContain("Removed.");
+        expect(Object.keys(fake.jobs())).toEqual([name]);
+        expect(existsSync(file)).toBe(true);
+        expect(existsSync(home.hostKey)).toBe(true);
+      },
+      neverUnloadsMs,
+    );
 
     // MARFA_CONNECTOR_HOST_HOME names a live install, and HOME is another, with no run holding the folder's lock.
     it("keeps a live install's folder that a job loaded from another home runs from", async () => {
@@ -310,35 +340,41 @@ describe.runIf(darwin || process.platform === "linux")(
     it.each([
       ["another host's job holds the name", false],
       ["its own job does not unload", true],
-    ])("uses no link when %s", async (_when, own) => {
-      const server = await marfa();
-      try {
-        const fake = fakeManagers(scratch());
-        const userHome = scratch();
-        const root = join(scratch(), "Connector Host");
-        const program = released(root);
-        const holder = own ? root : join(scratch(), "Real Host");
-        const file = writtenService(userHome, holder);
-        loaded(fake, file, holder);
-        if (own) fake.refuse(name);
-        const ran = await host(
-          program,
-          ["install", `${server.origin}/connect#code`],
-          { home: userHome, root, fake },
-        );
-        expect(ran.status).toBe(1);
-        expect(ran.stderr).toContain("The link was not used.");
-        expect(ran.stderr).toContain(
-          own
-            ? "Run: "
-            : `A service named ${name} is already in place: another host's service, which runs ${hostProgram(holder)}.`,
-        );
-        expect(server.asked()).toBe(0);
-        expect(existsSync(join(root, "host.key"))).toBe(false);
-        expect(Object.keys(fake.jobs())).toEqual([name]);
-      } finally {
-        server.close();
-      }
-    });
+    ])(
+      "uses no link when %s",
+      async (_when, own) => {
+        const server = await marfa();
+        try {
+          const fake = fakeManagers(scratch());
+          const userHome = scratch();
+          const root = join(scratch(), "Connector Host");
+          const program = released(root);
+          const holder = own ? root : join(scratch(), "Real Host");
+          const file = writtenService(userHome, holder);
+          loaded(fake, file, holder);
+          if (own) fake.refuse(name);
+          const ran = await host(
+            program,
+            ["install", `${server.origin}/connect#code`],
+            { home: userHome, root, fake },
+          );
+          expect(ran.status).toBe(1);
+          expect(ran.stderr).toContain("The link was not used.");
+          expect(ran.stderr).toContain(
+            own
+              ? darwin
+                ? "75 seconds after launchctl bootout"
+                : "Run: "
+              : `A service named ${name} is already in place: another host's service, which runs ${hostProgram(holder)}.`,
+          );
+          expect(server.asked()).toBe(0);
+          expect(existsSync(join(root, "host.key"))).toBe(false);
+          expect(Object.keys(fake.jobs())).toEqual([name]);
+        } finally {
+          server.close();
+        }
+      },
+      neverUnloadsMs,
+    );
   },
 );

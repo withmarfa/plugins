@@ -261,7 +261,14 @@ async function updateLock(
   const until = performance.now() + waitMs;
   for (;;) {
     if (signal?.aborted === true) throw refuse("The update was stopped.");
-    const taken = takeLock(path);
+    let taken: ReturnType<typeof takeLock>;
+    try {
+      taken = takeLock(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT")
+        throw refuse(`${root} is gone, so no release was put in place.`);
+      throw error;
+    }
     if ("lock" in taken) return taken.lock;
     if (performance.now() > until) {
       const pid = taken.holder ?? holder(path);

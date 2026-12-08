@@ -16,10 +16,14 @@ export interface FakeJob {
   path: string;
   program?: string;
   pid?: number;
+  // Prints left before a booted-out job leaves `launchctl print`.
+  leaving?: number;
 }
 
 interface State {
   jobs: Record<string, FakeJob>;
+  // Prints a booted-out job stays listed for, by label: a process slow to exit.
+  slow: Record<string, number>;
   // Units systemd finds on `daemon-reload`, by name.
   units: Record<string, string>;
   refuse: string[];
@@ -76,9 +80,11 @@ function launchctl(state: State, args: string[]): string {
   const label = target.slice(target.lastIndexOf("/") + 1);
   const job = state.jobs[label];
   if (verb === "print") {
-    if (job === undefined)
+    if (job?.leaving === 0) Reflect.deleteProperty(state.jobs, label);
+    else if (job?.leaving !== undefined) job.leaving -= 1;
+    if (state.jobs[label] === undefined || job === undefined)
       throw new Failed(`Could not find service "${label}"`, 113);
-    return `${target} = {\n\tactive count = 1\n\tpath = ${job.path}\n\ttype = LaunchAgent\n\tstate = ${job.pid === undefined ? "not running" : "running"}\n\n${job.program === undefined ? "" : `\tprogram = ${job.program}\n\targuments = {\n\t\t${job.program}\n\t\trun\n\t}\n`}\n${job.pid === undefined ? "" : `\tpid = ${String(job.pid)}\n`}\tendpoints = {\n\t\tpath = /elsewhere\n\t}\n}\n`;
+    return `${target} = {\n\tactive count = 1\n\tpath = ${job.path}\n\ttype = LaunchAgent\n\tstate = ${job.leaving !== undefined ? "SIGTERMed" : job.pid === undefined ? "not running" : "running"}\n\n${job.program === undefined ? "" : `\tprogram = ${job.program}\n\targuments = {\n\t\t${job.program}\n\t\trun\n\t}\n`}\n${job.pid === undefined ? "" : `\tpid = ${String(job.pid)}\n`}\tendpoints = {\n\t\tpath = /elsewhere\n\t}\n}\n`;
   }
   state.acted.push(["launchctl", ...args].join(" "));
   if (verb === "bootout") {
@@ -86,7 +92,9 @@ function launchctl(state: State, args: string[]): string {
       throw new Failed("Boot-out failed: 3: No such process", 3);
     if (state.refuse.includes(label))
       throw new Failed("Boot-out failed: 5: Input/output error", 5);
-    Reflect.deleteProperty(state.jobs, label);
+    const slow = state.slow[label];
+    if (slow !== undefined && job.pid !== undefined) job.leaving ??= slow;
+    else Reflect.deleteProperty(state.jobs, label);
     return "";
   }
   if (verb === "bootstrap") {
@@ -185,13 +193,20 @@ export interface FakeManagers {
   load: (name: string, job: FakeJob) => void;
   unit: (name: string, path: string) => void;
   refuse: (name: string) => void;
+  // `launchctl bootout` answers at once, and the job stays listed with its process for this many prints.
+  slowExit: (name: string, prints: number) => void;
+  drop: (name: string) => void;
+  // A clock for the service's waits: `wait` moves it on and runs what `after` set for that time.
+  wait: (ms: number) => void;
+  now: () => number;
+  after: (ms: number, then: () => void) => void;
 }
 
 export function fakeManagers(
   folder = mkdtempSync(join(tmpdir(), "managers-")),
 ): FakeManagers {
   const stateFile = join(folder, "state.json");
-  save(stateFile, { jobs: {}, units: {}, refuse: [], acted: [] });
+  save(stateFile, { jobs: {}, slow: {}, units: {}, refuse: [], acted: [] });
   const bin = join(folder, "bin");
   mkdirSync(bin, { recursive: true });
   const self = fileURLToPath(import.meta.url);
@@ -203,6 +218,8 @@ export function fakeManagers(
     );
     chmodSync(script, 0o755);
   }
+  let time = 0;
+  const timed: [number, () => void][] = [];
   const change = (edit: (state: State) => void): void => {
     const state = load(stateFile);
     edit(state);
@@ -225,6 +242,24 @@ export function fakeManagers(
     },
     refuse: (name) => {
       change((state) => state.refuse.push(name));
+    },
+    slowExit: (name, prints) => {
+      change((state) => (state.slow[name] = prints));
+    },
+    drop: (name) => {
+      change((state) => Reflect.deleteProperty(state.jobs, name));
+    },
+    wait: (ms) => {
+      time += ms;
+      for (const [index, [at, then]] of [...timed.entries()].reverse())
+        if (at <= time) {
+          timed.splice(index, 1);
+          then();
+        }
+    },
+    now: () => time,
+    after: (ms, then) => {
+      timed.push([time + ms, then]);
     },
   };
 }

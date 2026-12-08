@@ -20,6 +20,7 @@ import { CappedLog, hostLog } from "./log.js";
 import { hostApi, redeem } from "./marfa.js";
 import { folderUsers, listProcesses, type ListProcesses } from "./processes.js";
 import {
+  runEndsMs,
   ServiceRefused,
   shellQuoted,
   updateExit,
@@ -69,8 +70,6 @@ export interface Io {
 export class Refused extends Error {
   override name = "Refused";
 }
-
-const runEndsMs = 75_000;
 
 export interface FolderWait {
   monotonic?: () => number;
@@ -529,6 +528,12 @@ function linkInside(link: string, root: string): boolean {
   return resolved === root || resolved.startsWith(prefix);
 }
 
+function serviceLine(service: Service): string {
+  return existsSync(service.file)
+    ? `the service, ${service.file}`
+    : `the service ${service.name}, whose file is already gone`;
+}
+
 export function uninstallPlan(
   home: Home,
   service: Service | undefined,
@@ -536,7 +541,7 @@ export function uninstallPlan(
 ): string[] {
   const command = commandLink(userHome);
   return [
-    ...(service?.installed() === true ? [`the service, ${service.file}`] : []),
+    ...(service?.installed() === true ? [serviceLine(service)] : []),
     ...(linkInside(command, home.root) ? [`the command, ${command}`] : []),
     ...(existsSync(home.root)
       ? [
@@ -566,27 +571,44 @@ export function refuseHeldFolder(
     );
 }
 
-function folderBusy(home: Home, processes: ListProcesses): string | undefined {
+interface Busy {
+  by: string;
+  then?: string;
+}
+
+function folderBusy(home: Home, processes: ListProcesses): Busy | undefined {
   const staging = liveStages(home.root);
   if (staging.length > 0)
-    return staging
-      .map(
-        (one) =>
-          `an update, process ${String(one.pid)}, staging a release in ${one.path}`,
-      )
-      .join("; ");
+    return {
+      by: staging
+        .map(
+          (one) =>
+            `an update, process ${String(one.pid)}, staging a release in ${one.path}`,
+        )
+        .join("; "),
+      then: staging
+        .map(
+          (one) =>
+            `If process ${String(one.pid)} is not updating this host, delete ${one.path} and run marfa-connector-host uninstall again.`,
+        )
+        .join(" "),
+    };
   const running = processes();
   if (running === undefined)
-    return "a process this command could not see, since it could not list them";
+    return {
+      by: "a process this command could not see, since it could not list them",
+    };
   const users = folderUsers(home.root, running);
   if (users.length === 0) return undefined;
-  return users
-    .map((one) => {
-      const args =
-        one.args.length > 300 ? `${one.args.slice(0, 300)}...` : one.args;
-      return `process ${String(one.pid)}, ${args}`;
-    })
-    .join("; ");
+  return {
+    by: users
+      .map((one) => {
+        const args =
+          one.args.length > 300 ? `${one.args.slice(0, 300)}...` : one.args;
+        return `process ${String(one.pid)}, ${args}`;
+      })
+      .join("; "),
+  };
 }
 
 function said(error: unknown): string {
@@ -614,9 +636,9 @@ function removeAll(
 ): void {
   const removed: string[] = [];
   if (service !== undefined) {
-    const installed = service.installed();
+    const installed = service.installed() ? serviceLine(service) : undefined;
     service.remove();
-    if (installed) removed.push(`the service, ${service.file}`);
+    if (installed !== undefined) removed.push(installed);
   }
   if (linkInside(command, home.root)) {
     rmSync(command);
@@ -656,11 +678,18 @@ export async function uninstall(
     return;
   }
   const stopped = service?.stop() ?? false;
-  const lock = await folderLock(
-    home,
-    options,
-    "marfa-connector-host uninstall again",
-  );
+  let lock: Lock;
+  try {
+    lock = await folderLock(
+      home,
+      options,
+      "marfa-connector-host uninstall again",
+    );
+  } catch (error) {
+    if (error instanceof Refused)
+      throw new Refused(startedAgain(service, stopped, error.message));
+    throw error;
+  }
   try {
     // Held until the folder is gone, so no update places a release in it meanwhile.
     const update = takeLock(join(home.root, updateLockName));
@@ -668,13 +697,15 @@ export async function uninstall(
       const busy =
         "lock" in update
           ? folderBusy(home, options.processes ?? listProcesses)
-          : `an update${update.holder === undefined ? "" : `, process ${String(update.holder)}`}`;
+          : {
+              by: `an update${update.holder === undefined ? "" : `, process ${String(update.holder)}`}`,
+            };
       if (busy !== undefined)
         throw new Refused(
           startedAgain(
             service,
             stopped,
-            `Nothing was removed: ${home.root} is in use by ${busy}.`,
+            `Nothing was removed: ${home.root} is in use by ${busy.by}.${busy.then === undefined ? "" : ` ${busy.then}`}`,
           ),
         );
       removeAll(home, service, command);

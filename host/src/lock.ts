@@ -4,7 +4,6 @@ import {
   closeSync,
   fsyncSync,
   linkSync,
-  mkdirSync,
   openSync,
   readFileSync,
   rmSync,
@@ -178,7 +177,6 @@ export function takeLock(
   wall: () => number = Date.now,
   version?: string,
 ): { lock: Lock } | { holder: number | undefined } {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const mine = `${JSON.stringify({
     pid: process.pid,
     boot: thisBoot(wall),

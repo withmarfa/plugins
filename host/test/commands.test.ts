@@ -794,15 +794,15 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(existsSync(home.root)).toBe(false);
   });
 
-  it("removes nothing when the service's own run does not stop, and says what to run", async () => {
+  it("removes nothing when the service's own run does not stop, starts the service again and says what to run", async () => {
     const home = await linked();
     const release = holdLock(home);
     const service = recordingService(scratch(), process.pid);
     writeFileSync(service.file, "service");
     await expect(uninstall(home, service, leaping())).rejects.toThrow(
-      `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host uninstall again.`,
+      `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host uninstall again. The service was started again.`,
     );
-    expect(service.calls).toEqual(["stop"]);
+    expect(service.calls).toEqual(["stop", "start"]);
     expect(existsSync(service.file)).toBe(true);
     expect(existsSync(home.hostKey)).toBe(true);
     release();
@@ -892,7 +892,8 @@ describe("the connector host's status, logs and uninstall", () => {
       501,
       home.root,
       fake.run,
-      () => undefined,
+      fake.wait,
+      fake.now,
     );
     if (service === undefined) throw new Error("no service on darwin");
     return service;
@@ -931,6 +932,22 @@ describe("the connector host's status, logs and uninstall", () => {
     },
   );
 
+  it("names its own loaded job by its label when the job's file is already gone", async () => {
+    const home = await linked();
+    const userHome = scratch();
+    const fake = fakeManagers(scratch());
+    const file = launchAgentFor(userHome, home.root, fake);
+    rmSync(file);
+    const service = launchdFor(home, userHome, fake);
+    expect(uninstallPlan(home, service, userHome)).toEqual([
+      "the service so.marfa.connector-host, whose file is already gone",
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+    ]);
+    await uninstall(home, service, {}, userHome);
+    expect(fake.jobs()).toEqual({});
+    expect(existsSync(home.root)).toBe(false);
+  });
+
   // MARFA_CONNECTOR_HOST_HOME names the real install, and HOME is another: the job is not this file's, but runs from this folder.
   it("keeps a folder that a loaded job runs this host's program from, and changes nothing", async () => {
     const home = await linked();
@@ -968,11 +985,28 @@ describe("the connector host's status, logs and uninstall", () => {
     fake.refuse("so.marfa.connector-host");
     const service = launchdFor(home, userHome, fake);
     await expect(uninstall(home, service, {}, userHome)).rejects.toThrow(
-      "launchd still has gui/501/so.marfa.connector-host loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout gui/501/so.marfa.connector-host",
+      `launchd still lists gui/501/so.marfa.connector-host 75 seconds after launchctl bootout, so nothing more was changed. launchd did not load the service again while it was listed. Once launchctl print gui/501/so.marfa.connector-host finds nothing, run: launchctl bootstrap gui/501 '${file}'`,
     );
     expect(existsSync(home.hostKey)).toBe(true);
     expect(existsSync(file)).toBe(true);
     expect(Object.keys(fake.jobs())).toEqual(["so.marfa.connector-host"]);
+  });
+
+  it("uninstalls once launchd lets go of its own job, which is slow to exit", async () => {
+    const home = await linked();
+    const fake = fakeManagers(scratch());
+    const userHome = scratch();
+    const file = launchAgentFor(userHome, home.root, fake);
+    // 24 reads half a second apart: a host that takes 12 seconds to stop.
+    fake.slowExit("so.marfa.connector-host", 24);
+    const service = launchdFor(home, userHome, fake);
+    await uninstall(home, service, {}, userHome);
+    expect(existsSync(home.root)).toBe(false);
+    expect(existsSync(file)).toBe(false);
+    expect(fake.jobs()).toEqual({});
+    expect(fake.acted()).toEqual([
+      "launchctl bootout gui/501/so.marfa.connector-host",
+    ]);
   });
 
   it.each([
@@ -1062,7 +1096,8 @@ describe("the connector host's status, logs and uninstall", () => {
       501,
       home.root,
       fake.run,
-      () => undefined,
+      fake.wait,
+      fake.now,
     );
     if (service === undefined) throw new Error(`no service on ${platform}`);
     return { service, fake, reload };
@@ -1158,7 +1193,7 @@ describe("the connector host's status, logs and uninstall", () => {
       uninstall(home, undefined, { processes: () => [] }),
     ).rejects.toThrow(
       new Refused(
-        `Nothing was removed: ${home.root} is in use by an update, process ${String(process.pid)}, staging a release in ${live}.`,
+        `Nothing was removed: ${home.root} is in use by an update, process ${String(process.pid)}, staging a release in ${live}. If process ${String(process.pid)} is not updating this host, delete ${live} and run marfa-connector-host uninstall again.`,
       ),
     );
     expect(existsSync(home.hostKey)).toBe(true);

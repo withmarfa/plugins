@@ -232,7 +232,7 @@ function systemdJob(show: string): Job | undefined {
   const key = (name: string): string | undefined =>
     new RegExp(`^${name}=(.*)$`, "m").exec(show)?.[1];
   const pid = positive(key("MainPID"));
-  // A unit whose file was removed while it ran is `not-found` and still running.
+  // A running unit whose file was removed is `not-found` with its `MainPID` (systemd 256).
   if (key("LoadState") !== "loaded" && pid === undefined) return undefined;
   const path = key("FragmentPath");
   return {
@@ -346,18 +346,23 @@ function chosenLabel(env: NodeJS.ProcessEnv): string | undefined {
   return chosen;
 }
 
-// launchd and systemd unload a job before they answer; the checks allow for one that has not yet gone.
-const unloadChecks = 5;
-const unloadWaitMs = 1_000;
+// Longer than the 70 seconds the service gives `run` to stop.
+export const runEndsMs = 75_000;
+// `systemctl stop` and `disable --now` return once the unit's process has exited (systemd 256); this allows for a record that lags.
+const systemdGoneMs = 4_000;
+const goneCheckMs = 500;
 
 function untilGone(
   gone: () => boolean,
   wait: (ms: number) => void,
-  refusal: string,
-): void {
-  for (let check = 1; !gone(); check++) {
-    if (check === unloadChecks) throw new ServiceRefused(refusal);
-    wait(unloadWaitMs);
+  now: () => number,
+  ms: number,
+): boolean {
+  const until = now() + ms;
+  for (;;) {
+    if (gone()) return true;
+    if (now() >= until) return false;
+    wait(goneCheckMs);
   }
 }
 
@@ -369,6 +374,7 @@ export function serviceFor(
   root: string,
   run: Exec = exec,
   wait: (ms: number) => void = pause,
+  now: () => number = () => performance.now(),
 ): Service | undefined {
   const chosen = chosenLabel(env);
   if (platform === "darwin") {
@@ -414,16 +420,34 @@ export function serviceFor(
       },
       [...new Set([label, launchdLabel])],
     );
+    // `launchctl bootout` answers before the job's process exits, and `launchctl print` lists the job until it does (macOS 27.0.1).
     const stop = (): boolean => {
       const found = own.loaded();
       if (found.kind !== "own") return false;
+      const running = found.job.pid !== undefined;
       tried(run, "launchctl", ["bootout", target(label)]);
-      untilGone(
-        () => manager.read(label) === undefined,
-        wait,
-        `launchd still has ${target(label)} loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout ${target(label)}`,
-      );
-      return found.job.pid !== undefined;
+      if (
+        untilGone(() => manager.read(label) === undefined, wait, now, runEndsMs)
+      )
+        return running;
+      const still = `launchd still lists ${target(label)} ${String(runEndsMs / 1_000)} seconds after launchctl bootout, so nothing more was changed.`;
+      const left = own.loaded();
+      if (left.kind === "other")
+        throw new ServiceRefused(
+          `${still} ${label} is now ${left.what}, so this host started nothing.`,
+        );
+      if (!running || !own.fileOurs())
+        throw new ServiceRefused(
+          `${still} Run: launchctl bootout ${target(label)}`,
+        );
+      try {
+        load("launchd did not load the service again.");
+      } catch {
+        throw new ServiceRefused(
+          `${still} launchd did not load the service again while it was listed. Once launchctl print ${target(label)} finds nothing, run: launchctl bootstrap ${domain} ${shellQuoted(file)}`,
+        );
+      }
+      throw new ServiceRefused(`${still} The service was started again.`);
     };
     return {
       name: label,
@@ -489,6 +513,13 @@ export function serviceFor(
       },
       [...new Set([unit, systemdUnit])],
     );
+    const stopped = (): boolean =>
+      untilGone(
+        () => manager.read(unit)?.pid === undefined,
+        wait,
+        now,
+        systemdGoneMs,
+      );
     return {
       name: unit,
       file,
@@ -530,11 +561,10 @@ export function serviceFor(
         const found = own.loaded();
         if (found.kind !== "own") return false;
         tried(run, "systemctl", ["--user", "stop", unit]);
-        untilGone(
-          () => manager.read(unit)?.pid === undefined,
-          wait,
-          `systemd still runs ${unit} after systemctl --user stop, so nothing more was changed. Run: systemctl --user stop ${unit}`,
-        );
+        if (!stopped())
+          throw new ServiceRefused(
+            `systemd still runs ${unit} after systemctl --user stop, so nothing more was changed. Run: systemctl --user stop ${unit}`,
+          );
         return found.job.pid !== undefined;
       },
       start() {
@@ -546,16 +576,16 @@ export function serviceFor(
       remove() {
         if (!own.installed()) return;
         tried(run, "systemctl", ["--user", "disable", "--now", unit]);
-        untilGone(
-          () => manager.read(unit)?.pid === undefined,
-          wait,
-          `systemd still runs ${unit} after systemctl --user disable --now, so nothing more was changed. Run: systemctl --user disable --now ${unit}`,
-        );
-        if (own.fileOurs()) rmSync(file, { force: true });
+        if (!stopped())
+          throw new ServiceRefused(
+            `systemd still runs ${unit} after systemctl --user disable --now, so nothing more was changed. Run: systemctl --user disable --now ${unit}`,
+          );
+        const removing = own.fileOurs();
+        if (removing) rmSync(file, { force: true });
         tried(run, "systemctl", ["--user", "daemon-reload"]);
         if (own.loaded().kind === "own")
           throw new ServiceRefused(
-            `systemd still has ${unit} loaded after its file was removed. Run: systemctl --user daemon-reload`,
+            `systemd still has ${unit} loaded after ${removing ? "its file was removed and " : ""}systemctl --user daemon-reload. Run: systemctl --user daemon-reload`,
           );
       },
       pid() {

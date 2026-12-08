@@ -42,6 +42,7 @@ describe("the connector host's run lock", () => {
     const winners: number[] = [];
     for (let round = 0; round < rounds; round++) {
       const folder = scratch();
+      mkdirSync(join(folder, "home"));
       const lock = join(folder, "home", "run.lock");
       const go = join(folder, "go");
       const won = join(folder, "won");
@@ -81,6 +82,14 @@ describe("the connector host's run lock", () => {
     }
     expect(winners).toEqual(Array.from({ length: rounds }, () => 1));
   }, 120_000);
+
+  it("never makes the folder it locks", () => {
+    const folder = join(scratch(), "Connector Host");
+    expect(() => takeLock(join(folder, "update.lock"))).toThrow(
+      expect.objectContaining({ code: "ENOENT" }),
+    );
+    expect(existsSync(folder)).toBe(false);
+  });
 
   it("takes over a lock whose process is gone", () => {
     const path = join(scratch(), "run.lock");
