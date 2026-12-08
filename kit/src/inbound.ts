@@ -160,3 +160,73 @@ export async function collect<E extends SettingsDeclaration>(
     unverified,
   };
 }
+
+// Whether a verified delivery asks for a run: it names something an enabled
+// kind reads, or it says everything changed while any kind is on. A hint of a
+// type the connector does not declare still starts a run, which says so.
+function needsRun<E extends SettingsDeclaration>(
+  inbound: Inbound<E>,
+  arrived: Delivery,
+  enabled: ReadonlySet<string>,
+  declared: ReadonlySet<string>,
+): boolean {
+  let named: readonly Hint[] | "everything";
+  try {
+    named = inbound.hints(arrived);
+  } catch {
+    return enabled.size > 0;
+  }
+  if (named === "everything") return enabled.size > 0;
+  return named.some(({ type }) => enabled.has(type) || !declared.has(type));
+}
+
+/**
+ * Whether a waiting delivery needs a run. A verified delivery that names
+ * nothing an enabled kind reads is marked processed; the scan stops at the
+ * first that needs a run, which takes it and the rest.
+ */
+export async function runWaiting<E extends SettingsDeclaration>(
+  marfa: Marfa,
+  connectorId: string,
+  inbound: Inbound<E>,
+  env: SettingValues<E>,
+  enabled: ReadonlySet<string>,
+  declared: ReadonlySet<string>,
+  signal: AbortSignal,
+  clock: Clock,
+): Promise<boolean> {
+  const rows = await marfa.pendingDeliveries(
+    connectorId,
+    deliveriesPerRun,
+    signal,
+  );
+  const stopped = (): boolean => signal.aborted;
+  const idle: string[] = [];
+  let needed = false;
+  for (const row of rows) {
+    if (stopped()) throw new Stopped();
+    let body: Uint8Array;
+    try {
+      body = await marfa.deliveryBody(connectorId, row.id, signal);
+    } catch (error) {
+      if (stopped()) throw error;
+      needed = true;
+      break;
+    }
+    const arrived = delivery(row, body);
+    let genuine: boolean | "late";
+    try {
+      genuine = await bounded(inbound, arrived, env, signal, clock);
+    } catch {
+      genuine = false;
+    }
+    if (stopped()) throw new Stopped();
+    if (genuine !== true || needsRun(inbound, arrived, enabled, declared)) {
+      needed = true;
+      break;
+    }
+    idle.push(row.id);
+  }
+  await marfa.handled(connectorId, idle, "processed");
+  return needed;
+}

@@ -3086,12 +3086,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   let own = 0;
   let collected: Collected | undefined;
   const whole = trigger === "schedule";
+  const noEndpoint = "no-endpoint";
+  // Conditions a run for deliveries found no longer true.
+  const found = new Set<string>();
   const bookkeeping = async <T>(
     key: string,
     message: string,
     step: () => Promise<T>,
+    always = false,
   ): Promise<T | undefined> => {
-    if (!whole) return step();
+    if (!whole && !always) return step();
     try {
       return await step();
     } catch (error) {
@@ -4768,19 +4772,25 @@ export async function runOnce<E extends SettingsDeclaration>(
           `${String(unverified)} ${unverified === 1 ? "delivery's signature check" : "deliveries' signature checks"} ran past ten seconds, so ${unverified === 1 ? "it waits" : "they wait"} for a later run`,
         );
       }
-      const endpoints = whole
+      // A run for deliveries clears nothing, so a condition kept by a run
+      // that found no endpoint would stand for good once one is made.
+      const endpointsWanted =
+        whole ||
+        (Object.hasOwn(acknowledged.conditions, noEndpoint) &&
+          (collected?.fresh.length ?? 0) > 0);
+      const endpoints = endpointsWanted
         ? await bookkeeping(
             "endpoints-unread",
             "the inbound endpoints could not be read, so whether one is live is not known",
             () => setup.marfa.endpoints(setup.connectorId),
+            true,
           )
         : undefined;
-      if (
-        endpoints !== undefined &&
-        !endpoints.some((endpoint) => endpoint.retired_at === null)
-      ) {
+      const live = endpoints?.some((endpoint) => endpoint.retired_at === null);
+      if (live === true) found.add(noEndpoint);
+      if (live === false) {
         raised.set(
-          "no-endpoint",
+          noEndpoint,
           `no inbound endpoint is live, so nothing reaches this connector but its schedule; make one with \`marfa connectors endpoints create ${setup.connectorId}\``,
         );
       }
@@ -5896,7 +5906,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const now = redacted.get(key);
     if (now !== undefined) standing.set(key, now);
     else if (
-      clears &&
+      (clears || found.has(key)) &&
       !skippedKeys.has(key) &&
       !skippedBatches.some(
         ({ prefixes, exceptKeys }) =>

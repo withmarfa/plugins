@@ -534,7 +534,7 @@ export async function proveGitHub(
     );
 
     await check(
-      "github: running on a schedule, the connector takes an issue edited on GitHub within seconds of its delivery, asking GitHub's GraphQL for that issue alone and listing no repository's issues or comments",
+      "github: running on a schedule, the connector takes an issue edited on GitHub within seconds of its delivery, asking GitHub's GraphQL for that issue alone and listing no repository's issues or comments, and a push and a workflow run, which no kind reads, start no run",
       async () => {
         const launched = await launchProof({
           entry,
@@ -563,7 +563,7 @@ export async function proveGitHub(
             "the scheduled run",
           );
           const settled = (await lastRun(manager, key.id)).reported_at;
-          await post("ping", {});
+          await post("repository", { action: "edited" });
           await until(
             async () =>
               (await lastRun(manager, key.id)).reported_at !== settled,
@@ -595,6 +595,15 @@ export async function proveGitHub(
           if (listed.length > 0 || [...new Set(asked)].join() !== parent.node) {
             throw new Error(
               `GitHub was asked for ${listed.map((one) => one.path).join()} and ${asked.join()}`,
+            );
+          }
+          const reported = (await lastRun(manager, key.id)).reported_at;
+          await post("push", { ref: "refs/heads/main" });
+          await post("workflow_run", { action: "completed" });
+          await new Promise((done) => setTimeout(done, 4000));
+          if ((await lastRun(manager, key.id)).reported_at !== reported) {
+            throw new Error(
+              "a push and a workflow run, which no kind reads, started a run",
             );
           }
           return `written ${String(took)} ms after its delivery, GitHub asked ${github.asked.map((one) => `${one.method} ${one.path}`).join(", ")}`;
