@@ -71,8 +71,10 @@ export interface HeldRelease {
 }
 
 export interface KeptReleases {
-  // Set at the repository's first read: a release published before it is never written.
+  // The second GitHub answered the repository's first listing; a release published before it is never written.
   readonly cutoff: string;
+  // The first page's releases published in the cutoff's second, which GitHub dates only to the second.
+  readonly settled?: readonly string[];
   readonly marker: string;
   readonly private: boolean;
   readonly pages: readonly ReleasePage[];
@@ -92,13 +94,6 @@ type Context = Pick<
 
 export function releaseOn(context: Pick<Context, "written">): boolean {
   return context.written(releaseType).length > 0;
-}
-
-export function cutoffOf(now: Date, days: number): Date {
-  const day = new Date(now.getTime() - days * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  return new Date(`${day}T00:00:00Z`);
 }
 
 export function releaseEntry(release: RestRelease, where: Where): Entry {
@@ -135,18 +130,26 @@ function heldOf(release: RestRelease): HeldRelease {
 
 function wanted(
   release: RestRelease,
-  cutoff: string,
+  after: Cutoff | undefined,
   held: ReadonlyMap<string, HeldRelease>,
 ): boolean {
+  if (release.draft || release.published_at === null) return false;
+  if (held.has(release.node_id)) return true;
   return (
-    !release.draft &&
-    release.published_at !== null &&
-    (Date.parse(release.published_at) >= Date.parse(cutoff) ||
-      held.has(release.node_id))
+    after !== undefined &&
+    Date.parse(release.published_at) >= Date.parse(after.at) &&
+    !after.settled.has(release.node_id)
   );
 }
 
+interface Cutoff {
+  readonly at: string;
+  readonly settled: ReadonlySet<string>;
+}
+
 interface Listing {
+  readonly cutoff: string;
+  readonly settled: string[];
   readonly changed: RestRelease[];
   readonly pages: ReleasePage[];
   readonly present: Set<string>;
@@ -160,10 +163,11 @@ async function list(
   context: Pick<Context, "known">,
   octokit: Client,
   where: Where,
-  cutoff: string,
+  after: Cutoff | undefined,
   held: ReadonlyMap<string, HeldRelease>,
   kept: readonly ReleasePage[] | undefined,
   adopt: boolean,
+  started: Date,
 ): Promise<Listing> {
   const [owner = "", repo = ""] = where.name.split("/");
   const keys = (kept ?? []).flatMap((page) => page.present);
@@ -174,6 +178,10 @@ async function list(
   const changed: RestRelease[] = [];
   const pages: ReleasePage[] = [];
   const present = new Set<string>();
+  // A first read learns its cutoff from the first page's answer, and from then on writes only what was published after that second.
+  let reading = after;
+  let cutoff = after?.at ?? "";
+  let settled: string[] = [];
   let whole = false;
   for (let page = 1; page <= maxPages; page += 1) {
     const before = kept?.[page - 1];
@@ -196,7 +204,23 @@ async function list(
         },
       );
       const items = answer.data as unknown as RestRelease[];
-      const taken = items.filter((release) => wanted(release, cutoff, held));
+      if (reading === undefined) {
+        const time = timeOf(answer.headers.date) ?? started.getTime();
+        cutoff = new Date(Math.floor(time / 1000) * 1000).toISOString();
+        settled = items
+          .filter(
+            (release) =>
+              !release.draft &&
+              release.published_at !== null &&
+              Date.parse(release.published_at) === Date.parse(cutoff),
+          )
+          .map((release) => release.node_id);
+        reading = {
+          at: new Date(Date.parse(cutoff) + 1000).toISOString(),
+          settled: new Set(),
+        };
+      }
+      const taken = items.filter((release) => wanted(release, reading, held));
       const older = adopt
         ? items.filter(
             (release) =>
@@ -214,8 +238,19 @@ async function list(
       }
       changed.push(...taken);
       const tag = answer.headers.etag;
+      // A first-read page that showed a release at or after the cutoff and wrote nothing of it is read again, never answered 304.
+      const unread =
+        after === undefined &&
+        items.some(
+          (release) =>
+            !release.draft &&
+            release.published_at !== null &&
+            Date.parse(release.published_at) >= Date.parse(cutoff) &&
+            !taken.includes(release) &&
+            !settled.includes(release.node_id),
+        );
       one = {
-        etag: typeof tag === "string" ? tag : "",
+        etag: typeof tag === "string" && !unread ? tag : "",
         size: items.length,
         present: taken.map((release) => release.node_id),
       };
@@ -230,7 +265,12 @@ async function list(
       break;
     }
   }
-  return { changed, pages, present, whole };
+  return { cutoff, settled, changed, pages, present, whole };
+}
+
+function timeOf(date: string | number | undefined): number | undefined {
+  const time = typeof date === "string" ? Date.parse(date) : Number.NaN;
+  return Number.isNaN(time) ? undefined : time;
 }
 
 interface Confirmed {
@@ -299,20 +339,24 @@ export async function syncReleases(
   octokit: Client,
   where: Where,
   kept: KeptReleases | undefined,
-  firstCutoff: Date,
+  started: Date,
 ): Promise<{ releases: KeptReleases; whole: boolean }> {
-  const cutoff = kept?.cutoff ?? firstCutoff.toISOString();
   const marker = markerOf(context, where);
   const held = new Map((kept?.held ?? []).map((one) => [one.key, one]));
   const listing = await list(
     context,
     octokit,
     where,
-    cutoff,
+    kept === undefined
+      ? undefined
+      : { at: kept.cutoff, settled: new Set(kept.settled) },
     held,
     kept?.marker === marker ? kept.pages : undefined,
     kept === undefined,
+    started,
   );
+  const cutoff = kept?.cutoff ?? listing.cutoff;
+  const settled = kept === undefined ? listing.settled : kept.settled;
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));
   const { gone, found, asked } = listing.whole
@@ -340,6 +384,7 @@ export async function syncReleases(
   return {
     releases: {
       cutoff,
+      ...(settled !== undefined && settled.length > 0 && { settled }),
       marker,
       private: where.private,
       pages: listing.pages,
@@ -362,10 +407,11 @@ export async function readNamedReleases(
     context,
     octokit,
     where,
-    kept.cutoff,
+    { at: kept.cutoff, settled: new Set(kept.settled) },
     held,
     kept.marker === markerOf(context, where) ? kept.pages : undefined,
     false,
+    new Date(),
   );
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));

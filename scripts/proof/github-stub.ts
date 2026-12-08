@@ -241,6 +241,10 @@ export class GitHubStub {
   draftsListed = false;
   // Answers a release asked for by its ID with this status instead.
   releaseAnswers = new Map<number, number>();
+  // Runs once a page of a release listing has been answered, to publish a release between two pages of one read.
+  afterReleasesPage: ((page: number) => void) | undefined;
+  // What the `Date` header of every answer holds: the stub's time, none, or a value no one can parse.
+  dateHeader: "time" | "missing" | "unparsable" = "time";
   // Answers a repository's releases, listed or asked by ID, with this status: by full name.
   releasesRefused = new Map<string, number>();
   discussions: Discussion[] = [];
@@ -1049,9 +1053,15 @@ export class GitHubStub {
     ): void => {
       asked.status = status;
       asked.remaining = budget.remaining;
+      if (this.dateHeader === "missing") res.sendDate = false;
       res.writeHead(status, {
         "content-type": "application/json",
-        date: new Date(this.current() + this.clockAhead * 1000).toUTCString(),
+        ...(this.dateHeader !== "missing" && {
+          date:
+            this.dateHeader === "unparsable"
+              ? "not a date"
+              : new Date(this.current() + this.clockAhead * 1000).toUTCString(),
+        }),
         "x-ratelimit-limit": String(budget.limit),
         "x-ratelimit-remaining": String(budget.remaining),
         "x-ratelimit-used": String(budget.limit - budget.remaining),
@@ -1551,6 +1561,7 @@ export class GitHubStub {
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
           .map(shown),
       );
+      this.afterReleasesPage?.(Number(url.searchParams.get("page") ?? "1"));
       return;
     }
     if (

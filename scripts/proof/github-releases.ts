@@ -35,11 +35,7 @@ export async function proveGitHubReleases(
       private: false,
     });
     github.addIssue(repository, { title: "Not read" });
-    const first = github.addRelease(repository, {
-      tag: "v1.0.0",
-      name: "First",
-      body: "## Notes",
-    });
+    const older = github.addRelease(repository, { tag: "v0.9.0" });
     github.addRelease(repository, { draft: true });
     const key = await hostMintedKey(url, "github");
     const owner = createClient({
@@ -82,9 +78,32 @@ export async function proveGitHubReleases(
       rowsOf(marfa, "github.release", "github");
 
     await check(
-      "github-releases: with only releases on, a published release is written once with its fields, a draft is not, and nothing else is asked for",
+      "github-releases: a fresh install writes no backlog, though the repository already has a release",
       async () => {
         await save(true);
+        await runOnce();
+        const rows = await releases();
+        const asked = github.asked.map((request) => request.path);
+        if (
+          rows.size !== 0 ||
+          !asked.some((path) => path.endsWith("/releases"))
+        )
+          throw new Error(
+            `the first read wrote ${String(rows.size)} rows; asked ${asked.join()}`,
+          );
+        return "the first read listed the repository's releases and wrote none";
+      },
+    );
+
+    let first = older;
+    await check(
+      "github-releases: with only releases on, a release published after install is written once with its fields, a draft is not, and nothing else is asked for",
+      async () => {
+        first = github.addRelease(repository, {
+          tag: "v1.0.0",
+          name: "First",
+          body: "## Notes",
+        });
         await runOnce();
         const rows = await releases();
         const row = rows.get(first.node);
@@ -95,6 +114,7 @@ export async function proveGitHubReleases(
           row.properties["tag"] !== "v1.0.0" ||
           row.properties["repository"] !== "someone/tracker" ||
           row.properties["body"] !== "## Notes" ||
+          rows.has(older.node) ||
           asked.some((path) =>
             /\/(issues|pulls|contents)|graphql/.test(path),
           ) ||
@@ -103,7 +123,7 @@ export async function proveGitHubReleases(
           throw new Error(
             `the release row is wrong: ${JSON.stringify(row?.properties)}; asked ${asked.join()}`,
           );
-        return "one release row with its title, tag, repository and notes; the draft was not written and no issue, pull request or file was requested";
+        return "one release row, for the release published after install, with its title, tag, repository and notes; the older release and the draft were not written and no issue, pull request or file was requested";
       },
     );
 

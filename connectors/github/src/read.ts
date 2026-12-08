@@ -93,7 +93,6 @@ import {
   type Synced,
 } from "./repository-files.js";
 import {
-  cutoffOf,
   markReleasesPrivate,
   maxPages,
   readNamedReleases,
@@ -610,7 +609,7 @@ async function readAll(
     );
     return `${name}: ${why}`;
   };
-  // A repository not read on a schedule yet has no cutoff, so its first scheduled read writes its releases.
+  // A repository not read on a schedule yet has no cutoff, and its first scheduled read sets one.
   const readHintedReleases = async (hinted: ReadonlySet<string>) => {
     const named = new Set(
       [...hinted].filter((id) => !id.startsWith(repositoryHint)),
@@ -845,7 +844,7 @@ async function readAll(
         releaseClient(installation),
         where,
         visible.releases,
-        cutoffOf(new Date(), windowDays),
+        new Date(),
       );
       coverage.reached(`${releasesUnreadable}${node}`);
       if (whole) coverage.reached(`${releasesIncomplete}${node}`);
