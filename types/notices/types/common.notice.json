@@ -1,0 +1,21 @@
+{
+  "id": "common.notice",
+  "label": "Notice",
+  "description": "Groups the notice kinds: what a tool or an agent tells a person or their agents, open until it is handled.",
+  "version": 0,
+  "parent": "core.task",
+  "fields": {
+    "origin": {
+      "type": "string",
+      "description": "The tool or agent the notice came from, such as GitHub or update-agents."
+    }
+  },
+  "retention_policy": {
+    "feed_days": 30
+  },
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body",
+    "icon": "lucide:bell"
+  }
+}

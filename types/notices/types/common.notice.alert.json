@@ -1,0 +1,13 @@
+{
+  "id": "common.notice.alert",
+  "label": "Alert",
+  "description": "Something went wrong, such as a failed job or an error, and someone may need to act.",
+  "version": 0,
+  "parent": "common.notice",
+  "fields": {},
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body",
+    "icon": "lucide:triangle-exclamation-point"
+  }
+}
