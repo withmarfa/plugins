@@ -28,7 +28,9 @@ Brings the repositories a token can reach into Marfa: their issues, discussions,
 
 ## Read releases
 
-The `release` kind brings each published release of a repository as one item, with its title (the release name, or the tag when it has none), tag, repository, Markdown notes, link, pre-release flag, author and publish time. It is read only and ships off. Drafts are never read, and a release that GitHub deletes or turns back into a draft is archived. The first read holds back releases published more than 90 days ago.
+The `release` kind brings each published release of a repository as one item, with its title (the release name, or the tag when it has none), tag, repository, Markdown notes, link, pre-release flag, author and publish time. It is read only and ships off. Drafts are never read. A release that GitHub deletes or turns back into a draft is archived once GitHub answers a request for that release with not found, or shows it as a draft; any other answer leaves it as it is. A release's item follows its repository: it is marked private when the repository turns private, and archived when the repository is taken out of the App's installation or the personal token no longer lists it.
+
+The first read of a repository sets its cutoff to the start of the day 90 days earlier, in UTC. Every later read writes any release published after that cutoff, and keeps reading every release it has written, however old that release becomes. A release published before the cutoff is never written.
 
 With only `release` on, the connector asks GitHub for releases and nothing else. A GitHub App needs read access to Contents, and the `release` webhook event makes a new release arrive within moments.
 

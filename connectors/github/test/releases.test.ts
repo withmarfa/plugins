@@ -79,7 +79,7 @@ function releasesOnly(): void {
   marfa.mapping.version += 1;
 }
 
-function env(): Record<string, unknown> {
+function env(extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     PATH: process.env["PATH"],
     MARFA_API_URL: marfa.url,
@@ -88,11 +88,48 @@ function env(): Record<string, unknown> {
     github_private_key: key,
     github_webhook_secret: secret,
     ...github.settings,
+    ...extra,
   };
 }
 
-async function once(): Promise<void> {
-  await run("node", [built, "--once"], { env: marfa.processEnv(env()) });
+async function once(extra: Record<string, unknown> = {}): Promise<void> {
+  await run("node", [built, "--once"], { env: marfa.processEnv(env(extra)) });
+}
+
+function noticeType(): void {
+  marfa.installType({
+    id: "common.notice.update",
+    label: "Update notice",
+    parent: "core.task",
+    fields: {
+      title: { type: "string" },
+      body: { type: "string" },
+      url: { type: "string" },
+      origin: { type: "string" },
+    },
+    display_hints: { title_field: "title" },
+  });
+}
+
+function asNotices(): void {
+  noticeType();
+  releasesOnly();
+  marfa.mapping.kinds["release"] = {
+    enabled: true,
+    target_type: "common.notice.update",
+    tier: "feed",
+    fields: {
+      title: { template: "{{ repository }} {{ title }}" },
+      body: { from: "body" },
+      url: { from: "url" },
+      origin: { fixed: "GitHub" },
+    },
+  };
+}
+
+function stateOf(node: string): string | undefined {
+  return releaseRows().find((one) => one.properties["github_id"] === node)
+    ?.state;
 }
 
 function deliver(payload: Record<string, unknown>): void {
@@ -145,6 +182,12 @@ function paths(): string[] {
 
 function asksFor(part: string): boolean {
   return paths().some((one) => one.includes(part));
+}
+
+function queriesFor(part: string): boolean {
+  return github.asked.some(
+    (one) => one.path === "/graphql" && JSON.stringify(one.body).includes(part),
+  );
 }
 
 describe("a release's hints", () => {
@@ -272,30 +315,7 @@ describe("releases", () => {
   });
 
   it("fills an update notice from a release and leaves the status its reader set", async () => {
-    marfa.installType({
-      id: "common.notice.update",
-      label: "Update notice",
-      parent: "core.task",
-      fields: {
-        title: { type: "string" },
-        body: { type: "string" },
-        url: { type: "string" },
-        origin: { type: "string" },
-      },
-      display_hints: { title_field: "title" },
-    });
-    releasesOnly();
-    marfa.mapping.kinds["release"] = {
-      enabled: true,
-      target_type: "common.notice.update",
-      tier: "feed",
-      fields: {
-        title: { template: "{{ repository }} {{ title }}" },
-        body: { from: "body" },
-        url: { from: "url" },
-        origin: { fixed: "GitHub" },
-      },
-    };
+    asNotices();
     const repo = github.addRepository("someone/tracker", { private: false });
     const release = github.addRelease(repo, { name: "First", tag: "v1" });
     await once();
@@ -331,24 +351,33 @@ describe("releases", () => {
     expect(releaseRows()).toHaveLength(1);
     expect(asksFor("/releases")).toBe(true);
     expect(asksFor("/issues")).toBe(false);
-    expect(asksFor("/pulls")).toBe(false);
-    expect(asksFor("/contents")).toBe(false);
-    expect(asksFor("/notifications")).toBe(false);
     expect(asksFor("/graphql")).toBe(false);
+    expect(asksFor("/git/")).toBe(false);
+    expect(asksFor("/notifications")).toBe(false);
     expect(marfa.rows.filter((one) => one.type !== "github.release")).toEqual(
       [],
     );
   });
 
-  it("asks for issues where another kind is on, as the witness", async () => {
+  it("asks for issues, pull requests, files and notifications where those kinds are on, as the witness", async () => {
     marfa.mapping.kinds["release"] = { enabled: true };
-    const repo = github.addRepository("someone/tracker", { private: false });
+    github.notifications.token = "ghp_notifications_token_0123456789";
+    const repo = github.addRepository("someone/tracker", {
+      private: false,
+      files: new Map([["docs/guide.md", "# Guide\n"]]),
+    });
     github.addIssue(repo);
+    github.addPullRequest(repo);
     github.addRelease(repo);
-    await once();
-    await once();
+    await once({
+      github_files: "someone/tracker:docs",
+      github_notifications_token: github.notifications.token,
+    });
     expect(releaseRows()).toHaveLength(1);
-    expect(asksFor("/graphql") || asksFor("/issues")).toBe(true);
+    expect(asksFor("/issues")).toBe(true);
+    expect(queriesFor("pullRequests")).toBe(true);
+    expect(asksFor("/git/trees")).toBe(true);
+    expect(asksFor("/notifications")).toBe(true);
   });
 
   it("gives one item for three deliveries of the same release", async () => {
@@ -371,6 +400,179 @@ describe("releases", () => {
       );
       expect(releaseRows()).toHaveLength(1);
       expect(releaseRows()[0]?.properties["title"]).toBe("Burst");
+    });
+  });
+
+  it("archives a deleted release mapped onto an update notice", async () => {
+    asNotices();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const deleted = github.addRelease(repo);
+    github.addRelease(repo);
+    await once();
+    const notices = () =>
+      marfa.rows.filter((one) => one.type === "common.notice.update");
+    expect(notices()).toHaveLength(2);
+    deleted.deleted = true;
+    await once();
+    expect(
+      notices()
+        .map((one) => one.state)
+        .sort(),
+    ).toEqual(["active", "archived"]);
+    const gone = notices().find((one) => one.state === "archived");
+    expect(gone?.properties["url"]).toBe(
+      `https://github.com/someone/tracker/releases/tag/${deleted.tag}`,
+    );
+  });
+
+  it("reads every page, so a release behind a page of older ones is written, and archived once deleted", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    // The stub lists by `created_at`, so a release made long ago and published now sorts behind a full page of older releases.
+    const late = github.addRelease(repo, {
+      created_at: github.ago(200),
+      published_at: github.ago(5),
+      updated_at: github.ago(5),
+    });
+    for (let at = 0; at < 100; at += 1)
+      github.addRelease(repo, {
+        created_at: github.ago(150),
+        published_at: github.ago(150),
+        updated_at: github.ago(150),
+      });
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      late.node,
+    ]);
+    late.deleted = true;
+    await once();
+    expect(stateOf(late.node)).toBe("archived");
+  });
+
+  it("archives a release missing from the listing only once GitHub answers it 404", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const release = github.addRelease(repo, { name: "Kept" });
+    await once();
+    release.hiddenFromListing = true;
+    github.editRelease(release, { name: "Still here" });
+    await once();
+    expect(stateOf(release.node)).toBe("active");
+    expect(releaseRows()[0]?.properties["title"]).toBe("Still here");
+    expect(asksFor(`/releases/${String(release.id)}`)).toBe(true);
+    github.releaseAnswers.set(release.id, 502);
+    await once();
+    expect(stateOf(release.node)).toBe("active");
+    github.releaseAnswers.clear();
+    release.deleted = true;
+    await once();
+    expect(stateOf(release.node)).toBe("archived");
+  });
+
+  it("keeps reading a release it holds once it is older than the cutoff", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const release = github.addRelease(repo, { name: "Recent" });
+    await once();
+    // Stands in for the months that pass after the first read: the release now lies before the cutoff.
+    github.editRelease(release, {
+      name: "Edited",
+      published_at: github.ago(200),
+    });
+    await once();
+    expect(releaseRows()[0]?.properties["title"]).toBe("Edited");
+    release.deleted = true;
+    await once();
+    expect(stateOf(release.node)).toBe("archived");
+  });
+
+  it("never writes a release published before the first read's cutoff, even once edited", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRelease(repo);
+    await once();
+    const old = github.addRelease(repo, {
+      created_at: github.ago(200),
+      published_at: github.ago(200),
+      updated_at: github.ago(200),
+    });
+    await once();
+    github.editRelease(old, { name: "Edited" });
+    await once();
+    expect(stateOf(old.node)).toBeUndefined();
+    expect(releaseRows()).toHaveLength(1);
+  });
+
+  it("marks its releases private when a repository turns private while its releases cannot be read", async () => {
+    marfa.mapping.kinds["release"] = { enabled: true };
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const release = github.addRelease(repo);
+    await once();
+    expect(releaseRows()[0]?.properties["private"]).toBe(false);
+    repo.private = true;
+    github.releasesRefused.set("someone/tracker", 403);
+    await once();
+    expect(stateOf(release.node)).toBe("active");
+    expect(releaseRows()[0]?.properties["private"]).toBe(true);
+  });
+
+  it("marks its releases private when a repository left out of github_repositories turns private", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRepository("someone/other", { private: false });
+    const release = github.addRelease(repo);
+    await once({ github_repositories: "someone/*" });
+    expect(releaseRows()[0]?.properties["private"]).toBe(false);
+    repo.private = true;
+    await once({ github_repositories: "someone/other" });
+    expect(stateOf(release.node)).toBe("active");
+    expect(releaseRows()[0]?.properties["private"]).toBe(true);
+  });
+
+  it("archives its releases when a repository is taken out of the installation", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRepository("someone/other", { private: false });
+    const release = github.addRelease(repo);
+    await once();
+    expect(stateOf(release.node)).toBe("active");
+    github.repositories = github.repositories.filter((one) => one !== repo);
+    await once();
+    expect(stateOf(release.node)).toBe("archived");
+  });
+
+  it("keeps a delivery run going when one repository refuses its releases", async () => {
+    releasesOnly();
+    const refused = github.addRepository("someone/locked", { private: false });
+    const open = github.addRepository("someone/tracker", { private: false });
+    await watching(async () => {
+      github.releasesRefused.set("someone/locked", 403);
+      const release = github.addRelease(open, { name: "Arrives" });
+      github.addRelease(refused);
+      const before = marfa.runs.length;
+      deliver({
+        action: "published",
+        release: { node_id: "RE_unknown" },
+        repository: { node_id: refused.node },
+      });
+      deliver({
+        action: "published",
+        release: { node_id: release.node },
+        repository: { node_id: open.node },
+      });
+      await until(
+        () =>
+          marfa.deliveries.length === 2 &&
+          marfa.deliveries.every((one) => one.outcome === "processed"),
+        "the release deliveries",
+      );
+      expect(stateOf(release.node)).toBe("active");
+      expect(
+        marfa.runs.slice(before).filter((one) => one.outcome === "failed"),
+      ).toEqual([]);
+      expect(marfa.problems.get("github")).toHaveProperty(
+        `releases-unreadable:${refused.node}`,
+      );
     });
   });
 });

@@ -94,12 +94,15 @@ import {
 } from "./repository-files.js";
 import {
   cutoffOf,
+  markReleasesPrivate,
   readNamedReleases,
   releaseOn,
   releasesRefusal,
   releasesUnreadable,
   releaseType,
+  repositoryHint,
   syncReleases,
+  takeOutReleases,
   type KeptReleases,
   type Where,
 } from "./releases.js";
@@ -558,7 +561,6 @@ async function readAll(
     }
   }
   const releases = releaseOn(context);
-  const cutoff = cutoffOf(new Date(), windowDays);
   const releaseClients = new Map<number, Client>();
   const releaseWhere = (node: string): Where | undefined => {
     const at = listed.get(node);
@@ -591,9 +593,51 @@ async function readAll(
     }
     return one;
   };
-  const heldReleases = releases
-    ? await context.held(releaseType, { state: "any" })
-    : [];
+  const releaseRefused = (
+    node: string,
+    name: string,
+    error: unknown,
+  ): string => {
+    if (personal !== undefined && status(error) === 401) throw error;
+    const why = releasesRefusal(error);
+    if (why === undefined) throw error;
+    log.condition(
+      `${releasesUnreadable}${node}`,
+      `${name}: ${why} for its releases, so its releases are left as they are; the other kinds keep syncing`,
+    );
+    return `${name}: ${why}`;
+  };
+  // A repository not read on a schedule yet has no cutoff, so its first scheduled read writes its releases.
+  const readHintedReleases = async (hinted: ReadonlySet<string>) => {
+    const named = new Set(
+      [...hinted].filter((id) => !id.startsWith(repositoryHint)),
+    );
+    for (const id of hinted) {
+      if (!id.startsWith(repositoryHint)) continue;
+      const node = id.slice(repositoryHint.length);
+      const where = releaseWhere(node);
+      const installation = listed.get(node)?.installation;
+      const held = kept[node]?.releases;
+      if (
+        where === undefined ||
+        installation === undefined ||
+        held === undefined
+      )
+        continue;
+      try {
+        await readNamedReleases(
+          context,
+          releaseClient(installation),
+          where,
+          held,
+          named,
+        );
+        coverage.reached(`${releasesUnreadable}${node}`);
+      } catch (error) {
+        releaseRefused(node, where.name, error);
+      }
+    }
+  };
   if (!light)
     await markFilesPrivate(
       context,
@@ -613,21 +657,7 @@ async function readAll(
     );
   // A run for deliveries leaves every cursor as it was: the rest went unread.
   if (context.hints !== undefined && light) {
-    await readNamedReleases(
-      context,
-      new Map(
-        [...listed.keys()].flatMap((node) => {
-          const where = releaseWhere(node);
-          const installation = listed.get(node)?.installation;
-          return where === undefined || installation === undefined
-            ? []
-            : [[node, { ...where, octokit: releaseClient(installation) }]];
-        }),
-      ),
-      context.hints.get(releaseType) ?? new Set(),
-      heldReleases,
-      cutoff,
-    );
+    await readHintedReleases(context.hints.get(releaseType) ?? new Set());
     return;
   }
   if (context.hints !== undefined) {
@@ -671,21 +701,7 @@ async function readAll(
         );
     }
     if (releases)
-      await readNamedReleases(
-        context,
-        new Map(
-          [...listed.keys()].flatMap((node) => {
-            const where = releaseWhere(node);
-            const installation = listed.get(node)?.installation;
-            return where === undefined || installation === undefined
-              ? []
-              : [[node, { ...where, octokit: releaseClient(installation) }]];
-          }),
-        ),
-        context.hints.get(releaseType) ?? new Set(),
-        heldReleases,
-        cutoff,
-      );
+      await readHintedReleases(context.hints.get(releaseType) ?? new Set());
     return;
   }
   const save = async (
@@ -739,6 +755,7 @@ async function readAll(
         repository.name,
         personal !== undefined,
         stars.starred(node),
+        repository.releases,
       );
       forgetFiles(state, node);
       // Kept while a row under it is active, so the next run takes it out again.
@@ -803,27 +820,28 @@ async function readAll(
     const installation = listed.get(node)?.installation;
     if (!releases || where === undefined || installation === undefined)
       return repository;
+    const marked = await markReleasesPrivate(
+      scoped,
+      repository.releases,
+      where.private,
+    );
+    const visible: Kept = {
+      ...repository,
+      ...(marked !== undefined && { releases: marked }),
+    };
     try {
       const kept = await syncReleases(
         scoped,
         releaseClient(installation),
         where,
-        repository.releases,
-        heldReleases,
-        cutoff,
+        visible.releases,
+        cutoffOf(new Date(), windowDays),
       );
       coverage.reached(`${releasesUnreadable}${node}`);
-      return { ...repository, releases: kept };
+      return { ...visible, releases: kept };
     } catch (error) {
-      if (personal !== undefined && status(error) === 401) throw error;
-      const why = releasesRefusal(error);
-      if (why === undefined) throw error;
-      releaseRefusals.push(`${repository.name}: ${why}`);
-      log.condition(
-        `${releasesUnreadable}${node}`,
-        `${repository.name}: ${why} for its releases, so its releases are left as they are; the other kinds keep syncing`,
-      );
-      return repository;
+      releaseRefusals.push(releaseRefused(node, repository.name, error));
+      return visible;
     }
   };
   const sync = async (node: string, check: boolean): Promise<void> => {
@@ -1082,6 +1100,7 @@ async function takeOut(
   name: string,
   personal: boolean,
   starred: boolean,
+  releases: KeptReleases | undefined,
 ): Promise<boolean> {
   const { linked, archive, log } = context;
   const under = { type: repositoryType, id: node };
@@ -1102,7 +1121,7 @@ async function takeOut(
   );
   await takeOutFiles(context, node);
   // Read after the archives above, so it is what they left active.
-  let remaining = 0;
+  let remaining = await takeOutReleases(context, releases);
   for (const type of [
     commentType,
     issueType,
@@ -1608,7 +1627,16 @@ async function marked(
     { complete: false },
   );
   if (repository.private !== hidden) await markRows(context, node, hidden);
-  return { ...repository, private: hidden };
+  const releases = await markReleasesPrivate(
+    context,
+    repository.releases,
+    hidden,
+  );
+  return {
+    ...repository,
+    private: hidden,
+    ...(releases !== undefined && { releases }),
+  };
 }
 
 async function markRows(

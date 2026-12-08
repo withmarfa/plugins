@@ -2,6 +2,6 @@
 
 **Title:** the release's name, or its tag where it has none. **Body:** the release notes, in Markdown. `tag` is the Git tag, `url` the release's page, `published_at` when it went out, and `author` who published it. `prerelease` is true for a pre-release.
 
-**Not for:** a draft, which is never read, or a tag with no release. A release deleted on GitHub is archived here.
+**Not for:** a draft, which is never read, a tag with no release, or a release published before the repository's first read took 90 days of releases. A release deleted on GitHub is archived here.
 
 **Kind:** `release` ships off. To get a notice for each new release, turn it on and map it onto an update notice.

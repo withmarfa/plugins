@@ -189,6 +189,8 @@ export interface Release {
   published_at: string | null;
   updated_at: string | null;
   deleted?: boolean;
+  // Left out of the listing while GitHub still answers it by its ID, as a release a deletion during paging shifts onto a page already read.
+  hiddenFromListing?: boolean;
 }
 
 export type Resource = "core" | "graphql";
@@ -237,6 +239,10 @@ export class GitHubStub {
   releases: Release[] = [];
   // GitHub lists drafts only to a token with push access, which an App holding Contents: read lacks.
   draftsListed = false;
+  // Answers a release asked for by its ID with this status instead.
+  releaseAnswers = new Map<number, number>();
+  // Answers a repository's releases, listed or asked by ID, with this status: by full name.
+  releasesRefused = new Map<string, number>();
   discussions: Discussion[] = [];
   discussionComments: DiscussionComment[] = [];
   discussionPageSize = 50;
@@ -1490,7 +1496,9 @@ export class GitHubStub {
       return;
     }
     if (
-      (match = /^\/repos\/([^/]+)\/([^/]+)\/releases$/.exec(path)) &&
+      (match = /^\/repos\/([^/]+)\/([^/]+)\/releases(?:\/(\d+))?$/.exec(
+        path,
+      )) &&
       method === "GET"
     ) {
       const repository = this.readable(req, match[1] ?? "", match[2] ?? "");
@@ -1498,29 +1506,50 @@ export class GitHubStub {
         send(404, { message: "Not Found" });
         return;
       }
+      const refused = this.releasesRefused.get(
+        `${repository.owner}/${repository.name}`,
+      );
+      if (refused !== undefined) {
+        send(refused, { message: "Resource not accessible by integration" });
+        return;
+      }
+      const shown = (one: Release): object => ({
+        id: one.id,
+        node_id: one.node,
+        tag_name: one.tag,
+        name: one.name,
+        body: one.body,
+        draft: one.draft,
+        prerelease: one.prerelease,
+        created_at: one.created_at,
+        published_at: one.published_at,
+        updated_at: one.updated_at,
+        html_url: `${this.address(repository)}/releases/tag/${one.tag}`,
+        author: one.author === null ? null : { login: one.author },
+      });
+      const visible = (one: Release): boolean =>
+        one.repository === repository.node &&
+        one.deleted !== true &&
+        (!one.draft || this.draftsListed);
+      if (match[3] !== undefined) {
+        const id = Number(match[3]);
+        const answer = this.releaseAnswers.get(id);
+        if (answer !== undefined) {
+          send(answer, { message: "Server Error" });
+          return;
+        }
+        const one = this.releases.find(
+          (release) => release.id === id && visible(release),
+        );
+        if (one === undefined) send(404, { message: "Not Found" });
+        else send(200, shown(one));
+        return;
+      }
       page(
         this.releases
-          .filter(
-            (one) =>
-              one.repository === repository.node &&
-              one.deleted !== true &&
-              (!one.draft || this.draftsListed),
-          )
+          .filter((one) => visible(one) && one.hiddenFromListing !== true)
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
-          .map((one) => ({
-            id: one.id,
-            node_id: one.node,
-            tag_name: one.tag,
-            name: one.name,
-            body: one.body,
-            draft: one.draft,
-            prerelease: one.prerelease,
-            created_at: one.created_at,
-            published_at: one.published_at,
-            updated_at: one.updated_at,
-            html_url: `${this.address(repository)}/releases/tag/${one.tag}`,
-            author: one.author === null ? null : { login: one.author },
-          })),
+          .map(shown),
       );
       return;
     }

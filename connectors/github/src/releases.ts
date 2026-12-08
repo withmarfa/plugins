@@ -1,12 +1,15 @@
 import { RequestError } from "@octokit/request-error";
 import type {
   Entry,
-  Item,
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
-import { linkOf } from "./entries.js";
-import { PermissionRequired, status, type Client } from "./github.js";
+import {
+  PermissionRequired,
+  rateLimited,
+  status,
+  type Client,
+} from "./github.js";
 
 export const releaseType = "github.release";
 
@@ -16,9 +19,6 @@ export const repositoryHint = "repository:";
 export const releasesUnreadable = "releases-unreadable:";
 
 const perPage = 100;
-
-// GitHub lists a repository's releases newest first; this many pages bound a read of one repository.
-const lastPage = 10;
 
 export const releaseFields = [
   "github_id",
@@ -34,6 +34,7 @@ export const releaseFields = [
 ];
 
 export interface RestRelease {
+  id: number;
   node_id: string;
   tag_name: string;
   name: string | null;
@@ -47,17 +48,27 @@ export interface RestRelease {
   author?: { login?: string } | null;
 }
 
-// Only the IDs a page held are kept, so a repository's state stays small.
+// Only the keys of the releases a page held are kept, so a repository's state stays small.
 export interface ReleasePage {
   readonly etag: string;
   readonly size: number;
-  readonly fresh: boolean;
   readonly present: readonly string[];
 }
 
+// A release written from a repository: its GitHub ID, to ask for it alone, and its node ID, the key its row holds.
+export interface HeldRelease {
+  readonly id: number;
+  readonly key: string;
+  readonly at: string;
+}
+
 export interface KeptReleases {
+  // Set at the repository's first read: a release published before it is never written.
+  readonly cutoff: string;
   readonly marker: string;
+  readonly private: boolean;
   readonly pages: readonly ReleasePage[];
+  readonly held: readonly HeldRelease[];
 }
 
 export interface Where {
@@ -68,7 +79,7 @@ export interface Where {
 
 type Context = Pick<
   RunContext<SettingsDeclaration>,
-  "upsert" | "archive" | "log" | "written"
+  "upsert" | "archive" | "derive" | "known" | "inspect" | "log" | "written"
 >;
 
 export function releaseOn(context: Pick<Context, "written">): boolean {
@@ -106,11 +117,24 @@ export function releaseEntry(release: RestRelease, where: Where): Entry {
   };
 }
 
-function published(release: RestRelease, cutoff: Date): boolean {
+function heldOf(release: RestRelease): HeldRelease {
+  return {
+    id: release.id,
+    key: release.node_id,
+    at: release.published_at ?? release.created_at,
+  };
+}
+
+function wanted(
+  release: RestRelease,
+  cutoff: string,
+  held: ReadonlyMap<string, HeldRelease>,
+): boolean {
   return (
     !release.draft &&
     release.published_at !== null &&
-    Date.parse(release.published_at) >= cutoff.getTime()
+    (Date.parse(release.published_at) >= Date.parse(cutoff) ||
+      held.has(release.node_id))
   );
 }
 
@@ -118,27 +142,33 @@ interface Listing {
   readonly changed: RestRelease[];
   readonly pages: ReleasePage[];
   readonly present: Set<string>;
-  // False where the pages ran out before the window did, so what is absent proves nothing.
-  readonly complete: boolean;
 }
 
+// GitHub states no order for this listing (https://docs.github.com/en/rest/releases/releases#list-releases), so every page is read.
 // A page is asked conditionally only where every release it held has its row, so a row the instance refused is written again.
 async function list(
+  context: Pick<Context, "known">,
   octokit: Client,
   where: Where,
-  cutoff: Date,
+  cutoff: string,
+  held: ReadonlyMap<string, HeldRelease>,
   kept: readonly ReleasePage[] | undefined,
-  known: ReadonlySet<string>,
 ): Promise<Listing> {
   const [owner = "", repo = ""] = where.name.split("/");
+  const keys = (kept ?? []).flatMap((page) => page.present);
+  const known =
+    keys.length === 0
+      ? new Set<string>()
+      : await context.known(releaseType, keys);
   const changed: RestRelease[] = [];
   const pages: ReleasePage[] = [];
   const present = new Set<string>();
-  let complete = false;
-  for (let page = 1; page <= lastPage; page += 1) {
+  for (let page = 1; ; page += 1) {
     const before = kept?.[page - 1];
     const etag =
-      before?.present.every((id) => known.has(id)) === true
+      before !== undefined &&
+      before.etag !== "" &&
+      before.present.every((key) => known.has(key))
         ? before.etag
         : undefined;
     let one: ReleasePage;
@@ -150,38 +180,59 @@ async function list(
           repo,
           per_page: perPage,
           page,
-          ...(etag !== undefined &&
-            etag !== "" && {
-              headers: { "if-none-match": etag },
-            }),
+          ...(etag !== undefined && { headers: { "if-none-match": etag } }),
         },
       );
       const items = answer.data as unknown as RestRelease[];
-      const wanted = items.filter((release) => published(release, cutoff));
-      changed.push(...wanted);
+      const taken = items.filter((release) => wanted(release, cutoff, held));
+      changed.push(...taken);
       const tag = answer.headers.etag;
       one = {
         etag: typeof tag === "string" ? tag : "",
         size: items.length,
-        fresh: items.some(
-          (release) =>
-            Date.parse(release.created_at) >= cutoff.getTime() ||
-            published(release, cutoff),
-        ),
-        present: wanted.map((release) => release.node_id),
+        present: taken.map((release) => release.node_id),
       };
     } catch (error) {
       if (status(error) !== 304 || before === undefined) throw error;
       one = before;
     }
     pages.push(one);
-    for (const id of one.present) present.add(id);
-    if (one.size < perPage || !one.fresh) {
-      complete = true;
-      break;
+    for (const key of one.present) present.add(key);
+    if (one.size < perPage) break;
+  }
+  return { changed, pages, present };
+}
+
+interface Confirmed {
+  readonly gone: HeldRelease[];
+  readonly found: RestRelease[];
+}
+
+// A release missing from a listing is asked for alone before it is archived: a deletion while the pages are read shifts a release onto a page already read.
+async function confirm(
+  octokit: Client,
+  where: Where,
+  missing: readonly HeldRelease[],
+): Promise<Confirmed> {
+  const [owner = "", repo = ""] = where.name.split("/");
+  const gone: HeldRelease[] = [];
+  const found: RestRelease[] = [];
+  for (const one of missing) {
+    try {
+      const answer = await octokit.request(
+        "GET /repos/{owner}/{repo}/releases/{release_id}",
+        { owner, repo, release_id: one.id },
+      );
+      const release = answer.data as unknown as RestRelease;
+      if (release.draft || release.published_at === null) gone.push(one);
+      else found.push(release);
+    } catch (error) {
+      const code = status(error);
+      if (code === 404) gone.push(one);
+      else if (code === undefined || rateLimited(error)) throw error;
     }
   }
-  return { changed, pages, present, complete };
+  return { gone, found };
 }
 
 export function releasesRefusal(error: unknown): string | undefined {
@@ -198,32 +249,6 @@ export function releasesRefusal(error: unknown): string | undefined {
     : undefined;
 }
 
-function publishedWithin(row: Item, cutoff: Date): boolean {
-  const at = row.properties["published_at"];
-  return typeof at === "string" && Date.parse(at) >= cutoff.getTime();
-}
-
-function goneFrom(
-  rows: readonly Item[],
-  where: Where,
-  cutoff: Date,
-  listing: Listing,
-  named?: ReadonlySet<string>,
-): string[] {
-  if (!listing.complete) return [];
-  return rows.flatMap((row) => {
-    const link = linkOf(row);
-    return link !== undefined &&
-      row.state === "active" &&
-      row.properties["repository"] === where.name &&
-      (named === undefined || named.has(link)) &&
-      publishedWithin(row, cutoff) &&
-      !listing.present.has(link)
-      ? [link]
-      : [];
-  });
-}
-
 export function markerOf(context: Pick<Context, "written">, where: Where) {
   return `${[...context.written(releaseType)].sort().join(",")}|${where.private ? "private" : "public"}`;
 }
@@ -234,51 +259,102 @@ export async function syncReleases(
   octokit: Client,
   where: Where,
   kept: KeptReleases | undefined,
-  rows: readonly Item[],
-  cutoff: Date,
+  firstCutoff: Date,
 ): Promise<KeptReleases> {
+  const cutoff = kept?.cutoff ?? firstCutoff.toISOString();
   const marker = markerOf(context, where);
-  const known = new Set(rows.flatMap((row) => linkOf(row) ?? []));
+  const held = new Map((kept?.held ?? []).map((one) => [one.key, one]));
   const listing = await list(
+    context,
     octokit,
     where,
     cutoff,
+    held,
     kept?.marker === marker ? kept.pages : undefined,
-    known,
+  );
+  for (const release of listing.changed)
+    held.set(release.node_id, heldOf(release));
+  const { gone, found } = await confirm(
+    octokit,
+    where,
+    [...held.values()].filter((one) => !listing.present.has(one.key)),
   );
   await context.upsert(
     releaseType,
-    listing.changed.map((release) => releaseEntry(release, where)),
+    [...listing.changed, ...found].map((release) =>
+      releaseEntry(release, where),
+    ),
   );
-  await context.archive(releaseType, goneFrom(rows, where, cutoff, listing));
-  return { marker, pages: listing.pages };
+  await context.archive(
+    releaseType,
+    gone.map((one) => one.key),
+  );
+  for (const one of gone) held.delete(one.key);
+  return {
+    cutoff,
+    marker,
+    private: where.private,
+    pages: listing.pages,
+    held: [...held.values()],
+  };
 }
 
-// A run for deliveries reads each named repository's releases whole and leaves every saved page as it was.
+// A run for deliveries reads a repository's releases whole, saves nothing, and archives only a release a delivery named.
 export async function readNamedReleases(
   context: Context,
-  repositories: ReadonlyMap<string, Where & { octokit: Client }>,
-  hinted: ReadonlySet<string>,
-  rows: readonly Item[],
-  cutoff: Date,
+  octokit: Client,
+  where: Where,
+  kept: KeptReleases,
+  named: ReadonlySet<string>,
 ): Promise<void> {
-  const nodes = [...hinted]
-    .filter((id) => id.startsWith(repositoryHint))
-    .map((id) => id.slice(repositoryHint.length));
-  const named = new Set(
-    [...hinted].filter((id) => !id.startsWith(repositoryHint)),
+  const held = new Map(kept.held.map((one) => [one.key, one]));
+  const listing = await list(
+    context,
+    octokit,
+    where,
+    kept.cutoff,
+    held,
+    undefined,
   );
-  for (const node of nodes) {
-    const at = repositories.get(node);
-    if (at === undefined) continue;
-    const listing = await list(at.octokit, at, cutoff, undefined, new Set());
-    await context.upsert(
-      releaseType,
-      listing.changed.map((release) => releaseEntry(release, at)),
-    );
-    await context.archive(
-      releaseType,
-      goneFrom(rows, at, cutoff, listing, named),
-    );
-  }
+  const { gone, found } = await confirm(
+    octokit,
+    where,
+    [...held.values()].filter(
+      (one) => named.has(one.key) && !listing.present.has(one.key),
+    ),
+  );
+  await context.upsert(
+    releaseType,
+    [...listing.changed, ...found].map((release) =>
+      releaseEntry(release, where),
+    ),
+  );
+  await context.archive(
+    releaseType,
+    gone.map((one) => one.key),
+  );
+}
+
+export async function markReleasesPrivate(
+  context: Pick<Context, "derive" | "written">,
+  kept: KeptReleases | undefined,
+  hidden: boolean,
+): Promise<KeptReleases | undefined> {
+  if (kept === undefined || kept.private === hidden || !releaseOn(context))
+    return kept;
+  const keys = kept.held.map((one) => one.key);
+  if (keys.length > 0)
+    await context.derive(releaseType, keys, { private: hidden });
+  return { ...kept, private: hidden };
+}
+
+export async function takeOutReleases(
+  context: Pick<Context, "archive" | "inspect" | "written">,
+  kept: KeptReleases | undefined,
+): Promise<number> {
+  const keys = kept?.held.map((one) => one.key) ?? [];
+  if (keys.length === 0 || !releaseOn(context)) return 0;
+  await context.archive(releaseType, keys);
+  const { items } = await context.inspect(releaseType, { links: keys });
+  return items.filter((item) => item.state === "active").length;
 }
