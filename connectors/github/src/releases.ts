@@ -75,7 +75,6 @@ export function releaseOn(context: Pick<Context, "written">): boolean {
   return context.written(releaseType).length > 0;
 }
 
-// The first read of a repository holds back releases older than this many days, as its issues are.
 export function cutoffOf(now: Date, days: number): Date {
   const day = new Date(now.getTime() - days * 86_400_000)
     .toISOString()
@@ -204,7 +203,6 @@ function publishedWithin(row: Item, cutoff: Date): boolean {
   return typeof at === "string" && Date.parse(at) >= cutoff.getTime();
 }
 
-// A row is gone only where the listing was whole and the row's own publish time lies inside it.
 function goneFrom(
   rows: readonly Item[],
   where: Where,
