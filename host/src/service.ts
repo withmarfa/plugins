@@ -174,7 +174,7 @@ function positive(text: string | undefined): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-// `launchctl print` gives a plist's path with symlinks resolved, also after the file was deleted.
+// `launchctl print` (macOS 27) gives a plist's path with symlinks resolved, also after the file was deleted.
 function real(path: string): string {
   try {
     return realpathSync(path);
