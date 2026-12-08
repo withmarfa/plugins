@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -29,6 +30,7 @@ import {
 } from "../src/service.js";
 import { UpdateRefused } from "../src/update.js";
 import { scratch } from "./helpers.js";
+import { fakeManagers, printedPath } from "./managers.js";
 
 function printed(): Io & { outs: string[]; errs: string[] } {
   const outs: string[] = [];
@@ -73,9 +75,10 @@ function serviceAt(installed: boolean): Service {
     file,
     installed: () => existsSync(file),
     other: () => undefined,
+    usesFolder: () => undefined,
     check: () => undefined,
     install: () => [],
-    stop: () => undefined,
+    stop: () => false,
     start: () => undefined,
     remove: () => undefined,
     pid: () => undefined,
@@ -220,6 +223,56 @@ describe("status as JSON", () => {
       status(home, io, service);
       expect(io.outs).toContain(`Service: ${own ? file : "not installed"}`);
       expect(io.outs).toContain("Not running.");
+    },
+  );
+
+  it.each([
+    ["its own file, with nothing loaded", "file", true],
+    [
+      "its own job, loaded from its file after the file was deleted",
+      "job",
+      true,
+    ],
+    [
+      "its own file, while the job loaded from it shows no program",
+      "unknown",
+      false,
+    ],
+  ] as const)(
+    "reports the service as installed from launchd's record and the file: %s",
+    (_what, state, installed) => {
+      const home = linkedHome();
+      const userHome = scratch();
+      const fake = fakeManagers(scratch());
+      const file = join(
+        userHome,
+        "Library",
+        "LaunchAgents",
+        "so.marfa.connector-host.plist",
+      );
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(
+        file,
+        launchAgent({ args: [hostProgram(home.root)], home: home.root }),
+      );
+      if (state !== "file")
+        fake.load("so.marfa.connector-host", {
+          path: printedPath(file),
+          ...(state === "job" ? { program: hostProgram(home.root) } : {}),
+          pid: 4242,
+        });
+      if (state === "job") rmSync(file);
+      const service = serviceFor(
+        "darwin",
+        {},
+        userHome,
+        501,
+        home.root,
+        fake.run,
+      );
+      expect(reported(home, service)).toMatchObject({
+        service: installed ? { installed, file } : { installed, file: null },
+      });
     },
   );
 

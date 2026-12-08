@@ -42,8 +42,10 @@ import {
   serviceFor,
   type Service,
 } from "../src/service.js";
-import { updatesOff } from "../src/update.js";
+import { folderUsers } from "../src/processes.js";
+import { updateLockName, updatesOff } from "../src/update.js";
 import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
+import { fakeManagers, type FakeManagers } from "./managers.js";
 
 function printed(): Io & { lines: string[] } {
   const lines: string[] = [];
@@ -78,6 +80,7 @@ function recordingService(
     file,
     installed: () => existsSync(file),
     other: () => undefined,
+    usesFolder: () => undefined,
     check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);
@@ -85,8 +88,10 @@ function recordingService(
       return [];
     },
     stop() {
+      if (pid === undefined && !existsSync(file)) return false;
       calls.push("stop");
       stopped();
+      return true;
     },
     start() {
       calls.push("start");
@@ -850,6 +855,47 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(existsSync(other.root)).toBe(false);
   });
 
+  // A LaunchAgent at its usual path in `userHome`, loaded for the host in `root` with launchd's record of it.
+  function launchAgentFor(
+    userHome: string,
+    root: string,
+    fake: FakeManagers,
+    shown = true,
+  ): string {
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      "so.marfa.connector-host.plist",
+    );
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, launchAgent({ args: [hostProgram(root)], home: root }));
+    fake.load("so.marfa.connector-host", {
+      path: realpathSync(file),
+      ...(shown ? { program: hostProgram(root) } : {}),
+      pid: process.pid + 1,
+    });
+    return file;
+  }
+
+  function launchdFor(
+    home: Home,
+    userHome: string,
+    fake: FakeManagers,
+  ): Service {
+    const service = serviceFor(
+      "darwin",
+      {},
+      userHome,
+      501,
+      home.root,
+      fake.run,
+      () => undefined,
+    );
+    if (service === undefined) throw new Error("no service on darwin");
+    return service;
+  }
+
   it.each([
     ["another host's", false],
     ["its own", true],
@@ -858,33 +904,10 @@ describe("the connector host's status, logs and uninstall", () => {
     async (_whose, own) => {
       const home = await linked();
       const userHome = scratch();
+      const fake = fakeManagers(scratch());
       const root = own ? home.root : join(scratch(), "Real Host");
-      const file = join(
-        userHome,
-        "Library",
-        "LaunchAgents",
-        "so.marfa.connector-host.plist",
-      );
-      mkdirSync(join(file, ".."), { recursive: true });
-      writeFileSync(
-        file,
-        launchAgent({ args: [hostProgram(root)], home: root }),
-      );
-      const acted: string[] = [];
-      const service = serviceFor(
-        "darwin",
-        {},
-        userHome,
-        501,
-        home.root,
-        (command, args) => {
-          if (args[0] === "print")
-            return `gui/501/so.marfa.connector-host = {\n\tpath = ${realpathSync(file)}\n\tprogram = ${hostProgram(root)}\n\tpid = ${String(process.pid + 1)}\n}\n`;
-          acted.push([command, ...args].join(" "));
-          return "";
-        },
-      );
-      if (service === undefined) throw new Error("no service on darwin");
+      const file = launchAgentFor(userHome, root, fake);
+      const service = launchdFor(home, userHome, fake);
       expect(uninstallPlan(home, service, userHome)).toEqual([
         ...(own ? [`the service, ${file}`] : []),
         `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
@@ -897,14 +920,140 @@ describe("the connector host's status, logs and uninstall", () => {
       await uninstall(home, service, {}, userHome);
       expect(existsSync(home.root)).toBe(false);
       expect(existsSync(file)).toBe(!own);
-      expect(acted).toEqual(
-        own
-          ? [
-              "launchctl bootout gui/501/so.marfa.connector-host",
-              "launchctl bootout gui/501/so.marfa.connector-host",
-            ]
-          : [],
+      expect(Object.keys(fake.jobs())).toEqual(
+        own ? [] : ["so.marfa.connector-host"],
+      );
+      expect(fake.acted()).toEqual(
+        own ? ["launchctl bootout gui/501/so.marfa.connector-host"] : [],
       );
     },
   );
+
+  // MARFA_CONNECTOR_HOST_HOME names the real install, and HOME is another: the job is not this file's, but runs from this folder.
+  it("keeps a folder that a loaded job runs this host's program from, and changes nothing", async () => {
+    const home = await linked();
+    const fake = fakeManagers(scratch());
+    const realFile = launchAgentFor(scratch(), home.root, fake);
+    const service = launchdFor(home, scratch(), fake);
+    await expect(uninstall(home, service)).rejects.toThrow(
+      `Nothing was removed: ${home.root} is in use by so.marfa.connector-host, a service that runs this host's program from ${realpathSync(realFile)}.`,
+    );
+    expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_host_secret");
+    expect(existsSync(realFile)).toBe(true);
+    expect(fake.acted()).toEqual([]);
+    expect(Object.keys(fake.jobs())).toEqual(["so.marfa.connector-host"]);
+  });
+
+  it("keeps a folder while a loaded job's program cannot be read, and names the command", async () => {
+    const home = await linked();
+    const fake = fakeManagers(scratch());
+    const userHome = scratch();
+    const file = launchAgentFor(userHome, home.root, fake, false);
+    const service = launchdFor(home, userHome, fake);
+    await expect(uninstall(home, service, {}, userHome)).rejects.toThrow(
+      `Nothing was removed: ${home.root} may be in use by so.marfa.connector-host, a service whose program launchctl print does not show, loaded from ${realpathSync(file)} (to unload it yourself, run: launchctl bootout gui/501/so.marfa.connector-host).`,
+    );
+    expect(existsSync(home.hostKey)).toBe(true);
+    expect(existsSync(file)).toBe(true);
+    expect(fake.acted()).toEqual([]);
+  });
+
+  it("removes nothing and says so when launchd keeps its own job loaded", async () => {
+    const home = await linked();
+    const fake = fakeManagers(scratch());
+    const userHome = scratch();
+    const file = launchAgentFor(userHome, home.root, fake);
+    fake.refuse("so.marfa.connector-host");
+    const service = launchdFor(home, userHome, fake);
+    await expect(uninstall(home, service, {}, userHome)).rejects.toThrow(
+      "launchd still has gui/501/so.marfa.connector-host loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout gui/501/so.marfa.connector-host",
+    );
+    expect(existsSync(home.hostKey)).toBe(true);
+    expect(existsSync(file)).toBe(true);
+    expect(Object.keys(fake.jobs())).toEqual(["so.marfa.connector-host"]);
+  });
+
+  it.each([
+    [
+      "a process that runs from it",
+      (home: Home) => () => [
+        {
+          pid: 7,
+          ppid: 1,
+          args: `/usr/bin/node ${home.root}/connectors/rss/code.mjs`,
+        },
+      ],
+      (home: Home) =>
+        `is in use by process 7, /usr/bin/node ${home.root}/connectors/rss/code.mjs.`,
+    ],
+    [
+      "processes it cannot list",
+      () => () => undefined,
+      () =>
+        "is in use by a process this command could not see, since it could not list them.",
+    ],
+  ])(
+    "keeps the folder, and starts its own service again, for %s",
+    async (_what, processes, said) => {
+      const home = await linked();
+      const service = recordingService(scratch());
+      writeFileSync(service.file, "service");
+      await expect(
+        uninstall(home, service, { processes: processes(home) }),
+      ).rejects.toThrow(
+        `Nothing was removed: ${home.root} ${said(home)} The service was started again.`,
+      );
+      expect(service.calls).toEqual(["stop", "start"]);
+      expect(existsSync(home.hostKey)).toBe(true);
+      expect(existsSync(service.file)).toBe(true);
+      // The witness: with nothing else running from the folder, it goes.
+      await uninstall(home, service, { processes: () => [] });
+      expect(existsSync(home.root)).toBe(false);
+    },
+  );
+
+  it("keeps the folder while an update puts a release in place", async () => {
+    const home = await linked();
+    const taken = takeLock(join(home.root, updateLockName));
+    if (!("lock" in taken)) throw new Error("the update lock is held");
+    await expect(
+      uninstall(home, undefined, { processes: () => [] }),
+    ).rejects.toThrow(
+      `Nothing was removed: ${home.root} is in use by an update, process ${String(process.pid)}.`,
+    );
+    expect(existsSync(home.hostKey)).toBe(true);
+    taken.lock.release();
+    await uninstall(home, undefined, { processes: () => [] });
+    expect(existsSync(home.root)).toBe(false);
+  });
+
+  it("counts only processes that name the folder, not this one or those that started it", () => {
+    const root = "/srv/Connector Host";
+    expect(
+      folderUsers(
+        root,
+        [
+          { pid: 1, ppid: 0, args: "/sbin/launchd" },
+          {
+            pid: 10,
+            ppid: 1,
+            args: `/bin/zsh ${root}/current/bin/marfa-connector-host`,
+          },
+          {
+            pid: 11,
+            ppid: 10,
+            args: `${root}/current/lib/node host.mjs uninstall`,
+          },
+          {
+            pid: 20,
+            ppid: 1,
+            args: `/usr/bin/sandbox-exec -p (allow file-read* (literal "${root}/connectors/rss/a.mjs"))`,
+          },
+          { pid: 21, ppid: 1, args: `/bin/cat ${root} Two/file` },
+          { pid: 22, ppid: 1, args: `/bin/ls ${root}` },
+        ],
+        11,
+      ).map((one) => one.pid),
+    ).toEqual([20, 22]);
+  });
 });

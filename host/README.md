@@ -44,11 +44,14 @@ Linux, where `systemctl --user` doesn't work, such as in a container,
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
 The service's name is fixed, so one user runs one host as a service. A host
-acts only on the service that runs its own folder's
-`current/bin/marfa-connector-host`, loaded from its own service file. When
+acts only on its own service: a job that launchd or systemd shows running its
+own folder's `current/bin/marfa-connector-host`, loaded from its own service
+file. The service file alone never makes a job the host's own, and a job whose
+program the service manager doesn't show is never the host's own. When
 another service holds the name, `install` refuses before it uses the link and
 names `--no-service`. That service can be another host's, loaded or with its
-file in place, or this host's, loaded from a service file under another home.
+file in place, this host's, loaded from a service file under another home, or
+one whose program the service manager doesn't show.
 Installing again with a new link replaces the host's identity and deletes
 every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
@@ -111,14 +114,34 @@ marfa-connector-host uninstall       # removes the service, the command and ever
 ```
 
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
-at this install. It stops and removes only this host's own service. Another
-host's service under the same name stays loaded, and `uninstall` says so in
-one line. That happens when the host you remove was installed with
-`--no-service` or keeps its files in another folder. The same holds for this
-host's service when it was loaded from a service file under another home: to
-remove it, run `uninstall` with the `HOME` it was installed under. After you uninstall,
-remove the host from your Marfa with `marfa hosts remove <host>` so its
-connectors can run elsewhere.
+at this install. It stops and removes only this host's own service. After it
+unloads that service, it asks launchd or systemd again, and if the service is
+still loaded it fails, names the service and the command to run, and removes
+nothing more. It does this even when the host's folder, the command and the
+service file are already gone.
+
+Another service under the same name stays loaded, and its file stays in
+place. `uninstall` says so in one line. That happens when the host you remove
+was installed with `--no-service` or keeps its files in another folder. The
+same holds for this host's service when it was loaded from a service file
+under another home: to remove it, run `uninstall` with the `HOME` it was
+installed under. When the service manager doesn't show the service's program,
+the line also gives the command that unloads it, for you to run if it is
+yours.
+
+Uninstall removes nothing while the host's folder is in use, and its message
+names what uses it:
+
+- A loaded service, under the host's name, runs a program from the folder, or
+  doesn't show its program.
+- An update is putting a release in place.
+- Another process, such as a connector, runs from the folder.
+
+If uninstall stopped the host's own service before it found the folder in use,
+it starts the service again.
+
+After you uninstall, remove the host from your Marfa with
+`marfa hosts remove <host>` so its connectors can run elsewhere.
 
 ## JSON output
 
@@ -142,6 +165,10 @@ can't read the host's files.
 | `pid`           | The process ID of that `run`, or `null`.                                                                  |
 | `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                                |
 | `poll_error`    | Why its latest request to Marfa failed, or `null`.                                                        |
+
+`service.installed` is `true` when launchd or systemd shows this host's own
+service loaded, or when this host's service file is in place and nothing is
+loaded under the service's name.
 
 `marfa-connector-host update --check --json` asks which release is newest,
 and installs nothing.

@@ -7,6 +7,7 @@ import {
   logs,
   ownRun,
   Refused,
+  refuseHeldFolder,
   run,
   setUpdates,
   status,
@@ -259,6 +260,7 @@ async function main(args: string[]): Promise<number> {
       if (!known(["--yes"], 0)) return 2;
       const service = serviceHere(home);
       ownRun(home, service);
+      refuseHeldFolder(home, service);
       const plan = uninstallPlan(home, service);
       const other = leftAlone(service);
       if (plan.length === 0) {

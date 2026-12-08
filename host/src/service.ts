@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { readIfThere, writeWhole } from "./files.js";
 import { installedVersion } from "./update.js";
 
@@ -44,7 +44,10 @@ export function installedProgram(
   };
 }
 
-export function launchAgent(program: Program): string {
+export function launchAgent(
+  program: Program,
+  label: string = launchdLabel,
+): string {
   const strings = (values: string[]): string =>
     values.map((value) => `    <string>${xml(value)}</string>`).join("\n");
   const environment =
@@ -61,7 +64,7 @@ export function launchAgent(program: Program): string {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${launchdLabel}</string>
+  <string>${xml(label)}</string>
   <key>ProgramArguments</key>
   <array>
 ${strings([...program.args, "run"])}
@@ -143,7 +146,7 @@ function tried(run: Exec, file: string, args: string[]): boolean {
   }
 }
 
-// The service's label and file name are fixed, so another host of the same user (another `HOME`, another `MARFA_CONNECTOR_HOST_HOME`, or one installed with `--no-service`) finds the same name. A host acts only on a service that runs its own program, loaded from its own file.
+// The service's label and file name are fixed, so another host of the same user (another `HOME`, another `MARFA_CONNECTOR_HOST_HOME`, or one installed with `--no-service`) finds the same name. A host acts only on a job that the service manager's own record shows running its program, loaded from its own file: never on the file alone.
 export interface Service {
   name: string;
   file: string;
@@ -152,7 +155,9 @@ export interface Service {
   install(program: Program): string[];
   installed(): boolean;
   other(): string | undefined;
-  stop(): void;
+  usesFolder(): { what: string; certain: boolean } | undefined;
+  // Whether it stopped this host's own job, which `start` starts again.
+  stop(): boolean;
   start(): void;
   remove(): void;
   pid(): number | undefined;
@@ -186,6 +191,17 @@ function samePath(a: string, b: string): boolean {
   return resolve(a) === resolve(b) || real(a) === real(b);
 }
 
+function inside(path: string, folder: string): boolean {
+  return [
+    [resolve(path), resolve(folder)],
+    [real(path), real(folder)],
+  ].some(
+    ([one = "", root = ""]) =>
+      one === root ||
+      one.startsWith(root.endsWith(sep) ? root : `${root}${sep}`),
+  );
+}
+
 function unxml(text: string): string {
   return text
     .replaceAll("&quot;", '"')
@@ -215,64 +231,99 @@ function launchdJob(print: string): Job {
 function systemdJob(show: string): Job | undefined {
   const key = (name: string): string | undefined =>
     new RegExp(`^${name}=(.*)$`, "m").exec(show)?.[1];
-  if (key("LoadState") !== "loaded") return undefined;
+  const pid = positive(key("MainPID"));
+  // A unit whose file was removed while it ran is `not-found` and still running.
+  if (key("LoadState") !== "loaded" && pid === undefined) return undefined;
+  const path = key("FragmentPath");
   return {
-    path: key("FragmentPath"),
+    path: path === "" ? undefined : path,
     program: / path=(.*?) ; argv\[\]=/.exec(key("ExecStart") ?? "")?.[1],
-    pid: positive(key("MainPID")),
+    pid,
   };
+}
+
+type Judged =
+  { kind: "own"; job: Job } | { kind: "other"; job: Job; what: string };
+type Loaded = { kind: "none" } | Judged;
+
+interface Manager {
+  // What prints a job, for a person to read.
+  shows: string;
+  read(name: string): Job | undefined;
+  unloadCommand(name: string): string;
 }
 
 function ownership(
   name: string,
   file: string,
   root: string,
-  job: () => Job | undefined,
+  manager: Manager,
   fileProgram: () => string | undefined,
-): {
-  installed: () => boolean;
-  other: () => string | undefined;
-  loadedOwn: () => Job | undefined;
-  refuseOther: () => void;
-} {
+  // Read for the folder too: the real host's names when a test gives the service another.
+  names: string[],
+) {
   const program = hostProgram(root);
   const ours = (found: string | undefined): boolean =>
     found !== undefined && samePath(found, program);
-  const installed = (): boolean => ours(fileProgram());
-  const stranger = (loaded: Job): string | undefined => {
-    const fromOwnFile =
-      loaded.path !== undefined && samePath(loaded.path, file);
-    // `launchctl print` is not API: a job whose program it does not show is judged by its file.
-    if (loaded.program === undefined) {
-      if (fromOwnFile && installed()) return undefined;
-      return loaded.path === undefined
-        ? "a service whose program and file could not be read"
-        : `another host's service, loaded from ${loaded.path}`;
-    }
-    if (!ours(loaded.program))
-      return `another host's service, which runs ${loaded.program}`;
-    if (fromOwnFile) return undefined;
-    return `a service that runs this host's program from ${loaded.path ?? "a file that could not be read"}`;
+  const judge = (named: string, job: Job): Judged => {
+    const from = job.path ?? `a file ${manager.shows} does not show`;
+    // `launchctl print` is not API: a job whose program it does not show could be any host's, so it is never this host's.
+    if (job.program === undefined)
+      return {
+        kind: "other",
+        job,
+        what: `a service whose program ${manager.shows} does not show, loaded from ${from} (to unload it yourself, run: ${manager.unloadCommand(named)})`,
+      };
+    if (!ours(job.program))
+      return {
+        kind: "other",
+        job,
+        what: `another host's service, which runs ${job.program}`,
+      };
+    if (named === name && job.path !== undefined && samePath(job.path, file))
+      return { kind: "own", job };
+    return {
+      kind: "other",
+      job,
+      what: `a service that runs this host's program from ${from}`,
+    };
   };
+  const loaded = (): Loaded => {
+    const job = manager.read(name);
+    return job === undefined ? { kind: "none" } : judge(name, job);
+  };
+  const fileOurs = (): boolean => ours(fileProgram());
   const other = (): string | undefined => {
-    const loaded = job();
-    const found = loaded === undefined ? undefined : stranger(loaded);
-    if (found !== undefined) return found;
+    const found = loaded();
+    if (found.kind === "other") return found.what;
+    if (found.kind === "own") return undefined;
     const written = fileProgram();
-    if (written !== undefined && !ours(written))
-      return `another host's service, which runs ${written}`;
-    return undefined;
+    return written !== undefined && !ours(written)
+      ? `another host's service, which runs ${written}`
+      : undefined;
   };
   return {
-    installed,
+    loaded,
+    fileOurs,
     other,
-    loadedOwn() {
-      const loaded = job();
-      return loaded !== undefined && stranger(loaded) === undefined
-        ? loaded
-        : undefined;
+    installed: (): boolean => {
+      const found = loaded();
+      return found.kind === "own" || (found.kind === "none" && fileOurs());
     },
-    refuseOther() {
+    usesFolder: (): { what: string; certain: boolean } | undefined => {
+      for (const named of names) {
+        const job = manager.read(named);
+        if (job === undefined) continue;
+        const found = judge(named, job);
+        if (found.kind === "own") continue;
+        if (job.program === undefined)
+          return { what: `${named}, ${found.what}`, certain: false };
+        if (inside(job.program, root))
+          return { what: `${named}, ${found.what}`, certain: true };
+      }
+      return undefined;
+    },
+    refuseOther: (): void => {
       const found = other();
       if (found !== undefined)
         throw new ServiceRefused(
@@ -280,6 +331,34 @@ function ownership(
         );
     },
   };
+}
+
+// For tests only: a label of their own, so a test never acts on the real host's service.
+export const serviceLabelVariable = "MARFA_CONNECTOR_HOST_SERVICE_LABEL";
+
+function chosenLabel(env: NodeJS.ProcessEnv): string | undefined {
+  const chosen = env[serviceLabelVariable];
+  if (chosen === undefined || chosen === "") return undefined;
+  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(chosen))
+    throw new ServiceRefused(
+      `${serviceLabelVariable} holds only letters, digits, dots and hyphens.`,
+    );
+  return chosen;
+}
+
+// launchd and systemd unload a job before they answer; the checks allow for one that has not yet gone.
+const unloadChecks = 5;
+const unloadWaitMs = 1_000;
+
+function untilGone(
+  gone: () => boolean,
+  wait: (ms: number) => void,
+  refusal: string,
+): void {
+  for (let check = 1; !gone(); check++) {
+    if (check === unloadChecks) throw new ServiceRefused(refusal);
+    wait(unloadWaitMs);
+  }
 }
 
 export function serviceFor(
@@ -291,15 +370,12 @@ export function serviceFor(
   run: Exec = exec,
   wait: (ms: number) => void = pause,
 ): Service | undefined {
+  const chosen = chosenLabel(env);
   if (platform === "darwin") {
-    const file = join(
-      userHome,
-      "Library",
-      "LaunchAgents",
-      `${launchdLabel}.plist`,
-    );
+    const label = chosen ?? launchdLabel;
+    const file = join(userHome, "Library", "LaunchAgents", `${label}.plist`);
     const domain = `gui/${String(uid)}`;
-    const target = `${domain}/${launchdLabel}`;
+    const target = (name: string): string => `${domain}/${name}`;
     const load = (refusal: string): void => {
       for (let attempt = 1; ; attempt++) {
         if (tried(run, "launchctl", ["bootstrap", domain, file])) return;
@@ -310,17 +386,22 @@ export function serviceFor(
         wait(bootstrapWaitMs);
       }
     };
-    const own = ownership(
-      launchdLabel,
-      file,
-      root,
-      () => {
+    const manager: Manager = {
+      shows: "launchctl print",
+      read(name) {
         try {
-          return launchdJob(run("launchctl", ["print", target]));
+          return launchdJob(run("launchctl", ["print", target(name)]));
         } catch {
           return undefined;
         }
       },
+      unloadCommand: (name) => `launchctl bootout ${target(name)}`,
+    };
+    const own = ownership(
+      label,
+      file,
+      root,
+      manager,
       () => {
         const text = readIfThere(file);
         const first =
@@ -331,19 +412,27 @@ export function serviceFor(
               )?.[1];
         return first === undefined ? undefined : unxml(first);
       },
+      [...new Set([label, launchdLabel])],
     );
-    const stop = (): void => {
-      if (own.loadedOwn() !== undefined)
-        tried(run, "launchctl", ["bootout", target]);
+    const stop = (): boolean => {
+      if (own.loaded().kind !== "own") return false;
+      tried(run, "launchctl", ["bootout", target(label)]);
+      untilGone(
+        () => manager.read(label) === undefined,
+        wait,
+        `launchd still has ${target(label)} loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout ${target(label)}`,
+      );
+      return true;
     };
     return {
-      name: launchdLabel,
+      name: label,
       file,
       check: own.refuseOther,
       installed: own.installed,
       other: own.other,
+      usesFolder: own.usesFolder,
       install(program) {
-        writeWhole(file, launchAgent(program));
+        writeWhole(file, launchAgent(program, label));
         stop();
         load("The service is written but launchd did not load it.");
         return [];
@@ -353,43 +442,54 @@ export function serviceFor(
         load("launchd did not load the service again.");
       },
       remove() {
+        if (own.loaded().kind === "other") return;
         stop();
-        if (own.installed()) rmSync(file, { force: true });
+        if (own.fileOurs()) rmSync(file, { force: true });
       },
-      pid: () => own.loadedOwn()?.pid,
+      pid() {
+        const found = own.loaded();
+        return found.kind === "own" ? found.job.pid : undefined;
+      },
     };
   }
   if (platform === "linux") {
+    const unit = chosen === undefined ? systemdUnit : `${chosen}.service`;
     const config = env["XDG_CONFIG_HOME"];
     const base = config?.startsWith("/") ? config : join(userHome, ".config");
-    const file = join(base, "systemd", "user", systemdUnit);
-    const own = ownership(
-      systemdUnit,
-      file,
-      root,
-      () => {
+    const file = join(base, "systemd", "user", unit);
+    const manager: Manager = {
+      shows: "systemctl show",
+      read(name) {
         try {
           return systemdJob(
             run("systemctl", [
               "--user",
               "show",
               "--property=LoadState,FragmentPath,ExecStart,MainPID",
-              systemdUnit,
+              name,
             ]),
           );
         } catch {
           return undefined;
         }
       },
+      unloadCommand: (name) => `systemctl --user disable --now ${name}`,
+    };
+    const own = ownership(
+      unit,
+      file,
+      root,
+      manager,
       () => {
         const first = /^ExecStart="((?:[^"\\]|\\.)*)"/m.exec(
           readIfThere(file) ?? "",
         )?.[1];
         return first === undefined ? undefined : unquoted(first);
       },
+      [...new Set([unit, systemdUnit])],
     );
     return {
-      name: systemdUnit,
+      name: unit,
       file,
       check() {
         // Missing `systemctl` and a session with no user manager (a
@@ -402,16 +502,17 @@ export function serviceFor(
       },
       installed: own.installed,
       other: own.other,
+      usesFolder: own.usesFolder,
       install(program) {
         const earlier = readIfThere(file);
         writeWhole(file, systemdService(program));
         try {
           run("systemctl", ["--user", "daemon-reload"]);
-          run("systemctl", ["--user", "enable", systemdUnit]);
-          run("systemctl", ["--user", "restart", systemdUnit]);
+          run("systemctl", ["--user", "enable", unit]);
+          run("systemctl", ["--user", "restart", unit]);
         } catch (error) {
           if (earlier === undefined) {
-            tried(run, "systemctl", ["--user", "disable", systemdUnit]);
+            tried(run, "systemctl", ["--user", "disable", unit]);
             rmSync(file, { force: true });
           } else writeWhole(file, earlier);
           tried(run, "systemctl", ["--user", "daemon-reload"]);
@@ -425,26 +526,40 @@ export function serviceFor(
         ];
       },
       stop() {
-        if (own.loadedOwn() !== undefined)
-          tried(run, "systemctl", ["--user", "stop", systemdUnit]);
+        if (own.loaded().kind !== "own") return false;
+        tried(run, "systemctl", ["--user", "stop", unit]);
+        untilGone(
+          () => manager.read(unit)?.pid === undefined,
+          wait,
+          `systemd still runs ${unit} after systemctl --user stop, so nothing more was changed. Run: systemctl --user stop ${unit}`,
+        );
+        return true;
       },
       start() {
-        if (!tried(run, "systemctl", ["--user", "start", systemdUnit]))
+        if (!tried(run, "systemctl", ["--user", "start", unit]))
           throw new ServiceRefused(
-            `systemd did not start the service again. Run: systemctl --user start ${systemdUnit}`,
+            `systemd did not start the service again. Run: systemctl --user start ${unit}`,
           );
       },
       remove() {
-        if (
-          own.loadedOwn() !== undefined ||
-          (own.installed() && own.other() === undefined)
-        )
-          tried(run, "systemctl", ["--user", "disable", "--now", systemdUnit]);
         if (!own.installed()) return;
-        rmSync(file, { force: true });
+        tried(run, "systemctl", ["--user", "disable", "--now", unit]);
+        untilGone(
+          () => manager.read(unit)?.pid === undefined,
+          wait,
+          `systemd still runs ${unit} after systemctl --user disable --now, so nothing more was changed. Run: systemctl --user disable --now ${unit}`,
+        );
+        if (own.fileOurs()) rmSync(file, { force: true });
         tried(run, "systemctl", ["--user", "daemon-reload"]);
+        if (own.loaded().kind === "own")
+          throw new ServiceRefused(
+            `systemd still has ${unit} loaded after its file was removed. Run: systemctl --user daemon-reload`,
+          );
       },
-      pid: () => own.loadedOwn()?.pid,
+      pid() {
+        const found = own.loaded();
+        return found.kind === "own" ? found.job.pid : undefined;
+      },
     };
   }
   return undefined;

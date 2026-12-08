@@ -17,7 +17,13 @@ import { parseLink } from "./link.js";
 import { holder, takeLock, type Lock } from "./lock.js";
 import { CappedLog, hostLog } from "./log.js";
 import { hostApi, redeem } from "./marfa.js";
-import { updateExit, type Program, type Service } from "./service.js";
+import { folderUsers, listProcesses, type ListProcesses } from "./processes.js";
+import {
+  ServiceRefused,
+  updateExit,
+  type Program,
+  type Service,
+} from "./service.js";
 import { Supervisor, type HostStatus } from "./supervisor.js";
 import {
   compareVersions,
@@ -27,6 +33,7 @@ import {
   hostPlatform,
   installedVersion,
   newestRelease,
+  updateLockName,
   updatesOff,
   type ReleaseSource,
   type UpdateOutcome,
@@ -110,6 +117,16 @@ function unmake(root: string, made: string | undefined): void {
   }
 }
 
+function stopFor(service: Service | undefined): boolean {
+  try {
+    return service?.stop() ?? false;
+  } catch (error) {
+    if (error instanceof ServiceRefused)
+      throw new ServiceRefused(`${error.message} The link was not used.`);
+    throw error;
+  }
+}
+
 // Redeeming ends the old key and gives the new one only in its answer, so redeem only once this process holds the folder's lock with the service stopped: a failure before then leaves the link unused.
 export async function install(
   home: Home,
@@ -121,11 +138,8 @@ export async function install(
 ): Promise<void> {
   const { origin, code } = parseLink(link);
   service?.service.check();
-  const running = ownRun(home, service?.service);
-  const stopped =
-    service !== undefined &&
-    (running !== undefined || service.service.installed());
-  if (stopped) service.service.stop();
+  ownRun(home, service?.service);
+  const stopped = stopFor(service?.service);
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
   let lock: Lock | undefined;
   let redeemed: Awaited<ReturnType<typeof redeem>>;
@@ -141,7 +155,7 @@ export async function install(
     unmake(home.root, made);
     if (stopped)
       try {
-        service.service.start();
+        service?.service.start();
       } catch (again) {
         io.err(again instanceof Error ? again.message : String(again));
       }
@@ -536,30 +550,77 @@ export function leftAlone(service: Service | undefined): string | undefined {
     : `Left alone: ${service?.name ?? ""}, ${other}.`;
 }
 
+// Refused before anything changes: a job the service manager shows running from the folder, under any name this host reads, or one whose program it does not show.
+export function refuseHeldFolder(
+  home: Home,
+  service: Service | undefined,
+): void {
+  if (!existsSync(home.root)) return;
+  const held = service?.usesFolder();
+  if (held !== undefined)
+    throw new Refused(
+      `Nothing was removed: ${home.root} ${held.certain ? "is" : "may be"} in use by ${held.what}.`,
+    );
+}
+
+function folderBusy(home: Home, processes: ListProcesses): string | undefined {
+  const updating = holder(join(home.root, updateLockName));
+  if (updating !== undefined) return `an update, process ${String(updating)}`;
+  const running = processes();
+  if (running === undefined)
+    return "a process this command could not see, since it could not list them";
+  const users = folderUsers(home.root, running);
+  if (users.length === 0) return undefined;
+  return users
+    .map((one) => {
+      const args =
+        one.args.length > 300 ? `${one.args.slice(0, 300)}...` : one.args;
+      return `process ${String(one.pid)}, ${args}`;
+    })
+    .join("; ");
+}
+
+export interface UninstallOptions extends FolderWait {
+  processes?: ListProcesses;
+}
+
 export async function uninstall(
   home: Home,
   service: Service | undefined,
-  wait: FolderWait = {},
+  options: UninstallOptions = {},
   userHome = homedir(),
 ): Promise<void> {
   ownRun(home, service);
-  service?.stop();
+  refuseHeldFolder(home, service);
   const command = commandLink(userHome);
-  if (existsSync(home.root)) {
-    const lock = await folderLock(
-      home,
-      wait,
-      "marfa-connector-host uninstall again",
-    );
-    try {
-      service?.remove();
-      if (linkInside(command, home.root)) rmSync(command);
-      rmSync(home.root, { recursive: true, force: true });
-    } finally {
-      lock.release();
-    }
+  if (!existsSync(home.root)) {
+    service?.remove();
+    if (linkInside(command, home.root)) rmSync(command);
     return;
   }
-  service?.remove();
-  if (linkInside(command, home.root)) rmSync(command);
+  const stopped = service?.stop() ?? false;
+  const lock = await folderLock(
+    home,
+    options,
+    "marfa-connector-host uninstall again",
+  );
+  try {
+    const busy = folderBusy(home, options.processes ?? listProcesses);
+    if (busy !== undefined) {
+      let message = `Nothing was removed: ${home.root} is in use by ${busy}.`;
+      if (stopped)
+        try {
+          service?.start();
+          message += " The service was started again.";
+        } catch (again) {
+          message += ` ${again instanceof Error ? again.message : String(again)}`;
+        }
+      throw new Refused(message);
+    }
+    service?.remove();
+    if (linkInside(command, home.root)) rmSync(command);
+    rmSync(home.root, { recursive: true, force: true });
+  } finally {
+    lock.release();
+  }
 }
