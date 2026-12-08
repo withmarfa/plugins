@@ -66,6 +66,8 @@ export interface HeldRelease {
   readonly id: number;
   readonly key: string;
   readonly at: string;
+  // The run count of the last time it was asked for alone, so the ones asked longest ago go first.
+  readonly asked?: number;
 }
 
 export interface KeptReleases {
@@ -234,6 +236,7 @@ async function list(
 interface Confirmed {
   readonly gone: HeldRelease[];
   readonly found: RestRelease[];
+  readonly asked: ReadonlyMap<string, number>;
 }
 
 // A release missing from a listing is asked for alone before it is archived: a deletion while the pages are read shifts a release onto a page already read.
@@ -245,7 +248,14 @@ async function confirm(
   const [owner = "", repo = ""] = where.name.split("/");
   const gone: HeldRelease[] = [];
   const found: RestRelease[] = [];
-  for (const one of missing.slice(0, maxConfirms)) {
+  const asked = new Map<string, number>();
+  const round = Math.max(0, ...missing.map((one) => one.asked ?? 0)) + 1;
+  // Array.sort is stable, so releases never asked keep their held order.
+  const next = [...missing]
+    .sort((a, b) => (a.asked ?? 0) - (b.asked ?? 0))
+    .slice(0, maxConfirms);
+  for (const one of next) {
+    asked.set(one.key, round);
     try {
       const answer = await octokit.request(
         "GET /repos/{owner}/{repo}/releases/{release_id}",
@@ -260,7 +270,7 @@ async function confirm(
       else if (code === undefined || rateLimited(error)) throw error;
     }
   }
-  return { gone, found };
+  return { gone, found, asked };
 }
 
 export function releasesRefusal(error: unknown): string | undefined {
@@ -281,7 +291,7 @@ export function markerOf(context: Pick<Context, "written">, where: Where) {
   return `${[...context.written(releaseType)].sort().join(",")}|${where.private ? "private" : "public"}`;
 }
 
-const unconfirmed: Confirmed = { gone: [], found: [] };
+const unconfirmed: Confirmed = { gone: [], found: [], asked: new Map() };
 
 // A scheduled read of one repository's releases: pages not changed since the last run cost one conditional request each.
 export async function syncReleases(
@@ -305,7 +315,7 @@ export async function syncReleases(
   );
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));
-  const { gone, found } = listing.whole
+  const { gone, found, asked } = listing.whole
     ? await confirm(
         octokit,
         where,
@@ -322,6 +332,10 @@ export async function syncReleases(
     releaseType,
     gone.map((one) => one.key),
   );
+  for (const [key, round] of asked) {
+    const one = held.get(key);
+    if (one !== undefined) held.set(key, { ...one, asked: round });
+  }
   for (const one of gone) held.delete(one.key);
   return {
     releases: {
@@ -355,7 +369,7 @@ export async function readNamedReleases(
   );
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));
-  const { gone, found } = listing.whole
+  const { gone, found, asked } = listing.whole
     ? await confirm(
         octokit,
         where,
@@ -374,6 +388,10 @@ export async function readNamedReleases(
     releaseType,
     gone.map((one) => one.key),
   );
+  for (const [key, round] of asked) {
+    const one = held.get(key);
+    if (one !== undefined) held.set(key, { ...one, asked: round });
+  }
   for (const one of gone) held.delete(one.key);
   return { ...kept, held: [...held.values()] };
 }

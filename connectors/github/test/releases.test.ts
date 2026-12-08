@@ -460,7 +460,8 @@ describe("releases", () => {
     expect(stateOf(release.node)).toBe("active");
     expect(releaseRows()[0]?.properties["title"]).toBe("Still here");
     expect(asksFor(`/releases/${String(release.id)}`)).toBe(true);
-    github.releaseAnswers.set(release.id, 502);
+    // 422 is one the retry plugin does not retry, so the answer is immediate.
+    github.releaseAnswers.set(release.id, 422);
     await once();
     expect(stateOf(release.node)).toBe("active");
     github.releaseAnswers.clear();
@@ -668,6 +669,40 @@ describe("releases", () => {
     ).toHaveLength(25);
     await once();
     expect(confirms()).toBe(30);
+    expect(releaseRows().every((one) => one.state === "archived")).toBe(true);
+  });
+
+  it("asks the missing releases it asked least recently first, so ones that keep erroring starve none", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const made = Array.from({ length: 30 }, () => github.addRelease(repo));
+    await once();
+    for (const one of made) {
+      one.hiddenFromListing = true;
+      github.releaseAnswers.set(one.id, 422);
+    }
+    const confirmed = () =>
+      new Set(
+        github.asked
+          .filter((one) => /\/releases\/\d+$/.test(one.path))
+          .map((one) => one.path),
+      );
+    await once();
+    expect(releaseRows().every((one) => one.state === "active")).toBe(true);
+    const asked = confirmed();
+    expect(asked.size).toBe(25);
+    github.releaseAnswers.clear();
+    for (const one of made) one.deleted = true;
+    await once();
+    const starved = made.filter(
+      (one) => !asked.has(`/repos/someone/tracker/releases/${String(one.id)}`),
+    );
+    expect(starved).toHaveLength(5);
+    for (const one of starved) expect(stateOf(one.node)).toBe("archived");
+    expect(
+      releaseRows().filter((one) => one.state === "archived"),
+    ).toHaveLength(25);
+    await once();
     expect(releaseRows().every((one) => one.state === "archived")).toBe(true);
   });
 
