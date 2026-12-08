@@ -20,12 +20,15 @@ import { hostApi, redeem } from "./marfa.js";
 import { updateExit, type Program, type Service } from "./service.js";
 import { Supervisor, type HostStatus } from "./supervisor.js";
 import {
+  compareVersions,
   currentPointsElsewhere,
   dailyUpdate,
   dayMs,
   hostPlatform,
   installedVersion,
+  newestRelease,
   updatesOff,
+  type ReleaseSource,
   type UpdateOutcome,
 } from "./update.js";
 
@@ -355,37 +358,129 @@ function connectorLines(status: HostStatus): string[] {
   ]);
 }
 
-export function status(home: Home, io: Io, service: Service | undefined): void {
+// Apps read this: a field is added, never renamed or dropped.
+export interface StatusReport {
+  linked: boolean;
+  name: string | null;
+  id: string | null;
+  origin: string | null;
+  release: string | null;
+  files: string;
+  daily_updates: boolean;
+  service: { installed: boolean; file: string | null } | null;
+  running: boolean;
+  pid: number | null;
+  polled_at: string | null;
+  poll_error: string | null;
+}
+
+function readState(
+  home: Home,
+  service: Service | undefined,
+  moduleUrl: string,
+): { report: StatusReport; current: HostStatus | undefined } {
   const host = readHost(home);
-  if (host === undefined) {
+  const pid = holder(home.lock);
+  const text = readIfThere(home.status);
+  // `run` leaves `status.json` behind when it is killed, and holds the lock before it first writes one.
+  const current =
+    pid === undefined || text === undefined
+      ? undefined
+      : (JSON.parse(text) as HostStatus);
+  const installed = service !== undefined && existsSync(service.file);
+  return {
+    current,
+    report: {
+      linked: host !== undefined,
+      name: host?.name ?? null,
+      id: host?.id ?? null,
+      origin: host?.origin ?? null,
+      release: installedVersion(home.root, moduleUrl) ?? null,
+      files: home.root,
+      daily_updates: !updatesOff(home.root),
+      service:
+        service === undefined
+          ? null
+          : { installed, file: installed ? service.file : null },
+      running: current !== undefined,
+      pid: current === undefined ? null : (pid ?? null),
+      polled_at: current?.polledAt ?? null,
+      poll_error: current?.pollError ?? null,
+    },
+  };
+}
+
+export function statusJson(
+  home: Home,
+  io: Io,
+  service: Service | undefined,
+  moduleUrl: string = import.meta.url,
+): void {
+  io.out(JSON.stringify(readState(home, service, moduleUrl).report));
+}
+
+export function status(
+  home: Home,
+  io: Io,
+  service: Service | undefined,
+  moduleUrl: string = import.meta.url,
+): void {
+  const { report, current } = readState(home, service, moduleUrl);
+  if (!report.linked) {
     io.out(
       `This host is not linked. Run: marfa-connector-host install '<link>'`,
     );
     return;
   }
-  io.out(`Host "${host.name}" (${host.id}) for ${host.origin}`);
-  io.out(`Files: ${home.root}`);
-  const release = installedVersion(home.root, import.meta.url);
-  if (release !== undefined) io.out(`Release: ${release}`);
-  io.out(`Daily update check: ${updatesOff(home.root) ? "off" : "on"}`);
-  if (service !== undefined)
-    io.out(
-      `Service: ${existsSync(service.file) ? service.file : "not installed"}`,
-    );
-  const pid = holder(home.lock);
-  const text = readIfThere(home.status);
-  if (pid === undefined || text === undefined) {
+  io.out(
+    `Host "${String(report.name)}" (${String(report.id)}) for ${String(report.origin)}`,
+  );
+  io.out(`Files: ${report.files}`);
+  if (report.release !== null) io.out(`Release: ${report.release}`);
+  io.out(`Daily update check: ${report.daily_updates ? "on" : "off"}`);
+  if (report.service !== null)
+    io.out(`Service: ${report.service.file ?? "not installed"}`);
+  if (current === undefined) {
     io.out("Not running.");
     return;
   }
-  const current = JSON.parse(text) as HostStatus;
-  io.out(`Running as process ${String(pid)}.`);
+  io.out(`Running as process ${String(report.pid)}.`);
   io.out(
-    current.pollError !== undefined
-      ? `Could not reach Marfa: ${current.pollError}`
-      : `Last asked Marfa at ${current.polledAt ?? "not yet"}.`,
+    report.poll_error !== null
+      ? `Could not reach Marfa: ${report.poll_error}`
+      : `Last asked Marfa at ${report.polled_at ?? "not yet"}.`,
   );
   for (const line of connectorLines(current)) io.out(line);
+}
+
+export interface UpdateCheckOptions extends ReleaseSource {
+  json: boolean;
+  moduleUrl?: string;
+}
+
+export async function updateCheck(
+  home: Home,
+  io: Io,
+  options: UpdateCheckOptions,
+): Promise<void> {
+  const release = installedVersion(
+    home.root,
+    options.moduleUrl ?? import.meta.url,
+  );
+  const { version: newest } = await newestRelease(options);
+  const available =
+    release !== undefined && compareVersions(newest, release) > 0;
+  if (options.json) {
+    io.out(JSON.stringify({ release: release ?? null, newest, available }));
+    return;
+  }
+  io.out(
+    release === undefined
+      ? `The newest release is ${newest}. This copy is not a release installed in ${home.root}, so it cannot update itself.`
+      : available
+        ? `Release ${newest} is available, and this host is ${release}. Run \`marfa-connector-host update\` to install it.`
+        : `This host is already the newest release, ${release}.`,
+  );
 }
 
 export function logs(home: Home, plugin: string | undefined, io: Io): void {

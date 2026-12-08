@@ -9,8 +9,10 @@ import {
   run,
   setUpdates,
   status,
+  statusJson,
   uninstall,
   uninstallPlan,
+  updateCheck,
   type Io,
 } from "./commands.js";
 import { Home, homeFolder, safePluginName } from "./home.js";
@@ -31,10 +33,13 @@ Usage:
   marfa-connector-host install '<link>' [--no-service]
                                    Link this machine with the one-time link from
                                    \`marfa hosts add <name>\`, and start the service.
-  marfa-connector-host status      The host, and each connector it runs.
+  marfa-connector-host status [--json]
+                                   The host, and each connector it runs.
   marfa-connector-host logs [<plugin>]
                                    The host's log, or one connector's.
   marfa-connector-host update      Install a newer release beside this one.
+  marfa-connector-host update --check [--json]
+                                   Say whether there is one, and change nothing.
   marfa-connector-host updates on|off
                                    Turn the daily update check on or off.
   marfa-connector-host uninstall [--yes]
@@ -123,7 +128,24 @@ async function main(args: string[]): Promise<number> {
       return 0;
     }
     case "update": {
-      if (!known([], 0)) return 2;
+      if (!known(["--check", "--json"], 0)) return 2;
+      const json = flags.includes("--json");
+      if (flags.includes("--check")) {
+        try {
+          await updateCheck(home, io, { json });
+          return 0;
+        } catch (error) {
+          if (error instanceof UpdateRefused) {
+            io.err(error.message);
+            return 1;
+          }
+          throw error;
+        }
+      }
+      if (json) {
+        io.err(usage);
+        return 2;
+      }
       const version = installedVersion(home.root, import.meta.url);
       if (version === undefined) {
         io.err(
@@ -215,10 +237,12 @@ async function main(args: string[]): Promise<number> {
       process.stdout.write("", () => process.exit(code));
       return code;
     }
-    case "status":
-      if (!known([], 0)) return 2;
-      status(home, io, serviceHere());
+    case "status": {
+      if (!known(["--json"], 0)) return 2;
+      const print = flags.includes("--json") ? statusJson : status;
+      print(home, io, serviceHere());
       return 0;
+    }
     case "logs": {
       if (!known([], 1)) return 2;
       const plugin = operands[0];

@@ -416,6 +416,40 @@ export interface UpdateRequest {
   lockWaitMs?: number;
 }
 
+export type ReleaseSource = Pick<
+  UpdateRequest,
+  "repository" | "origin" | "fetch" | "signal" | "deadlines"
+>;
+
+export async function newestRelease(source: ReleaseSource): Promise<{
+  version: string;
+  downloads: string;
+}> {
+  const repo = source.repository ?? pluginsRepository();
+  if (repo === undefined)
+    throw refuse("This copy was not built by a release, so it cannot update.");
+  const releases = `${source.origin ?? "https://github.com"}/${repo}/releases`;
+  const limits = { ...deadlines, ...source.deadlines };
+  const latest = await fetchWithin(
+    `${releases}/latest`,
+    source.fetch ?? fetch,
+    source.signal ?? new AbortController().signal,
+    limits.firstByteMs,
+    limits.totalMs,
+  );
+  let version: string;
+  try {
+    const named = /\/releases\/tag\/v(\d+\.\d+\.\d+)\/?$/.exec(
+      new URL(latest.url).pathname,
+    )?.[1];
+    if (named === undefined) throw new Error("no version");
+    version = named;
+  } catch {
+    throw refuse(`The latest release did not name a version (${latest.url}).`);
+  }
+  return { version, downloads: `${releases}/download/v${version}` };
+}
+
 export async function updateRelease(
   request: UpdateRequest,
 ): Promise<UpdateOutcome> {
@@ -424,33 +458,12 @@ export async function updateRelease(
       `This system (${request.platform}) has no connector host build.`,
     );
   }
-  const repo = request.repository ?? pluginsRepository();
-  if (repo === undefined)
-    throw refuse("This copy was not built by a release, so it cannot update.");
-  const origin = request.origin ?? "https://github.com";
+  const { version: newest, downloads: base } = await newestRelease(request);
   const get = request.fetch ?? fetch;
   const signal = request.signal ?? new AbortController().signal;
   const limits = { ...deadlines, ...request.deadlines };
-  const latest = await fetchWithin(
-    `${origin}/${repo}/releases/latest`,
-    get,
-    signal,
-    limits.firstByteMs,
-    limits.totalMs,
-  );
-  let newest: string;
-  try {
-    const named = /\/releases\/tag\/v(\d+\.\d+\.\d+)\/?$/.exec(
-      new URL(latest.url).pathname,
-    )?.[1];
-    if (named === undefined) throw new Error("no version");
-    newest = named;
-  } catch {
-    throw refuse(`The latest release did not name a version (${latest.url}).`);
-  }
   if (compareVersions(newest, request.version) <= 0) return { kind: "stay" };
   const name = hostArchiveName(newest, request.platform);
-  const base = `${origin}/${repo}/releases/download/v${newest}`;
   const archive = await fetchWithin(
     `${base}/${name}`,
     get,
