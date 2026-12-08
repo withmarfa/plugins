@@ -69,13 +69,28 @@ function furthest(...cursors: (string | undefined)[]): string | undefined {
   return best;
 }
 
+function above(position: string, bound: string): boolean {
+  return BigInt(position) > BigInt(bound);
+}
+
+function order(a: string, b: string): number {
+  return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
+}
+
+// One frame of a group's read, with the log position it was read at: its own
+// id, or the last id before it.
+interface Read {
+  readonly at: string;
+  readonly id: string | undefined;
+  readonly event: string;
+  readonly data: string;
+}
+
 interface Part {
-  readonly rows: Map<string, Seen>;
-  readonly connected: Map<string, string>;
-  readonly updated: Updated[];
-  readonly tagged: Map<string, string>;
-  readonly last: string | undefined;
-  readonly live: string | undefined;
+  readonly frames: Read[];
+  // Where this group's read is whole to: every frame of its types up to here
+  // is in `frames`.
+  readonly reached: string;
   readonly resync: boolean;
   readonly incomplete: string | undefined;
 }
@@ -115,36 +130,42 @@ export class Watch {
     let resync = this.cursor === undefined;
     let incomplete: string | undefined;
     let cursor: string | undefined;
-    let allLive = true;
 
     // With no cursor kept, the rows are compared whole: a replay from the
     // log's start would carry again what it still holds, purges included.
     if (!resync) {
-      // Edge events come whatever the filter says, so one group reads them.
-      const groups = this.groups();
-      for (const [at, types] of groups.entries()) {
-        const part = await this.stream(types, at === 0);
-        for (const [id, seen] of part.rows) {
-          rows.delete(id);
-          rows.set(id, seen);
+      // The first group's read sets the bound every later group reads to, so
+      // the next read starts where all of them are whole and none repeats.
+      // Edge events come whatever the filter says, so only the first asks.
+      const [first = [], ...rest] = this.groups();
+      const parts = [await this.stream(first, this.connections.size > 0)];
+      const bound = parts[0]?.reached;
+      if (bound !== undefined && parts[0]?.resync === false)
+        for (const types of rest) {
+          const part = await this.stream(types, false, bound);
+          parts.push(part);
+          if (part.resync) break;
         }
-        for (const [id, when] of part.connected) {
-          if (!connected.has(id)) connected.set(id, when);
-        }
-        updated.push(...part.updated);
-        for (const [id, type] of part.tagged) tagged.set(id, type);
+      for (const part of parts) {
         if (part.resync) resync = true;
         incomplete ??= part.incomplete;
-        if (part.live === undefined) allLive = false;
-        const reached = furthest(part.live, part.last, this.cursor);
-        // A group read earlier may be behind the others, so the next read
-        // starts from the least advanced, and repeats what it already saw.
-        if (
-          reached !== undefined &&
-          (cursor === undefined || BigInt(reached) < BigInt(cursor))
-        )
-          cursor = reached;
+        if (cursor === undefined || above(cursor, part.reached))
+          cursor = part.reached;
       }
+      // A type in two groups' subtrees shows its frames in both.
+      const seen = new Set<string>();
+      const merged: Read[] = [];
+      for (const frame of parts.flatMap((part) => part.frames)) {
+        if (cursor === undefined || above(frame.at, cursor)) continue;
+        if (frame.id !== undefined) {
+          if (seen.has(frame.id)) continue;
+          seen.add(frame.id);
+        }
+        merged.push(frame);
+      }
+      merged.sort((a, b) => order(a.at, b.at));
+      for (const frame of merged)
+        this.take(frame, { rows, connected, updated, tagged });
     }
 
     if (resync) {
@@ -174,8 +195,8 @@ export class Watch {
             : undefined),
       };
     }
-    // The furthest of the marker's position, the last frame read and
-    // where the read began, so a reset log's marker repeats nothing.
+    // Never behind where the read began, so a reset log's marker repeats
+    // nothing.
     return {
       rows,
       connected,
@@ -183,9 +204,7 @@ export class Watch {
       tagged,
       cursor: furthest(cursor, this.cursor),
       resync: false,
-      incomplete:
-        incomplete ??
-        (allLive ? undefined : "the watch completion marker was not received"),
+      incomplete,
     };
   }
 
@@ -197,17 +216,17 @@ export class Watch {
     return groups;
   }
 
+  // Reads one group from the cursor to the marker, or, given a bound, to the
+  // first frame past it.
   private async stream(
     types: readonly string[],
-    first: boolean,
+    edges: boolean,
+    bound?: string,
   ): Promise<Part> {
-    const edges = first && this.connections.size > 0;
-    const rows = new Map<string, Seen>();
-    const connected = new Map<string, string>();
-    const updated: Updated[] = [];
-    const tagged = new Map<string, string>();
-    let last: string | undefined;
+    const taken: Read[] = [];
+    let last = this.cursor ?? "0";
     let live: string | undefined;
+    let passed = false;
     let resync = false;
     let incomplete: string | undefined;
     // Ended by this read once it has what it came for, so the request and
@@ -235,54 +254,18 @@ export class Watch {
           incomplete = `the server ended the stream: ${typeof reason === "string" ? reason : "stream_incomplete"}`;
           break;
         }
-        if (frame.id !== undefined) last = frame.id;
-        if (edgeEvents.has(frame.event)) {
-          const data = parse(frame.data);
-          const edge = data["edge"] as Edge | undefined;
-          const end =
-            edge === undefined
-              ? undefined
-              : this.connections.get(edge.edge_type);
-          if (
-            edge === undefined ||
-            end === undefined ||
-            data["purged_with"] !== undefined
-          )
-            continue;
-          const [row, other] =
-            end === "to"
-              ? [edge.to_id, edge.from_id]
-              : [edge.from_id, edge.to_id];
-          if (!connected.has(row)) connected.set(row, edge.updated_at);
-          if (frame.event === "edge.updated") {
-            updated.push({
-              edgeType: edge.edge_type,
-              row,
-              other,
-              at: edge.updated_at,
-            });
+        if (frame.id !== undefined) {
+          if (bound !== undefined && above(frame.id, bound)) {
+            passed = true;
+            break;
           }
-          continue;
+          last = frame.id;
         }
-        if (frame.event === "metadata.changed") {
-          const read = parse(frame.data)["item"] as Item | undefined;
-          const item = read === undefined ? undefined : this.marfa.seen(read);
-          if (item !== undefined && this.types.has(item.type))
-            tagged.set(item.id, item.type);
-          continue;
-        }
-        if (!itemEvents.has(frame.event)) continue;
-        const read = parse(frame.data)["item"] as Item | undefined;
-        const item = read === undefined ? undefined : this.marfa.seen(read);
-        // The filter admits each type's subtree; a row of a subtype is not
-        // this connector's.
-        if (item === undefined || !this.types.has(item.type)) continue;
-        const seen = rows.get(item.id) ?? { frames: [], purged: false };
-        seen.frames.push({ item, event: frame.event });
-        rows.delete(item.id);
-        rows.set(item.id, {
-          frames: seen.frames,
-          purged: frame.event === "item.purged",
+        taken.push({
+          at: last,
+          id: frame.id,
+          event: frame.event,
+          data: frame.data,
         });
       }
     } catch (error) {
@@ -293,7 +276,71 @@ export class Watch {
     } finally {
       closing.abort();
     }
-    return { rows, connected, updated, tagged, last, live, resync, incomplete };
+    const whole = live !== undefined || passed;
+    if (!whole && !resync)
+      incomplete ??= "the watch completion marker was not received";
+    let reached = last;
+    if (bound === undefined) reached = furthest(live, last) ?? last;
+    else if (passed || (live !== undefined && !above(bound, live)))
+      reached = bound;
+    else if (live !== undefined) reached = live;
+    return { frames: taken, reached, resync, incomplete };
+  }
+
+  private take(
+    frame: Read,
+    into: {
+      rows: Map<string, Seen>;
+      connected: Map<string, string>;
+      updated: Updated[];
+      tagged: Map<string, string>;
+    },
+  ): void {
+    const { rows, connected, updated, tagged } = into;
+    if (edgeEvents.has(frame.event)) {
+      const data = parse(frame.data);
+      const edge = data["edge"] as Edge | undefined;
+      const end =
+        edge === undefined ? undefined : this.connections.get(edge.edge_type);
+      if (
+        edge === undefined ||
+        end === undefined ||
+        data["purged_with"] !== undefined
+      )
+        return;
+      const [row, other] =
+        end === "to" ? [edge.to_id, edge.from_id] : [edge.from_id, edge.to_id];
+      if (!connected.has(row)) connected.set(row, edge.updated_at);
+      if (frame.event === "edge.updated") {
+        updated.push({
+          edgeType: edge.edge_type,
+          row,
+          other,
+          at: edge.updated_at,
+        });
+      }
+      return;
+    }
+    if (frame.event === "metadata.changed") {
+      const read = parse(frame.data)["item"] as Item | undefined;
+      const item = read === undefined ? undefined : this.marfa.seen(read);
+      if (item !== undefined && this.types.has(item.type))
+        tagged.set(item.id, item.type);
+      return;
+    }
+    if (!itemEvents.has(frame.event)) return;
+    const read = parse(frame.data)["item"] as Item | undefined;
+    const item = read === undefined ? undefined : this.marfa.seen(read);
+    // The filter admits each type's subtree; a row of a subtype is not
+    // this connector's.
+    if (item === undefined || !this.types.has(item.type)) return;
+    const seen = rows.get(item.id) ?? { frames: [], purged: false };
+    seen.frames.push({ item, event: frame.event });
+    rows.delete(item.id);
+    rows.set(item.id, {
+      frames: seen.frames,
+      purged: frame.event === "item.purged",
+    });
   }
 
   private async head(): Promise<string | undefined> {
