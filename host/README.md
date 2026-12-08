@@ -58,8 +58,9 @@ While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
 `run` they stop themselves. Either one waits for that `run` to stop before it
 uses the link or removes anything. If it doesn't stop within 75 seconds,
-nothing changes: the link stays unused, `install` starts the service again,
-and the message says what to run once the `run` has stopped.
+nothing changes: the link stays unused, `install` starts the service again
+if it was running, and the message says what to run once the `run` has
+stopped.
 
 ## Updates
 
@@ -134,12 +135,18 @@ names what uses it:
 
 - A loaded service, under the host's name, runs a program from the folder, or
   doesn't show its program.
-- An update is putting a release in place.
+- An update is unpacking a release into the folder or putting one in place.
 - Another process names the folder on its command line, such as a connector
   that runs from it or a command that reads one of its files.
 
-If uninstall stopped the host's own service before it found the folder in use,
-it starts the service again.
+Uninstall holds the update lock until the folder is gone, so no update puts a
+release in place while it deletes. If it stopped the host's own service before
+it found the folder in use, it starts the service again only when the service
+was running. A service you had stopped stays stopped; on macOS it's left
+unloaded, and launchd loads it again when you next log in.
+
+If the folder can't be deleted completely, uninstall says what it removed,
+what is left in the folder, and the command that finishes the job.
 
 After you uninstall, remove the host from your Marfa with
 `marfa hosts remove <host>` so its connectors can run elsewhere.

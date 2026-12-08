@@ -210,6 +210,22 @@ function recover(dir: string): void {
   }
 }
 
+// A stager unpacks into its folder before it takes `update.lock`.
+export function liveStages(root: string): { path: string; pid: number }[] {
+  const dir = join(root, "versions");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+  return names.flatMap((name) => {
+    const pid = Number(stageName.exec(name)?.[1]);
+    return pid > 0 && alive(pid) ? [{ path: join(dir, name), pid }] : [];
+  });
+}
+
 function pruneVersions(root: string, keep: (string | undefined)[]): void {
   const dir = join(root, "versions");
   const names = readdirSync(dir).filter((name) => semver.test(name));
@@ -487,7 +503,13 @@ export async function updateRelease(
     throw refuse(`The checksum of ${name} does not match.`);
   }
   const dir = join(request.root, "versions");
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Not recursive: an uninstall may have just removed the host's folder.
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST")
+      throw refuse(`Could not stage the release in ${dir}: ${said(error)}.`);
+  }
   const scratch = await mkdtemp(join(tmpdir(), "host-update-"));
   const stage = await mkdtemp(join(dir, `.stage-${String(process.pid)}-`));
   try {

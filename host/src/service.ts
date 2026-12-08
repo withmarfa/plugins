@@ -129,7 +129,7 @@ function pause(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function shellQuoted(value: string): string {
+export function shellQuoted(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
@@ -156,7 +156,7 @@ export interface Service {
   installed(): boolean;
   other(): string | undefined;
   usesFolder(): { what: string; certain: boolean } | undefined;
-  // Whether it stopped this host's own job, which `start` starts again.
+  // Unloads this host's own job; true only when it had a process, which `start` starts again.
   stop(): boolean;
   start(): void;
   remove(): void;
@@ -415,14 +415,15 @@ export function serviceFor(
       [...new Set([label, launchdLabel])],
     );
     const stop = (): boolean => {
-      if (own.loaded().kind !== "own") return false;
+      const found = own.loaded();
+      if (found.kind !== "own") return false;
       tried(run, "launchctl", ["bootout", target(label)]);
       untilGone(
         () => manager.read(label) === undefined,
         wait,
         `launchd still has ${target(label)} loaded after launchctl bootout, so nothing more was changed. Run: launchctl bootout ${target(label)}`,
       );
-      return true;
+      return found.job.pid !== undefined;
     };
     return {
       name: label,
@@ -526,14 +527,15 @@ export function serviceFor(
         ];
       },
       stop() {
-        if (own.loaded().kind !== "own") return false;
+        const found = own.loaded();
+        if (found.kind !== "own") return false;
         tried(run, "systemctl", ["--user", "stop", unit]);
         untilGone(
           () => manager.read(unit)?.pid === undefined,
           wait,
           `systemd still runs ${unit} after systemctl --user stop, so nothing more was changed. Run: systemctl --user stop ${unit}`,
         );
-        return true;
+        return found.job.pid !== undefined;
       },
       start() {
         if (!tried(run, "systemctl", ["--user", "start", unit]))

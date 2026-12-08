@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -10,11 +11,11 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   commandLink,
@@ -40,6 +41,7 @@ import {
   launchAgent,
   ServiceRefused,
   serviceFor,
+  systemdService,
   type Service,
 } from "../src/service.js";
 import { folderUsers } from "../src/processes.js";
@@ -1009,6 +1011,201 @@ describe("the connector host's status, logs and uninstall", () => {
       // The witness: with nothing else running from the folder, it goes.
       await uninstall(home, service, { processes: () => [] });
       expect(existsSync(home.root)).toBe(false);
+    },
+  );
+
+  // This host's own job, loaded from its own file with no process: the person stopped it.
+  function stoppedOwnJob(
+    home: Home,
+    platform: "darwin" | "linux",
+  ): { service: Service; fake: FakeManagers; reload: () => void } {
+    const userHome = scratch();
+    const fake = fakeManagers(scratch());
+    const program = { args: [hostProgram(home.root)], home: home.root };
+    const file =
+      platform === "darwin"
+        ? join(
+            userHome,
+            "Library",
+            "LaunchAgents",
+            "so.marfa.connector-host.plist",
+          )
+        : join(
+            userHome,
+            ".config",
+            "systemd",
+            "user",
+            "marfa-connector-host.service",
+          );
+    const name =
+      platform === "darwin"
+        ? "so.marfa.connector-host"
+        : "marfa-connector-host.service";
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      platform === "darwin" ? launchAgent(program) : systemdService(program),
+    );
+    const reload = (): void => {
+      fake.unit(name, file);
+      fake.load(name, {
+        path: platform === "darwin" ? realpathSync(file) : file,
+        program: hostProgram(home.root),
+      });
+      fake.clearActed();
+    };
+    reload();
+    const service = serviceFor(
+      platform,
+      {},
+      userHome,
+      501,
+      home.root,
+      fake.run,
+      () => undefined,
+    );
+    if (service === undefined) throw new Error(`no service on ${platform}`);
+    return { service, fake, reload };
+  }
+
+  const started = (fake: FakeManagers): string[] =>
+    fake.acted().filter((one) => / (bootstrap|start|restart) /.test(one));
+
+  it.each(["darwin", "linux"] as const)(
+    "starts no service the person stopped when uninstall is refused or install fails, on %s",
+    async (platform) => {
+      const home = await linked();
+      const { service, fake, reload } = stoppedOwnJob(home, platform);
+      const args = `/usr/bin/node ${home.root}/connectors/rss/code.mjs`;
+      await expect(
+        uninstall(home, service, {
+          processes: () => [{ pid: 7, ppid: 1, args }],
+        }),
+      ).rejects.toThrow(
+        new Refused(
+          `Nothing was removed: ${home.root} is in use by process 7, ${args}.`,
+        ),
+      );
+      expect(started(fake)).toEqual([]);
+      expect(
+        Object.values(fake.jobs()).filter((job) => job.pid !== undefined),
+      ).toEqual([]);
+      expect(existsSync(home.hostKey)).toBe(true);
+
+      reload();
+      await expect(
+        install(
+          home,
+          "https://marfa.example.com/connect#two",
+          printed(),
+          {
+            service,
+            program: { args: [hostProgram(home.root)], home: home.root },
+          },
+          () =>
+            Promise.resolve(
+              marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
+            ),
+        ),
+      ).rejects.toThrow(RedeemRefused);
+      expect(started(fake)).toEqual([]);
+      expect(
+        Object.values(fake.jobs()).filter((job) => job.pid !== undefined),
+      ).toEqual([]);
+
+      // The witness: a job that was running is started again.
+      reload();
+      fake.load(
+        platform === "darwin"
+          ? "so.marfa.connector-host"
+          : "marfa-connector-host.service",
+        {
+          path:
+            platform === "darwin" ? realpathSync(service.file) : service.file,
+          program: hostProgram(home.root),
+          pid: 4545,
+        },
+      );
+      fake.clearActed();
+      await expect(
+        uninstall(home, service, {
+          processes: () => [{ pid: 7, ppid: 1, args }],
+        }),
+      ).rejects.toThrow("The service was started again.");
+      expect(started(fake)).toHaveLength(1);
+    },
+  );
+
+  it("holds the update lock until the folder is gone", async () => {
+    const home = await linked();
+    let update: ReturnType<typeof takeLock> | undefined;
+    await uninstall(home, undefined, {
+      processes: () => {
+        update = takeLock(join(home.root, updateLockName));
+        return [];
+      },
+    });
+    expect(update).toEqual({ holder: process.pid });
+    expect(existsSync(home.root)).toBe(false);
+  });
+
+  it("keeps the folder while a live process stages a release in it, and not for a stage whose process is gone", async () => {
+    const home = await linked();
+    const versions = join(home.root, "versions");
+    const live = join(versions, `.stage-${String(process.pid)}-a1b2c3`);
+    mkdirSync(live, { recursive: true });
+    await expect(
+      uninstall(home, undefined, { processes: () => [] }),
+    ).rejects.toThrow(
+      new Refused(
+        `Nothing was removed: ${home.root} is in use by an update, process ${String(process.pid)}, staging a release in ${live}.`,
+      ),
+    );
+    expect(existsSync(home.hostKey)).toBe(true);
+    rmSync(live, { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    mkdirSync(join(versions, `.stage-${String(gone)}-a1b2c3`));
+    await uninstall(home, undefined, { processes: () => [] });
+    expect(existsSync(home.root)).toBe(false);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says what is left, and claims nothing more, when the folder cannot be deleted",
+    async () => {
+      const home = await linked();
+      const userHome = scratch();
+      mkdirSync(join(userHome, ".local", "bin"), { recursive: true });
+      const link = commandLink(userHome);
+      symlinkSync(join(home.root, "bin", "marfa-connector-host"), link);
+      const held = join(home.root, "connectors", "rss");
+      writeSecret(join(held, "key"), "marfa_k1_rss");
+      chmodSync(held, 0o500);
+      try {
+        const error = await uninstall(
+          home,
+          undefined,
+          { processes: () => [] },
+          userHome,
+        ).then(
+          () => undefined,
+          (thrown: unknown) => thrown,
+        );
+        expect(error).toBeInstanceOf(Refused);
+        const message = (error as Error).message;
+        expect(message).toContain(
+          `The uninstall stopped part way. Removed: the command, ${link}. ${home.root} could not be deleted (`,
+        );
+        expect(message).toMatch(
+          /\), and still holds: (\S+, )*connectors(, \S+)*\. /,
+        );
+        expect(
+          message.endsWith(` Once nothing uses it, run: rm -rf '${home.root}'`),
+        ).toBe(true);
+        expect(() => readlinkSync(link)).toThrow();
+        expect(readFileSync(join(held, "key"), "utf8")).toBe("marfa_k1_rss");
+      } finally {
+        chmodSync(held, 0o700);
+      }
     },
   );
 

@@ -291,6 +291,56 @@ describe("updating the connector host", () => {
     }
   });
 
+  it("never makes the host's folder again once uninstall has removed it", async () => {
+    const platform = "darwin-arm64";
+    const newest = "0.0.4";
+    const packed = archiveFor(newest, platform);
+    const server = await listen();
+    try {
+      const prefix = `/${repo}`;
+      server.routes.set(`${prefix}/releases/latest`, {
+        status: 302,
+        location: `${prefix}/releases/tag/v${newest}`,
+      });
+      server.routes.set(`${prefix}/releases/tag/v${newest}`, {
+        status: 200,
+        body: Buffer.from("release"),
+      });
+      server.routes.set(
+        `${prefix}/releases/download/v${newest}/${packed.name}`,
+        { status: 200, body: packed.bytes },
+      );
+      server.routes.set(
+        `${prefix}/releases/download/v${newest}/checksums.txt`,
+        { status: 200, body: packed.checksums },
+      );
+      const root = join(scratch(), "Connector Host");
+      await expect(
+        updateRelease({
+          root,
+          version: "0.0.1",
+          platform,
+          repository: repo,
+          origin: server.origin,
+        }),
+      ).rejects.toThrow(/Nothing was changed\.$/);
+      expect(existsSync(root)).toBe(false);
+      // The witness: with the folder there, the same update installs.
+      mkdirSync(root);
+      await expect(
+        updateRelease({
+          root,
+          version: "0.0.1",
+          platform,
+          repository: repo,
+          origin: server.origin,
+        }),
+      ).resolves.toEqual({ kind: "updated", version: newest });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("leaves current where it is when the archive cannot be downloaded", async () => {
     const platform = "linux-arm64";
     const newest = "0.0.4";

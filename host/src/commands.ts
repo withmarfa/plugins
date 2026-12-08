@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmdirSync,
   rmSync,
@@ -20,6 +21,7 @@ import { hostApi, redeem } from "./marfa.js";
 import { folderUsers, listProcesses, type ListProcesses } from "./processes.js";
 import {
   ServiceRefused,
+  shellQuoted,
   updateExit,
   type Program,
   type Service,
@@ -32,6 +34,7 @@ import {
   dayMs,
   hostPlatform,
   installedVersion,
+  liveStages,
   newestRelease,
   updateLockName,
   updatesOff,
@@ -564,8 +567,14 @@ export function refuseHeldFolder(
 }
 
 function folderBusy(home: Home, processes: ListProcesses): string | undefined {
-  const updating = holder(join(home.root, updateLockName));
-  if (updating !== undefined) return `an update, process ${String(updating)}`;
+  const staging = liveStages(home.root);
+  if (staging.length > 0)
+    return staging
+      .map(
+        (one) =>
+          `an update, process ${String(one.pid)}, staging a release in ${one.path}`,
+      )
+      .join("; ");
   const running = processes();
   if (running === undefined)
     return "a process this command could not see, since it could not list them";
@@ -578,6 +587,54 @@ function folderBusy(home: Home, processes: ListProcesses): string | undefined {
       return `process ${String(one.pid)}, ${args}`;
     })
     .join("; ");
+}
+
+function said(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function startedAgain(
+  service: Service | undefined,
+  stopped: boolean,
+  message: string,
+): string {
+  if (!stopped) return message;
+  try {
+    service?.start();
+    return `${message} The service was started again.`;
+  } catch (again) {
+    return `${message} ${said(again)}`;
+  }
+}
+
+function removeAll(
+  home: Home,
+  service: Service | undefined,
+  command: string,
+): void {
+  const removed: string[] = [];
+  if (service !== undefined) {
+    const installed = service.installed();
+    service.remove();
+    if (installed) removed.push(`the service, ${service.file}`);
+  }
+  if (linkInside(command, home.root)) {
+    rmSync(command);
+    removed.push(`the command, ${command}`);
+  }
+  try {
+    rmSync(home.root, { recursive: true, force: true });
+  } catch (error) {
+    let left: string;
+    try {
+      left = readdirSync(home.root).sort().join(", ");
+    } catch {
+      left = "files this command could not list";
+    }
+    throw new Refused(
+      `The uninstall stopped part way. ${removed.length === 0 ? "" : `Removed: ${removed.join("; ")}. `}${home.root} could not be deleted (${said(error)}), and still holds: ${left}. Once nothing uses it, run: rm -rf ${shellQuoted(home.root)}`,
+    );
+  }
 }
 
 export interface UninstallOptions extends FolderWait {
@@ -605,21 +662,25 @@ export async function uninstall(
     "marfa-connector-host uninstall again",
   );
   try {
-    const busy = folderBusy(home, options.processes ?? listProcesses);
-    if (busy !== undefined) {
-      let message = `Nothing was removed: ${home.root} is in use by ${busy}.`;
-      if (stopped)
-        try {
-          service?.start();
-          message += " The service was started again.";
-        } catch (again) {
-          message += ` ${again instanceof Error ? again.message : String(again)}`;
-        }
-      throw new Refused(message);
+    // Held until the folder is gone, so no update places a release in it meanwhile.
+    const update = takeLock(join(home.root, updateLockName));
+    try {
+      const busy =
+        "lock" in update
+          ? folderBusy(home, options.processes ?? listProcesses)
+          : `an update${update.holder === undefined ? "" : `, process ${String(update.holder)}`}`;
+      if (busy !== undefined)
+        throw new Refused(
+          startedAgain(
+            service,
+            stopped,
+            `Nothing was removed: ${home.root} is in use by ${busy}.`,
+          ),
+        );
+      removeAll(home, service, command);
+    } finally {
+      if ("lock" in update) update.lock.release();
     }
-    service?.remove();
-    if (linkInside(command, home.root)) rmSync(command);
-    rmSync(home.root, { recursive: true, force: true });
   } finally {
     lock.release();
   }

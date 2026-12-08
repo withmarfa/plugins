@@ -605,6 +605,23 @@ describe("a host's own service", () => {
       expect(service?.installed()).toBe(false);
     });
 
+    it("says it stopped nothing to start again when its own job is loaded with no process, and still unloads it on remove", () => {
+      const userHome = scratch();
+      const file = written(manager.file(userHome), manager.text(hostRoot));
+      const fake = fakeManagers(scratch());
+      manager.load(fake, file, hostRoot, { pid: false });
+      const service = serviceIn(userHome, fake);
+      expect(service?.installed()).toBe(true);
+      expect(service?.stop()).toBe(false);
+      expect(fake.acted()).toEqual(manager.stop);
+      fake.clearActed();
+      manager.load(fake, file, hostRoot, { pid: false });
+      service?.remove();
+      expect(fake.acted()).toEqual(manager.remove);
+      expect(fake.jobs()).toEqual({});
+      expect(existsSync(file)).toBe(false);
+    });
+
     it("fails, naming its job, when the manager still has it after it is unloaded, and keeps its file", () => {
       const userHome = scratch();
       const file = written(manager.file(userHome), manager.text(hostRoot));
