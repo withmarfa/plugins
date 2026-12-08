@@ -3093,8 +3093,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     key: string,
     message: string,
     step: () => Promise<T>,
+    always = false,
   ): Promise<T | undefined> => {
-    if (!whole) return step();
+    if (!whole && !always) return step();
     try {
       return await step();
     } catch (error) {
@@ -4781,12 +4782,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         ? await bookkeeping(
             "endpoints-unread",
             "the inbound endpoints could not be read, so whether one is live is not known",
-            () =>
-              whole
-                ? setup.marfa.endpoints(setup.connectorId)
-                : setup.marfa
-                    .endpoints(setup.connectorId)
-                    .catch(() => undefined),
+            () => setup.marfa.endpoints(setup.connectorId),
+            true,
           )
         : undefined;
       const live = endpoints?.some((endpoint) => endpoint.retired_at === null);

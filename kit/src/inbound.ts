@@ -181,24 +181,22 @@ function needsRun<E extends SettingsDeclaration>(
 }
 
 /**
- * Whether a delivery waits that a run must take. A verified delivery that
- * names nothing an enabled kind reads is marked processed here, so it neither
- * starts a run nor waits; the rest, and any delivery that could not be
- * fetched or verified, are left for the run, which counts and reports them.
+ * Whether a waiting delivery needs a run. A verified delivery that names
+ * nothing an enabled kind reads is marked processed here, so it neither
+ * starts a run nor waits. The scan stops at the first delivery that needs a
+ * run, or could not be fetched or verified, and leaves it and the rest to the
+ * run, which counts and reports them.
  */
 export async function runWaiting<E extends SettingsDeclaration>(
   marfa: Marfa,
   connectorId: string,
   inbound: Inbound<E>,
   env: SettingValues<E>,
-  enabled: ReadonlySet<string> | undefined,
+  enabled: ReadonlySet<string>,
   declared: ReadonlySet<string>,
   signal: AbortSignal,
   clock: Clock,
 ): Promise<boolean> {
-  const first = await marfa.pendingDeliveries(connectorId, 1, signal);
-  if (first.length === 0) return false;
-  if (enabled === undefined) return true;
   const rows = await marfa.pendingDeliveries(
     connectorId,
     deliveriesPerRun,
@@ -215,7 +213,7 @@ export async function runWaiting<E extends SettingsDeclaration>(
     } catch (error) {
       if (stopped()) throw error;
       needed = true;
-      continue;
+      break;
     }
     const arrived = delivery(row, body);
     let genuine: boolean | "late";
@@ -227,7 +225,7 @@ export async function runWaiting<E extends SettingsDeclaration>(
     if (stopped()) throw new Stopped();
     if (genuine !== true || needsRun(inbound, arrived, enabled, declared)) {
       needed = true;
-      continue;
+      break;
     }
     idle.push(row.id);
   }

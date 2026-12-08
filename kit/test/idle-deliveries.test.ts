@@ -133,7 +133,95 @@ describe("deliveries no enabled kind reads", () => {
   });
 });
 
+describe("the look's requests", () => {
+  it("make one request, and read no mapping, while nothing waits", async () => {
+    const { exit } = await looking(true);
+    harness.server.requests = [];
+    const read = harness.server.mappingReads;
+    for (let each = 0; each < 3; each += 1) await look();
+    const asked = harness.server.requests.filter(
+      (one) =>
+        one.path.includes("/mapping") || one.path.includes("/deliveries"),
+    );
+    expect(asked).toHaveLength(3);
+    expect(harness.server.mappingReads).toBe(read);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("read the mapping once a delivery waits, which shows the count above is the mapping", async () => {
+    const { exit } = await looking(true);
+    const read = harness.server.mappingReads;
+    post({ ids: [] });
+    await look();
+    expect(harness.server.mappingReads).toBe(read + 1);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("stop at the first delivery that needs a run, and fetch each body once", async () => {
+    const { exit } = await looking(true);
+    post({ ids: [] });
+    post({ ids: ["a:1"] });
+    post({ ids: ["a:1"] });
+    post({ ids: ["a:1"] });
+    harness.server.requests = [];
+    await harness.clock.wake(10_000);
+    await until(() => harness.server.runs.length === 2);
+    const fetched = (id: string): number =>
+      harness.server.requests.filter((one) =>
+        one.path.endsWith(`/deliveries/${id}/body`),
+      ).length;
+    expect(fetched("delivery-3")).toBe(1);
+    expect(fetched("delivery-4")).toBe(1);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+});
+
 describe("the condition that no endpoint is live", () => {
+  it("is cleared with only idle deliveries, by a run the look starts and no schedule", async () => {
+    harness.server.endpoints = [];
+    harness.server.mapping.kinds["entry"] = { enabled: true };
+    const exit = harness.inbound(vendor([one]), [
+      "--every",
+      "1h",
+      "--look-every",
+      "10s",
+    ]);
+    await harness.clock.sleeping(10_000);
+    expect(harness.problems()["no-endpoint"]).toBeDefined();
+    harness.server.endpoints = [{ id: "endpoint-1", retired_at: null }];
+    post({ ids: [] });
+    await harness.clock.wake(10_000);
+    await until(() => harness.server.runs.length === 2);
+    await harness.clock.sleeping(10_000);
+    expect(harness.problems()["no-endpoint"]).toBeUndefined();
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it("is raised, not lost, when a run for deliveries cannot read the endpoints", async () => {
+    harness.server.endpoints = [];
+    harness.server.mapping.kinds["entry"] = { enabled: true };
+    const exit = harness.inbound(vendor([one]), [
+      "--every",
+      "1h",
+      "--look-every",
+      "10s",
+    ]);
+    await harness.clock.sleeping(10_000);
+    harness.server.endpoints = [{ id: "endpoint-1", retired_at: null }];
+    harness.server.failEndpoints = true;
+    post({ ids: ["a:1"] });
+    await harness.clock.wake(10_000);
+    await until(() => harness.server.runs.length === 2);
+    await harness.clock.sleeping(10_000);
+    expect(harness.problems()["endpoints-unread"]).toBeDefined();
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("is cleared by a run for deliveries, which prove one is", async () => {
     harness.server.endpoints = [];
     harness.server.mapping.kinds["entry"] = { enabled: true };

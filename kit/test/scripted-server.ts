@@ -552,6 +552,8 @@ export class ScriptedServer {
   stallAfter: number | undefined;
   liveCursorNull = false;
   liveCursor: string | undefined;
+  /** Answers the list of inbound endpoints with a server error. */
+  failEndpoints = false;
   endpoints: { id: string; retired_at: string | null }[] = [
     { id: "endpoint-1", retired_at: null },
   ];
@@ -1904,6 +1906,10 @@ export class ScriptedServer {
       parts[0] === "connectors" &&
       parts[2] === "endpoints"
     ) {
+      if (this.failEndpoints) {
+        send(500, { error: "unavailable" });
+        return;
+      }
       send(200, {
         data: this.endpoints.map((endpoint) => ({
           ...endpoint,

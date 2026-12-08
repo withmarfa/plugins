@@ -406,9 +406,12 @@ function looks<E extends SettingsDeclaration>(
   return connector.changed !== undefined || watchesMarfa(connector, values);
 }
 
-// Whether a delivery waits that a run must take. The owner's mapping is read
-// afresh, so a kind turned on since the last run counts at once; one that
-// cannot be read leaves every delivery to a run.
+// Whether a delivery waits that a run must take. Nothing is read but the
+// waiting deliveries until one does. Then the owner's mapping is read afresh,
+// so a kind turned on since the last run counts at once; one that cannot be
+// read leaves every delivery to a run. A delivery also asks for a run while
+// the connector holds the condition that no endpoint is live, since only a run
+// finds one made since, and a run for deliveries is what clears it.
 async function deliveriesNeedRun<E extends SettingsDeclaration>(
   setup: RunSetup<E>,
   signal: AbortSignal,
@@ -416,7 +419,23 @@ async function deliveriesNeedRun<E extends SettingsDeclaration>(
   const { connector, marfa, connectorId, clock } = setup;
   const inbound = connector.inbound;
   if (inbound === undefined) return false;
-  let enabled: Set<string> | undefined;
+  const first = await marfa.pendingDeliveries(connectorId, 1, signal);
+  if (first.length === 0) return false;
+  try {
+    const kept = await marfa.connectorState(connectorId);
+    const problems = (kept as { problems?: unknown } | null)?.problems;
+    if (
+      typeof problems === "object" &&
+      problems !== null &&
+      Object.hasOwn(problems, "no-endpoint")
+    ) {
+      return true;
+    }
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return true;
+  }
+  let enabled: Set<string>;
   try {
     const mapping = await marfa.mapping(setup.plugin ?? connector.name, signal);
     enabled = new Set(
@@ -426,6 +445,7 @@ async function deliveriesNeedRun<E extends SettingsDeclaration>(
     );
   } catch (error) {
     if (signal.aborted) throw error;
+    return true;
   }
   return runWaiting(
     marfa,
