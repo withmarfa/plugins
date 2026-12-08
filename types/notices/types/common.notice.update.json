@@ -1,0 +1,13 @@
+{
+  "id": "common.notice.update",
+  "label": "Update",
+  "description": "Something to read, such as news or a result, that asks nothing of the reader.",
+  "version": 0,
+  "parent": "common.notice",
+  "fields": {},
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body",
+    "icon": "lucide:info"
+  }
+}

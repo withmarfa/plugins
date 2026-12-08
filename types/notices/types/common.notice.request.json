@@ -1,0 +1,23 @@
+{
+  "id": "common.notice.request",
+  "label": "Request",
+  "description": "A decision or an answer is needed before work can go on.",
+  "version": 0,
+  "parent": "common.notice",
+  "fields": {
+    "options": {
+      "type": "array",
+      "items_type": "string",
+      "description": "The choices offered, when there are fixed ones."
+    },
+    "answer": {
+      "type": "string",
+      "description": "The answer given."
+    }
+  },
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body",
+    "icon": "lucide:message-circle-question-mark"
+  }
+}

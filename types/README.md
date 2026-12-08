@@ -12,6 +12,7 @@ A pull request checks each folder as installing it will, with `marfa plugins che
 
 The families:
 
+- [Notices](./notices/README.md): `common.notice` and its kinds, alert, request and update.
 - [Tickets](./tickets/README.md): `common.ticket` and its kinds, epic, feature, spike and task.
 
 Connectors, the other kind of plugin in this repository, live in [`connectors/`](../connectors).

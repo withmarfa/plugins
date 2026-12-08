@@ -1,0 +1,8 @@
+{
+  "name": "notices",
+  "title": "Notices",
+  "description": "Receive what tools and agents tell you as notices: alerts, requests and updates, each open until handled.",
+  "mark": "lucide:bell",
+  "maker": "WithMarfa",
+  "marfa": "0.0.92"
+}
