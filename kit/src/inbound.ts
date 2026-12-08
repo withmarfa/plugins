@@ -182,10 +182,8 @@ function needsRun<E extends SettingsDeclaration>(
 
 /**
  * Whether a waiting delivery needs a run. A verified delivery that names
- * nothing an enabled kind reads is marked processed here, so it neither
- * starts a run nor waits. The scan stops at the first delivery that needs a
- * run, or could not be fetched or verified, and leaves it and the rest to the
- * run, which counts and reports them.
+ * nothing an enabled kind reads is marked processed; the scan stops at the
+ * first that needs a run, which takes it and the rest.
  */
 export async function runWaiting<E extends SettingsDeclaration>(
   marfa: Marfa,
