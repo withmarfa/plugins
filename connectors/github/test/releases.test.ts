@@ -335,6 +335,77 @@ describe("releases from now", () => {
     ]);
   });
 
+  // The stub lists by `created_at`, so a page of 100 newer releases pushes a release created long ago onto page 2.
+  function aFullPageOfOlder(repo: Parameters<GitHubStub["addRelease"]>[0]) {
+    for (let at = 0; at < 100; at += 1)
+      github.addRelease(repo, {
+        created_at: github.ago(10),
+        published_at: github.ago(10),
+        updated_at: github.ago(10),
+      });
+  }
+
+  it("writes a release published in the cutoff's second between the first read's pages, on the next read", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    aFullPageOfOlder(repo);
+    let between: ReturnType<GitHubStub["addRelease"]> | undefined;
+    github.afterReleasesPage = (page) => {
+      if (page !== 1 || between !== undefined) return;
+      between = github.addRelease(repo, {
+        name: "Between",
+        created_at: github.ago(200),
+        published_at: github.ago(0),
+      });
+    };
+    await once();
+    github.afterReleasesPage = undefined;
+    expect(between).toBeDefined();
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      between?.node,
+    ]);
+  });
+
+  it("writes a release published after the cutoff's second between the first read's pages", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    aFullPageOfOlder(repo);
+    let between: ReturnType<GitHubStub["addRelease"]> | undefined;
+    github.afterReleasesPage = (page) => {
+      if (page !== 1 || between !== undefined) return;
+      between = github.addRelease(repo, {
+        name: "Between",
+        created_at: github.ago(200),
+        published_at: github.now(),
+      });
+    };
+    await once();
+    github.afterReleasesPage = undefined;
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      between?.node,
+    ]);
+    await once();
+    expect(releaseRows()).toHaveLength(1);
+  });
+
+  it.each(["missing", "unparsable"] as const)(
+    "starts from the read's own start when GitHub's Date is %s, and loses no later release",
+    async (kind) => {
+      releasesOnly();
+      github.dateHeader = kind;
+      const repo = github.addRepository("someone/tracker", { private: false });
+      github.addRelease(repo, { published_at: github.ago(3) });
+      await once();
+      expect(releaseRows()).toEqual([]);
+      const after = github.addRelease(repo, { name: "After" });
+      await once();
+      expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+        after.node,
+      ]);
+    },
+  );
+
   it("keeps the cutoff while the kind is off, so a release published meanwhile is written once it is on again", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
