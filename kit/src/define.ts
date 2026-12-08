@@ -583,7 +583,7 @@ export interface Inbound<E extends SettingsDeclaration> {
     env: SettingValues<E>,
     signal: AbortSignal,
   ): boolean | Promise<boolean>;
-  /** The type and id of each thing to fetch, or `"everything"` (also what a throw means). */
+  /** The type and id of each thing to fetch, or `"everything"` (also what a throw means). Under `--every`, a delivery naming nothing a kind that is on reads, an empty list included, is marked processed with no run. */
   hints(delivery: Delivery): readonly Hint[] | "everything";
 }
 
@@ -800,7 +800,7 @@ export interface Connector<
    * `change.was` `trashed`; `false` returns it to active, carrying no restore.
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
-  /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for what waits, handing `run` the hints. */
+  /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for a waiting delivery that names something a kind that is on reads, handing `run` the hints. */
   readonly inbound?: Inbound<E>;
 }
 
