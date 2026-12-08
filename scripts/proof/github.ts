@@ -235,7 +235,7 @@ export async function proveGitHub(
           .map((kind) => `${kind.id} ${kind.cascade_on_delete}`);
         if (
           parents.join() !==
-            "github.repository on core.entity,github.issue on core.task,github.comment on core.message,github.file on core.file,github.file.image on core.file.image,github.pull_request on core.task,github.discussion on core.note,github.notification on core.message,github.repository_file on core.note,github.directory on core.collection" ||
+            "github.repository on core.entity,github.issue on core.task,github.comment on core.message,github.file on core.file,github.file.image on core.file.image,github.pull_request on core.task,github.discussion on core.note,github.notification on core.message,github.repository_file on core.note,github.directory on core.collection,github.release on core.note" ||
           inRepo.join() !== repo.id ||
           subOf.join() !== top.id ||
           blockedBy.join() !== blockerRow.id ||

@@ -128,7 +128,7 @@ async function fixture(content = png, mime = "image/png") {
           id: "github.release",
           label: "Release",
           fields: { github_id: { type: "string" } },
-        } as TypeDefinition,
+        },
         fields: ["github_id"],
         enabled: false,
       },
