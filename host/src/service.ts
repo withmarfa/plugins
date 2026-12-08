@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { readIfThere, writeWhole } from "./files.js";
 import { installedVersion } from "./update.js";
 
@@ -23,7 +23,11 @@ function xml(text: string): string {
 // `KeepAlive` and systemd's `Restart=on-failure` restart only a non-zero exit: an update restarts the host, a clean stop does not.
 export const updateExit = 75;
 
-// The `current` link, never one version's path, so an update does not rewrite the service file.
+// The `current` link, never one version's path, so an update does not rewrite the service file. It is also what tells one host's service from another's.
+export function hostProgram(root: string): string {
+  return join(root, "current", "bin", "marfa-connector-host");
+}
+
 export function installedProgram(
   root: string,
   env: NodeJS.ProcessEnv,
@@ -35,7 +39,7 @@ export function installedProgram(
     );
   const chosen = env["MARFA_CONNECTOR_HOST_HOME"];
   return {
-    args: [join(root, "current", "bin", "marfa-connector-host")],
+    args: [hostProgram(root)],
     home: chosen === undefined || chosen === "" ? undefined : root,
   };
 }
@@ -139,15 +143,25 @@ function tried(run: Exec, file: string, args: string[]): boolean {
   }
 }
 
+// The service's label and file name are fixed, so another host of the same user (another `HOME`, another `MARFA_CONNECTOR_HOST_HOME`, or one installed with `--no-service`) finds the same name. A host acts only on a service that runs its own program, loaded from its own file.
 export interface Service {
+  name: string;
   file: string;
   // `install` asks before it spends the one-time link.
   check(): void;
   install(program: Program): string[];
+  installed(): boolean;
+  other(): string | undefined;
   stop(): void;
   start(): void;
   remove(): void;
   pid(): number | undefined;
+}
+
+interface Job {
+  path: string | undefined;
+  program: string | undefined;
+  pid: number | undefined;
 }
 
 function positive(text: string | undefined): number | undefined {
@@ -155,11 +169,103 @@ function positive(text: string | undefined): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
+function samePath(a: string, b: string): boolean {
+  if (resolve(a) === resolve(b)) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+function unxml(text: string): string {
+  return text
+    .replaceAll("&quot;", '"')
+    .replaceAll("&gt;", ">")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&amp;", "&");
+}
+
+function unquoted(text: string): string {
+  return text
+    .replace(/\\(.)/g, "$1")
+    .replaceAll("%%", "%")
+    .replaceAll("$$", "$");
+}
+
+function launchdJob(print: string): Job {
+  // Top-level keys sit one tab in; nested blocks such as `endpoints` have their own `path`.
+  const key = (name: string): string | undefined =>
+    new RegExp(`^\\t${name} = (.+)$`, "m").exec(print)?.[1];
+  return {
+    path: key("path"),
+    program: key("program"),
+    pid: positive(key("pid")),
+  };
+}
+
+function systemdJob(show: string): Job | undefined {
+  const key = (name: string): string | undefined =>
+    new RegExp(`^${name}=(.*)$`, "m").exec(show)?.[1];
+  if (key("LoadState") !== "loaded") return undefined;
+  return {
+    path: key("FragmentPath"),
+    program: / path=(.*?) ; argv\[\]=/.exec(key("ExecStart") ?? "")?.[1],
+    pid: positive(key("MainPID")),
+  };
+}
+
+function ownership(
+  name: string,
+  file: string,
+  root: string,
+  job: () => Job | undefined,
+  fileProgram: () => string | undefined,
+): {
+  installed: () => boolean;
+  other: () => string | undefined;
+  loadedOwn: () => Job | undefined;
+  refuseOther: () => void;
+} {
+  const program = hostProgram(root);
+  const ours = (found: string | undefined): boolean =>
+    found !== undefined && samePath(found, program);
+  const installed = (): boolean => ours(fileProgram());
+  const other = (): string | undefined => {
+    const loaded = job();
+    if (loaded !== undefined && !ours(loaded.program))
+      return loaded.program ?? loaded.path ?? name;
+    const written = fileProgram();
+    if (written !== undefined && !ours(written)) return written;
+    return undefined;
+  };
+  return {
+    installed,
+    other,
+    loadedOwn() {
+      const loaded = job();
+      return loaded?.path !== undefined &&
+        samePath(loaded.path, file) &&
+        ours(loaded.program)
+        ? loaded
+        : undefined;
+    },
+    refuseOther() {
+      const found = other();
+      if (found !== undefined)
+        throw new ServiceRefused(
+          `Another connector host's service, ${name}, runs ${found}. Uninstall that host first, or install this one with --no-service. The link was not used.`,
+        );
+    },
+  };
+}
+
 export function serviceFor(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
   userHome: string,
   uid: number,
+  root: string,
   run: Exec = exec,
   wait: (ms: number) => void = pause,
 ): Service | undefined {
@@ -182,41 +288,86 @@ export function serviceFor(
         wait(bootstrapWaitMs);
       }
     };
-    return {
+    const own = ownership(
+      launchdLabel,
       file,
-      check: () => undefined,
-      install(program) {
-        writeWhole(file, launchAgent(program));
-        tried(run, "launchctl", ["bootout", target]);
-        load("The service is written but launchd did not load it.");
-        return [];
-      },
-      stop() {
-        tried(run, "launchctl", ["bootout", target]);
-      },
-      start() {
-        load("launchd did not load the service again.");
-      },
-      remove() {
-        tried(run, "launchctl", ["bootout", target]);
-        rmSync(file, { force: true });
-      },
-      pid() {
+      root,
+      () => {
         try {
-          return positive(
-            /^\s*pid = (\d+)$/m.exec(run("launchctl", ["print", target]))?.[1],
-          );
+          return launchdJob(run("launchctl", ["print", target]));
         } catch {
           return undefined;
         }
       },
+      () => {
+        const text = readIfThere(file);
+        const first =
+          text === undefined
+            ? undefined
+            : /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/.exec(
+                text,
+              )?.[1];
+        return first === undefined ? undefined : unxml(first);
+      },
+    );
+    const stop = (): void => {
+      if (own.loadedOwn() !== undefined)
+        tried(run, "launchctl", ["bootout", target]);
+    };
+    return {
+      name: launchdLabel,
+      file,
+      check: own.refuseOther,
+      installed: own.installed,
+      other: own.other,
+      install(program) {
+        writeWhole(file, launchAgent(program));
+        stop();
+        load("The service is written but launchd did not load it.");
+        return [];
+      },
+      stop,
+      start() {
+        load("launchd did not load the service again.");
+      },
+      remove() {
+        stop();
+        if (own.installed()) rmSync(file, { force: true });
+      },
+      pid: () => own.loadedOwn()?.pid,
     };
   }
   if (platform === "linux") {
     const config = env["XDG_CONFIG_HOME"];
     const base = config?.startsWith("/") ? config : join(userHome, ".config");
     const file = join(base, "systemd", "user", systemdUnit);
+    const own = ownership(
+      systemdUnit,
+      file,
+      root,
+      () => {
+        try {
+          return systemdJob(
+            run("systemctl", [
+              "--user",
+              "show",
+              "--property=LoadState,FragmentPath,ExecStart,MainPID",
+              systemdUnit,
+            ]),
+          );
+        } catch {
+          return undefined;
+        }
+      },
+      () => {
+        const first = /^ExecStart="((?:[^"\\]|\\.)*)"/m.exec(
+          readIfThere(file) ?? "",
+        )?.[1];
+        return first === undefined ? undefined : unquoted(first);
+      },
+    );
     return {
+      name: systemdUnit,
       file,
       check() {
         // Missing `systemctl` and a session with no user manager (a
@@ -225,7 +376,10 @@ export function serviceFor(
           throw new ServiceRefused(
             "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Run marfa-connector-host install with the same link and --no-service, then run `marfa-connector-host run` under your own supervisor.",
           );
+        own.refuseOther();
       },
+      installed: own.installed,
+      other: own.other,
       install(program) {
         const earlier = readIfThere(file);
         writeWhole(file, systemdService(program));
@@ -249,7 +403,8 @@ export function serviceFor(
         ];
       },
       stop() {
-        tried(run, "systemctl", ["--user", "stop", systemdUnit]);
+        if (own.loadedOwn() !== undefined)
+          tried(run, "systemctl", ["--user", "stop", systemdUnit]);
       },
       start() {
         if (!tried(run, "systemctl", ["--user", "start", systemdUnit]))
@@ -258,25 +413,16 @@ export function serviceFor(
           );
       },
       remove() {
-        tried(run, "systemctl", ["--user", "disable", "--now", systemdUnit]);
+        if (
+          own.loadedOwn() !== undefined ||
+          (own.installed() && own.other() === undefined)
+        )
+          tried(run, "systemctl", ["--user", "disable", "--now", systemdUnit]);
+        if (!own.installed()) return;
         rmSync(file, { force: true });
         tried(run, "systemctl", ["--user", "daemon-reload"]);
       },
-      pid() {
-        try {
-          return positive(
-            run("systemctl", [
-              "--user",
-              "show",
-              "--property=MainPID",
-              "--value",
-              systemdUnit,
-            ]).trim(),
-          );
-        } catch {
-          return undefined;
-        }
-      },
+      pid: () => own.loadedOwn()?.pid,
     };
   }
   return undefined;

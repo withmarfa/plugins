@@ -18,6 +18,7 @@ import { describe, expect, it } from "vitest";
 import {
   commandLink,
   install,
+  leftAlone,
   logs,
   Refused,
   run,
@@ -33,7 +34,13 @@ import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";
 import { RedeemRefused } from "../src/marfa.js";
-import { ServiceRefused, type Service } from "../src/service.js";
+import {
+  hostProgram,
+  launchAgent,
+  ServiceRefused,
+  serviceFor,
+  type Service,
+} from "../src/service.js";
 import { updatesOff } from "../src/update.js";
 import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
 
@@ -66,7 +73,10 @@ function recordingService(
   const file = join(folder, "so.marfa.connector-host.plist");
   return {
     calls,
+    name: "so.marfa.connector-host",
     file,
+    installed: () => existsSync(file),
+    other: () => undefined,
     check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);
@@ -838,4 +848,62 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(readlinkSync(link)).toBe(outside);
     expect(existsSync(other.root)).toBe(false);
   });
+
+  it.each([
+    ["another host's", false],
+    ["its own", true],
+  ] as const)(
+    "acts on the loaded service only when it is %s",
+    async (_whose, own) => {
+      const home = await linked();
+      const userHome = scratch();
+      const root = own ? home.root : join(scratch(), "Real Host");
+      const file = join(
+        userHome,
+        "Library",
+        "LaunchAgents",
+        "so.marfa.connector-host.plist",
+      );
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(
+        file,
+        launchAgent({ args: [hostProgram(root)], home: root }),
+      );
+      const acted: string[] = [];
+      const service = serviceFor(
+        "darwin",
+        {},
+        userHome,
+        501,
+        home.root,
+        (command, args) => {
+          if (args[0] === "print")
+            return `gui/501/so.marfa.connector-host = {\n\tpath = ${file}\n\tprogram = ${hostProgram(root)}\n\tpid = ${String(process.pid + 1)}\n}\n`;
+          acted.push([command, ...args].join(" "));
+          return "";
+        },
+      );
+      if (service === undefined) throw new Error("no service on darwin");
+      expect(uninstallPlan(home, service, userHome)).toEqual([
+        ...(own ? [`the service, ${file}`] : []),
+        `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+      ]);
+      expect(leftAlone(service)).toBe(
+        own
+          ? undefined
+          : `Left alone: so.marfa.connector-host, another host's service, which runs ${hostProgram(root)}.`,
+      );
+      await uninstall(home, service, {}, userHome);
+      expect(existsSync(home.root)).toBe(false);
+      expect(existsSync(file)).toBe(!own);
+      expect(acted).toEqual(
+        own
+          ? [
+              "launchctl bootout gui/501/so.marfa.connector-host",
+              "launchctl bootout gui/501/so.marfa.connector-host",
+            ]
+          : [],
+      );
+    },
+  );
 });

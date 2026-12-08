@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import {
   install,
+  leftAlone,
   logs,
   ownRun,
   Refused,
@@ -43,7 +44,7 @@ Usage:
   marfa-connector-host updates on|off
                                    Turn the daily update check on or off.
   marfa-connector-host uninstall [--yes]
-                                   Stop the service and delete the host's files.
+                                   Stop this host's service and delete its files.
   marfa-connector-host run         Run the connectors; what the service runs.
 
 Files: ${homeFolder(process.env, process.platform, homedir())}
@@ -58,12 +59,13 @@ const io: Io = {
   },
 };
 
-function serviceHere() {
+function serviceHere(home: Home) {
   return serviceFor(
     process.platform,
     process.env,
     homedir(),
     process.getuid?.() ?? 0,
+    home.root,
   );
 }
 
@@ -103,7 +105,7 @@ async function main(args: string[]): Promise<number> {
       }
       const service = flags.includes("--no-service")
         ? undefined
-        : serviceHere();
+        : serviceHere(home);
       if (!flags.includes("--no-service") && service === undefined) {
         io.err(
           `This system (${process.platform}) has no service the host can install. Install with --no-service and run \`marfa-connector-host run\` under your own supervisor.`,
@@ -240,7 +242,7 @@ async function main(args: string[]): Promise<number> {
     case "status": {
       if (!known(["--json"], 0)) return 2;
       const print = flags.includes("--json") ? statusJson : status;
-      print(home, io, serviceHere());
+      print(home, io, serviceHere(home));
       return 0;
     }
     case "logs": {
@@ -255,15 +257,18 @@ async function main(args: string[]): Promise<number> {
     }
     case "uninstall": {
       if (!known(["--yes"], 0)) return 2;
-      const service = serviceHere();
+      const service = serviceHere(home);
       ownRun(home, service);
       const plan = uninstallPlan(home, service);
+      const other = leftAlone(service);
       if (plan.length === 0) {
         io.out("Nothing to remove: the host is not installed here.");
+        if (other !== undefined) io.out(other);
         return 0;
       }
       io.out("This removes:");
       for (const line of plan) io.out(`  ${line}`);
+      if (other !== undefined) io.out(other);
       if (!flags.includes("--yes")) {
         if (!process.stdin.isTTY) {
           io.err("Run `marfa-connector-host uninstall --yes` to go ahead.");

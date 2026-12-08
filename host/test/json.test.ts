@@ -15,7 +15,12 @@ import {
 import { writeSecret } from "../src/files.js";
 import { Home } from "../src/home.js";
 import { takeLock } from "../src/lock.js";
-import type { Service } from "../src/service.js";
+import {
+  hostProgram,
+  launchAgent,
+  serviceFor,
+  type Service,
+} from "../src/service.js";
 import { UpdateRefused } from "../src/update.js";
 import { scratch } from "./helpers.js";
 
@@ -58,7 +63,10 @@ function serviceAt(installed: boolean): Service {
   const file = join(scratch(), "so.marfa.connector-host.plist");
   if (installed) writeFileSync(file, "service");
   return {
+    name: "so.marfa.connector-host",
     file,
+    installed: () => existsSync(file),
+    other: () => undefined,
     check: () => undefined,
     install: () => [],
     stop: () => undefined,
@@ -165,6 +173,49 @@ describe("status as JSON", () => {
     });
     expect(existsSync(home.root)).toBe(false);
   });
+
+  it.each([
+    ["another host's", false],
+    ["its own", true],
+  ] as const)(
+    "reports the service file as installed only when it is %s, and the process from its own lock",
+    (_whose, own) => {
+      const home = linkedHome();
+      const userHome = scratch();
+      const root = own ? home.root : join(scratch(), "Real Host");
+      const file = join(
+        userHome,
+        "Library",
+        "LaunchAgents",
+        "so.marfa.connector-host.plist",
+      );
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(
+        file,
+        launchAgent({ args: [hostProgram(root)], home: root }),
+      );
+      const service = serviceFor(
+        "darwin",
+        {},
+        userHome,
+        501,
+        home.root,
+        () =>
+          `gui/501/so.marfa.connector-host = {\n\tpath = ${file}\n\tprogram = ${hostProgram(root)}\n\tpid = 4242\n}\n`,
+      );
+      expect(reported(home, service)).toMatchObject({
+        service: own
+          ? { installed: true, file }
+          : { installed: false, file: null },
+        running: false,
+        pid: null,
+      });
+      const io = printed();
+      status(home, io, service);
+      expect(io.outs).toContain(`Service: ${own ? file : "not installed"}`);
+      expect(io.outs).toContain("Not running.");
+    },
+  );
 
   it("gives a null service where the platform has no service manager it knows", () => {
     expect(reported(linkedHome(), undefined)).toMatchObject({ service: null });

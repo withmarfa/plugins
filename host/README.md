@@ -40,7 +40,12 @@ With `--no-service`, it installs no service, and you run
 `marfa-connector-host run` under your own supervisor. To pass it to the
 installer, put it after the link: `... | sh -s -- '<link>' --no-service`. On
 Linux, where `systemctl --user` doesn't work, such as in a container,
-`install` refuses before it uses the link and names `--no-service`. After `run` installs an
+`install` refuses before it uses the link and names `--no-service`.
+The service's name is fixed, so one user runs one host as a service. A host
+acts only on the service that runs its own folder's
+`current/bin/marfa-connector-host`, loaded from its own service file. When
+another host's service is loaded or its file is in place, `install` refuses
+before it uses the link and names `--no-service`. After `run` installs an
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
 Installing again with a new link replaces the host's identity and deletes
@@ -105,8 +110,12 @@ marfa-connector-host uninstall       # removes the service, the command and ever
 ```
 
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
-at this install. After you uninstall, remove the host from your Marfa with
-`marfa hosts remove <host>` so its connectors can run elsewhere.
+at this install. It stops and removes only this host's own service. Another
+host's service under the same name stays running, and `uninstall` says so in
+one line. That happens when the host you remove was installed with
+`--no-service` or keeps its files in another folder. After you uninstall,
+remove the host from your Marfa with `marfa hosts remove <host>` so its
+connectors can run elsewhere.
 
 ## JSON output
 
@@ -125,7 +134,7 @@ can't read the host's files.
 | `release`       | The installed release that answers, or `null` for a copy built from source.                |
 | `files`         | The host's folder.                                                                         |
 | `daily_updates` | Whether `host.json` leaves the daily update check on.                                      |
-| `service`       | `installed`, and the service's `file` or `null`. `null` on a system with no known service. |
+| `service`       | This host's own service: `installed`, and its `file` or `null`. `null` with none it knows. |
 | `running`       | Whether a `run` is using the folder and has written its status.                            |
 | `pid`           | The process ID of that `run`, or `null`.                                                   |
 | `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                 |

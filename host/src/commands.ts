@@ -124,7 +124,7 @@ export async function install(
   const running = ownRun(home, service?.service);
   const stopped =
     service !== undefined &&
-    (running !== undefined || existsSync(service.service.file));
+    (running !== undefined || service.service.installed());
   if (stopped) service.service.stop();
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
   let lock: Lock | undefined;
@@ -387,7 +387,7 @@ function readState(
     pid === undefined || text === undefined
       ? undefined
       : (JSON.parse(text) as HostStatus);
-  const installed = service !== undefined && existsSync(service.file);
+  const installed = service?.installed() ?? false;
   return {
     current,
     report: {
@@ -519,9 +519,7 @@ export function uninstallPlan(
 ): string[] {
   const command = commandLink(userHome);
   return [
-    ...(service !== undefined && existsSync(service.file)
-      ? [`the service, ${service.file}`]
-      : []),
+    ...(service?.installed() === true ? [`the service, ${service.file}`] : []),
     ...(linkInside(command, home.root) ? [`the command, ${command}`] : []),
     ...(existsSync(home.root)
       ? [
@@ -529,6 +527,13 @@ export function uninstallPlan(
         ]
       : []),
   ];
+}
+
+export function leftAlone(service: Service | undefined): string | undefined {
+  const other = service?.other();
+  return other === undefined
+    ? undefined
+    : `Left alone: ${service?.name ?? ""}, another host's service, which runs ${other}.`;
 }
 
 export async function uninstall(
