@@ -99,6 +99,7 @@ connector starts at the next poll after Marfa gives an interval.
 marfa-connector-host status          # the host, and each connector it runs and how often
 marfa-connector-host logs [<plugin>] # the host's log, or one connector's
 marfa-connector-host update          # install a newer release beside this one
+marfa-connector-host update --check  # say whether there is one, and change nothing
 marfa-connector-host updates off     # turn the daily update check off (or on)
 marfa-connector-host uninstall       # removes the service, the command and every file
 ```
@@ -106,6 +107,41 @@ marfa-connector-host uninstall       # removes the service, the command and ever
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
 at this install. After you uninstall, remove the host from your Marfa with
 `marfa hosts remove <host>` so its connectors can run elsewhere.
+
+## JSON output
+
+For a script or an app, `status` and `update --check` take `--json` and print
+one JSON object.
+
+`marfa-connector-host status --json` exits `0` whether or not the host is
+linked or running. It exits `1`, and prints nothing on standard output, if it
+can't read the host's files.
+
+| Field           | Value                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------ |
+| `linked`        | Whether this machine is linked to a Marfa.                                                 |
+| `name`, `id`    | The host's name and ID, or `null` when not linked.                                         |
+| `origin`        | The address of the Marfa it is linked to, or `null`.                                       |
+| `release`       | The installed release that answers, or `null` for a copy built from source.                |
+| `files`         | The host's folder.                                                                         |
+| `daily_updates` | Whether `host.json` leaves the daily update check on.                                      |
+| `service`       | `installed`, and the service's `file` or `null`. `null` on a system with no known service. |
+| `running`       | Whether a `run` is using the folder and has written its status.                            |
+| `pid`           | The process ID of that `run`, or `null`.                                                   |
+| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                 |
+| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                         |
+
+`marfa-connector-host update --check --json` asks which release is newest,
+and installs nothing.
+
+| Field       | Value                                                   |
+| ----------- | ------------------------------------------------------- |
+| `release`   | The installed release that answers, or `null`.          |
+| `newest`    | The newest published release.                           |
+| `available` | Whether `update` would install a newer release than it. |
+
+If the check fails, it writes a message to standard error, prints nothing on
+standard output and exits `1`.
 
 ## Files
 
