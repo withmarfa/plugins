@@ -533,7 +533,7 @@ export function leftAlone(service: Service | undefined): string | undefined {
   const other = service?.other();
   return other === undefined
     ? undefined
-    : `Left alone: ${service?.name ?? ""}, another host's service, which runs ${other}.`;
+    : `Left alone: ${service?.name ?? ""}, ${other}.`;
 }
 
 export async function uninstall(

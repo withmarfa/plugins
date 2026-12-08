@@ -46,8 +46,9 @@ code to start the new release.
 The service's name is fixed, so one user runs one host as a service. A host
 acts only on the service that runs its own folder's
 `current/bin/marfa-connector-host`, loaded from its own service file. When
-another host's service is loaded or its file is in place, `install` refuses
-before it uses the link and names `--no-service`.
+another service holds the name, `install` refuses before it uses the link and
+names `--no-service`. That service can be another host's, loaded or with its
+file in place, or this host's, loaded from a service file under another home.
 Installing again with a new link replaces the host's identity and deletes
 every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
@@ -113,7 +114,9 @@ Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
 at this install. It stops and removes only this host's own service. Another
 host's service under the same name stays loaded, and `uninstall` says so in
 one line. That happens when the host you remove was installed with
-`--no-service` or keeps its files in another folder. After you uninstall,
+`--no-service` or keeps its files in another folder. The same holds for this
+host's service when it was loaded from a service file under another home: to
+remove it, run `uninstall` with the `HOME` it was installed under. After you uninstall,
 remove the host from your Marfa with `marfa hosts remove <host>` so its
 connectors can run elsewhere.
 

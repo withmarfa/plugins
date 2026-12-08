@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -878,7 +879,7 @@ describe("the connector host's status, logs and uninstall", () => {
         home.root,
         (command, args) => {
           if (args[0] === "print")
-            return `gui/501/so.marfa.connector-host = {\n\tpath = ${file}\n\tprogram = ${hostProgram(root)}\n\tpid = ${String(process.pid + 1)}\n}\n`;
+            return `gui/501/so.marfa.connector-host = {\n\tpath = ${realpathSync(file)}\n\tprogram = ${hostProgram(root)}\n\tpid = ${String(process.pid + 1)}\n}\n`;
           acted.push([command, ...args].join(" "));
           return "";
         },

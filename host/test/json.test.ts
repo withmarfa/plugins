@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -201,7 +207,7 @@ describe("status as JSON", () => {
         501,
         home.root,
         () =>
-          `gui/501/so.marfa.connector-host = {\n\tpath = ${file}\n\tprogram = ${hostProgram(root)}\n\tpid = 4242\n}\n`,
+          `gui/501/so.marfa.connector-host = {\n\tpath = ${realpathSync(file)}\n\tprogram = ${hostProgram(root)}\n\tpid = 4242\n}\n`,
       );
       expect(reported(home, service)).toMatchObject({
         service: own

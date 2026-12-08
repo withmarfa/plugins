@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readIfThere, writeWhole } from "./files.js";
 import { installedVersion } from "./update.js";
 
@@ -169,13 +169,21 @@ function positive(text: string | undefined): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
-function samePath(a: string, b: string): boolean {
-  if (resolve(a) === resolve(b)) return true;
+// `launchctl print` gives a plist's path with symlinks resolved, also after the file was deleted.
+function real(path: string): string {
   try {
-    return realpathSync(a) === realpathSync(b);
+    return realpathSync(path);
   } catch {
-    return false;
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return resolve(path);
+    }
   }
+}
+
+function samePath(a: string, b: string): boolean {
+  return resolve(a) === resolve(b) || real(a) === real(b);
 }
 
 function unxml(text: string): string {
@@ -231,12 +239,28 @@ function ownership(
   const ours = (found: string | undefined): boolean =>
     found !== undefined && samePath(found, program);
   const installed = (): boolean => ours(fileProgram());
+  const stranger = (loaded: Job): string | undefined => {
+    const fromOwnFile =
+      loaded.path !== undefined && samePath(loaded.path, file);
+    // `launchctl print` is not API: a job whose program it does not show is judged by its file.
+    if (loaded.program === undefined) {
+      if (fromOwnFile && installed()) return undefined;
+      return loaded.path === undefined
+        ? "a service whose program and file could not be read"
+        : `another host's service, loaded from ${loaded.path}`;
+    }
+    if (!ours(loaded.program))
+      return `another host's service, which runs ${loaded.program}`;
+    if (fromOwnFile) return undefined;
+    return `a service that runs this host's program from ${loaded.path ?? "a file that could not be read"}`;
+  };
   const other = (): string | undefined => {
     const loaded = job();
-    if (loaded !== undefined && !ours(loaded.program))
-      return loaded.program ?? loaded.path ?? name;
+    const found = loaded === undefined ? undefined : stranger(loaded);
+    if (found !== undefined) return found;
     const written = fileProgram();
-    if (written !== undefined && !ours(written)) return written;
+    if (written !== undefined && !ours(written))
+      return `another host's service, which runs ${written}`;
     return undefined;
   };
   return {
@@ -244,9 +268,7 @@ function ownership(
     other,
     loadedOwn() {
       const loaded = job();
-      return loaded?.path !== undefined &&
-        samePath(loaded.path, file) &&
-        ours(loaded.program)
+      return loaded !== undefined && stranger(loaded) === undefined
         ? loaded
         : undefined;
     },
@@ -254,7 +276,7 @@ function ownership(
       const found = other();
       if (found !== undefined)
         throw new ServiceRefused(
-          `Another connector host's service, ${name}, runs ${found}. Uninstall that host first, or install this one with --no-service. The link was not used.`,
+          `A service named ${name} is already in place: ${found}. Uninstall it first, or install this host with --no-service. The link was not used.`,
         );
     },
   };

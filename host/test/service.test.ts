@@ -1,7 +1,16 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { leftAlone } from "../src/commands.js";
 import {
   hostProgram,
   installedProgram,
@@ -26,9 +35,14 @@ const hostRoot = "/srv/Connector Host";
 const ownProgram = { args: [hostProgram(hostRoot)], home: undefined };
 const otherRoot = "/srv/Real Connector Host";
 
+// `launchctl print` gives the plist's path with symlinks resolved, and the program as written.
+function printedPath(file: string): string {
+  return join(realpathSync(dirname(file)), basename(file));
+}
+
 function launchdJob(path: string, root: string): string {
   const program = hostProgram(root);
-  return `gui/501/so.marfa.connector-host = {\n\tactive count = 1\n\tpath = ${path}\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n\t\trun\n\t}\n\n\tpid = 4242\n\tendpoints = {\n\t\tpath = /elsewhere\n\t}\n}\n`;
+  return `gui/501/so.marfa.connector-host = {\n\tactive count = 1\n\tpath = ${printedPath(path)}\n\ttype = LaunchAgent\n\tstate = running\n\n\tprogram = ${program}\n\targuments = {\n\t\t${program}\n\t\trun\n\t}\n\n\tpid = 4242\n\tendpoints = {\n\t\tpath = /elsewhere\n\t}\n}\n`;
 }
 
 function systemdJob(path: string, root: string): string {
@@ -356,6 +370,7 @@ WantedBy=default.target
 
   it("names the process the service runs, or none", () => {
     const home = scratch();
+    mkdirSync(dirname(launchdFile(home)), { recursive: true });
     const answers: Record<string, string> = {
       launchctl: launchdJob(launchdFile(home), hostRoot),
       systemctl: systemdJob(systemdFile(home), hostRoot),
@@ -424,6 +439,9 @@ describe("a host's own service", () => {
       uid: 501,
       file: launchdFile,
       job: launchdJob,
+      printed: printedPath,
+      // `launchctl print` is not API, so a release may not show the program.
+      withoutProgram: (job: string) => job.replace(/^\tprogram = .*\n/m, ""),
       text: (root: string) =>
         launchAgent({ args: [hostProgram(root)], home: root }),
       stop: ["launchctl bootout gui/501/so.marfa.connector-host"],
@@ -434,6 +452,8 @@ describe("a host's own service", () => {
       uid: 1000,
       file: systemdFile,
       job: systemdJob,
+      printed: (file: string) => file,
+      withoutProgram: (job: string) => job.replace(/^ExecStart=.*\n/m, ""),
       text: (root: string) =>
         systemdService({ args: [hostProgram(root)], home: root }),
       stop: ["systemctl --user stop marfa-connector-host.service"],
@@ -472,13 +492,94 @@ describe("a host's own service", () => {
         expect(existsSync(otherFile)).toBe(true);
         expect(service?.pid()).toBeUndefined();
         expect(service?.installed()).toBe(false);
-        expect(service?.other()).toBe(hostProgram(otherRoot));
+        const described = `another host's service, which runs ${hostProgram(otherRoot)}`;
+        expect(service?.other()).toBe(described);
         expect(() => service?.check()).toThrow(ServiceRefused);
         expect(() => service?.check()).toThrow(
-          `Another connector host's service, ${service?.name ?? ""}, runs ${hostProgram(otherRoot)}. Uninstall that host first, or install this one with --no-service. The link was not used.`,
+          `A service named ${service?.name ?? ""} is already in place: ${described}. Uninstall it first, or install this host with --no-service. The link was not used.`,
         );
       },
     );
+
+    it("leaves a service that runs its program from another home's file alone, and names it", () => {
+      const otherFile = written(
+        manager.file(scratch()),
+        manager.text(hostRoot),
+      );
+      const { run, acted } = fakeManager(manager.job(otherFile, hostRoot));
+      const service = serviceFor(
+        manager.platform,
+        {},
+        scratch(),
+        manager.uid,
+        hostRoot,
+        run,
+        () => undefined,
+      );
+      service?.stop();
+      service?.remove();
+      expect(acted).toEqual([]);
+      expect(existsSync(otherFile)).toBe(true);
+      expect(service?.pid()).toBeUndefined();
+      expect(service?.installed()).toBe(false);
+      const described = `a service that runs this host's program from ${manager.printed(otherFile)}`;
+      expect(service?.other()).toBe(described);
+      expect(leftAlone(service)).toBe(
+        `Left alone: ${service?.name ?? ""}, ${described}.`,
+      );
+      expect(() => service?.check()).toThrow(
+        `A service named ${service?.name ?? ""} is already in place: ${described}. Uninstall it first, or install this host with --no-service. The link was not used.`,
+      );
+    });
+
+    it("decides by its file alone when the loaded job's program cannot be read", () => {
+      const userHome = scratch();
+      const file = written(manager.file(userHome), manager.text(hostRoot));
+      const own = fakeManager(
+        manager.withoutProgram(manager.job(file, hostRoot)),
+      );
+      const service = serviceFor(
+        manager.platform,
+        {},
+        userHome,
+        manager.uid,
+        hostRoot,
+        own.run,
+      );
+      expect(service?.other()).toBeUndefined();
+      expect(service?.pid()).toBe(manager.platform === "darwin" ? 4242 : 4343);
+      service?.stop();
+      expect(own.acted).toEqual(manager.stop);
+      own.acted.length = 0;
+      service?.remove();
+      expect(own.acted).toEqual(manager.remove);
+      expect(existsSync(file)).toBe(false);
+
+      const otherFile = written(
+        manager.file(scratch()),
+        manager.text(hostRoot),
+      );
+      const other = fakeManager(
+        manager.withoutProgram(manager.job(otherFile, hostRoot)),
+      );
+      const elsewhere = serviceFor(
+        manager.platform,
+        {},
+        scratch(),
+        manager.uid,
+        hostRoot,
+        other.run,
+      );
+      elsewhere?.stop();
+      elsewhere?.remove();
+      expect(other.acted).toEqual([]);
+      expect(existsSync(otherFile)).toBe(true);
+      expect(elsewhere?.pid()).toBeUndefined();
+      expect(elsewhere?.other()).toBe(
+        `another host's service, loaded from ${manager.printed(otherFile)}`,
+      );
+      expect(() => elsewhere?.check()).toThrow(ServiceRefused);
+    });
 
     it("refuses to install over another host's service file that is not loaded", () => {
       const userHome = scratch();
@@ -491,7 +592,9 @@ describe("a host's own service", () => {
         hostRoot,
         fakeManager(undefined).run,
       );
-      expect(service?.other()).toBe(hostProgram(otherRoot));
+      expect(service?.other()).toBe(
+        `another host's service, which runs ${hostProgram(otherRoot)}`,
+      );
       expect(() => service?.check()).toThrow(ServiceRefused);
     });
 
@@ -536,6 +639,35 @@ describe("a host's own service", () => {
       service?.remove();
       expect(existsSync(file)).toBe(false);
     });
+  });
+
+  it("still acts on its own LaunchAgent, loaded from a home under a symlink, after its file was deleted", () => {
+    const userHome = join(scratch(), "home");
+    symlinkSync(scratch(), userHome);
+    const file = written(launchdFile(userHome), launchAgent(ownProgram));
+    const { run, acted } = fakeManager(launchdJob(file, hostRoot));
+    rmSync(file);
+    const service = serviceFor(
+      "darwin",
+      {},
+      userHome,
+      501,
+      hostRoot,
+      run,
+      () => undefined,
+    );
+    expect(service?.pid()).toBe(4242);
+    expect(service?.other()).toBeUndefined();
+    service?.remove();
+    expect(acted).toEqual([
+      "launchctl bootout gui/501/so.marfa.connector-host",
+    ]);
+    acted.length = 0;
+    service?.install(ownProgram);
+    expect(acted).toEqual([
+      "launchctl bootout gui/501/so.marfa.connector-host",
+      `launchctl bootstrap gui/501 ${file}`,
+    ]);
   });
 
   it("reads the program from a service file with characters each format escapes", () => {
