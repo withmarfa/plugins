@@ -690,7 +690,7 @@ export interface Connector<
   readonly sourceMark?: string;
   /** The connector's README path from the repository root, where its owner learns to mint its key; messages name the template's without it. */
   readonly readme?: string;
-  /** At most ten kinds, each in its widest shape: a setting-dependent type declares every field it can hold, since the host's key writes only these. */
+  /** Each kind in its widest shape: a setting-dependent type declares every field it can hold, since the host's key writes only these. */
   readonly types: readonly Kind[];
   readonly connections?: readonly ConnectionDefinition[];
   /**

@@ -36,6 +36,7 @@ import {
   inCollection,
   repositoryFileType,
 } from "./repository-files.js";
+import { releaseFields } from "./releases.js";
 import { scopeOf } from "./scope.js";
 import { readOnly, setUp } from "./setup.js";
 import { assigneesReadable, carry, remake } from "./write.js";
@@ -44,6 +45,7 @@ import discussion from "./github.discussion.json" with { type: "json" };
 import issue from "./github.issue.json" with { type: "json" };
 import pullRequest from "./github.pull_request.json" with { type: "json" };
 import notification from "./github.notification.json" with { type: "json" };
+import release from "./github.release.json" with { type: "json" };
 import repository from "./github.repository.json" with { type: "json" };
 import repositoryFile from "./github.repository_file.json" with { type: "json" };
 import directory from "./github.directory.json" with { type: "json" };
@@ -133,7 +135,7 @@ export function connector(settings: Settings = {}) {
     mark: "simple-icons:github",
     maker: "WithMarfa",
     description:
-      "Repositories, issues, discussions, comments, pull requests, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
+      "Repositories, issues, discussions, comments, pull requests, releases, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
     source: "github",
     sourceName: "GitHub",
     sourceMark: "simple-icons:github",
@@ -373,6 +375,15 @@ export function connector(settings: Settings = {}) {
           inCollection,
           inRepository,
         ],
+        derived: ["private"],
+      },
+      {
+        name: "release",
+        direction: "in",
+        enabled: false,
+        type: release as TypeDefinition,
+        fields: releaseFields,
+        readOnly: releaseFields,
         derived: ["private"],
       },
       {

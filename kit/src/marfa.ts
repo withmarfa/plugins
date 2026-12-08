@@ -1502,6 +1502,14 @@ export class Marfa {
     return this.seen(data.item);
   }
 
+  // The types a log read names for these: each with the types it reads
+  // through, once. The log's filter takes ten, so a caller reads in groups.
+  eventTypes(types: readonly string[]): string[] {
+    return [
+      ...new Set(types.flatMap((type) => this.types?.reads(type) ?? [type])),
+    ];
+  }
+
   // The log from a cursor, as frames: head, retained events plus anything
   // written meanwhile, a marker, then new events.
   async events(
@@ -1513,11 +1521,7 @@ export class Marfa {
     const { data, error, response } = await this.client.GET("/events", {
       params: {
         query: {
-          type: [
-            ...new Set(
-              types.flatMap((type) => this.types?.reads(type) ?? [type]),
-            ),
-          ].join(","),
+          type: types.join(","),
           edges: edges ? "all" : "none",
         },
         ...(cursor !== undefined && { header: { "Last-Event-ID": cursor } }),

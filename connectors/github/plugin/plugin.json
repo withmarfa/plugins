@@ -1,7 +1,7 @@
 {
   "name": "github",
   "title": "GitHub",
-  "description": "Repositories, issues, discussions, comments, pull requests, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
+  "description": "Repositories, issues, discussions, comments, pull requests, releases, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
   "mark": "simple-icons:github",
   "maker": "WithMarfa",
   "marfa": "0.0.133",
@@ -34,6 +34,12 @@
         "name": "repository_file",
         "type": "github.repository_file",
         "direction": "in"
+      },
+      {
+        "name": "release",
+        "type": "github.release",
+        "direction": "in",
+        "default_mapping": { "enabled": false }
       },
       { "name": "directory", "type": "github.directory", "direction": "in" }
     ],

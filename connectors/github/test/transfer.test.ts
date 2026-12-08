@@ -32,6 +32,7 @@ beforeEach(async () => {
       "github.notification",
       "github.repository_file",
       "github.directory",
+      "github.release",
     ],
     edges: [
       "github.in-repository",

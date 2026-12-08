@@ -71,9 +71,15 @@ import {
   Rollup,
 } from "./pulls.js";
 import type { Scope } from "./scope.js";
-import { fileNotes, preserveFiles, markFilesPrivate } from "./files.js";
+import {
+  fileNotes,
+  fileTypes,
+  preserveFiles,
+  markFilesPrivate,
+} from "./files.js";
 import {
   conditionKeys as notificationConditions,
+  notificationType,
   readNotifications,
   tokenName,
 } from "./notifications.js";
@@ -86,6 +92,22 @@ import {
   type FilesEntry,
   type Synced,
 } from "./repository-files.js";
+import {
+  cutoffOf,
+  markReleasesPrivate,
+  maxPages,
+  readNamedReleases,
+  releaseOn,
+  releasesIncomplete,
+  releasesRefusal,
+  releasesUnreadable,
+  releaseType,
+  repositoryHint,
+  syncReleases,
+  takeOutReleases,
+  type KeptReleases,
+  type Where,
+} from "./releases.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
 import {
@@ -122,6 +144,7 @@ export interface Kept {
   leaving?: boolean;
   private?: boolean;
   waiting?: Record<string, string>;
+  releases?: KeptReleases;
 }
 
 type RootContext = RunContext<SettingsDeclaration>;
@@ -185,6 +208,8 @@ const readPrefixes = [
   "pull-requests-unreadable:",
   "discussions-unreadable:",
   "repository-progress:",
+  releasesUnreadable,
+  releasesIncomplete,
   "unsettled:",
   "issue-missing:",
   "issue-moved:",
@@ -256,6 +281,26 @@ function starReader(
   };
 }
 
+const otherTypes = [
+  repositoryType,
+  issueType,
+  commentType,
+  discussionType,
+  pullRequestType,
+  notificationType,
+  repositoryFileType,
+  directoryType,
+  ...fileTypes,
+];
+
+// Releases alone: nothing else is read from GitHub, since every other kind is off.
+function releasesOnly(context: Pick<RootContext, "written">): boolean {
+  return (
+    releaseOn(context) &&
+    otherTypes.every((type) => context.written(type).length === 0)
+  );
+}
+
 export async function read(
   context: RootContext,
   app: App | Personal,
@@ -294,7 +339,7 @@ export async function read(
     if (context.hints !== undefined) throw error;
   } finally {
     // Its own token and budget, so it is read whatever became of the rest.
-    if (context.hints === undefined)
+    if (context.hints === undefined && !releasesOnly(context))
       await readNotifications(
         context,
         { ...notifications, base: app.base, spacingMs: app.spacingMs, scope },
@@ -316,6 +361,7 @@ async function readAll(
   files: readonly FilesEntry[],
 ): Promise<void> {
   const { state, log, secret, signal } = context;
+  const light = releasesOnly(context);
   const unsettled = takeUnsettled(state);
   if (unsettled.has(everywhere)) {
     log.condition(
@@ -339,7 +385,7 @@ async function readAll(
       : await asApp(app, signal).paginate("GET /app/installations");
   coverage.reached("clock-skew");
   // A person who archived or trashed a row has settled a duplicate it was in. This reads every issue and comment row, so a delivery leaves it to the scheduled run.
-  if (context.hints === undefined)
+  if (context.hints === undefined && !light)
     coverage.reached(...(await settledDuplicates(context)));
   const clients = new Map<number, Client>();
   // Discussions are read with their own token, so an installation that has not accepted their permission still reads everything else.
@@ -449,11 +495,13 @@ async function readAll(
   const stars = await Stars.open(
     context,
     state,
-    starReader(app, personal, notificationsToken, secret, signal),
-    { scheduled, listing: starsOn },
+    light
+      ? undefined
+      : starReader(app, personal, notificationsToken, secret, signal),
+    { scheduled, listing: starsOn && !light },
   );
-  if (scheduled) coverage.reached("stars-unreadable");
-  if (scheduled && !starsOn) coverage.reached(starsKept);
+  if (scheduled && !light) coverage.reached("stars-unreadable");
+  if (scheduled && !starsOn && !light) coverage.reached(starsKept);
   for (const [node, at] of listed)
     listed.set(node, { ...at, repository: stars.mark(at.repository) });
   const synced = new Set(listed.keys());
@@ -515,23 +563,113 @@ async function readAll(
       );
     }
   }
-  await markFilesPrivate(
-    context,
-    new Map(
-      [...listed.values(), ...outside.values()].map(({ repository }) => [
-        repository.node_id,
-        { name: repository.full_name, private: repository.private },
-      ]),
-    ),
-    {
-      deferred: new Set(
-        Object.entries(kept).flatMap(([node, repository]) =>
-          deferred.has(repository.installation) ? [node] : [],
-        ),
+  const releases = releaseOn(context);
+  const releaseClients = new Map<number, Client>();
+  const releaseWhere = (node: string): Where | undefined => {
+    const at = listed.get(node);
+    return at === undefined
+      ? undefined
+      : {
+          node,
+          name: at.repository.full_name,
+          private: at.repository.private,
+        };
+  };
+  const releaseClient = (installation: number): Client => {
+    let one = releaseClients.get(installation);
+    if (one === undefined) {
+      one =
+        personal ??
+        asInstallation(
+          app as App,
+          installation,
+          {
+            access: "contents",
+            repositoryIds: [...listed.values()]
+              .filter((at) => at.installation === installation)
+              .map((at) => at.repository.id),
+          },
+          secret,
+          signal,
+        );
+      releaseClients.set(installation, one);
+    }
+    return one;
+  };
+  const releaseRefused = (
+    node: string,
+    name: string,
+    error: unknown,
+  ): string => {
+    if (personal !== undefined && status(error) === 401) throw error;
+    const why = releasesRefusal(error);
+    if (why === undefined) throw error;
+    log.condition(
+      `${releasesUnreadable}${node}`,
+      `${name}: ${why} for its releases, so its releases are left as they are; the other kinds keep syncing`,
+    );
+    return `${name}: ${why}`;
+  };
+  // A repository not read on a schedule yet has no cutoff, so its first scheduled read writes its releases.
+  const readHintedReleases = async (hinted: ReadonlySet<string>) => {
+    const named = new Set(
+      [...hinted].filter((id) => !id.startsWith(repositoryHint)),
+    );
+    const read: Record<string, Kept> = {};
+    for (const id of hinted) {
+      if (!id.startsWith(repositoryHint)) continue;
+      const node = id.slice(repositoryHint.length);
+      const where = releaseWhere(node);
+      const installation = listed.get(node)?.installation;
+      const repository = kept[node];
+      const held = repository?.releases;
+      if (
+        where === undefined ||
+        installation === undefined ||
+        repository === undefined ||
+        held === undefined
+      )
+        continue;
+      try {
+        const releases = await readNamedReleases(
+          context,
+          releaseClient(installation),
+          where,
+          held,
+          named,
+        );
+        read[node] = { ...repository, releases };
+        coverage.reached(`${releasesUnreadable}${node}`);
+      } catch (error) {
+        releaseRefused(node, where.name, error);
+      }
+    }
+    // Saved only when the run's writes land, so a release written here is held before visibility or a removal acts on what is held.
+    if (Object.keys(read).length > 0)
+      state.set("repositories", { ...kept, ...read });
+  };
+  if (!light)
+    await markFilesPrivate(
+      context,
+      new Map(
+        [...listed.values(), ...outside.values()].map(({ repository }) => [
+          repository.node_id,
+          { name: repository.full_name, private: repository.private },
+        ]),
       ),
-    },
-  );
+      {
+        deferred: new Set(
+          Object.entries(kept).flatMap(([node, repository]) =>
+            deferred.has(repository.installation) ? [node] : [],
+          ),
+        ),
+      },
+    );
   // A run for deliveries leaves every cursor as it was: the rest went unread.
+  if (context.hints !== undefined && light) {
+    await readHintedReleases(context.hints.get(releaseType) ?? new Set());
+    return;
+  }
   if (context.hints !== undefined) {
     await readNamed(
       context,
@@ -572,6 +710,8 @@ async function readAll(
           },
         );
     }
+    if (releases)
+      await readHintedReleases(context.hints.get(releaseType) ?? new Set());
     return;
   }
   const save = async (
@@ -625,6 +765,7 @@ async function readAll(
         repository.name,
         personal !== undefined,
         stars.starred(node),
+        repository.releases,
       );
       forgetFiles(state, node);
       // Kept while a row under it is active, so the next run takes it out again.
@@ -679,6 +820,46 @@ async function readAll(
       return repository;
     }
   };
+  const releaseRefusals: string[] = [];
+  const readReleases = async (
+    scoped: ScopedRunContext<SettingsDeclaration>,
+    node: string,
+    repository: Kept,
+  ): Promise<Kept> => {
+    const where = releaseWhere(node);
+    const installation = listed.get(node)?.installation;
+    if (!releases || where === undefined || installation === undefined)
+      return repository;
+    const marked = await markReleasesPrivate(
+      scoped,
+      repository.releases,
+      where.private,
+    );
+    const visible: Kept = {
+      ...repository,
+      ...(marked !== undefined && { releases: marked }),
+    };
+    try {
+      const { releases: kept, whole } = await syncReleases(
+        scoped,
+        releaseClient(installation),
+        where,
+        visible.releases,
+        cutoffOf(new Date(), windowDays),
+      );
+      coverage.reached(`${releasesUnreadable}${node}`);
+      if (whole) coverage.reached(`${releasesIncomplete}${node}`);
+      else
+        log.condition(
+          `${releasesIncomplete}${node}`,
+          `${repository.name} lists more than ${String(maxPages * 100)} releases, so only the first ${String(maxPages * 100)} are read and none is archived`,
+        );
+      return { ...visible, releases: kept };
+    } catch (error) {
+      releaseRefusals.push(releaseRefused(node, repository.name, error));
+      return visible;
+    }
+  };
   const sync = async (node: string, check: boolean): Promise<void> => {
     const at = listed.get(node);
     const repository = next[node];
@@ -724,6 +905,7 @@ async function readAll(
           next[node],
           check,
         );
+        next[node] = await readReleases(scoped, node, next[node]);
         await save(scoped, node, next[node]);
         return;
       }
@@ -741,6 +923,9 @@ async function readAll(
         })),
         ...(repository.discussions !== undefined && {
           discussions: repository.discussions,
+        }),
+        ...(repository.releases !== undefined && {
+          releases: repository.releases,
         }),
       };
       await preserveFiles(
@@ -767,6 +952,7 @@ async function readAll(
         next[node],
         check,
       );
+      next[node] = await readReleases(scoped, node, next[node]);
     } catch (error) {
       if (personal !== undefined && status(error) === 401) throw error;
       if (error instanceof PermissionRequired) {
@@ -827,6 +1013,40 @@ async function readAll(
     );
   };
 
+  if (light) {
+    for (const [node, at] of listed) {
+      coverage.reached(`unsettled:${node}`);
+      if (unsettled.has(node)) {
+        log.condition(
+          `unsettled:${node}`,
+          `a create GitHub may have made in ${at.repository.full_name} is not found yet, so ${at.repository.full_name} is not read this run`,
+        );
+        continue;
+      }
+      const scoped = context.forScope(`repository:${node}`);
+      try {
+        const repository = next[node];
+        if (repository !== undefined) {
+          next[node] = await readReleases(scoped, node, repository);
+          await save(scoped, node, next[node]);
+        }
+      } catch (error) {
+        if (!rateLimited(error)) throw error;
+        waiting.push(at.repository.full_name);
+      }
+    }
+    if (releaseRefusals.length > 0 && releaseRefusals.length === listed.size)
+      throw new Error(releaseRefusals.join("; "));
+    if (waiting.length > 0) {
+      log.condition(
+        "rate-limit-reserve",
+        `GitHub's hourly limit ran low, so ${waiting.join(", ")} ${waiting.length === 1 && deferred.size === 0 ? "waits" : "wait"} for the next run`,
+      );
+    } else if (answered.size === installations.length) {
+      coverage.reached("rate-limit-reserve");
+    }
+    return;
+  }
   const now = Date.now();
   for (const [node, at] of listed) {
     coverage.reached(`unsettled:${node}`);
@@ -896,6 +1116,7 @@ async function takeOut(
   name: string,
   personal: boolean,
   starred: boolean,
+  releases: KeptReleases | undefined,
 ): Promise<boolean> {
   const { linked, archive, log } = context;
   const under = { type: repositoryType, id: node };
@@ -916,7 +1137,7 @@ async function takeOut(
   );
   await takeOutFiles(context, node);
   // Read after the archives above, so it is what they left active.
-  let remaining = 0;
+  let remaining = await takeOutReleases(context, releases);
   for (const type of [
     commentType,
     issueType,
@@ -1422,7 +1643,16 @@ async function marked(
     { complete: false },
   );
   if (repository.private !== hidden) await markRows(context, node, hidden);
-  return { ...repository, private: hidden };
+  const releases = await markReleasesPrivate(
+    context,
+    repository.releases,
+    hidden,
+  );
+  return {
+    ...repository,
+    private: hidden,
+    ...(releases !== undefined && { releases }),
+  };
 }
 
 async function markRows(

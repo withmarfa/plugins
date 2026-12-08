@@ -1,0 +1,49 @@
+{
+  "id": "github.release",
+  "label": "GitHub Release",
+  "description": "A published release in a repository the GitHub connector syncs. Read only: GitHub is the source. Drafts are never read.",
+  "parent": "core.note",
+  "link_field": "github_id",
+  "merge_policy": {
+    "fields": { "body": "last_writer_wins", "notes": "last_writer_wins" },
+    "default": "last_writer_wins"
+  },
+  "fields": {
+    "github_id": {
+      "type": "string",
+      "description": "The release's GitHub node id, which never changes."
+    },
+    "tag": {
+      "type": "string",
+      "description": "The name of the release's Git tag."
+    },
+    "repository": {
+      "type": "string",
+      "description": "The repository's full name, as owner/name."
+    },
+    "url": {
+      "type": "url",
+      "description": "The release's page on GitHub."
+    },
+    "prerelease": {
+      "type": "boolean",
+      "description": "Whether GitHub marks the release as a pre-release."
+    },
+    "author": {
+      "type": "string",
+      "description": "The GitHub login that published the release."
+    },
+    "published_at": {
+      "type": "datetime",
+      "description": "When the release was published."
+    },
+    "private": {
+      "type": "boolean",
+      "description": "Whether the repository this row is in is private on GitHub, as of the last read: a row marked private holds what is not public, and its contents are not to be copied into a public place."
+    }
+  },
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body"
+  }
+}

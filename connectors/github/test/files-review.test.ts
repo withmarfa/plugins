@@ -74,6 +74,7 @@ async function fixture(content = png, mime = "image/png") {
         "github.file.image",
         repositoryFileType.id,
         directoryType.id,
+        "github.release",
       ].map((id) => [id, "write"]),
     ),
     edge_permissions: {
@@ -122,6 +123,15 @@ async function fixture(content = png, mime = "image/png") {
     types: [
       ...fileKinds,
       { type: repositoryType, fields: ["github_id"] },
+      {
+        type: {
+          id: "github.release",
+          label: "Release",
+          fields: { github_id: { type: "string" } },
+        },
+        fields: ["github_id"],
+        enabled: false,
+      },
       ...[repositoryFileType, directoryType].map((type) => ({
         type,
         fields: ["path"],

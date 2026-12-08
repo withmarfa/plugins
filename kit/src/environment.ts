@@ -308,9 +308,7 @@ export function checkDefinition<E extends SettingsDeclaration>(
     );
   }
   const ids = connector.types.map((kind) => kind.type.id);
-  if (ids.length < 1 || ids.length > 10) {
-    problems.push("one to ten types, as far as the log's type filter reaches");
-  }
+  if (ids.length < 1) problems.push("at least one type");
   if (new Set(ids).size !== ids.length) problems.push("each type once");
   for (const kind of connector.types) {
     const from = new Set(

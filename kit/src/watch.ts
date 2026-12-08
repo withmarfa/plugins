@@ -69,6 +69,32 @@ function furthest(...cursors: (string | undefined)[]): string | undefined {
   return best;
 }
 
+function above(position: string, bound: string): boolean {
+  return BigInt(position) > BigInt(bound);
+}
+
+function order(a: string, b: string): number {
+  return BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0;
+}
+
+// One frame of a group's read, with the log position it was read at: its own
+// id, or the last id before it.
+interface Read {
+  readonly at: string;
+  readonly id: string | undefined;
+  readonly event: string;
+  readonly data: string;
+}
+
+interface Part {
+  readonly frames: Read[];
+  // Where this group's read is whole to: every frame of its types up to here
+  // is in `frames`.
+  readonly reached: string;
+  readonly resync: boolean;
+  readonly incomplete: string | undefined;
+}
+
 export class Watch {
   private readonly types: ReadonlySet<string>;
 
@@ -101,109 +127,51 @@ export class Watch {
     const connected = new Map<string, string>();
     const updated: Updated[] = [];
     const tagged = new Map<string, string>();
-    let last: string | undefined;
-    let live: string | undefined;
-    let resync = false;
+    let resync = this.cursor === undefined;
     let incomplete: string | undefined;
+    let cursor: string | undefined;
 
     // With no cursor kept, the rows are compared whole: a replay from the
     // log's start would carry again what it still holds, purges included.
-    if (this.cursor === undefined) resync = true;
-    else {
-      // Ended by this read once it has what it came for, so the request and
-      // its body are released rather than left open.
-      const closing = new AbortController();
-      const signal = AbortSignal.any([this.signal, closing.signal]);
-      try {
-        const body = await this.marfa.events(
-          [...this.types],
-          this.cursor,
-          signal,
-          this.connections.size > 0,
-        );
-        for await (const frame of frames(body)) {
-          if (frame.event === "stream_cursor") continue;
-          if (frame.event === "stream_live") {
-            const cursor = parse(frame.data)["cursor"];
-            live = typeof cursor === "string" ? cursor : undefined;
-            break;
-          }
-          if (
-            frame.event === "catchup_too_old" ||
-            frame.event === "cursor_ahead"
-          ) {
-            resync = true;
-            break;
-          }
-          if (frame.event === "stream_incomplete") {
-            const reason = parse(frame.data)["reason"];
-            incomplete = `the server ended the stream: ${typeof reason === "string" ? reason : "stream_incomplete"}`;
-            break;
-          }
-          if (frame.id !== undefined) last = frame.id;
-          if (edgeEvents.has(frame.event)) {
-            const data = parse(frame.data);
-            const edge = data["edge"] as Edge | undefined;
-            const end =
-              edge === undefined
-                ? undefined
-                : this.connections.get(edge.edge_type);
-            if (
-              edge === undefined ||
-              end === undefined ||
-              data["purged_with"] !== undefined
-            )
-              continue;
-            const [row, other] =
-              end === "to"
-                ? [edge.to_id, edge.from_id]
-                : [edge.from_id, edge.to_id];
-            if (!connected.has(row)) connected.set(row, edge.updated_at);
-            if (frame.event === "edge.updated") {
-              updated.push({
-                edgeType: edge.edge_type,
-                row,
-                other,
-                at: edge.updated_at,
-              });
-            }
-            continue;
-          }
-          if (frame.event === "metadata.changed") {
-            const read = parse(frame.data)["item"] as Item | undefined;
-            const item = read === undefined ? undefined : this.marfa.seen(read);
-            if (item !== undefined && this.types.has(item.type))
-              tagged.set(item.id, item.type);
-            continue;
-          }
-          if (!itemEvents.has(frame.event)) continue;
-          const read = parse(frame.data)["item"] as Item | undefined;
-          const item = read === undefined ? undefined : this.marfa.seen(read);
-          // The filter admits each type's subtree; a row of a subtype is not
-          // this connector's.
-          if (item === undefined || !this.types.has(item.type)) continue;
-          const seen = rows.get(item.id) ?? { frames: [], purged: false };
-          seen.frames.push({ item, event: frame.event });
-          rows.delete(item.id);
-          rows.set(item.id, {
-            frames: seen.frames,
-            purged: frame.event === "item.purged",
-          });
+    if (!resync) {
+      // The first group's read sets the bound every later group reads to, so
+      // the next read starts where all of them are whole and none repeats.
+      // Edge events come whatever the filter says, so only the first asks.
+      const [first = [], ...rest] = this.groups();
+      const parts = [await this.stream(first, this.connections.size > 0)];
+      const bound = parts[0]?.reached;
+      if (bound !== undefined && parts[0]?.resync === false)
+        for (const types of rest) {
+          const part = await this.stream(types, false, bound);
+          parts.push(part);
+          if (part.resync) break;
         }
-      } catch (error) {
-        if (!endedEarly(error) || closing.signal.aborted) throw error;
-        incomplete = this.signal.aborted
-          ? "the read was stopped"
-          : "the read timed out";
-      } finally {
-        closing.abort();
+      for (const part of parts) {
+        if (part.resync) resync = true;
+        incomplete ??= part.incomplete;
+        if (cursor === undefined || above(cursor, part.reached))
+          cursor = part.reached;
       }
+      // A type in two groups' subtrees shows its frames in both.
+      const seen = new Set<string>();
+      const merged: Read[] = [];
+      for (const frame of parts.flatMap((part) => part.frames)) {
+        if (cursor === undefined || above(frame.at, cursor)) continue;
+        if (frame.id !== undefined) {
+          if (seen.has(frame.id)) continue;
+          seen.add(frame.id);
+        }
+        merged.push(frame);
+      }
+      merged.sort((a, b) => order(a.at, b.at));
+      for (const frame of merged)
+        this.take(frame, { rows, connected, updated, tagged });
     }
 
     if (resync) {
       // The head first, then the rows: a change landing between the two is
       // then past the cursor rather than behind it.
-      const cursor = await this.head();
+      const head = await this.head();
       const listed = new Map<string, Seen>();
       const every = new Map<string, string>();
       for (const type of this.types) {
@@ -218,50 +186,183 @@ export class Watch {
         connected: every,
         updated: [],
         tagged: new Map(),
-        cursor,
+        cursor: head,
         resync: true,
         incomplete:
           incomplete ??
-          (cursor === undefined
+          (head === undefined
             ? "the watch head was not acknowledged"
             : undefined),
       };
     }
-    // The furthest of the marker's position, the last frame read and
-    // where the read began, so a reset log's marker repeats nothing.
+    // Never behind where the read began, so a reset log's marker repeats
+    // nothing.
     return {
       rows,
       connected,
       updated,
       tagged,
-      cursor: furthest(live, last, this.cursor),
+      cursor: furthest(cursor, this.cursor),
       resync: false,
-      incomplete:
-        incomplete ??
-        (live === undefined
-          ? "the watch completion marker was not received"
-          : undefined),
+      incomplete,
     };
   }
 
-  private async head(): Promise<string | undefined> {
+  private groups(): string[][] {
+    const types = this.marfa.eventTypes([...this.types]);
+    const groups: string[][] = [];
+    for (let at = 0; at < types.length; at += 10)
+      groups.push(types.slice(at, at + 10));
+    return groups;
+  }
+
+  // Reads one group from the cursor to the marker, or, given a bound, to the
+  // first frame past it.
+  private async stream(
+    types: readonly string[],
+    edges: boolean,
+    bound?: string,
+  ): Promise<Part> {
+    const taken: Read[] = [];
+    let last = this.cursor ?? "0";
+    let live: string | undefined;
+    let passed = false;
+    let resync = false;
+    let incomplete: string | undefined;
+    // Ended by this read once it has what it came for, so the request and
+    // its body are released rather than left open.
     const closing = new AbortController();
     const signal = AbortSignal.any([this.signal, closing.signal]);
     try {
-      const body = await this.marfa.events(
-        [...this.types],
-        undefined,
-        signal,
-        false,
-      );
+      const body = await this.marfa.events(types, this.cursor, signal, edges);
       for await (const frame of frames(body)) {
-        if (frame.event !== "stream_cursor") continue;
-        const cursor = parse(frame.data)["cursor"];
-        return typeof cursor === "string" ? cursor : undefined;
+        if (frame.event === "stream_cursor") continue;
+        if (frame.event === "stream_live") {
+          const cursor = parse(frame.data)["cursor"];
+          live = typeof cursor === "string" ? cursor : undefined;
+          break;
+        }
+        if (
+          frame.event === "catchup_too_old" ||
+          frame.event === "cursor_ahead"
+        ) {
+          resync = true;
+          break;
+        }
+        if (frame.event === "stream_incomplete") {
+          const reason = parse(frame.data)["reason"];
+          incomplete = `the server ended the stream: ${typeof reason === "string" ? reason : "stream_incomplete"}`;
+          break;
+        }
+        if (frame.id !== undefined) {
+          if (bound !== undefined && above(frame.id, bound)) {
+            passed = true;
+            break;
+          }
+          last = frame.id;
+        }
+        taken.push({
+          at: last,
+          id: frame.id,
+          event: frame.event,
+          data: frame.data,
+        });
       }
-      return undefined;
+    } catch (error) {
+      if (!endedEarly(error) || closing.signal.aborted) throw error;
+      incomplete = this.signal.aborted
+        ? "the read was stopped"
+        : "the read timed out";
     } finally {
       closing.abort();
     }
+    const whole = live !== undefined || passed;
+    if (!whole && !resync)
+      incomplete ??= "the watch completion marker was not received";
+    let reached = last;
+    if (bound === undefined) reached = furthest(live, last) ?? last;
+    else if (passed || (live !== undefined && !above(bound, live)))
+      reached = bound;
+    else if (live !== undefined) reached = live;
+    return { frames: taken, reached, resync, incomplete };
+  }
+
+  private take(
+    frame: Read,
+    into: {
+      rows: Map<string, Seen>;
+      connected: Map<string, string>;
+      updated: Updated[];
+      tagged: Map<string, string>;
+    },
+  ): void {
+    const { rows, connected, updated, tagged } = into;
+    if (edgeEvents.has(frame.event)) {
+      const data = parse(frame.data);
+      const edge = data["edge"] as Edge | undefined;
+      const end =
+        edge === undefined ? undefined : this.connections.get(edge.edge_type);
+      if (
+        edge === undefined ||
+        end === undefined ||
+        data["purged_with"] !== undefined
+      )
+        return;
+      const [row, other] =
+        end === "to" ? [edge.to_id, edge.from_id] : [edge.from_id, edge.to_id];
+      if (!connected.has(row)) connected.set(row, edge.updated_at);
+      if (frame.event === "edge.updated") {
+        updated.push({
+          edgeType: edge.edge_type,
+          row,
+          other,
+          at: edge.updated_at,
+        });
+      }
+      return;
+    }
+    if (frame.event === "metadata.changed") {
+      const read = parse(frame.data)["item"] as Item | undefined;
+      const item = read === undefined ? undefined : this.marfa.seen(read);
+      if (item !== undefined && this.types.has(item.type))
+        tagged.set(item.id, item.type);
+      return;
+    }
+    if (!itemEvents.has(frame.event)) return;
+    const read = parse(frame.data)["item"] as Item | undefined;
+    const item = read === undefined ? undefined : this.marfa.seen(read);
+    // The filter admits each type's subtree; a row of a subtype is not
+    // this connector's.
+    if (item === undefined || !this.types.has(item.type)) return;
+    const seen = rows.get(item.id) ?? { frames: [], purged: false };
+    seen.frames.push({ item, event: frame.event });
+    rows.delete(item.id);
+    rows.set(item.id, {
+      frames: seen.frames,
+      purged: frame.event === "item.purged",
+    });
+  }
+
+  private async head(): Promise<string | undefined> {
+    let least: string | undefined;
+    for (const types of this.groups()) {
+      const closing = new AbortController();
+      const signal = AbortSignal.any([this.signal, closing.signal]);
+      let cursor: string | undefined;
+      try {
+        const body = await this.marfa.events(types, undefined, signal, false);
+        for await (const frame of frames(body)) {
+          if (frame.event !== "stream_cursor") continue;
+          const read = parse(frame.data)["cursor"];
+          cursor = typeof read === "string" ? read : undefined;
+          break;
+        }
+      } finally {
+        closing.abort();
+      }
+      if (cursor === undefined) return undefined;
+      if (least === undefined || BigInt(cursor) < BigInt(least)) least = cursor;
+    }
+    return least;
   }
 }

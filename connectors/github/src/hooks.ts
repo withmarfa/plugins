@@ -5,6 +5,7 @@ import {
   issueType,
   pullRequestType,
 } from "./entries.js";
+import { releaseType, repositoryHint } from "./releases.js";
 
 type Payload = Record<string, unknown>;
 
@@ -89,6 +90,16 @@ export function hints(delivery: Delivery): readonly Hint[] | "everything" {
         payload["blocked_issue"],
         payload["blocking_issue"],
       );
+    // The run reads the repository's releases, so a burst of deliveries for one release names one repository; the release is named too, since a run archives only what it was told of.
+    case "release": {
+      const repository = nodeOf(payload["repository"]);
+      return [
+        ...(repository === undefined
+          ? []
+          : [{ type: releaseType, id: `${repositoryHint}${repository}` }]),
+        ...named(releaseType, payload["release"]),
+      ];
+    }
     case "pull_request":
       return named(pullRequestType, payload["pull_request"]);
     case "check_run":
