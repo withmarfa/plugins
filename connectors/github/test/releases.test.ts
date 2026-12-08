@@ -218,10 +218,146 @@ describe("a release's hints", () => {
   });
 });
 
+describe("releases from now", () => {
+  it("writes none of a repository's ten old releases at its first read", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    for (let at = 0; at < 10; at += 1)
+      github.addRelease(repo, {
+        published_at: github.ago(at + 1),
+        created_at: github.ago(at + 1),
+      });
+    await once();
+    expect(releaseRows()).toEqual([]);
+    expect(asksFor("/releases")).toBe(true);
+  });
+
+  it("writes a release published after the first read on the next read, and no older one", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRelease(repo, { published_at: github.ago(3) });
+    await once();
+    const after = github.addRelease(repo, { name: "After" });
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      after.node,
+    ]);
+  });
+
+  it("writes a release published after the first read when a delivery names it", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRelease(repo, { published_at: github.ago(3) });
+    await watching(async () => {
+      expect(releaseRows()).toEqual([]);
+      const release = github.addRelease(repo, { name: "Arrives" });
+      deliver({
+        action: "published",
+        release: { node_id: release.node },
+        repository: { node_id: repo.node },
+      });
+      await until(
+        () =>
+          marfa.deliveries.length === 1 &&
+          marfa.deliveries.every((one) => one.outcome === "processed"),
+        "the release delivery",
+      );
+      expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+        release.node,
+      ]);
+    });
+  });
+
+  it("writes nothing for a repository newly included, and then its new releases", async () => {
+    releasesOnly();
+    const first = github.addRepository("someone/tracker", { private: false });
+    const second = github.addRepository("someone/other", { private: false });
+    github.addRelease(first);
+    github.addRelease(second);
+    await once({ github_repositories: "someone/tracker" });
+    expect(releaseRows()).toEqual([]);
+    const later = github.addRelease(first, { name: "Later" });
+    github.addRelease(second, { published_at: github.ago(2) });
+    await once({ github_repositories: "someone/*" });
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      later.node,
+    ]);
+    const fresh = github.addRelease(second, { name: "Fresh" });
+    await once({ github_repositories: "someone/*" });
+    expect(
+      releaseRows()
+        .map((one) => one.properties["github_id"])
+        .sort(),
+    ).toEqual([later.node, fresh.node].sort());
+  });
+
+  it("writes none of a release published in the second of the first read, and the next one", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRelease(repo);
+    await once();
+    expect(releaseRows()).toEqual([]);
+    await once();
+    expect(releaseRows()).toEqual([]);
+    const next = github.addRelease(repo, { name: "Next" });
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      next.node,
+    ]);
+  });
+
+  it("writes a draft published after the first read, though it was created before", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const draft = github.addRelease(repo, {
+      draft: true,
+      created_at: github.ago(30),
+    });
+    await once();
+    expect(releaseRows()).toEqual([]);
+    github.editRelease(draft, { draft: false, published_at: github.now() });
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      draft.node,
+    ]);
+  });
+
+  it("takes the cutoff from GitHub's clock, so a clock behind the connector's loses no release", async () => {
+    releasesOnly();
+    github.runBehind(3_600_000);
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRelease(repo);
+    await once();
+    const after = github.addRelease(repo, { name: "After" });
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      after.node,
+    ]);
+  });
+
+  it("keeps the cutoff while the kind is off, so a release published meanwhile is written once it is on again", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
+    marfa.mapping.kinds["release"] = { enabled: false };
+    marfa.mapping.version += 1;
+    const meanwhile = github.addRelease(repo, { name: "Meanwhile" });
+    await once();
+    expect(releaseRows()).toEqual([]);
+    marfa.mapping.kinds["release"] = { enabled: true };
+    marfa.mapping.version += 1;
+    await once();
+    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
+      meanwhile.node,
+    ]);
+  });
+});
+
 describe("releases", () => {
   it("writes each published release once, with its fields, and never a draft", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const first = github.addRelease(repo, {
       tag: "v1.0.0",
       name: "First",
@@ -256,6 +392,7 @@ describe("releases", () => {
   it("writes nothing on a second run with nothing changed", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     github.addRelease(repo);
     await once();
     const before = marfa.log.length;
@@ -267,6 +404,7 @@ describe("releases", () => {
   it("updates the same item when a release is edited", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo, { name: "Before" });
     await once();
     const id = releaseRows()[0]?.id;
@@ -281,6 +419,7 @@ describe("releases", () => {
   it("archives a release deleted on GitHub, and one turned back into a draft", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const deleted = github.addRelease(repo);
     const drafted = github.addRelease(repo);
     const stays = github.addRelease(repo);
@@ -295,28 +434,10 @@ describe("releases", () => {
     expect(state(stays.node)).toBe("active");
   });
 
-  it("holds back a release first published before the ninety day window", async () => {
-    releasesOnly();
-    const repo = github.addRepository("someone/tracker", { private: false });
-    const recent = github.addRelease(repo, {
-      published_at: github.ago(10),
-      created_at: github.ago(10),
-      updated_at: github.ago(10),
-    });
-    github.addRelease(repo, {
-      published_at: github.ago(200),
-      created_at: github.ago(200),
-      updated_at: github.ago(200),
-    });
-    await once();
-    expect(releaseRows().map((one) => one.properties["github_id"])).toEqual([
-      recent.node,
-    ]);
-  });
-
   it("fills an update notice from a release and leaves the status its reader set", async () => {
     asNotices();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo, { name: "First", tag: "v1" });
     await once();
     const notice = marfa.rows.find(
@@ -344,6 +465,7 @@ describe("releases", () => {
   it("asks for no issue, pull request, file or notification where only releases are on", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     github.addIssue(repo);
     github.addPullRequest(repo);
     github.addRelease(repo);
@@ -368,11 +490,13 @@ describe("releases", () => {
     });
     github.addIssue(repo);
     github.addPullRequest(repo);
-    github.addRelease(repo);
-    await once({
+    const settings = {
       github_files: "someone/tracker:docs",
       github_notifications_token: github.notifications.token,
-    });
+    };
+    await once(settings);
+    github.addRelease(repo);
+    await once(settings);
     expect(releaseRows()).toHaveLength(1);
     expect(asksFor("/issues")).toBe(true);
     expect(queriesFor("pullRequests")).toBe(true);
@@ -406,6 +530,7 @@ describe("releases", () => {
   it("archives a deleted release mapped onto an update notice", async () => {
     asNotices();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const deleted = github.addRelease(repo);
     github.addRelease(repo);
     await once();
@@ -428,11 +553,12 @@ describe("releases", () => {
   it("reads every page, so a release behind a page of older ones is written, and archived once deleted", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     // The stub lists by `created_at`, so a release made long ago and published now sorts behind a full page of older releases.
     const late = github.addRelease(repo, {
       created_at: github.ago(200),
-      published_at: github.ago(5),
-      updated_at: github.ago(5),
+      published_at: github.now(),
+      updated_at: github.now(),
     });
     for (let at = 0; at < 100; at += 1)
       github.addRelease(repo, {
@@ -452,6 +578,7 @@ describe("releases", () => {
   it("archives a release missing from the listing only once GitHub answers it 404", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo, { name: "Kept" });
     await once();
     release.hiddenFromListing = true;
@@ -473,6 +600,7 @@ describe("releases", () => {
   it("keeps reading a release it holds once it is older than the cutoff", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo, { name: "Recent" });
     await once();
     // Stands in for the months that pass after the first read: the release now lies before the cutoff.
@@ -490,6 +618,7 @@ describe("releases", () => {
   it("never writes a release published before the first read's cutoff, even once edited", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     github.addRelease(repo);
     await once();
     const old = github.addRelease(repo, {
@@ -507,6 +636,7 @@ describe("releases", () => {
   it("marks its releases private when a repository turns private while its releases cannot be read", async () => {
     marfa.mapping.kinds["release"] = { enabled: true };
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo);
     await once();
     expect(releaseRows()[0]?.properties["private"]).toBe(false);
@@ -521,6 +651,7 @@ describe("releases", () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
     github.addRepository("someone/other", { private: false });
+    await once({ github_repositories: "someone/*" });
     const release = github.addRelease(repo);
     await once({ github_repositories: "someone/*" });
     expect(releaseRows()[0]?.properties["private"]).toBe(false);
@@ -534,6 +665,7 @@ describe("releases", () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
     github.addRepository("someone/other", { private: false });
+    await once();
     const release = github.addRelease(repo);
     await once();
     expect(stateOf(release.node)).toBe("active");
@@ -607,6 +739,7 @@ describe("releases", () => {
   it("holds again a release row it wrote before its saved releases were lost, so its visibility still follows", async () => {
     marfa.mapping.kinds["release"] = { enabled: true };
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const release = github.addRelease(repo);
     await once();
     const saved = marfa.connectorState as {
@@ -627,6 +760,7 @@ describe("releases", () => {
   it("reads at most twenty pages a run, and archives nothing from a listing it did not finish", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const held = github.addRelease(repo);
     for (let at = 0; at < 2000; at += 1)
       github.addRelease(repo, {
@@ -634,8 +768,12 @@ describe("releases", () => {
         published_at: github.ago(150),
         updated_at: github.ago(150),
       });
+    const base = github.asked.filter((one) =>
+      one.path.endsWith("/releases"),
+    ).length;
     const listings = () =>
-      github.asked.filter((one) => one.path.endsWith("/releases")).length;
+      github.asked.filter((one) => one.path.endsWith("/releases")).length -
+      base;
     await once();
     expect(listings()).toBe(20);
     expect(marfa.problems.get("github")).toHaveProperty(
@@ -657,6 +795,7 @@ describe("releases", () => {
   it("asks GitHub for at most twenty-five missing releases a run", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const made = Array.from({ length: 30 }, () => github.addRelease(repo));
     await once();
     for (const one of made) one.deleted = true;
@@ -675,6 +814,7 @@ describe("releases", () => {
   it("asks the missing releases it asked least recently first, so ones that keep erroring starve none", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     const made = Array.from({ length: 30 }, () => github.addRelease(repo));
     await once();
     for (const one of made) {
@@ -709,6 +849,7 @@ describe("releases", () => {
   it("asks a delivery run's unchanged pages conditionally", async () => {
     releasesOnly();
     const repo = github.addRepository("someone/tracker", { private: false });
+    await once();
     for (let at = 0; at < 150; at += 1) github.addRelease(repo);
     await watching(async () => {
       await until(

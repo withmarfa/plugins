@@ -71,8 +71,10 @@ export interface HeldRelease {
 }
 
 export interface KeptReleases {
-  // Set at the repository's first read: a release published before it is never written.
+  // Set at the repository's first read, to the time of its first listing: a release published before it is never written.
   readonly cutoff: string;
+  // The releases that first listing showed as published in the cutoff's own second, which GitHub dates to the second: they were published before the read, so they are never written, while one published later in that second still is.
+  readonly settled?: readonly string[];
   readonly marker: string;
   readonly private: boolean;
   readonly pages: readonly ReleasePage[];
@@ -92,13 +94,6 @@ type Context = Pick<
 
 export function releaseOn(context: Pick<Context, "written">): boolean {
   return context.written(releaseType).length > 0;
-}
-
-export function cutoffOf(now: Date, days: number): Date {
-  const day = new Date(now.getTime() - days * 86_400_000)
-    .toISOString()
-    .slice(0, 10);
-  return new Date(`${day}T00:00:00Z`);
 }
 
 export function releaseEntry(release: RestRelease, where: Where): Entry {
@@ -133,20 +128,31 @@ function heldOf(release: RestRelease): HeldRelease {
   };
 }
 
+// A repository's first read has no cutoff yet and writes nothing but the releases it holds.
 function wanted(
   release: RestRelease,
-  cutoff: string,
+  after: Cutoff | undefined,
   held: ReadonlyMap<string, HeldRelease>,
 ): boolean {
+  if (release.draft || release.published_at === null) return false;
+  if (held.has(release.node_id)) return true;
   return (
-    !release.draft &&
-    release.published_at !== null &&
-    (Date.parse(release.published_at) >= Date.parse(cutoff) ||
-      held.has(release.node_id))
+    after !== undefined &&
+    Date.parse(release.published_at) >= Date.parse(after.at) &&
+    !after.settled.has(release.node_id)
   );
 }
 
+interface Cutoff {
+  readonly at: string;
+  readonly settled: ReadonlySet<string>;
+}
+
 interface Listing {
+  // GitHub's time at the first page's answer, from its `Date` header.
+  readonly at: string | undefined;
+  // Every release the listing showed, for the first read to find which share the cutoff's second.
+  readonly shown: RestRelease[];
   readonly changed: RestRelease[];
   readonly pages: ReleasePage[];
   readonly present: Set<string>;
@@ -160,7 +166,7 @@ async function list(
   context: Pick<Context, "known">,
   octokit: Client,
   where: Where,
-  cutoff: string,
+  after: Cutoff | undefined,
   held: ReadonlyMap<string, HeldRelease>,
   kept: readonly ReleasePage[] | undefined,
   adopt: boolean,
@@ -172,8 +178,10 @@ async function list(
       ? new Set<string>()
       : await context.known(releaseType, keys);
   const changed: RestRelease[] = [];
+  const shown: RestRelease[] = [];
   const pages: ReleasePage[] = [];
   const present = new Set<string>();
+  let at: string | undefined;
   let whole = false;
   for (let page = 1; page <= maxPages; page += 1) {
     const before = kept?.[page - 1];
@@ -196,7 +204,9 @@ async function list(
         },
       );
       const items = answer.data as unknown as RestRelease[];
-      const taken = items.filter((release) => wanted(release, cutoff, held));
+      if (after === undefined) shown.push(...items);
+      if (page === 1) at = timeOf(answer.headers.date);
+      const taken = items.filter((release) => wanted(release, after, held));
       const older = adopt
         ? items.filter(
             (release) =>
@@ -230,7 +240,12 @@ async function list(
       break;
     }
   }
-  return { changed, pages, present, whole };
+  return { at, shown, changed, pages, present, whole };
+}
+
+function timeOf(date: string | number | undefined): string | undefined {
+  const time = typeof date === "string" ? Date.parse(date) : Number.NaN;
+  return Number.isNaN(time) ? undefined : new Date(time).toISOString();
 }
 
 interface Confirmed {
@@ -299,20 +314,34 @@ export async function syncReleases(
   octokit: Client,
   where: Where,
   kept: KeptReleases | undefined,
-  firstCutoff: Date,
+  started: Date,
 ): Promise<{ releases: KeptReleases; whole: boolean }> {
-  const cutoff = kept?.cutoff ?? firstCutoff.toISOString();
   const marker = markerOf(context, where);
   const held = new Map((kept?.held ?? []).map((one) => [one.key, one]));
   const listing = await list(
     context,
     octokit,
     where,
-    cutoff,
+    kept === undefined
+      ? undefined
+      : { at: kept.cutoff, settled: new Set(kept.settled) },
     held,
     kept?.marker === marker ? kept.pages : undefined,
     kept === undefined,
   );
+  // GitHub's own time at the listing, so the clock here cannot lose a release; this machine's clock at the start of the read stands in only for an answer with no usable `Date`.
+  const cutoff = kept?.cutoff ?? listing.at ?? started.toISOString();
+  const settled =
+    kept === undefined
+      ? listing.shown
+          .filter(
+            (release) =>
+              !release.draft &&
+              release.published_at !== null &&
+              Date.parse(release.published_at) === Date.parse(cutoff),
+          )
+          .map((release) => release.node_id)
+      : kept.settled;
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));
   const { gone, found, asked } = listing.whole
@@ -340,6 +369,7 @@ export async function syncReleases(
   return {
     releases: {
       cutoff,
+      ...(settled !== undefined && settled.length > 0 && { settled }),
       marker,
       private: where.private,
       pages: listing.pages,
@@ -362,7 +392,7 @@ export async function readNamedReleases(
     context,
     octokit,
     where,
-    kept.cutoff,
+    { at: kept.cutoff, settled: new Set(kept.settled) },
     held,
     kept.marker === markerOf(context, where) ? kept.pages : undefined,
     false,
