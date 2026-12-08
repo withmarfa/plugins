@@ -575,4 +575,127 @@ describe("releases", () => {
       );
     });
   });
+
+  it("holds a release a delivery wrote, so the repository leaving the installation archives it", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    github.addRepository("someone/other", { private: false });
+    github.addRelease(repo);
+    let arrived: string | undefined;
+    await watching(async () => {
+      const release = github.addRelease(repo, { name: "Arrives" });
+      arrived = release.node;
+      deliver({
+        action: "published",
+        release: { node_id: release.node },
+        repository: { node_id: repo.node },
+      });
+      await until(
+        () =>
+          marfa.deliveries.length === 1 &&
+          marfa.deliveries.every((one) => one.outcome === "processed"),
+        "the release delivery",
+      );
+      expect(stateOf(release.node)).toBe("active");
+    });
+    github.repositories = github.repositories.filter((one) => one !== repo);
+    await once();
+    expect(stateOf(arrived ?? "")).toBe("archived");
+  });
+
+  it("holds again a release row it wrote before its saved releases were lost, so its visibility still follows", async () => {
+    marfa.mapping.kinds["release"] = { enabled: true };
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const release = github.addRelease(repo);
+    await once();
+    const saved = marfa.connectorState as {
+      state: { repositories: Record<string, { releases?: unknown }> };
+    };
+    Reflect.deleteProperty(
+      saved.state.repositories[repo.node] ?? {},
+      "releases",
+    );
+    github.editRelease(release, { published_at: github.ago(200) });
+    await once();
+    repo.private = true;
+    github.releasesRefused.set("someone/tracker", 403);
+    await once();
+    expect(releaseRows()[0]?.properties["private"]).toBe(true);
+  });
+
+  it("reads at most twenty pages a run, and archives nothing from a listing it did not finish", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const held = github.addRelease(repo);
+    for (let at = 0; at < 2000; at += 1)
+      github.addRelease(repo, {
+        created_at: github.ago(150),
+        published_at: github.ago(150),
+        updated_at: github.ago(150),
+      });
+    const listings = () =>
+      github.asked.filter((one) => one.path.endsWith("/releases")).length;
+    await once();
+    expect(listings()).toBe(20);
+    expect(marfa.problems.get("github")).toHaveProperty(
+      `releases-incomplete:${repo.node}`,
+    );
+    held.deleted = true;
+    await once();
+    expect(listings()).toBe(40);
+    expect(stateOf(held.node)).toBe("active");
+    // The witness: once the listing ends within the cap, the deleted release is archived.
+    github.releases = github.releases.filter((one) => one === held);
+    await once();
+    expect(stateOf(held.node)).toBe("archived");
+    expect(marfa.problems.get("github") ?? {}).not.toHaveProperty(
+      `releases-incomplete:${repo.node}`,
+    );
+  });
+
+  it("asks GitHub for at most twenty-five missing releases a run", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    const made = Array.from({ length: 30 }, () => github.addRelease(repo));
+    await once();
+    for (const one of made) one.deleted = true;
+    const confirms = () =>
+      github.asked.filter((one) => /\/releases\/\d+$/.test(one.path)).length;
+    await once();
+    expect(confirms()).toBe(25);
+    expect(
+      releaseRows().filter((one) => one.state === "archived"),
+    ).toHaveLength(25);
+    await once();
+    expect(confirms()).toBe(30);
+    expect(releaseRows().every((one) => one.state === "archived")).toBe(true);
+  });
+
+  it("asks a delivery run's unchanged pages conditionally", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", { private: false });
+    for (let at = 0; at < 150; at += 1) github.addRelease(repo);
+    await watching(async () => {
+      await until(
+        () => releaseRows().length === 150,
+        "the scheduled run's releases",
+      );
+      const before = github.asked.length;
+      deliver({
+        action: "edited",
+        release: { node_id: "RE_unchanged" },
+        repository: { node_id: repo.node },
+      });
+      await until(
+        () =>
+          marfa.deliveries.length === 1 &&
+          marfa.deliveries.every((one) => one.outcome === "processed"),
+        "the release delivery",
+      );
+      const listed = github.asked
+        .slice(before)
+        .filter((one) => one.path.endsWith("/releases"));
+      expect(listed.map((one) => one.status)).toEqual([304, 304]);
+    });
+  });
 });

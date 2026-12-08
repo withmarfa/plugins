@@ -95,8 +95,10 @@ import {
 import {
   cutoffOf,
   markReleasesPrivate,
+  maxPages,
   readNamedReleases,
   releaseOn,
+  releasesIncomplete,
   releasesRefusal,
   releasesUnreadable,
   releaseType,
@@ -207,6 +209,7 @@ const readPrefixes = [
   "discussions-unreadable:",
   "repository-progress:",
   releasesUnreadable,
+  releasesIncomplete,
   "unsettled:",
   "issue-missing:",
   "issue-moved:",
@@ -612,31 +615,38 @@ async function readAll(
     const named = new Set(
       [...hinted].filter((id) => !id.startsWith(repositoryHint)),
     );
+    const read: Record<string, Kept> = {};
     for (const id of hinted) {
       if (!id.startsWith(repositoryHint)) continue;
       const node = id.slice(repositoryHint.length);
       const where = releaseWhere(node);
       const installation = listed.get(node)?.installation;
-      const held = kept[node]?.releases;
+      const repository = kept[node];
+      const held = repository?.releases;
       if (
         where === undefined ||
         installation === undefined ||
+        repository === undefined ||
         held === undefined
       )
         continue;
       try {
-        await readNamedReleases(
+        const releases = await readNamedReleases(
           context,
           releaseClient(installation),
           where,
           held,
           named,
         );
+        read[node] = { ...repository, releases };
         coverage.reached(`${releasesUnreadable}${node}`);
       } catch (error) {
         releaseRefused(node, where.name, error);
       }
     }
+    // Saved only when the run's writes land, so a release written here is held before visibility or a removal acts on what is held.
+    if (Object.keys(read).length > 0)
+      state.set("repositories", { ...kept, ...read });
   };
   if (!light)
     await markFilesPrivate(
@@ -830,7 +840,7 @@ async function readAll(
       ...(marked !== undefined && { releases: marked }),
     };
     try {
-      const kept = await syncReleases(
+      const { releases: kept, whole } = await syncReleases(
         scoped,
         releaseClient(installation),
         where,
@@ -838,6 +848,12 @@ async function readAll(
         cutoffOf(new Date(), windowDays),
       );
       coverage.reached(`${releasesUnreadable}${node}`);
+      if (whole) coverage.reached(`${releasesIncomplete}${node}`);
+      else
+        log.condition(
+          `${releasesIncomplete}${node}`,
+          `${repository.name} lists more than ${String(maxPages * 100)} releases, so only the first ${String(maxPages * 100)} are read and none is archived`,
+        );
       return { ...visible, releases: kept };
     } catch (error) {
       releaseRefusals.push(releaseRefused(node, repository.name, error));

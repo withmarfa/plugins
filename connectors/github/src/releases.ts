@@ -18,7 +18,13 @@ export const repositoryHint = "repository:";
 
 export const releasesUnreadable = "releases-unreadable:";
 
+export const releasesIncomplete = "releases-incomplete:";
+
 const perPage = 100;
+
+// Bound one run's requests for a repository; a listing cut short archives nothing.
+export const maxPages = 20;
+const maxConfirms = 25;
 
 export const releaseFields = [
   "github_id",
@@ -142,10 +148,12 @@ interface Listing {
   readonly changed: RestRelease[];
   readonly pages: ReleasePage[];
   readonly present: Set<string>;
+  readonly whole: boolean;
 }
 
 // GitHub states no order for this listing (https://docs.github.com/en/rest/releases/releases#list-releases), so every page is read.
 // A page is asked conditionally only where every release it held has its row, so a row the instance refused is written again.
+// `adopt` takes back, whatever its age, a release whose row exists, so rows written before the saved releases were lost still follow the repository.
 async function list(
   context: Pick<Context, "known">,
   octokit: Client,
@@ -153,6 +161,7 @@ async function list(
   cutoff: string,
   held: ReadonlyMap<string, HeldRelease>,
   kept: readonly ReleasePage[] | undefined,
+  adopt: boolean,
 ): Promise<Listing> {
   const [owner = "", repo = ""] = where.name.split("/");
   const keys = (kept ?? []).flatMap((page) => page.present);
@@ -163,7 +172,8 @@ async function list(
   const changed: RestRelease[] = [];
   const pages: ReleasePage[] = [];
   const present = new Set<string>();
-  for (let page = 1; ; page += 1) {
+  let whole = false;
+  for (let page = 1; page <= maxPages; page += 1) {
     const before = kept?.[page - 1];
     const etag =
       before !== undefined &&
@@ -185,6 +195,21 @@ async function list(
       );
       const items = answer.data as unknown as RestRelease[];
       const taken = items.filter((release) => wanted(release, cutoff, held));
+      const older = adopt
+        ? items.filter(
+            (release) =>
+              !release.draft &&
+              release.published_at !== null &&
+              !taken.includes(release),
+          )
+        : [];
+      if (older.length > 0) {
+        const rows = await context.known(
+          releaseType,
+          older.map((release) => release.node_id),
+        );
+        taken.push(...older.filter((release) => rows.has(release.node_id)));
+      }
       changed.push(...taken);
       const tag = answer.headers.etag;
       one = {
@@ -198,9 +223,12 @@ async function list(
     }
     pages.push(one);
     for (const key of one.present) present.add(key);
-    if (one.size < perPage) break;
+    if (one.size < perPage) {
+      whole = true;
+      break;
+    }
   }
-  return { changed, pages, present };
+  return { changed, pages, present, whole };
 }
 
 interface Confirmed {
@@ -217,7 +245,7 @@ async function confirm(
   const [owner = "", repo = ""] = where.name.split("/");
   const gone: HeldRelease[] = [];
   const found: RestRelease[] = [];
-  for (const one of missing) {
+  for (const one of missing.slice(0, maxConfirms)) {
     try {
       const answer = await octokit.request(
         "GET /repos/{owner}/{repo}/releases/{release_id}",
@@ -253,6 +281,8 @@ export function markerOf(context: Pick<Context, "written">, where: Where) {
   return `${[...context.written(releaseType)].sort().join(",")}|${where.private ? "private" : "public"}`;
 }
 
+const unconfirmed: Confirmed = { gone: [], found: [] };
+
 // A scheduled read of one repository's releases: pages not changed since the last run cost one conditional request each.
 export async function syncReleases(
   context: Context,
@@ -260,7 +290,7 @@ export async function syncReleases(
   where: Where,
   kept: KeptReleases | undefined,
   firstCutoff: Date,
-): Promise<KeptReleases> {
+): Promise<{ releases: KeptReleases; whole: boolean }> {
   const cutoff = kept?.cutoff ?? firstCutoff.toISOString();
   const marker = markerOf(context, where);
   const held = new Map((kept?.held ?? []).map((one) => [one.key, one]));
@@ -271,14 +301,17 @@ export async function syncReleases(
     cutoff,
     held,
     kept?.marker === marker ? kept.pages : undefined,
+    kept === undefined,
   );
   for (const release of listing.changed)
     held.set(release.node_id, heldOf(release));
-  const { gone, found } = await confirm(
-    octokit,
-    where,
-    [...held.values()].filter((one) => !listing.present.has(one.key)),
-  );
+  const { gone, found } = listing.whole
+    ? await confirm(
+        octokit,
+        where,
+        [...held.values()].filter((one) => !listing.present.has(one.key)),
+      )
+    : unconfirmed;
   await context.upsert(
     releaseType,
     [...listing.changed, ...found].map((release) =>
@@ -291,22 +324,25 @@ export async function syncReleases(
   );
   for (const one of gone) held.delete(one.key);
   return {
-    cutoff,
-    marker,
-    private: where.private,
-    pages: listing.pages,
-    held: [...held.values()],
+    releases: {
+      cutoff,
+      marker,
+      private: where.private,
+      pages: listing.pages,
+      held: [...held.values()],
+    },
+    whole: listing.whole,
   };
 }
 
-// A run for deliveries reads a repository's releases whole, saves nothing, and archives only a release a delivery named.
+// A run for deliveries keeps the scheduled read's pages and archives only a release a delivery named; what it writes or archives changes what it holds.
 export async function readNamedReleases(
   context: Context,
   octokit: Client,
   where: Where,
   kept: KeptReleases,
   named: ReadonlySet<string>,
-): Promise<void> {
+): Promise<KeptReleases> {
   const held = new Map(kept.held.map((one) => [one.key, one]));
   const listing = await list(
     context,
@@ -314,15 +350,20 @@ export async function readNamedReleases(
     where,
     kept.cutoff,
     held,
-    undefined,
+    kept.marker === markerOf(context, where) ? kept.pages : undefined,
+    false,
   );
-  const { gone, found } = await confirm(
-    octokit,
-    where,
-    [...held.values()].filter(
-      (one) => named.has(one.key) && !listing.present.has(one.key),
-    ),
-  );
+  for (const release of listing.changed)
+    held.set(release.node_id, heldOf(release));
+  const { gone, found } = listing.whole
+    ? await confirm(
+        octokit,
+        where,
+        [...held.values()].filter(
+          (one) => named.has(one.key) && !listing.present.has(one.key),
+        ),
+      )
+    : unconfirmed;
   await context.upsert(
     releaseType,
     [...listing.changed, ...found].map((release) =>
@@ -333,6 +374,8 @@ export async function readNamedReleases(
     releaseType,
     gone.map((one) => one.key),
   );
+  for (const one of gone) held.delete(one.key);
+  return { ...kept, held: [...held.values()] };
 }
 
 export async function markReleasesPrivate(
