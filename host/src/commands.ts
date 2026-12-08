@@ -119,15 +119,22 @@ function unmake(root: string, made: string | undefined): void {
   }
 }
 
+function sayStopping(
+  service: Service | undefined,
+  out: ((line: string) => void) | undefined,
+): void {
+  if (service?.pid() !== undefined)
+    out?.(
+      "Stopping the service. This can take up to 70 seconds while the host stops its connectors.",
+    );
+}
+
 function stopService(
   service: Service | undefined,
   out: ((line: string) => void) | undefined,
 ): boolean {
   if (service === undefined) return false;
-  if (service.pid() !== undefined)
-    out?.(
-      "Stopping the service. This can take up to 70 seconds while the host stops its connectors.",
-    );
+  sayStopping(service, out);
   return service.stop();
 }
 
@@ -686,6 +693,7 @@ export async function uninstall(
   refuseHeldFolder(home, service);
   const command = commandLink(userHome);
   if (!existsSync(home.root)) {
+    sayStopping(service, options.out);
     service?.remove();
     if (linkInside(command, home.root)) rmSync(command);
     return;

@@ -1040,6 +1040,22 @@ describe("the connector host's status, logs and uninstall", () => {
     },
   );
 
+  it.each([
+    ["is running", 4242, [stopping]],
+    ["has no process", undefined, []],
+  ])(
+    "says it is stopping the service when its folder is already gone only when the service %s",
+    async (_when, pid, said) => {
+      const home = freshHome();
+      const service = recordingService(scratch(), pid);
+      const lines: string[] = [];
+      await uninstall(home, service, { out: (line) => lines.push(line) });
+      expect(existsSync(home.root)).toBe(false);
+      expect(lines).toEqual(said);
+      expect(service.calls).toEqual(["remove"]);
+    },
+  );
+
   it("uninstalls once launchd lets go of its own job, which is slow to exit", async () => {
     const home = await linked();
     const fake = fakeManagers(scratch());
