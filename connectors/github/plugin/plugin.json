@@ -152,6 +152,34 @@
         "required": false
       }
     ],
+    "inbound": {
+      "event_header": "x-github-event",
+      "events": {
+        "issue": [
+          "issues",
+          "issue_comment",
+          "sub_issues",
+          "issue_relates_to",
+          "issue_dependencies"
+        ],
+        "comment": ["issue_comment", "discussion_comment"],
+        "discussion": ["discussion", "discussion_comment"],
+        "pull_request": ["pull_request", "check_run", "check_suite", "status"],
+        "release": ["release"]
+      },
+      "when_any_kind": [
+        "installation",
+        "installation_repositories",
+        "repository"
+      ],
+      "signature": {
+        "header": "x-hub-signature-256",
+        "algorithm": "sha256",
+        "encoding": "hex",
+        "prefix": "sha256=",
+        "secret": "github_webhook_secret"
+      }
+    },
     "runs": { "on": "host" }
   }
 }

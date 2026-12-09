@@ -1,6 +1,7 @@
 import {
   defineConnector,
   verifyHmac,
+  type InboundDeclaration,
   type SettingsDeclaration,
   type SettingValues,
   type TypeDefinition,
@@ -26,7 +27,7 @@ import {
 } from "./entries.js";
 import { carryDiscussions, remakeDiscussions } from "./discussion-write.js";
 import { defaultBase, spacingOf, type App } from "./github.js";
-import { hints } from "./hooks.js";
+import { eventHeader, hints } from "./hooks.js";
 import { notificationType } from "./notifications.js";
 import { read } from "./read.js";
 import { fileKinds, filesConnection } from "./files.js";
@@ -125,11 +126,53 @@ function appOf(values: {
 
 type Settings = Readonly<Partial<SettingValues<typeof githubSettings>>>;
 
+type Kinds =
+  | "repository"
+  | "issue"
+  | "comment"
+  | "discussion"
+  | "pull_request"
+  | "notification"
+  | "repository_file"
+  | "release"
+  | "directory"
+  | "file"
+  | "file_image";
+
+// What the server may decline at receipt; `hooks.ts` is held to it by `test/inbound-declaration.test.ts`.
+export const inboundDeclaration: InboundDeclaration<
+  typeof githubSettings,
+  Kinds
+> = {
+  eventHeader,
+  events: {
+    issue: [
+      "issues",
+      "issue_comment",
+      "sub_issues",
+      "issue_relates_to",
+      "issue_dependencies",
+    ],
+    comment: ["issue_comment", "discussion_comment"],
+    discussion: ["discussion", "discussion_comment"],
+    pull_request: ["pull_request", "check_run", "check_suite", "status"],
+    release: ["release"],
+  },
+  whenAnyKind: ["installation", "installation_repositories", "repository"],
+  signature: {
+    header: "x-hub-signature-256",
+    prefix: "sha256=",
+    algorithm: "sha256",
+    encoding: "hex",
+    secretSetting: "github_webhook_secret",
+  },
+};
+
 export function connector(settings: Settings = {}) {
   // A process that reads no stars holds no star field, so it never puts back the marks another process sets.
   const starFields =
     settings.github_stars === false ? [] : ["starred", "starred_at"];
-  return defineConnector<typeof githubSettings>({
+  return defineConnector<typeof githubSettings, Kinds>({
     name: "github",
     title: "GitHub",
     mark: "simple-icons:github",
@@ -588,12 +631,13 @@ export function connector(settings: Settings = {}) {
       ? {}
       : {
           inbound: {
+            declaration: inboundDeclaration,
             verify: (delivery, values) =>
               verifyHmac({
                 secret: values.github_webhook_secret ?? "",
                 body: delivery.body,
-                signature: delivery.header("x-hub-signature-256"),
-                prefix: "sha256=",
+                signature: delivery.header(inboundDeclaration.signature.header),
+                prefix: inboundDeclaration.signature.prefix,
               }),
             hints,
           },

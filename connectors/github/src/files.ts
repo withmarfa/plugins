@@ -20,8 +20,11 @@ export const fileFields = [
   "github_parents",
 ];
 export const fileTypes = ["github.file", "github.file.image"] as const;
+function fileName(id: string): "file" | "file_image" {
+  return id.endsWith("image") ? "file_image" : "file";
+}
 export const fileKinds = fileTypes.map((id) => ({
-  name: id.endsWith("image") ? "file_image" : "file",
+  name: fileName(id),
   direction: "in" as const,
   type: {
     id,
