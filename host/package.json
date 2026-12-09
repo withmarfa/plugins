@@ -27,6 +27,6 @@
     "dist"
   ],
   "dependencies": {
-    "@withmarfa/client": "0.0.140"
+    "@withmarfa/client": "0.0.141"
   }
 }
