@@ -4,7 +4,7 @@
   "description": "Repositories, issues, discussions, comments, pull requests, releases, notifications and Markdown files from chosen repository paths, with relations and checks. A personal token reads only; a GitHub App can carry issue, discussion and comment edits back.",
   "mark": "simple-icons:github",
   "maker": "WithMarfa",
-  "marfa": "0.0.133",
+  "marfa": "0.0.142",
   "connector": {
     "source": "github",
     "source_name": "GitHub",
@@ -152,6 +152,34 @@
         "required": false
       }
     ],
+    "inbound": {
+      "event_header": "x-github-event",
+      "events": {
+        "issue": [
+          "issues",
+          "issue_comment",
+          "sub_issues",
+          "issue_relates_to",
+          "issue_dependencies"
+        ],
+        "comment": ["issue_comment", "discussion_comment"],
+        "discussion": ["discussion", "discussion_comment"],
+        "pull_request": ["pull_request", "check_run", "check_suite", "status"],
+        "release": ["release"]
+      },
+      "when_any_kind": [
+        "installation",
+        "installation_repositories",
+        "repository"
+      ],
+      "signature": {
+        "header": "x-hub-signature-256",
+        "algorithm": "sha256",
+        "encoding": "hex",
+        "prefix": "sha256=",
+        "secret": "github_webhook_secret"
+      }
+    },
     "runs": { "on": "host" }
   }
 }

@@ -480,6 +480,29 @@ inbound: {
   - A delivery that fails, or whose `verify` throws, is marked rejected for good and changes nothing. The run says how many with a condition, which usually means the secret differs from the one the vendor signs with.
   - Keep `verify` to the delivery and the environment, since a check that reaches the network can fail for a passing reason and reject a genuine delivery. `signal` aborts on a stop or after ten seconds. A check still running then leaves its delivery waiting for a later run, with a condition, and the deliveries behind it are taken.
 - **`hints(delivery)`** answers what the delivery says changed, as the type and ID of each thing `run` fetches, or `"everything"`. A `hints` that throws, as the example does on a body that is not JSON, means everything, and the run says how many with a condition. Neither error's text is kept, since it can quote the body. A delivery is a hint, never the vendor's state: the vendor may send them out of order, twice or not at all, so `run` always fetches what the hint names and writes that.
+- **`declaration`** (optional) tells the instance which deliveries a connector reads, so the instance can check the signature itself and decline a delivery that only turned-off kinds read, storing and counting nothing. The generator writes it as `connector.inbound` in `plugin.json`; a connector that declares none generates what it did before. A Marfa release before the one that takes `connector.inbound` refuses a plugin that carries it.
+
+  ```ts
+  declaration: {
+    eventHeader: "x-example-event",
+    // The events each kind reads, by kind name.
+    events: { item: ["item.created", "item.updated"] },
+    // Events that make a run read everything, so any kind that is on keeps them.
+    whenAnyKind: ["account.changed"],
+    signature: {
+      header: "x-example-signature",
+      prefix: "sha256=",
+      algorithm: "sha256", // or "sha1", "sha512"
+      encoding: "hex", // or "base64"
+      secretSetting: "example_webhook_secret", // a `secret: true` setting
+    },
+  },
+  ```
+
+  - The types allow only the kind names the connector declares (pass them as the second type argument of `defineConnector`) and the name of a secret setting. The generator also refuses a header that is not an HTTP header name, an event listed twice or empty, a name over its limit, and a kind or setting the connector lacks.
+  - An event that no list names, and a delivery with no event header or with more than one, is stored, as it is without a declaration. Keep `hints` consistent with the lists: for each event, the kinds that read what `hints` names must be the kinds the declaration lists, and each `whenAnyKind` event must answer `"everything"`.
+  - A delivery that repeats the event header reaches `hints` too, and `delivery.header()` answers only the first value, so a connector that declares events reads `delivery.headers` and answers `"everything"` when the values differ.
+
 - **`run` reads `context.hints`.** It is `undefined` on a scheduled run, which reads the vendor whole, and on a run whose deliveries asked for everything. Otherwise it is, by type, the IDs the deliveries named, beside the links of rows with a change waiting to be sent, which may be empty. The run fetches those, since a change is sent only for a row the run read, and leaves any cursor into the vendor, such as a sync token, where it was, since the rest was not read. `checkpoint` throws on such a run. Both paths write through `upsert` and `archive`, so a delivery and the schedule reach a row the same way.
 - **A run the deliveries started** clears no condition, having checked only part, and reports those that stand.
 - **A connector with `onChange`** is handed, beside what the deliveries named, the links of rows with a change in Marfa still to carry, so the run reads what it will write over. A field changed in Marfa is carried only over a row whose entry the run read; the rest wait for the next run that reads them, and the scheduled run reads the vendor whole. A run for deliveries archives only what it was handed, since the rest of the vendor was not read, and with more than two hundred rows waiting it reads the vendor whole.

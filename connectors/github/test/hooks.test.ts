@@ -156,6 +156,41 @@ describe("a delivery's hints", () => {
     };
   };
 
+  const repeated = (values: string[], payload: unknown): Delivery => {
+    const body = new TextEncoder().encode(JSON.stringify(payload));
+    return {
+      id: "d",
+      endpointId: "e",
+      receivedAt: "2026-09-29T00:00:00Z",
+      headers: values.map((value) => ["X-GitHub-Event", value] as const),
+      header: (name) =>
+        name.toLowerCase() === "x-github-event" ? values[0] : undefined,
+      query: "",
+      body,
+    };
+  };
+
+  it("read everything for a delivery whose repeated event header differs, since the first value alone could mark it processed", () => {
+    const payload = { issue: { node_id: "I_1" } };
+    expect(hints(repeated(["issues"], payload))).toEqual([
+      { type: "github.issue", id: "I_1" },
+    ]);
+    expect(hints(repeated(["ping", "issues"], payload))).toBe("everything");
+    expect(hints(repeated(["issues", "ping"], payload))).toBe("everything");
+    expect(hints(repeated(["issues", "release"], payload))).toBe("everything");
+  });
+
+  it("read a delivery whose event header repeats one value as that one value", () => {
+    const payload = { issue: { node_id: "I_1" } };
+    expect(hints(repeated(["issues", "issues"], payload))).toEqual([
+      { type: "github.issue", id: "I_1" },
+    ]);
+    expect(hints(repeated(["ping", "ping"], payload))).toEqual([]);
+    expect(hints(repeated(["repository", "repository"], payload))).toBe(
+      "everything",
+    );
+  });
+
   it("name the issues and comments each event carries, by node id", () => {
     expect(
       hints(

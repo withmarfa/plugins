@@ -502,7 +502,7 @@ export async function proveGitHub(
     };
 
     await check(
-      "github: a delivery signed with the App's webhook secret is processed at the endpoint made for it, and one signed otherwise rejected",
+      "github: a delivery signed with the App's webhook secret is processed at the endpoint made for it, and one signed otherwise refused at receipt and never stored",
       async () => {
         const installation = github.installations[0];
         if (installation !== undefined) installation.lost = false;
@@ -522,14 +522,14 @@ export async function proveGitHub(
         await runOnce();
         const summary = String((await lastRun(manager, key.id)).summary);
         if (
-          statuses.join() !== "202,202" ||
-          !summary.includes("deliveries processed 1, rejected 1")
+          statuses.join() !== "202,400" ||
+          !summary.includes("deliveries processed 1, rejected 0")
         ) {
           throw new Error(
             `answered ${statuses.join()}; the run said ${summary}`,
           );
         }
-        return `both answered 202; the run said ${summary.slice(summary.indexOf("deliveries"))}`;
+        return `answered 202 and 400; the run said ${summary.slice(summary.indexOf("deliveries"))}`;
       },
     );
 

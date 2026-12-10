@@ -11,6 +11,8 @@ import {
   edgeTypesOf,
   shippedConnection,
   type Connector,
+  type InboundDeclaration,
+  type SettingsDeclaration,
 } from "@withmarfa/connector";
 
 // The first Marfa release that takes `tags` and `favorite` on a kind, `enabled` in a kind's default mapping, and a thumbnail on `core.bookmark`.
@@ -18,6 +20,9 @@ export const marfaRelease = "0.0.123";
 
 // The first Marfa release that takes `multiline` on a setting; an older one refuses the key.
 export const multilineRelease = "0.0.133";
+
+// The first Marfa release that takes `connector.inbound`; an older one refuses the key.
+export const inboundRelease = "0.0.142";
 
 export const pluginFolder = "plugin";
 
@@ -68,6 +73,58 @@ async function definitionOf(
   };
 }
 
+// The limits the server holds a declaration to (`plugins/inbound-names` and the install check).
+const inboundLimits = { header: 100, event: 200, prefix: 100 };
+const headerName = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+function inboundProblems(connector: Connector): string[] {
+  const declared = connector.inbound?.declaration;
+  if (declared === undefined) return [];
+  const problems: string[] = [];
+  const header = (name: string, what: string): void => {
+    if (!headerName.test(name) || name.length > inboundLimits.header) {
+      problems.push(`${what} as an HTTP header name`);
+    }
+  };
+  const list = (events: readonly string[], what: string, empty: boolean) => {
+    if (events.length === 0 && !empty) problems.push(`${what} naming an event`);
+    if (new Set(events).size !== events.length) {
+      problems.push(`${what} naming no event twice`);
+    }
+    if (
+      events.some((event) => event === "" || event.length > inboundLimits.event)
+    ) {
+      problems.push(
+        `${what} of events of 1 to ${String(inboundLimits.event)} characters`,
+      );
+    }
+  };
+  header(declared.eventHeader, "an inbound eventHeader");
+  header(declared.signature.header, "an inbound signature header");
+  if (declared.signature.prefix.length > inboundLimits.prefix) {
+    problems.push(
+      `an inbound signature prefix of at most ${String(inboundLimits.prefix)} characters`,
+    );
+  }
+  const names = new Set(connector.types.map((kind) => kind.name));
+  for (const [kind, events] of Object.entries(declared.events)) {
+    if (!names.has(kind)) {
+      problems.push(`inbound events only for a kind it declares, not ${kind}`);
+    }
+    list(events ?? [], `an inbound events list for ${kind}`, false);
+  }
+  list(declared.whenAnyKind, "an inbound whenAnyKind list", true);
+  const secret = (connector.settings ?? []).find(
+    (setting) => setting.name === declared.signature.secretSetting,
+  );
+  if (secret?.secret !== true) {
+    problems.push(
+      `an inbound signature secretSetting that names one of its secret settings, not ${declared.signature.secretSetting}`,
+    );
+  }
+  return problems;
+}
+
 function problemsOf(connector: Connector): string[] {
   const problems: string[] = [];
   if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(connector.name)) {
@@ -89,10 +146,33 @@ function problemsOf(connector: Connector): string[] {
       problems.push(`a name and a direction for the kind of ${kind.type.id}`);
     }
   }
-  return problems;
+  return [...problems, ...inboundProblems(connector)];
+}
+
+function inboundOf(
+  declared: InboundDeclaration<SettingsDeclaration>,
+): Record<string, unknown> {
+  return {
+    event_header: declared.eventHeader,
+    events: Object.fromEntries(
+      Object.entries(declared.events).map(([kind, events]) => [
+        kind,
+        [...(events ?? [])],
+      ]),
+    ),
+    when_any_kind: [...declared.whenAnyKind],
+    signature: {
+      header: declared.signature.header,
+      algorithm: declared.signature.algorithm,
+      encoding: declared.signature.encoding,
+      prefix: declared.signature.prefix,
+      secret: declared.signature.secretSetting,
+    },
+  };
 }
 
 function manifestOf(connector: Connector): Record<string, unknown> {
+  const inbound = connector.inbound?.declaration;
   const edgeTypes = [...edgeTypesOf(connector.connections ?? [])];
   return {
     name: connector.name,
@@ -100,11 +180,14 @@ function manifestOf(connector: Connector): Record<string, unknown> {
     description: connector.description,
     mark: connector.mark,
     maker: connector.maker,
-    marfa: (connector.settings ?? []).some(
-      (setting) => setting.multiline === true,
-    )
-      ? multilineRelease
-      : marfaRelease,
+    marfa:
+      inbound !== undefined
+        ? inboundRelease
+        : (connector.settings ?? []).some(
+              (setting) => setting.multiline === true,
+            )
+          ? multilineRelease
+          : marfaRelease,
     connector: {
       source: connector.source,
       source_name: connector.sourceName,
@@ -146,6 +229,7 @@ function manifestOf(connector: Connector): Record<string, unknown> {
               token_setting: connector.signIn.tokenSetting,
             },
           }),
+      ...(inbound === undefined ? {} : { inbound: inboundOf(inbound) }),
       runs: { on: "host" },
     },
   };

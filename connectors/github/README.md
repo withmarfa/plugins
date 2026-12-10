@@ -36,7 +36,7 @@ A run reads at most 20 pages, or 2,000 releases, of a repository's release listi
 
 With only `release` on, the connector asks GitHub for releases and nothing else. A GitHub App needs read access to Contents, and the `release` webhook event makes a new release arrive within moments.
 
-The App may subscribe to more events than the kinds you have on read. A delivery whose event no kind that is on reads, such as `check_run`, `workflow_run` or `push` while only `release` is on, is marked processed without starting a run, so no run is recorded in Marfa for it. `installation`, `installation_repositories` and `repository` deliveries still start a run while any kind is on, since they change what the connector reads.
+The App may subscribe to more events than the kinds you have on read. A delivery that only kinds that are off read, such as `check_run` or `status` while only `release` is on, is declined when it arrives: the instance checks its signature, answers `202` and stores and counts nothing. A delivery whose event no kind reads, such as `workflow_run` or `push`, is stored and then marked processed without starting a run, so no run is recorded in Marfa for it. `installation`, `installation_repositories` and `repository` deliveries still start a run while any kind is on, since they change what the connector reads.
 
 To show each release as an update notice, turn the other kinds off and map `release` onto `common.notice.update`. The mapping leaves `status` alone, so a notice its reader marked handled stays handled when the release is edited later:
 

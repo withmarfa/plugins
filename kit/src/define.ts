@@ -571,7 +571,51 @@ export interface Hint {
   readonly id: string;
 }
 
-export interface Inbound<E extends SettingsDeclaration> {
+/** The names of a declaration's secret settings; any name where the declaration is not a literal one. */
+export type SecretSettingName<E extends SettingsDeclaration> =
+  SettingsDeclaration extends E
+    ? string
+    : Extract<E[number], { readonly secret: true }>["name"];
+
+export type HmacAlgorithm = "sha256" | "sha1" | "sha512";
+export type HmacEncoding = "hex" | "base64";
+
+/**
+ * Lets the server check the sender's signature on the raw body at receipt and
+ * decline with `202`, storing nothing, a delivery only turned-off kinds read.
+ * A delivery whose event no list names, or that repeats the event header, is
+ * stored.
+ *
+ * Header names are lowercased by the server. Each list holds 1 to 200
+ * characters per event, with no event twice; `prefix` is at most 100.
+ */
+export interface InboundDeclaration<
+  E extends SettingsDeclaration,
+  K extends string = string,
+> {
+  /** The header that names a delivery's event. */
+  readonly eventHeader: string;
+  /** The events each kind reads, by the kind's `name`; a kind left out reads none, and a list is never empty. */
+  readonly events: Readonly<Partial<Record<K, readonly string[]>>>;
+  /** Events stored while any kind is on and declined once every kind is off: the ones that make a run read everything. */
+  readonly whenAnyKind: readonly string[];
+  readonly signature: {
+    readonly header: string;
+    /** What the header's value starts with before the digest, such as `sha256=`; empty for none. */
+    readonly prefix: string;
+    readonly algorithm: HmacAlgorithm;
+    readonly encoding: HmacEncoding;
+    /** The secret `text` setting that holds the sender's secret. */
+    readonly secretSetting: SecretSettingName<E>;
+  };
+}
+
+export interface Inbound<
+  E extends SettingsDeclaration,
+  K extends string = string,
+> {
+  /** Written to the generated `plugin.json` as `connector.inbound`; a connector that declares none leaves it out. */
+  readonly declaration?: InboundDeclaration<E, K>;
   /**
    * Whether the vendor sent it, by signature. A delivery that fails or throws is
    * rejected for good, so a check that can fail for a passing reason (a network
@@ -589,9 +633,9 @@ export interface Inbound<E extends SettingsDeclaration> {
 
 export type Direction = "in" | "out" | "both";
 
-export interface Kind {
+export interface Kind<K extends string = string> {
   /** The manifest name: lowercase snake case, unique in the connector; the generator refuses a published connector's unnamed kind. */
-  readonly name?: string;
+  readonly name?: K;
   readonly direction?: Direction;
   /** `false` ships it off (reads and writes nothing, `written` empty) until the owner enables it; published as `default_mapping.enabled`, so the owner's choice wins. */
   readonly enabled?: boolean;
@@ -676,6 +720,7 @@ export interface Kind {
 
 export interface Connector<
   E extends SettingsDeclaration = SettingsDeclaration,
+  K extends string = string,
 > {
   readonly name: string;
   readonly description?: string;
@@ -691,7 +736,7 @@ export interface Connector<
   /** The connector's README path from the repository root, where its owner learns to mint its key; messages name the template's without it. */
   readonly readme?: string;
   /** Each kind in its widest shape: a setting-dependent type declares every field it can hold, since the host's key writes only these. */
-  readonly types: readonly Kind[];
+  readonly types: readonly Kind<K>[];
   readonly connections?: readonly ConnectionDefinition[];
   /**
    * Connections once written and no longer, each also declared in `connections`.
@@ -801,7 +846,7 @@ export interface Connector<
    */
   remake?(change: Change, context: WatchContext<E>): Promise<boolean>;
   /** Each run first collects arrivals. Under `--every` the kit also looks between runs (10 s, `--look-every`) and starts one for a waiting delivery that names something a kind that is on reads, handing `run` the hints. */
-  readonly inbound?: Inbound<E>;
+  readonly inbound?: Inbound<E, K>;
 }
 
 /**
@@ -818,6 +863,7 @@ export type ConnectorOf<E extends SettingsDeclaration> = (
 
 export function defineConnector<
   const E extends SettingsDeclaration = SettingsDeclaration,
->(connector: Connector<E>): Connector<E> {
+  const K extends string = string,
+>(connector: Connector<E, K>): Connector<E, K> {
   return connector;
 }

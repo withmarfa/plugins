@@ -307,6 +307,98 @@ describe("the generated plugin folder of each connector", () => {
     ).not.toHaveProperty("sign_in");
   });
 
+  it("writes a connector's inbound declaration as the manifest's inbound, and none for a connector without one", async () => {
+    const settings = `settings: [{ name: "hook_secret", label: "Secret", kind: "text", secret: true }]`;
+    const inbound = (change: string) =>
+      `${settings}, inbound: { declaration: { eventHeader: "X-Event", events: { item: ["created", "edited"] }, whenAnyKind: ["ping"], signature: { header: "X-Signature", prefix: "sha256=", algorithm: "sha256", encoding: "hex", secretSetting: "hook_secret"${change} } }, verify: () => true, hints: () => "everything" }`;
+    const place = await repository({
+      hooked: ["hooked", { extra: inbound("") }],
+      plain: ["plain"],
+    });
+    const made = await written(place);
+    expect(
+      manifest(made.get("connectors/hooked/plugin/plugin.json")).connector,
+    ).toHaveProperty("inbound", {
+      event_header: "X-Event",
+      events: { item: ["created", "edited"] },
+      when_any_kind: ["ping"],
+      signature: {
+        header: "X-Signature",
+        algorithm: "sha256",
+        encoding: "hex",
+        prefix: "sha256=",
+        secret: "hook_secret",
+      },
+    });
+    expect(
+      manifest(made.get("connectors/plain/plugin/plugin.json")).connector,
+    ).not.toHaveProperty("inbound");
+    expect(
+      manifest(made.get("connectors/hooked/plugin/plugin.json"))["marfa"],
+    ).toBe("0.0.142");
+    expect(
+      manifest(made.get("connectors/plain/plugin/plugin.json"))["marfa"],
+    ).toBe("0.0.123");
+  });
+
+  it("refuses an inbound declaration the server would refuse, naming each problem", async () => {
+    const declaration = (events: string, signature: string, any = "[]") =>
+      `settings: [{ name: "hook_secret", label: "Secret", kind: "text", secret: true }, { name: "plain_value", label: "Value", kind: "text" }],
+       inbound: { declaration: { eventHeader: "X-Event", events: ${events}, whenAnyKind: ${any}, signature: { header: "X-Signature", prefix: "", algorithm: "sha256", encoding: "hex", ${signature} } } }`;
+    const refused = async (extra: string): Promise<string> => {
+      const place = await repository({ bad: ["bad", { extra }] });
+      return plan(place).then(
+        () => "",
+        (error: unknown) => (error as Error).message,
+      );
+    };
+    expect(
+      await refused(
+        declaration(`{ item: ["a"] }`, `secretSetting: "hook_secret"`),
+      ),
+    ).toBe("");
+    expect(
+      await refused(
+        declaration(`{ other: ["a"] }`, `secretSetting: "hook_secret"`),
+      ),
+    ).toContain("inbound events only for a kind it declares, not other");
+    expect(
+      await refused(
+        declaration(`{ item: ["a"] }`, `secretSetting: "plain_value"`),
+      ),
+    ).toContain("secret settings, not plain_value");
+    expect(
+      await refused(declaration(`{ item: ["a"] }`, `secretSetting: "missing"`)),
+    ).toContain("secret settings, not missing");
+    expect(
+      await refused(
+        declaration(`{ item: [] }`, `secretSetting: "hook_secret"`),
+      ),
+    ).toContain("an inbound events list for item naming an event");
+    expect(
+      await refused(
+        declaration(`{ item: ["a", "a"] }`, `secretSetting: "hook_secret"`),
+      ),
+    ).toContain("naming no event twice");
+    expect(
+      await refused(
+        declaration(
+          `{ item: ["a"] }`,
+          `secretSetting: "hook_secret"`,
+          `["a", ""]`,
+        ),
+      ),
+    ).toContain("an inbound whenAnyKind list of events of 1 to 200 characters");
+    expect(
+      await refused(
+        declaration(`{ item: ["a"] }`, `secretSetting: "hook_secret"`).replace(
+          `"X-Event"`,
+          `"X Event"`,
+        ),
+      ),
+    ).toContain("an inbound eventHeader as an HTTP header name");
+  });
+
   it("writes a type for each kind, an edge type for each connection Marfa does not ship, and names every connection in the connector's edge_types", async () => {
     const place = await repository({
       linked: [
