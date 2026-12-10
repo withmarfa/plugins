@@ -581,11 +581,10 @@ export type HmacAlgorithm = "sha256" | "sha1" | "sha512";
 export type HmacEncoding = "hex" | "base64";
 
 /**
- * What the plugin tells the server about the deliveries the connector reads, so
- * the server checks the sender's signature on the raw body at receipt, and
- * declines with `202`, storing and counting nothing, a delivery that only kinds
- * the owner turned off read. A delivery whose event no list names, or that
- * carries the event header more than once, is stored.
+ * Lets the server check the sender's signature on the raw body at receipt and
+ * decline with `202`, storing nothing, a delivery only turned-off kinds read.
+ * A delivery whose event no list names, or that repeats the event header, is
+ * stored.
  *
  * Header names are lowercased by the server. Each list holds 1 to 200
  * characters per event, with no event twice; `prefix` is at most 100.
