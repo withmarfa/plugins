@@ -109,6 +109,8 @@ async function until(holds: () => boolean, what: string): Promise<void> {
   }
 }
 
+// A run marks its deliveries before it reports itself, so a test that expects a
+// run waits for the report too.
 const processed = (count: number) => () =>
   marfa.deliveries.length === count &&
   marfa.deliveries.every((one) => one.outcome === "processed");
@@ -162,6 +164,7 @@ describe("deliveries of events no enabled kind reads", () => {
         repository: { node_id: repo.node },
       });
       await until(processed(1), "the release delivery");
+      await until(() => marfa.runs.length > before, "the run's report");
       expect(marfa.runs).toHaveLength(before + 1);
     });
   });
@@ -180,6 +183,7 @@ describe("deliveries of events no enabled kind reads", () => {
       });
       deliver("check_suite", { repository: { node_id: repo.node } });
       await until(processed(3), "the burst");
+      await until(() => marfa.runs.length > before, "the run's report");
       expect(marfa.runs).toHaveLength(before + 1);
     });
   });
@@ -195,6 +199,7 @@ describe("deliveries of events no enabled kind reads", () => {
         repository: { node_id: repo.node },
       });
       await until(processed(1), "the issues delivery");
+      await until(() => marfa.runs.length > before, "the run's report");
       expect(marfa.runs.length).toBeGreaterThan(before);
     });
   });
@@ -221,6 +226,7 @@ describe("deliveries of events no enabled kind reads", () => {
       const before = marfa.runs.length;
       deliver("installation_repositories", { action: "added" });
       await until(processed(1), "the installation delivery");
+      await until(() => marfa.runs.length > before, "the run's report");
       expect(marfa.runs.length).toBeGreaterThan(before);
     });
   });
