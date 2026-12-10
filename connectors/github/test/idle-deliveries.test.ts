@@ -113,6 +113,10 @@ const processed = (count: number) => () =>
   marfa.deliveries.length === count &&
   marfa.deliveries.every((one) => one.outcome === "processed");
 
+// A run marks its deliveries processed before it reports itself, so the run is waited for too.
+const processedByRun = (count: number, before: number) => () =>
+  processed(count)() && marfa.runs.length > before;
+
 async function watching(body: () => Promise<void>): Promise<void> {
   const child = spawn("node", [built, "--every", "1h", "--look-every", "1s"], {
     env: marfa.processEnv(env()),
@@ -161,7 +165,10 @@ describe("deliveries of events no enabled kind reads", () => {
         release: { node_id: release.node },
         repository: { node_id: repo.node },
       });
-      await until(processed(1), "the release delivery");
+      await until(
+        processedByRun(1, before),
+        "the release delivery and its run",
+      );
       expect(marfa.runs).toHaveLength(before + 1);
     });
   });
@@ -179,7 +186,7 @@ describe("deliveries of events no enabled kind reads", () => {
         repository: { node_id: repo.node },
       });
       deliver("check_suite", { repository: { node_id: repo.node } });
-      await until(processed(3), "the burst");
+      await until(processedByRun(3, before), "the burst and its run");
       expect(marfa.runs).toHaveLength(before + 1);
     });
   });
@@ -194,7 +201,7 @@ describe("deliveries of events no enabled kind reads", () => {
         issue: { node_id: "I_1" },
         repository: { node_id: repo.node },
       });
-      await until(processed(1), "the issues delivery");
+      await until(processedByRun(1, before), "the issues delivery and its run");
       expect(marfa.runs.length).toBeGreaterThan(before);
     });
   });
@@ -220,7 +227,10 @@ describe("deliveries of events no enabled kind reads", () => {
     await watching(async () => {
       const before = marfa.runs.length;
       deliver("installation_repositories", { action: "added" });
-      await until(processed(1), "the installation delivery");
+      await until(
+        processedByRun(1, before),
+        "the installation delivery and its run",
+      );
       expect(marfa.runs.length).toBeGreaterThan(before);
     });
   });
