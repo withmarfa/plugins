@@ -333,6 +333,12 @@ describe("the generated plugin folder of each connector", () => {
     expect(
       manifest(made.get("connectors/plain/plugin/plugin.json")).connector,
     ).not.toHaveProperty("inbound");
+    expect(
+      manifest(made.get("connectors/hooked/plugin/plugin.json"))["marfa"],
+    ).toBe("0.0.142");
+    expect(
+      manifest(made.get("connectors/plain/plugin/plugin.json"))["marfa"],
+    ).toBe("0.0.123");
   });
 
   it("refuses an inbound declaration the server would refuse, naming each problem", async () => {

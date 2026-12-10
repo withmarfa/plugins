@@ -21,6 +21,9 @@ export const marfaRelease = "0.0.123";
 // The first Marfa release that takes `multiline` on a setting; an older one refuses the key.
 export const multilineRelease = "0.0.133";
 
+// The first Marfa release that takes `connector.inbound`; an older one refuses the key.
+export const inboundRelease = "0.0.142";
+
 export const pluginFolder = "plugin";
 
 // The limits `marfa plugins check` holds a plugin's description, a type's description and its guidance to.
@@ -177,11 +180,14 @@ function manifestOf(connector: Connector): Record<string, unknown> {
     description: connector.description,
     mark: connector.mark,
     maker: connector.maker,
-    marfa: (connector.settings ?? []).some(
-      (setting) => setting.multiline === true,
-    )
-      ? multilineRelease
-      : marfaRelease,
+    marfa:
+      inbound !== undefined
+        ? inboundRelease
+        : (connector.settings ?? []).some(
+              (setting) => setting.multiline === true,
+            )
+          ? multilineRelease
+          : marfaRelease,
     connector: {
       source: connector.source,
       source_name: connector.sourceName,
