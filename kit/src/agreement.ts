@@ -65,9 +65,13 @@ export interface Agreement {
   // written, or once nothing waits.
   copying?: { id: string; mark: string };
   // The vendor's values of fields Marfa's later change kept from it, which the
-  // row does not hold, so a decline can put them back. Dropped where the
-  // record would not fit; a decline then leaves the next read to write them.
+  // row does not hold, so a decline can put them back. Kept only within
+  // `theirsBytes`; a decline then leaves the next read to write the rest.
   theirs?: Record<string, JsonValue>;
+  // Fields whose later vendor value is not written because Marfa refused the
+  // copy that would keep the person's, with the marks of both values: the
+  // person's is not carried while the row still holds it.
+  withheld?: Withheld;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;
@@ -109,6 +113,48 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
+}
+
+export interface Withheld {
+  vendor: Record<string, string>;
+  mine: Record<string, string>;
+  reason?: string;
+}
+
+// A field leaves the record once the row holds the vendor's value, which is
+// then agreed, or a value the person set after it, which then carries.
+export function settleWithheld(
+  agreement: Agreement,
+  properties: Readonly<Record<string, unknown>>,
+): Agreement {
+  const record = agreement.withheld;
+  if (record === undefined) return agreement;
+  const vendor = { ...agreement.vendor };
+  const marfa = { ...agreement.marfa };
+  const waiting = { ...agreement.waiting };
+  const standing: Withheld = { vendor: {}, mine: {} };
+  for (const [field, theirs] of Object.entries(record.vendor)) {
+    const now = mark(held(properties, field));
+    if (now === theirs) {
+      for (const side of [vendor, marfa])
+        if (now === "") Reflect.deleteProperty(side, field);
+        else side[field] = now;
+      Reflect.deleteProperty(waiting, field);
+    } else if (now === record.mine[field]) {
+      standing.vendor[field] = theirs;
+      standing.mine[field] = now;
+    }
+  }
+  const next: Agreement = { ...agreement, vendor, marfa };
+  Reflect.deleteProperty(next, "withheld");
+  Reflect.deleteProperty(next, "waiting");
+  if (Object.keys(waiting).length > 0) next.waiting = waiting;
+  if (Object.keys(standing.vendor).length > 0)
+    next.withheld = {
+      ...standing,
+      ...(record.reason !== undefined && { reason: record.reason }),
+    };
+  return next;
 }
 
 export function mark(value: unknown): string {

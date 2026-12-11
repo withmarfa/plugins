@@ -9,6 +9,7 @@ import {
   mark,
   noteWaiting,
   occurredKey,
+  settleWithheld,
   sideOf,
   stateKey,
   unreadKey,
@@ -70,6 +71,7 @@ import {
   Rows,
   Stopped,
   Unreachable,
+  withheldText,
   type Counts,
   type CopyKept,
   type Spec,
@@ -359,6 +361,7 @@ export function specsOf<E extends SettingsDeclaration>(
           retired: kind.retired ?? [],
           twoWay,
           revive: kind.revive === true,
+          ...(kind.agreedBase === true && { agreedBase: true }),
           ...(kind.conflictedCopy !== undefined && {
             copies: kind.conflictedCopy,
           }),
@@ -3256,14 +3259,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
   };
   const invoke = async <T>(
-    change: Change,
+    given: Change,
     operation: "change" | "remake",
-    callback: () => Promise<T>,
+    callback: (change: Change) => Promise<T>,
     moved?: Carried,
     supersedes = false,
+    prepare?: (change: Change) => Promise<Change>,
   ): Promise<T> => {
     check();
     checkVendorRetry();
+    const change = prepare === undefined ? given : await prepare(given);
     activeOutbound = {
       change: structuredClone(change),
       operation,
@@ -3272,7 +3277,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
-      const result = await callback();
+      const result = await callback(change);
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -3986,51 +3991,52 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (unagreed !== undefined) Object.assign(change, { unagreed });
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
-    const replayed =
-      change.kind === "restored" ||
+    return change.kind === "restored" ||
       (kind.fieldMap !== undefined &&
         kind.fieldMap.statusField() === undefined &&
         kind.outboundStatusField !== undefined)
-        ? replayedStatus(kind, change, current, agreement, false)
-        : change;
-    if (
-      changeKind === "created" ||
-      made !== undefined ||
-      replayed.changed.size === 0
-    )
-      return replayed;
-    return {
-      ...replayed,
-      agreed: await agreedValues(current.id, agreement, replayed.changed),
-    };
+      ? replayedStatus(kind, change, current, agreement, false)
+      : change;
   };
   // Found by the agreement's marks in Marfa's history, newest first, so the
-  // base survives a restart and a declined change never becomes it.
-  const agreedValues = async (
-    id: string,
+  // base survives a restart and a declined change never becomes it. The
+  // vendor's mark goes first, since Marfa's differs where the vendor reshaped
+  // what it took.
+  const withAgreed = async (
+    kind: Spec,
     agreement: Agreement,
-    fields: ReadonlySet<string>,
-  ): Promise<Record<string, JsonValue>> => {
+    change: Change,
+  ): Promise<Change> => {
+    if (
+      kind.agreedBase !== true ||
+      change.kind === "created" ||
+      change.made !== undefined ||
+      change.changed.size === 0
+    )
+      return change;
     const agreed: Record<string, JsonValue> = {};
-    const wanted = new Map<string, string>();
-    for (const field of fields) {
-      const marked = agreement.marfa[field] ?? "";
-      if (marked === "") agreed[field] = null;
-      else wanted.set(field, marked);
+    const wanted = new Map<string, string[]>();
+    for (const field of change.changed) {
+      const vendor = agreement.vendor[field] ?? "";
+      const marfa = agreement.marfa[field] ?? "";
+      if (vendor === "") agreed[field] = null;
+      else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
     }
-    if (wanted.size === 0) return agreed;
-    const versions = await setup.marfa.versions(id);
-    for (const version of versions.reverse()) {
-      for (const [field, marked] of wanted) {
-        const value = version.properties[field];
-        if (!Object.hasOwn(version.properties, field) || mark(value) !== marked)
-          continue;
-        agreed[field] = value as JsonValue;
-        wanted.delete(field);
+    if (wanted.size === 0) return { ...change, agreed };
+    const versions = (await setup.marfa.versions(change.item.id)).reverse();
+    for (const [field, marks] of wanted) {
+      for (const marked of marks) {
+        const found = versions.find(
+          (version) =>
+            Object.hasOwn(version.properties, field) &&
+            mark(version.properties[field]) === marked,
+        );
+        if (found === undefined) continue;
+        agreed[field] = found.properties[field] as JsonValue;
+        break;
       }
-      if (wanted.size === 0) break;
     }
-    return agreed;
+    return { ...change, agreed };
   };
   // The trash `carry` would send for a row this run, none where its refusal
   // stands. Reads the row from the run's batched lookup of rows the log and
@@ -4420,6 +4426,28 @@ export async function runOnce<E extends SettingsDeclaration>(
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
+    if (agreement.withheld !== undefined) {
+      const settled = settleWithheld(agreement, current.properties);
+      if (!isDeepStrictEqual(settled, agreement)) {
+        agreement = settled;
+        store.set(current.id, agreement);
+      }
+      // A trash carries no field, so it goes, and the record stands for a
+      // restore.
+      const standing = agreement.withheld;
+      if (standing !== undefined && changeKind !== "trashed") {
+        raised.set(
+          `conflict-lost:${current.id}`,
+          withheldText(
+            current.id,
+            Object.keys(standing.vendor),
+            standing.reason,
+            true,
+          ),
+        );
+        return;
+      }
+    }
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
@@ -4542,8 +4570,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       answered = await invoke(
         change,
         "change",
-        () => callChange(change),
+        callChange,
         moved,
+        false,
+        (sent) => withAgreed(kind, agreement, sent),
       );
     } catch (error) {
       if (error instanceof Declined) {
@@ -4722,6 +4752,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.pending !== undefined && { pending: base.pending }),
           ...(base?.file !== undefined && { file: base.file }),
+          ...(base?.withheld !== undefined &&
+            item.state === "trashed" && { withheld: base.withheld }),
           ...(Object.keys(waiting).length > 0 && { waiting }),
         },
         moved,

@@ -405,12 +405,13 @@ export interface Change {
   readonly changed: ReadonlySet<string>;
   /**
    * For each field in `changed`, the value the vendor and Marfa last agreed
-   * on, `null` for none: diff the person's edit against it, and compare it
-   * with the vendor's object to see whether the vendor moved since.
+   * on, in the vendor's form where Marfa's history holds it, `null` for none:
+   * diff the person's edit against it, and compare it with the vendor's
+   * object to see whether the vendor moved since.
    *
-   * A field is left out where Marfa's version history no longer holds the
-   * value. Absent for a create, where `made` is set, and where `changed` is
-   * empty.
+   * Set only on a kind with `agreedBase`. A field is left out where Marfa's
+   * version history no longer holds the value. Absent for a create, where
+   * `made` is set, and where `changed` is empty.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**
@@ -702,6 +703,12 @@ export interface Kind<K extends string = string> {
   /** A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change. */
   readonly revive?: boolean;
   /**
+   * Hands each change `onChange` is called with its agreed base in
+   * `change.agreed`, read from the row's version history in Marfa, a request
+   * more for each change sent.
+   */
+  readonly agreedBase?: boolean;
+  /**
    * Whether the properties say the vendor holds the row archived. An entry that
    * says so leaves an archived row archived; one that does not brings it back if
    * its stored properties said archived, else only if this connector archived
@@ -727,6 +734,9 @@ export interface Kind<K extends string = string> {
    * A copy a `Declined` asked to keep (`keepCopy`) is one of these. Declaring
    * this also keeps, as a copy, a person's edit that the vendor's later change
    * replaces, before the vendor's value is written.
+   *
+   * Where Marfa refuses that copy, neither value is written, and the edit is
+   * not carried while the row still holds it.
    */
   readonly conflictedCopy?: {
     readonly create?: boolean;

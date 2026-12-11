@@ -121,6 +121,10 @@ const perRequest = 500;
 // The instance's cap on one agreement, serialized.
 const recordBytes = 16 * 1024;
 
+// The vendor values an agreement keeps for a decline, at most half of it, so a
+// later refusal's reason still fits beside them.
+export const theirsBytes = recordBytes / 2;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
