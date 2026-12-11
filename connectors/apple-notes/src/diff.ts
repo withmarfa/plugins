@@ -21,20 +21,18 @@ export const largestItem = 1000;
 const placeholder =
   /\[(?:Image|Drawing|Scanned document|PDF|Audio|Video|Contact|Attachment)(?::[^\]\n]*)?\](?!\()/u;
 
-const checklistLine = /^\s*[-*+]\s+\[([ xX])\]\s*(.*)$/u;
-const startsBlock = /^\s*(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>|\||```|~~~)/u;
-// A line Notes holds only tags on. Notes writes a tag into the text, so one
-// added or removed through the tag route moves such a line, and the body
-// leaves them to the tags.
+// How Notes renders a checklist item, in the body it reads and after the
+// checklist route adds one.
+const checklistLine = /^\s*- \[[ x]\] /u;
+const openItem = /^- \[ \] (.+)$/u;
 const tagsOnly = /^\s*#[\p{L}\p{N}_-]+(?:\s+#[\p{L}\p{N}_-]+)*\s*$/u;
 
+// Notes renders a paragraph's soft line break as a line of its own, and puts a
+// blank line between paragraphs or not, so a unit is one line that holds text.
 interface Unit {
-  // What the unit says, without what Notes renders its own way.
   readonly key: string;
-  readonly first: number;
-  readonly last: number;
-  readonly checklist: "open" | "done" | undefined;
-  readonly item: string;
+  readonly line: number;
+  readonly checklist: boolean;
 }
 
 /** The text with every line break as `\n`. */
@@ -42,58 +40,29 @@ export function lines(text: string): string[] {
   return text.replace(/\r\n?/gu, "\n").split("\n");
 }
 
-const blank = (line: string): boolean => line.trim() === "";
-
-function keyOf(line: string): string {
-  let key = line.normalize("NFC").trim();
-  const checked = checklistLine.exec(key);
-  if (checked !== null)
-    key = `- [${checked[1] === " " ? " " : "x"}] ${checked[2] ?? ""}`;
-  else
-    key = key
-      .replace(/^[-*+]\s+/u, "- ")
-      .replace(/^\d+[.)]\s+/u, "1. ")
-      .replace(/^>\s*/u, "> ");
-  return key.replace(/\\([!-/:-@[-`{-~])/gu, "$1").replace(/\s+/gu, " ");
-}
-
-// Markdown's blocks, near enough: a blank line ends one, a list item, heading,
-// quote, table row or fence starts one, and any other line goes on the one
-// before, as a paragraph's soft line break does.
 function unitsOf(text: string): Unit[] {
   const units: Unit[] = [];
-  let open:
-    { key: string; first: number; last: number; item: string } | undefined;
-  let checklist: Unit["checklist"];
-  const close = (): void => {
-    if (open !== undefined) units.push({ ...open, checklist });
-    open = undefined;
-    checklist = undefined;
-  };
   lines(text).forEach((line, at) => {
-    if (blank(line) || tagsOnly.test(line)) {
-      close();
-      return;
-    }
-    if (open === undefined || startsBlock.test(line)) {
-      close();
-      const checked = checklistLine.exec(line.normalize("NFC"));
-      checklist =
-        checked === null ? undefined : checked[1] === " " ? "open" : "done";
-      open = {
-        key: keyOf(line),
-        first: at,
-        last: at,
-        item: (checked?.[2] ?? "").trim(),
-      };
-      return;
-    }
-    open.key = `${open.key} ${keyOf(line)}`;
-    open.item = `${open.item} ${line.trim()}`;
-    open.last = at;
+    const key = line.normalize("NFC").trimEnd();
+    if (key.trim() === "") return;
+    units.push({ key, line: at, checklist: checklistLine.test(key) });
   });
-  close();
   return units;
+}
+
+// What a line says once how it is written is set aside: a bullet, a number,
+// a tick's case, an escape or spacing. Only to explain a decline.
+function looseKey(key: string): string {
+  return key
+    .trim()
+    .replace(/^[-*+]\s+\[([ xX])\]\s*/u, (_, tick: string) =>
+      tick === " " ? "- [ ] " : "- [x] ",
+    )
+    .replace(/^[-*+]\s+(?!\[)/u, "- ")
+    .replace(/^\d+[.)]\s+/u, "1. ")
+    .replace(/^>\s*/u, "> ")
+    .replace(/\\([!-/:-@[-`{-~])/gu, "$1")
+    .replace(/\s+/gu, " ");
 }
 
 const same = (
@@ -121,7 +90,7 @@ function place(
   wanted: readonly Unit[],
 ): Placed | undefined {
   const n = held.length;
-  const lastItem = held.findLastIndex((one) => one.checklist !== undefined);
+  const lastItem = held.findLastIndex((one) => one.checklist);
   for (let start = 0; start + n <= wanted.length; start += 1) {
     if (!same(wanted, start, held, 0, n)) continue;
     const after = wanted.slice(start + n);
@@ -154,29 +123,29 @@ function place(
 
 function openRun(units: readonly Unit[]): number {
   let count = 0;
-  while (units[count]?.checklist === "open") count += 1;
+  while (units[count] !== undefined && openItem.test(units[count]?.key ?? ""))
+    count += 1;
   return count;
 }
 
+const ticked = (key: string): string =>
+  key.replace(/^(\s*- \[)([ x])\]/u, (_, start: string, tick: string) =>
+    tick === " " ? `${start}x]` : `${start} ]`,
+  );
+
 function why(held: readonly Unit[], wanted: readonly Unit[]): string {
   const keys = new Set(wanted.map((one) => one.key));
-  const toggled = held.some(
-    (one) =>
-      one.checklist !== undefined &&
-      !keys.has(one.key) &&
-      keys.has(
-        one.checklist === "open"
-          ? one.key.replace("- [ ]", "- [x]")
-          : one.key.replace("- [x]", "- [ ]"),
-      ),
-  );
-  if (toggled) return "it ticks or unticks a checklist item";
-  if (held.some((one) => !keys.has(one.key)))
-    return "it changes or removes text the note holds";
+  const loose = new Set(wanted.map((one) => looseKey(one.key)));
+  const gone = held.filter((one) => !keys.has(one.key));
+  if (gone.some((one) => one.checklist && keys.has(ticked(one.key))))
+    return "it ticks or unticks a checklist item";
+  if (gone.some((one) => loose.has(looseKey(one.key))))
+    return "it changes how text the note holds is written, such as a bullet, a number, an escape or indentation";
+  if (gone.length > 0) return "it changes or removes text the note holds";
   return "it adds text inside the note";
 }
 
-// The edited lines the units span, with lines of tags only left out.
+// The edited lines the units span.
 function textOf(
   wantedLines: readonly string[],
   units: readonly Unit[],
@@ -185,11 +154,9 @@ function textOf(
   const last = units.at(-1);
   if (first === undefined || last === undefined) return "";
   return wantedLines
-    .slice(first.first, last.last + 1)
-    .filter((line) => !tagsOnly.test(line))
+    .slice(first.line, last.line + 1)
     .map((line) => line.trimEnd())
-    .join("\n")
-    .replace(/^\n+|\n+$/gu, "");
+    .join("\n");
 }
 
 // The bridge counts characters as Swift's `String.count` does: by grapheme cluster.
@@ -202,7 +169,7 @@ export function characters(text: string): number {
 export function textProblem(text: string): string | undefined {
   if (new TextEncoder().encode(text).length > largestText)
     return `the text it adds is over ${String(largestText / 1024)} KiB, more than Notes takes at once`;
-  if (text.includes("\u0000") || text.includes("\uFFFC"))
+  if (text.includes("\u0000") || text.includes("￼"))
     return "the text it adds holds a character Notes keeps for attachments";
   return undefined;
 }
@@ -212,17 +179,82 @@ export function holdsAttachment(text: string): boolean {
   return placeholder.test(text);
 }
 
-/** Whether two bodies say the same once Notes' own rendering is set aside. */
+// What Notes was seen to store in another form than the Markdown it was sent:
+// escaped, restyled, re-indented or dropped. Only the forms the live check saw
+// kept as sent pass, and each write is checked against the body it left.
+const unsafe = /[*_`<>[\]\\]|https?:\/\/|www\./iu;
+const link = /\[((?:[^[\]\\]|\\.)*)\]\(https?:\/\/[^\s()]+\)/gu;
+
+function storedOtherwise(line: string): boolean {
+  if (/^\s/u.test(line) || /^[\s=+*_-]+$/u.test(line)) return true;
+  if (/^(?:\+|\d+\))\s/u.test(line)) return true;
+  const text = line
+    .replace(/^(?:- \[[ x]\] |- |\d+\. |#{1,6} |> )/u, "")
+    .replace(/\\[!-/:-@[-`{-~]/gu, "e");
+  if (text.includes("![")) return true;
+  const plain = text
+    .replace(link, "$1")
+    .replace(/\*\*(\S(?:.*?\S)?)\*\*/gu, "$1")
+    .replace(/~~(\S(?:.*?\S)?)~~/gu, "$1")
+    .replace(/\*(\S(?:[^*]*?\S)?)\*/gu, "$1");
+  return unsafe.test(plain);
+}
+
+const otherwise =
+  "it adds Markdown that Notes would store in another form, such as a star bullet, an underscore, an angle bracket, a bare link or an indented line";
+
+function addedProblem(text: string): string | undefined {
+  let fenced = false;
+  for (const line of lines(text)) {
+    if (line.trim() === "") continue;
+    if (/^```[^`]*$/u.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    if (fenced) continue;
+    if (tagsOnly.test(line))
+      return "it adds a line of tags only, which Notes would keep as plain text, not as tags";
+    if (storedOtherwise(line)) return otherwise;
+  }
+  if (fenced) return otherwise;
+  return textProblem(text);
+}
+
+// The checklist route takes plain text, which Notes renders with Markdown's
+// characters escaped.
+function itemProblem(item: string): string | undefined {
+  if (unsafe.test(item) || /[#~]/u.test(item)) return otherwise;
+  if (characters(item) > largestItem)
+    return `it adds a checklist item over ${String(largestItem)} characters`;
+  return undefined;
+}
+
+/** Whether two bodies hold the same text, setting aside line endings, blank lines and spaces at the ends of lines. */
 export function sameBody(held: string, wanted: string): boolean {
   const a = unitsOf(held);
   const b = unitsOf(wanted);
   return a.length === b.length && same(b, 0, a, 0, a.length);
 }
 
+/** The body Notes holds once the step lands on `held`. */
+export function afterStep(held: string, step: Step): string {
+  if (step.kind === "prepend") return `${step.text}\n\n${held}`;
+  if (step.kind === "append") return `${held}\n\n${step.text}`;
+  const all = lines(held);
+  const last = all.findLastIndex((line) => checklistLine.test(line));
+  if (last === -1) return `${held}\n\n- [ ] ${step.item}`;
+  all.splice(last + 1, 0, `- [ ] ${step.item}`);
+  return all.join("\n");
+}
+
+const placement =
+  "Notes takes new text only at the start or end of a note, or as a new checklist item after its last one, and";
+
 /**
  * The writes that turn `held`, the body Notes holds, into `wanted`, the body
  * edited in Marfa, in the order they are sent: text before, checklist items,
- * text after. Declined for any edit Notes can't take that way.
+ * text after. Declined for any edit Notes can't take that way, or wouldn't
+ * store as it was written.
  */
 export function stepsFrom(held: string, wanted: string): Reading {
   const heldUnits = unitsOf(held);
@@ -238,59 +270,46 @@ export function stepsFrom(held: string, wanted: string): Reading {
         "the note holds an attachment, and Marfa doesn't change the text of a note with attachments",
     };
   const placed = place(heldUnits, wantedUnits);
-  if (placed === undefined) return { declined: why(heldUnits, wantedUnits) };
+  if (placed === undefined)
+    return { declined: `${placement} ${why(heldUnits, wantedUnits)}` };
   const wantedLines = lines(wanted);
   const steps: Step[] = [];
   const before = textOf(wantedLines, placed.before);
   if (before !== "") steps.push({ kind: "prepend", text: before });
-  for (const one of placed.items) {
-    if (one.item === "")
-      return { declined: "it adds a checklist item with no text" };
-    if (characters(one.item) > largestItem)
-      return {
-        declined: `it adds a checklist item over ${String(largestItem)} characters`,
-      };
-    steps.push({ kind: "checklist", item: one.item });
-  }
+  for (const one of placed.items)
+    steps.push({ kind: "checklist", item: openItem.exec(one.key)?.[1] ?? "" });
   const after = textOf(wantedLines, placed.after);
   if (after !== "") steps.push({ kind: "append", text: after });
   for (const step of steps) {
-    if (step.kind === "checklist") continue;
-    const problem = textProblem(step.text);
+    const problem =
+      step.kind === "checklist"
+        ? itemProblem(step.item)
+        : addedProblem(step.text);
     if (problem !== undefined) return { declined: problem };
   }
   return { steps };
 }
 
-// The words of a body, without the Markdown Notes renders as style, as the
-// bridge's read-back compares them.
-function wordsOf(text: string): string[] {
-  const plain = lines(text)
-    .filter((line) => !tagsOnly.test(line) && !/^\s*\|/u.test(line))
-    .map((line) =>
-      line
-        .replace(/!\[[^\]]*\]\([^)]*\)/gu, "")
-        .replace(/\]\([^)]*\)/gu, "]")
-        .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/u, ""),
-    )
-    .join("\n")
-    .normalize("NFC")
-    .toLowerCase();
-  return plain.match(/[\p{L}\p{N}]+/gu) ?? [];
-}
-
-/** Whether two bodies hold the same words in the same order. */
-export function sameWords(held: string, wanted: string): boolean {
-  const a = wordsOf(held);
-  const b = wordsOf(wanted);
-  return a.length === b.length && a.every((word, at) => word === b[at]);
-}
-
-/** The body a new note is made with: no lines of tags, which are sent as tags, and no blank lines at either end. */
-export function createdText(body: string): string {
-  return lines(body)
-    .filter((line) => !tagsOnly.test(line))
-    .map((line) => line.trimEnd())
-    .join("\n")
-    .replace(/^\n+|\n+$/gu, "");
+/**
+ * The body a new note is made with: no blank lines at either end, and no line
+ * of tags the note is given as tags, which Notes writes into the text itself.
+ * Undefined where a line of tags only holds another, which Notes would keep as
+ * plain text.
+ */
+export function createdText(
+  body: string,
+  tags: readonly string[],
+): string | undefined {
+  const given = new Set(tags.map((tag) => tag.toLowerCase()));
+  const kept: string[] = [];
+  for (const line of lines(body)) {
+    if (!tagsOnly.test(line)) {
+      kept.push(line.trimEnd());
+      continue;
+    }
+    const named = line.match(/#[\p{L}\p{N}_-]+/gu) ?? [];
+    if (named.some((tag) => !given.has(tag.slice(1).toLowerCase())))
+      return undefined;
+  }
+  return kept.join("\n").replace(/^\n+|\n+$/gu, "");
 }

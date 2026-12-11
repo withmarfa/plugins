@@ -142,8 +142,15 @@ export class AppleNotesStub {
   loseNamesId = false;
   /** How old a note must be for a write through the shortcut, which answers `note_settling` before then. */
   settleMs = 0;
+  /** The next write whose target matches is not applied, and answers as a lost one does. */
+  dropNext: RegExp | undefined;
   /** The next write whose target matches is refused with this code. */
   refuseNext: { readonly target: RegExp; readonly code: string } | undefined;
+  /** The next write whose target matches answers this `503`, with nothing written. */
+  unavailableNext:
+    { readonly target: RegExp; readonly reason: string } | undefined;
+  /** How Notes stores text an append or a prepend adds, where it differs from what was sent. */
+  stores: ((text: string) => string) | undefined;
   /** Every write answers this `503` while set, such as `notes_starting`. */
   writesUnavailable: string | undefined;
   /** Called with each write's path before the bridge acts on it, as the phone may change a note then. */
@@ -563,13 +570,20 @@ export class AppleNotesStub {
   private write(target: string, body: unknown): unknown {
     const path = target.split("?")[0] ?? target;
     this.beforeWrite?.(path);
-    if (this.writesUnavailable !== undefined)
+    const once = this.unavailableNext?.target.test(path) === true;
+    const reason = once ? this.unavailableNext?.reason : this.writesUnavailable;
+    if (once) this.unavailableNext = undefined;
+    if (reason !== undefined)
       throw new Refusal(503, {
         error: "unavailable",
-        message: `The bridge can't write to Notes (${this.writesUnavailable}).`,
-        reason: this.writesUnavailable,
+        message: `The bridge can't write to Notes (${reason}).`,
+        reason,
         retry: true,
       });
+    if (this.dropNext?.test(path) === true) {
+      this.dropNext = undefined;
+      throw outcomeUnknown();
+    }
     if (
       typeof body !== "object" ||
       body === null ||
@@ -739,7 +753,8 @@ export class AppleNotesStub {
         const { text } = input;
         if (this.textProblem(text, false) || typeof text !== "string")
           throw refused("invalid_text");
-        const added = text.replace(/^\n+/u, "");
+        const sent = text.replace(/^\n+/u, "");
+        const added = this.stores?.(sent) ?? sent;
         note.body =
           note.body === ""
             ? added

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { largestItem, largestText, sameBody, stepsFrom } from "../src/diff.js";
+import {
+  afterStep,
+  largestItem,
+  largestText,
+  sameBody,
+  stepsFrom,
+} from "../src/diff.js";
 
 const held = [
   "Bring the tent.",
@@ -32,7 +38,7 @@ describe("stepsFrom", () => {
 
   it("reads items after a checklist that ends the note as checklist items", () => {
     const list = "- [ ] Pegs\n- [x] Poles";
-    expect(stepsFrom(list, `${list}\n- [ ] Mallet\n* [ ] Rope`)).toEqual({
+    expect(stepsFrom(list, `${list}\n- [ ] Mallet\n- [ ] Rope`)).toEqual({
       steps: [
         { kind: "checklist", item: "Mallet" },
         { kind: "checklist", item: "Rope" },
@@ -75,11 +81,32 @@ describe("stepsFrom", () => {
     expect(stepsFrom(held, held)).toEqual({ steps: [] });
   });
 
-  it("sets aside how Notes renders Markdown", () => {
-    const rendered = "* One\n+ Two\n1) Three\n- [X] Done\n\nCosts 2 \\* 3";
-    const typed = "- One\n- Two\n1. Three\n- [x] Done\n\nCosts 2 * 3";
-    expect(stepsFrom(rendered, typed)).toEqual({ steps: [] });
-    expect(sameBody(rendered, typed)).toBe(true);
+  it("reads a line typed under the last line as an append", () => {
+    expect(stepsFrom("One\n\nTwo", "One\n\nTwo\nThree")).toEqual({
+      steps: [{ kind: "append", text: "Three" }],
+    });
+  });
+
+  it("reads Notes' paragraphs one to a line, blank lines or not", () => {
+    const notes = "\nLead one \nLead two\nLead\n\nFirst line";
+    expect(sameBody(notes, "Lead one\nLead two\n\nLead\nFirst line")).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a bullet", "* One", "- One"],
+    ["a number", "1) One", "1. One"],
+    ["an escape", "Costs 2 \\* 3", "Costs 2 * 3"],
+    ["indentation", "- a\n    - b", "- a\n  - b"],
+    ["a tick's case", "- [X] Done", "- [x] Done"],
+  ])("tells %s written another way from the same text", (_, held, wanted) => {
+    expect(sameBody(held, wanted)).toBe(false);
+    expect(stepsFrom(held, wanted)).toEqual({
+      declined: expect.stringContaining(
+        "changes how text the note holds is written",
+      ) as unknown,
+    });
   });
 
   it("sets aside line endings and trailing white space", () => {
@@ -90,12 +117,6 @@ describe("stepsFrom", () => {
     });
   });
 
-  it("joins a paragraph's lines as Markdown does", () => {
-    expect(
-      stepsFrom("One long\nparagraph", "One long paragraph\n\nMore"),
-    ).toEqual({ steps: [{ kind: "append", text: "More" }] });
-  });
-
   it("compares Unicode in one normal form and writes it as typed", () => {
     const composed = "Café crème";
     const decomposed = "Café crème";
@@ -104,13 +125,87 @@ describe("stepsFrom", () => {
     });
   });
 
-  it("leaves lines of tags alone, since tags are written on their own", () => {
+  it("counts a line of tags as text the note holds", () => {
     const tagged = `${held}\n\n#camping #summer`;
-    expect(stepsFrom(tagged, held)).toEqual({ steps: [] });
-    expect(stepsFrom(held, `${held}\n\n#camping\n\nAnd the stove.`)).toEqual({
-      steps: [{ kind: "append", text: "And the stove." }],
+    expect(stepsFrom(tagged, held)).toEqual({
+      declined: expect.stringContaining("changes or removes") as unknown,
     });
   });
+
+  it.each([
+    ["alone", "#urgent"],
+    ["inside an append", "And the stove.\n\n#urgent\n\nAnd the pan."],
+  ])("declines a line of tags only added %s", (_, added) => {
+    expect(stepsFrom(held, `${held}\n\n${added}`)).toEqual({
+      declined: expect.stringContaining("line of tags only") as unknown,
+    });
+  });
+
+  it("sends a tag inside a line of other text", () => {
+    expect(stepsFrom(held, `${held}\n\nAsk about #camping`)).toEqual({
+      steps: [{ kind: "append", text: "Ask about #camping" }],
+    });
+  });
+
+  // Each of these is what the live check saw Notes store in another form.
+  it.each([
+    ["a divider", "---"],
+    ["a setext heading", "Title\n==="],
+    ["a star bullet", "* One"],
+    ["a plus bullet", "+ One"],
+    ["a number with a parenthesis", "1) One"],
+    ["a capital tick", "- [X] Done"],
+    ["a star checklist item", "* [ ] Rope"],
+    ["bare brackets", "[ ] Rope"],
+    ["an indented line", "  Indented"],
+    ["a nested item", "- a\n  - b"],
+    ["a tab", "\tTabbed"],
+    ["a lone star", "Costs 2 * 3"],
+    ["an underscore", "snake_case"],
+    ["inline code", "Run `ls`"],
+    ["an angle bracket", "A < B"],
+    ["a bare link", "See https://example.com"],
+    ["an image", "![cat](https://example.com/cat.png)"],
+    ["a trailing backslash", "Hard\\\nbreak"],
+  ])("declines %s, which Notes stores another way", (_, added) => {
+    expect(stepsFrom(held, `${held}\n\n${added}`)).toEqual({
+      declined: expect.stringContaining("Notes would store") as unknown,
+    });
+  });
+
+  // Each of these is what the live check saw Notes store as it was sent.
+  it.each([
+    ["a table", "| a | b |\n| --- | --- |\n| 1 | 2 |"],
+    ["an emoji line", "Emoji \u{1F469}\u200D\u{1F469}\u200D\u{1F467} line"],
+    [
+      "a link, bold and an escape",
+      "Costs 2 \\* 3 and [site](https://example.com) and **bold**",
+    ],
+    ["a heading", "## Heading"],
+    ["a quote", "> quote"],
+    ["a numbered list", "1. one\n2. two"],
+    ["a checklist item first", "- [ ] Item\n\nMore"],
+    ["a fenced block", "```\ncode_line < x\n```"],
+    ["struck and italic text", "~~gone~~ and *it*"],
+    ["plain punctuation", "Price: $5 #1 50% 3+4=7 a|b & c"],
+  ])("sends %s as written", (_, added) => {
+    expect(stepsFrom(held, `${held}\n\n${added}`)).toEqual({
+      steps: [{ kind: "append", text: added }],
+    });
+  });
+
+  it.each([
+    ["Markdown", "**Rope**"],
+    ["an underscore", "tent_pegs"],
+  ])(
+    "declines a checklist item holding %s, which Notes keeps as plain text",
+    (_, item) => {
+      const list = "- [ ] Pegs";
+      expect(stepsFrom(list, `${list}\n- [ ] ${item}`)).toEqual({
+        declined: expect.stringContaining("Notes would store") as unknown,
+      });
+    },
+  );
 
   it.each([
     [
@@ -145,13 +240,15 @@ describe("stepsFrom", () => {
     ],
     ["an empty body", "", "it changes or removes text the note holds"],
   ])("declines %s", (_, wanted, reason) => {
-    expect(stepsFrom(held, wanted)).toEqual({ declined: reason });
+    expect(stepsFrom(held, wanted)).toEqual({
+      declined: expect.stringContaining(reason) as unknown,
+    });
   });
 
   it("declines a checklist item with no text", () => {
     const list = "- [ ] Pegs";
     expect(stepsFrom(list, `${list}\n- [ ]`)).toEqual({
-      declined: "it adds a checklist item with no text",
+      declined: expect.stringContaining("Notes would store") as unknown,
     });
   });
 
@@ -205,7 +302,27 @@ describe("stepsFrom", () => {
     const before = "Bring the tent.";
     const changedInNotes = "Bring the tent.\n\nFrom my phone.";
     expect(stepsFrom(changedInNotes, `${before}\n\nFrom Marfa.`)).toEqual({
-      declined: "it changes or removes text the note holds",
+      declined: expect.stringContaining(
+        "it changes or removes text the note holds",
+      ) as unknown,
     });
+  });
+});
+
+describe("afterStep", () => {
+  it("says what Notes holds once a step lands", () => {
+    const list = "Shop\n\n- [ ] Milk\n\nThanks";
+    expect(afterStep(list, { kind: "checklist", item: "Eggs" })).toBe(
+      "Shop\n\n- [ ] Milk\n- [ ] Eggs\n\nThanks",
+    );
+    expect(afterStep("Body", { kind: "prepend", text: "Lead" })).toBe(
+      "Lead\n\nBody",
+    );
+    expect(afterStep("Body", { kind: "append", text: "End" })).toBe(
+      "Body\n\nEnd",
+    );
+    expect(afterStep("Body", { kind: "checklist", item: "First" })).toBe(
+      "Body\n\n- [ ] First",
+    );
   });
 });

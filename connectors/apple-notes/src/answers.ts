@@ -36,11 +36,3 @@ export function uuidFor(...parts: readonly string[]): string {
   const hex = `${digest.slice(0, 12)}5${digest.slice(13, 16)}${variant}${digest.slice(17, 32)}`;
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
-
-/** A short hash of a body, as the connector remembers it between runs. */
-export function bodyHash(body: string | null): string {
-  return createHash("sha256")
-    .update(body ?? "\u0000")
-    .digest("base64url")
-    .slice(0, 22);
-}

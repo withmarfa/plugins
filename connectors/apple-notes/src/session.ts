@@ -12,7 +12,6 @@ import {
   type Library,
   type Note,
 } from "./library.js";
-import { wrote, type Memory } from "./memory.js";
 import { viewOf, type View } from "./rows.js";
 import { name, type Settings } from "./settings.js";
 
@@ -41,10 +40,7 @@ export class Session {
   private readonly folders = new Map<string, Folder>();
   private readonly accounts = new Map<string, Account>();
 
-  constructor(
-    private readonly context: SessionContext,
-    readonly memory: Memory,
-  ) {
+  constructor(private readonly context: SessionContext) {
     this.bridge = connectBridge({
       plugin: name,
       key: context.env.apple_bridge_key,
@@ -130,7 +126,6 @@ export class Session {
   took(note: Note | null): void {
     if (note === null) return;
     this.notes.set(note.id, note);
-    wrote(this.memory, note);
   }
 
   drop(id: string): void {
@@ -143,10 +138,10 @@ export class Session {
 // before its first carry and keeps it for every carry after.
 const sessions = new WeakMap<State, Session>();
 
-export function sessionFor(context: SessionContext, memory: Memory): Session {
+export function sessionFor(context: SessionContext): Session {
   const found = sessions.get(context.state);
   if (found !== undefined) return found;
-  const session = new Session(context, memory);
+  const session = new Session(context);
   sessions.set(context.state, session);
   return session;
 }
