@@ -114,6 +114,7 @@ import {
   purgeRefusalLimit,
   stateBytes,
   type Purge,
+  withdrawnKept,
 } from "./store.js";
 import {
   digest,
@@ -217,6 +218,7 @@ function tally(
     { processed: number; rejected: number; duplicate: number } | undefined,
 ): string {
   let summary = `created ${String(counts.created)}, updated ${String(counts.updated)}, archived ${String(counts.archived)}, unchanged ${String(counts.unchanged)}, skipped ${String(counts.skipped)}`;
+  if (counts.purged > 0) summary += `, purged ${String(counts.purged)}`;
   if (outbound !== undefined) {
     summary += `, pushed ${String(outbound.pushed)}, own ${String(outbound.own)}, conflicts ${String(counts.conflicts)}`;
   }
@@ -507,6 +509,7 @@ function sumOf(counts: readonly Counts[]): Counts {
     created: 0,
     updated: 0,
     archived: 0,
+    purged: 0,
     unchanged: 0,
     skipped: 0,
     conflicts: 0,
@@ -1968,6 +1971,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     setup.keyId,
     ...(stored.ownKeys ?? []).filter((id) => id !== setup.keyId),
   ].slice(0, 8);
+  const withdrawnIds = new Set(stored.withdrawn ?? []);
+  const keptWithdrawn = (): string[] => [...withdrawnIds].slice(-withdrawnKept);
   for (const [type, spec] of specs) {
     const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
     if (!held?.length) continue;
@@ -2312,6 +2317,18 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.failedPrerequisite ||
       phase.unfinishedOperations ||
       setup.fenced?.() === true,
+    withdrawn: {
+      has: (id: string) => withdrawnIds.has(id),
+      add: async (ids: readonly string[]) => {
+        const fresh = ids.filter((id) => !withdrawnIds.has(id));
+        if (fresh.length === 0) return;
+        for (const id of fresh) withdrawnIds.add(id);
+        await saveOutbound();
+      },
+      drop: (id: string) => {
+        withdrawnIds.delete(id);
+      },
+    },
   };
   const lanes = new Map(
     [...specs.values()].map((spec) => [
@@ -2634,6 +2651,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => archiveRows(type, keys)),
+        purge: (type, keys) =>
+          off(type)
+            ? Promise.resolve()
+            : serial(scope, () => purgeRows(type, keys)),
         derive: (type, keys, values, options) =>
           off(type)
             ? Promise.resolve()
@@ -2654,6 +2675,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
     archive: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
+    purge: (type, keys) =>
+      off(type) ? Promise.resolve() : unscoped(() => purgeRows(type, keys)),
     derive: (type, keys, values, options) =>
       off(type)
         ? Promise.resolve()
@@ -2723,6 +2746,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       covered.filter((key) => !retried.has(key) || live.has(key)),
     );
     if (now.length > 0) await rows.archive(now);
+  };
+  // A kind that holds its archives counts its purges with them once the run
+  // has read the vendor; a run for deliveries purges only what it read.
+  const purgeRows = async (type: string, keys: readonly string[]) => {
+    const { rows } = lane(type);
+    if (!holds.holdsArchives(type)) return rows.purge(keys);
+    const named = [...new Set(keys)];
+    const unread = named.filter(
+      (key) => rows.archivable !== undefined && !rows.archivable.has(key),
+    );
+    if (unread.length > 0) await rows.purge(unread);
+    holds.purge(
+      type,
+      named.filter((key) => !unread.includes(key)),
+    );
   };
   const inspect: RunContext<E>["inspect"] = async (type, by) => {
     const { spec } = lane(type);
@@ -3179,6 +3217,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...statusRecovery,
       ...holds.kept(),
       ...(ownKeys.length > 0 && { ownKeys }),
+      ...(withdrawnIds.size > 0 && { withdrawn: keptWithdrawn() }),
       ...(outboundRetryAt !== undefined && { outboundRetryAt }),
       ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
       ...(purged.size > 0 && { purges: keepPurges() }),
@@ -4901,6 +4940,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }),
     save: () => unscoped(saveOutbound),
     write: (type, keys) => unscoped(() => lane(type).rows.archive(keys)),
+    purge: (type, keys) => unscoped(() => lane(type).rows.purge(keys)),
   };
 
   try {
@@ -5067,7 +5107,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       else items.push(last);
     }
     for (const [type, items] of byType) await lane(type).rows.vetOwners(items);
+    // The kit's own purges, of what the vendor withdrew, carry nothing back.
+    const ownPurges = new Set(
+      [...read.rows]
+        .filter(([id, seen]) => seen.purged && withdrawnIds.has(id))
+        .map(([id]) => id),
+    );
+    for (const id of ownPurges) withdrawnIds.delete(id);
     for (const [id, seen] of read.rows) {
+      if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
       if (last === undefined) continue;
       const { spec, rows } = lane(last.type);
@@ -5232,9 +5280,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         Reflect.deleteProperty(item, "refused");
         inventory.set(item.id, { kind: "purged", item, changed: new Set() });
       }
-      for (const seen of read.rows.values()) {
+      for (const [id, seen] of read.rows) {
         const item = seen.frames.at(-1)?.item;
-        if (seen.purged && item !== undefined)
+        if (seen.purged && item !== undefined && !ownPurges.has(id))
           inventory.set(item.id, { kind: "purged", item, changed: new Set() });
       }
       for (const [id, purge] of purged)
@@ -6040,6 +6088,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...statusRecovery,
     ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
+    ...(withdrawnIds.size > 0 && { withdrawn: keptWithdrawn() }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(acknowledged.inbound !== undefined && {

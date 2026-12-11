@@ -390,6 +390,7 @@ export interface NewRow {
   source_id: string;
   properties: Record<string, unknown>;
   occurred_at?: string;
+  read_only_reason?: string;
 }
 
 const reportMs = 15_000;
@@ -1358,6 +1359,24 @@ export class Marfa {
     return this.seen(data.item);
   }
 
+  // Both at the version read, which a trash leaves as it was, so neither
+  // touches an item someone changed since.
+  async trash(id: string, version: number): Promise<void> {
+    const { error, response } = await this.client.DELETE("/items/{id}", {
+      params: { path: { id }, query: { version } },
+    });
+    if (!response.ok) throw refusal(response, error);
+    this.landed.writes += 1;
+  }
+
+  async purge(id: string, version: number): Promise<void> {
+    const { error, response } = await this.client.POST("/items/{id}/purge", {
+      params: { path: { id }, query: { version } },
+    });
+    if (!response.ok) throw refusal(response, error);
+    this.landed.writes += 1;
+  }
+
   async item(id: string, includeWriter = false): Promise<Item | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
       params: {
@@ -1551,6 +1570,9 @@ export class Marfa {
           ...(row.occurred_at !== undefined && {
             occurred_at: row.occurred_at,
           }),
+          ...(row.read_only_reason !== undefined && {
+            read_only_reason: row.read_only_reason,
+          }),
           version: 0,
         })),
         atomic: false,
@@ -1594,6 +1616,7 @@ export class Marfa {
     occurredAt: string | undefined,
     sourceId?: string,
     exact = false,
+    readOnlyReason?: string | null,
   ): Promise<{ item: Item; unchanged: boolean }> {
     const { data, error, response } = await this.client.PATCH("/items/{id}", {
       params: { path: { id } },
@@ -1604,6 +1627,9 @@ export class Marfa {
         ...(exact && { version_match: "exact" }),
         ...(occurredAt !== undefined && { occurred_at: occurredAt }),
         ...(sourceId !== undefined && { source_id: sourceId }),
+        ...(readOnlyReason !== undefined && {
+          read_only_reason: readOnlyReason,
+        }),
       },
     });
     if (data === undefined) throw refusal(response, error);

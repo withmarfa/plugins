@@ -135,6 +135,12 @@ export interface Entry {
   tags?: readonly string[] | undefined;
   /** Whether the vendor holds it as a favorite, where the kind declares `favorite`. Left out, it stays. */
   favorite?: boolean | undefined;
+  /**
+   * Why a person can't change the row in Marfa, shown beside it; left out, the row is not read only.
+   * Written only on a row of the connector's own source. Blank text or more than 500 characters
+   * leaves the mark as it stands and raises a condition.
+   */
+  readOnlyReason?: string | undefined;
 }
 
 export interface State {
@@ -267,6 +273,12 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
+  /**
+   * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
+   * A row someone else changed in Marfa stays in the bin and raises a condition; one a person restored is left until the vendor sends it again.
+   * A kind that holds its archives holds these with them.
+   */
+  readonly purge: (type: string, keys: readonly string[]) => Promise<void>;
   /**
    * Sets derived fields on the rows under these keys where the vendor's answer
    * is not to hand. A binned row is left and takes the value on return.

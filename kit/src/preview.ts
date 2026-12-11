@@ -138,6 +138,7 @@ async function recentEntries<E extends SettingsDeclaration>(
       return Promise.reject(new Found());
     },
     archive: () => Promise.resolve(),
+    purge: () => Promise.resolve(),
     derive: () => Promise.resolve(),
     linked: () => Promise.resolve([]),
     linkedEach: (

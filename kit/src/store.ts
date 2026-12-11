@@ -81,7 +81,12 @@ export interface Kept extends KeptHolds {
   tagChoices?: Record<string, ChoiceSeen>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
+  // Item ids, oldest first, as `Withdrawn` keeps them.
+  withdrawn?: string[];
 }
+
+// Item ids take about 40 bytes each in the state.
+export const withdrawnKept = 1_000;
 
 // The state document as the instance keeps it, without the conditions.
 export function stateOf(kept: Kept): Record<string, unknown> {
@@ -109,6 +114,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
+    ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
   };
 }
 
@@ -241,6 +247,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
         statusWriters: kept["statusWriters"],
       }),
     ...(ownKeys !== undefined && { ownKeys }),
+    ...(Array.isArray(kept["withdrawn"]) && {
+      withdrawn: kept["withdrawn"]
+        .filter((id): id is string => typeof id === "string" && id !== "")
+        .slice(-withdrawnKept),
+    }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
@@ -483,6 +494,12 @@ export class Store {
         ? agreement
         : { ...agreement, tags },
     );
+  }
+
+  // A purged row's agreement goes with it on the instance.
+  forget(id: string): void {
+    this.pending.delete(id);
+    this.read.delete(id);
   }
 
   clear(id: string): void {
