@@ -343,7 +343,7 @@ async function check(
           .filter((one) => one["shared"] === true)
           .map((one) => one["id"]);
         const readOnly = [...reminders.values()].filter(
-          (one) => one.read_only_reason !== null,
+          (one) => typeof one.read_only_reason === "string",
         ).length;
         const sharedReminders = held.reminders.filter((one) =>
           shared.includes(one["list"]),

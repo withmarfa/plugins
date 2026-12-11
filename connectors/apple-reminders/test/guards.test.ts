@@ -69,6 +69,24 @@ describe("a shared list", () => {
   });
 });
 
+describe("a reminder Marfa answers without read_only_reason, as one stored before 0.0.145", () => {
+  it("carries an edit and a trash", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    w.marfa.readOnlyReasonField = false;
+    const row = reminderRow(w, one.id);
+
+    w.marfa.edit(row.id, { title: "Plan the week" });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.title).toBe("Plan the week");
+
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+    expect(problems(w)).toEqual({});
+  });
+});
+
 describe("a change Reminders made meanwhile", () => {
   it("is a conflict that sends nothing, and the next run reconciles both", async () => {
     const one = w.bridge.reminder("Plan", w.inbox);

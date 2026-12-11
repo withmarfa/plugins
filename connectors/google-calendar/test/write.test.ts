@@ -1453,6 +1453,77 @@ describe("a trash, restore and purge", () => {
   );
 });
 
+describe("an item Marfa answers without read_only_reason, as one stored before 0.0.145", () => {
+  async function read(id = "e1"): Promise<Row> {
+    calendar.put(
+      me,
+      timed(id, "Lunch", "2026-11-02T12:00:00Z", "2026-11-02T13:00:00Z"),
+    );
+    await landed();
+    server.readOnlyReasonField = false;
+    return row(`${me}/${id}`);
+  }
+
+  it("carries an edit, a trash and a restore", async () => {
+    const one = await read();
+
+    server.edit(one.id, { title: "Long lunch" });
+    await landed();
+    server.trash(one.id);
+    await landed();
+    server.restore(one.id);
+    await landed();
+
+    expect(writes().map((call) => call.method)).toEqual([
+      "PATCH",
+      "DELETE",
+      "PATCH",
+    ]);
+    expect(calendar.event(me, "e1")).toMatchObject({
+      summary: "Long lunch",
+      status: "confirmed",
+    });
+  });
+
+  it("deletes on a purge the trash before it never carried", async () => {
+    await read();
+
+    server.purge(`${sub}:${me}/e1`);
+    await landed();
+
+    expect(writes()).toEqual([
+      expect.objectContaining({ method: "DELETE", path: eventPath(me, "e1") }),
+    ]);
+  });
+
+  it("cancels an occurrence of a series", async () => {
+    calendar.put(me, {
+      id: "weekly",
+      summary: "Planning",
+      start: { dateTime: "2026-10-19T09:00:00Z", timeZone: london },
+      end: { dateTime: "2026-10-19T10:00:00Z", timeZone: london },
+      organizer: { email: me, self: true },
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO"],
+    });
+    await landed();
+    server.readOnlyReasonField = false;
+    const one = row(`${me}/weekly`);
+
+    server.edit(one.id, {
+      recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO", "EXDATE:20261026T100000Z"],
+    });
+    await landed();
+
+    expect(writes()).toEqual([
+      expect.objectContaining({
+        method: "PATCH",
+        path: eventPath(me, "weekly_20261026T100000Z"),
+        body: { status: "cancelled" },
+      }),
+    ]);
+  });
+});
+
 describe("a trash or purge before a lost create is settled", () => {
   async function lost(): Promise<{ one: Row; id: string }> {
     await landed();

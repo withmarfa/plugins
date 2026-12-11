@@ -283,7 +283,7 @@ function checkList(item: Item, list: List | undefined): void {
 
 function checkRow(item: Item, list: List | undefined, writing: Writing): void {
   checkList(item, list);
-  if (own(item, writing) && item.read_only_reason !== null)
+  if (own(item, writing) && typeof item.read_only_reason === "string")
     throw decline(item, item.read_only_reason);
 }
 

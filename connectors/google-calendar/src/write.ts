@@ -567,7 +567,7 @@ async function replaceOccurrence(
       `${named(item)} is drawn to another calendar than its series; an occurrence sits on its series' calendar`,
     );
   }
-  if (parent.read_only_reason !== null) {
+  if (typeof parent.read_only_reason === "string") {
     throw seriesRefused(named(parent), item, parent.read_only_reason);
   }
   const calendar = await calendarIn(session, parts.calendarId, item);
@@ -960,7 +960,7 @@ async function update(
   const { item } = change;
   // The row's own word first, so an event Marfa may not change is never
   // asked about.
-  if (item.read_only_reason !== null) {
+  if (typeof item.read_only_reason === "string") {
     throw decline(item, item.read_only_reason);
   }
   const session = await sessionFor(context, writing);
@@ -1249,7 +1249,7 @@ async function remove(
   parts: { calendarId: string; eventId: string },
   session: Session,
 ): Promise<void> {
-  if (item.read_only_reason !== null) {
+  if (typeof item.read_only_reason === "string") {
     throw decline(item, item.read_only_reason);
   }
   await deleteEvent(item, parts, session);
@@ -1347,7 +1347,7 @@ async function remade(
   const link = textOf(item, "google_id");
   const parts = link === undefined ? undefined : splitLink(link);
   if (parts === undefined) return false;
-  if (item.read_only_reason !== null) {
+  if (typeof item.read_only_reason === "string") {
     throw decline(item, item.read_only_reason);
   }
   const session = await sessionFor(context, writing);
@@ -1622,7 +1622,7 @@ function deletedBy(
   if (held !== undefined) {
     return held.acknowledged ? undefined : makingOf(held.request);
   }
-  if (item.read_only_reason !== null) return undefined;
+  if (typeof item.read_only_reason === "string") return undefined;
   const link = textOf(item, "google_id");
   return link === undefined ? undefined : splitLink(link);
 }

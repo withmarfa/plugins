@@ -550,6 +550,8 @@ export class ScriptedServer {
   revoked = false;
   // An old server answers `include=writer` without `state_writer`.
   stateWriterField = true;
+  // A server before 0.0.145 answers an item without `read_only_reason`.
+  readOnlyReasonField = true;
   // The registration is gone: every door under it answers 404 until the
   // connector registers again.
   lost = false;
@@ -1622,9 +1624,10 @@ export class ScriptedServer {
   }
 
   private wire(row: Row): Record<string, unknown> {
+    const { read_only_reason: mark, ...rest } = row;
     return {
-      ...row,
-      read_only_reason: row.read_only_reason ?? null,
+      ...rest,
+      ...(this.readOnlyReasonField && { read_only_reason: mark ?? null }),
       ...(row.source_id === undefined && { source_id: undefined }),
     };
   }
