@@ -11,7 +11,7 @@ import {
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
 import { lockedAway, withoutText } from "./locked.js";
-import { newMemory, type Memory } from "./memory.js";
+import { newMemory, observe, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
   bodyUnreadable,
@@ -25,10 +25,12 @@ import {
   noteEntry,
   noteType,
   references,
+  untitledNote,
   viewOf,
 } from "./rows.js";
-import { Session } from "./session.js";
+import { sessionFor } from "./session.js";
 import { name, settings, type Settings } from "./settings.js";
+import { carry, preflight, remake, unclaimed, type Writing } from "./write.js";
 
 const source = "apple-notes";
 
@@ -47,7 +49,15 @@ async function archiveGone(
   if (gone.length > 0) await context.archive(type, gone);
 }
 
-export function connectorWith(memory: Memory) {
+function copyCondition(copy: Item): string {
+  const title = copy.properties["title"];
+  const named =
+    typeof title === "string" && title !== "" ? title : untitledNote;
+  return `"${named}" is a copy of a note that Notes didn't take a change to. Copy what you need into the note in Notes, then put the copy in the bin.`;
+}
+
+export function connectorWith(memory: Memory, now: () => number = Date.now) {
+  const writing: Writing = { source, memory, now };
   return (): Connector<Settings> => {
     checkAccountsSetting(settings, name);
     return defineConnector({
@@ -56,7 +66,7 @@ export function connectorWith(memory: Memory) {
       mark: "simple-icons:apple",
       maker: "WithMarfa",
       description:
-        "Notes, folders and attachments from Apple Notes on a Mac, read into Marfa through the Apple bridge.",
+        "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
       source,
       sourceName: "Apple Notes",
       sourceMark: "simple-icons:apple",
@@ -64,7 +74,7 @@ export function connectorWith(memory: Memory) {
       types: [
         {
           name: "note",
-          direction: "in",
+          direction: "both",
           type: noteType,
           fields: [
             "note_id",
@@ -78,7 +88,31 @@ export function connectorWith(memory: Memory) {
             "apple_notes_updated_at",
             "locked",
             "shared",
+            "editable",
+            "uneditable_reason",
           ],
+          readOnly: [
+            "folder_id",
+            "folder",
+            "account_id",
+            "account_name",
+            "apple_notes_created_at",
+            "apple_notes_updated_at",
+            "locked",
+            "shared",
+            "editable",
+            "uneditable_reason",
+          ],
+          derived: [
+            "folder_id",
+            "folder",
+            "account_id",
+            "account_name",
+            "shared",
+            "editable",
+            "uneditable_reason",
+          ],
+          conflictedCopy: { create: false, condition: copyCondition },
           tags: true,
           favorite: true,
           holdArchives: true,
@@ -143,16 +177,23 @@ export function connectorWith(memory: Memory) {
         },
       ],
       settings,
+      carries: (env) => (env.apple_notes_read_only ? [] : [noteType.id]),
       checkEnv(env) {
         checkBridgeEnv(env);
       },
       async run(context) {
-        const session = new Session(context);
-        const library = await session.read();
+        const session = sessionFor(context, memory);
+        // Read again, so what a create or a restore earlier in the run made
+        // is in the library the archives are worked out from.
+        const library = await session.reread();
+        observe(memory, library.notes);
         const view = viewOf(library);
         const { hints } = context;
+        const left = await unclaimed(context, library);
         const wanted = (type: string, id: string): boolean =>
-          hints === undefined || hints.get(type)?.has(id) === true;
+          (type !== noteType.id ||
+            (!left.notes.has(id) && !left.made.has(id))) &&
+          (hints === undefined || hints.get(type)?.has(id) === true);
         const heldRows = new Map<string, Promise<Item[]>>();
         const held = (type: string): Promise<Item[]> => {
           const found = heldRows.get(type);
@@ -216,7 +257,7 @@ export function connectorWith(memory: Memory) {
           const present = (ids: readonly { id: string }[]) =>
             new Set(ids.map((one) => one.id));
           const folders = present(view.folders);
-          const notesHere = present(view.notes);
+          const notesHere = new Set([...present(view.notes), ...left.made]);
           const files = present(view.attachments);
           await archiveGone(
             await held(folderType.id),
@@ -246,6 +287,7 @@ export function connectorWith(memory: Memory) {
         }
       },
       async changed({ env, signal }) {
+        if (quietDue(memory, now())) return true;
         const bridge = connectBridge({
           plugin: name,
           key: env.apple_bridge_key,
@@ -254,6 +296,9 @@ export function connectorWith(memory: Memory) {
         });
         return (await readRevision(bridge)) !== memory.revision;
       },
+      onChange: (change, context) => carry(change, context, writing),
+      remake: (change, context) => remake(change, context, writing),
+      preflight: (inventory, context) => preflight(inventory, context, writing),
     });
   };
 }

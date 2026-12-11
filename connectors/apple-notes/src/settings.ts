@@ -22,6 +22,17 @@ export const settings = [
     label: "Confirm a large batch of archives",
     kind: "text",
   },
+  {
+    name: "apple_notes_confirm_deletes",
+    label: "Confirm a large batch of deletes",
+    kind: "text",
+  },
+  {
+    name: "apple_notes_read_only",
+    label: "Keep Notes read only",
+    kind: "boolean",
+    default: false,
+  },
 ] as const satisfies SettingsDeclaration;
 
 export type Settings = typeof settings;

@@ -1,0 +1,547 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Row } from "../../../kit/test/scripted-server.js";
+import type { NotesFolder } from "../../../scripts/proof/apple-notes-stub.js";
+import { newMemory, quietDue } from "../src/memory.js";
+import { quietMs } from "../src/write.js";
+import {
+  confirmation,
+  folderRow,
+  noteRow,
+  ok,
+  problems,
+  tagsOf,
+} from "./helpers.js";
+import { noteType, world, type World } from "./world.js";
+
+let w: World;
+let home: NotesFolder;
+
+beforeEach(async () => {
+  w = await world();
+  home = w.bridge.folder("Notes");
+});
+
+afterEach(async () => {
+  await w.close();
+});
+
+const writes = (path: RegExp) =>
+  w.bridge.writes().filter((one) => path.test(one.target));
+
+function problem(prefix: string): string {
+  return Object.entries(problems(w))
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([, message]) => message)
+    .join("\n");
+}
+
+const copies = (): Row[] =>
+  w.marfa.rows.filter((row) =>
+    (w.marfa.tags.get(row.id) ?? []).includes("conflicted-copy"),
+  );
+
+function person(properties: Record<string, unknown>): Row {
+  return w.marfa.insert(undefined, properties, noteType, "person");
+}
+
+// A note Notes holds and Marfa has read.
+async function held(
+  body: string,
+  options: { title?: string; folder?: NotesFolder; tags?: string[] } = {},
+) {
+  const note = w.bridge.note(
+    options.folder ?? home,
+    options.title ?? "Plan",
+    body,
+    {
+      tags: options.tags ?? [],
+    },
+  );
+  await ok(w);
+  return { note, row: noteRow(w, note.id) };
+}
+
+describe("a note made in Marfa", () => {
+  it("is made in its folder with its text, tags and pin, and linked once", async () => {
+    const work = w.bridge.folder("Work");
+    await ok(w);
+    const row = person({
+      title: "Groceries",
+      body: "For the week\n\n- [ ] Milk",
+    });
+    w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
+    w.marfa.setTags(row.id, ["favorite", "food"]);
+    await ok(w);
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["note_id"]);
+    const made = w.bridge.notes.get(link);
+    expect(made).toMatchObject({
+      title: "Groceries",
+      folder: work.id,
+      pinned: true,
+      tags: ["food"],
+    });
+    expect(made?.body).toContain("For the week\n\n- [ ] Milk");
+    expect(writes(/\/v1\/notes\/notes$/)).toHaveLength(1);
+    expect(writes(/\/tags$/)).toHaveLength(1);
+    expect(writes(/\/pin$/)).toHaveLength(1);
+    expect(Object.keys(problems(w))).toEqual([]);
+    expect(
+      w.marfa.rows.filter((one) => one.properties["title"] === "Groceries"),
+    ).toHaveLength(1);
+  });
+
+  it("is made in the default folder when it is in none", async () => {
+    w.bridge.folder("Work");
+    const row = person({ title: "Loose" });
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["note_id"]);
+    expect(w.bridge.notes.get(link)).toMatchObject({
+      folder: home.id,
+      body: "",
+    });
+  });
+
+  it("waits until the row has been still for the quiet period", async () => {
+    const row = person({ title: "Draft", body: "Half a thou" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 30_000;
+    await ok(w);
+    expect(writes(/\/v1\/notes\/notes$/)).toEqual([]);
+    expect(problem("declined:")).toBe("");
+    expect(w.memory.quiet.size).toBe(1);
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(writes(/\/v1\/notes\/notes$/)).toHaveLength(1);
+    expect(w.memory.quiet.size).toBe(0);
+  });
+
+  it("is made once when the bridge loses its answer", async () => {
+    const row = person({ title: "Once", body: "Only once" });
+    w.bridge.loseNext = /\/v1\/notes\/notes$/;
+    await ok(w);
+    expect(w.marfa.byId(row.id).properties["note_id"]).toBeUndefined();
+    await ok(w);
+    const made = [...w.bridge.notes.values()].filter(
+      (one) => one.title === "Once",
+    );
+    expect(made).toHaveLength(1);
+    expect(w.marfa.byId(row.id).properties["note_id"]).toBe(made[0]?.id);
+    const sent = writes(/\/v1\/notes\/notes$/);
+    expect(sent.map((one) => one.status)).toEqual([504, 200]);
+    expect((sent[0]?.body as { request: string }).request).toBe(
+      (sent[1]?.body as { request: string }).request,
+    );
+  });
+
+  it("is linked at once when the lost answer names the note", async () => {
+    const row = person({ title: "Named" });
+    w.bridge.loseNext = /\/v1\/notes\/notes$/;
+    w.bridge.loseNamesId = true;
+    await ok(w);
+    const link = w.marfa.byId(row.id).properties["note_id"];
+    expect(w.bridge.notes.has(String(link))).toBe(true);
+    await ok(w);
+    expect(w.bridge.notes.size).toBe(1);
+    expect(w.marfa.byId(row.id).properties["note_id"]).toBe(link);
+  });
+
+  it("finishes its tags once a note too new for Shortcuts settles", async () => {
+    w.bridge.settleMs = 5_000;
+    const row = person({ title: "Fresh" });
+    w.marfa.setTags(row.id, ["later"]);
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["note_id"]);
+    expect(w.bridge.notes.get(link)?.tags).toEqual([]);
+    expect(problem("declined:")).toBe("");
+    w.harness.clock.advance(6_000);
+    await ok(w);
+    expect(w.bridge.notes.get(link)?.tags).toEqual(["later"]);
+    expect(w.bridge.notes.size).toBe(1);
+  });
+
+  for (const [what, properties, reason] of [
+    ["no title", { title: "" }, "title"],
+    ["a title over two lines", { title: "One\nTwo" }, "one line"],
+    [
+      "a Markdown title and text",
+      { title: "Costs * 2", body: "Some text" },
+      "heading",
+    ],
+  ] as const) {
+    it(`is refused with ${what}`, async () => {
+      person(properties);
+      await ok(w);
+      expect(writes(/\/v1\/notes\/notes$/)).toEqual([]);
+      expect(problem("change-refused:")).toContain(reason);
+    });
+  }
+
+  it("with a Markdown title and no text is made as plain text", async () => {
+    const row = person({ title: "Costs * 2" });
+    await ok(w);
+    expect(writes(/\/v1\/notes\/notes$/)[0]?.body).toMatchObject({
+      format: "text",
+    });
+    expect(w.marfa.byId(row.id).properties["note_id"]).toBeDefined();
+  });
+
+  it("in a shared folder is refused before the bridge is asked", async () => {
+    const family = w.bridge.folder("Family", { shared: true });
+    await ok(w);
+    const row = person({ title: "For everyone" });
+    w.marfa.drawEdge(row.id, folderRow(w, family.id).id, "in-collection");
+    await ok(w);
+    expect(writes(/\/v1\/notes\/notes$/)).toEqual([]);
+    expect(problem("change-refused:")).toContain("shared");
+  });
+});
+
+describe("text added in Marfa", () => {
+  it("is appended to the end of the note", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w);
+    expect(writes(/\/append$/).map((one) => one.body)).toMatchObject([
+      { text: "Second", format: "markdown" },
+    ]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+    await ok(w);
+    expect(w.bridge.writes()).toHaveLength(1);
+    expect(noteRow(w, note.id).properties["body"]).toBe("First\n\nSecond");
+  });
+
+  it("is prepended after the title", async () => {
+    const { note, row } = await held("Body");
+    w.marfa.edit(row.id, { body: "Lead\n\nBody" });
+    await ok(w);
+    expect(writes(/\/prepend$/).map((one) => one.body)).toMatchObject([
+      { text: "Lead" },
+    ]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Lead\n\nBody");
+  });
+
+  it("adds a checklist item after the last one", async () => {
+    const { note, row } = await held(
+      "Shop\n\n- [ ] Milk\n- [ ] Eggs\n\nThanks",
+    );
+    w.marfa.edit(row.id, {
+      body: "Shop\n\n- [ ] Milk\n- [ ] Eggs\n- [ ] Bread\n\nThanks",
+    });
+    await ok(w);
+    expect(writes(/\/checklist$/).map((one) => one.body)).toMatchObject([
+      { item: "Bread" },
+    ]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe(
+      "Shop\n\n- [ ] Milk\n- [ ] Eggs\n- [ ] Bread\n\nThanks",
+    );
+  });
+
+  it("is sent as several writes in order, each on the note the last left", async () => {
+    const { note, row } = await held("- [ ] Milk\n\nMiddle");
+    w.marfa.edit(row.id, {
+      body: "Top\n\n- [ ] Milk\n- [ ] Tea\n\nMiddle\n\nEnd",
+    });
+    await ok(w);
+    expect(w.bridge.writes().map((one) => one.target.split("/").pop())).toEqual(
+      ["prepend", "checklist", "append"],
+    );
+    expect(w.bridge.notes.get(note.id)?.body).toBe(
+      "Top\n\n- [ ] Milk\n- [ ] Tea\n\nMiddle\n\nEnd",
+    );
+    expect(problem("declined:")).toBe("");
+  });
+
+  it("is not written until the row has been still for the quiet period", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSec" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + quietMs;
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+    expect(w.bridge.writes()).toHaveLength(1);
+  });
+
+  it("is not sent again when the bridge loses the answer of a write that landed", async () => {
+    const { note, row } = await held("First");
+    w.bridge.loseNext = /\/append$/;
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w);
+    await ok(w);
+    expect(writes(/\/append$/).map((one) => one.status)).toEqual([504]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+    expect(problem("declined:")).toBe("");
+    expect(copies()).toEqual([]);
+  });
+
+  it("is sent once more when the note changed in Notes in another way", async () => {
+    const { note, row } = await held("First");
+    w.bridge.beforeWrite = () => {
+      w.bridge.beforeWrite = undefined;
+      w.bridge.edit(note.id, { pinned: true });
+    };
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w);
+    expect(writes(/\/append$/).map((one) => one.status)).toEqual([409, 200]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+  });
+
+  it("is declined with a copy when the note's text changed in Notes as it was written", async () => {
+    const { note, row } = await held("First");
+    w.bridge.beforeWrite = () => {
+      w.bridge.beforeWrite = undefined;
+      w.bridge.edit(note.id, { body: "First, edited on the phone" });
+    };
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w);
+    expect(writes(/\/append$/).map((one) => one.status)).toEqual([409]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe(
+      "First, edited on the phone",
+    );
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "First\n\nSecond",
+    ]);
+  });
+
+  it("is declined with a copy when the note changed in Notes while it waited", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+    await ok(w);
+    // Notes says it changed before Marfa's edit, as a phone that synced late
+    // does, so the kit offers Marfa's edit to be carried.
+    w.bridge.edit(note.id, { body: "First\n\nFrom the phone" }).modified =
+      "2026-09-24T23:00:00.000Z";
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(problem("declined:")).toContain("changed in Notes");
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nFrom the phone");
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "First\n\nSecond",
+    ]);
+  });
+
+  it("is written after the connector starts again", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    Object.assign(w.memory, newMemory());
+    await ok(w);
+    expect(problem("declined:")).toBe("");
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+  });
+
+  it("gives way to a later edit made in Notes while it waited", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+    await ok(w);
+    w.bridge.edit(note.id, { body: "First\n\nFrom the phone" });
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(problem("conflict-lost:")).toContain("body");
+    expect(noteRow(w, note.id).properties["body"]).toBe(
+      "First\n\nFrom the phone",
+    );
+  });
+});
+
+describe("a change Notes can't take", () => {
+  for (const [what, before, after, reason] of [
+    ["changed text", "One\n\nTwo", "One, changed\n\nTwo", "changes or removes"],
+    ["removed text", "One\n\nTwo", "Two", "changes or removes"],
+    ["text added inside", "One\n\nTwo", "One\n\nBetween\n\nTwo", "inside"],
+    ["a ticked item", "- [ ] Milk", "- [x] Milk", "ticks"],
+    [
+      "an attachment",
+      "[Image: cat.png]\n\nText",
+      "[Image: cat.png]\n\nText\n\nMore",
+      "attachment",
+    ],
+  ] as const) {
+    it(`is declined with a copy for ${what}`, async () => {
+      const { note, row } = await held(before);
+      w.marfa.edit(row.id, { body: after });
+      await ok(w);
+      expect(w.bridge.writes()).toEqual([]);
+      expect(problem("declined:")).toContain(reason);
+      expect(copies().map((one) => one.properties["body"])).toEqual([after]);
+      expect(noteRow(w, note.id).properties["body"]).toBe(before);
+      await ok(w);
+      expect(copies()).toHaveLength(1);
+    });
+  }
+
+  it("is declined with a copy for a new title", async () => {
+    const { note, row } = await held("Body");
+    w.marfa.edit(row.id, { title: "Renamed" });
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(problem("declined:")).toContain("title");
+    expect(copies().map((one) => one.properties["title"])).toEqual(["Renamed"]);
+    expect(noteRow(w, note.id).properties["title"]).toBe("Plan");
+  });
+
+  for (const code of ["title_too_common", "a_code_not_known_yet"]) {
+    it(`is declined with a copy when the bridge refuses it as ${code}`, async () => {
+      const { note, row } = await held("First");
+      w.bridge.refuseNext = { target: /\/append$/, code };
+      w.marfa.edit(row.id, { body: "First\n\nSecond" });
+      await ok(w);
+      expect(problem("declined:")).not.toBe("");
+      expect(copies().map((one) => one.properties["body"])).toEqual([
+        "First\n\nSecond",
+      ]);
+      expect(w.bridge.notes.get(note.id)?.body).toBe("First");
+    });
+  }
+
+  it("waits when the bridge can't write yet", async () => {
+    const { note, row } = await held("First");
+    w.bridge.writesUnavailable = "notes_starting";
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w);
+    expect(problem("declined:")).toBe("");
+    expect(quietDue(w.memory, w.clock.at + 30_000)).toBe(false);
+    expect(quietDue(w.memory, w.clock.at + 31_000)).toBe(true);
+    w.bridge.writesUnavailable = undefined;
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+  });
+
+  for (const [what, setUp] of [
+    ["locked", () => w.bridge.note(home, "Locked", "", { locked: true })],
+    [
+      "in a shared folder",
+      () =>
+        w.bridge.note(
+          w.bridge.folder("Family", { shared: true }),
+          "Ours",
+          "Text",
+        ),
+    ],
+    ["shared", () => w.bridge.note(home, "Shared", "Text", { shared: true })],
+    [
+      "outside iCloud",
+      () => {
+        const other = w.bridge.account("On My Mac");
+        other.kind = "local";
+        return w.bridge.note(
+          w.bridge.folder("Local", { account: other.id }),
+          "Here",
+          "Text",
+        );
+      },
+    ],
+  ] as const) {
+    it(`is declined before the bridge is asked for a note ${what}`, async () => {
+      const note = setUp();
+      await ok(w);
+      const row = noteRow(w, note.id);
+      expect(row.properties["editable"]).toBe(false);
+      expect(row.properties["uneditable_reason"]).toBeTruthy();
+      w.marfa.edit(row.id, { body: "Text\n\nMore" });
+      await ok(w);
+      expect(w.bridge.writes()).toEqual([]);
+      expect(problem("declined:")).not.toBe("");
+    });
+  }
+});
+
+describe("tags, the pin and the folder", () => {
+  it("are carried one write each", async () => {
+    const work = w.bridge.folder("Work");
+    const { note, row } = await held("Text", { tags: ["old"] });
+    w.bridge.edit(note.id, { body: "Text\n\n#old" });
+    await ok(w);
+    w.marfa.setTags(row.id, ["new", "favorite"]);
+    w.marfa.removeEdge(
+      w.marfa.edges.find(
+        (one) => one.from_id === row.id && one.edge_type === "in-collection",
+      )?.id ?? "",
+    );
+    w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)).toMatchObject({
+      tags: ["new"],
+      pinned: true,
+      folder: work.id,
+    });
+    expect(Object.keys(problems(w))).toEqual([]);
+    await ok(w);
+    expect(tagsOf(w, row.id)).toEqual(["favorite", "new"]);
+    expect(noteRow(w, note.id).properties["folder_id"]).toBe(work.id);
+  });
+
+  it("leaves a tag Notes holds inside other text, and says why", async () => {
+    const { note, row } = await held("Text about #work", { tags: ["work"] });
+    w.marfa.setTags(row.id, []);
+    await ok(w);
+    expect(problem("tags-change-refused:")).toContain("tag_not_alone");
+    await ok(w);
+    expect(writes(/\/tags$/).map((one) => one.status)).toEqual([422]);
+    expect(w.bridge.notes.get(note.id)?.tags).toEqual(["work"]);
+  });
+});
+
+describe("a note put in the bin in Marfa", () => {
+  it("goes to Recently Deleted, and comes back when restored", async () => {
+    const { note, row } = await held("Keep me");
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.bridge.deleted.has(note.id)).toBe(true);
+    expect(w.bridge.notes.has(note.id)).toBe(false);
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+    expect(writes(/\/restore$/)).toHaveLength(1);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Keep me");
+    expect(w.marfa.byId(row.id).state).toBe("active");
+    expect(w.bridge.notes.size).toBe(1);
+  });
+
+  it("is never made again when Notes no longer holds it", async () => {
+    const { note, row } = await held("Gone soon");
+    w.marfa.trash(row.id);
+    await ok(w);
+    w.bridge.forget(note.id);
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(writes(/\/v1\/notes\/notes$/)).toEqual([]);
+    expect(problem("declined:")).toContain("Recently Deleted");
+    expect(w.bridge.notes.size).toBe(0);
+  });
+
+  it("holds a large batch of deletes until the owner confirms it", async () => {
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(home, `Note ${String(at)}`, "Text"),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.marfa.trash(noteRow(w, one.id).id);
+    expect(await w.once()).not.toBe(0);
+    expect(w.bridge.writes()).toEqual([]);
+    const value = confirmation(
+      w,
+      "deletes-held",
+      "apple_notes_confirm_deletes",
+    );
+    await ok(w, { apple_notes_confirm_deletes: value });
+    expect(w.bridge.notes.size).toBe(5);
+    expect(w.bridge.deleted.size).toBe(25);
+  });
+});
+
+describe("Notes kept read only", () => {
+  it("carries nothing, and puts the row back", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    person({ title: "Not made" });
+    await ok(w, { apple_notes_read_only: true });
+    expect(w.bridge.writes()).toEqual([]);
+    expect(noteRow(w, note.id).properties["body"]).toBe("First");
+  });
+});

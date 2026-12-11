@@ -45,6 +45,9 @@ export interface World {
   readonly harness: Harness;
   readonly bridge: AppleNotesStub;
   readonly memory: Memory;
+  // What the connector reads as now, by default long after every row changed,
+  // so a row's change is still long enough to carry.
+  readonly clock: { at: number };
   once(settings?: Record<string, unknown>): Promise<number>;
   close(): Promise<void>;
 }
@@ -61,7 +64,8 @@ export async function world(): Promise<World> {
   bridge.wall = () => harness.clock.now().getTime();
   bridge.account("iCloud");
   const memory = newMemory();
-  const built = connectorWith(memory);
+  const clock = { at: Date.parse("2027-01-01T00:00:00Z") };
+  const built = connectorWith(memory, () => clock.at);
   // The plugin's types are installed, as the kit never registers them.
   marfa.install(built());
   return {
@@ -69,6 +73,7 @@ export async function world(): Promise<World> {
     harness,
     bridge,
     memory,
+    clock,
     once(settings = {}) {
       return start(
         built,

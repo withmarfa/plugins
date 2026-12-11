@@ -58,6 +58,27 @@ export const bodyUnreadable = (notes: readonly Note[]): Note[] =>
 export const titleOf = (title: string): string =>
   title === "" ? untitledNote : title;
 
+export interface Editability {
+  readonly editable: boolean;
+  readonly reason: string | null;
+}
+
+/** Whether Marfa may change the note in Notes, and if not, why. */
+export function editabilityOf(
+  note: Note,
+  folder: Folder | undefined,
+  account: Account | undefined,
+): Editability {
+  const no = (reason: string): Editability => ({ editable: false, reason });
+  if (note.locked) return no("The note is locked in Notes.");
+  if (note.shared) return no("The note is shared in Notes.");
+  if (folder === undefined) return no("Notes no longer lists its folder.");
+  if (folder.shared) return no("Its folder is shared in Notes.");
+  if (account?.kind !== "icloud")
+    return no("Marfa changes only notes in the iCloud account.");
+  return { editable: true, reason: null };
+}
+
 // `kept` is the body Marfa holds for the note. A body the bridge could not
 // read is that one, since an entry without a body clears it.
 export function noteEntry(
@@ -70,6 +91,10 @@ export function noteEntry(
     : hasUnreadable(note, "body")
       ? (kept ?? null)
       : note.body;
+  const folder = view.folderById.get(note.folder);
+  const account =
+    note.account === null ? undefined : view.accounts.get(note.account);
+  const { editable, reason } = editabilityOf(note, folder, account);
   return {
     source_id: noteKey(note.id),
     properties: {
@@ -77,15 +102,15 @@ export function noteEntry(
       title: titleOf(note.title),
       body: body === "" ? null : body,
       folder_id: note.folder,
-      folder: view.folderById.get(note.folder)?.name ?? null,
+      folder: folder?.name ?? null,
       account_id: note.account,
-      account_name:
-        (note.account === null ? undefined : view.accounts.get(note.account))
-          ?.name ?? null,
+      account_name: account?.name ?? null,
       apple_notes_created_at: note.created,
       apple_notes_updated_at: note.modified,
       locked: note.locked,
       shared: note.shared,
+      editable,
+      uneditable_reason: reason,
     },
     ...(note.created !== null && { occurred_at: note.created }),
     ...(note.modified !== null && { changed_at: note.modified }),

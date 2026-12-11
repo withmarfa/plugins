@@ -479,7 +479,7 @@ describe("the accounts", () => {
   });
 });
 
-describe("what a person changes in Marfa", () => {
+describe("what a person changes in Marfa while Notes is kept read only", () => {
   it("is put back from Notes, and nothing is sent to the bridge", async () => {
     const folder = w.bridge.folder("Notes");
     const note = w.bridge.note(folder, "Mine", "Original", {
@@ -489,7 +489,7 @@ describe("what a person changes in Marfa", () => {
     const row = noteRow(w, note.id);
     w.marfa.edit(row.id, { body: "Edited in Marfa", title: "Retitled" });
     w.marfa.setTags(row.id, ["added"]);
-    await ok(w);
+    await ok(w, { apple_notes_read_only: true });
     expect(noteRow(w, note.id).properties).toMatchObject({
       title: "Mine",
       body: "Original",

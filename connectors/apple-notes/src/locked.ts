@@ -85,7 +85,12 @@ export async function lockedAway(
 
 /** The held row as it stands without its text: no body, tags or references. */
 export function withoutText(row: Item): Entry {
-  const properties: Record<string, unknown> = { ...row.properties, body: null };
+  const properties: Record<string, unknown> = {
+    ...row.properties,
+    body: null,
+    editable: false,
+    uneditable_reason: "The note is locked in Notes.",
+  };
   return {
     source_id: noteKey(String(properties["note_id"])),
     properties,

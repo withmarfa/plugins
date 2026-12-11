@@ -1,7 +1,7 @@
 {
   "name": "apple-notes",
   "title": "Apple Notes",
-  "description": "Notes, folders and attachments from Apple Notes on a Mac, read into Marfa through the Apple bridge.",
+  "description": "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
   "mark": "simple-icons:apple",
   "maker": "WithMarfa",
   "marfa": "0.0.123",
@@ -13,7 +13,7 @@
       {
         "name": "note",
         "type": "apple.notes.note",
-        "direction": "in",
+        "direction": "both",
         "tags": true,
         "favorite": true
       },
@@ -46,6 +46,19 @@
         "name": "apple_notes_confirm_archives",
         "label": "Confirm a large batch of archives",
         "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_notes_confirm_deletes",
+        "label": "Confirm a large batch of deletes",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_notes_read_only",
+        "label": "Keep Notes read only",
+        "kind": "boolean",
+        "default": false,
         "required": false
       }
     ],

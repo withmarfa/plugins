@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 type ProofServerModule = typeof import("../../../scripts/proof/server.ts");
 type ProofHostModule = typeof import("../../../scripts/proof/host.ts");
@@ -18,12 +21,15 @@ const root = resolve(import.meta.dirname, "../../..");
 const plugin = "apple-notes";
 const args = new Set(process.argv.slice(2));
 const selfTest = args.has("--self-test");
+const writing = args.has("--write");
 
-const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--self-test]
+const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write] [--self-test]
 
   (no option)   Run the check against the Apple bridge on this Mac, with the
                 apple-notes key in APPLE_BRIDGE_KEY (and the port in
                 APPLE_BRIDGE_PORT where it isn't 47219).
+  --write       Also write to Notes, only in a folder the check makes and
+                deletes when it ends.
   --self-test   Run the check against the stub bridge, with no key.`;
 
 if (args.has("--help")) {
@@ -31,7 +37,7 @@ if (args.has("--help")) {
   process.exit(0);
 }
 for (const arg of args) {
-  if (arg !== "--self-test") {
+  if (arg !== "--self-test" && arg !== "--write") {
     console.error(`Unknown option ${arg}.\n\n${usage}`);
     process.exit(2);
   }
@@ -106,6 +112,7 @@ async function main(): Promise<number> {
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
   let port = Number(process.env["APPLE_BRIDGE_PORT"] ?? "47219");
   let stub: InstanceType<StubModule["AppleNotesStub"]> | undefined;
+  let folders: Folders = appleScriptFolders;
   if (selfTest) {
     const { AppleNotesStub } = await load<StubModule>(
       "scripts/dist/proof/apple-notes-stub.js",
@@ -126,6 +133,22 @@ async function main(): Promise<number> {
     stub.attach(bread, "starter.jpg", Buffer.from("bytes"), "image/jpeg");
     key = stubKey;
     port = stub.port;
+    const held = stub;
+    folders = {
+      make(name) {
+        held.folder(name);
+        return Promise.resolve();
+      },
+      remove(name) {
+        for (const [id, one] of held.folders)
+          if (one.name === name) {
+            for (const [noteId, note] of held.notes)
+              if (note.folder === id) held.deleteOnPhone(noteId);
+            held.folders.delete(id);
+          }
+        return Promise.resolve();
+      },
+    };
   } else if (key === "") {
     say(
       "Set APPLE_BRIDGE_KEY to the key from apple-bridge approve apple-notes, or run with --self-test.",
@@ -144,16 +167,61 @@ async function main(): Promise<number> {
     signal: controller.signal,
   });
   try {
-    return await check(bridge, key, port);
+    return await check(bridge, key, port, folders);
   } finally {
     await stub?.close();
   }
+}
+
+// The bridge makes no folder, so the check asks Notes for its own.
+interface Folders {
+  make(name: string): Promise<void>;
+  remove(name: string): Promise<void>;
+}
+
+const osascript = promisify(execFile);
+const appleScriptFolders: Folders = {
+  async make(name) {
+    await osascript("osascript", [
+      "-e",
+      "on run argv",
+      "-e",
+      'tell application "Notes" to make new folder with properties {name:(item 1 of argv)}',
+      "-e",
+      "end run",
+      name,
+    ]);
+  },
+  async remove(name) {
+    await osascript("osascript", [
+      "-e",
+      "on run argv",
+      "-e",
+      'tell application "Notes" to delete (every folder whose name is (item 1 of argv))',
+      "-e",
+      "end run",
+      name,
+    ]);
+  },
+};
+
+// The connector writes a note's text once its row has been still this long.
+const quietMs = 2 * 60_000 + 5_000;
+
+function bodyOf(row: Item): string {
+  const body = row.properties["body"];
+  return typeof body === "string" ? body : "";
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
 }
 
 async function check(
   bridge: ReturnType<BridgeModule["connectBridge"]>,
   key: string,
   port: number,
+  folders: Folders,
 ): Promise<number> {
   const { readLibrary, readRevision } = await load<LibraryModule>(
     "connectors/apple-notes/dist/library.js",
@@ -369,6 +437,7 @@ async function check(
         return second;
       },
     );
+    if (writing) await writes(bridge, marfa, run, rows, folders);
   } finally {
     await server.stop();
   }
@@ -378,6 +447,187 @@ async function check(
       : `${String(failures)} of ${String(statements)} statements failed.`,
   );
   return failures === 0 ? 0 : 1;
+}
+
+async function writes(
+  bridge: ReturnType<BridgeModule["connectBridge"]>,
+  marfa: MarfaClient,
+  run: () => Promise<string>,
+  rows: (type: string) => Promise<Map<string, Item>>,
+  folders: Folders,
+): Promise<void> {
+  const { readLibrary } = await load<LibraryModule>(
+    "connectors/apple-notes/dist/library.js",
+  );
+  const { folderKey } = await load<RowsModule>(
+    "connectors/apple-notes/dist/rows.js",
+  );
+  const proof = await load<ProofConnectorModule>(
+    "scripts/dist/proof/connector.js",
+  );
+  const stamp = randomUUID().slice(0, 8);
+  const name = `Marfa live check ${stamp}`;
+  const title = `Check note ${stamp}`;
+  const noteOf = async () => {
+    const library = await readLibrary(bridge);
+    const folder = library.folders.find((one) => one.name === name);
+    return {
+      folder,
+      note: library.notes.find(
+        (one) => one.folder === folder?.id && one.title === title,
+      ),
+    };
+  };
+  // A note made in Marfa keeps its own row, linked by `note_id`.
+  let made: string | undefined;
+  const rowOf = (): Promise<Item> => proof.item(marfa, must(made, "made note"));
+  const still = async (): Promise<void> => {
+    say(
+      `   waiting ${String(quietMs / 1000)} seconds, as the connector does for text`,
+    );
+    await pause(quietMs);
+  };
+  await folders.make(name);
+  try {
+    await statement(
+      "a note made in Marfa is made in the check's folder with its text, tag and pin",
+      async () => {
+        await run();
+        const { folder } = await noteOf();
+        const folderRow = must(
+          (await rows("apple.notes.folder")).get(
+            folderKey(must(folder, "the check's folder").id),
+          ),
+          "the folder's row",
+        );
+        const row = await proof.create(marfa, "apple.notes.note", {
+          title,
+          body: "Made by the live check.\n\n- [ ] First item",
+        });
+        made = row.id;
+        await proof.setTags(marfa, row.id, ["favorite", "marfacheck"]);
+        const { error, response } = await marfa.POST("/edges", {
+          body: {
+            from_id: row.id,
+            to_id: folderRow.id,
+            edge_type: "in-collection",
+          },
+        });
+        if (!response.ok)
+          throw new Error(`the edge was refused: ${JSON.stringify(error)}`);
+        await still();
+        await run();
+        // Shortcuts can't find a note in its first seconds, so the tag and pin follow.
+        await pause(6_000);
+        await run();
+        const { note } = await noteOf();
+        const held = must(note, "note in the check's folder");
+        if (
+          !held.pinned ||
+          !held.tags.includes("marfacheck") ||
+          !(held.body ?? "").includes("Made by the live check.") ||
+          !(held.body ?? "").includes("First item")
+        )
+          throw new Error(`Notes holds ${JSON.stringify(held)}`);
+        return `made, pinned and tagged, with ${JSON.stringify(held.body)}`;
+      },
+    );
+
+    await statement(
+      "text added at the start, the end and as a checklist item reaches the note, and the run after writes nothing",
+      async () => {
+        const row = await rowOf();
+        const body = bodyOf(row);
+        const lines = body.split("\n");
+        const last = lines.findLastIndex((line) =>
+          /^\s*- \[[ x]\]/u.test(line),
+        );
+        lines.splice(last + 1, 0, "- [ ] Second item");
+        await proof.edit(marfa, row, {
+          body: `Top line\n\n${lines.join("\n")}\n\nEnd line`,
+        });
+        await still();
+        await run();
+        const { note } = await noteOf();
+        const text = must(note, "note").body ?? "";
+        const order = [
+          "Top line",
+          "Made by the live check.",
+          "First item",
+          "Second item",
+          "End line",
+        ].map((one) => text.indexOf(one));
+        if (
+          order.some(
+            (at, index) =>
+              at < 0 || (index > 0 && at < (order[index - 1] ?? 0)),
+          )
+        )
+          throw new Error(`Notes holds ${JSON.stringify(text)}`);
+        const before = (await readLibrary(bridge)).revision;
+        await run();
+        if ((await readLibrary(bridge)).revision !== before)
+          throw new Error("the run after changed Notes again");
+        return JSON.stringify(text);
+      },
+    );
+
+    await statement(
+      "a change inside the text is declined, Notes keeps its text and Marfa keeps a copy",
+      async () => {
+        const row = await rowOf();
+        const before = (await readLibrary(bridge)).revision;
+        const edited = bodyOf(row).replace(
+          "Made by the live check.",
+          "Changed by the live check.",
+        );
+        await proof.edit(marfa, row, { body: edited });
+        await still();
+        await run();
+        const { data } = await marfa.GET("/items", {
+          params: {
+            query: { type: "apple.notes.note", tags: "conflicted-copy" },
+          },
+        });
+        const copies = (data?.data ?? [])
+          .map((row) => ("item" in row ? row.item : row))
+          .filter((one) => one.properties["body"] === edited);
+        if (
+          (await readLibrary(bridge)).revision !== before ||
+          copies.length !== 1
+        )
+          throw new Error(
+            `Notes changed: ${String((await readLibrary(bridge)).revision !== before)}, copies ${String(copies.length)}`,
+          );
+        return "no write, and one copy";
+      },
+    );
+
+    await statement(
+      "a trash moves the note to Recently Deleted, and a restore brings it back",
+      async () => {
+        const row = await rowOf();
+        const id = String(row.properties["note_id"]);
+        await proof.trash(marfa, row.id);
+        await run();
+        const gone = !(await readLibrary(bridge)).notes.some(
+          (one) => one.id === id,
+        );
+        await proof.restore(marfa, row.id);
+        await run();
+        await run();
+        const back = (await readLibrary(bridge)).notes.some(
+          (one) => one.id === id,
+        );
+        if (!gone || !back)
+          throw new Error(`gone ${String(gone)}, back ${String(back)}`);
+        return "gone, then the same note back";
+      },
+    );
+  } finally {
+    await folders.remove(name);
+    say(`   removed the folder "${name}"; its notes are in Recently Deleted`);
+  }
 }
 
 try {

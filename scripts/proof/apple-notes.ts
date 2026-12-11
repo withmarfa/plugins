@@ -2,10 +2,14 @@ import type { MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  edit,
   hostMintedKey,
   moved,
+  restore,
   rowsOf,
+  setTags,
   tagsOf,
+  trash,
   type Item,
 } from "./connector.js";
 import { AppleNotesStub } from "./apple-notes-stub.js";
@@ -51,6 +55,30 @@ export async function proveAppleNotes(
       return data.data
         .filter((edge) => edge.from_id === from.id)
         .map((edge) => edge.to_id);
+    };
+    const connect = async (
+      from: Item,
+      to: Item,
+      type: string,
+    ): Promise<void> => {
+      const { error, response } = await marfa.POST("/edges", {
+        body: { from_id: from.id, to_id: to.id, edge_type: type },
+      });
+      if (!response.ok)
+        throw new Error(`the edge was refused: ${JSON.stringify(error)}`);
+    };
+    const unlink = async (from: Item, type: string): Promise<void> => {
+      const { data, error } = await marfa.GET("/items/{id}/edges", {
+        params: { path: { id: from.id }, query: { edge_type: type } },
+      });
+      if (data === undefined)
+        throw new Error(`the edges were refused: ${JSON.stringify(error)}`);
+      for (const edge of data.data.filter((one) => one.from_id === from.id)) {
+        const { response } = await marfa.DELETE("/edges/{id}", {
+          params: { path: { id: edge.id } },
+        });
+        if (!response.ok) throw new Error("the edge was not removed");
+      }
     };
     const bytesOf = async (item: Item): Promise<Buffer> => {
       const result = await marfa.GET("/blobs/{hash}", {
@@ -275,6 +303,137 @@ export async function proveAppleNotes(
             `the old row is ${old.state} with ${JSON.stringify(old.properties["body"])} and ${JSON.stringify(tags)}, the new row ${now.state}`,
           );
         return "the old row is archived with no text, and the locked note is active";
+      },
+    );
+
+    await check(
+      "apple-notes: tags, the pin and the folder set in Marfa reach Notes one write each, and the runs after send nothing more",
+      async () => {
+        const scrap = must(
+          [...bridge.notes.values()].find((one) => one.title === "Scrap 0"),
+          "the scrap",
+        );
+        const row = must((await notes()).get(`note:${scrap.id}`), "the scrap");
+        const bakingRow = must(
+          (await folders()).get(`folder:${baking.id}`),
+          "Baking",
+        );
+        await setTags(marfa, row.id, ["favorite", "bread"]);
+        await unlink(row, "in-collection");
+        await connect(row, bakingRow, "in-collection");
+        const sent = bridge.writes().length;
+        await once();
+        await once();
+        await once();
+        const routes = bridge
+          .writes()
+          .slice(sent)
+          .map((one) => one.target.split("/").pop())
+          .sort();
+        const held = bridge.notes.get(scrap.id);
+        if (
+          JSON.stringify(routes) !== JSON.stringify(["move", "pin", "tags"]) ||
+          held?.pinned !== true ||
+          held.folder !== baking.id ||
+          JSON.stringify(held.tags) !== JSON.stringify(["bread"])
+        )
+          throw new Error(
+            `the writes were ${JSON.stringify(routes)}, and Notes holds ${JSON.stringify(held)}`,
+          );
+        return "one tag, one pin and one move, and nothing after";
+      },
+    );
+
+    await check(
+      "apple-notes: an edit to a note in a shared folder is put back with a copy kept, and the bridge is not asked",
+      async () => {
+        const row = must(
+          (await notes()).get(`note:${plans.id}`),
+          "the holiday plans",
+        );
+        const sent = bridge.writes().length;
+        await edit(marfa, row, { title: "Our holiday" });
+        await once();
+        const after = must(
+          (await notes()).get(`note:${plans.id}`),
+          "the holiday plans",
+        );
+        const { data } = await marfa.GET("/items", {
+          params: { query: { type: noteType, tags: "conflicted-copy" } },
+        });
+        const copies = (data?.data ?? [])
+          .map((row) => ("item" in row ? row.item : row))
+          .filter((one) => one.properties["title"] === "Our holiday");
+        if (
+          bridge.writes().length !== sent ||
+          after.properties["title"] !== "Holiday plans 2031" ||
+          after.properties["editable"] !== false ||
+          copies.length !== 1
+        )
+          throw new Error(
+            `${String(bridge.writes().length - sent)} writes, the row holds "${String(after.properties["title"])}", and ${String(copies.length)} copies`,
+          );
+        return "no write, the row holds its title again, and one copy holds the edit";
+      },
+    );
+
+    await check(
+      "apple-notes: a trash moves the note to Recently Deleted, and a restore brings the same note back",
+      async () => {
+        const scrap = must(
+          [...bridge.notes.values()].find((one) => one.title === "Scrap 1"),
+          "the scrap",
+        );
+        const row = must((await notes()).get(`note:${scrap.id}`), "the scrap");
+        await trash(marfa, row.id);
+        await once();
+        const deleted =
+          bridge.deleted.has(scrap.id) && !bridge.notes.has(scrap.id);
+        await restore(marfa, row.id);
+        await once();
+        await once();
+        const after = must(
+          (await notes()).get(`note:${scrap.id}`),
+          "the scrap",
+        );
+        if (
+          !deleted ||
+          !bridge.notes.has(scrap.id) ||
+          after.state !== "active" ||
+          after.id !== row.id
+        )
+          throw new Error(
+            `deleted ${String(deleted)}, back ${String(bridge.notes.has(scrap.id))}, the row ${after.state}`,
+          );
+        return "in Recently Deleted, then the same note back on the same row";
+      },
+    );
+
+    await check(
+      "apple-notes: text added in Marfa waits until the row has been still, and nothing is sent meanwhile",
+      async () => {
+        const row = must(
+          (await notes()).get(`note:${bread.id}`),
+          "the sourdough",
+        );
+        const sent = bridge.writes().length;
+        await edit(marfa, row, {
+          body: "Feed the starter.\n\n- 500 g flour\n- 350 g water\n\nBake at 250.",
+        });
+        const { output } = await runner.once();
+        const after = must(
+          (await notes()).get(`note:${bread.id}`),
+          "the sourdough",
+        );
+        if (
+          bridge.writes().length !== sent ||
+          !String(after.properties["body"]).endsWith("Bake at 250.") ||
+          !output.includes("left alone")
+        )
+          throw new Error(
+            `${String(bridge.writes().length - sent)} writes, and the row holds ${JSON.stringify(after.properties["body"])}`,
+          );
+        return "no write yet, and the row keeps the text";
       },
     );
 

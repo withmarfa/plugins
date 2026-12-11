@@ -1,7 +1,7 @@
 {
   "id": "apple.notes.note",
   "label": "Apple Note",
-  "description": "A note in Apple Notes on a Mac, read through the Apple bridge: its first line is the title and the rest, as Markdown, is the body.",
+  "description": "A note in Apple Notes on a Mac, kept through the Apple bridge: its first line is the title and the rest, as Markdown, is the body.",
   "parent": "core.note",
   "link_field": "note_id",
   "fields": {
@@ -40,6 +40,14 @@
     "shared": {
       "type": "boolean",
       "description": "Whether the note, or a folder above it, is shared with other people."
+    },
+    "editable": {
+      "type": "boolean",
+      "description": "Whether Marfa may change the note in Notes: false for a locked or shared note, a note in a shared folder and a note outside iCloud."
+    },
+    "uneditable_reason": {
+      "type": "string",
+      "description": "Why editable is false."
     }
   },
   "display_hints": { "title_field": "title" }

@@ -72,6 +72,8 @@ describe("the vendor-change check", () => {
           apple_bridge_port: w.bridge.port,
           apple_notes_confirm_accounts: undefined,
           apple_notes_confirm_archives: undefined,
+          apple_notes_confirm_deletes: undefined,
+          apple_notes_read_only: false,
         },
         signal: new AbortController().signal,
         log: { info: () => undefined, warn: () => undefined },

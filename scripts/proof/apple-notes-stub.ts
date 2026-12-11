@@ -11,9 +11,9 @@ import {
 } from "./apple-bridge-stub.js";
 
 // A stand-in for the Apple bridge, holding a Notes library and serving it as
-// the protocol's "Notes accounts", "Notes library", "Notes revision" and
-// "Notes files" sections say. It signs and checks requests by the protocol's
-// test vector key unless told another.
+// the protocol's "Notes accounts", "Notes library", "Notes revision", "Notes
+// files" and "Notes writes" sections say. It signs and checks requests by the
+// protocol's test vector key unless told another.
 
 export const notesPlugin = "apple-notes";
 
@@ -59,6 +59,7 @@ export interface NotesAttachment {
 export interface NotesRequest {
   readonly method: string;
   readonly target: string;
+  readonly body: unknown;
   readonly status: number;
 }
 
@@ -90,6 +91,34 @@ const notFound = (): Refusal =>
     message: "Notes holds no such file.",
   });
 
+const refused = (code: string, message = `Refused: ${code}.`): Refusal =>
+  new Refusal(422, { code, error: "refused", message });
+
+const outcomeUnknown = (id?: string): Refusal =>
+  new Refusal(504, {
+    error: "outcome_unknown",
+    message:
+      "The bridge can't tell whether the write was applied. Read the library again before sending it again.",
+    ...(id !== undefined && { id }),
+  });
+
+// Titles and folder names compared as the bridge compares them: without
+// regard to case or diacritics.
+const fold = (text: string): string =>
+  text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+const markdownTitle = /[\\`|*_[\]<>#~&]/u;
+const largestText = 16 * 1024;
+
+// The bridge counts characters as Swift's `String.count` does: by grapheme cluster.
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+function characters(text: string): number {
+  return Array.from(graphemes.segment(text)).length;
+}
+
+const tagLine = (tag: string): RegExp =>
+  new RegExp(`(^|\\s)#${tag}(?=\\s|$)`, "iu");
+
 const invalid = (): Refusal =>
   new Refusal(422, {
     code: "invalid_request",
@@ -102,7 +131,23 @@ export class AppleNotesStub {
   readonly folders = new Map<string, NotesFolder>();
   readonly notes = new Map<string, NotesNote>();
   readonly attachments = new Map<string, NotesAttachment>();
+  /** Notes in Recently Deleted, which a restore brings back under the same id. */
+  readonly deleted = new Map<string, NotesNote>();
+  /** Each create's `request` and the id it made. */
+  readonly journal = new Map<string, string>();
   readonly requests: NotesRequest[] = [];
+  /** The next write whose target matches is applied, and its answer is lost. */
+  loseNext: RegExp | undefined;
+  /** Whether the lost answer of a create names the note it made, as the bridge's does once it knows it. */
+  loseNamesId = false;
+  /** How old a note must be for a write through the shortcut, which answers `note_settling` before then. */
+  settleMs = 0;
+  /** The next write whose target matches is refused with this code. */
+  refuseNext: { readonly target: RegExp; readonly code: string } | undefined;
+  /** Every write answers this `503` while set, such as `notes_starting`. */
+  writesUnavailable: string | undefined;
+  /** Called with each write's path before the bridge acts on it, as the phone may change a note then. */
+  beforeWrite: ((path: string) => void) | undefined;
   /** Notes per page of the library. */
   pageSize = 500;
   /** Every read answers this `503` while set. */
@@ -124,6 +169,11 @@ export class AppleNotesStub {
   private readonly key: Buffer;
   private snapshot: { pages: Json[]; token: string } | undefined;
   private tick = 0;
+  // The `etag` each note was last answered with, and what it held then.
+  private readonly answered = new Map<
+    string,
+    { readonly etag: string; readonly content: string }
+  >();
 
   constructor(key = stubKey) {
     this.key = keyBytes(key);
@@ -254,10 +304,20 @@ export class AppleNotesStub {
 
   /** The note moves to Recently Deleted, which the bridge does not serve. */
   deleteOnPhone(id: string): void {
-    this.must(id);
+    const note = this.must(id);
     this.notes.delete(id);
+    this.deleted.set(id, note);
     for (const [at, one] of this.attachments)
       if (one.note === id) this.attachments.delete(at);
+  }
+
+  /** Recently Deleted lets a note go for good. */
+  forget(id: string): void {
+    this.deleted.delete(id);
+  }
+
+  writes(): NotesRequest[] {
+    return this.requests.filter((one) => one.method === "POST");
   }
 
   private must(id: string): NotesNote {
@@ -374,16 +434,33 @@ export class AppleNotesStub {
         error: "not_approved",
         message: "The plugin isn't approved.",
       });
+    let parsed: unknown;
+    try {
+      parsed =
+        body.length === 0 ? undefined : JSON.parse(body.toString("utf8"));
+    } catch {
+      parsed = undefined;
+    }
     let status = 200;
     let answer: unknown;
     try {
-      answer = this.route(method, target);
+      answer =
+        method === "POST"
+          ? this.write(target, parsed)
+          : this.route(method, target);
+      if (method === "POST" && this.loseNext?.test(target) === true) {
+        this.loseNext = undefined;
+        const made = (answer as Json | undefined)?.["id"];
+        throw outcomeUnknown(
+          this.loseNamesId && typeof made === "string" ? made : undefined,
+        );
+      }
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       status = error.status;
       answer = error.body;
     }
-    this.requests.push({ method, target, status });
+    this.requests.push({ method, target, body: parsed, status });
     const bytes = Buffer.isBuffer(answer) ? answer : undefined;
     return this.signed(
       status,
@@ -479,6 +556,296 @@ export class AppleNotesStub {
           ? `${snapshot?.token ?? ""}.${String(at + 1)}`
           : null,
     };
+  }
+
+  // --- Writes ---
+
+  private write(target: string, body: unknown): unknown {
+    const path = target.split("?")[0] ?? target;
+    this.beforeWrite?.(path);
+    if (this.writesUnavailable !== undefined)
+      throw new Refusal(503, {
+        error: "unavailable",
+        message: `The bridge can't write to Notes (${this.writesUnavailable}).`,
+        reason: this.writesUnavailable,
+        retry: true,
+      });
+    if (
+      typeof body !== "object" ||
+      body === null ||
+      Array.isArray(body) ||
+      typeof (body as Json)["request"] !== "string" ||
+      !/^[0-9A-Za-z-]{1,64}$/u.test((body as Json)["request"] as string)
+    )
+      throw refused("invalid_request", "The body isn't one this route reads.");
+    const input = body as Json;
+    if (this.refuseNext?.target.test(path) === true) {
+      const { code } = this.refuseNext;
+      this.refuseNext = undefined;
+      throw refused(code);
+    }
+    if (path === "/v1/notes/notes") return this.create(input);
+    const found =
+      /^\/v1\/notes\/notes\/([0-9A-Za-z-]{1,64})\/(append|prepend|checklist|pin|tags|move|delete|restore)$/u.exec(
+        path,
+      );
+    if (found === null) throw notFound();
+    const id = found[1] ?? "";
+    const created = this.notes.get(id)?.created;
+    if (
+      ["append", "prepend", "checklist", "pin", "tags"].includes(
+        found[2] ?? "",
+      ) &&
+      created !== undefined &&
+      created !== null &&
+      this.wall() - Date.parse(created) < this.settleMs
+    )
+      throw new Refusal(503, {
+        error: "unavailable",
+        message: "The note is too new for Shortcuts to find yet.",
+        reason: "note_settling",
+        retry: true,
+      });
+    switch (found[2]) {
+      case "restore":
+        return this.restore(id, input);
+      case "delete":
+        return this.delete(id, input);
+      case "move":
+        return this.move(id, input);
+      default:
+        return this.change(id, found[2] ?? "", input);
+    }
+  }
+
+  private content(note: NotesNote): string {
+    const served = this.servedNote(note);
+    delete served["etag"];
+    delete served["modified"];
+    return hash(served);
+  }
+
+  private answer(note: NotesNote): Json {
+    const served = this.servedNote(note);
+    this.answered.set(note.id, {
+      etag: String(served["etag"]),
+      content: this.content(note),
+    });
+    return served;
+  }
+
+  // A live note the write may change: not shared or locked, and with the
+  // `etag` sent, or the one last answered while nothing else changed.
+  private target(id: string, input: Json): NotesNote {
+    const note = this.notes.get(id);
+    if (note === undefined) throw notFound();
+    if (note.shared || this.folders.get(note.folder)?.shared === true)
+      throw refused("shared_note");
+    if (note.locked) throw refused("locked_note");
+    const etag = input["etag"];
+    const last = this.answered.get(id);
+    const current = this.servedNote(note)["etag"];
+    if (
+      etag !== current &&
+      !(
+        last !== undefined &&
+        last.etag === etag &&
+        last.content === this.content(note)
+      )
+    )
+      throw new Refusal(409, {
+        error: "conflict",
+        message: "The note changed since it was read.",
+        note: this.servedNote(note),
+      });
+    return note;
+  }
+
+  private writableFolder(id: unknown): NotesFolder {
+    const folder = typeof id === "string" ? this.folders.get(id) : undefined;
+    if (folder === undefined) throw refused("folder_not_found");
+    if (folder.shared) throw refused("shared_folder");
+    return folder;
+  }
+
+  private titleTaken(
+    title: string,
+    folderName: string,
+    except?: string,
+  ): boolean {
+    return [...this.notes.values(), ...this.deleted.values()].some(
+      (one) =>
+        one.id !== except &&
+        fold(one.title) === fold(title) &&
+        fold(this.folders.get(one.folder)?.name ?? "") === fold(folderName),
+    );
+  }
+
+  private textProblem(text: unknown, empty: boolean): boolean {
+    return (
+      typeof text !== "string" ||
+      (!empty && text.trim() === "") ||
+      Buffer.byteLength(text) > largestText ||
+      text.includes("\u0000") ||
+      text.includes("\uFFFC")
+    );
+  }
+
+  private create(input: Json): Json {
+    const { request, folder: folderId, title, text, format } = input;
+    const made = this.journal.get(String(request));
+    if (made !== undefined) {
+      const live = this.notes.get(made);
+      if (live !== undefined)
+        return { id: made, made: "already", note: this.answer(live) };
+      return { id: made, made: "deleted", note: null };
+    }
+    if (format !== "markdown" && format !== "text")
+      throw refused("invalid_request");
+    const folder = this.writableFolder(folderId);
+    if (
+      typeof title !== "string" ||
+      title.length < 1 ||
+      characters(title) > 200 ||
+      title !== title.trim() ||
+      /[\r\n]/u.test(title) ||
+      (format === "markdown" && markdownTitle.test(title))
+    )
+      throw refused("invalid_title");
+    if (text !== undefined && this.textProblem(text, true))
+      throw refused("invalid_text");
+    if (
+      [...this.folders.values()].some(
+        (one) =>
+          one.id !== folder.id && fold(one.name).includes(fold(folder.name)),
+      )
+    )
+      throw refused("folder_name_not_unique");
+    if (this.titleTaken(title, folder.name)) throw refused("title_not_unique");
+    const note = this.note(folder, title, typeof text === "string" ? text : "");
+    this.journal.set(String(request), note.id);
+    return { id: note.id, made: "new", note: this.answer(note) };
+  }
+
+  private change(id: string, route: string, input: Json): Json {
+    const note = this.target(id, input);
+    const folderName = this.folders.get(note.folder)?.name ?? "";
+    if (this.titleTaken(note.title, folderName, note.id))
+      throw refused("title_not_unique");
+    const unchanged = (): Json => ({ changed: false, note: this.answer(note) });
+    switch (route) {
+      case "append":
+      case "prepend": {
+        const { text } = input;
+        if (this.textProblem(text, false) || typeof text !== "string")
+          throw refused("invalid_text");
+        const added = text.replace(/^\n+/u, "");
+        note.body =
+          note.body === ""
+            ? added
+            : route === "append"
+              ? `${note.body}\n\n${added}`
+              : `${added}\n\n${note.body}`;
+        break;
+      }
+      case "checklist": {
+        const { item } = input;
+        if (
+          typeof item !== "string" ||
+          item.length < 1 ||
+          characters(item) > 1000 ||
+          item !== item.trim() ||
+          /[\r\n]/u.test(item)
+        )
+          throw refused("invalid_item");
+        const lines = note.body === "" ? [] : note.body.split("\n");
+        const last = lines.findLastIndex((line) =>
+          /^\s*[-*+]\s+\[[ xX]\]/u.test(line),
+        );
+        if (last === -1)
+          lines.push(...(lines.length > 0 ? [""] : []), `- [ ] ${item}`);
+        else lines.splice(last + 1, 0, `- [ ] ${item}`);
+        note.body = lines.join("\n");
+        break;
+      }
+      case "pin": {
+        if (typeof input["pinned"] !== "boolean")
+          throw refused("invalid_request");
+        if (note.pinned === input["pinned"]) return unchanged();
+        note.pinned = input["pinned"];
+        break;
+      }
+      case "tags": {
+        const { add, remove } = input;
+        const tag = add ?? remove;
+        if (
+          (add === undefined) === (remove === undefined) ||
+          typeof tag !== "string"
+        )
+          throw refused("invalid_request");
+        if (!/^(?=.*\p{L})[\p{L}\p{N}_-]{1,64}$/u.test(tag))
+          throw refused("invalid_tag");
+        const holds = note.tags.some((one) => fold(one) === fold(tag));
+        if (holds === (add !== undefined)) return unchanged();
+        if (add !== undefined) {
+          note.tags.push(tag);
+          note.body = note.body === "" ? `#${tag}` : `${note.body}\n\n#${tag}`;
+          break;
+        }
+        const lines = note.body.split("\n");
+        const holding = lines.filter((line) => tagLine(tag).test(line));
+        if (
+          holding.some((line) => line.trim().toLowerCase() !== `#${fold(tag)}`)
+        )
+          throw refused("tag_not_alone");
+        note.body = lines
+          .filter((line) => !tagLine(tag).test(line))
+          .join("\n")
+          .replace(/\n{3,}/gu, "\n\n")
+          .trim();
+        note.tags = note.tags.filter((one) => fold(one) !== fold(tag));
+        break;
+      }
+      default:
+        throw notFound();
+    }
+    note.modified = this.now();
+    return { changed: true, note: this.answer(note) };
+  }
+
+  private move(id: string, input: Json): Json {
+    const note = this.target(id, input);
+    const folder = this.writableFolder(input["folder"]);
+    if (folder.account !== this.folders.get(note.folder)?.account)
+      throw refused("other_account");
+    if (folder.id === note.folder)
+      return { changed: false, note: this.answer(note) };
+    note.folder = folder.id;
+    note.modified = this.now();
+    return { changed: true, note: this.answer(note) };
+  }
+
+  private delete(id: string, input: Json): Json {
+    if (this.deleted.has(id) && !this.notes.has(id)) return { deleted: true };
+    this.target(id, input);
+    this.deleteOnPhone(id);
+    return { deleted: true };
+  }
+
+  private restore(id: string, input: Json): Json {
+    const live = this.notes.get(id);
+    if (live !== undefined)
+      return { note: this.answer(live), restored: "already" };
+    const gone = this.deleted.get(id);
+    if (gone === undefined) throw notFound();
+    const folder = this.writableFolder(input["folder"]);
+    if (folder.account !== this.folders.get(gone.folder)?.account)
+      throw refused("other_account");
+    this.deleted.delete(id);
+    gone.folder = folder.id;
+    gone.modified = this.now();
+    this.notes.set(id, gone);
+    return { note: this.answer(gone), restored: "now" };
   }
 
   // The bytes of a range of a listed file. A file the library does not list is
