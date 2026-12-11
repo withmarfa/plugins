@@ -927,6 +927,52 @@ describe("tags, the pin and the folder", () => {
     expect(noteRow(w, note.id).properties["folder_id"]).toBe(work.id);
   });
 
+  describe("on a note whose text Notes can't read", () => {
+    async function unreadable() {
+      const made = await held("First draft");
+      w.bridge.edit(made.note.id, { unreadable: ["body"] });
+      await ok(w);
+      expect(noteRow(w, made.note.id).properties["body"]).toBe("First draft");
+      return made;
+    }
+
+    it("keeps the row's text when a tag is added", async () => {
+      const { note, row } = await unreadable();
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.tags).toEqual(["food"]);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+      await ok(w);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+    });
+
+    it("keeps the row's text when it is pinned", async () => {
+      const { note, row } = await unreadable();
+      w.marfa.setTags(row.id, ["favorite"]);
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.pinned).toBe(true);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+      await ok(w);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+    });
+
+    it("keeps the row's text when it is moved to another folder", async () => {
+      const work = w.bridge.folder("Work");
+      const { note, row } = await unreadable();
+      w.marfa.removeEdge(
+        w.marfa.edges.find(
+          (one) => one.from_id === row.id && one.edge_type === "in-collection",
+        )?.id ?? "",
+      );
+      w.marfa.drawEdge(row.id, folderRow(w, work.id).id, "in-collection");
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.folder).toBe(work.id);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+      await ok(w);
+      expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+    });
+  });
+
   describe("a tag line Notes writes into the note's text", () => {
     it("is the connector's own when it added the tag, so text added after it is sent", async () => {
       const { note, row } = await held("First");

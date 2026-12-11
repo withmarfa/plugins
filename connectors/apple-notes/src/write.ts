@@ -392,10 +392,11 @@ export async function unclaimed(
 async function entryFor(
   note: Note,
   session: Session,
+  item: Item,
   body?: string,
 ): Promise<Entry> {
   await session.library();
-  const entry = noteEntry(note, session.view(), undefined);
+  const entry = noteEntry(note, session.view(), textOf(item, "body"));
   if (body === undefined) return entry;
   // The person's text, so the next read, which brings Notes' own rendering
   // of it, is a change and reaches the row.
@@ -600,6 +601,7 @@ async function settle(
   const entry = await entryFor(
     note,
     session,
+    item,
     typeof body === "string" && kept.tags.length === 0 ? body : undefined,
   );
   await context.outbound.acknowledge(item.id, held.token, entry);
@@ -863,7 +865,7 @@ async function changeNote(
       session,
       memory,
     );
-  return entryFor(note, session, plan?.wanted);
+  return entryFor(note, session, item, plan?.wanted);
 }
 
 function reasonOf(answer: Declined | Refused, item: Item): string {
