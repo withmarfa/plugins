@@ -100,7 +100,7 @@ These clear the text of the row as it stands now. Marfa still keeps each earlier
 - **Only some changes reach Notes.** See [What Marfa changes in Notes](#what-marfa-changes-in-notes). Folders and attachments are read only.
 - **A change made in both places.** When a note changes in Notes while a change made in Marfa waits, the later change wins. When Notes' change is the later one, Marfa's change isn't sent: the row takes Notes' text, your change is kept as a conflicted copy, and a condition, `conflict-lost`, names the copy.
 - **The connector starts again in the middle of an edit sent as several writes.** It no longer knows which part reached Notes, so the text Notes holds is the later change and the rest of the edit isn't sent. The whole edit is kept as a conflicted copy, and a condition, `conflict-lost`, names it.
-- **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them.
+- **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them. Adding a tag adds its line to the note's text in Notes, so text you change in Marfa before then is kept as a conflicted copy and not sent, and a condition, `conflict-lost`, names the copy.
 - **Attachments** are fetched on the first run in full and again only when a file's bytes change. A large library takes longer at the first run.
 
 ## Add it

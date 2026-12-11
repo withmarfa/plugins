@@ -91,6 +91,29 @@ describe("a note made in Marfa", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps text changed while its tags waited as a copy, since adding them changed the note in Notes", async () => {
+    const row = person({ title: "Groceries", body: "For the week" });
+    w.marfa.setTags(row.id, ["food"]);
+    w.bridge.unavailableNext = { target: /\/tags$/, reason: "note_settling" };
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["note_id"]);
+    expect(problem("unreachable-in:")).toContain("note_settling");
+    w.marfa.edit(row.id, { body: "For the week\n\nMilk" });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.notes.get(link)).toMatchObject({
+      body: "For the week\n\n#food",
+      tags: ["food"],
+    });
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "For the week\n\nMilk",
+    ]);
+    expect(w.marfa.byId(row.id).properties["body"]).toBe(
+      "For the week\n\n#food",
+    );
+    expect(writes(/\/(append|prepend)$/)).toEqual([]);
+  });
+
   it("is made in the default folder when it is in none", async () => {
     w.bridge.folder("Work");
     const row = person({ title: "Loose" });

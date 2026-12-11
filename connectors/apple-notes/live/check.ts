@@ -593,11 +593,15 @@ async function writes(
           throw new Error(`the edge was refused: ${JSON.stringify(error)}`);
         await still();
         await run();
-        // Shortcuts can't find a note in its first seconds, so the tag and pin follow.
-        await pause(6_000);
-        await run();
-        const { note } = await noteOf();
-        const held = must(note, "note in the check's folder");
+        // Shortcuts can't find a note in its first seconds, so the tag and pin
+        // follow at a later run, once the bridge stops answering note_settling.
+        let held = must((await noteOf()).note, "note in the check's folder");
+        for (let tries = 0; tries < 3; tries += 1) {
+          if (held.pinned && held.tags.includes("marfacheck")) break;
+          await pause(6_000);
+          await run();
+          held = must((await noteOf()).note, "note in the check's folder");
+        }
         if (
           !held.pinned ||
           !held.tags.includes("marfacheck") ||
