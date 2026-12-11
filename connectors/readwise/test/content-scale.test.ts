@@ -51,6 +51,7 @@ function fixture(size: number) {
     trashed_at: null,
     restored_at: null,
     read_only: false,
+    read_only_reason: null,
     web_url: "http://localhost:8600/i/item",
     app_url: "marfa://instance/item",
     occurred_at: "2026-01-01T00:00:00Z",
