@@ -27,6 +27,7 @@ import type {
   SettingsDeclaration,
   SettingValues,
   Item,
+  JsonValue,
   Log,
   RunContext,
   State,
@@ -495,7 +496,7 @@ export function observe(
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "made");
-    Reflect.deleteProperty(next, "copying");
+    if (next.tags?.due !== true) Reflect.deleteProperty(next, "copying");
   }
   return { next, own };
 }
@@ -3985,14 +3986,51 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (unagreed !== undefined) Object.assign(change, { unagreed });
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
-    if (
+    const replayed =
       change.kind === "restored" ||
       (kind.fieldMap !== undefined &&
         kind.fieldMap.statusField() === undefined &&
         kind.outboundStatusField !== undefined)
+        ? replayedStatus(kind, change, current, agreement, false)
+        : change;
+    if (
+      changeKind === "created" ||
+      made !== undefined ||
+      replayed.changed.size === 0
     )
-      return replayedStatus(kind, change, current, agreement, false);
-    return change;
+      return replayed;
+    return {
+      ...replayed,
+      agreed: await agreedValues(current.id, agreement, replayed.changed),
+    };
+  };
+  // Found by the agreement's marks in Marfa's history, newest first, so the
+  // base survives a restart and a declined change never becomes it.
+  const agreedValues = async (
+    id: string,
+    agreement: Agreement,
+    fields: ReadonlySet<string>,
+  ): Promise<Record<string, JsonValue>> => {
+    const agreed: Record<string, JsonValue> = {};
+    const wanted = new Map<string, string>();
+    for (const field of fields) {
+      const marked = agreement.marfa[field] ?? "";
+      if (marked === "") agreed[field] = null;
+      else wanted.set(field, marked);
+    }
+    if (wanted.size === 0) return agreed;
+    const versions = await setup.marfa.versions(id);
+    for (const version of versions.reverse()) {
+      for (const [field, marked] of wanted) {
+        const value = version.properties[field];
+        if (!Object.hasOwn(version.properties, field) || mark(value) !== marked)
+          continue;
+        agreed[field] = value as JsonValue;
+        wanted.delete(field);
+      }
+      if (wanted.size === 0) break;
+    }
+    return agreed;
   };
   // The trash `carry` would send for a row this run, none where its refusal
   // stands. Reads the row from the run's batched lookup of rows the log and
@@ -4304,7 +4342,14 @@ export async function runOnce<E extends SettingsDeclaration>(
             unreached(change.item.id, error);
             return { taken: false, why: "unreachable" };
           }
-          if (error instanceof Refused || error instanceof Declined)
+          if (error instanceof Declined)
+            return {
+              taken: false,
+              why: "declined",
+              message: `the vendor declined the change to the tags of ${change.item.id}: ${logger.redact(error.message)}`,
+              keepCopy: error.keepCopy,
+            };
+          if (error instanceof Refused)
             return {
               taken: false,
               why: "refused",
@@ -4312,6 +4357,13 @@ export async function runOnce<E extends SettingsDeclaration>(
             };
           throw error;
         }
+      },
+      keepCopy: async (item, content) => {
+        const keeping: CopyKept = {};
+        await lane(item.type).rows.keepCopyAs(item, content, keeping);
+        return keeping.copy === undefined
+          ? { refused: keeping.refused ?? "the row's agreement is unknown" }
+          : { copy: keeping.copy };
       },
     });
     await sync.settleAll(due);
@@ -5789,11 +5841,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       incoming,
     );
     if (twoWay) {
+      const withheld = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
+        for (const id of rows.withheld) withheld.add(id);
       }
       for (const id of order) {
-        if (done.has(id)) continue;
+        if (done.has(id) || withheld.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (

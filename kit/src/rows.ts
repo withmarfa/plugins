@@ -24,7 +24,7 @@ import {
 } from "./status.js";
 import { retryDeadline } from "./outbound.js";
 import type { UpsertAttempt } from "./inbound-retry.js";
-import type { Archiving, Entry, Item, Target } from "./define.js";
+import type { Archiving, Entry, Item, JsonValue, Target } from "./define.js";
 import {
   causeOf,
   KeyNarrowed,
@@ -419,6 +419,8 @@ export class Rows {
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
+  readonly withheld = new Set<string>();
+  private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
   private readonly files = new WeakMap<
@@ -910,9 +912,28 @@ export class Rows {
         field !== undefined &&
         paired !== undefined &&
         paired.row !== literalOf(row.properties, field);
+      const keeping: CopyKept = {};
+      if (
+        merged.lost.length > 0 &&
+        this.kind.copies !== undefined &&
+        agreement !== undefined
+      ) {
+        try {
+          await this.keepCopy(row, merged.lost, keeping);
+        } catch (error) {
+          await this.absorb(error, entry.source_id, false, entry);
+          return;
+        }
+        if (keeping.copy === undefined) {
+          this.withhold(row.id, merged, keeping.refused);
+          return;
+        }
+      }
       if (writesStatus && agreement !== undefined) {
+        const copying = this.store.get(row.id)?.copying;
         this.store.set(row.id, {
           ...agreement,
+          ...(copying !== undefined && { copying }),
           statusWrite: {
             version: row.version,
             key: this.keyId,
@@ -941,7 +962,8 @@ export class Rows {
         );
         this.index(written.item);
         this.agree(row.id, merged.agreement, entry);
-        this.report(row.id, merged);
+        if (keeping.copy !== undefined) this.dropCopying(row.id);
+        this.report(row.id, merged, keeping.copy);
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
         return;
       } catch (error) {
@@ -1098,7 +1120,7 @@ export class Rows {
     };
   }
 
-  private report(id: string, merged: Merged): void {
+  private report(id: string, merged: Merged, copy?: string): void {
     if (merged.seeded.length > 0) this.seeded += 1;
     if (merged.lost.length > 0 || merged.kept.length > 0) {
       this.counts.conflicts += 1;
@@ -1106,7 +1128,10 @@ export class Rows {
     if (merged.lost.length > 0) {
       this.hooks.condition(
         `conflict-lost:${id}`,
-        `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back`,
+        `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
+          (copy === undefined
+            ? ""
+            : `; it is kept in Marfa as the conflicted copy ${copy}`),
       );
     }
     if (merged.kept.length > 0) {
@@ -1136,8 +1161,11 @@ export class Rows {
         delete tags.seen;
       }
     }
+    this.vendorSaid.set(id, entry);
+    const theirs = this.theirsOf(agreement, entry, was);
     this.store.set(id, {
       ...agreement,
+      ...(theirs !== undefined && { theirs }),
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: value }),
       ...(was?.connections !== undefined && { connections: was.connections }),
@@ -1150,9 +1178,17 @@ export class Rows {
       ...(was?.made !== undefined &&
         carriable(agreement.waiting) && { made: was.made }),
       ...(was?.copying !== undefined &&
-        carriable(agreement.waiting) && { copying: was.copying }),
+        (carriable(agreement.waiting) || was.tags?.due === true) && {
+          copying: was.copying,
+        }),
       ...(was?.copy !== undefined && { copy: was.copy }),
     });
+    const stored = this.store.get(id);
+    if (stored?.theirs !== undefined && !fits(stored)) {
+      const next = { ...stored };
+      Reflect.deleteProperty(next, "theirs");
+      this.store.set(id, next);
+    }
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
       const { file, ...content } = entry;
@@ -1162,6 +1198,31 @@ export class Rows {
         ...(file !== undefined && { file: { ...file } }),
       });
     }
+  }
+
+  private theirsOf(
+    agreement: Agreement,
+    entry: Entry,
+    was: Agreement | undefined,
+  ): Record<string, JsonValue> | undefined {
+    const status = this.kind.fieldMap?.statusField() ?? this.kind.statusField;
+    const theirs: Record<string, JsonValue> = {};
+    for (const field of Object.keys(agreement.waiting ?? {})) {
+      const wanted = agreement.vendor[field] ?? "";
+      if (
+        !this.kind.fields.includes(field) ||
+        field === this.kind.link ||
+        field === status ||
+        wanted === (agreement.marfa[field] ?? "")
+      )
+        continue;
+      const said = held(entry.properties, field) ?? null;
+      const kept = was?.theirs?.[field];
+      if (mark(said) === wanted) theirs[field] = said as JsonValue;
+      else if (kept !== undefined && mark(kept) === wanted)
+        theirs[field] = kept;
+    }
+    return Object.keys(theirs).length > 0 ? theirs : undefined;
   }
 
   private find(
@@ -1555,6 +1616,11 @@ export class Rows {
         ...cleaned(row.properties),
       };
       const found: string[] = [];
+      // Fields whose vendor moved since the two sides agreed, where Marfa's
+      // later change was kept: the vendor's value goes back where it is known,
+      // and otherwise the next read of the entry writes it.
+      const theirs: string[] = [];
+      const unknown: string[] = [];
       for (const field of fields) {
         if (
           !kind.fields.includes(field) ||
@@ -1582,11 +1648,25 @@ export class Rows {
           found.push(field);
           continue;
         }
-        const wanted = agreement.marfa[field] ?? "";
+        const agreed = agreement.marfa[field] ?? "";
+        const vendor = agreement.vendor[field] ?? "";
+        const moved =
+          !mirroredOnly &&
+          vendor !== agreed &&
+          field !== kind.fieldMap?.statusField() &&
+          field !== kind.statusField &&
+          field !== kind.link;
+        const said = moved ? this.vendorValue(id, field, agreement) : undefined;
+        if (moved && said === undefined) unknown.push(field);
+        const wanted = said === undefined ? agreed : vendor;
+        if (said !== undefined) theirs.push(field);
         if (mark(held(row.properties, field)) === wanted) continue;
-        const holding = versions.find(
-          (version) => mark(held(version.properties, field)) === wanted,
-        );
+        const holding =
+          said !== undefined
+            ? { properties: { [field]: said.value } }
+            : versions.find(
+                (version) => mark(held(version.properties, field)) === wanted,
+              );
         if (holding === undefined) continue;
         const value = held(holding.properties, field);
         stampStatus(
@@ -1594,11 +1674,14 @@ export class Rows {
           properties,
           field,
           value,
-          holding.properties[statusLiteralKey],
+          said === undefined ? holding.properties[statusLiteralKey] : undefined,
         );
         found.push(field);
       }
-      if (found.length === 0) return [];
+      if (found.length === 0) {
+        this.settleVendor(id, theirs, unknown);
+        return theirs.filter((field) => fields.includes(field));
+      }
       this.checkStopped();
       if (keeping !== undefined && !(await this.keepCopy(row, found, keeping)))
         return [];
@@ -1625,32 +1708,116 @@ export class Rows {
         return [];
       }
       this.count(row.id, written.unchanged ? "unchanged" : "updated");
-      const copying = this.store.get(row.id);
-      if (keeping !== undefined && copying?.copying !== undefined) {
-        const next = { ...copying };
-        Reflect.deleteProperty(next, "copying");
-        this.store.set(row.id, next);
-      }
-      return found;
+      if (keeping !== undefined) this.dropCopying(row.id);
+      this.settleVendor(id, theirs, unknown);
+      return [...new Set([...found, ...theirs])];
     }
     return [];
   }
 
+  private vendorValue(
+    id: string,
+    field: string,
+    agreement: Agreement,
+  ): { value: unknown } | undefined {
+    const wanted = agreement.vendor[field] ?? "";
+    const said = this.vendorSaid.get(id);
+    if (said !== undefined) {
+      const value = held(said.properties, field);
+      if (mark(value) === wanted) return { value };
+    }
+    const kept = agreement.theirs?.[field];
+    if (kept !== undefined && mark(kept) === wanted) return { value: kept };
+    return undefined;
+  }
+
+  // Put back to the vendor's value, a field is agreed on it. Put back to the
+  // agreed value, its vendor side goes back too, so the next read of the
+  // entry finds the vendor's value changed and writes it.
+  private settleVendor(
+    id: string,
+    theirs: readonly string[],
+    unknown: readonly string[],
+  ): void {
+    const agreement = this.store.get(id);
+    if (agreement === undefined) return;
+    if (theirs.length === 0 && unknown.length === 0) return;
+    const vendor = { ...agreement.vendor };
+    const marfa = { ...agreement.marfa };
+    const kept = { ...agreement.theirs };
+    for (const field of theirs) {
+      const value = vendor[field];
+      if (value === undefined || value === "")
+        Reflect.deleteProperty(marfa, field);
+      else marfa[field] = value;
+      Reflect.deleteProperty(kept, field);
+    }
+    for (const field of unknown) {
+      const value = marfa[field];
+      if (value === undefined || value === "")
+        Reflect.deleteProperty(vendor, field);
+      else vendor[field] = value;
+      Reflect.deleteProperty(kept, field);
+    }
+    const next: Agreement = { ...agreement, vendor, marfa };
+    Reflect.deleteProperty(next, "theirs");
+    if (Object.keys(kept).length > 0) next.theirs = kept;
+    this.store.set(id, next);
+  }
+
+  // Neither side is written, and the run carries nothing for the row, so the
+  // person's older change never goes over the vendor's later one.
+  private withhold(
+    id: string,
+    merged: Merged,
+    refused: string | undefined,
+  ): void {
+    this.withheld.add(id);
+    this.counts.skipped += 1;
+    this.counts.conflicts += 1;
+    this.hooks.omitted?.();
+    this.hooks.condition(
+      `conflict-lost:${id}`,
+      `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${refused ?? "the row's agreement is unknown"}), so neither is written yet`,
+    );
+  }
+
+  private dropCopying(id: string): void {
+    const agreement = this.store.get(id);
+    if (agreement?.copying === undefined) return;
+    const next = { ...agreement };
+    Reflect.deleteProperty(next, "copying");
+    this.store.set(id, next);
+  }
+
   // The id is flushed before the copy is asked for, so a run that stops after
   // either step asks again under the same id and Marfa answers the copy it made.
-  // The mark covers only the person's values of the fields put back, so a
-  // vendor change to another field meanwhile asks for no second copy.
+  // The mark covers only the person's values of the fields the original loses,
+  // so a vendor change to another field meanwhile asks for no second copy.
   private async keepCopy(
     row: Item,
     fields: readonly string[],
     keeping: CopyKept,
   ): Promise<boolean> {
     const properties = cleaned(row.properties);
-    const content = mark(
-      Object.fromEntries(
-        fields.map((field) => [field, held(properties, field) ?? null]),
+    return this.keepCopyAs(
+      row,
+      mark(
+        Object.fromEntries(
+          fields.map((field) => [field, held(properties, field) ?? null]),
+        ),
       ),
+      keeping,
     );
+  }
+
+  // `content` marks what the copy keeps that the original is about to lose.
+  async keepCopyAs(
+    row: Item,
+    content: string,
+    keeping: CopyKept,
+  ): Promise<boolean> {
+    const properties = cleaned(row.properties);
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return false;
     let id =
