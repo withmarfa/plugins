@@ -1,0 +1,346 @@
+import { createHash } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fileRow,
+  folderRow,
+  noteRow,
+  ok,
+  problems,
+  tagsOf,
+  targets,
+} from "./helpers.js";
+import { fileType, folderType, noteType, world, type World } from "./world.js";
+
+let w: World;
+
+beforeEach(async () => {
+  w = await world();
+});
+
+afterEach(async () => {
+  await w.close();
+});
+
+const blobRef = (bytes: Buffer): string =>
+  `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+describe("the first run", () => {
+  it("reads every folder, note and file, with their fields, tags, pin, folder, links and nesting", async () => {
+    const recipes = w.bridge.folder("Recipes");
+    const baking = w.bridge.folder("Baking", { parent: recipes.id });
+    const pie = w.bridge.note(
+      baking,
+      "Apple pie",
+      "Preheat the oven.\n\n- [x] Apples",
+      {
+        tags: ["baking"],
+        pinned: true,
+      },
+    );
+    const crust = w.bridge.note(recipes, "Crust", "Cold butter.", {
+      links: [pie.id, "0000-not-served", pie.id],
+    });
+    w.bridge.edit(pie.id, { links: [crust.id] });
+    const photo = Buffer.from("not really a photo");
+    const image = w.bridge.attach(pie, "IMG_0001.jpeg", photo, "image/jpeg");
+    await ok(w);
+
+    const folder = folderRow(w, baking.id);
+    expect(folder.type).toBe(folderType);
+    expect(folder.properties).toMatchObject({
+      folder_id: baking.id,
+      title: "Baking",
+      shared: false,
+      account_name: "iCloud",
+    });
+    // The nested folder's edge is the shipped `parent-of`, drawn from the parent.
+    expect(targets(w, folderRow(w, recipes.id).id, "parent-of")).toEqual([
+      folder.id,
+    ]);
+
+    const row = noteRow(w, pie.id);
+    expect(row.type).toBe(noteType);
+    expect(row.properties).toMatchObject({
+      note_id: pie.id,
+      title: "Apple pie",
+      body: "Preheat the oven.\n\n- [x] Apples",
+      folder_id: baking.id,
+      folder: "Baking",
+      account_name: "iCloud",
+      started_at: pie.created,
+      edited_at: pie.modified,
+      locked: false,
+      shared: false,
+    });
+    expect(tagsOf(w, row.id)).toEqual(["baking", "favorite"]);
+    expect(targets(w, row.id, "in-collection")).toEqual([folder.id]);
+    expect(targets(w, row.id, "references")).toEqual([noteRow(w, crust.id).id]);
+    // A link to a note the bridge does not serve draws nothing.
+    expect(targets(w, noteRow(w, crust.id).id, "references")).toEqual([row.id]);
+
+    const file = fileRow(w, image.id);
+    expect(file.type).toBe(fileType);
+    expect(file.properties).toMatchObject({
+      attachment_id: image.id,
+      title: "IMG_0001.jpeg",
+      note_id: pie.id,
+      blob_ref: blobRef(photo),
+      mime_type: "image/jpeg",
+    });
+    expect(targets(w, file.id, "attached-to")).toEqual([row.id]);
+    expect(w.marfa.blobs.get(blobRef(photo))?.bytes.equals(photo)).toBe(true);
+  });
+
+  it("reads a library of several pages, and reads again when a snapshot expires", async () => {
+    const folder = w.bridge.folder("Many");
+    const all = Array.from({ length: 7 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, `Body ${String(at)}`),
+    );
+    w.bridge.pageSize = 3;
+    w.bridge.expireNextPage = true;
+    await ok(w);
+    expect(w.bridge.libraryReads).toBe(2);
+    for (const one of all)
+      expect(noteRow(w, one.id).properties["body"]).toBe(
+        `Body ${String(all.indexOf(one))}`,
+      );
+  });
+});
+
+describe("a note whose text is empty or whose first line is blank", () => {
+  it("has no body, and a title when it has none", async () => {
+    const folder = w.bridge.folder("Notes");
+    const bare = w.bridge.note(folder, "Only a title", "");
+    const blank = w.bridge.note(folder, "", "Text");
+    await ok(w);
+    expect(noteRow(w, bare.id).properties["body"]).toBeUndefined();
+    expect(noteRow(w, blank.id).properties["title"]).toBe("Untitled note");
+  });
+});
+
+describe("a locked note", () => {
+  it("comes in by title and dates only, and a note locked later loses what Marfa held of it", async () => {
+    const folder = w.bridge.folder("Private");
+    const note = w.bridge.note(folder, "Diary", "Dear diary", {
+      tags: ["secret"],
+    });
+    const scan = w.bridge.attach(
+      note,
+      "scan.pdf",
+      Buffer.from("pdf"),
+      "application/pdf",
+    );
+    // Another file stays, since a batch that takes every file is held.
+    const other = w.bridge.note(folder, "Shopping", "Milk");
+    w.bridge.attach(other, "list.txt", Buffer.from("milk"), "text/plain");
+    await ok(w);
+    expect(noteRow(w, note.id).properties["body"]).toBe("Dear diary");
+
+    w.bridge.edit(note.id, { locked: true });
+    await ok(w);
+    const row = noteRow(w, note.id);
+    expect(row.properties).toMatchObject({ title: "Diary", locked: true });
+    expect(row.properties["body"]).toBeUndefined();
+    expect(tagsOf(w, row.id)).toEqual([]);
+    expect(fileRow(w, scan.id).state).toBe("archived");
+  });
+});
+
+describe("a note whose text the bridge cannot read", () => {
+  it("keeps the body Marfa held, says so, and takes the text again once it reads", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Plan", "First draft");
+    await ok(w);
+
+    w.bridge.edit(note.id, { title: "Plan v2", unreadable: ["body"] });
+    await ok(w);
+    expect(noteRow(w, note.id).properties).toMatchObject({
+      title: "Plan v2",
+      body: "First draft",
+    });
+    expect(problems(w)["body-unreadable"]).toContain("1 note has a body");
+
+    w.bridge.edit(note.id, { body: "Second draft", unreadable: [] });
+    await ok(w);
+    expect(noteRow(w, note.id).properties["body"]).toBe("Second draft");
+    expect(problems(w)["body-unreadable"]).toBeUndefined();
+  });
+
+  it("has no body to keep when Marfa never held one, and does not blank the rest", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "New", "Text", {
+      unreadable: ["body"],
+      tags: ["a"],
+    });
+    await ok(w);
+    const row = noteRow(w, note.id);
+    expect(row.properties["body"]).toBeUndefined();
+    expect(row.properties["title"]).toBe("New");
+    expect(tagsOf(w, row.id)).toEqual(["a"]);
+  });
+});
+
+describe("a note whose attachments the bridge cannot read", () => {
+  it("keeps its files, and archives one only once the bridge reads the note's files and one is gone", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Holiday", "Photos");
+    const one = w.bridge.attach(note, "one.png", Buffer.from("1"), "image/png");
+    const two = w.bridge.attach(note, "two.png", Buffer.from("2"), "image/png");
+    await ok(w);
+
+    w.bridge.edit(note.id, { unreadable: ["attachments"] });
+    await ok(w);
+    expect(fileRow(w, one.id).state).toBe("active");
+    expect(fileRow(w, two.id).state).toBe("active");
+    expect(problems(w)["attachments-unreadable"]).toContain(
+      "1 note has an attachment",
+    );
+
+    w.bridge.edit(note.id, { unreadable: [] });
+    w.bridge.attachments.delete(two.id);
+    await ok(w);
+    expect(fileRow(w, one.id).state).toBe("active");
+    expect(fileRow(w, two.id).state).toBe("archived");
+    expect(problems(w)["attachments-unreadable"]).toBeUndefined();
+  });
+});
+
+describe("a note gone from the library", () => {
+  it("is archived with its files, and comes back active when Notes serves it again", async () => {
+    const folder = w.bridge.folder("Notes");
+    const gone = w.bridge.note(folder, "Gone", "Soon");
+    const file = w.bridge.attach(gone, "a.txt", Buffer.from("a"), "text/plain");
+    const stays = w.bridge.note(folder, "Stays", "Here");
+    // Another file stays, since a batch that takes every file is held.
+    w.bridge.attach(stays, "b.txt", Buffer.from("b"), "text/plain");
+    await ok(w);
+
+    w.bridge.deleteOnPhone(gone.id);
+    await ok(w);
+    expect(noteRow(w, gone.id).state).toBe("archived");
+    expect(fileRow(w, file.id).state).toBe("archived");
+
+    w.bridge.notes.set(gone.id, gone);
+    w.bridge.attachments.set(file.id, file);
+    await ok(w);
+    expect(noteRow(w, gone.id).state).toBe("active");
+    expect(fileRow(w, file.id).state).toBe("active");
+  });
+
+  it("is never taken for gone while the bridge cannot answer", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Kept", "Text");
+    await ok(w);
+    for (const reason of ["full_disk_access", "store_shape", "no_account"]) {
+      w.bridge.unavailable = reason;
+      expect(await w.once()).not.toBe(0);
+      expect(noteRow(w, note.id).state).toBe("active");
+      expect(folderRow(w, folder.id).state).toBe("active");
+    }
+  });
+
+  it("holds a large batch of archives until the owner confirms it", async () => {
+    const folder = w.bridge.folder("Notes");
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, "Text"),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    await ok(w);
+    expect(noteRow(w, all[0]?.id ?? "").state).toBe("active");
+    const held = problems(w)["archives-held"] ?? "";
+    const value = /apple_notes_confirm_archives=(\S+) for one run/.exec(
+      held,
+    )?.[1];
+    expect(value, held).toBeDefined();
+    await ok(w, { apple_notes_confirm_archives: value });
+    expect(noteRow(w, all[0]?.id ?? "").state).toBe("archived");
+    expect(noteRow(w, all[29]?.id ?? "").state).toBe("active");
+  });
+});
+
+describe("the bridge not answering", () => {
+  it("waits out a busy answer and reads the library again", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Busy", "Text");
+    w.bridge.busyReads = 1;
+    // The connector asks the wall clock for the deadline, the kit's wait counts the harness's.
+    vi.setSystemTime(w.harness.clock.now());
+    try {
+      const running = w.once();
+      await w.harness.clock.sleeping(20_000);
+      await w.harness.clock.wake(20_000);
+      expect(await running, JSON.stringify(w.harness.lastRun())).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(w.bridge.libraryReads).toBe(1);
+    expect(noteRow(w, note.id).properties["body"]).toBe("Text");
+  });
+
+  for (const [what, fail] of [
+    [
+      "unreachable",
+      async (world: World) => {
+        await world.bridge.close();
+      },
+    ],
+    [
+      "not the bridge",
+      (world: World) => {
+        world.bridge.impostor = true;
+      },
+    ],
+  ] as const) {
+    it(`fails the run and archives nothing when it is ${what}`, async () => {
+      const folder = w.bridge.folder("Notes");
+      const note = w.bridge.note(folder, "Kept", "Text");
+      await ok(w);
+      await fail(w);
+      expect(await w.once()).not.toBe(0);
+      expect(noteRow(w, note.id).state).toBe("active");
+    });
+  }
+});
+
+describe("the accounts", () => {
+  it("reads nothing when the accounts change, until the owner confirms", async () => {
+    const other = w.bridge.account("Work");
+    const theirs = w.bridge.folder("Work notes", { account: other.id });
+    const one = w.bridge.note(theirs, "At work", "Text");
+    const home = w.bridge.folder("Home");
+    w.bridge.note(home, "At home", "Text");
+    await ok(w);
+    other.active = false;
+    expect(await w.once()).toBe(4);
+    expect(noteRow(w, one.id).state).toBe("active");
+    const value = /apple_notes_confirm_accounts=(\S+) for one run/.exec(
+      w.harness.lastRun().error ?? "",
+    )?.[1];
+    expect(value).toBeDefined();
+    await ok(w, { apple_notes_confirm_accounts: value });
+    expect(noteRow(w, one.id).state).toBe("archived");
+    expect(folderRow(w, theirs.id).state).toBe("archived");
+  });
+});
+
+describe("what a person changes in Marfa", () => {
+  it("is put back from Notes, and nothing is sent to the bridge", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Mine", "Original", {
+      tags: ["baking"],
+    });
+    await ok(w);
+    const row = noteRow(w, note.id);
+    w.marfa.edit(row.id, { body: "Edited in Marfa", title: "Retitled" });
+    w.marfa.setTags(row.id, ["added"]);
+    await ok(w);
+    expect(noteRow(w, note.id).properties).toMatchObject({
+      title: "Mine",
+      body: "Original",
+    });
+    // A tag a person added stays, and one the vendor holds comes back.
+    expect(tagsOf(w, row.id)).toEqual(["added", "baking"]);
+    expect(w.bridge.requests.every((one) => one.method === "GET")).toBe(true);
+  });
+});

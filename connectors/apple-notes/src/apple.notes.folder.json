@@ -1,0 +1,26 @@
+{
+  "id": "apple.notes.folder",
+  "label": "Apple Notes Folder",
+  "description": "A folder in Apple Notes on a Mac, read through the Apple bridge. Its notes join it with in-collection, and a folder inside another is child-of it.",
+  "parent": "core.collection",
+  "link_field": "folder_id",
+  "fields": {
+    "folder_id": {
+      "type": "string",
+      "description": "Notes' own identifier for the folder, an uppercase UUID or a name such as DefaultFolder-CloudKit."
+    },
+    "shared": {
+      "type": "boolean",
+      "description": "Whether the folder, or a folder above it, is shared with other people."
+    },
+    "account_id": {
+      "type": "string",
+      "description": "Notes' identifier for the account the folder belongs to."
+    },
+    "account_name": {
+      "type": "string",
+      "description": "The name of that account, such as iCloud."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

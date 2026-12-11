@@ -1,0 +1,54 @@
+{
+  "name": "apple-notes",
+  "title": "Apple Notes",
+  "description": "Notes, folders and attachments from Apple Notes on a Mac, read into Marfa through the Apple bridge.",
+  "mark": "simple-icons:apple",
+  "maker": "WithMarfa",
+  "marfa": "0.0.123",
+  "connector": {
+    "source": "apple-notes",
+    "source_name": "Apple Notes",
+    "source_mark": "simple-icons:apple",
+    "kinds": [
+      {
+        "name": "note",
+        "type": "apple.notes.note",
+        "direction": "in",
+        "tags": true,
+        "favorite": true
+      },
+      { "name": "folder", "type": "apple.notes.folder", "direction": "in" },
+      { "name": "file", "type": "apple.notes.file", "direction": "in" }
+    ],
+    "edge_types": ["in-collection", "parent-of", "references", "attached-to"],
+    "settings": [
+      {
+        "name": "apple_bridge_key",
+        "label": "Apple bridge key",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "apple_bridge_port",
+        "label": "Apple bridge port",
+        "kind": "number",
+        "default": 47219,
+        "required": false
+      },
+      {
+        "name": "apple_notes_confirm_accounts",
+        "label": "Confirm a change of Apple accounts",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_notes_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
+        "required": false
+      }
+    ],
+    "runs": { "on": "host" }
+  }
+}

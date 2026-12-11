@@ -1,0 +1,15 @@
+{
+  "name": "apple-notes",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@withmarfa/apple-bridge": "workspace:*",
+    "@withmarfa/connector": "workspace:*"
+  }
+}

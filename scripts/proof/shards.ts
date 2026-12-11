@@ -57,6 +57,7 @@ export const GROUPS = [
   },
   { name: "sandbox", instance: "own", statements: 4 },
   { name: "raindrop", instance: "own", statements: 19, seconds: 20 },
+  { name: "apple-notes", instance: "own", statements: 7, seconds: 5 },
   { name: "apple-reminders", instance: "own", statements: 9, seconds: 5 },
   { name: "tags", instance: "own", statements: 8, seconds: 200 },
 ] as const satisfies readonly Group[];
