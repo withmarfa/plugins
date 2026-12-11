@@ -1,6 +1,6 @@
 # Apple Notes live check
 
-A check you run by hand on a Mac, against the real Apple bridge and Notes. It runs the Apple Notes connector, as built, against a throwaway local Marfa server and the bridge, and prints a numbered list of statements, each `ok` or `FAIL` with its evidence. It never runs in CI: no test glob, proof shard or workflow picks it up.
+A check you run by hand on a Mac, against the real Apple bridge and Notes. It runs the Apple Notes connector, as built, against a throwaway local Marfa server and the bridge, as one process that it wakes for each run, as the connector host does, and prints a numbered list of statements, each `ok` or `FAIL` with its evidence. It never runs in CI: no test glob, proof shard or workflow picks it up.
 
 The check reads your whole Notes library. It writes nothing to Notes unless you add `--write`, and then it writes only in a folder it makes for itself and deletes at the end.
 
@@ -34,10 +34,11 @@ With `--write`, it then makes a folder named `Marfa live check <random>` with Ap
 
 1. A note made in Marfa is made in the folder with its text, a tag and the pin.
 1. Text added at the start, at the end and as a new checklist item reaches the note, and the run after writes nothing.
+1. Text added at the end that starts with a checklist item reaches the note exactly as written, and so does a table added at the end.
 1. A change inside the text is declined: Notes keeps its text and Marfa keeps a conflicted copy.
 1. Putting the note in the bin moves it to Recently Deleted, and restoring it brings the same note back.
 
-Marfa writes a note's text only once it has been left alone for 2 minutes, so the check waits that long three times. At the end it deletes the folder, which moves the note to Recently Deleted. The first `--write` run asks for permission to control Notes.
+Marfa writes a note's text only once it has been left alone for 2 minutes, so the check waits that long five times. At the end it deletes the folder, which moves the note to Recently Deleted. The first `--write` run asks for permission to control Notes.
 
 The first run uploads every attachment, so a large library takes a while.
 
@@ -46,4 +47,5 @@ The check exits `0` when every statement holds, `1` when any fails, and `2` when
 ### Options
 
 - `--write`: also writes to Notes, only in the folder the check makes.
+- `--folder <name>`: with `--write`, writes in this existing folder instead of making one, and at the end moves only the note it made to Recently Deleted. Use it when the bridge limits the plugin to one folder, since the bridge then serves no folder the check makes.
 - `--self-test`: runs the whole check against the stub bridge in `scripts/proof/apple-notes-stub.ts`, with no key.

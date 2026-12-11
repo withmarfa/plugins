@@ -14,33 +14,48 @@ type StubModule = typeof import("../../../scripts/proof/apple-notes-stub.ts");
 type BridgeModule = typeof import("../../../shared/apple-bridge/src/index.ts");
 type LibraryModule = typeof import("../src/library.ts");
 type RowsModule = typeof import("../src/rows.ts");
+type DiffModule = typeof import("../src/diff.ts");
+type Launched = Awaited<ReturnType<ProofConnectorModule["launchProof"]>>;
 type MarfaClient = Parameters<ProofConnectorModule["rowsOf"]>[0];
 type Item = Awaited<ReturnType<ProofConnectorModule["item"]>>;
 
 const root = resolve(import.meta.dirname, "../../..");
 const plugin = "apple-notes";
-const args = new Set(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const folderAt = argv.indexOf("--folder");
+const givenFolder = folderAt === -1 ? undefined : argv[folderAt + 1];
+const args = new Set(
+  folderAt === -1 ? argv : argv.filter((_, at) => at !== folderAt + 1),
+);
 const selfTest = args.has("--self-test");
 const writing = args.has("--write");
 
-const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write] [--self-test]
+const usage = `Usage: node --experimental-strip-types connectors/apple-notes/live/check.ts [--write [--folder <name>]] [--self-test]
 
-  (no option)   Run the check against the Apple bridge on this Mac, with the
-                apple-notes key in APPLE_BRIDGE_KEY (and the port in
-                APPLE_BRIDGE_PORT where it isn't 47219).
-  --write       Also write to Notes, only in a folder the check makes and
-                deletes when it ends.
-  --self-test   Run the check against the stub bridge, with no key.`;
+  (no option)       Run the check against the Apple bridge on this Mac, with
+                    the apple-notes key in APPLE_BRIDGE_KEY (and the port in
+                    APPLE_BRIDGE_PORT where it isn't 47219).
+  --write           Also write to Notes, only in a folder the check makes and
+                    deletes when it ends.
+  --folder <name>   With --write, write in this folder, which must exist,
+                    instead, and delete only the note the check made there.
+  --self-test       Run the check against the stub bridge, with no key.`;
 
 if (args.has("--help")) {
   console.log(usage);
   process.exit(0);
 }
 for (const arg of args) {
-  if (arg !== "--self-test" && arg !== "--write") {
+  if (arg !== "--self-test" && arg !== "--write" && arg !== "--folder") {
     console.error(`Unknown option ${arg}.\n\n${usage}`);
     process.exit(2);
   }
+}
+if (folderAt !== -1 && (givenFolder === undefined || !writing || selfTest)) {
+  console.error(
+    `--folder takes a folder's name, with --write only.\n\n${usage}`,
+  );
+  process.exit(2);
 }
 
 const secrets: string[] = [];
@@ -112,7 +127,8 @@ async function main(): Promise<number> {
   Reflect.deleteProperty(process.env, "APPLE_BRIDGE_KEY");
   let port = Number(process.env["APPLE_BRIDGE_PORT"] ?? "47219");
   let stub: InstanceType<StubModule["AppleNotesStub"]> | undefined;
-  let folders: Folders = appleScriptFolders;
+  let folders: Folders =
+    givenFolder === undefined ? appleScriptFolders : givenFolderOf(givenFolder);
   if (selfTest) {
     const { AppleNotesStub } = await load<StubModule>(
       "scripts/dist/proof/apple-notes-stub.js",
@@ -137,7 +153,7 @@ async function main(): Promise<number> {
     folders = {
       make(name) {
         held.folder(name);
-        return Promise.resolve();
+        return Promise.resolve(name);
       },
       remove(name) {
         for (const [id, one] of held.folders)
@@ -146,7 +162,7 @@ async function main(): Promise<number> {
               if (note.folder === id) held.deleteOnPhone(noteId);
             held.folders.delete(id);
           }
-        return Promise.resolve();
+        return Promise.resolve(`removed the folder "${name}"`);
       },
     };
   } else if (key === "") {
@@ -175,8 +191,10 @@ async function main(): Promise<number> {
 
 // The bridge makes no folder, so the check asks Notes for its own.
 interface Folders {
-  make(name: string): Promise<void>;
-  remove(name: string): Promise<void>;
+  // The name of the folder the check writes in, made for it.
+  make(name: string): Promise<string>;
+  // Takes away what the check made in the folder, and says what it did.
+  remove(name: string, note: string): Promise<string>;
 }
 
 const osascript = promisify(execFile);
@@ -191,6 +209,7 @@ const appleScriptFolders: Folders = {
       "end run",
       name,
     ]);
+    return name;
   },
   async remove(name) {
     await osascript("osascript", [
@@ -202,8 +221,30 @@ const appleScriptFolders: Folders = {
       "end run",
       name,
     ]);
+    return `removed the folder "${name}"; its notes are in Recently Deleted`;
   },
 };
+
+// A bridge limited to one folder serves no folder the check makes, so the
+// check writes in that folder instead.
+function givenFolderOf(folder: string): Folders {
+  return {
+    make: () => Promise.resolve(folder),
+    async remove(_, note) {
+      await osascript("osascript", [
+        "-e",
+        "on run argv",
+        "-e",
+        'tell application "Notes" to delete (every note of (first folder whose name is (item 1 of argv)) whose name is (item 2 of argv))',
+        "-e",
+        "end run",
+        folder,
+        note,
+      ]);
+      return `moved the note "${note}" to Recently Deleted`;
+    },
+  };
+}
 
 // The connector writes a note's text once its row has been still this long.
 const quietMs = 2 * 60_000 + 5_000;
@@ -244,6 +285,7 @@ async function check(
     );
   const client = await marfaClient();
   const server = new ProofServer();
+  let connector: Launched | undefined;
   try {
     const booted = await server.boot();
     secrets.push(booted.key, booted.managementKey);
@@ -253,30 +295,47 @@ async function check(
     });
     const minted = await freshConnectorKey(booted.url, plugin);
     secrets.push(minted.key);
+    // One connector process for the whole check, as the connector host runs
+    // it, woken for each run: what it learns at one run, it uses at the next.
+    let output = "";
+    let exitedWith: number | null | undefined;
     const run = async (): Promise<string> => {
-      await setSettings(booted.url, plugin, {
-        apple_bridge_key: key,
-        apple_bridge_port: port,
-      });
-      const launched = await proof.launchProof({
-        entry,
-        args: ["--once"],
-        env: {
-          PATH: process.env["PATH"],
-          MARFA_API_URL: booted.url,
-          MARFA_API_KEY: minted.key,
-        },
-      });
-      let output = "";
-      launched.stderr?.on("data", (chunk: Buffer) => {
-        output += chunk.toString();
-      });
-      const exit = await launched.exited;
-      if (exit.code !== 0)
-        throw new Error(
-          `the run exited ${String(exit.code)}: ${output.trim().split("\n").slice(-4).join(" | ")}`,
-        );
-      return /run succeeded: ([^\n]*)/.exec(output)?.[1] ?? "succeeded";
+      const from = output.length;
+      if (connector === undefined) {
+        await setSettings(booted.url, plugin, {
+          apple_bridge_key: key,
+          apple_bridge_port: port,
+        });
+        const launched = await proof.launchProof({
+          entry,
+          args: ["--every", "1h", "--look-every", "1h"],
+          env: {
+            PATH: process.env["PATH"],
+            MARFA_API_URL: booted.url,
+            MARFA_API_KEY: minted.key,
+          },
+        });
+        launched.stderr?.on("data", (chunk: Buffer) => {
+          output += chunk.toString();
+        });
+        void launched.exited.then((exit) => {
+          exitedWith = exit.code;
+        });
+        connector = launched;
+      } else connector.kill("SIGUSR2");
+      const ended = /run (succeeded|failed): ([^\n]*)/u;
+      const deadline = Date.now() + 10 * 60_000;
+      while (!ended.test(output.slice(from))) {
+        if (exitedWith !== undefined || Date.now() > deadline)
+          throw new Error(
+            `the connector ${exitedWith === undefined ? "never finished the run" : `exited ${String(exitedWith)}`}: ${output.trim().split("\n").slice(-4).join(" | ")}`,
+          );
+        await pause(200);
+      }
+      const [, outcome, said] = must(ended.exec(output.slice(from)), "run");
+      if (outcome === "failed")
+        throw new Error(`the run failed: ${said ?? ""}`);
+      return said ?? "succeeded";
     };
     const rows = (type: string): Promise<Map<string, Item>> =>
       proof.rowsOf(marfa, type, minted.source);
@@ -439,6 +498,10 @@ async function check(
     );
     if (writing) await writes(bridge, marfa, run, rows, folders);
   } finally {
+    if (connector !== undefined) {
+      connector.kill("SIGTERM");
+      await connector.exited;
+    }
     await server.stop();
   }
   say(
@@ -465,9 +528,12 @@ async function writes(
   const proof = await load<ProofConnectorModule>(
     "scripts/dist/proof/connector.js",
   );
+  const { sameBody } = await load<DiffModule>(
+    "connectors/apple-notes/dist/diff.js",
+  );
   const stamp = randomUUID().slice(0, 8);
-  const name = `Marfa live check ${stamp}`;
   const title = `Check note ${stamp}`;
+  const name = await folders.make(`Marfa live check ${stamp}`);
   const noteOf = async () => {
     const library = await readLibrary(bridge);
     const folder = library.folders.find((one) => one.name === name);
@@ -487,7 +553,6 @@ async function writes(
     );
     await pause(quietMs);
   };
-  await folders.make(name);
   try {
     await statement(
       "a note made in Marfa is made in the check's folder with its text, tag and pin",
@@ -572,6 +637,32 @@ async function writes(
       },
     );
 
+    for (const [what, added] of [
+      [
+        "a checklist item first",
+        "- [ ] Item first in the append\n\nText after it",
+      ],
+      ["a table", "| Day | Plan |\n| --- | --- |\n| Monday | Rest |"],
+    ] as const)
+      await statement(
+        `text added at the end that starts with ${what} reaches Notes as written, and the run after writes nothing`,
+        async () => {
+          const row = await rowOf();
+          const wanted = `${bodyOf(row)}\n\n${added}`;
+          await proof.edit(marfa, row, { body: wanted });
+          await still();
+          const report = await run();
+          const text = must((await noteOf()).note, "note").body ?? "";
+          if (!sameBody(text, wanted))
+            throw new Error(`Notes holds ${JSON.stringify(text)} (${report})`);
+          const before = (await readLibrary(bridge)).revision;
+          await run();
+          if ((await readLibrary(bridge)).revision !== before)
+            throw new Error("the run after changed Notes again");
+          return `Notes holds ${JSON.stringify(text)}`;
+        },
+      );
+
     await statement(
       "a change inside the text is declined, Notes keeps its text and Marfa keeps a copy",
       async () => {
@@ -625,8 +716,7 @@ async function writes(
       },
     );
   } finally {
-    await folders.remove(name);
-    say(`   removed the folder "${name}"; its notes are in Recently Deleted`);
+    say(`   ${await folders.remove(name, title)}`);
   }
 }
 
