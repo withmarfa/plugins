@@ -114,7 +114,6 @@ import {
   purgeRefusalLimit,
   stateBytes,
   type Purge,
-  withdrawnKept,
 } from "./store.js";
 import {
   digest,
@@ -1972,7 +1971,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(stored.ownKeys ?? []).filter((id) => id !== setup.keyId),
   ].slice(0, 8);
   const withdrawnIds = new Set(stored.withdrawn ?? []);
-  const keptWithdrawn = (): string[] => [...withdrawnIds].slice(-withdrawnKept);
+  const trashingIds = new Set(stored.trashing ?? []);
+  const keptWithdrawn = (): Pick<Kept, "withdrawn" | "trashing"> => ({
+    ...(withdrawnIds.size > 0 && { withdrawn: [...withdrawnIds] }),
+    ...(trashingIds.size > 0 && { trashing: [...trashingIds] }),
+  });
   for (const [type, spec] of specs) {
     const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
     if (!held?.length) continue;
@@ -2318,15 +2321,30 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations ||
       setup.fenced?.() === true,
     withdrawn: {
-      has: (id: string) => withdrawnIds.has(id),
-      add: async (ids: readonly string[]) => {
-        const fresh = ids.filter((id) => !withdrawnIds.has(id));
-        if (fresh.length === 0) return;
-        for (const id of fresh) withdrawnIds.add(id);
+      of: (id: string) =>
+        withdrawnIds.has(id)
+          ? "trashed"
+          : trashingIds.has(id)
+            ? "sent"
+            : undefined,
+      keep: async (sending: readonly string[], binned: readonly string[]) => {
+        const sent = sending.filter((id) => !trashingIds.has(id));
+        const kept = binned.filter((id) => !withdrawnIds.has(id));
+        if (sent.length === 0 && kept.length === 0) return;
+        for (const id of sent) trashingIds.add(id);
+        for (const id of kept) withdrawnIds.add(id);
         await saveOutbound();
+      },
+      trashed: (id: string) => {
+        withdrawnIds.add(id);
+        trashingIds.delete(id);
+      },
+      unsent: (id: string) => {
+        trashingIds.delete(id);
       },
       drop: (id: string) => {
         withdrawnIds.delete(id);
+        trashingIds.delete(id);
       },
     },
   };
@@ -3217,7 +3235,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...statusRecovery,
       ...holds.kept(),
       ...(ownKeys.length > 0 && { ownKeys }),
-      ...(withdrawnIds.size > 0 && { withdrawn: keptWithdrawn() }),
+      ...keptWithdrawn(),
       ...(outboundRetryAt !== undefined && { outboundRetryAt }),
       ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
       ...(purged.size > 0 && { purges: keepPurges() }),
@@ -5110,10 +5128,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     // The kit's own purges, of what the vendor withdrew, carry nothing back.
     const ownPurges = new Set(
       [...read.rows]
-        .filter(([id, seen]) => seen.purged && withdrawnIds.has(id))
+        .filter(
+          ([id, seen]) =>
+            seen.purged && (withdrawnIds.has(id) || trashingIds.has(id)),
+        )
         .map(([id]) => id),
     );
-    for (const id of ownPurges) withdrawnIds.delete(id);
+    for (const id of ownPurges) {
+      withdrawnIds.delete(id);
+      trashingIds.delete(id);
+    }
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;
       const last = seen.frames.at(-1)?.item;
@@ -6088,7 +6112,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...statusRecovery,
     ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
-    ...(withdrawnIds.size > 0 && { withdrawn: keptWithdrawn() }),
+    ...keptWithdrawn(),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(acknowledged.inbound !== undefined && {

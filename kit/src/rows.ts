@@ -415,12 +415,16 @@ export interface Hooks {
   withdrawn?: Withdrawn;
 }
 
-// The rows the kit put in the bin to purge, kept across runs until it is
-// seen purged or the vendor sends it again: one a person restored since is
-// theirs, and a two-way kind's watch carries no purge of one back.
+// The rows the kit puts in the bin to purge, kept across runs until the
+// watch passes the purge or the vendor sends the row again: one a person
+// restored since is theirs, and a two-way kind's watch carries no purge of one
+// back. A trash sent and not answered may not have taken, so it is kept apart
+// from one that did.
 export interface Withdrawn {
-  has(id: string): boolean;
-  add(ids: readonly string[]): Promise<void>;
+  of(id: string): "trashed" | "sent" | undefined;
+  keep(sending: readonly string[], binned: readonly string[]): Promise<void>;
+  trashed(id: string): void;
+  unsent(id: string): void;
   drop(id: string): void;
 }
 
@@ -1628,7 +1632,7 @@ export class Rows {
         continue;
       }
       this.reached.add(row.id);
-      if (row.state !== "trashed" && this.hooks.withdrawn?.has(row.id)) {
+      if (row.state !== "trashed" && (await this.restoredSinceTrash(row))) {
         this.counts.skipped += 1;
         continue;
       }
@@ -1636,8 +1640,9 @@ export class Rows {
     }
     // Kept before any trash, so a stop between the trash and the purge still
     // leaves the bin to the kit and the watch carries nothing.
-    await this.hooks.withdrawn?.add(
+    await this.hooks.withdrawn?.keep(
       purging.flatMap(([, row]) => (row.state === "trashed" ? [] : [row.id])),
+      purging.flatMap(([, row]) => (row.state === "trashed" ? [row.id] : [])),
     );
     for (const [key, row] of purging) {
       this.checkStopped();
@@ -1651,13 +1656,36 @@ export class Rows {
     this.judge();
   }
 
+  // A row the kit trashed is out of the bin only by another's restore. One
+  // whose trash got no answer is, unless the trash never took.
+  private async restoredSinceTrash(row: Item): Promise<boolean> {
+    const kept = this.hooks.withdrawn?.of(row.id);
+    if (kept !== "sent") return kept === "trashed";
+    const item = await this.marfa.item(row.id, true);
+    if (item === undefined || !Object.hasOwn(item, "state_writer")) return true;
+    const writer = item.state_writer;
+    return !(
+      writer === null ||
+      (writer?.kind === "key" &&
+        (writer.id === this.keyId || this.ownKeys.includes(writer.id)))
+    );
+  }
+
   private async purgeRow(given: Item): Promise<void> {
     let row = given;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        if (row.state !== "trashed") {
-          await this.hooks.withdrawn?.add([row.id]);
-          await this.marfa.trash(row.id, row.version);
+        if (row.state === "trashed") {
+          await this.hooks.withdrawn?.keep([], [row.id]);
+        } else {
+          await this.hooks.withdrawn?.keep([row.id], []);
+          try {
+            await this.marfa.trash(row.id, row.version);
+          } catch (error) {
+            if (error instanceof Refusal) this.hooks.withdrawn?.unsent(row.id);
+            throw error;
+          }
+          this.hooks.withdrawn?.trashed(row.id);
           const agreement = this.store.get(row.id);
           if (agreement !== undefined) {
             this.store.set(row.id, {

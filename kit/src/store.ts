@@ -81,12 +81,11 @@ export interface Kept extends KeptHolds {
   tagChoices?: Record<string, ChoiceSeen>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
-  // Item ids, oldest first, as `Withdrawn` keeps them.
+  // Item ids, as `Withdrawn` keeps them: in the bin by the kit, and trashes
+  // sent without an answer.
   withdrawn?: string[];
+  trashing?: string[];
 }
-
-// Item ids take about 40 bytes each in the state.
-export const withdrawnKept = 1_000;
 
 // The state document as the instance keeps it, without the conditions.
 export function stateOf(kept: Kept): Record<string, unknown> {
@@ -115,6 +114,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
+    ...(kept.trashing?.length && { trashing: kept.trashing }),
   };
 }
 
@@ -248,9 +248,14 @@ function keptOf(value: unknown, problems: unknown): Kept {
       }),
     ...(ownKeys !== undefined && { ownKeys }),
     ...(Array.isArray(kept["withdrawn"]) && {
-      withdrawn: kept["withdrawn"]
-        .filter((id): id is string => typeof id === "string" && id !== "")
-        .slice(-withdrawnKept),
+      withdrawn: kept["withdrawn"].filter(
+        (id): id is string => typeof id === "string" && id !== "",
+      ),
+    }),
+    ...(Array.isArray(kept["trashing"]) && {
+      trashing: kept["trashing"].filter(
+        (id): id is string => typeof id === "string" && id !== "",
+      ),
     }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {

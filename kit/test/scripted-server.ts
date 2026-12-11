@@ -472,6 +472,9 @@ export class ScriptedServer {
   resetUploads = false;
   /** Apply the next state request, then lose its response. */
   loseStateAnswer = false;
+  /** Lose the response to the next request on this route, having applied it
+   *  or not. */
+  cutAnswer: { route: string; applied: boolean } | undefined;
   /** Replace the next applied state write's acknowledgment payload. */
   stateAnswer: { value: unknown } | undefined;
   /** The owner's mapping as the mapping door answers: the default while unset;
@@ -1066,9 +1069,11 @@ export class ScriptedServer {
     return row;
   }
 
-  restore(id: string): Row {
+  /** Restores a row as a person does, unless `by` names another sign-in. */
+  restore(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
     row.state = "active";
+    this.stateWriters.set(id, by);
     this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.restored", row);
@@ -1078,7 +1083,7 @@ export class ScriptedServer {
         candidate.trashed_by_cascade === true &&
         candidate.trashed_with === id,
     )) {
-      this.restore(taken.id);
+      this.restore(taken.id, by);
     }
     return row;
   }
@@ -1664,7 +1669,16 @@ export class ScriptedServer {
     };
     this.requests.push(request);
 
+    const cut =
+      this.cutAnswer?.route === `${method} ${url.pathname}`
+        ? this.cutAnswer
+        : undefined;
     const send: Send = (status, payload) => {
+      if (cut !== undefined) {
+        this.cutAnswer = undefined;
+        res.destroy();
+        return;
+      }
       res.writeHead(status, {
         "Content-Type": "application/json",
         "X-Marfa-Contract": String(CONTRACT_VERSION),
@@ -1687,6 +1701,11 @@ export class ScriptedServer {
       return;
     }
     const route = `${method} ${url.pathname}`;
+    if (cut?.applied === false) {
+      this.cutAnswer = undefined;
+      res.destroy();
+      return;
+    }
     const matched = this.refusalsWhere.find(
       (one) => one.route === route && one.match(request),
     );
@@ -2760,6 +2779,7 @@ export class ScriptedServer {
           return;
         }
         this.trash(id);
+        this.stateWriters.set(id, connectorWriter);
         send(200, { ok: true });
         return;
       }
@@ -2772,7 +2792,7 @@ export class ScriptedServer {
           refuse(400, "invalid_transition");
           return;
         }
-        this.restore(id);
+        this.restore(id, connectorWriter);
         send(200, {
           item: this.wire(row),
           metadata: this.metadata(row),

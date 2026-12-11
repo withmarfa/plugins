@@ -89,6 +89,43 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(2);
   });
 
+  it("trashes again on the next run a row whose trash Marfa answered with a failure", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.once(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    harness.server.refuseNext(`DELETE /items/${id}`, 503, "unavailable");
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    await harness.once(held);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual([]);
+  });
+
+  it("trashes again a row whose trash got no answer and did not take", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.once(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    harness.server.cutAnswer = { route: `DELETE /items/${id}`, applied: false };
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    await harness.once(held);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual([]);
+  });
+
+  it("leaves a row whose trash got no answer once a person restored it", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.once(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    harness.server.cutAnswer = { route: `DELETE /items/${id}`, applied: true };
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    await harness.once(held);
+    harness.server.restore(id);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
+  });
+
   it("purges no row of another source", async () => {
     const theirs = harness.server.insert(
       "a",
@@ -122,6 +159,75 @@ describe("a two-way kind's own purge", () => {
     harness.server.purge("b");
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes.map((change) => change.kind)).toContain("purged");
+  });
+
+  it("is not carried back for a row already in the bin", async () => {
+    const held = vendor([entry("a"), entry("b")]);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(harness.server.row("a").id);
+    held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual(["b"]);
+    delete held.twoWayRead;
+    held.entries = [entry("b")];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.changes.map((change) => change.kind)).not.toContain("purged");
+  });
+
+  it("carries nothing back for more purges in one run than a thousand", async () => {
+    const names = Array.from({ length: 1_005 }, (_, at) => `e${String(at)}`);
+    const held = vendor(names.map(entry));
+    expect(await harness.twoWay(held)).toBe(0);
+    held.twoWayRead = (context) => context.purge(testType.id, names);
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rows).toEqual([]);
+    delete held.twoWayRead;
+    held.entries = [];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.changes).toEqual([]);
+  });
+
+  describe("after a stop between the trash and the purge", () => {
+    async function stopped(held: ReturnType<typeof vendor>): Promise<string> {
+      expect(await harness.twoWay(held)).toBe(0);
+      const { id } = harness.server.row("a");
+      harness.server.cutAnswer = { route: `DELETE /items/${id}`, applied: true };
+      held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
+      await harness.twoWay(held);
+      expect(harness.server.byId(id).state).toBe("trashed");
+      expect(harness.server.requestsTo("POST", `/items/${id}/purge`)).toEqual(
+        [],
+      );
+      return id;
+    }
+
+    it("purges the row when the vendor names it again", async () => {
+      const held = vendor([entry("a"), entry("b")]);
+      const id = await stopped(held);
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      expect(sourceIds()).toEqual(["b"]);
+      expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(
+        1,
+      );
+      delete held.twoWayRead;
+      held.entries = [entry("b")];
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      expect(held.changes.map((change) => change.kind)).not.toContain(
+        "purged",
+      );
+    });
+
+    it("carries back no purge a person made of the row in the bin", async () => {
+      const held = vendor([entry("a"), entry("b")]);
+      await stopped(held);
+      harness.server.purge("a");
+      delete held.twoWayRead;
+      held.entries = [entry("b")];
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      expect(held.changes.map((change) => change.kind)).not.toContain(
+        "purged",
+      );
+    });
   });
 });
 
