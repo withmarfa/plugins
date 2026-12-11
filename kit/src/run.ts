@@ -3349,6 +3349,35 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.delete(id);
     await saveOutbound();
   };
+  // A change to the tags alone sends no field, so each field its answer holds
+  // is the vendor's state: agreed on the vendor's side, and written to the row
+  // where the row still holds the agreed value.
+  const tagAnswer = async (item: Item, answer: Entry): Promise<void> => {
+    const agreement = store.get(item.id);
+    if (agreement === undefined || item.state === "trashed") return;
+    const { spec, rows } = lane(item.type);
+    const kind = forRow(spec, item, answer);
+    const status = kind.fieldMap?.statusField() ?? kind.statusField;
+    const said = cleaned(answer.properties);
+    const vendor = { ...agreement.vendor };
+    for (const field of kind.fields) {
+      if (
+        field === kind.link ||
+        field === status ||
+        !Object.hasOwn(answer.properties, field)
+      )
+        continue;
+      const value = sideOf([field], said)[field];
+      if (value === undefined) Reflect.deleteProperty(vendor, field);
+      else vendor[field] = value;
+    }
+    store.set(item.id, {
+      ...agreement,
+      vendor,
+      ...(answer.changed_at !== undefined && { changedAt: answer.changed_at }),
+    });
+    await rows.adoptAnswer(item.id, answer, new Set(), item);
+  };
   const refusalStands = (change: Change): boolean => {
     const held = refusedOutbound.get(change.item.id);
     if (held === undefined) return false;
@@ -4339,6 +4368,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           const answer = await invoke(change, "change", () =>
             callChange(change),
           );
+          if (answer !== undefined) await tagAnswer(change.item, answer);
           await finishOutbound(change.item.id);
           return { taken: true, answer: answer ?? undefined };
         } catch (error) {
