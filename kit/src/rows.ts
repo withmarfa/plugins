@@ -373,8 +373,6 @@ function vendorRead(bytes: Uint8Array | ReadableStream<Uint8Array>): {
   };
 }
 
-// What keeping a declined edit as a copy came to: the copy's id, or the reason
-// none could be made.
 export interface CopyKept {
   copy?: string;
   refused?: string;
@@ -1528,10 +1526,6 @@ export class Rows {
     }
   }
 
-  // Puts back the fields' agreed values. Where `keeping` is given and there is
-  // something to put back, the person's version of the row is first kept as a
-  // conflicted copy, and it says which, or why no copy was made and nothing was
-  // put back.
   async putBack(
     id: string,
     fields: readonly string[],
@@ -1639,11 +1633,8 @@ export class Rows {
     return [];
   }
 
-  // Keeps the row as the person left it beside the row, as a conflicted copy
-  // Marfa writes whole. The copy's id is saved before it is asked for, so a run
-  // that dies between the two, or after the copy and before the put-back, asks
-  // again for the same copy and makes no second one. Answers whether the copy
-  // stands; where it could not be made for good, `keeping.refused` says why.
+  // The id is flushed before the copy is asked for, so a run that stops after
+  // either step asks again under the same id and Marfa answers the copy it made.
   private async keepCopy(row: Item, keeping: CopyKept): Promise<boolean> {
     const properties = cleaned(row.properties);
     const content = mark(properties);

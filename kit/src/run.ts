@@ -3759,9 +3759,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return { landed, waits };
   };
-  // Where the decline asks for it, the person's version of the row is kept as a
-  // conflicted copy before the vendor's value is put back on the row. A copy
-  // Marfa refuses leaves the edit where it is, as a refusal does.
   const decline = async (
     kind: Spec,
     item: Item,
