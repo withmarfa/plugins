@@ -27,7 +27,7 @@ Each run reads the whole library from the bridge in one snapshot, and writes onl
 | A locked note            | `locked`, and the title and dates only. Its text is never read, and a note that becomes locked loses its body here. |
 | An attachment            | A file row `attached-to` its note, with `title` as its name and the bytes in `blob_ref`.                            |
 
-Marfa tags and the favorite on a note follow Notes: a tag you add in Marfa stays, and one Notes removed comes back at the next run. Smart folders and Recently Deleted aren't read, and the folders of an inactive account aren't either.
+Marfa tags and the favorite on a note follow Notes: a tag you add in Marfa stays, and a tag you remove in Marfa comes back at the next run while Notes still holds it. Smart folders and Recently Deleted aren't read, and the folders of an inactive account aren't either.
 
 ## What happens when something is missing
 
@@ -41,7 +41,7 @@ Marfa tags and the favorite on a note follow Notes: a tag you add in Marfa stays
 
 ## Known limits
 
-- **Read only.** Changes in Marfa don't reach Notes.
+- **Read only.** Changes in Marfa don't reach Notes, and an edit you make in Marfa to a field that comes from Notes, such as a note's title or body, is put back from Notes at the next run.
 - **Attachments** are fetched on the first run in full and again only when a file's bytes change. A large library takes longer at the first run.
 
 ## Add it

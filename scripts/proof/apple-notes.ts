@@ -149,7 +149,7 @@ export async function proveAppleNotes(
     );
 
     await check(
-      "apple-notes: a second run with nothing new moves no row and uploads nothing",
+      "apple-notes: a second run with nothing new moves no row",
       async () => {
         const before = { notes: await notes(), files: await files() };
         await once();
