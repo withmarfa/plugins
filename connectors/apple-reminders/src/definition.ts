@@ -50,6 +50,7 @@ export function connectorWith(memory: Memory) {
       title: "Apple Reminders",
       mark: "simple-icons:apple",
       maker: "WithMarfa",
+      marfa: "0.0.145",
       description:
         "Reminders and lists from Apple Reminders on a Mac, kept in step both ways through the Apple bridge.",
       source,

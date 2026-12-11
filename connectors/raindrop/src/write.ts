@@ -388,8 +388,7 @@ async function send(request: Making, session: Session): Promise<Made> {
       const made = await client.createBookmark(request.body, once);
       return {
         id: String(made._id),
-        entry: bookmarkOf(made, account, await viewOnlyIn(session, made))
-          .entry,
+        entry: bookmarkOf(made, account, await viewOnlyIn(session, made)).entry,
       };
     }
     case "collection": {

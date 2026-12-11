@@ -61,7 +61,7 @@ type Scope = Pick<
 
 interface Shared {
   readonly account: string;
-  collections(): Promise<readonly RaindropCollection[]>;
+  readonly collections: () => Promise<readonly RaindropCollection[]>;
   readonly files: Files;
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
