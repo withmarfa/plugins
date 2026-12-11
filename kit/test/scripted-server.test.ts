@@ -750,3 +750,85 @@ describe("the owner's items of a mapped type", () => {
     expect(await streamedFrom()).toEqual([mine, own].sort());
   });
 });
+
+describe("a conflicted copy a client asks for", () => {
+  const copyId = "0190b000-0000-7000-8000-000000000001";
+
+  it("answers a malformed request 400 before it looks for the original", async () => {
+    const asked = {
+      conflicted_copy_of: "0190a000-0000-7000-8000-00000000ffff",
+      type: "test.entry",
+      properties: { title: "Mine" },
+    };
+
+    const named = await call("POST", "/items", {
+      ...asked,
+      id: copyId,
+      source: "test",
+    });
+    expect(named.status).toBe(400);
+    expect(named.body["error"]).toMatchObject({
+      code: "validation_error",
+      details: { field: "source" },
+    });
+
+    const unnamed = await call("POST", "/items", asked);
+    expect(unnamed.status).toBe(400);
+    expect(unnamed.body["error"]).toMatchObject({
+      code: "missing_required_field",
+      details: { field: "id" },
+    });
+
+    const missing = await call("POST", "/items", { ...asked, id: copyId });
+    expect(missing.status).toBe(404);
+    expect(missing.body["error"]).toMatchObject({ code: "item_not_found" });
+  });
+
+  it("gives the copy the original's edges a second copy may hold and its key could write, and none in the bin", async () => {
+    server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: {
+        references: "write",
+        "parent-of": "write",
+        "derived-from": "write",
+        "excerpt-of": "write",
+      },
+    };
+    const original = server.insert("a:1", { title: "One" }, "test.entry");
+    const about = server.insert("a:2", { title: "About" }, "test.entry");
+    const parent = server.insert("a:3", { title: "Parent" }, "test.entry");
+    const child = server.insert("a:4", { title: "Child" }, "test.entry");
+    const binned = server.insert("a:5", { title: "Binned" }, "test.entry");
+    const source = server.insert("a:6", { title: "Source" }, "test.entry");
+    server.drawEdge(original.id, about.id, "references", { at: 3 });
+    server.drawEdge(parent.id, original.id, "parent-of");
+    server.drawEdge(original.id, child.id, "parent-of");
+    server.drawEdge(original.id, binned.id, "about");
+    server.drawEdge(original.id, source.id, "derived-from");
+    server.drawEdge(original.id, about.id, "about");
+    server.drawEdge(original.id, binned.id, "excerpt-of");
+    server.trash(binned.id);
+
+    const made = await call("POST", "/items", {
+      id: copyId,
+      conflicted_copy_of: original.id,
+      type: "test.entry",
+      properties: { title: "Mine" },
+    });
+    expect(made.status).toBe(201);
+
+    const held = server.edges
+      .filter((edge) => edge.from_id === copyId || edge.to_id === copyId)
+      .map((edge) => [
+        edge.from_id,
+        edge.edge_type,
+        edge.to_id,
+        edge.properties,
+      ]);
+    expect(held).toEqual([
+      [copyId, "references", about.id, { at: 3 }],
+      [parent.id, "parent-of", copyId, {}],
+      [copyId, "derived-from", original.id, {}],
+    ]);
+  });
+});

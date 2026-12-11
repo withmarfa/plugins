@@ -1,5 +1,6 @@
 import {
   agreedState,
+  createKey,
   held,
   laterThan,
   mark,
@@ -34,10 +35,10 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import { fits, type Store } from "./store.js";
+import { AgreementBlocked, fits, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
-import { cleaned, instant } from "./values.js";
+import { cleaned, instant, uuidV7 } from "./values.js";
 
 export interface Counts {
   created: number;
@@ -99,6 +100,14 @@ export class Refused extends Error {
 /** Thrown by `onChange` or `remake` where the vendor is not to take the change at all. See `Connector.onChange`. */
 export class Declined extends Error {
   override name = "Declined";
+
+  /** Whether the person's version is kept as a conflicted copy before the vendor's value is put back. */
+  readonly keepCopy: boolean;
+
+  constructor(message?: string, options?: { keepCopy?: boolean }) {
+    super(message);
+    this.keepCopy = options?.keepCopy === true;
+  }
 }
 
 export interface Spec {
@@ -124,6 +133,7 @@ export interface Spec {
   readonly retired: readonly string[];
   readonly twoWay: boolean;
   readonly revive: boolean;
+  readonly copies?: import("./define.js").Kind["conflictedCopy"];
   readonly archived?: import("./define.js").Kind["archived"];
   readonly connections: ReadonlySet<string>;
   readonly unfit?: ReadonlySet<string>;
@@ -362,6 +372,11 @@ function vendorRead(bytes: Uint8Array | ReadableStream<Uint8Array>): {
         error.timedOut &&
         (waiting || waitingWhenCut)),
   };
+}
+
+export interface CopyKept {
+  copy?: string;
+  refused?: string;
 }
 
 export interface Hooks {
@@ -1130,8 +1145,13 @@ export class Rows {
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&
         carriable(agreement.waiting) && { refused: was.refused }),
+      ...(was?.declined !== undefined &&
+        carriable(agreement.waiting) && { declined: was.declined }),
       ...(was?.made !== undefined &&
         carriable(agreement.waiting) && { made: was.made }),
+      ...(was?.copying !== undefined &&
+        carriable(agreement.waiting) && { copying: was.copying }),
+      ...(was?.copy !== undefined && { copy: was.copy }),
     });
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
@@ -1513,16 +1533,18 @@ export class Rows {
     id: string,
     fields: readonly string[],
     mirroredOnly = false,
+    keeping?: CopyKept,
   ): Promise<string[]> {
     const agreement = this.store.get(id);
     if (agreement === undefined) return [];
     const versions = [...(await this.marfa.versions(id))].reverse();
     const checkVersion =
       this.kind.policy !== undefined ||
+      keeping !== undefined ||
       fields.some((field) => field === this.kind.fieldMap?.statusField());
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const row =
-        attempt === 0 && this.kind.policy === undefined
+        attempt === 0 && this.kind.policy === undefined && keeping === undefined
           ? this.byId.get(id)
           : await this.marfa.item(id);
       if (row?.type !== this.kind.type || row.state === "trashed") return [];
@@ -1578,6 +1600,8 @@ export class Rows {
       }
       if (found.length === 0) return [];
       this.checkStopped();
+      if (keeping !== undefined && !(await this.keepCopy(row, found, keeping)))
+        return [];
       let written: { item: Item; unchanged: boolean };
       try {
         written = await this.marfa.update(
@@ -1601,9 +1625,116 @@ export class Rows {
         return [];
       }
       this.count(row.id, written.unchanged ? "unchanged" : "updated");
+      const copying = this.store.get(row.id);
+      if (keeping !== undefined && copying?.copying !== undefined) {
+        const next = { ...copying };
+        Reflect.deleteProperty(next, "copying");
+        this.store.set(row.id, next);
+      }
       return found;
     }
     return [];
+  }
+
+  // The id is flushed before the copy is asked for, so a run that stops after
+  // either step asks again under the same id and Marfa answers the copy it made.
+  // The mark covers only the person's values of the fields put back, so a
+  // vendor change to another field meanwhile asks for no second copy.
+  private async keepCopy(
+    row: Item,
+    fields: readonly string[],
+    keeping: CopyKept,
+  ): Promise<boolean> {
+    const properties = cleaned(row.properties);
+    const content = mark(
+      Object.fromEntries(
+        fields.map((field) => [field, held(properties, field) ?? null]),
+      ),
+    );
+    const agreement = this.store.get(row.id);
+    if (agreement === undefined) return false;
+    let id =
+      agreement.copying?.mark === content ? agreement.copying.id : undefined;
+    let copy: Item | undefined;
+    for (let attempt = 0; attempt < 2 && copy === undefined; attempt += 1) {
+      if (id === undefined) {
+        id = uuidV7();
+        if (!(await this.saveCopying(row.id, { id, mark: content }, keeping)))
+          return false;
+      }
+      this.checkStopped();
+      let answered: Item;
+      try {
+        answered = await this.marfa.copyOf(row, id, properties);
+      } catch (error) {
+        if (error instanceof Refusal && causeOf(error) === "refused") {
+          keeping.refused = error.message;
+          return false;
+        }
+        throw error;
+      }
+      // A copy the person put in the bin before the value went back keeps
+      // nothing they will look at, so the edit gets a copy of its own.
+      if (answered.state === "trashed") id = undefined;
+      else copy = answered;
+    }
+    if (copy === undefined) {
+      keeping.refused = "the copy kept for it is in the bin";
+      return false;
+    }
+    if (this.kind.copies?.create === false && this.kind.link !== undefined)
+      await this.holdCopy(copy);
+    keeping.copy = copy.id;
+    return true;
+  }
+
+  private async saveCopying(
+    id: string,
+    copying: { id: string; mark: string },
+    keeping: CopyKept,
+  ): Promise<boolean> {
+    const agreement = this.store.get(id);
+    if (agreement === undefined) return false;
+    this.store.set(id, { ...agreement, copying });
+    try {
+      await this.store.flush([id], () => {
+        this.checkStopped();
+      });
+      return true;
+    } catch (error) {
+      if (!(error instanceof AgreementBlocked)) throw error;
+      keeping.refused = "the row's agreement could not be saved";
+      this.store.set(id, agreement);
+      return false;
+    }
+  }
+
+  // Saved before the vendor's value goes back, which drops the original's
+  // `copying`: until then a run holds the copy by that. Marfa skips it only
+  // for a copy the key can no longer read, which nothing can carry.
+  private async holdCopy(copy: Item): Promise<void> {
+    await this.store.fetch([copy.id]);
+    const had = this.store.get(copy.id);
+    if (had?.copy === true) return;
+    this.store.set(
+      copy.id,
+      had === undefined
+        ? {
+            vendor: {},
+            marfa: {},
+            state: "active",
+            waiting: { [createKey]: copy.updated_at },
+            copy: true,
+          }
+        : { ...had, copy: true },
+    );
+    try {
+      await this.store.flush([copy.id], () => {
+        this.checkStopped();
+      });
+    } catch (error) {
+      if (!(error instanceof AgreementBlocked)) throw error;
+    }
   }
 
   // A row made by hand with a link's value has not been told to the vendor.

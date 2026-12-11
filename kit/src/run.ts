@@ -3,6 +3,7 @@ import {
   agreedState,
   carried,
   changedInMarfa,
+  createKey,
   held,
   laterThan,
   mark,
@@ -69,6 +70,7 @@ import {
   Stopped,
   Unreachable,
   type Counts,
+  type CopyKept,
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
@@ -183,8 +185,6 @@ export interface RunResult {
   readonly moved: boolean;
   readonly failure?: unknown;
 }
-
-const createKey = "@create";
 
 const wholeAbove = 200;
 
@@ -358,6 +358,9 @@ export function specsOf<E extends SettingsDeclaration>(
           retired: kind.retired ?? [],
           twoWay,
           revive: kind.revive === true,
+          ...(kind.conflictedCopy !== undefined && {
+            copies: kind.conflictedCopy,
+          }),
           archived: kind.archived,
           connections: new Set(
             (connector.connections ?? [])
@@ -490,7 +493,9 @@ export function observe(
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
+    Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "made");
+    Reflect.deleteProperty(next, "copying");
   }
   return { next, own };
 }
@@ -1892,6 +1897,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     const refused = agreement.refused;
     if (refused?.change !== sending(change)) return false;
     refusedOf(id, change.kind, refused.reason);
+    return true;
+  };
+  const declinedBefore = (
+    id: string,
+    agreement: Agreement,
+    change: Change,
+  ): boolean => {
+    const declined = agreement.declined;
+    if (declined?.change !== sending(change)) return false;
+    raised.set(
+      `declined:${id}`,
+      declined.reason ??
+        `the change to ${id} was declined, so it waits until the row changes in Marfa: its reason was too long to keep`,
+    );
     return true;
   };
   const purgeRefusedOf = (id: string, reason: string | undefined): void => {
@@ -3647,6 +3666,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const now = withoutWaiting(store.get(id) ?? agreement);
       if (!carriable(waiting)) {
         Reflect.deleteProperty(now, "refused");
+        Reflect.deleteProperty(now, "declined");
         Reflect.deleteProperty(now, "made");
       }
       store.set(id, {
@@ -3705,12 +3725,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     fields: readonly string[],
     landed: readonly string[],
     waits: readonly string[],
+    copy?: string,
   ): string => {
     const named = [
       ...fields.map(namedField),
       ...landed.map((type) => `the ${type} connections`),
     ];
     const parts = [message];
+    if (copy !== undefined)
+      parts.push(
+        `what the person changed is kept in Marfa as the conflicted copy ${copy}`,
+      );
     if (named.length > 0)
       parts.push(
         `${named.join(", ")} ${named.length === 1 && fields.length === 1 ? "was" : "were"} put back`,
@@ -3754,14 +3779,29 @@ export async function runOnce<E extends SettingsDeclaration>(
     kind: Spec,
     item: Item,
     changed: readonly string[],
+    change: Change,
     error: Declined,
     moved?: Carried,
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
+    const keeping: CopyKept | undefined = error.keepCopy ? {} : undefined;
+    // Neither a create nor the first change after one whose answer was lost
+    // was ever agreed, so none of its fields has a value to go back to.
+    const unagreed = change.kind === "created" || change.made !== undefined;
     const back =
-      changed.length === 0 || item.state === "trashed"
+      changed.length === 0 || item.state === "trashed" || unagreed
         ? []
-        : await rows.putBack(item.id, changed);
+        : await rows.putBack(item.id, changed, false, keeping);
+    if (keeping?.refused !== undefined) {
+      refuse(
+        item.id,
+        change,
+        new Refused(
+          `${error.message}; the person's version could not be kept as a conflicted copy, so nothing was put back (${keeping.refused})`,
+        ),
+      );
+      return;
+    }
     const undo = moved === undefined ? {} : undoOf(moved);
     const { landed, waits } =
       Object.keys(undo).length === 0
@@ -3769,7 +3809,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : await undoDeclined(item, undo);
     raised.set(
       `declined:${item.id}`,
-      declinedMessage(error.message, back, landed, waits),
+      declinedMessage(error.message, back, landed, waits, keeping?.copy),
     );
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
@@ -3777,13 +3817,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
     }
+    // An unagreed change stays waiting under a mark of it, so its condition
+    // stands each run and it is sent again only once it differs.
+    // A create with no field values has none to wait under, so it waits as
+    // the create it is.
+    if (unagreed) {
+      for (const field of changed) waiting[field] ??= item.updated_at;
+      if (change.kind === "created" && !carriable(waiting))
+        waiting[createKey] ??= item.updated_at;
+    }
     const next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
     };
     Reflect.deleteProperty(next, "attempted");
+    Reflect.deleteProperty(next, "declined");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
-    store.set(item.id, next);
+    const marked = unagreed
+      ? withRefusal(
+          next,
+          sending(change),
+          logger.redact(error.message),
+          "declined",
+        )
+      : undefined;
+    store.set(item.id, marked ?? next);
   };
   interface Planned {
     readonly kind: Spec;
@@ -4080,19 +4138,83 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.set(record.change.item.id, back);
     await saveOutbound();
   };
+  // The copies the originals' agreements name, read as loaded: the log's read
+  // of a row may drop `copying` from an original that no longer waits, and the
+  // copy is still to be held.
+  const copyingOf = (ids: Iterable<string>): Map<string, string> => {
+    const named = new Map<string, string>();
+    for (const id of ids) {
+      const copying = store.get(id)?.copying;
+      if (copying !== undefined) named.set(id, copying.id);
+    }
+    return named;
+  };
+  // A run lost after Marfa wrote a declined edit's copy and before the copy's
+  // agreement was saved leaves only the original's `copying` to know it by,
+  // and that goes once the original is carried; so it is held before any row
+  // is. Answers the copies that now wait to be looked at.
+  const keptCopies = async (
+    copying: ReadonlyMap<string, string>,
+  ): Promise<string[]> => {
+    const named = new Set<string>();
+    for (const [id, copy] of copying) {
+      const kind = inLane(id)?.spec;
+      if (kind?.copies?.create === false && kind.link !== undefined)
+        named.add(copy);
+    }
+    if (named.size === 0) return [];
+    await store.fetch([...named]);
+    await fetchRows(named);
+    const waits: string[] = [];
+    for (const id of named) {
+      const had = store.get(id);
+      if (had?.copy === true) continue;
+      if (had !== undefined) {
+        store.set(id, { ...had, copy: true });
+        continue;
+      }
+      // A copy not yet written is held by the declined edit's next try.
+      const copy = inLane(id)?.item;
+      if (copy === undefined) continue;
+      store.set(
+        id,
+        copy.state === "active"
+          ? {
+              vendor: {},
+              marfa: {},
+              state: "active",
+              waiting: { [createKey]: copy.updated_at },
+              copy: true,
+            }
+          : { vendor: {}, marfa: {}, state: "trashed", copy: true },
+      );
+      if (copy.state === "active") waits.push(id);
+    }
+    return waits;
+  };
   // A conflicted copy is Marfa's record of an edit that lost to another
   // writer's, not a new item: left for a person to resolve, unlinked and
-  // waiting, so every run looks again and removing its tag carries it. Its
+  // waiting, so every run looks again and removing its tag carries it, unless
+  // the kind never creates one, which keeps it as a copy once seen. Its
   // original is not named, since a connector's key cannot read the derived-from
   // edge. A row gone since is left, and one whose create was sent is never
   // asked.
-  const leftInMarfa = async (item: Item): Promise<boolean> => {
+  const leftInMarfa = async (
+    kind: Spec,
+    item: Item,
+    agreement: Agreement,
+  ): Promise<boolean> => {
     const tags = await setup.marfa.tags(item.id);
     if (tags === undefined) return true;
-    if (!tags.includes(conflictedCopyTag)) return false;
+    const never = kind.copies?.create === false;
+    const tagged = tags.includes(conflictedCopyTag);
+    if (!tagged && !(never && agreement.copy === true)) return false;
+    if (never && agreement.copy !== true)
+      store.set(item.id, { ...agreement, copy: true });
     raised.set(
       `conflicted-copy:${item.id}`,
-      `${item.id} is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide, so it is not created at the vendor: keep what you want from it in the original and put it in the bin, or remove the tag to have it created as a new item`,
+      kind.copies?.condition?.(item) ??
+        `${item.id} ${tagged ? `is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide` : "was kept as a conflicted copy"}, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
     );
     return true;
   };
@@ -4234,14 +4356,23 @@ export async function runOnce<E extends SettingsDeclaration>(
         stateAt: item.updated_at,
       });
     }
-    if (plan.skip === "untold") store.clear(item.id);
+    // A copy the kind never creates stays known as one while it is in the bin.
+    if (plan.skip === "untold")
+      if (agreement.copy === true)
+        store.set(item.id, {
+          vendor: {},
+          marfa: {},
+          state: "trashed",
+          copy: true,
+        });
+      else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
       !outbound.has(current.id) &&
-      (await leftInMarfa(current))
+      (await leftInMarfa(kind, current, agreement))
     )
       return;
     const carriable = watchedFields(kind).filter(
@@ -4301,6 +4432,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
       const next = withoutWaiting(agreement);
       Reflect.deleteProperty(next, "refused");
+      Reflect.deleteProperty(next, "declined");
       Reflect.deleteProperty(next, "made");
       if (Object.keys(left).length > 0) next.waiting = left;
       store.set(current.id, settledConnections(next, moved));
@@ -4322,6 +4454,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
+    if (declinedBefore(current.id, agreement, change)) return;
     // A trash preflight did not see waits for the next run's.
     if (
       changeKind === "trashed" &&
@@ -4368,6 +4501,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind,
           current,
           changed,
+          change,
           error,
           connected && changeKind !== "created" ? moved : undefined,
         );
@@ -4861,6 +4995,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    const copying = copyingOf([
+      ...read.rows.keys(),
+      ...read.connected.keys(),
+      ...waitingIds,
+    ]);
     const byType = new Map<string, Item[]>();
     for (const seen of read.rows.values()) {
       const last = seen.frames.at(-1)?.item;
@@ -5019,6 +5158,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
+    for (const id of await keptCopies(copying)) order.add(id);
     if (unagreed > 0) {
       raised.set(
         "unagreed",
@@ -5136,6 +5276,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           forRow(spec, item),
           item,
           [...change.changed],
+          change,
           error,
           own && change.kind !== "created" && record.operation !== "remake"
             ? record.moved
@@ -5394,7 +5535,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
           if (error instanceof Declined) {
-            await decline(kind, item, [...change.changed], error);
+            await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
             if (cascade) returned(id);
           } else if (error instanceof Unreachable) unreached(id, error);

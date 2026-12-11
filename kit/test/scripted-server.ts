@@ -1174,10 +1174,136 @@ export class ScriptedServer {
       "conflicted-copy",
     ]);
     this.announce("item.created", copy);
+    this.copyEdges(original, copy, false);
     this.drawEdge(copy.id, original.id, "derived-from");
     if (winning !== undefined)
       this.write(original, { ...original.properties, ...winning });
     return copy;
+  }
+
+  /**
+   * Gives a conflicted copy the original's edges as `versions/copy-edges-own`
+   * says, leaving off those the rules after it withhold. `asked` holds the
+   * copy to the edges the key could have written (`versions/copy-edges-grants`).
+   */
+  private copyEdges(original: Row, copy: Row, asked: boolean): void {
+    for (const edge of [...this.edges]) {
+      const kind = this.edgeTypes.get(edge.edge_type);
+      const outbound = edge.from_id === original.id;
+      if (kind === undefined || outbound === (edge.to_id === original.id))
+        continue;
+      const written = kind["written_from"] ?? "from";
+      const cardinality = String(kind["cardinality"]);
+      const rule = kind["cascade_on_delete"];
+      if (
+        rule === "block" ||
+        (outbound &&
+          (written === "to" ||
+            edge.edge_type === "derived-from" ||
+            rule === "cascade" ||
+            cardinality.startsWith("one-to-"))) ||
+        (!outbound && (written !== "to" || cardinality.endsWith("-to-one")))
+      )
+        continue;
+      const from = outbound ? copy.id : edge.from_id;
+      const to = outbound ? edge.to_id : copy.id;
+      const other = this.rows.find((row) => row.id === (outbound ? to : from));
+      if (other === undefined || other.state === "trashed") continue;
+      if (asked) {
+        const fromType = outbound ? copy.type : other.type;
+        const toType = outbound ? other.type : copy.type;
+        if (
+          resolve(
+            this.grants.edge_permissions ?? this.minted.edge_permissions,
+            edge.edge_type,
+          ) !== "write" ||
+          this.permission(fromType) !== "write" ||
+          this.permission(toType) === "none"
+        )
+          continue;
+      }
+      this.drawEdge(from, to, edge.edge_type, edge.properties);
+    }
+  }
+
+  /** The copies a `POST /items` naming `conflicted_copy_of` wrote, by their ids, with the original each was asked of. */
+  readonly copiesAsked = new Map<string, string>();
+
+  /**
+   * A conflicted copy a client asks for (`versions/copy-asked`), written as
+   * the contract says: under the client's id, tagged and joined to the
+   * original. A repeat answers the copy as it stands, and an id another item
+   * holds is `id_reused`.
+   */
+  private askedCopy(
+    input: Record<string, unknown>,
+    send: Send,
+    refuse: Refuse,
+  ): void {
+    const named = ["source", "source_id", "version", "mode", "state", "edges"];
+    const first = named.find((field) => input[field] !== undefined);
+    if (first !== undefined) {
+      refuse(400, "validation_error", first, { field: first });
+      return;
+    }
+    const id = input["id"];
+    if (typeof id !== "string") {
+      refuse(400, "missing_required_field", "id", { field: "id" });
+      return;
+    }
+    const original = this.rows.find(
+      (row) => row.id === input["conflicted_copy_of"],
+    );
+    if (original === undefined || this.permission(original.type) === "none") {
+      refuse(404, "item_not_found");
+      return;
+    }
+    const held = this.rows.find((row) => row.id === id);
+    if (held !== undefined) {
+      if (this.copiesAsked.get(id) !== original.id) {
+        refuse(409, "id_reused");
+        return;
+      }
+      send(200, {
+        item: { ...this.wire(held), edges: {} },
+        metadata: this.metadata(held),
+        acknowledged: true,
+      });
+      return;
+    }
+    const properties = { ...(input["properties"] ?? {}) } as Record<
+      string,
+      unknown
+    >;
+    const field = this.types.get(original.type)?.["link_field"];
+    if (
+      typeof field === "string" &&
+      properties[field] === original.properties[field]
+    )
+      Reflect.deleteProperty(properties, field);
+    const copy = this.newRow(
+      String(input["type"]),
+      original.source,
+      undefined,
+      properties,
+      input["occurred_at"] as string | undefined,
+      input["tier"] === "feed" ? "feed" : "library",
+      connectorWriter,
+      id,
+    );
+    this.rows.push(copy);
+    this.copiesAsked.set(id, original.id);
+    this.tags.set(copy.id, [
+      ...(this.tags.get(original.id) ?? []),
+      "conflicted-copy",
+    ]);
+    this.announce("item.created", copy);
+    this.copyEdges(original, copy, true);
+    this.drawEdge(copy.id, original.id, "derived-from");
+    send(201, {
+      item: { ...this.wire(copy), edges: {} },
+      metadata: this.metadata(copy),
+    });
   }
 
   insert(
@@ -1276,7 +1402,12 @@ export class ScriptedServer {
     );
   }
 
-  drawEdge(sourceId: string, targetId: string, edgeType: string): EdgeRow {
+  drawEdge(
+    sourceId: string,
+    targetId: string,
+    edgeType: string,
+    properties: Record<string, unknown> = {},
+  ): EdgeRow {
     const at = this.now();
     this.sequence += 1;
     const edge: EdgeRow = {
@@ -1284,7 +1415,7 @@ export class ScriptedServer {
       from_id: sourceId,
       to_id: targetId,
       edge_type: edgeType,
-      properties: {},
+      properties: { ...properties },
       created_at: at,
       updated_at: at,
       version: 1,
@@ -1429,11 +1560,14 @@ export class ScriptedServer {
     occurredAt: string | undefined,
     tier: "feed" | "library",
     writer = ownerWriter,
+    id?: string,
   ): Row {
     const at = this.now();
     this.sequence += 1;
     const row: Row = {
-      id: `0190a000-0000-7000-8000-${String(this.sequence).padStart(12, "0")}`,
+      id:
+        id ??
+        `0190a000-0000-7000-8000-${String(this.sequence).padStart(12, "0")}`,
       type,
       source,
       source_id: sourceId,
@@ -2256,6 +2390,14 @@ export class ScriptedServer {
     if (method === "GET" && url.pathname === "/items") {
       this.listItems(url.searchParams, send, refuse);
       this.afterRead?.(request);
+      return;
+    }
+    if (
+      method === "POST" &&
+      url.pathname === "/items" &&
+      input["conflicted_copy_of"] !== undefined
+    ) {
+      this.askedCopy(input, send, refuse);
       return;
     }
     if (method === "POST" && url.pathname === "/items") {
