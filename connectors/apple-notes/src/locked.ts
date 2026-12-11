@@ -5,8 +5,8 @@ import type { Settings } from "./settings.js";
 
 // Locking a note in Notes may give it a new identifier. The unlocked note then
 // vanishes from the library and a locked one with the same title appears in
-// the same folder. The owner decided that a locked note leaves no unlocked text
-// in Marfa, so the row that vanished is purged.
+// the same folder. A locked note leaves no unlocked text in Marfa, so the row
+// that vanished is purged.
 
 /** The state key holding the notes whose rows are being purged. */
 export const lockedKey = "locked_away";

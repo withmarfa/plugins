@@ -83,12 +83,12 @@ Marfa never deletes a note for good. A note purged in Marfa stays in Notes, and 
 
 ## Locked notes
 
-A locked note comes into Marfa by its title and dates only, marked read only. Marfa never holds text of a note while it is locked. When a note becomes locked, Marfa removes the unlocked text it held, in one of two ways, depending on how Notes locks it:
+A locked note comes into Marfa by its title and dates only, marked read only. Marfa never holds text of a note while it is locked. When a note becomes locked, what happens to the unlocked text Marfa held depends on how Notes locks it:
 
 - **The note keeps its identifier.** The row stays, with its body, tags and `references` connections cleared. Marfa keeps each earlier version of an item, so the unlocked text stays in the row's history.
 - **The note gets a new identifier.** Notes may lock a note by making a new note, so the unlocked note vanishes and a locked one with the same title appears in the same folder. Marfa purges the row of the note that vanished, which removes it with its history and its connections, and the locked note's row comes in at the next run. This needs one vanished row and one new locked note with that title and folder. When the connector can't tell which note was locked, because two new locked notes or two vanished notes share the title, it archives the vanished rows as usual and keeps their text.
 
-The files of a locked note are archived, as for any note gone from Notes.
+The files of a note that keeps its identifier are archived, as for any note gone from Notes. The files of a purged row go with it.
 
 What happens to a purge:
 
