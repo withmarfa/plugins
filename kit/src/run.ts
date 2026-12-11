@@ -4104,6 +4104,52 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.set(record.change.item.id, back);
     await saveOutbound();
   };
+  // A run lost after Marfa wrote a declined edit's copy and before the copy's
+  // agreement was saved leaves only the original's `copying` to know it by,
+  // and that goes once the original is carried; so it is held before any row
+  // is. Answers the copies that now wait to be looked at.
+  const keptCopies = async (ids: Iterable<string>): Promise<string[]> => {
+    const named = new Set<string>();
+    for (const id of ids) {
+      const copying = store.get(id)?.copying;
+      const kind = copying === undefined ? undefined : inLane(id)?.spec;
+      if (
+        copying !== undefined &&
+        kind?.copies?.create === false &&
+        kind.link !== undefined
+      )
+        named.add(copying.id);
+    }
+    if (named.size === 0) return [];
+    await store.fetch([...named]);
+    await fetchRows(named);
+    const waits: string[] = [];
+    for (const id of named) {
+      const had = store.get(id);
+      if (had?.copy === true) continue;
+      if (had !== undefined) {
+        store.set(id, { ...had, copy: true });
+        continue;
+      }
+      // A copy not yet written is held by the declined edit's next try.
+      const copy = inLane(id)?.item;
+      if (copy === undefined) continue;
+      store.set(
+        id,
+        copy.state === "active"
+          ? {
+              vendor: {},
+              marfa: {},
+              state: "active",
+              waiting: { [createKey]: copy.updated_at },
+              copy: true,
+            }
+          : { vendor: {}, marfa: {}, state: "trashed", copy: true },
+      );
+      if (copy.state === "active") waits.push(id);
+    }
+    return waits;
+  };
   // A conflicted copy is Marfa's record of an edit that lost to another
   // writer's, not a new item: left for a person to resolve, unlinked and
   // waiting, so every run looks again and removing its tag carries it, unless
@@ -5063,6 +5109,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
+    for (const id of await keptCopies(order)) order.add(id);
     if (unagreed > 0) {
       raised.set(
         "unagreed",

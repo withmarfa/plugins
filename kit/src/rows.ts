@@ -1707,8 +1707,9 @@ export class Rows {
     }
   }
 
-  // Known as a copy from the start, so removing its tag before a run meets it
-  // does not have it created at the vendor.
+  // Saved before the vendor's value goes back, which drops the original's
+  // `copying`: until then a run holds the copy by that. Marfa skips it only
+  // for a copy the key can no longer read, which nothing can carry.
   private async holdCopy(copy: Item): Promise<void> {
     await this.store.fetch([copy.id]);
     const had = this.store.get(copy.id);
