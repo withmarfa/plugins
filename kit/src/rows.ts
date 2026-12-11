@@ -1,5 +1,6 @@
 import {
   agreedState,
+  createKey,
   held,
   laterThan,
   mark,
@@ -1597,7 +1598,7 @@ export class Rows {
       }
       if (found.length === 0) return [];
       this.checkStopped();
-      if (keeping !== undefined && !(await this.keepCopy(row, keeping)))
+      if (keeping !== undefined && !(await this.keepCopy(row, found, keeping)))
         return [];
       let written: { item: Item; unchanged: boolean };
       try {
@@ -1635,38 +1636,102 @@ export class Rows {
 
   // The id is flushed before the copy is asked for, so a run that stops after
   // either step asks again under the same id and Marfa answers the copy it made.
-  private async keepCopy(row: Item, keeping: CopyKept): Promise<boolean> {
+  // The mark covers only the person's values of the fields put back, so a
+  // vendor change to another field meanwhile asks for no second copy.
+  private async keepCopy(
+    row: Item,
+    fields: readonly string[],
+    keeping: CopyKept,
+  ): Promise<boolean> {
     const properties = cleaned(row.properties);
-    const content = mark(properties);
+    const content = mark(
+      Object.fromEntries(
+        fields.map((field) => [field, held(properties, field) ?? null]),
+      ),
+    );
     const agreement = this.store.get(row.id);
     if (agreement === undefined) return false;
-    let id = agreement.copying?.mark === content ? agreement.copying.id : "";
-    if (id === "") {
-      id = uuidV7();
-      this.store.set(row.id, { ...agreement, copying: { id, mark: content } });
+    let id =
+      agreement.copying?.mark === content ? agreement.copying.id : undefined;
+    let copy: Item | undefined;
+    for (let attempt = 0; attempt < 2 && copy === undefined; attempt += 1) {
+      if (id === undefined) {
+        id = uuidV7();
+        if (!(await this.saveCopying(row.id, { id, mark: content }, keeping)))
+          return false;
+      }
+      this.checkStopped();
+      let answered: Item;
       try {
-        await this.store.flush([row.id], () => {
-          this.checkStopped();
-        });
+        answered = await this.marfa.copyOf(row, id, properties);
       } catch (error) {
-        if (!(error instanceof AgreementBlocked)) throw error;
-        keeping.refused = "the row's agreement could not be saved";
-        this.store.set(row.id, agreement);
-        return false;
+        if (error instanceof Refusal && causeOf(error) === "refused") {
+          keeping.refused = error.message;
+          return false;
+        }
+        throw error;
       }
+      // A copy the person put in the bin before the value went back keeps
+      // nothing they will look at, so the edit gets a copy of its own.
+      if (answered.state === "trashed") id = undefined;
+      else copy = answered;
     }
-    this.checkStopped();
-    try {
-      await this.marfa.copyOf(row, id, properties);
-    } catch (error) {
-      if (error instanceof Refusal && causeOf(error) === "refused") {
-        keeping.refused = error.message;
-        return false;
-      }
-      throw error;
+    if (copy === undefined) {
+      keeping.refused = "the copy kept for it is in the bin";
+      return false;
     }
-    keeping.copy = id;
+    if (this.kind.copies?.create === false && this.kind.link !== undefined)
+      await this.holdCopy(copy);
+    keeping.copy = copy.id;
     return true;
+  }
+
+  private async saveCopying(
+    id: string,
+    copying: { id: string; mark: string },
+    keeping: CopyKept,
+  ): Promise<boolean> {
+    const agreement = this.store.get(id);
+    if (agreement === undefined) return false;
+    this.store.set(id, { ...agreement, copying });
+    try {
+      await this.store.flush([id], () => {
+        this.checkStopped();
+      });
+      return true;
+    } catch (error) {
+      if (!(error instanceof AgreementBlocked)) throw error;
+      keeping.refused = "the row's agreement could not be saved";
+      this.store.set(id, agreement);
+      return false;
+    }
+  }
+
+  // Known as a copy from the start, so removing its tag before a run meets it
+  // does not have it created at the vendor.
+  private async holdCopy(copy: Item): Promise<void> {
+    await this.store.fetch([copy.id]);
+    const had = this.store.get(copy.id);
+    if (had?.copy === true) return;
+    this.store.set(
+      copy.id,
+      had === undefined
+        ? {
+            vendor: {},
+            marfa: {},
+            state: "active",
+            waiting: { [createKey]: copy.updated_at },
+            copy: true,
+          }
+        : { ...had, copy: true },
+    );
+    try {
+      await this.store.flush([copy.id], () => {
+        this.checkStopped();
+      });
+    } catch (error) {
+      if (!(error instanceof AgreementBlocked)) throw error;
+    }
   }
 
   // A row made by hand with a link's value has not been told to the vendor.

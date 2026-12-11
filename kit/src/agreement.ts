@@ -3,6 +3,9 @@ import { cleaned, fingerprint, instant } from "./values.js";
 
 export const stateKey = "@state";
 
+// A row made in Marfa that the vendor has not been told of yet.
+export const createKey = "@create";
+
 // A row's own time, beside its properties; no property starts with `@`.
 export const occurredKey = "@occurred_at";
 
@@ -57,7 +60,8 @@ export interface Agreement {
   made?: string;
   // The conflicted copy a declined edit is kept in, saved before it is asked
   // for so a retry after a crash asks for the same one: the copy's id and a
-  // mark of the content it holds. Dropped once the vendor's value is put back.
+  // mark of the person's values of the fields put back. Dropped once the
+  // vendor's value is put back, or once nothing waits.
   copying?: { id: string; mark: string };
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.

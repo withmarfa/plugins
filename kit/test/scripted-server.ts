@@ -1174,10 +1174,56 @@ export class ScriptedServer {
       "conflicted-copy",
     ]);
     this.announce("item.created", copy);
+    this.copyEdges(original, copy, false);
     this.drawEdge(copy.id, original.id, "derived-from");
     if (winning !== undefined)
       this.write(original, { ...original.properties, ...winning });
     return copy;
+  }
+
+  /**
+   * Gives a conflicted copy the original's edges as `versions/copy-edges-own`
+   * says, leaving off those the rules after it withhold. `asked` holds the
+   * copy to the edges the key could have written (`versions/copy-edges-grants`).
+   */
+  private copyEdges(original: Row, copy: Row, asked: boolean): void {
+    for (const edge of [...this.edges]) {
+      const kind = this.edgeTypes.get(edge.edge_type);
+      const outbound = edge.from_id === original.id;
+      if (kind === undefined || outbound === (edge.to_id === original.id))
+        continue;
+      const written = kind["written_from"] ?? "from";
+      const cardinality = String(kind["cardinality"]);
+      const rule = kind["cascade_on_delete"];
+      if (
+        rule === "block" ||
+        (outbound &&
+          (written === "to" ||
+            edge.edge_type === "derived-from" ||
+            rule === "cascade" ||
+            cardinality.startsWith("one-to-"))) ||
+        (!outbound && (written !== "to" || cardinality.endsWith("-to-one")))
+      )
+        continue;
+      const from = outbound ? copy.id : edge.from_id;
+      const to = outbound ? edge.to_id : copy.id;
+      const other = this.rows.find((row) => row.id === (outbound ? to : from));
+      if (other === undefined || other.state === "trashed") continue;
+      if (asked) {
+        const fromType = outbound ? copy.type : other.type;
+        const toType = outbound ? other.type : copy.type;
+        if (
+          resolve(
+            this.grants.edge_permissions ?? this.minted.edge_permissions,
+            edge.edge_type,
+          ) !== "write" ||
+          this.permission(fromType) !== "write" ||
+          this.permission(toType) === "none"
+        )
+          continue;
+      }
+      this.drawEdge(from, to, edge.edge_type, edge.properties);
+    }
   }
 
   /** The copies a `POST /items` naming `conflicted_copy_of` wrote, by their ids, with the original each was asked of. */
@@ -1194,22 +1240,22 @@ export class ScriptedServer {
     send: Send,
     refuse: Refuse,
   ): void {
+    const named = ["source", "source_id", "version", "mode", "state", "edges"];
+    const first = named.find((field) => input[field] !== undefined);
+    if (first !== undefined) {
+      refuse(400, "validation_error", first, { field: first });
+      return;
+    }
+    const id = input["id"];
+    if (typeof id !== "string") {
+      refuse(400, "missing_required_field", "id", { field: "id" });
+      return;
+    }
     const original = this.rows.find(
       (row) => row.id === input["conflicted_copy_of"],
     );
     if (original === undefined || this.permission(original.type) === "none") {
       refuse(404, "item_not_found");
-      return;
-    }
-    const named = ["source", "source_id", "version", "mode", "state", "edges"];
-    const first = named.find((field) => input[field] !== undefined);
-    if (first !== undefined) {
-      refuse(400, "validation_error", first);
-      return;
-    }
-    const id = input["id"];
-    if (typeof id !== "string") {
-      refuse(400, "missing_required_field", "id");
       return;
     }
     const held = this.rows.find((row) => row.id === id);
@@ -1252,6 +1298,7 @@ export class ScriptedServer {
       "conflicted-copy",
     ]);
     this.announce("item.created", copy);
+    this.copyEdges(original, copy, true);
     this.drawEdge(copy.id, original.id, "derived-from");
     send(201, {
       item: { ...this.wire(copy), edges: {} },
@@ -1355,7 +1402,12 @@ export class ScriptedServer {
     );
   }
 
-  drawEdge(sourceId: string, targetId: string, edgeType: string): EdgeRow {
+  drawEdge(
+    sourceId: string,
+    targetId: string,
+    edgeType: string,
+    properties: Record<string, unknown> = {},
+  ): EdgeRow {
     const at = this.now();
     this.sequence += 1;
     const edge: EdgeRow = {
@@ -1363,7 +1415,7 @@ export class ScriptedServer {
       from_id: sourceId,
       to_id: targetId,
       edge_type: edgeType,
-      properties: {},
+      properties: { ...properties },
       created_at: at,
       updated_at: at,
       version: 1,

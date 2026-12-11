@@ -3,6 +3,7 @@ import {
   agreedState,
   carried,
   changedInMarfa,
+  createKey,
   held,
   laterThan,
   mark,
@@ -184,8 +185,6 @@ export interface RunResult {
   readonly moved: boolean;
   readonly failure?: unknown;
 }
-
-const createKey = "@create";
 
 const wholeAbove = 200;
 
@@ -495,6 +494,7 @@ export function observe(
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "made");
+    Reflect.deleteProperty(next, "copying");
   }
   return { next, own };
 }
@@ -3769,8 +3769,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
     const keeping: CopyKept | undefined = error.keepCopy ? {} : undefined;
+    // A create was never agreed, so none of its fields has a value to go back to.
     const back =
-      changed.length === 0 || item.state === "trashed"
+      changed.length === 0 ||
+      item.state === "trashed" ||
+      change.kind === "created"
         ? []
         : await rows.putBack(item.id, changed, false, keeping);
     if (keeping?.refused !== undefined) {
@@ -4265,7 +4268,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         stateAt: item.updated_at,
       });
     }
-    if (plan.skip === "untold") store.clear(item.id);
+    // A copy the kind never creates stays known as one while it is in the bin.
+    if (plan.skip === "untold")
+      if (agreement.copy === true)
+        store.set(item.id, {
+          vendor: {},
+          marfa: {},
+          state: "trashed",
+          copy: true,
+        });
+      else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
     if (

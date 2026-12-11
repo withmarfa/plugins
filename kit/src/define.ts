@@ -708,7 +708,9 @@ export interface Kind<K extends string = string> {
    * - `create: false` never creates one at the vendor, whether or not the tag
    *   stays: the vendor holds the original, and a second row there would be a
    *   second note, task or file. The copy waits for a person to put it in the
-   *   bin.
+   *   bin. A copy Marfa writes itself under `conflict=auto` is known as one
+   *   only once a run meets it still tagged, so one whose tag is removed
+   *   before then is created.
    * - `condition` words the condition the kit raises for each copy that stands,
    *   in place of its own.
    *

@@ -1561,14 +1561,13 @@ export class Marfa {
     return data.results;
   }
 
-  // Keeps `properties` beside `original` as a conflicted copy under `id`, a
-  // client-made id, so a repeat finds the copy it made: Marfa answers it with
-  // the copy as it stands. Answers whether the copy was written by this call.
+  // A repeat under the same `id` is answered with the copy as it stands, which
+  // may be in the bin.
   async copyOf(
     original: Item,
     id: string,
     properties: Record<string, unknown>,
-  ): Promise<boolean> {
+  ): Promise<Item> {
     const { data, error, response } = await this.client.POST("/items", {
       body: {
         id,
@@ -1581,9 +1580,8 @@ export class Marfa {
       },
     });
     if (data === undefined) throw refusal(response, error);
-    if (data.acknowledged === true) return false;
-    this.landed.writes += 1;
-    return true;
+    if (data.acknowledged !== true) this.landed.writes += 1;
+    return this.seen(data.item);
   }
 
   // Replaces a row's properties at the version read; on a moved version the
