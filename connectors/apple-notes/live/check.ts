@@ -614,6 +614,46 @@ async function writes(
     );
 
     await statement(
+      "a tag added in Marfa, then text added at the end, reaches Notes with no copy",
+      async () => {
+        const tagged = await rowOf();
+        await proof.setTags(marfa, tagged.id, [
+          "favorite",
+          "marfacheck",
+          "marfalater",
+        ]);
+        await run();
+        const row = await rowOf();
+        const wanted = `${bodyOf(row)}\n\nAfter the tag`;
+        await proof.edit(marfa, row, { body: wanted });
+        await still();
+        const report = await run();
+        const held = must((await noteOf()).note, "note");
+        const text = held.body ?? "";
+        const { data } = await marfa.GET("/items", {
+          params: {
+            query: { type: "apple.notes.note", tags: "conflicted-copy" },
+          },
+        });
+        const copies = (data?.data ?? []).length;
+        if (
+          !held.tags.includes("marfalater") ||
+          !text.includes("#marfalater") ||
+          text.indexOf("After the tag") < text.indexOf("#marfalater") ||
+          copies !== 0
+        )
+          throw new Error(
+            `Notes holds ${JSON.stringify(text)} with ${JSON.stringify(held.tags)}, and ${String(copies)} copies (${report})`,
+          );
+        const before = (await readLibrary(bridge)).revision;
+        await run();
+        if ((await readLibrary(bridge)).revision !== before)
+          throw new Error("the run after changed Notes again");
+        return `the row read ${JSON.stringify(bodyOf(row))} before the edit; Notes holds ${JSON.stringify(text)}`;
+      },
+    );
+
+    await statement(
       "text added at the start, the end and as a checklist item reaches the note, and the run after writes nothing",
       async () => {
         const row = await rowOf();
