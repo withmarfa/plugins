@@ -1,0 +1,1208 @@
+import {
+  AccountsChanged,
+  BridgeConflict,
+  BridgeNotFound,
+  BridgeOutcomeUnknown,
+  BridgeRefused,
+  BridgeRejected,
+  BridgeUnavailable,
+  BridgeUnreachable,
+  NotTheBridge,
+} from "@withmarfa/apple-bridge";
+import {
+  Declined,
+  LinkTaken,
+  Refused,
+  Unreachable,
+  type Change,
+  type Entry,
+  type Item,
+  type JsonValue,
+  type OutboundIntent,
+  type PreflightContext,
+  type RunContext,
+  type WatchContext,
+} from "@withmarfa/connector";
+import { answerOf, uuidFor } from "./answers.js";
+import {
+  addedProblem,
+  afterStep,
+  aside,
+  characters,
+  createdText,
+  sameBody,
+  stepsFrom,
+  type Step,
+} from "./diff.js";
+import type { Folder, Library, Note } from "./library.js";
+import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
+import {
+  editabilityOf,
+  inCollection,
+  noteEntry,
+  titleOf,
+  untitledNote,
+} from "./rows.js";
+import { sessionFor, type Session } from "./session.js";
+import type { Settings } from "./settings.js";
+
+export type WriteContext = WatchContext<Settings>;
+
+export interface Writing {
+  readonly source: string;
+  readonly memory: Memory;
+  readonly now: () => number;
+}
+
+/**
+ * How long a row stays still before its new text goes to Notes. Marfa saves
+ * as the person types, and Notes takes text only at a note's start and end,
+ * so a half-typed line would be written there, or declined, before the person
+ * finished it.
+ */
+export const quietMs = 2 * 60_000;
+
+// How long the bridge answers each of these, with nothing written: a write
+// through the shortcut to a note under 5 seconds old, and any write in the
+// 30 seconds after Notes opens. The run after waits it out.
+const waitFor: Readonly<Record<string, number>> = {
+  note_settling: 6_000,
+  notes_starting: 31_000,
+};
+// How long a journaled write waits after any other answer that wrote nothing.
+const unavailableMs = 60_000;
+
+// Tags Marfa keeps for itself, never sent to Notes.
+const ownTags = new Set(["favorite", "conflicted-copy"]);
+const tagPattern = /^(?=.*\p{L})[\p{L}\p{N}_-]{1,64}$/u;
+// What a title can't hold when Notes renders the note's text as Markdown.
+const markdownTitle = /[\\`|*_[\]<>#~&]/u;
+const longestTitle = 200;
+
+// The bridge's refusals of a value a create sends, which a different value
+// may pass.
+const valueCodes = new Set([
+  "invalid_request",
+  "invalid_title",
+  "invalid_text",
+  "invalid_item",
+  "invalid_tag",
+  "title_not_unique",
+  "title_too_common",
+  "folder_name_not_unique",
+]);
+
+function textOf(item: Item, key: string): string | undefined {
+  const value = item.properties[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function named(item: Item): string {
+  return `"${textOf(item, "title") ?? item.id}"`;
+}
+
+function linkOf(item: Item): string | undefined {
+  return textOf(item, "note_id");
+}
+
+// Whether the row is under the connector's source, so the values it derived there are its own; an owner's item holds none.
+function own(item: Item, writing: Writing): boolean {
+  return item.source === writing.source;
+}
+
+// A sentence of the bridge's or a row's, as a clause after a colon.
+function clause(sentence: string): string {
+  const bare = sentence.trim().replace(/\.$/u, "");
+  return /^(?:Notes|Marfa|Apple|iCloud)\b/u.test(bare)
+    ? bare
+    : `${bare.charAt(0).toLowerCase()}${bare.slice(1)}`;
+}
+
+// The reason reads as a clause with no closing period, since the kit joins
+// what it adds after it with "; ".
+function decline(item: Item, reason: string, keepCopy = true): Declined {
+  return new Declined(
+    `Marfa doesn't change ${named(item)} in Notes: ${reason}`,
+    {
+      keepCopy,
+    },
+  );
+}
+
+function answerFor(error: unknown, item: Item, creating: boolean): unknown {
+  if (
+    error instanceof BridgeRefused ||
+    error instanceof AccountsChanged ||
+    error instanceof NotTheBridge ||
+    error instanceof BridgeUnreachable ||
+    error instanceof Declined ||
+    error instanceof Refused ||
+    error instanceof Unreachable
+  )
+    return error;
+  if (error instanceof LinkTaken) return new Refused(error.message);
+  if (error instanceof BridgeConflict)
+    return new Unreachable(
+      `${named(item)} changed in Notes since it was read, so the next run reads it again`,
+    );
+  if (error instanceof BridgeOutcomeUnknown)
+    return new Unreachable(
+      `The Apple bridge didn't say whether it changed ${named(item)}, so the next run reads Notes and sends what is missing`,
+    );
+  if (error instanceof BridgeNotFound)
+    return new Unreachable(
+      `Notes no longer holds ${named(item)}, so the next read archives it`,
+    );
+  if (error instanceof BridgeUnavailable)
+    return new Unreachable(error.message, {
+      scope: `apple-bridge-${error.reason}`,
+    });
+  if (error instanceof BridgeRejected) {
+    if (creating)
+      return valueCodes.has(error.code)
+        ? new Refused(`Notes can't make ${named(item)}: ${error.message}`)
+        : new Declined(
+            `Notes doesn't make ${named(item)}: ${clause(error.message)}`,
+          );
+    return error.code === "invalid_request"
+      ? new Refused(error.message)
+      : decline(item, clause(error.message));
+  }
+  return error;
+}
+
+type Work<T> = (session: Session) => Promise<T>;
+
+async function guarded<T>(
+  change: Change,
+  context: WriteContext,
+  writing: Writing,
+  creating: boolean,
+  work: Work<T>,
+): Promise<T> {
+  const { item } = change;
+  const session = sessionFor(context);
+  try {
+    const done = await work(session);
+    settled(writing.memory, item.id);
+    return done;
+  } catch (error) {
+    const wait =
+      error instanceof BridgeUnavailable ? waitFor[error.reason] : undefined;
+    if (wait !== undefined)
+      writing.memory.quiet.set(item.id, writing.now() + wait);
+    const answer = answerFor(error, item, creating);
+    if (answer instanceof Declined || answer instanceof Refused)
+      settled(writing.memory, item.id);
+    // A declined body is put back, so its note is read again and the row
+    // shows what Notes holds. A refused change stays pending, and a note read
+    // part way through its edit would bring Notes' half-written text over it.
+    const link = linkOf(item);
+    if (
+      answer instanceof Declined &&
+      change.changed.has("body") &&
+      link !== undefined
+    )
+      writing.memory.unfinished.delete(link);
+    throw answer;
+  }
+}
+
+// Holds a create or a change of the text until the row has been still for
+// `quietMs`, and asks for a run once it has.
+function waitQuiet(item: Item, writing: Writing): void {
+  const changedAt = Date.parse(item.updated_at);
+  if (!Number.isFinite(changedAt)) return;
+  const ready = changedAt + quietMs;
+  if (writing.now() >= ready) return;
+  writing.memory.quiet.set(item.id, ready);
+  throw new Unreachable(
+    `Marfa writes a note's text to Notes once it has been left alone for ${String(quietMs / 60_000)} minutes`,
+    { scope: "apple-notes-quiet" },
+  );
+}
+
+export function carry(
+  change: Change,
+  context: WriteContext,
+  writing: Writing,
+): Promise<Entry | undefined> {
+  const creating =
+    linkOf(change.item) === undefined &&
+    change.kind !== "trashed" &&
+    change.kind !== "purged";
+  return guarded(change, context, writing, creating, (session) =>
+    carried(change, context, session, writing),
+  );
+}
+
+export function remake(
+  change: Change,
+  context: WriteContext,
+  writing: Writing,
+): Promise<boolean> {
+  return guarded(change, context, writing, false, (session) =>
+    remade(change, context, session, writing),
+  );
+}
+
+async function carried(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  const deleting = kind === "trashed" || kind === "purged";
+  const held = context.outbound.get(item.id);
+  if (held !== undefined) {
+    if (held.acknowledged) return undefined;
+    return deleting
+      ? overtaken(held, context, session, writing)
+      : (await settle(held, context, session, writing)).entry;
+  }
+  const link = linkOf(item);
+  if (link === undefined) {
+    // Every create is journaled first, so a trash with nothing held has nothing to delete.
+    if (deleting) return undefined;
+    return (await createNote(change, context, session, writing)).entry;
+  }
+  return deleting
+    ? deleteNote(change, link, session, writing)
+    : changeNote(change, link, context, session, writing);
+}
+
+interface Making {
+  readonly op: "create";
+  readonly body: Record<string, JsonValue>;
+  readonly tags: readonly string[];
+  readonly pinned: boolean;
+  // What the bridge says Notes holds for it, while it isn't finished.
+  readonly id?: string;
+  // Whether an answer to it was lost, so a later refusal doesn't prove that
+  // nothing was made.
+  readonly lost?: true;
+}
+
+interface Undoing {
+  readonly op: "delete";
+  readonly id: string;
+}
+
+type Kept = Making | Undoing;
+
+function keptOf(value: JsonValue): Kept | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const { op, body, tags, pinned, id, lost } = value as Readonly<
+    Record<string, JsonValue>
+  >;
+  if (
+    op === "create" &&
+    typeof body === "object" &&
+    body !== null &&
+    !Array.isArray(body) &&
+    typeof (body as Readonly<Record<string, JsonValue>>)["request"] === "string"
+  )
+    return {
+      op,
+      body: body as Record<string, JsonValue>,
+      tags: Array.isArray(tags)
+        ? tags.filter((one) => typeof one === "string")
+        : [],
+      pinned: pinned === true,
+      ...(typeof id === "string" && { id }),
+      ...(lost === true && { lost }),
+    };
+  if (op === "delete" && typeof id === "string") return { op, id };
+  return undefined;
+}
+
+// A create the bridge answered as not written, with no earlier answer lost:
+// Notes holds nothing it made.
+function neverSent(held: OutboundIntent, kept: Making): boolean {
+  return (
+    held.requestNotApplied === true &&
+    kept.lost !== true &&
+    kept.id === undefined
+  );
+}
+
+// The bridge wrote nothing, so the kit may send the same request again once
+// the bridge's wait is over.
+function notApplied(error: BridgeUnavailable, writing: Writing): Unreachable {
+  return new Unreachable(error.message, {
+    scope: `apple-bridge-${error.reason}`,
+    retryAt: new Date(
+      writing.now() + (waitFor[error.reason] ?? unavailableMs),
+    ).toISOString(),
+    requestNotApplied: true,
+  });
+}
+
+function unknownWrite(item: Item): Refused {
+  return new Refused(
+    `The write kept for ${named(item)} is not one this connector makes`,
+  );
+}
+
+// What the run's read leaves for the outbound journal: what an unanswered
+// create may have made, which would read in as a twin, and what a kept delete
+// is about to take. `made` is what an unfinished create linked: reading it in
+// takes off the row what is yet to be written, and unlisted is not gone.
+export async function unclaimed(
+  context: Pick<RunContext<Settings>, "pendingOutbound" | "known">,
+  library: Library,
+): Promise<{ notes: Set<string>; made: Set<string> }> {
+  const notes = new Set<string>();
+  const made = new Set<string>();
+  const folders = new Map(library.folders.map((one) => [one.id, one]));
+  for (const held of context.pendingOutbound()) {
+    if (held.acknowledged) continue;
+    const kept = keptOf(held.request);
+    if (kept === undefined) continue;
+    if (kept.op === "delete") {
+      notes.add(kept.id);
+      continue;
+    }
+    if (neverSent(held, kept)) continue;
+    if (kept.id !== undefined) {
+      made.add(kept.id);
+      continue;
+    }
+    const { body } = kept;
+    const folderName =
+      typeof body["folder"] === "string"
+        ? folders.get(body["folder"])?.name
+        : undefined;
+    for (const note of library.notes)
+      if (
+        note.title === body["title"] &&
+        folders.get(note.folder)?.name === folderName
+      )
+        notes.add(note.id);
+  }
+  // One already linked to a row is that row's, whatever its title.
+  if (notes.size > 0)
+    for (const id of await context.known("apple.notes.note", [...notes]))
+      notes.delete(id);
+  return { notes, made };
+}
+
+async function entryFor(
+  note: Note,
+  session: Session,
+  item: Item,
+  body?: string,
+): Promise<Entry> {
+  await session.library();
+  const entry = noteEntry(note, session.view(), textOf(item, "body"));
+  if (body === undefined) return entry;
+  // The person's text, so the next read, which brings Notes' own rendering
+  // of it, is a change and reaches the row.
+  return { ...entry, properties: { ...entry.properties, body } };
+}
+
+function sendableTags(tags: readonly string[] | undefined): string[] {
+  return (tags ?? []).filter((tag) => !ownTags.has(tag));
+}
+
+function badTag(tags: readonly string[]): string | undefined {
+  return tags.find((tag) => !tagPattern.test(tag));
+}
+
+function writableFolder(folder: Folder, session: Session): string | undefined {
+  if (folder.shared) return "the folder is shared in Notes";
+  if (session.account(folder.account)?.kind !== "icloud")
+    return "Marfa writes only to folders in the iCloud account";
+  return undefined;
+}
+
+// The folder Notes makes a new note in: iCloud's default folder, or its
+// top-level folder named Notes.
+function defaultFolder(session: Session): Folder | undefined {
+  const inCloud = session
+    .allFolders()
+    .filter(
+      (one) =>
+        session.account(one.account)?.kind === "icloud" &&
+        session.account(one.account)?.active === true,
+    );
+  return (
+    inCloud.find((one) => one.id.startsWith("DefaultFolder")) ??
+    inCloud.find((one) => one.parent === null && one.name === "Notes")
+  );
+}
+
+function folderLinks(items: readonly Item[] | undefined): string[] {
+  const links: string[] = [];
+  for (const one of items ?? []) {
+    const link = one.properties["folder_id"];
+    if (typeof link === "string" && link !== "") links.push(link);
+  }
+  return links;
+}
+
+function movedTo(
+  change: Change,
+  current: string | undefined,
+  context: WriteContext,
+): string | undefined {
+  const moves = change.connections?.[inCollection];
+  const added = folderLinks(moves?.added);
+  const removed = new Set(folderLinks(moves?.removed));
+  const kept = current !== undefined && !removed.has(current) ? [current] : [];
+  const all = [...new Set([...added, ...kept])];
+  if (all.length > 1)
+    context.log.condition(
+      `apple-notes-one-folder:${change.item.id}`,
+      `A note is in one folder in Notes, so ${named(change.item)} stays in one of its folders and the others are taken back`,
+    );
+  return all[0] ?? current;
+}
+
+async function createNote(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<Settled> {
+  const { item } = change;
+  waitQuiet(item, writing);
+  await session.library();
+  const title = (textOf(item, "title") ?? "").trim();
+  if (title === "" || title === untitledNote)
+    throw new Refused(
+      `Notes needs a title to make a note, so ${named(item)} isn't made until it has one in Marfa`,
+    );
+  if (characters(title) > longestTitle || /[\r\n]/u.test(title))
+    throw new Refused(
+      `Notes takes a title of one line of at most ${String(longestTitle)} characters, so ${named(item)} isn't made`,
+    );
+  const tags = sendableTags(change.tags?.added);
+  const bad = badTag(tags);
+  if (bad !== undefined)
+    throw new Refused(
+      `Notes can't hold the tag "${bad}" on ${named(item)}: a tag in Notes is 1 to 64 letters, digits, - and _, with at least one letter`,
+    );
+  const body = item.properties["body"];
+  const text = typeof body === "string" ? createdText(body, tags) : "";
+  if (text === undefined)
+    throw new Refused(
+      `Notes would keep a line of tags only as plain text, not as tags, so ${named(item)} isn't made until they are tags in Marfa`,
+    );
+  const problem = text === "" ? undefined : addedProblem(text);
+  if (problem !== undefined)
+    throw new Refused(
+      `Notes can't make ${named(item)} as it is written in Marfa: ${problem}`,
+    );
+  let format = "markdown";
+  if (markdownTitle.test(title)) {
+    if (text !== "")
+      throw new Refused(
+        `Notes makes the title of a note with text a heading, which can't hold \\ \` | * _ [ ] < > # ~ or &, so ${named(item)} isn't made`,
+      );
+    format = "text";
+  }
+  const wanted = movedTo(change, undefined, context);
+  const folder =
+    wanted === undefined ? defaultFolder(session) : session.folder(wanted);
+  if (folder === undefined)
+    throw new Refused(
+      wanted === undefined
+        ? `Notes has no default folder in the iCloud account, so ${named(item)} isn't made`
+        : `Notes no longer has the folder ${named(item)} is in, so it isn't made`,
+    );
+  const unwritable = writableFolder(folder, session);
+  if (unwritable !== undefined)
+    throw new Refused(`Notes can't make ${named(item)} there: ${unwritable}`);
+  const request = uuidFor(
+    item.id,
+    "create",
+    ...(change.attempted === undefined ? [] : [change.attempted]),
+    ...(change.refused === undefined ? [] : [change.refused]),
+  );
+  const making: Making = {
+    op: "create",
+    body: {
+      request,
+      folder: folder.id,
+      title,
+      format,
+      ...(text !== "" && { text }),
+    },
+    tags,
+    pinned: change.favorite === true,
+  };
+  const held = await context.outbound.save(change, {
+    request: { ...making },
+    baseline: null,
+  });
+  return settle(held, context, session, writing);
+}
+
+interface Settled {
+  readonly entry: Entry | undefined;
+  // Whether Notes holds what the create made: `false` when it was made and deleted since.
+  readonly held: boolean;
+}
+
+async function settle(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<Settled> {
+  const { item } = held.change;
+  const kept = keptOf(held.request);
+  if (kept?.op !== "create") throw unknownWrite(item);
+  if (held.requestNotApplied === true)
+    await context.outbound.prepareRetry(item.id, held.token);
+  let sent: unknown;
+  try {
+    sent = await session.bridge.send("/v1/notes/notes", kept.body);
+  } catch (error) {
+    if (error instanceof BridgeUnavailable) throw notApplied(error, writing);
+    // The same `request` finds what the bridge named, and finishes it.
+    if (error instanceof BridgeOutcomeUnknown) {
+      const id = error.id ?? kept.id;
+      if (kept.lost !== true || kept.id !== id)
+        await context.outbound.advance(item.id, held.token, {
+          request: { ...kept, lost: true, ...(id !== undefined && { id }) },
+          baseline: null,
+        });
+      if (error.id !== undefined) await context.setLink(item, error.id);
+    }
+    throw error;
+  }
+  const answer = answerOf(sent);
+  if (answer.id === undefined)
+    throw new Unreachable(
+      `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
+    );
+  session.took(answer.note);
+  await context.setLink(item, answer.id);
+  if (answer.made === "deleted") {
+    await context.outbound.acknowledge(item.id, held.token);
+    return { entry: undefined, held: false };
+  }
+  let note = answer.note ?? session.note(answer.id);
+  if (note === undefined)
+    throw new Unreachable(
+      `Notes doesn't show ${named(item)} yet, so the next run asks again`,
+    );
+  // Each is a no-op once Notes holds it, so a retry finishes what is missing.
+  const { memory } = writing;
+  for (const tag of kept.tags)
+    note = await reported(note, "tags", { add: tag }, item, session, memory);
+  if (kept.pinned && !note.pinned)
+    note = await reported(note, "pin", { pinned: true }, item, session, memory);
+  const body = item.properties["body"];
+  const entry = await entryFor(
+    note,
+    session,
+    item,
+    typeof body === "string" && kept.tags.length === 0 ? body : undefined,
+  );
+  await context.outbound.acknowledge(item.id, held.token, entry);
+  return { entry, held: true };
+}
+
+async function sendTo(
+  note: Note,
+  route: string,
+  fields: Readonly<Record<string, JsonValue>>,
+  item: Item,
+  session: Session,
+): Promise<Note> {
+  const body = {
+    request: uuidFor(item.id, route, note.etag, JSON.stringify(fields)),
+    etag: note.etag,
+    ...fields,
+  };
+  const answer = answerOf(
+    await session.bridge.send(`/v1/notes/notes/${note.id}/${route}`, body),
+  );
+  session.took(answer.note);
+  return answer.note ?? note;
+}
+
+function checkEditable(
+  item: Item,
+  note: Note,
+  session: Session,
+  writing: Writing,
+): void {
+  const { editable, reason } = editabilityOf(
+    note,
+    session.folder(note.folder),
+    session.account(note.account),
+  );
+  if (!editable)
+    throw decline(item, clause(reason ?? "Notes keeps it read only"));
+  if (own(item, writing) && item.properties["editable"] === false)
+    throw decline(
+      item,
+      clause(textOf(item, "uneditable_reason") ?? "Notes keeps it read only"),
+    );
+}
+
+interface BodyPlan {
+  readonly wanted: string;
+  readonly steps: readonly Step[];
+  // The first step not yet in Notes.
+  readonly start: number;
+  // The lines of tags of the connector's own the note holds.
+  readonly own: readonly string[];
+}
+
+// The body Marfa and Notes last agreed on, which an edit made in Marfa is read
+// against: text in neither Notes nor it is the person's. Undefined where
+// Marfa's history no longer holds it, which is no base, never an empty one.
+function baseOf(change: Change): string | undefined {
+  const agreed = change.agreed?.["body"];
+  if (agreed === null) return "";
+  return typeof agreed === "string" ? agreed : undefined;
+}
+
+function described(steps: readonly Step[]): string {
+  const parts: string[] = [];
+  if (steps.some((one) => one.kind === "prepend"))
+    parts.push("the text added at the start");
+  const items = steps.filter((one) => one.kind === "checklist").length;
+  if (items === 1) parts.push("the new checklist item");
+  if (items > 1) parts.push(`the ${String(items)} new checklist items`);
+  if (steps.some((one) => one.kind === "append"))
+    parts.push("the text added at the end");
+  const last = parts.pop() ?? "";
+  return parts.length === 0 ? last : `${parts.join(", ")} and ${last}`;
+}
+
+function landedOf(unfinished: Unfinished): string {
+  return unfinished.landed === 0
+    ? ""
+    : `, though ${described(unfinished.steps.slice(0, unfinished.landed))} already reached Notes`;
+}
+
+// Where an edit that stopped part way left the note: the body after the steps
+// known to have landed, or undefined when Notes holds something else.
+function resumed(
+  unfinished: Unfinished,
+  held: string,
+): { landed: number; body: string } | undefined {
+  const { steps, landed, body } = unfinished;
+  const next = steps[landed];
+  if (unfinished.unsure && next !== undefined) {
+    const after = afterStep(body, next);
+    if (sameBody(after, held)) return { landed: landed + 1, body: after };
+  }
+  return sameBody(body, held) ? { landed, body } : undefined;
+}
+
+function planBody(
+  item: Item,
+  note: Note,
+  base: string | undefined,
+  writing: Writing,
+): BodyPlan {
+  const { memory } = writing;
+  const value = item.properties["body"];
+  const wanted = typeof value === "string" ? value : "";
+  const held = note.body;
+  if (held === null)
+    throw decline(item, "Notes' text of it can't be read on this Mac");
+  const record = memory.own.get(note.id);
+  // A tag line Notes wrote for a tag the connector added is no change made in
+  // Notes, and is no text for the edit to hold.
+  const own =
+    record !== undefined && sameBody(record.body, held) ? record.lines : [];
+  const unfinished = memory.unfinished.get(note.id);
+  if (unfinished !== undefined) {
+    const at = resumed(unfinished, held);
+    if (at === undefined)
+      throw decline(
+        item,
+        `the note changed in Notes while Marfa was writing to it${landedOf(unfinished)}`,
+      );
+    const now = { ...unfinished, ...at, unsure: false };
+    memory.unfinished.set(note.id, now);
+    if (now.wanted === wanted && now.landed < now.steps.length)
+      return { wanted, steps: now.steps, start: now.landed, own };
+    // What already landed is Marfa's own, so a later edit is read from there.
+    base = now.body;
+  }
+  if (sameBody(aside(held, wanted, own), wanted))
+    return { wanted, steps: [], start: 0, own };
+  waitQuiet(item, writing);
+  if (base === undefined)
+    throw decline(
+      item,
+      "Marfa no longer holds the text the note had before the edit, so it can't tell what the edit added",
+    );
+  const seen = aside(held, base, own);
+  if (!sameBody(base, seen))
+    throw decline(
+      item,
+      "the note changed in Notes while it was being edited in Marfa",
+    );
+  const reading = stepsFrom(seen, wanted);
+  if ("declined" in reading) throw decline(item, reading.declined);
+  return { wanted, steps: reading.steps, start: 0, own };
+}
+
+async function changeNote(
+  change: Change,
+  link: string,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  await session.library();
+  const found = session.note(link);
+  if (found === undefined)
+    throw new Unreachable(
+      `Notes no longer holds ${named(item)}, so the next read archives it`,
+    );
+  if (
+    kind === "archived" &&
+    change.changed.size === 0 &&
+    change.tags === undefined &&
+    change.favorite === undefined &&
+    change.connections === undefined
+  )
+    return undefined;
+  checkEditable(item, found, session, writing);
+  if (change.changed.has("title")) {
+    const title = textOf(item, "title") ?? "";
+    if (title.trim() !== titleOf(found.title)) {
+      // One copy once the person stops typing, not one for each pause.
+      waitQuiet(item, writing);
+      throw decline(
+        item,
+        "Notes takes no change to a note's title, its first line, so change it in Notes",
+      );
+    }
+  }
+  const plan = change.changed.has("body")
+    ? planBody(item, found, baseOf(change), writing)
+    : undefined;
+
+  let add: string[] = [];
+  let remove: string[] = [];
+  if (change.tags !== undefined) {
+    const held = new Set(found.tags.map((tag) => tag.toLowerCase()));
+    add = sendableTags(change.tags.added).filter(
+      (tag) => !held.has(tag.toLowerCase()),
+    );
+    remove = sendableTags(change.tags.removed).filter((tag) =>
+      held.has(tag.toLowerCase()),
+    );
+    const bad = badTag(add);
+    if (bad !== undefined)
+      throw new Refused(
+        `Notes can't hold the tag "${bad}" on ${named(item)}: a tag in Notes is 1 to 64 letters, digits, - and _, with at least one letter`,
+      );
+  }
+  const pin =
+    change.favorite !== undefined && change.favorite !== found.pinned
+      ? change.favorite
+      : undefined;
+  let folder: Folder | undefined;
+  if (change.connections?.[inCollection] !== undefined) {
+    const target = movedTo(change, found.folder, context);
+    if (target !== undefined && target !== found.folder) {
+      // A declined move puts back the fields changed with it too.
+      const keepCopy = change.changed.size > 0;
+      folder = session.folder(target);
+      if (folder === undefined)
+        throw decline(
+          item,
+          "Notes no longer has the folder it was moved to",
+          keepCopy,
+        );
+      const unwritable = writableFolder(folder, session);
+      if (unwritable !== undefined) throw decline(item, unwritable, keepCopy);
+      if (folder.account !== found.account)
+        throw decline(
+          item,
+          "Notes moves a note only between folders of its own account",
+          keepCopy,
+        );
+    }
+  }
+
+  const { memory } = writing;
+  let note = found;
+  if (plan !== undefined)
+    note = await writeBody(plan, note, item, session, memory);
+  try {
+    for (const tag of add)
+      note = await retried(note, "tags", { add: tag }, item, session, memory);
+    for (const tag of remove)
+      note = await retried(
+        note,
+        "tags",
+        { remove: tag },
+        item,
+        session,
+        memory,
+      );
+  } catch (error) {
+    // Declined tags are put back, which needs no copy of the whole note.
+    if (error instanceof BridgeRejected && error.code !== "invalid_request")
+      throw decline(item, clause(error.message), change.changed.size > 0);
+    throw error;
+  }
+  if (pin !== undefined)
+    note = await retried(note, "pin", { pinned: pin }, item, session, memory);
+  if (folder !== undefined)
+    note = await retried(
+      note,
+      "move",
+      { folder: folder.id },
+      item,
+      session,
+      memory,
+    );
+  return entryFor(note, session, item, plan?.wanted);
+}
+
+function reasonOf(answer: Declined | Refused, item: Item): string {
+  const prefix = `Marfa doesn't change ${named(item)} in Notes: `;
+  return answer.message.startsWith(prefix)
+    ? answer.message.slice(prefix.length)
+    : clause(answer.message);
+}
+
+// Sends each step from `plan.start`, keeping how many landed so a retry sends
+// only the rest, and checks after each that Notes holds the text sent.
+async function writeBody(
+  plan: BodyPlan,
+  found: Note,
+  item: Item,
+  session: Session,
+  memory: Memory,
+): Promise<Note> {
+  const { wanted, steps } = plan;
+  let note = found;
+  for (let at = plan.start; at < steps.length; at += 1) {
+    const step = steps[at];
+    if (step === undefined) break;
+    const before = note.body ?? "";
+    // Kept before the send, so whatever ends the run after it, the next run
+    // reads whether this step landed.
+    memory.unfinished.set(note.id, {
+      wanted,
+      steps,
+      landed: at,
+      body: before,
+      unsure: true,
+    });
+    const [route, fields]: [string, Record<string, JsonValue>] =
+      step.kind === "checklist"
+        ? ["checklist", { item: step.item }]
+        : [step.kind, { text: step.text, format: "markdown" }];
+    try {
+      note = await retried(note, route, fields, item, session, memory, true);
+    } catch (error) {
+      const answer = answerFor(error, item, false);
+      if (
+        at === 0 ||
+        !(answer instanceof Declined || answer instanceof Refused)
+      )
+        throw error;
+      throw decline(
+        item,
+        `${reasonOf(answer, item)}, though ${described(steps.slice(0, at))} already reached Notes`,
+      );
+    }
+    if (note.body === null || !sameBody(afterStep(before, step), note.body))
+      throw decline(
+        item,
+        `${described(steps.slice(0, at + 1))} reached Notes, but Notes stored it differently from how it was written in Marfa`,
+      );
+  }
+  memory.unfinished.delete(note.id);
+  if (
+    note.body === null ||
+    !sameBody(aside(note.body, wanted, plan.own), wanted)
+  )
+    throw decline(
+      item,
+      `${described(steps)} reached Notes, but Notes stored it differently from how it was written in Marfa`,
+    );
+  return note;
+}
+
+async function retried(
+  note: Note,
+  route: string,
+  fields: Readonly<Record<string, JsonValue>>,
+  item: Item,
+  session: Session,
+  memory: Memory,
+  body = false,
+): Promise<Note> {
+  try {
+    return await reported(note, route, fields, item, session, memory, body);
+  } catch (error) {
+    if (!(error instanceof BridgeConflict)) throw error;
+  }
+  await session.reread();
+  const fresh = session.note(note.id);
+  if (fresh === undefined)
+    throw new Unreachable(
+      `Notes no longer holds ${named(item)}, so the next read archives it`,
+    );
+  if (body && fresh.body !== note.body)
+    throw decline(
+      item,
+      "the note changed in Notes while Marfa was writing to it",
+    );
+  return reported(fresh, route, fields, item, session, memory, body);
+}
+
+// The note after a write, read again when its body is wanted and the bridge's
+// answer didn't carry it.
+async function reported(
+  note: Note,
+  route: string,
+  fields: Readonly<Record<string, JsonValue>>,
+  item: Item,
+  session: Session,
+  memory: Memory,
+  body = false,
+): Promise<Note> {
+  let after = await sendTo(note, route, fields, item, session);
+  if (after === note && body) {
+    await session.reread();
+    after = session.note(note.id) ?? after;
+  }
+  const tag =
+    route === "tags" && typeof fields["add"] === "string"
+      ? fields["add"]
+      : undefined;
+  ownWrite(memory, note, after === note ? undefined : after, tag);
+  return after;
+}
+
+async function deleteNote(
+  change: Change,
+  link: string,
+  session: Session,
+  writing: Writing,
+): Promise<undefined> {
+  const { item } = change;
+  await session.library();
+  const current = session.note(link);
+  if (current === undefined) return undefined;
+  // The kit doesn't say whether the trash reached Notes, and a run that fails
+  // keeps no state, so a live note may be one brought back on the phone,
+  // which a purge must not delete.
+  if (change.kind === "purged") throw stillInNotes(item);
+  checkEditable(item, current, session, writing);
+  try {
+    await session.bridge.send(`/v1/notes/notes/${link}/delete`, {
+      request: uuidFor(item.id, "delete", current.etag),
+      etag: current.etag,
+    });
+  } catch (error) {
+    // Notes holds no trace of it, so nothing is left to delete.
+    if (!(error instanceof BridgeNotFound)) throw error;
+  }
+  session.drop(link);
+  writing.memory.unfinished.delete(link);
+  writing.memory.own.delete(link);
+  return undefined;
+}
+
+function stillInNotes(item: Item): Declined {
+  return decline(
+    item,
+    "it is still in Notes, so it stays there until it is deleted in Notes",
+    false,
+  );
+}
+
+async function overtaken(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<undefined> {
+  const { item } = held.change;
+  const kept = keptOf(held.request);
+  if (kept === undefined) throw unknownWrite(item);
+  let undoing: Undoing | undefined;
+  let token = held.token;
+  if (kept.op === "create" && neverSent(held, kept)) {
+    await context.outbound.acknowledge(item.id, token);
+    return undefined;
+  }
+  if (held.requestNotApplied === true)
+    await context.outbound.prepareRetry(item.id, token);
+  if (kept.op === "delete") {
+    await session.library();
+    // An earlier run may have sent this delete and lost its answer, so a live
+    // note may be one brought back on the phone, as in `deleteNote`: a trash
+    // replayed here is declined as a purge is. A delete the bridge answered
+    // as not written left it in Notes.
+    if (held.requestNotApplied !== true && session.note(kept.id) !== undefined)
+      throw stillInNotes(item);
+    undoing = kept;
+  } else {
+    let sent: unknown;
+    try {
+      sent = await session.bridge.send("/v1/notes/notes", kept.body);
+    } catch (error) {
+      if (error instanceof BridgeUnavailable) throw notApplied(error, writing);
+      throw error;
+    }
+    const answer = answerOf(sent);
+    session.took(answer.note);
+    if (answer.id !== undefined && answer.made !== "deleted") {
+      undoing = { op: "delete", id: answer.id };
+      token = (
+        await context.outbound.advance(item.id, token, {
+          request: { ...undoing },
+          baseline: null,
+        })
+      ).token;
+    }
+  }
+  if (undoing !== undefined) {
+    await session.library();
+    const etag = session.note(undoing.id)?.etag;
+    if (etag !== undefined) {
+      try {
+        await session.bridge.send(`/v1/notes/notes/${undoing.id}/delete`, {
+          request: uuidFor(item.id, "undo", undoing.id),
+          etag,
+        });
+      } catch (error) {
+        if (error instanceof BridgeUnavailable)
+          throw notApplied(error, writing);
+        if (!(error instanceof BridgeNotFound)) throw error;
+      }
+      session.drop(undoing.id);
+    }
+  }
+  await context.outbound.acknowledge(item.id, token);
+  return undefined;
+}
+
+// A restored row comes back as the same note: nothing is made while Notes
+// holds it, and a note in Recently Deleted is restored by its id. A note
+// Notes no longer holds is never made again from the row, which holds only
+// its text.
+async function remade(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+  writing: Writing,
+): Promise<boolean> {
+  const { item } = change;
+  const held = context.outbound.get(item.id);
+  if (held !== undefined) {
+    if (held.acknowledged) return true;
+    return (await settle(held, context, session, writing)).held;
+  }
+  const link = linkOf(item);
+  if (link === undefined) return false;
+  await session.library();
+  if (session.note(link) !== undefined) return false;
+  const into = movedTo(change, undefined, context);
+  const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
+  const wanted = [into, was]
+    .map((one) => (one === undefined ? undefined : session.folder(one)))
+    .find((one) => one !== undefined);
+  const folder = wanted ?? defaultFolder(session);
+  if (folder === undefined)
+    throw new Unreachable(
+      `Notes has no default folder in the iCloud account, so ${named(item)} waits to be restored`,
+    );
+  const unwritable = writableFolder(folder, session);
+  if (unwritable !== undefined) throw decline(item, unwritable, false);
+  try {
+    const answer = answerOf(
+      await session.bridge.send(`/v1/notes/notes/${link}/restore`, {
+        request: uuidFor(item.id, "restore", link, folder.id),
+        folder: folder.id,
+      }),
+    );
+    session.took(answer.note);
+  } catch (error) {
+    if (!(error instanceof BridgeNotFound)) throw error;
+    throw decline(
+      item,
+      "Notes no longer holds it in Recently Deleted, so it stays in Marfa only",
+      false,
+    );
+  }
+  return false;
+}
+
+interface Deleting {
+  readonly id: string;
+  readonly trashed: boolean;
+}
+
+// More than this many, and more than a quarter of a whole, is held.
+const holdLimit = 20;
+
+export async function preflight(
+  inventory: {
+    readonly purges: readonly Change[];
+    readonly trashes: readonly Change[];
+  },
+  context: PreflightContext<Settings>,
+): Promise<void> {
+  if (
+    context.env.apple_notes_read_only ||
+    inventory.purges.length + inventory.trashes.length === 0
+  )
+    return;
+  const session = sessionFor(context);
+  const library = await session.library();
+  const seen = new Set<string>();
+  const inLibrary: Deleting[] = [];
+  const byFolder = new Map<string, Deleting[]>();
+  for (const change of [...inventory.purges, ...inventory.trashes]) {
+    const { item, kind } = change;
+    if (seen.has(item.id) || item.trashed_by_cascade === true) continue;
+    seen.add(item.id);
+    const trashed = kind === "trashed";
+    const held = context.outbound.get(item.id);
+    if (held !== undefined) {
+      if (!held.acknowledged && keptOf(held.request) !== undefined)
+        inLibrary.push({ id: item.id, trashed });
+      continue;
+    }
+    const link = linkOf(item);
+    if (link === undefined) continue;
+    const note = session.note(link);
+    // A purge of a live note is declined, so it deletes nothing.
+    if (note === undefined || kind === "purged") continue;
+    const inFolder = byFolder.get(note.folder) ?? [];
+    inFolder.push({ id: `note:${link}`, trashed });
+    byFolder.set(note.folder, inFolder);
+  }
+  const all = [...inLibrary, ...[...byFolder.values()].flat()];
+  if (all.length === 0) return;
+  const size = library.notes.length;
+  const from =
+    all.length > holdLimit && all.length * 4 > size
+      ? [{ where: "in Notes", size, deletes: all }]
+      : [
+          ...[...byFolder].map(([folder, deletes]) => ({
+            where: `in ${session.folder(folder)?.name ?? "a folder"}`,
+            size: session.inFolder(folder),
+            deletes,
+          })),
+          ...(inLibrary.length > 0
+            ? [{ where: "in Notes", size, deletes: inLibrary }]
+            : []),
+        ];
+  context.holdDeletes({ vendor: "Apple Notes", things: "notes", from });
+}

@@ -140,6 +140,86 @@ it("keeps the vendor's tags past Marfa's hundred at the vendor only", async () =
   expect(tagChanges(held)).toEqual([]);
 });
 
+// As a vendor that writes each tag added into the entry's own title, as
+// Apple Notes writes a tag's line into a note's text.
+function tagWriting(): ReturnType<typeof bookmarks> {
+  const held = bookmarks();
+  const { entry } = held;
+  const tagged = held.answer;
+  held.answer = (change) => {
+    tagged?.(change);
+    const title = change.item.properties["title"];
+    if (change.changed.has("title") && typeof title === "string")
+      Object.assign(entry.properties, { title });
+    if (change.tags === undefined) return undefined;
+    for (const tag of change.tags.added)
+      Object.assign(entry.properties, {
+        title: `${String(entry.properties["title"])} #${tag}`,
+      });
+    return { ...entry, properties: { ...entry.properties } };
+  };
+  return held;
+}
+
+it("agrees a field the vendor's answer to a tag change holds, and writes it to the row", async () => {
+  const held = tagWriting();
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.setTags(row.id, ["a", "b", "m"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.byId(row.id).properties["title"]).toBe("Plan #m");
+
+  harness.server.edit(row.id, { title: "Plan #m, by a person" });
+  expect(await harness.twoWay(held)).toBe(0);
+  const carried = held.changes.at(-1);
+  expect([...(carried?.changed ?? [])]).toEqual(["title"]);
+  expect(held.entry.properties["title"]).toBe("Plan #m, by a person");
+  expect(raised("conflict-lost:")).toEqual([]);
+  expect(tagsOf(row.id)).toEqual(["a", "b", "m"]);
+});
+
+it("keeps a person's edit made while a tag change was sent, over the vendor's answer", async () => {
+  const held = tagWriting();
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.setTags(row.id, ["a", "b", "m"]);
+  held.duringChange = () => {
+    held.duringChange = undefined;
+    harness.server.edit(row.id, { title: "Plan, by a person" });
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.byId(row.id).properties["title"]).toBe(
+    "Plan, by a person",
+  );
+
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.entry.properties["title"]).toBe("Plan, by a person");
+  expect(raised("conflict-lost:")).toEqual([]);
+});
+
+it("keeps a sent field the vendor holds in another form when the tags change after it", async () => {
+  const held = bookmarks();
+  const { entry } = held;
+  const tagged = held.answer;
+  // As Reminders holds an urgent and a high priority both as 1.
+  held.answer = (change) => {
+    tagged?.(change);
+    const title = change.item.properties["title"];
+    if (change.changed.has("title") && typeof title === "string")
+      Object.assign(entry.properties, { title: title.toUpperCase() });
+    return { ...entry, properties: { ...entry.properties } };
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.edit(row.id, { title: "Plan B" });
+  harness.server.setTags(row.id, ["a", "b", "m"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.entry.properties["title"]).toBe("PLAN B");
+  expect(held.entry.tags).toEqual(["a", "b", "m"]);
+  expect(harness.server.byId(row.id).properties["title"]).toBe("Plan B");
+});
+
 it("reads again and merges again when another writer changes the tags first", async () => {
   const held = bookmarks();
   expect(await harness.twoWay(held)).toBe(0);

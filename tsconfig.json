@@ -38,6 +38,9 @@
       "path": "connectors/apple-reminders"
     },
     {
+      "path": "connectors/apple-notes"
+    },
+    {
       "path": "scripts"
     }
   ]

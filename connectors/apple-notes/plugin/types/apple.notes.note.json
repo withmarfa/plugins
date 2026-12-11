@@ -1,0 +1,51 @@
+{
+  "id": "apple.notes.note",
+  "label": "Apple Note",
+  "description": "A note in Apple Notes on a Mac, kept through the Apple bridge: its first line is the title and the rest, as Markdown, is the body.",
+  "parent": "core.note",
+  "link_field": "note_id",
+  "fields": {
+    "note_id": {
+      "type": "string",
+      "description": "Notes' own identifier for the note, an uppercase UUID that is the same on every device."
+    },
+    "folder_id": {
+      "type": "string",
+      "description": "Notes' identifier for the folder that holds the note."
+    },
+    "folder": { "type": "string", "description": "The name of that folder." },
+    "account_id": {
+      "type": "string",
+      "description": "Notes' identifier for the account the note belongs to."
+    },
+    "account_name": {
+      "type": "string",
+      "description": "The name of that account, such as iCloud."
+    },
+    "apple_notes_created_at": {
+      "type": "datetime",
+      "description": "When the note was made in Notes."
+    },
+    "apple_notes_updated_at": {
+      "type": "datetime",
+      "description": "When the note last changed in Notes."
+    },
+    "locked": {
+      "type": "boolean",
+      "description": "Whether the note is locked with a password. Only its title and dates come into Marfa."
+    },
+    "shared": {
+      "type": "boolean",
+      "description": "Whether the note, or a folder above it, is shared with other people."
+    },
+    "editable": {
+      "type": "boolean",
+      "description": "Whether Marfa may change the note in Notes: false for a locked or shared note, a note in a shared folder and a note outside iCloud."
+    },
+    "uneditable_reason": {
+      "type": "string",
+      "description": "Why editable is false."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

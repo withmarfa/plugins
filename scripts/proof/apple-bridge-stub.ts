@@ -132,7 +132,7 @@ export function answerSignature(
 }
 
 // Keys sorted at every level, as the bridge writes its answers.
-function sorted(value: unknown): unknown {
+export function sorted(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sorted);
   if (typeof value === "object" && value !== null)
     return Object.fromEntries(
@@ -143,7 +143,7 @@ function sorted(value: unknown): unknown {
   return value;
 }
 
-function hash(value: unknown): string {
+export function hash(value: unknown): string {
   return base64url(
     createHash("sha256")
       .update(JSON.stringify(sorted(value)))

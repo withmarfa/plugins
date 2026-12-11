@@ -1,0 +1,131 @@
+# Apple Notes
+
+Keeps Apple Notes on a Mac in step with Marfa. The connector reads and writes Notes through the Apple bridge, the program on the Mac that holds Full Disk Access, and never touches Notes' files itself. Notes come in and go back out; folders and attachments only come in. To keep Notes read only, set `apple_notes_read_only` to `true`.
+
+## What it brings
+
+| Kind     | Type                 | What it is                                                 |
+| -------- | -------------------- | ---------------------------------------------------------- |
+| `note`   | `apple.notes.note`   | A note, from every folder of every active account. A note. |
+| `folder` | `apple.notes.folder` | A folder of notes. A collection its notes join.            |
+| `file`   | `apple.notes.file`   | A file attached to a note. Its bytes are stored in Marfa.  |
+
+Each run reads the whole library from the bridge in one snapshot, and writes only what changed. A run that the bridge can't answer whole fails and archives nothing: the bridge unavailable, not running, a program on its port that isn't the bridge, or Notes' own store busy for longer than the run waits.
+
+| In Notes                 | In Marfa                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------- |
+| First line               | `title`. A note with no title reads as "Untitled note".                                               |
+| The rest of the note     | `body`, as Markdown.                                                                                  |
+| Hashtags                 | Marfa tags.                                                                                           |
+| A pinned note            | Marfa's `favorite` tag.                                                                               |
+| A link to another note   | A `references` connection to that note's row, where Marfa reads that note too.                        |
+| A note's folder          | An `in-collection` connection to the folder's row, and `folder_id` and `folder`.                      |
+| A folder inside a folder | A `child-of` connection to the parent folder's row.                                                   |
+| Dates                    | `apple_notes_created_at` and `apple_notes_updated_at`, and the item's `occurred_at` and `changed_at`. |
+| Account                  | `account_id` and `account_name`.                                                                      |
+| A shared note or folder  | `shared`.                                                                                             |
+| A locked note            | `locked`, and the title and dates only. Its text is never read. See [Locked notes](#locked-notes).    |
+| An attachment            | A file row `attached-to` its note, with `title` as its name and the bytes in `blob_ref`.              |
+
+Smart folders and Recently Deleted aren't read, and the folders of an inactive account aren't either.
+
+## What Marfa changes in Notes
+
+Notes can take only some kinds of change from another program, so Marfa sends only those, each as its own small write. Before it sends text, for a new note or added to one, Marfa checks that the text uses only forms Notes stores as written. After it adds text to a note, it reads the note back to check that Notes holds the text sent, setting aside blank lines and spaces at the ends of lines:
+
+| In Marfa                                                     | In Notes                                                                            |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| A new `apple.notes.note` with a `title`                      | A new note, in the folder its `in-collection` connection names, or the default one. |
+| Text added at the end of `body`                              | The text, added at the end of the note.                                             |
+| Text added at the start of `body`                            | The text, added after the note's title.                                             |
+| A new `- [ ] item` line after the last checklist item        | A new checklist item, after the note's last one.                                    |
+| A tag added or removed                                       | The hashtag, added or removed.                                                      |
+| The `favorite` tag added or removed                          | The note pinned or unpinned.                                                        |
+| The `in-collection` connection moved to another folder's row | The note moved to that folder, in the same account.                                 |
+| The item put in the bin                                      | The note moved to Recently Deleted.                                                 |
+| The item restored from the bin                               | The same note brought back from Recently Deleted. A note is never made again.       |
+
+Marfa makes a new note, or writes a note's text, only once its row has been left alone for 2 minutes, so a note being typed in Marfa reaches Notes once, not at each pause. A condition says how many changes wait. Tags, the pin, a move and the bin don't wait.
+
+A new note whose text uses a form Notes would store another way, as listed below, isn't made. The row stays in Marfa, and a condition says why.
+
+Marfa doesn't send any other change. It keeps Notes as it is, puts the row back, and keeps what you changed as a conflicted copy beside it, tagged `conflicted-copy`. Copy what you need into the note in Notes, then put the copy in the bin. This happens for:
+
+- Text changed or removed anywhere in the note, a checklist item ticked, or text added in the middle. Each non-blank line counts as one line of the note, so a line typed under the last line is text added at the end.
+- Text added in a form Notes would store another way, such as a `*` or `+` bullet, an underscore, an angle bracket, a square bracket outside a link, a bare link, an image, a divider or an indented line. Tables, headings, quotes, numbered lists, `-` bullets, checklists, links, bold, italic, strikethrough and fenced code blocks are stored as written.
+- A line of tags only, such as `#urgent`, which Notes keeps as plain text, not as tags. Add tags as tags in Marfa.
+- A change to the title, the note's first line.
+- A change to a note whose body holds an attachment placeholder, such as `[Image: IMG_0001.jpeg]`.
+- A change to text the note changed in Notes while it waited.
+- Text that reached Notes but that Notes stored differently from how it was written. The text Notes stored stays in Notes.
+- A change Notes refuses, such as a title that two notes share.
+
+Marfa reads each change to a note's text against the text Marfa and Notes last agreed on, which it finds in the item's version history, so a change waiting when the connector starts again is still sent. When the history no longer holds that text, Marfa can't tell what the change added, so it sends nothing, the row keeps your change, and a condition says why. Once the note changes in Notes, your change is kept as a conflicted copy.
+
+A tag that Notes holds inside other text, such as `#work` in a sentence, can't be removed without changing that text, so Marfa puts the tag back and a condition says why.
+
+Notes adds a tag's line, such as `#work`, to the note's text when Marfa adds the tag. Marfa knows that line is its own, so a change you make to the text is still sent, whether or not the row shows the line yet. A tag's line added in Notes, or typed in Marfa, is text like any other.
+
+### Notes Marfa never changes
+
+Each note row holds `editable`, and where it is `false`, `uneditable_reason` says why. Marfa never writes to these notes, and keeps a conflicted copy of a change you make to one:
+
+- A locked note.
+- A shared note, or a note in a shared folder.
+- A note outside the iCloud account, such as one on the Mac only.
+
+Marfa never deletes a note for good. A note purged in Marfa stays in Notes, and a run that would put more than 20 notes, and more than a quarter of a folder, in Recently Deleted holds the batch until you set `apple_notes_confirm_deletes` to the value its condition names.
+
+## Locked notes
+
+A locked note comes into Marfa by its title and dates only, and Marfa never holds text of a note while it is locked. When a note becomes locked, Marfa removes the last unlocked text it held, whichever way Notes locks it:
+
+- **The note keeps its identifier.** The row stays, with its body, tags and `references` connections cleared.
+- **The note gets a new identifier.** Notes may lock a note by making a new note, so the unlocked note vanishes and a locked one with the same title appears in the same folder, in the same read. The connector takes the vanished row to be the note that was locked, clears its body, tags and `references` connections and archives it, as for any note gone from Notes. This needs one vanished row and one new locked note with that title and folder. When it can't tell which note was locked, because two new locked notes or two vanished notes share the title, it archives the vanished rows as usual and leaves their text.
+
+These clear the text of the row as it stands now. Marfa still keeps each earlier version of an item, so the unlocked text stays in the history of the row, and the files of a locked note stay archived. The connector can't purge a row yet, because a connector key holds no permission to purge and the kit has no call for it.
+
+## What happens when something is missing
+
+- **A note, folder or file gone from Notes** is archived, with its files, and comes back active when Notes serves it again. Deleting a note in Notes moves it to Recently Deleted, which the bridge doesn't serve, so it is archived too.
+- **A change Marfa sent whose answer was lost** is sent again at the next run with the same request, so the bridge makes it once.
+- **An edit sent as several writes that stopped part way**, such as text added at both the start and the end, sends only what is left at the next run of the same connector process, and the note isn't read from Notes until the edit finishes or is declined. When the rest is declined, the message says which part already reached Notes, and the conflicted copy holds the whole edit.
+- **Notes can't read a note's text.** Marfa keeps the body it last held, including that of a note that was archived and comes back, and one condition, `body-unreadable`, says how many notes this holds for. A body is never blanked.
+- **Notes can't list a note's attachments.** Its files stay as they are, under one condition, `attachments-unreadable`.
+- **A bridge that is unavailable is not an empty library.** The run fails and nothing is archived.
+- **Large batches.** A run that would archive every note, folder or file, or more than 20 and more than a quarter of them, holds the batch until you set `apple_notes_confirm_archives` to the value its condition names.
+- **Another Apple Account.** When an account the connector read from is gone or inactive, it reads nothing and stops with exit code `4` until you set `apple_notes_confirm_accounts` to the value its message names.
+- **A busy Notes store.** While the bridge hashes attachments it answers that it is busy. The run waits and tries again, up to five times, then fails.
+
+## Known limits
+
+- **Only some changes reach Notes.** See [What Marfa changes in Notes](#what-marfa-changes-in-notes). Folders and attachments are read only.
+- **A change made in both places.** When a note changes in Notes while a change made in Marfa waits, the later change wins. When Notes' change is the later one, Marfa's change isn't sent: the row takes Notes' text, your change is kept as a conflicted copy, and a condition, `conflict-lost`, names the copy.
+- **The connector starts again in the middle of an edit sent as several writes.** It no longer knows which part reached Notes, so the text Notes holds is the later change and the rest of the edit isn't sent. The whole edit is kept as a conflicted copy, and a condition, `conflict-lost`, names it.
+- **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them.
+- **The connector starts again after it adds a tag.** It no longer knows which tag line in the note's text is its own. Where the row doesn't show that line, as on a note made in Marfa with tags, your next change to the text isn't sent: it's kept as a conflicted copy, and the row takes Notes' text. Changes after that are sent as usual.
+- **Attachments** are fetched on the first run in full and again only when a file's bytes change. A large library takes longer at the first run.
+
+## Add it
+
+1. On the Mac, start the Apple bridge, and give it Full Disk Access.
+2. Install the plugin: `marfa plugins install apple-notes`.
+3. Assign it to the Mac's connector host: `marfa plugins assign apple-notes --host <host>`.
+4. Approve the plugin and store its key in one step: `apple-bridge approve apple-notes | marfa plugins secret apple-notes apple_bridge_key`.
+
+## Settings
+
+| Setting                        | Default | What it does                                                                    |
+| ------------------------------ | ------- | ------------------------------------------------------------------------------- |
+| `apple_bridge_key`             | None    | The plugin's key from `apple-bridge approve apple-notes`. Required, and secret. |
+| `apple_bridge_port`            | `47219` | The port the bridge listens on.                                                 |
+| `apple_notes_confirm_accounts` | None    | Confirms one change of Apple accounts, for one run.                             |
+| `apple_notes_confirm_archives` | None    | Confirms one large batch of archives, for one run.                              |
+| `apple_notes_confirm_deletes`  | None    | Confirms one large batch of notes put in Recently Deleted, for one run.         |
+| `apple_notes_read_only`        | `false` | When `true`, Marfa changes nothing in Notes.                                    |
+
+## Read more
+
+- The bridge's protocol: [withmarfa/apple-bridge](https://github.com/withmarfa/apple-bridge), `docs/protocol.md`.
+- A check against the real bridge: [`live/README.md`](./live/README.md).
+- Every setting, with its default: [`plugin/plugin.json`](./plugin/plugin.json).

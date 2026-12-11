@@ -1,0 +1,50 @@
+{
+  "accounts": [
+    {
+      "active": true,
+      "id": "0F8E4B2A-6C1D-4E7A-9B30-5A1C2D3E4F50",
+      "kind": "icloud",
+      "name": "iCloud",
+      "type": 1
+    }
+  ],
+  "attachments": [
+    {
+      "id": "3C1D8A47-52E6-4F0B-A9D1-7B6E5C4D3A21",
+      "mimeType": "image/jpeg",
+      "name": "IMG_0001.jpeg",
+      "note": "9B20D4F1-3A6C-4E85-B7D2-1C0E9F8A7B65",
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "size": 48213
+    }
+  ],
+  "folders": [
+    {
+      "account": "0F8E4B2A-6C1D-4E7A-9B30-5A1C2D3E4F50",
+      "id": "5E7A1C93-8D24-4B6F-A0E1-2F3D4C5B6A70",
+      "name": "Recipes",
+      "parent": null,
+      "shared": false
+    }
+  ],
+  "next": null,
+  "notes": [
+    {
+      "account": "0F8E4B2A-6C1D-4E7A-9B30-5A1C2D3E4F50",
+      "body": "Preheat the oven.\n\n- [x] Apples",
+      "created": "2026-05-01T09:30:00.000Z",
+      "etag": "c0ffee",
+      "folder": "5E7A1C93-8D24-4B6F-A0E1-2F3D4C5B6A70",
+      "id": "9B20D4F1-3A6C-4E85-B7D2-1C0E9F8A7B65",
+      "links": [],
+      "locked": false,
+      "modified": "2026-11-20T18:02:11.000Z",
+      "pinned": false,
+      "shared": false,
+      "tags": ["baking"],
+      "title": "Apple pie",
+      "unreadable": []
+    }
+  ],
+  "revision": "r1"
+}

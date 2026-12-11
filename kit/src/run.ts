@@ -3349,6 +3349,45 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.delete(id);
     await saveOutbound();
   };
+  // A change to the tags alone sends no field, so a field its answer holds
+  // other than as agreed is one the vendor changed as it took the tags. Only
+  // those move: an agreed field can read back in a form Marfa keeps another
+  // way, such as a priority the vendor holds more coarsely.
+  const tagAnswer = async (item: Item, answer: Entry): Promise<void> => {
+    const agreement = store.get(item.id);
+    if (agreement === undefined || item.state === "trashed") return;
+    const { spec, rows } = lane(item.type);
+    const kind = forRow(spec, item, answer);
+    const status = kind.fieldMap?.statusField() ?? kind.statusField;
+    const said = cleaned(answer.properties);
+    const vendor = { ...agreement.vendor };
+    const moved: Record<string, unknown> = {};
+    for (const field of kind.fields) {
+      if (
+        field === kind.link ||
+        field === status ||
+        !Object.hasOwn(answer.properties, field)
+      )
+        continue;
+      const value = sideOf([field], said)[field];
+      if (value === (agreement.vendor[field] ?? undefined)) continue;
+      moved[field] = answer.properties[field];
+      if (value === undefined) Reflect.deleteProperty(vendor, field);
+      else vendor[field] = value;
+    }
+    if (Object.keys(moved).length === 0) return;
+    store.set(item.id, {
+      ...agreement,
+      vendor,
+      ...(answer.changed_at !== undefined && { changedAt: answer.changed_at }),
+    });
+    await rows.adoptAnswer(
+      item.id,
+      { ...answer, properties: moved },
+      new Set(),
+      item,
+    );
+  };
   const refusalStands = (change: Change): boolean => {
     const held = refusedOutbound.get(change.item.id);
     if (held === undefined) return false;
@@ -4339,6 +4378,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           const answer = await invoke(change, "change", () =>
             callChange(change),
           );
+          if (answer !== undefined) await tagAnswer(change.item, answer);
           await finishOutbound(change.item.id);
           return { taken: true, answer: answer ?? undefined };
         } catch (error) {

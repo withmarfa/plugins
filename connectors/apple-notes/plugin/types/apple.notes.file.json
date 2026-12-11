@@ -1,0 +1,18 @@
+{
+  "id": "apple.notes.file",
+  "label": "Apple Notes File",
+  "description": "A file attached to a note in Apple Notes on a Mac, such as an image, a scan, a drawing or a recording, read through the Apple bridge and attached to its note.",
+  "parent": "core.file",
+  "link_field": "attachment_id",
+  "fields": {
+    "attachment_id": {
+      "type": "string",
+      "description": "Notes' own identifier for the attachment, an uppercase UUID."
+    },
+    "note_id": {
+      "type": "string",
+      "description": "Notes' identifier for the note the file is attached to."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}
