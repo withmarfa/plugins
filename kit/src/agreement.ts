@@ -70,6 +70,9 @@ export interface Agreement {
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
+  // A change nothing of which was agreed, which the vendor declined: it is
+  // kept waiting, so its condition stands, and not sent again until it differs.
+  declined?: { change: string; reason?: string };
   // An agreement without one holds only projected marks and is not a status
   // baseline.
   paired?: PairedStatus;

@@ -838,9 +838,10 @@ export interface Connector<
    * - `Declined` where the vendor is not to take it at all (an edit to
    *   another person's work): changed fields and connections are put back (each
    *   connection type in one write where Marfa allows), except a create's or one
-   *   carrying `made`, where nothing was agreed; state stays, nothing is retried
-   *   until the row changes, and the message is a condition. A type whose put-back Marfa refused, held or did not finish
-   *   is worked out afresh next run. `new Declined(message, { keepCopy: true })`
+   *   carrying `made`, where nothing was agreed and the condition stands each
+   *   run; state stays, nothing is retried until the row changes, and the
+   *   message is a condition. A type whose put-back Marfa refused, held or did
+   *   not finish is worked out afresh next run. `new Declined(message, { keepCopy: true })`
    *   first keeps the person's version of the row as a conflicted copy, which
    *   Marfa writes beside the row and the kit never creates at the vendor where
    *   the kind sets `conflictedCopy.create` to `false`; only once the copy

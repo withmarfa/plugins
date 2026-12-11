@@ -493,6 +493,7 @@ export function observe(
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
   if (!carriable(next.waiting)) {
     Reflect.deleteProperty(next, "refused");
+    Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "made");
     Reflect.deleteProperty(next, "copying");
   }
@@ -1896,6 +1897,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     const refused = agreement.refused;
     if (refused?.change !== sending(change)) return false;
     refusedOf(id, change.kind, refused.reason);
+    return true;
+  };
+  const declinedBefore = (
+    id: string,
+    agreement: Agreement,
+    change: Change,
+  ): boolean => {
+    const declined = agreement.declined;
+    if (declined?.change !== sending(change)) return false;
+    raised.set(
+      `declined:${id}`,
+      declined.reason ??
+        `the change to ${id} was declined, so it waits until the row changes in Marfa: its reason was too long to keep`,
+    );
     return true;
   };
   const purgeRefusedOf = (id: string, reason: string | undefined): void => {
@@ -3651,6 +3666,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const now = withoutWaiting(store.get(id) ?? agreement);
       if (!carriable(waiting)) {
         Reflect.deleteProperty(now, "refused");
+        Reflect.deleteProperty(now, "declined");
         Reflect.deleteProperty(now, "made");
       }
       store.set(id, {
@@ -3798,22 +3814,29 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
-    for (const key of [
-      ...back,
-      ...(unagreed ? changed : []),
-      ...(change.kind === "created" ? [connectionsKey] : []),
-      stateKey,
-      createKey,
-    ]) {
+    for (const key of [...back, stateKey, createKey]) {
       Reflect.deleteProperty(waiting, key);
     }
+    // An unagreed change stays waiting under a mark of it, so its condition
+    // stands each run and it is sent again only once it differs.
+    if (unagreed)
+      for (const field of changed) waiting[field] ??= item.updated_at;
     const next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
     };
     Reflect.deleteProperty(next, "attempted");
+    Reflect.deleteProperty(next, "declined");
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
-    store.set(item.id, next);
+    const marked = unagreed
+      ? withRefusal(
+          next,
+          sending(change),
+          logger.redact(error.message),
+          "declined",
+        )
+      : undefined;
+    store.set(item.id, marked ?? next);
   };
   interface Planned {
     readonly kind: Spec;
@@ -4396,6 +4419,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
       const next = withoutWaiting(agreement);
       Reflect.deleteProperty(next, "refused");
+      Reflect.deleteProperty(next, "declined");
       Reflect.deleteProperty(next, "made");
       if (Object.keys(left).length > 0) next.waiting = left;
       store.set(current.id, settledConnections(next, moved));
@@ -4417,6 +4441,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     if (!(await releaseRefused(change))) return;
     if (refusedBefore(current.id, agreement, change)) return;
+    if (declinedBefore(current.id, agreement, change)) return;
     // A trash preflight did not see waits for the next run's.
     if (
       changeKind === "trashed" &&

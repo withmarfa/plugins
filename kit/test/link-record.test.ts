@@ -141,6 +141,9 @@ describe("a create that linked the row and then lost its answer", () => {
     // Not asked again until the row changes.
     expect(await quietRun(held)).toBe(0);
     expect(held.changes).toEqual([]);
+    expect(harness.problems()[`declined:${row.id}`]).toBe(
+      `${row.id} is not the vendor's to take`,
+    );
     expect(harness.server.byId(row.id).properties["link"]).toBe(
       "https://example.com/added",
     );

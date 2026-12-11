@@ -345,11 +345,15 @@ describe("a declined edit kept as a conflicted copy", () => {
     expect(harness.problems()[`declined:${row.id}`]).toBe(
       `${row.id} is not the vendor's to take`,
     );
-    expect(harness.agreement(row.id)?.["waiting"]).toBeUndefined();
 
-    held.changes.length = 0;
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes).toEqual([]);
+    for (let run = 0; run < 2; run += 1) {
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()[`declined:${row.id}`]).toBe(
+        `${row.id} is not the vendor's to take`,
+      );
+    }
     expect(harness.server.byId(row.id).properties["note"]).toBe("Later");
 
     // The next edit is asked about again.

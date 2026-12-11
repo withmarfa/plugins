@@ -1145,6 +1145,8 @@ export class Rows {
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&
         carriable(agreement.waiting) && { refused: was.refused }),
+      ...(was?.declined !== undefined &&
+        carriable(agreement.waiting) && { declined: was.declined }),
       ...(was?.made !== undefined &&
         carriable(agreement.waiting) && { made: was.made }),
       ...(was?.copying !== undefined &&

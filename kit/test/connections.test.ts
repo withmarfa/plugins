@@ -1163,6 +1163,9 @@ describe("connections a declined change did not carry", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes).toEqual([]);
     expect(harness.server.targetsOf(made.id, "test.in-list")).toEqual([two.id]);
+    expect(harness.problems()[`declined:${made.id}`]).toBe(
+      `${made.id} is not the vendor's to take`,
+    );
   });
 
   it("are left as a person drew them while the vendor was asked, or to a target not yet at the vendor, and wait to be carried", async () => {
