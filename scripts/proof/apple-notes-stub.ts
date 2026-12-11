@@ -116,8 +116,11 @@ function characters(text: string): number {
   return Array.from(graphemes.segment(text)).length;
 }
 
+const literal = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
 const tagLine = (tag: string): RegExp =>
-  new RegExp(`(^|\\s)#${tag}(?=\\s|$)`, "iu");
+  new RegExp(`(^|\\s)#${literal(tag)}(?=\\s|$)`, "iu");
 
 const invalid = (): Refusal =>
   new Refusal(422, {
@@ -203,7 +206,10 @@ export class AppleNotesStub {
           request.headers.authorization ?? "",
           Buffer.concat(chunks),
         );
-        response.writeHead(answer.status, answer.headers);
+        response.writeHead(answer.status, {
+          ...answer.headers,
+          "X-Content-Type-Options": "nosniff",
+        });
         response.end(answer.body);
       });
     });
@@ -485,7 +491,7 @@ export class AppleNotesStub {
 
   private signed(
     status: number,
-    type: string,
+    type: "application/json" | "application/octet-stream",
     body: Buffer,
     nonce: string,
   ): Answer {
