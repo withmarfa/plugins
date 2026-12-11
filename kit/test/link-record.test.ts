@@ -116,6 +116,36 @@ describe("a create that linked the row and then lost its answer", () => {
     expect(update?.made).toEqual(expect.any(String));
   });
 
+  it("puts nothing back where the vendor declines the first edit after it, since only the link was agreed", async () => {
+    const { held, row, atWrite } = await unanswered();
+    died(row, atWrite());
+    harness.server.edit(row.id, {
+      note: "edited",
+      link: "https://example.com/added",
+    });
+    held.declined = new Set([row.id]);
+    held.keepCopy = true;
+    expect(await quietRun(held)).toBe(0);
+
+    const [update] = carried(held, "updated");
+    expect(update?.made).toEqual(expect.any(String));
+    const after = harness.server.byId(row.id).properties;
+    expect(after["link"]).toBe("https://example.com/added");
+    expect(after["note"]).toBe("edited");
+    expect(after["title"]).toBe("Theirs");
+    expect(harness.server.copiesAsked.size).toBe(0);
+    expect(harness.problems()[`declined:${row.id}`]).toBe(
+      `${row.id} is not the vendor's to take`,
+    );
+
+    // Not asked again until the row changes.
+    expect(await quietRun(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.byId(row.id).properties["link"]).toBe(
+      "https://example.com/added",
+    );
+  });
+
   it("is settled once, however often the run is tried again", async () => {
     const { held, row, atWrite } = await unanswered();
     died(row, atWrite());

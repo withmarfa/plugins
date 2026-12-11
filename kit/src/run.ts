@@ -3769,11 +3769,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
     const keeping: CopyKept | undefined = error.keepCopy ? {} : undefined;
-    // A create was never agreed, so none of its fields has a value to go back to.
+    // Neither a create nor the first change after one whose answer was lost
+    // was ever agreed, so none of its fields has a value to go back to.
+    const unagreed = change.kind === "created" || change.made !== undefined;
     const back =
-      changed.length === 0 ||
-      item.state === "trashed" ||
-      change.kind === "created"
+      changed.length === 0 || item.state === "trashed" || unagreed
         ? []
         : await rows.putBack(item.id, changed, false, keeping);
     if (keeping?.refused !== undefined) {
@@ -3798,7 +3798,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
     const waiting = { ...agreement.waiting };
-    for (const key of [...back, stateKey, createKey]) {
+    for (const key of [
+      ...back,
+      ...(unagreed ? changed : []),
+      ...(change.kind === "created" ? [connectionsKey] : []),
+      stateKey,
+      createKey,
+    ]) {
       Reflect.deleteProperty(waiting, key);
     }
     const next: Agreement = {
@@ -4172,7 +4178,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     raised.set(
       `conflicted-copy:${item.id}`,
       kind.copies?.condition?.(item) ??
-        `${item.id} is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
+        `${item.id} ${tagged ? `is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide` : "was kept as a conflicted copy"}, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
     );
     return true;
   };

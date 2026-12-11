@@ -326,6 +326,38 @@ describe("a declined edit kept as a conflicted copy", () => {
     );
   });
 
+  it("does not ask the vendor again about a declined create until the row changes", async () => {
+    const held = vendor([]);
+    await harness.twoWay(held);
+    const row = harness.server.insert("mine", { title: "Mine" }, "test.entry");
+    held.declined = new Set([row.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([row.id]);
+
+    // An edit after the decline is asked about once, the create's fields
+    // with it, and the vendor declines it again.
+    harness.server.edit(row.id, { note: "Later" });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    const [create] = held.changes;
+    expect(create?.kind).toBe("created");
+    expect(create?.changed).toEqual(new Set(["title", "note"]));
+    expect(harness.problems()[`declined:${row.id}`]).toBe(
+      `${row.id} is not the vendor's to take`,
+    );
+    expect(harness.agreement(row.id)?.["waiting"]).toBeUndefined();
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.byId(row.id).properties["note"]).toBe("Later");
+
+    // The next edit is asked about again.
+    harness.server.edit(row.id, { note: "Later still" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([row.id]);
+  });
+
   it("gives a copy kept of a connected row the original's connections, and carries none of them", async () => {
     harness.server.grants = {
       type_permissions: { "test.entry": "write" },
@@ -550,6 +582,15 @@ describe("a kind that never creates a conflicted copy at the vendor", () => {
     const text = copyConditions()[0]?.[1] ?? "";
     expect(text).toContain(`${copy.id} is tagged conflicted-copy`);
     expect(text).not.toContain("remove the tag");
+
+    harness.server.tags.set(copy.id, []);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copyConditions()).toEqual([
+      [
+        `conflicted-copy:${copy.id}`,
+        `${copy.id} was kept as a conflicted copy, so it is not created at the vendor: keep what you want from it in the original and put it in the bin`,
+      ],
+    ]);
   });
 
   it("gives a kind that only words the condition the way out it has today", async () => {
