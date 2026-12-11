@@ -409,7 +409,8 @@ export interface Change {
    * with the vendor's object to see whether the vendor moved since.
    *
    * A field is left out where Marfa's version history no longer holds the
-   * value. Absent for a create and where `made` is set.
+   * value. Absent for a create, where `made` is set, and where `changed` is
+   * empty.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
   /**

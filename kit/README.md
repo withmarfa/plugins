@@ -353,7 +353,7 @@ A connector that can carry only some edits, such as an append or a rename but no
 - **It survives a restart.** The kit finds each value in the row's version history in Marfa by the mark the row's agreement keeps, so a connector keeps no base in memory.
 - **A declined change never becomes the base.** The agreement moves only when a change is carried, or when the vendor's value is written to the row. After a decline that put back the vendor's current value (`conflict-kept`), the base is that value.
 - **A field can be missing.** Marfa thins old versions, so a field whose agreed value its history no longer holds is left out. Treat a missing field as having no known base, never as empty.
-- **When it is absent.** A create and a change with `made` carry none, since nothing was agreed, and so does a trash or purge.
+- **When it is absent.** A create and a change with `made` carry none, since nothing was agreed, and so does a trash, a purge or any change whose `changed` is empty.
 
 #### Keeping an edit the vendor's later change replaces
 
