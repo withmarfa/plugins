@@ -22,16 +22,17 @@ afterEach(async () => {
 });
 
 describe("a shared list", () => {
-  it("is read with its reminders marked not editable, and every change to it is declined before the bridge is asked", async () => {
+  it("is read with its reminders marked read only, and every change to it is declined before the bridge is asked", async () => {
     const shared = w.bridge.list("Family", { shared: true });
     const one = w.bridge.reminder("Milk", shared);
     const mine = w.bridge.reminder("Mine", w.inbox);
     await ok(w);
     const list = listRow(w, shared.id);
     const row = reminderRow(w, one.id);
-    expect(list.properties).toMatchObject({ shared: true, editable: false });
-    expect(row.properties).toMatchObject({ editable: false });
-    expect(String(row.properties["uneditable_reason"])).toContain("shared");
+    expect(list.properties).toMatchObject({ shared: true });
+    expect(list.read_only_reason).toContain("shared");
+    expect(row.read_only_reason).toContain("shared");
+    expect(row.properties).not.toHaveProperty("editable");
 
     // An edit, a tag, a create in it, a move into it and a move out of it.
     w.marfa.edit(row.id, { title: "Oat milk" });

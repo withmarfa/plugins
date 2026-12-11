@@ -31,6 +31,30 @@ const firstDue = {
 };
 
 describe("a repeating reminder", () => {
+  it("states a repeat in the reminder's zone, a floating one in the Mac's", async () => {
+    const zoned = w.bridge.reminder("Standup", w.inbox, {
+      repeat: [{ frequency: 2, interval: 1 }],
+      due: { date: "2031-01-31", time: "09:00", timeZone: "America/New_York" },
+    });
+    const floating = w.bridge.reminder("Stretch", w.inbox, {
+      repeat: [{ frequency: 1, interval: 1 }],
+      due: { date: "2031-03-29", time: "23:30", timeZone: null },
+    });
+    await ok(w);
+    // A monthly rule on the 31st stays in words: RFC 5545 skips the months without one.
+    expect(reminderRow(w, zoned.id).properties).toMatchObject({
+      repeats: "Every month",
+      timezone: "America/New_York",
+    });
+    expect(reminderRow(w, zoned.id).properties["recurrence"]).toBeUndefined();
+    // London's clocks change that night, so 23:30 is 22:30 in UTC from the next week.
+    expect(reminderRow(w, floating.id).properties).toMatchObject({
+      due_at: "2031-03-29T23:30:00.000Z",
+      timezone: "Europe/London",
+      recurrence: ["RRULE:FREQ=WEEKLY"],
+    });
+  });
+
   it("completed in Marfa uses up one occurrence, and the row comes back open on its next date, the copy arriving completed", async () => {
     const series = w.bridge.reminder("Water the plants", w.inbox, {
       repeat: daily,
@@ -42,10 +66,11 @@ describe("a repeating reminder", () => {
     });
     await ok(w);
     const row = reminderRow(w, series.id);
-    // A task's rule advances in UTC, so a time in London's zone, which moves
-    // with summer time, can't be stated as one.
-    expect(row.properties["repeats"]).toBe("Every day");
-    expect(row.properties["recurrence"]).toBeUndefined();
+    expect(row.properties).toMatchObject({
+      repeats: "Every day",
+      recurrence: ["RRULE:FREQ=DAILY"],
+      timezone: "Europe/London",
+    });
     expect(reminderRow(w, allDay.id).properties).toMatchObject({
       repeats: "Every 2 weeks",
       recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2"],
@@ -362,7 +387,7 @@ describe("the holds", () => {
 });
 
 describe("the owner's own tasks", () => {
-  it("makes an owner's core.task in the default list, and declines one in a shared list with no editable on the row", async () => {
+  it("makes an owner's core.task in the default list, and declines one in a shared list with no mark on the row", async () => {
     const shared = w.bridge.list("Family", { shared: true });
     await ok(w);
     w.marfa.mapping = {

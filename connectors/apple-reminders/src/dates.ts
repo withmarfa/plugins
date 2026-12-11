@@ -93,19 +93,19 @@ export function instantOf(
 export interface DueFields {
   readonly due_at: string | null;
   readonly precision: "day" | "time" | null;
-  readonly due_timezone: string | null;
+  readonly timezone: string | null;
 }
 
+// A task has no floating time in Marfa, so one is stated in the Mac's zone.
 export function fieldsOfDue(due: Due | null, macZone: string): DueFields {
-  if (due === null)
-    return { due_at: null, precision: null, due_timezone: null };
+  if (due === null) return { due_at: null, precision: null, timezone: null };
   if (due.time === null)
-    return { due_at: due.date, precision: "day", due_timezone: null };
+    return { due_at: due.date, precision: "day", timezone: null };
   const zone = due.timeZone ?? macZone;
   return {
     due_at: new Date(instantOf(due.date, due.time, zone)).toISOString(),
     precision: "time",
-    due_timezone: due.timeZone,
+    timezone: zone,
   };
 }
 
@@ -120,7 +120,7 @@ function checkedDate(date: string): string {
   return date;
 }
 
-// The date to send for a task's `due_at`, `precision` and `due_timezone`. A
+// The date to send for a task's `due_at`, `precision` and `timezone`. A
 // calendar date, or any `precision` coarser than a time, is all-day. A time
 // with no zone keeps the form `served` has (floating stays floating, a zone
 // stays), and is in the Mac's zone for a reminder with none.

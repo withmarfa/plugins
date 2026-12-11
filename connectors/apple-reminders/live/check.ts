@@ -342,17 +342,17 @@ async function check(
         const shared = held.lists
           .filter((one) => one["shared"] === true)
           .map((one) => one["id"]);
-        const notEditable = [...reminders.values()].filter(
-          (one) => one.properties["editable"] === false,
+        const readOnly = [...reminders.values()].filter(
+          (one) => one.read_only_reason !== null,
         ).length;
         const sharedReminders = held.reminders.filter((one) =>
           shared.includes(one["list"]),
         ).length;
-        if (notEditable < sharedReminders)
+        if (readOnly < sharedReminders)
           throw new Error(
-            `${String(sharedReminders)} reminders are in shared lists and ${String(notEditable)} rows are marked not editable`,
+            `${String(sharedReminders)} reminders are in shared lists and ${String(readOnly)} rows are marked read only`,
           );
-        return `${String(reminders.size)} reminders and ${String(lists.size)} lists, ${String(notEditable)} not editable (${report})`;
+        return `${String(reminders.size)} reminders and ${String(lists.size)} lists, ${String(readOnly)} read only (${report})`;
       },
     );
 
@@ -388,7 +388,7 @@ async function check(
           status: "not_started",
           due_at: "2031-03-14T09:30:00.000Z",
           precision: "time",
-          due_timezone: "Europe/London",
+          timezone: "Europe/London",
           url: "https://example.com/marfa-live",
         }));
         await proof.setTags(marfa, parent.id, ["marfalive", "favorite"]);

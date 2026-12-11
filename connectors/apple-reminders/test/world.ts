@@ -24,7 +24,7 @@ export function coreTypes(marfa: ScriptedServer): void {
   marfa.types.set("core.task", {
     id: "core.task",
     fields: {
-      ...strings("title", "description", "body", "place", "notes"),
+      ...strings("title", "description", "body", "place", "notes", "timezone"),
       due_at: { type: "datetime" },
       starts_at: { type: "datetime" },
       completed_at: { type: "datetime" },

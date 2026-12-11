@@ -34,7 +34,7 @@ describe("each field both ways", () => {
       url: "https://example.com/trip",
       due_at: "2031-05-01T08:15:00.000Z",
       precision: "time",
-      due_timezone: "Europe/Paris",
+      timezone: "Europe/Paris",
     });
     await ok(w);
     const held = w.bridge.reminders.get(one.id);
@@ -52,7 +52,7 @@ describe("each field both ways", () => {
     expect(reminderRow(w, one.id).properties).toMatchObject({
       title: "Plan the trip",
       due_at: "2031-05-01T08:15:00.000Z",
-      due_timezone: "Europe/Paris",
+      timezone: "Europe/Paris",
       priority: "medium",
     });
   });
@@ -99,7 +99,7 @@ describe("each field both ways", () => {
     });
   });
 
-  it("keeps a floating time floating, and makes a new time zoned in the Mac's zone", async () => {
+  it("states a floating time in the Mac's zone, keeps it floating, and makes a new time zoned in the Mac's zone", async () => {
     const floating = w.bridge.reminder("Float", w.inbox, {
       due: { date: "2031-01-10", time: "07:00", timeZone: null },
     });
@@ -108,8 +108,8 @@ describe("each field both ways", () => {
     expect(row.properties).toMatchObject({
       due_at: "2031-01-10T07:00:00.000Z",
       precision: "time",
+      timezone: "Europe/London",
     });
-    expect(row.properties["due_timezone"]).toBeUndefined();
     w.marfa.edit(row.id, { due_at: "2031-01-10T09:00:00.000Z" });
     const made = person(w, reminderType, {
       title: "Zoned",
@@ -129,6 +129,42 @@ describe("each field both ways", () => {
       date: "2031-01-11",
       time: "12:00",
       timeZone: "Europe/London",
+    });
+  });
+
+  it("states a floating time again in the Mac's new zone, and sends nothing back", async () => {
+    const floating = w.bridge.reminder("Float", w.inbox, {
+      due: { date: "2031-01-10", time: "07:00", timeZone: null },
+    });
+    await ok(w);
+    const sent = writes(w).length;
+    w.bridge.timeZone = "America/New_York";
+    await ok(w);
+    expect(reminderRow(w, floating.id).properties).toMatchObject({
+      due_at: "2031-01-10T12:00:00.000Z",
+      timezone: "America/New_York",
+    });
+    expect(writes(w)).toHaveLength(sent);
+    expect(w.bridge.reminders.get(floating.id)?.due).toEqual({
+      date: "2031-01-10",
+      time: "07:00",
+      timeZone: null,
+    });
+  });
+
+  it("zones a floating time where its timezone is changed in Marfa", async () => {
+    const floating = w.bridge.reminder("Float", w.inbox, {
+      due: { date: "2031-01-10", time: "07:00", timeZone: null },
+    });
+    await ok(w);
+    w.marfa.edit(reminderRow(w, floating.id).id, {
+      timezone: "Asia/Tokyo",
+    });
+    await ok(w);
+    expect(w.bridge.reminders.get(floating.id)?.due).toEqual({
+      date: "2031-01-10",
+      time: "16:00",
+      timeZone: "Asia/Tokyo",
     });
   });
 
@@ -325,7 +361,7 @@ describe("a reminder made in Marfa", () => {
       section: "Soon",
       due_at: "2031-04-01T15:00:00.000Z",
       precision: "time",
-      due_timezone: "Asia/Tokyo",
+      timezone: "Asia/Tokyo",
     });
     w.marfa.drawEdge(row.id, listRow(w, errands.id).id, "in-collection");
     await ok(w);

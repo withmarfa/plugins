@@ -93,7 +93,7 @@ export async function proveAppleReminders(
       bridge.reminder(`Reminder ${String(at)}`, inbox);
 
     await check(
-      "apple-reminders: the first run reads every list and reminder, the shared list's marked not editable, with the three date forms, tags, the flag, the list and the parent",
+      "apple-reminders: the first run reads every list and reminder, the shared list's marked read only, with the three date forms, tags, the flag, the list and the parent",
       async () => {
         await once();
         const rows = await reminders();
@@ -112,7 +112,7 @@ export async function proveAppleReminders(
         };
         expect(
           "the timed due",
-          [row.properties["due_at"], row.properties["due_timezone"]],
+          [row.properties["due_at"], row.properties["timezone"]],
           ["2031-03-14T09:30:00.000Z", "Europe/London"],
         );
         expect(
@@ -122,14 +122,14 @@ export async function proveAppleReminders(
         );
         expect(
           "the floating due",
-          [floating.properties["due_at"], floating.properties["due_timezone"]],
-          ["2031-03-15T18:00:00.000Z", undefined],
+          [floating.properties["due_at"], floating.properties["timezone"]],
+          ["2031-03-15T18:00:00.000Z", "Europe/London"],
         );
         expect("the section", row.properties["section"], "This week");
         expect(
-          "the shared reminder's editable",
-          shared.properties["editable"],
-          false,
+          "the shared reminder's mark",
+          shared.read_only_reason,
+          "The list is shared, and Marfa never changes a shared list.",
         );
         expect("the tags", await tagsOf(marfa, row.id), ["errand", "favorite"]);
         expect("the list", await targets(row, "in-collection"), [
@@ -138,7 +138,7 @@ export async function proveAppleReminders(
         expect("the subtask", await targets(row, "parent-of"), [sub.id]);
         expect("the reminders", rows.size, 25);
         if (problems.length > 0) throw new Error(problems.join("; "));
-        return `${String(rows.size)} reminders and ${String(listRows.size)} lists, the shared one's not editable`;
+        return `${String(rows.size)} reminders and ${String(listRows.size)} lists, the shared one's read only`;
       },
     );
 
