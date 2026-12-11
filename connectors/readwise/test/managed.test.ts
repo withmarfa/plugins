@@ -20,6 +20,7 @@ const row = (sourceId = "one:source:7"): Item => ({
   state: "active",
   version: 1,
   fingerprint: null,
+  read_only_reason: null,
   schema_version: 1,
   occurred_at: "2026-01-01T00:00:00Z",
   created_at: "2026-01-01T00:00:00Z",
@@ -28,7 +29,6 @@ const row = (sourceId = "one:source:7"): Item => ({
   trashed_at: null,
   restored_at: null,
   read_only: false,
-  read_only_reason: null,
   web_url: "http://localhost:8600/i/item",
   app_url: "marfa://instance/item",
   properties: {

@@ -567,12 +567,8 @@ async function replaceOccurrence(
       `${named(item)} is drawn to another calendar than its series; an occurrence sits on its series' calendar`,
     );
   }
-  if (parent.properties["editable"] === false) {
-    throw seriesRefused(
-      named(parent),
-      item,
-      textOf(parent, "uneditable_reason") ?? "Google does not let it",
-    );
+  if (typeof parent.read_only_reason === "string") {
+    throw seriesRefused(named(parent), item, parent.read_only_reason);
   }
   const calendar = await calendarIn(session, parts.calendarId, item);
   const found = await occurrenceFor(
@@ -964,11 +960,8 @@ async function update(
   const { item } = change;
   // The row's own word first, so an event Marfa may not change is never
   // asked about.
-  if (item.properties["editable"] === false) {
-    throw decline(
-      item,
-      textOf(item, "uneditable_reason") ?? "Google does not let it",
-    );
+  if (typeof item.read_only_reason === "string") {
+    throw decline(item, item.read_only_reason);
   }
   const session = await sessionFor(context, writing);
   let calendar = await calendarIn(session, parts.calendarId, item);
@@ -1256,11 +1249,8 @@ async function remove(
   parts: { calendarId: string; eventId: string },
   session: Session,
 ): Promise<void> {
-  if (item.properties["editable"] === false) {
-    throw decline(
-      item,
-      textOf(item, "uneditable_reason") ?? "Google does not let it",
-    );
+  if (typeof item.read_only_reason === "string") {
+    throw decline(item, item.read_only_reason);
   }
   await deleteEvent(item, parts, session);
 }
@@ -1357,11 +1347,8 @@ async function remade(
   const link = textOf(item, "google_id");
   const parts = link === undefined ? undefined : splitLink(link);
   if (parts === undefined) return false;
-  if (item.properties["editable"] === false) {
-    throw decline(
-      item,
-      textOf(item, "uneditable_reason") ?? "Google does not let it",
-    );
+  if (typeof item.read_only_reason === "string") {
+    throw decline(item, item.read_only_reason);
   }
   const session = await sessionFor(context, writing);
   const calendar = await calendarFor(session, parts.calendarId);
@@ -1635,7 +1622,7 @@ function deletedBy(
   if (held !== undefined) {
     return held.acknowledged ? undefined : makingOf(held.request);
   }
-  if (item.properties["editable"] === false) return undefined;
+  if (typeof item.read_only_reason === "string") return undefined;
   const link = textOf(item, "google_id");
   return link === undefined ? undefined : splitLink(link);
 }

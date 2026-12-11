@@ -24,6 +24,7 @@ import {
   send,
   defaultBase,
   timezoneOf,
+  zoneNamed,
   Unanswered,
   user,
   uuidFor,
@@ -91,12 +92,17 @@ type SentDue = Omit<Due, "date"> & { date?: string };
 
 export function argsOf(item: Item, timeZone: string): TaskArgs {
   const p = item.properties;
+  const due = dueFor(p["due_at"], p["precision"], timeZone);
+  const zone = zoneNamed(p["timezone"]);
   return {
     content: typeof p["title"] === "string" ? p["title"] : "",
     // An empty description clears Todoist's.
     description: typeof p["description"] === "string" ? p["description"] : "",
     priority: priorityFor(p["priority"]),
-    due: dueFor(p["due_at"], p["precision"], timeZone),
+    due:
+      due !== null && due.date.includes("T") && zone !== undefined
+        ? { ...due, timezone: zone }
+        : due,
     ...(typeof p["recurrence_text"] === "string" &&
       p["recurrence_text"] !== "" && { recurrence_text: p["recurrence_text"] }),
   };
@@ -645,8 +651,16 @@ async function sync(
 ): Promise<void> {
   const wanted = argsOf(item, timeZone);
   const changes = onlyChanged(differing(wanted, task, timeZone), changed);
+  const zone = changed.has("timezone") ? wanted.due?.timezone : undefined;
+  if (
+    zone !== undefined &&
+    changes.due === undefined &&
+    zone !== task.due?.timezone
+  ) {
+    changes.due = wanted.due;
+  }
   if (changes.due !== undefined && changes.due !== null) {
-    changes.due = moved(changes.due.date, task.due, timeZone);
+    changes.due = moved(changes.due.date, task.due, timeZone, zone);
   }
   // A recurring task always has a date: a row made holding a recurrence and
   // no date takes the one Todoist gives it, and one whose date alone a person
@@ -752,10 +766,17 @@ function unreached(taskId: string, answer: "forbidden" | "unknown"): string {
 // Todoist keeps the date sent, but a date alone ends a recurrence and moves
 // a time to the account's zone (seen live in October 2026): the recurrence
 // goes with it, and the time stays fixed in the task's zone or floating. A
-// floating time the clocks show twice is fixed in the account's zone instead.
-function moved(date: string, have: TodoistItem["due"], timeZone: string): Due {
+// floating time the clocks show twice is fixed in the account's zone instead,
+// and a time is fixed in a zone the row changed.
+function moved(
+  date: string,
+  have: TodoistItem["due"],
+  timeZone: string,
+  named: string | undefined,
+): Due {
   const timed = date.includes("T");
-  const held = typeof have?.timezone === "string" ? have.timezone : undefined;
+  const held =
+    named ?? (typeof have?.timezone === "string" ? have.timezone : undefined);
   const floating =
     timed && held === undefined && /T[^Z]*$/.test(have?.date ?? "")
       ? floatingTime(date, timeZone)

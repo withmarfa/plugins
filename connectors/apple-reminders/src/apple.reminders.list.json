@@ -32,11 +32,11 @@
     },
     "editable": {
       "type": "boolean",
-      "description": "Whether Marfa may change the list in Reminders: false for a shared or read-only list."
+      "description": "No longer written: the connector clears it. A list Marfa may not change is marked read only, with the reason."
     },
     "uneditable_reason": {
       "type": "string",
-      "description": "Why editable is false."
+      "description": "No longer written: the connector clears it. A list Marfa may not change is marked read only, with the reason."
     },
     "account_id": {
       "type": "string",

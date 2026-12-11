@@ -61,10 +61,23 @@ describe("a recurring due as RFC 5545 lines", () => {
     }
   });
 
-  it("moves a weekday to the day it falls on in UTC", () => {
+  it("states a repeat in the task's zone, whose clocks may change", () => {
+    // Monday 07:00 in Tokyo is Sunday in UTC.
     expect(
       rules("every monday at 7am", "2026-10-04T22:00:00.000Z", "Asia/Tokyo"),
-    ).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=SU"]);
+    ).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=MO"]);
+    expect(
+      rules("every weekday at 7am", "2026-10-04T22:00:00.000Z", "Asia/Tokyo"),
+    ).toEqual(["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"]);
+    expect(
+      rules("every 5th", "2026-10-04T22:00:00.000Z", "Asia/Tokyo"),
+    ).toEqual(["RRULE:FREQ=MONTHLY;BYMONTHDAY=5"]);
+    expect(
+      rules("every day at 3pm", "2026-10-05T14:00:00.000Z", "Europe/London"),
+    ).toEqual(["RRULE:FREQ=DAILY"]);
+    expect(
+      rules("every month", "2026-10-01T04:00:00.000Z", "America/New_York"),
+    ).toEqual(["RRULE:FREQ=MONTHLY"]);
   });
 
   it("states nothing it cannot state exactly", () => {
@@ -76,9 +89,12 @@ describe("a recurring due as RFC 5545 lines", () => {
     expect(rules("every flibbertigibbet", at)).toBeUndefined();
     expect(rules("jeden Tag", at, "UTC", { lang: "de" })).toBeUndefined();
     expect(rules("every 31st", "2026-10-31T14:00:00.000Z")).toBeUndefined();
-    // A zone whose offset changes in the year: the wall time would drift in UTC.
     expect(
-      rules("every day at 3pm", "2026-10-05T14:00:00.000Z", "Europe/London"),
+      recurrenceRules(
+        { date: at, string: "every day", lang: "en", is_recurring: true },
+        at,
+        undefined,
+      ),
     ).toBeUndefined();
     expect(
       rules("every day", at, "UTC", { is_recurring: false }),

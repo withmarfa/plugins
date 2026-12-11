@@ -63,6 +63,7 @@ function marfa(active: Iterable<string>, total?: number) {
       }
       return Promise.resolve();
     },
+    purge: () => Promise.resolve(),
   };
   return {
     rows,

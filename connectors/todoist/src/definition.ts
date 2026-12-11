@@ -40,6 +40,7 @@ export function connector() {
     title: "Todoist",
     mark: "simple-icons:todoist",
     maker: "WithMarfa",
+    marfa: "0.0.145",
     description:
       "Tasks from a Todoist account, read through the Sync API, and every todoist.task in Marfa carried back to it.",
     source,

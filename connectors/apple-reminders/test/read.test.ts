@@ -52,9 +52,10 @@ describe("the first run", () => {
       title: "Errands",
       sections: ["This week"],
       shared: false,
-      editable: true,
       account_name: "iCloud",
     });
+    expect(list.read_only_reason ?? null).toBeNull();
+    expect(list.properties).not.toHaveProperty("editable");
     const row = rowOf(w, `reminder:${parcel.id}`);
     expect(row.type).toBe(reminderType);
     expect(row.properties).toMatchObject({
@@ -64,13 +65,15 @@ describe("the first run", () => {
       status: "not_started",
       due_at: "2031-03-14T09:30:00.000Z",
       precision: "time",
-      due_timezone: "Europe/London",
+      timezone: "Europe/London",
       priority: "high",
       url: "https://example.com/parcel",
       section: "This week",
       list_id: errands.id,
-      editable: true,
     });
+    expect(row.read_only_reason ?? null).toBeNull();
+    expect(row.properties).not.toHaveProperty("editable");
+    expect(row.properties).not.toHaveProperty("due_timezone");
     expect([...(w.marfa.tags.get(row.id) ?? [])].sort()).toEqual([
       "errand",
       "favorite",
@@ -82,7 +85,7 @@ describe("the first run", () => {
       precision: "day",
       priority: "low",
     });
-    expect(sub.properties["due_timezone"]).toBeUndefined();
+    expect(sub.properties["timezone"]).toBeUndefined();
     // The subtask's edge is the shipped `parent-of`, drawn from the parent.
     expect(targets(row.id, "parent-of")).toEqual([sub.id]);
   });

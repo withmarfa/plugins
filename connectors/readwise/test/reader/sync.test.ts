@@ -366,6 +366,7 @@ function stored(id: string, extra: Record<string, unknown> = {}): Item {
     state: "active",
     version: 1,
     fingerprint: null,
+    read_only_reason: null,
     schema_version: 1,
     occurred_at: stamp,
     created_at: stamp,
@@ -374,7 +375,6 @@ function stored(id: string, extra: Record<string, unknown> = {}): Item {
     trashed_at: null,
     restored_at: null,
     read_only: false,
-    read_only_reason: null,
     web_url: "http://localhost:8600/i/item",
     app_url: "marfa://instance/item",
     properties: {

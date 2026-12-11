@@ -404,8 +404,10 @@ describe("a first read", () => {
     expect(active()).toEqual([`${me}/focus`]);
     expect(row(`${me}/focus`).properties).toMatchObject({
       event_kind: "focusTime",
-      editable: false,
     });
+    expect(row(`${me}/focus`).read_only_reason).toBe(
+      "Google reserves focusTime events",
+    );
     expect(
       server.rows
         .filter((one) => one.type === calendarType)
@@ -527,25 +529,22 @@ describe("a first read", () => {
       ical_uid: "mine@example.com",
       etag: '"1"',
       url: "https://calendar.example.test/mine",
-      editable: false,
-      uneditable_reason: "the event has guests other than the account",
     });
-    expect(row(`${me}/alone`).properties).toMatchObject({
-      editable: true,
-    });
-    expect(row(`${me}/alone`).properties["uneditable_reason"]).toBeUndefined();
-    expect(row(`${me}/theirs`).properties).toMatchObject({
-      editable: false,
-      uneditable_reason: "someone else organizes the event",
-    });
-    expect(row(`${me}/theirs-open`).properties).toMatchObject({
-      editable: false,
-      uneditable_reason: "someone else organizes the event",
-    });
-    expect(row(`${me}/locked`).properties).toMatchObject({
-      editable: false,
-      uneditable_reason: "the event is locked",
-    });
+    expect(row(`${me}/mine`).properties).not.toHaveProperty("editable");
+    expect(row(`${me}/mine`).properties).not.toHaveProperty(
+      "uneditable_reason",
+    );
+    expect(row(`${me}/mine`).read_only_reason).toBe(
+      "the event has guests other than the account",
+    );
+    expect(row(`${me}/alone`).read_only_reason ?? null).toBeNull();
+    expect(row(`${me}/theirs`).read_only_reason).toBe(
+      "someone else organizes the event",
+    );
+    expect(row(`${me}/theirs-open`).read_only_reason).toBe(
+      "someone else organizes the event",
+    );
+    expect(row(`${me}/locked`).read_only_reason).toBe("the event is locked");
   });
 
   it("writes each guest as an attendee: name and email where Google gives them, the reply mapped, a guest with neither left out", async () => {
@@ -1181,10 +1180,9 @@ describe("read only calendars", () => {
       }),
     ).toBe(0);
     expect(active()).toEqual([`${holidays}/bank`, `${me}/m`]);
-    expect(row(`${holidays}/bank`).properties).toMatchObject({
-      editable: false,
-      uneditable_reason: "the account can only read this calendar",
-    });
+    expect(row(`${holidays}/bank`).read_only_reason).toBe(
+      "the account can only read this calendar",
+    );
 
     expect(await once()).toBe(0);
     expect(active()).toEqual([`${me}/m`]);

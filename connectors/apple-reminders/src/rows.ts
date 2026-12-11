@@ -1,11 +1,18 @@
 import type { Entry, TypeDefinition } from "@withmarfa/connector";
-import { fieldsOfDue, instantOf, wallOf } from "./dates.js";
+import { fieldsOfDue } from "./dates.js";
 import type { Due, Library, List, Reminder, Repeat } from "./library.js";
 import reminderDefinition from "./apple.reminders.reminder.json" with { type: "json" };
 import listDefinition from "./apple.reminders.list.json" with { type: "json" };
 
 export const reminderType = reminderDefinition as TypeDefinition;
 export const listType = listDefinition as TypeDefinition;
+// A published plugin never narrows, so the types still declare these; `retired` clears them from existing rows.
+export const retiredReminderFields = [
+  "editable",
+  "uneditable_reason",
+  "due_timezone",
+];
+export const retiredListFields = ["editable", "uneditable_reason"];
 export const inCollection = "in-collection";
 export const childOf = "child-of";
 
@@ -44,18 +51,12 @@ export function priorityWordOf(word: unknown): Priority | null {
   return priorityOf(priorityNumber(word));
 }
 
-export function listEditability(list: List): {
-  editable: boolean;
-  reason: string | null;
-} {
+export function readOnlyReasonOf(list: List | undefined): string | undefined {
+  if (list === undefined) return "Reminders no longer lists its list.";
   if (list.shared)
-    return {
-      editable: false,
-      reason: "The list is shared, and Marfa never changes a shared list.",
-    };
-  if (list.readOnly === true)
-    return { editable: false, reason: "Reminders keeps the list read only." };
-  return { editable: true, reason: null };
+    return "The list is shared, and Marfa never changes a shared list.";
+  if (list.readOnly === true) return "Reminders keeps the list read only.";
+  return undefined;
 }
 
 export function readLists(library: Library): List[] {
@@ -100,26 +101,12 @@ export function repeatsOf(repeat: Repeat | null): string | null {
   return said.length === 0 ? null : said.join("; ");
 }
 
-// Whether the zone keeps one offset all year, so a rule that advances in UTC
-// keeps the wall time.
-function steady(at: number, timeZone: string): boolean {
-  const year = new Date(at).getUTCFullYear();
-  const offsets = new Set<number>();
-  for (let month = 0; month < 24; month += 1) {
-    const when = Date.UTC(year, month, 1);
-    const wall = wallOf(when, timeZone);
-    offsets.add(instantOf(wall.date, wall.time, "UTC") - when);
-  }
-  return offsets.size === 1;
-}
-
-// The rule as RFC 5545 lines, only where it can be stated exactly: a task's
-// rule starts at its `due_at` and advances in UTC, so a timed date needs a
-// zone with one offset all year.
+// The rule as RFC 5545 lines, only where it can be stated exactly. A task's
+// rule starts at its `due_at` and advances in its `timezone`, which
+// `fieldsOfDue` gives every timed date.
 export function recurrenceOf(
   repeat: Repeat | null,
   due: Due | null,
-  macZone: string,
 ): string[] | null {
   if (repeat === null || due === null || !repeat.decoded) return null;
   const [rule, more] = repeat.rules;
@@ -130,17 +117,9 @@ export function recurrenceOf(
   const interval = rule.interval ?? 1;
   if (unit === undefined || !Number.isInteger(interval) || interval < 1)
     return null;
-  let date = due.date;
-  if (due.time !== null) {
-    const zone = due.timeZone ?? macZone;
-    const at = instantOf(due.date, due.time, zone);
-    if (!steady(at, zone)) return null;
-    date = new Date(at).toISOString().slice(0, 10);
-    if (unit !== "day" && unit !== "week" && date !== due.date) return null;
-  }
-  const day = Number(date.slice(8, 10));
+  const day = Number(due.date.slice(8, 10));
   if (unit === "month" && day > 28) return null;
-  if (unit === "year" && date.slice(5) === "02-29") return null;
+  if (unit === "year" && due.date.slice(5) === "02-29") return null;
   const freq = {
     day: "DAILY",
     week: "WEEKLY",
@@ -154,10 +133,6 @@ export function recurrenceOf(
 
 export function reminderEntry(reminder: Reminder, library: Library): Entry {
   const list = library.lists.find((one) => one.id === reminder.list);
-  const editability =
-    list === undefined
-      ? { editable: false, reason: "Reminders no longer lists its list." }
-      : listEditability(list);
   const section =
     reminder.section === null
       ? undefined
@@ -185,10 +160,9 @@ export function reminderEntry(reminder: Reminder, library: Library): Entry {
       list_id: reminder.list,
       account_id: reminder.account,
       repeats: repeatsOf(reminder.repeat),
-      recurrence: recurrenceOf(reminder.repeat, reminder.due, library.timeZone),
-      editable: editability.editable,
-      uneditable_reason: editability.reason,
+      recurrence: recurrenceOf(reminder.repeat, reminder.due),
     },
+    readOnlyReason: readOnlyReasonOf(list),
     ...(reminder.creationDate !== null && {
       occurred_at: reminder.creationDate,
     }),
@@ -211,7 +185,6 @@ export function listEntry(list: List, library: Library): Entry {
     list.group === null
       ? undefined
       : library.lists.find((one) => one.id === list.group);
-  const editability = listEditability(list);
   return {
     source_id: listKey(list.id),
     properties: {
@@ -222,10 +195,9 @@ export function listEntry(list: List, library: Library): Entry {
       group: group?.name ?? null,
       group_id: list.group,
       shared: list.shared,
-      editable: editability.editable,
-      uneditable_reason: editability.reason,
       account_id: list.account,
       account_name: account?.name ?? null,
     },
+    readOnlyReason: readOnlyReasonOf(list),
   };
 }

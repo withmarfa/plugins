@@ -44,6 +44,7 @@ export interface Counts {
   created: number;
   updated: number;
   archived: number;
+  purged: number;
   unchanged: number;
   skipped: number;
   conflicts: number;
@@ -53,9 +54,10 @@ function earlier(entry: Entry): string[] {
   return [entry.movedFrom ?? []].flat().filter((before) => before !== "");
 }
 
-type Counted = "created" | "archived" | "updated" | "unchanged";
+type Counted = "created" | "purged" | "archived" | "updated" | "unchanged";
 
 const STRENGTH: Readonly<Record<Counted, number>> = {
+  purged: 5,
   created: 4,
   archived: 3,
   updated: 2,
@@ -300,6 +302,18 @@ interface Batch {
   codes: Map<string, Refusal>;
 }
 
+// The mark an entry asks for: its reason, `null` for none, or `undefined` for a
+// reason Marfa would refuse, which leaves the mark as it stands.
+function markOf(entry: Entry): string | null | undefined {
+  const reason = entry.readOnlyReason;
+  if (reason === undefined) return null;
+  // Marfa trims as Rust's `trim` does, by Unicode White_Space, and counts
+  // Unicode scalar values, as `Array.from` does.
+  if (/^\p{White_Space}*$/u.test(reason) || Array.from(reason).length > 500)
+    return undefined;
+  return reason;
+}
+
 function batch(): Batch {
   return { tried: 0, refused: 0, journaled: 0, codes: new Map() };
 }
@@ -400,6 +414,23 @@ export interface Hooks {
   omitted?(): void;
   condition(key: string, message: string): void;
   fenced(): boolean;
+  withdrawn?: Withdrawn;
+}
+
+// The rows the kit puts in the bin to purge, kept across runs until the
+// watch passes the purge or the vendor sends the row again: one a person
+// restored since is theirs, and a two-way kind's watch carries no purge of one
+// back. A trash sent and not answered may not have taken, so it is kept apart
+// from one that did, with the row's `updated_at` before it.
+export interface Withdrawn {
+  of(id: string): "trashed" | { before: string } | undefined;
+  // Names in the state, before any trash, as many of `rows` as the run may
+  // still purge, and gives those back.
+  admit(rows: readonly Item[]): Promise<readonly Item[]>;
+  sending(row: Item): Promise<void>;
+  trashed(id: string): void;
+  unsent(id: string): void;
+  drop(id: string): void;
 }
 
 export class Rows {
@@ -408,6 +439,7 @@ export class Rows {
     created: 0,
     updated: 0,
     archived: 0,
+    purged: 0,
     unchanged: 0,
     skipped: 0,
     conflicts: 0,
@@ -631,6 +663,12 @@ export class Rows {
         );
         continue;
       }
+      if (markOf(entry) === undefined) {
+        this.hooks.condition(
+          `read-only-reason:${entry.source_id}`,
+          `the entry ${entry.source_id} gives a read-only reason that is blank or more than 500 characters, so the row's mark is left as it stands`,
+        );
+      }
       const value = this.linkOf(properties);
       if (this.kind.link !== undefined && value === undefined) {
         this.counts.skipped += 1;
@@ -691,12 +729,14 @@ export class Rows {
         continue;
       }
       const occurredAt = instant(entry.occurred_at);
+      const mark = markOf(entry);
       creates.push([
         entry,
         {
           source_id: entry.source_id,
           properties,
           ...(occurredAt !== undefined && { occurred_at: occurredAt }),
+          ...(typeof mark === "string" && { read_only_reason: mark }),
         },
       ]);
     }
@@ -788,6 +828,7 @@ export class Rows {
       return;
     }
     this.reached.add(found.id);
+    this.hooks.withdrawn?.drop(found.id);
     let agreement = this.store.get(found.id);
     const agreed = this.agreedFile(given, agreement);
     let entry = agreed.entry;
@@ -901,7 +942,13 @@ export class Rows {
         this.kind.link === undefined && row.source_id !== entry.source_id
           ? entry.source_id
           : undefined;
-      if (!merged.write && rekey === undefined) {
+      const wanted =
+        row.source === this.kind.source ? markOf(entry) : undefined;
+      const mark =
+        wanted !== undefined && wanted !== (row.read_only_reason ?? null)
+          ? wanted
+          : undefined;
+      if (!merged.write && rekey === undefined && mark === undefined) {
         this.agree(row.id, merged.agreement, entry);
         this.report(row.id, merged);
         if (moved) this.count(row.id, "updated");
@@ -964,6 +1011,7 @@ export class Rows {
           writesStatus ||
             this.kind.policy !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
+          mark,
         );
         this.index(written.item);
         this.agree(row.id, merged.agreement, entry);
@@ -1547,6 +1595,154 @@ export class Rows {
       }
     }
     this.judge();
+  }
+
+  async purge(keys: readonly string[]): Promise<void> {
+    this.batch = batch();
+    const named = [...new Set(keys)];
+    await this.know(
+      this.kind.link === undefined ? { keys: named } : { links: named },
+    );
+    const purging: [string, Item][] = [];
+    for (const key of named) {
+      if (this.archivable !== undefined && !this.archivable.has(key)) {
+        this.counts.skipped += 1;
+        this.hooks.omitted?.();
+        this.hooks.condition(
+          `unhinted:${key}`,
+          `${key} was named for purging by a run for what deliveries named, which did not read it, so it was not purged`,
+        );
+        continue;
+      }
+      const id =
+        this.kind.link === undefined
+          ? this.byKey.get(key)
+          : this.byLink.get(key);
+      const row = id === undefined ? undefined : this.byId.get(id);
+      if (row === undefined) continue;
+      if (
+        row.type !== this.kind.type ||
+        forRow(this.kind, row).owned === false
+      ) {
+        this.counts.skipped += 1;
+        this.hooks.omitted?.();
+        continue;
+      }
+      if (row.source !== this.kind.source) {
+        this.counts.skipped += 1;
+        this.hooks.condition(
+          `purge-foreign:${row.id}`,
+          `${row.id} is not purged, since another source wrote it`,
+        );
+        continue;
+      }
+      this.reached.add(row.id);
+      const purgeable =
+        row.state === "trashed" ? row : await this.unrestored(row);
+      if (purgeable === undefined) {
+        this.counts.skipped += 1;
+        continue;
+      }
+      purging.push([key, purgeable]);
+    }
+    // Named before any trash, so a stop between the trash and the purge still
+    // leaves the bin to the kit and the watch carries nothing.
+    const rows = purging.map(([, row]) => row);
+    const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
+    this.counts.skipped += rows.length - admitted.size;
+    for (const [key, row] of purging) {
+      if (!admitted.has(row)) continue;
+      this.checkStopped();
+      this.batch.tried += 1;
+      try {
+        await this.purgeRow(row);
+      } catch (error) {
+        await this.absorb(error, key);
+      }
+    }
+    this.judge();
+  }
+
+  // The row to trash, or none where another restored it since the kit's
+  // trash. One whose trash got no answer was restored unless the trash never
+  // took: a trash and a restore each move `updated_at` and not the version.
+  private async unrestored(row: Item): Promise<Item | undefined> {
+    const kept = this.hooks.withdrawn?.of(row.id);
+    if (kept === undefined) return row;
+    if (kept === "trashed") return undefined;
+    const item = await this.marfa.item(row.id, true);
+    if (item === undefined) return undefined;
+    this.index(item);
+    if (Date.parse(item.updated_at) === Date.parse(kept.before)) return item;
+    if (!Object.hasOwn(item, "state_writer")) return undefined;
+    const writer = item.state_writer;
+    return writer === null ||
+      (writer?.kind === "key" &&
+        (writer.id === this.keyId || this.ownKeys.includes(writer.id)))
+      ? item
+      : undefined;
+  }
+
+  private async purgeRow(given: Item): Promise<void> {
+    let row = given;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        if (row.state === "trashed") {
+          this.hooks.withdrawn?.trashed(row.id);
+        } else {
+          await this.hooks.withdrawn?.sending(row);
+          try {
+            await this.marfa.trash(row.id, row.version);
+          } catch (error) {
+            // A 5xx, as from a proxy, can follow a trash that committed.
+            if (
+              error instanceof Refusal &&
+              error.status !== undefined &&
+              error.status < 500
+            )
+              this.hooks.withdrawn?.unsent(row.id);
+            throw error;
+          }
+          this.hooks.withdrawn?.trashed(row.id);
+          const agreement = this.store.get(row.id);
+          if (agreement !== undefined) {
+            this.store.set(row.id, {
+              ...agreement,
+              state: "trashed",
+              stateBy: "vendor",
+              stateAt: new Date().toISOString(),
+            });
+          }
+          this.index({ ...row, state: "trashed" });
+        }
+        await this.marfa.purge(row.id, row.version);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        if (error.status === 403 && error.code === "forbidden") {
+          this.counts.skipped += 1;
+          this.hooks.condition(
+            `purge-refused:${row.id}`,
+            `${row.id} is in the bin and not purged, since someone else changed it in Marfa; purge or restore it there`,
+          );
+          return;
+        }
+        // Restored, or changed, since it was read.
+        if (error.code === "invalid_transition") {
+          this.counts.skipped += 1;
+          return;
+        }
+        if (attempt > 0 || error.code !== "version_conflict") throw error;
+        const fresh = await this.marfa.item(row.id, true);
+        if (fresh === undefined) return;
+        this.index(fresh);
+        row = fresh;
+        continue;
+      }
+      this.store.forget(row.id);
+      if (!this.kind.twoWay) this.hooks.withdrawn?.drop(row.id);
+      this.count(row.id, "purged");
+      return;
+    }
   }
 
   private archiving(row: Item): Archiving {
@@ -2415,6 +2611,7 @@ export class Rows {
         created_at: now,
         updated_at: now,
         occurred_at: created.occurred_at ?? now,
+        read_only_reason: created.read_only_reason ?? null,
       } as Item);
       const merged = this.withStatus(
         entry,

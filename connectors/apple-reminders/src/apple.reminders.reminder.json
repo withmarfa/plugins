@@ -11,7 +11,7 @@
     },
     "due_timezone": {
       "type": "string",
-      "description": "The time zone of a timed due date, as an IANA name such as Europe/London. Absent for a date with no time, and for a time that floats with the device's zone."
+      "description": "No longer written: the connector clears it. A timed due date names its zone in `timezone`."
     },
     "section": {
       "type": "string",
@@ -35,11 +35,11 @@
     },
     "editable": {
       "type": "boolean",
-      "description": "Whether Marfa may change the reminder in Reminders: false for a reminder in a shared or read-only list."
+      "description": "No longer written: the connector clears it. A reminder in a shared or read-only list is marked read only, with the reason."
     },
     "uneditable_reason": {
       "type": "string",
-      "description": "Why editable is false."
+      "description": "No longer written: the connector clears it. A reminder in a shared or read-only list is marked read only, with the reason."
     }
   },
   "display_hints": { "title_field": "title" }

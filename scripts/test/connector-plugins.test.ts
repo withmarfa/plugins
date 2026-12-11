@@ -341,6 +341,20 @@ describe("the generated plugin folder of each connector", () => {
     ).toBe("0.0.123");
   });
 
+  it("writes the release a connector's runs need where its definition alone needs an older one", async () => {
+    const place = await repository({
+      newer: ["newer", { extra: `marfa: "0.0.145"` }],
+      older: ["older", { extra: `marfa: "0.0.99"` }],
+      ten: ["ten", { extra: `marfa: "0.1.0"` }],
+    });
+    const made = await written(place);
+    const release = (folder: string): unknown =>
+      manifest(made.get(`connectors/${folder}/plugin/plugin.json`))["marfa"];
+    expect(release("newer")).toBe("0.0.145");
+    expect(release("older")).toBe("0.0.123");
+    expect(release("ten")).toBe("0.1.0");
+  });
+
   it("refuses an inbound declaration the server would refuse, naming each problem", async () => {
     const declaration = (events: string, signature: string, any = "[]") =>
       `settings: [{ name: "hook_secret", label: "Secret", kind: "text", secret: true }, { name: "plain_value", label: "Value", kind: "text" }],

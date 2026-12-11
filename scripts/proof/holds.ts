@@ -6,6 +6,7 @@ import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  lastRun,
   purge,
   registration,
   rowsOf,
@@ -151,6 +152,69 @@ export async function proveHolds(
         );
         assert.equal((await problems())["deletes-held"], undefined);
         return `33 of 100 held before any read, as ${value}; that value carried the three deletes`;
+      },
+    );
+    await check(
+      "kit marks: an entry's reason marks its row read only for a person, and an entry with none clears it",
+      async () => {
+        const reason = "The vendor locked this entry.";
+        const marked = await run({
+          held: ["e300", "e301"],
+          gone: [],
+          size: 2,
+          marked: { e300: reason },
+        });
+        assert.equal(marked.code, 0, marked.output);
+        let rows = await rowsOf(marfa, holdsType, name);
+        assert.equal(rows.get("e300")?.read_only_reason, reason);
+        assert.equal(rows.get("e301")?.read_only_reason, null);
+        const cleared = await run({
+          held: ["e300", "e301"],
+          gone: [],
+          size: 2,
+        });
+        assert.equal(cleared.code, 0, cleared.output);
+        rows = await rowsOf(marfa, holdsType, name);
+        assert.equal(rows.get("e300")?.read_only_reason, null);
+        return `e300 read "${reason}", then nothing once the vendor stopped marking it`;
+      },
+    );
+
+    await check(
+      "kit purge: a row the vendor withdrew is trashed and purged in one run, counted as purged, and never carried back to the vendor",
+      async () => {
+        // The first statement leaves e0 to e39 held as gone; sending them again ends that hold.
+        const kept = [...names(0, 40), ...names(401, 410)];
+        const seeded = await run({
+          held: [...kept, "e400"],
+          gone: [],
+          size: 50,
+        });
+        assert.equal(seeded.code, 0, seeded.output);
+        const before = (await rowsOf(marfa, holdsType, name)).get("e400");
+        assert.ok(before);
+        const withdrawn = await run({
+          held: kept,
+          gone: [],
+          size: 49,
+          withdrawn: ["e400"],
+        });
+        assert.equal(withdrawn.code, 0, withdrawn.output);
+        const after = (await rowsOf(marfa, holdsType, name)).get("e400");
+        assert.equal(after, undefined, withdrawn.output);
+        const gone = await marfa.GET("/items/{id}", {
+          params: { path: { id: before.id } },
+        });
+        assert.equal(gone.response.status, 404);
+        const { summary } = await lastRun(own, minted.id);
+        assert.ok(summary?.includes("purged 1"), String(summary));
+        const next = await run({ held: kept, gone: [], size: 49 });
+        assert.equal(next.code, 0, next.output);
+        const carried = [...withdrawn.noted, ...next.noted].filter((line) =>
+          line.startsWith("delete"),
+        );
+        assert.deepEqual(carried, []);
+        return `e400 went from active to purged in one run (${String(summary)}); the vendor was told of no delete`;
       },
     );
   } finally {

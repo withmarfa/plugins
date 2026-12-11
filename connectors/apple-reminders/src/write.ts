@@ -30,12 +30,12 @@ import { keptOccurrence, type Memory } from "./memory.js";
 import {
   childOf,
   inCollection,
-  listEditability,
   listEntry,
   listType,
   priorityNumber,
   priorityOf,
   readLists,
+  readOnlyReasonOf,
   reminderEntry,
   reminderType,
   untitledList,
@@ -72,7 +72,7 @@ function linkOf(item: Item): string | undefined {
   return textOf(item, isList(item) ? "list_id" : "reminder_id");
 }
 
-// Whether the row is under the connector's source, so the values it derived there (`editable`, `list_id`) are its own; an owner's item holds none.
+// Whether the row is under the connector's source, so its read-only mark and the values it derived there (`list_id`) are its own; an owner's item holds none.
 function own(item: Item, writing: Writing): boolean {
   return item.source === writing.source;
 }
@@ -277,17 +277,14 @@ function stillInReminders(item: Item): Declined {
 function checkList(item: Item, list: List | undefined): void {
   if (list === undefined)
     throw decline(item, "Reminders no longer lists the list it is in.");
-  const { editable, reason } = listEditability(list);
-  if (!editable) throw decline(item, reason ?? "the list can't be changed.");
+  const reason = readOnlyReasonOf(list);
+  if (reason !== undefined) throw decline(item, reason);
 }
 
 function checkRow(item: Item, list: List | undefined, writing: Writing): void {
   checkList(item, list);
-  if (own(item, writing) && item.properties["editable"] === false)
-    throw decline(
-      item,
-      textOf(item, "uneditable_reason") ?? "Reminders keeps it read only.",
-    );
+  if (own(item, writing) && typeof item.read_only_reason === "string")
+    throw decline(item, item.read_only_reason);
 }
 
 function listLinks(items: readonly Item[] | undefined): string[] {
@@ -752,7 +749,7 @@ function newListFor(
     throw new Refused(
       `apple_reminders_new_list names ${byName.length > 1 ? "more than one list" : "no list Reminders holds"} ("${wanted}"), so ${named(item)} isn't made; set it to a list's id or exact name`,
     );
-  if (!listEditability(found).editable)
+  if (readOnlyReasonOf(found) !== undefined)
     throw new Refused(
       `apple_reminders_new_list names the list "${found.name ?? found.id}", which Marfa may not change, so ${named(item)} isn't made; set it to another list`,
     );
@@ -773,7 +770,7 @@ function reminderBody(
   const due = dueOfFields(
     p["due_at"],
     p["precision"],
-    p["due_timezone"],
+    p["timezone"],
     undefined,
     library.timeZone,
   );
@@ -893,12 +890,13 @@ function setOf(
   if (
     changed.has("due_at") ||
     changed.has("precision") ||
-    changed.has("due_timezone")
+    changed.has("timezone")
   ) {
+    // An unchanged zone keeps Reminders' form, so a floating time stays floating.
     const due = dueOfFields(
       p["due_at"],
       p["precision"],
-      p["due_timezone"],
+      changed.has("timezone") ? p["timezone"] : undefined,
       current.due,
       library.timeZone,
     );

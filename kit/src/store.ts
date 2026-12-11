@@ -23,6 +23,13 @@ export const purgeRefusalLimit = 7;
 // for the rest of it.
 export const purgeBytes = 128 * 1024;
 
+// The rows the kit is purging are named in the state until the watch sees each
+// purge, so a run purges at most this many, and their names take at most
+// `withdrawnBytes`: a thousand trashes in flight take about 66 KB, which leaves
+// the owner's links their room beside the purges and the journals.
+export const purgesPerRun = 1_000;
+export const withdrawnBytes = 96 * 1024;
+
 // A purge carries the row's own fields and its link, never the rest of its
 // properties, edges or extensions, unless a row policy needs its properties to
 // decide ownership when the purge is retried. Without a link it carries none,
@@ -81,6 +88,10 @@ export interface Kept extends KeptHolds {
   tagChoices?: Record<string, ChoiceSeen>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
+  // As `Withdrawn` keeps them: the ids of rows in the bin by the kit, and of
+  // rows whose trash got no answer, each with its `updated_at` before it.
+  withdrawn?: string[];
+  trashing?: Record<string, string>;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -109,6 +120,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
+    ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
+    ...(kept.trashing !== undefined &&
+      Object.keys(kept.trashing).length > 0 && { trashing: kept.trashing }),
   };
 }
 
@@ -241,6 +255,19 @@ function keptOf(value: unknown, problems: unknown): Kept {
         statusWriters: kept["statusWriters"],
       }),
     ...(ownKeys !== undefined && { ownKeys }),
+    ...(Array.isArray(kept["withdrawn"]) && {
+      withdrawn: kept["withdrawn"].filter(
+        (id): id is string => typeof id === "string" && id !== "",
+      ),
+    }),
+    ...(isRecord(kept["trashing"]) && {
+      trashing: Object.fromEntries(
+        Object.entries(kept["trashing"]).filter(
+          (entry): entry is [string, string] =>
+            entry[0] !== "" && typeof entry[1] === "string",
+        ),
+      ),
+    }),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
     ...(kept["outbound"] !== undefined && {
       outbound: readOutbound(kept["outbound"]),
@@ -483,6 +510,12 @@ export class Store {
         ? agreement
         : { ...agreement, tags },
     );
+  }
+
+  // A purged row's agreement goes with it on the instance.
+  forget(id: string): void {
+    this.pending.delete(id);
+    this.read.delete(id);
   }
 
   clear(id: string): void {

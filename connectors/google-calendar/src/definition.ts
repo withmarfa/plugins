@@ -15,6 +15,7 @@ import {
   eventDerived,
   eventFields,
   eventReadOnly,
+  eventRetired,
   eventType,
   inCalendar,
   needs,
@@ -65,6 +66,7 @@ export function connector(options?: GoogleOptions) {
     title: "Google Calendar",
     mark: "simple-icons:googlecalendar",
     maker: "WithMarfa",
+    marfa: "0.0.145",
     description:
       "Calendars and events of a Google account, read through the Calendar API, with changes to events made in Marfa carried back.",
     source,
@@ -85,6 +87,7 @@ export function connector(options?: GoogleOptions) {
         fields: eventFields,
         readOnly: eventReadOnly,
         derived: eventDerived,
+        retired: eventRetired,
       },
     ],
     carries: () => [eventType],

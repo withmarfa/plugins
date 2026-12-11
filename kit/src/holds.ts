@@ -236,10 +236,13 @@ export interface Settling {
   >;
   readonly save: () => Promise<void>;
   readonly write: (type: string, keys: readonly string[]) => Promise<void>;
+  readonly purge: (type: string, keys: readonly string[]) => Promise<void>;
 }
 
 export class Holds {
   private readonly pending = new Map<string, Map<string, string | undefined>>();
+  // Never kept: the connector names what the vendor withdrew on every run.
+  private readonly purging = new Map<string, Set<string>>();
   private releasing:
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
@@ -281,7 +284,17 @@ export class Holds {
     if (held.size > 0) this.pending.set(type, held);
   }
 
+  purge(type: string, keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const held = this.purging.get(type) ?? new Set<string>();
+    for (const key of keys) held.add(key);
+    this.purging.set(type, held);
+  }
+
   sent(type: string, keys: readonly string[]): void {
+    const purging = this.purging.get(type);
+    for (const key of keys) purging?.delete(key);
+    if (purging?.size === 0) this.purging.delete(type);
     const held = this.pending.get(type);
     if (held === undefined) return;
     for (const key of keys) held.delete(keyHash(type, key));
@@ -453,9 +466,22 @@ export class Holds {
   // again only if the vendor reports it again.
   async settle(settling: Settling): Promise<void> {
     const writes = new Map<string, string[]>();
-    const over: { type: string; doomed: string[]; total: number }[] = [];
+    const purges = new Map<string, string[]>();
+    const over: {
+      type: string;
+      doomed: string[];
+      purged: string[];
+      going: number;
+      total: number;
+    }[] = [];
     const uncounted = new Map<string, Map<string, string | undefined>>();
-    for (const [type, held] of this.pending) {
+    const purging = new Map(this.purging);
+    this.purging.clear();
+    for (const type of new Set([...this.pending.keys(), ...purging.keys()])) {
+      const held =
+        this.pending.get(type) ?? new Map<string, string | undefined>();
+      const withdrawn = [...(purging.get(type) ?? [])].sort();
+      const purged = new Set(withdrawn);
       // A batch takes every active row only when the kind holds no more rows
       // than the batch has keys, so one row more than the batch is all that
       // needs listing, unless the quarter rule needs the total or a key is
@@ -463,27 +489,42 @@ export class Holds {
       const known = [...held.values()].filter(
         (key): key is string => key !== undefined,
       );
-      const small = held.size <= holdLimit && known.length === held.size;
+      const named = [...new Set([...known, ...withdrawn])];
+      const small = named.length <= holdLimit && known.length === held.size;
       const active = await settling.active(
         type,
-        small ? held.size + 1 : undefined,
-        small ? known : undefined,
+        small ? named.length + 1 : undefined,
+        small ? named : undefined,
       );
       if (active === undefined) {
-        uncounted.set(type, held);
+        if (held.size > 0) uncounted.set(type, held);
         continue;
       }
+      const doomed = matching(type, held, active.keys).filter(
+        (key) => !purged.has(key),
+      );
       // More counted rows than this batch, so it is not a hold. A key the
       // connector holds is written, even when the short listing never
       // reached it. A key the count leaves out is not.
       if (!active.complete) {
-        writes.set(type, matching(type, held, active.keys));
+        writes.set(type, doomed);
+        purges.set(type, withdrawn);
         continue;
       }
-      const doomed = matching(type, held, active.keys);
-      if (archivesOverHold(doomed.length, active.total))
-        over.push({ type, doomed, total: active.total });
-      else writes.set(type, doomed);
+      const going =
+        doomed.length + withdrawn.filter((key) => active.keys.has(key)).length;
+      if (archivesOverHold(going, active.total))
+        over.push({
+          type,
+          doomed,
+          purged: withdrawn,
+          going,
+          total: active.total,
+        });
+      else {
+        writes.set(type, doomed);
+        purges.set(type, withdrawn);
+      }
     }
     this.pending.clear();
     const keep = (type: string, keys: readonly string[]) => {
@@ -503,30 +544,37 @@ export class Holds {
     }
     if (over.length > 0) {
       const setting = confirmSetting(this.options.connector, "archives");
-      const all = over.flatMap(({ type, doomed }) =>
-        doomed.map((key) => ({ type, key })),
-      );
+      const all = over.flatMap(({ type, doomed, purged }) => [
+        ...doomed.map((key) => ({ type, key, purge: false })),
+        ...purged.map((key) => ({ type, key, purge: true })),
+      ]);
+      const withPurges = all.some(({ purge }) => purge);
       const part = all.slice(0, releaseLimit);
       const count = part.length;
       const offered = confirmationOf(
         count,
-        part.map(({ type, key }) => `${type}\n${key}`),
+        part.map(({ type, key, purge }) =>
+          purge ? `${type}\npurge\n${key}` : `${type}\n${key}`,
+        ),
         this.confirmed.archives,
       );
       const given = this.options.env[setting];
       // Kept in the order offered, so the state keeps the part the value
       // names, and a later run that hears nothing of them offers it again.
       const unreleased = given === offered ? all.slice(count) : all;
-      for (const { type, key } of unreleased) keep(type, [key]);
+      for (const { type, key, purge } of unreleased)
+        if (!purge) keep(type, [key]);
       if (given === offered) {
         value = offered;
         this.confirmed.archives = offered;
         this.options.info(
-          `${setting} confirms archiving ${String(count)} rows ${this.options.vendor} no longer holds`,
+          `${setting} confirms ${withPurges ? "archiving or purging" : "archiving"} ${String(count)} rows ${this.options.vendor} no longer holds`,
         );
         const released = new Map<string, string[]>();
-        for (const { type, key } of part)
-          released.set(type, [...(released.get(type) ?? []), key]);
+        for (const { type, key, purge } of part) {
+          const into = purge ? purges : released;
+          into.set(type, [...(into.get(type) ?? []), key]);
+        }
         for (const [type, keys] of writes)
           released.set(type, [...(released.get(type) ?? []), ...keys]);
         writes.clear();
@@ -534,8 +582,8 @@ export class Holds {
       } else {
         const { vendor } = this.options;
         const listed = over.map(
-          ({ type, doomed, total }) =>
-            `${String(doomed.length)} of the ${String(total)} active ${this.options.archiving.get(type) ?? type} rows`,
+          ({ type, going, total }) =>
+            `${String(going)} of the ${String(total)} active ${this.options.archiving.get(type) ?? type} rows`,
         );
         const which =
           count < all.length
@@ -543,7 +591,7 @@ export class Holds {
             : "them";
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to archive ${which}. ${vendor} reports ${listed.join(" and ")} gone, which is every active row of a kind or more than ${String(holdLimit)} rows and a quarter of one, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
+          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is every active row of a kind or more than ${String(holdLimit)} rows and a quarter of one, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
         );
       }
     }
@@ -581,6 +629,8 @@ export class Holds {
       for (const [type, keys] of batch) await settling.write(type, keys);
       this.releasing = undefined;
     }
+    for (const [type, keys] of purges)
+      if (keys.length > 0) await settling.purge(type, keys);
     let waiting = 0;
     for (const held of this.pending.values()) waiting += held.size;
     if (waiting > releaseLimit)

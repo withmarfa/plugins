@@ -51,6 +51,31 @@ export const coreColors = new Set([
   "purple",
 ]);
 
+// Raindrop's `access.level`: 1 and 2 let the account only view a collection, 3 change what it holds, and 4 own it.
+export function viewOnlyOf(
+  collections: readonly RaindropCollection[],
+): ReadonlySet<number> {
+  return new Set(
+    collections
+      .filter((one) => one.access?.level === 1 || one.access?.level === 2)
+      .map((one) => one._id),
+  );
+}
+
+export const viewOnlyReason =
+  "The account can only view the collection this is in, in Raindrop.";
+
+function collectionReadOnly(
+  collection: RaindropCollection,
+): string | undefined {
+  const level = collection.access?.level;
+  if (level === 1 || level === 2)
+    return "The account can only view this collection in Raindrop.";
+  if (typeof level === "number" && level < 4)
+    return "The account doesn't own this collection in Raindrop.";
+  return undefined;
+}
+
 export const bookmarkKey = (id: string): string => `bookmark:${id}`;
 export const collectionKey = (id: string): string => `collection:${id}`;
 export const highlightKey = (id: string): string => `highlight:${id}`;
@@ -111,10 +136,12 @@ export function spaceOf(bookmark: RaindropBookmark): number {
 export function bookmarkOf(
   bookmark: RaindropBookmark,
   account: string,
+  viewOnly: ReadonlySet<number>,
   wasIn?: string,
 ): Bookmark {
   const id = String(bookmark._id);
   const space = spaceOf(bookmark);
+  const readOnlyReason = viewOnly.has(space) ? viewOnlyReason : undefined;
   const originals: Record<string, unknown> = {};
   const properties: Record<string, unknown> = {
     raindrop_id: id,
@@ -155,7 +182,7 @@ export function bookmarkOf(
   const highlights: Entry[] = [];
   let blank = 0;
   for (const highlight of bookmark.highlights ?? []) {
-    const entry = highlightOf(highlight, id, account);
+    const entry = highlightOf(highlight, id, account, readOnlyReason);
     if (entry === undefined) blank += 1;
     else highlights.push(entry);
   }
@@ -170,6 +197,7 @@ export function bookmarkOf(
       connections,
       tags: tags(bookmark),
       favorite: bookmark.important === true,
+      readOnlyReason,
     },
     highlights,
     blank,
@@ -245,6 +273,7 @@ export function highlightOf(
   highlight: RaindropHighlight,
   bookmark: string,
   account: string,
+  readOnlyReason?: string,
 ): Entry | undefined {
   const passage = text(highlight.text);
   if (typeof highlight._id !== "string" || passage === undefined) {
@@ -266,6 +295,7 @@ export function highlightOf(
     occurred_at: time(highlight.created),
     changed_at: time(highlight.lastUpdate),
     connections: { [excerptOf]: [{ type: bookmarkType.id, id: bookmark }] },
+    readOnlyReason,
   };
 }
 
@@ -343,6 +373,7 @@ export function collectionOf(
       properties: withoutUndefined(properties),
       occurred_at: time(collection.created),
       changed_at: time(collection.lastUpdate),
+      readOnlyReason: collectionReadOnly(collection),
       connections: {
         [childOf]:
           nested && !orphaned

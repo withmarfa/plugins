@@ -135,6 +135,12 @@ export interface Entry {
   tags?: readonly string[] | undefined;
   /** Whether the vendor holds it as a favorite, where the kind declares `favorite`. Left out, it stays. */
   favorite?: boolean | undefined;
+  /**
+   * Why a person can't change the row in Marfa, shown beside it; left out, the row is not read only.
+   * Written only on a row of the connector's own source. Blank text or more than 500 characters
+   * leaves the mark as it stands and raises a condition.
+   */
+  readOnlyReason?: string | undefined;
 }
 
 export interface State {
@@ -267,6 +273,13 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
+  /**
+   * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
+   * A row someone else changed in Marfa stays in the bin and raises a condition; one a person restored is left until the vendor sends it again.
+   * A run purges at most 1,000 rows; the rest raise `purges-waiting` and wait for a later run that names them again.
+   * A kind that holds its archives holds these with them.
+   */
+  readonly purge: (type: string, keys: readonly string[]) => Promise<void>;
   /**
    * Sets derived fields on the rows under these keys where the vendor's answer
    * is not to hand. A binned row is left and takes the value on return.
@@ -772,6 +785,8 @@ export interface Connector<
   readonly title?: string;
   readonly mark?: string;
   readonly maker?: string;
+  /** The oldest Marfa release the connector's runs need, such as 0.0.145 for `purge` and `readOnlyReason`; the generator writes it where the definition alone needs an older one. */
+  readonly marfa?: string;
   readonly source: string;
   /** The name an owner reads for `source` (`GitHub`): the system, not the route or account. Set at start, only where the owner set none. */
   readonly sourceName?: string;

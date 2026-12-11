@@ -4,7 +4,7 @@
   "description": "Tasks from a Todoist account, read through the Sync API, and every todoist.task in Marfa carried back to it.",
   "mark": "simple-icons:todoist",
   "maker": "WithMarfa",
-  "marfa": "0.0.123",
+  "marfa": "0.0.145",
   "connector": {
     "source": "todoist",
     "source_name": "Todoist",

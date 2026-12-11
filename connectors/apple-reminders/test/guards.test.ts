@@ -22,16 +22,17 @@ afterEach(async () => {
 });
 
 describe("a shared list", () => {
-  it("is read with its reminders marked not editable, and every change to it is declined before the bridge is asked", async () => {
+  it("is read with its reminders marked read only, and every change to it is declined before the bridge is asked", async () => {
     const shared = w.bridge.list("Family", { shared: true });
     const one = w.bridge.reminder("Milk", shared);
     const mine = w.bridge.reminder("Mine", w.inbox);
     await ok(w);
     const list = listRow(w, shared.id);
     const row = reminderRow(w, one.id);
-    expect(list.properties).toMatchObject({ shared: true, editable: false });
-    expect(row.properties).toMatchObject({ editable: false });
-    expect(String(row.properties["uneditable_reason"])).toContain("shared");
+    expect(list.properties).toMatchObject({ shared: true });
+    expect(list.read_only_reason).toContain("shared");
+    expect(row.read_only_reason).toContain("shared");
+    expect(row.properties).not.toHaveProperty("editable");
 
     // An edit, a tag, a create in it, a move into it and a move out of it.
     w.marfa.edit(row.id, { title: "Oat milk" });
@@ -65,6 +66,24 @@ describe("a shared list", () => {
     // The edit is put back.
     expect(reminderRow(w, mine.id).properties["title"]).toBe("Mine");
     expect(listRow(w, shared.id).properties["title"]).toBe("Family");
+  });
+});
+
+describe("a reminder Marfa answers without read_only_reason, as one stored before 0.0.145", () => {
+  it("carries an edit and a trash", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    w.marfa.readOnlyReasonField = false;
+    const row = reminderRow(w, one.id);
+
+    w.marfa.edit(row.id, { title: "Plan the week" });
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)?.title).toBe("Plan the week");
+
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.bridge.reminders.has(one.id)).toBe(false);
+    expect(problems(w)).toEqual({});
   });
 });
 

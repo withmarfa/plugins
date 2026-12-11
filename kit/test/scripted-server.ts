@@ -25,6 +25,7 @@ export interface Row {
   updated_at: string;
   trashed_with?: string;
   trashed_by_cascade?: true;
+  read_only_reason?: string | null;
 }
 
 export interface Run {
@@ -147,6 +148,20 @@ type Refuse = (
   message?: string,
   details?: Record<string, unknown>,
 ) => void;
+
+/** As the server judges `read_only_reason`: absent, `null`, or text that is
+ *  not only Unicode White_Space, as Rust's `trim` takes it, and at most 500
+ *  Unicode scalars. */
+function invalidReason(input: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(input, "read_only_reason")) return false;
+  const value = input["read_only_reason"];
+  if (value === null) return false;
+  return (
+    typeof value !== "string" ||
+    /^\p{White_Space}*$/u.test(value) ||
+    Array.from(value).length > 500
+  );
+}
 
 function changedKeys(
   from: Record<string, unknown>,
@@ -458,6 +473,10 @@ export class ScriptedServer {
   resetUploads = false;
   /** Apply the next state request, then lose its response. */
   loseStateAnswer = false;
+  /** Lose the response to the next request on this route, having applied it
+   *  or not; with `status`, answer that failure in its place, as a proxy
+   *  does. */
+  cutAnswer: { route: string; applied: boolean; status?: number } | undefined;
   /** Replace the next applied state write's acknowledgment payload. */
   stateAnswer: { value: unknown } | undefined;
   /** The owner's mapping as the mapping door answers: the default while unset;
@@ -533,6 +552,8 @@ export class ScriptedServer {
   revoked = false;
   // An old server answers `include=writer` without `state_writer`.
   stateWriterField = true;
+  // A server before 0.0.145 answers an item without `read_only_reason`.
+  readOnlyReasonField = true;
   // The registration is gone: every door under it answers 404 until the
   // connector registers again.
   lost = false;
@@ -1052,9 +1073,11 @@ export class ScriptedServer {
     return row;
   }
 
-  restore(id: string): Row {
+  /** Restores a row as a person does, unless `by` names another sign-in. */
+  restore(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
     row.state = "active";
+    this.stateWriters.set(id, by);
     this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.restored", row);
@@ -1064,7 +1087,7 @@ export class ScriptedServer {
         candidate.trashed_by_cascade === true &&
         candidate.trashed_with === id,
     )) {
-      this.restore(taken.id);
+      this.restore(taken.id, by);
     }
     return row;
   }
@@ -1603,8 +1626,10 @@ export class ScriptedServer {
   }
 
   private wire(row: Row): Record<string, unknown> {
+    const { read_only_reason: mark, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      ...(this.readOnlyReasonField && { read_only_reason: mark ?? null }),
       ...(row.source_id === undefined && { source_id: undefined }),
     };
   }
@@ -1649,12 +1674,28 @@ export class ScriptedServer {
     };
     this.requests.push(request);
 
+    const cut =
+      this.cutAnswer?.route === `${method} ${url.pathname}`
+        ? this.cutAnswer
+        : undefined;
     const send: Send = (status, payload) => {
-      res.writeHead(status, {
+      let answered = { status, payload };
+      if (cut !== undefined) {
+        this.cutAnswer = undefined;
+        if (cut.status === undefined) {
+          res.destroy();
+          return;
+        }
+        answered = {
+          status: cut.status,
+          payload: { error: { code: "bad_gateway", message: "bad_gateway" } },
+        };
+      }
+      res.writeHead(answered.status, {
         "Content-Type": "application/json",
         "X-Marfa-Contract": String(CONTRACT_VERSION),
       });
-      res.end(JSON.stringify(payload));
+      res.end(JSON.stringify(answered.payload));
     };
     const refuse: Refuse = (status, code, message = code, details) => {
       send(status, {
@@ -1672,6 +1713,11 @@ export class ScriptedServer {
       return;
     }
     const route = `${method} ${url.pathname}`;
+    if (cut?.applied === false) {
+      this.cutAnswer = undefined;
+      res.destroy();
+      return;
+    }
     const matched = this.refusalsWhere.find(
       (one) => one.route === route && one.match(request),
     );
@@ -2737,7 +2783,15 @@ export class ScriptedServer {
           refuse(404, "item_not_found");
           return;
         }
+        if (
+          url.searchParams.has("version") &&
+          Number(url.searchParams.get("version")) !== row.version
+        ) {
+          refuse(409, "version_conflict");
+          return;
+        }
         this.trash(id);
+        this.stateWriters.set(id, connectorWriter);
         send(200, { ok: true });
         return;
       }
@@ -2750,16 +2804,36 @@ export class ScriptedServer {
           refuse(400, "invalid_transition");
           return;
         }
-        this.restore(id);
+        this.restore(id, connectorWriter);
         send(200, {
           item: this.wire(row),
           metadata: this.metadata(row),
         });
         return;
       }
-      if (method === "DELETE" && parts[2] === "purge") {
-        if (row === undefined) {
-          refuse(404, "item_not_found");
+      if (method === "POST" && parts[2] === "purge") {
+        // Only the source's own key, and only for an item no one else wrote
+        // (`plugins/purge-own-source`); a missing item is refused the same way.
+        const own =
+          row?.source === this.keySource &&
+          [
+            ...(this.snapshots.get(row.id) ?? []).map((one) => one.writer),
+            this.writers.get(row.id) ?? null,
+          ].every(
+            (writer) =>
+              writer?.kind === "key" && writer.id === connectorWriter.id,
+          );
+        if (row === undefined || !own) {
+          refuse(403, "forbidden", "Forbidden", {
+            required_scope: "items.purge",
+          });
+          return;
+        }
+        if (
+          url.searchParams.has("version") &&
+          Number(url.searchParams.get("version")) !== row.version
+        ) {
+          refuse(409, "version_conflict");
           return;
         }
         if (row.state !== "trashed") {
@@ -3680,6 +3754,29 @@ export class ScriptedServer {
           },
         };
       }
+      const marks = Object.hasOwn(entry, "read_only_reason");
+      if (invalidReason(entry)) {
+        return {
+          index,
+          outcome: "errored",
+          error: {
+            code: "validation_error",
+            message: "read_only_reason is blank or too long",
+            details: { field: "read_only_reason" },
+          },
+        };
+      }
+      if (marks && source !== this.keySource) {
+        return {
+          index,
+          outcome: "errored",
+          error: {
+            code: "forbidden",
+            message: "only the source's own key marks an item read only",
+            details: { source },
+          },
+        };
+      }
       const existing = this.rows.find(
         (row) => row.source === source && row.source_id === sourceId,
       );
@@ -3728,6 +3825,9 @@ export class ScriptedServer {
             },
           };
         }
+        if (marks)
+          existing.read_only_reason = entry["read_only_reason"] as
+            string | null;
         this.write(
           existing,
           {
@@ -3782,6 +3882,8 @@ export class ScriptedServer {
             )?.tier ?? "feed"),
         connectorWriter,
       );
+      if (marks)
+        row.read_only_reason = entry["read_only_reason"] as string | null;
       this.reclaim(row);
       this.rows.push(row);
       this.announce("item.created", row);
@@ -3835,6 +3937,21 @@ export class ScriptedServer {
       refuse(400, "missing_required_field");
       return;
     }
+    if (invalidReason(input)) {
+      refuse(400, "validation_error", "read_only_reason", {
+        field: "read_only_reason",
+      });
+      return;
+    }
+    const mark = Object.hasOwn(input, "read_only_reason")
+      ? (input["read_only_reason"] as string | null)
+      : undefined;
+    if (mark !== undefined && row.source !== this.keySource) {
+      refuse(403, "forbidden", "only the source's own key marks it", {
+        source: row.source,
+      });
+      return;
+    }
     const edgeSets = input["edges"];
     if (typeof edgeSets === "object" && edgeSets !== null) {
       this.setEdgesOf(row, version, input, edgeSets, send, refuse);
@@ -3882,10 +3999,12 @@ export class ScriptedServer {
       if (
         isDeepStrictEqual(left, row.properties) &&
         (at === undefined || at === row.occurred_at) &&
-        (typeof sourceId !== "string" || sourceId === row.source_id)
+        (typeof sourceId !== "string" || sourceId === row.source_id) &&
+        (mark === undefined || mark === (row.read_only_reason ?? null))
       )
         return true;
       if (typeof sourceId === "string") row.source_id = sourceId;
+      if (mark !== undefined) row.read_only_reason = mark;
       this.write(row, left, at, undefined, connectorWriter);
       return false;
     };

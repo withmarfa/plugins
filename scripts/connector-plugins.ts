@@ -171,6 +171,20 @@ function inboundOf(
   };
 }
 
+function releaseParts(release: string): number[] {
+  if (!/^\d+\.\d+\.\d+$/.test(release)) {
+    throw new Error(`${release} is not a Marfa release such as 0.0.145`);
+  }
+  return release.split(".").map(Number);
+}
+
+function laterRelease(needed: string, asked: string | undefined): string {
+  if (asked === undefined) return needed;
+  const [a, b] = [releaseParts(needed), releaseParts(asked)];
+  const first = a.findIndex((part, at) => part !== b[at]);
+  return first !== -1 && (b[first] ?? 0) > (a[first] ?? 0) ? asked : needed;
+}
+
 function manifestOf(connector: Connector): Record<string, unknown> {
   const inbound = connector.inbound?.declaration;
   const edgeTypes = [...edgeTypesOf(connector.connections ?? [])];
@@ -180,7 +194,7 @@ function manifestOf(connector: Connector): Record<string, unknown> {
     description: connector.description,
     mark: connector.mark,
     maker: connector.maker,
-    marfa:
+    marfa: laterRelease(
       inbound !== undefined
         ? inboundRelease
         : (connector.settings ?? []).some(
@@ -188,6 +202,8 @@ function manifestOf(connector: Connector): Record<string, unknown> {
             )
           ? multilineRelease
           : marfaRelease,
+      connector.marfa,
+    ),
     connector: {
       source: connector.source,
       source_name: connector.sourceName,

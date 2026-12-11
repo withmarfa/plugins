@@ -64,20 +64,6 @@ function wallIn(at: number, timeZone: string): Wall | undefined {
   }
 }
 
-// Whether the zone keeps one offset from UTC, so a rule that advances in UTC keeps the wall time.
-function steady(at: number, timeZone: string): boolean {
-  const year = new Date(at).getUTCFullYear();
-  const offsets = new Set<number>();
-  for (let month = 0; month < 24; month += 1) {
-    const when = Date.UTC(year, month, 1);
-    const wall = wallIn(when, timeZone);
-    if (wall === undefined) return false;
-    const [h, m] = [Math.floor(wall.minutes / 60), wall.minutes % 60];
-    offsets.add(Date.UTC(wall.year, wall.month - 1, wall.day, h, m) - when);
-  }
-  return offsets.size === 1;
-}
-
 function clock(
   hour: string,
   minute: string | undefined,
@@ -105,33 +91,24 @@ function weekdays(list: string): number[] | undefined {
   return new Set(found).size === found.length ? found : undefined;
 }
 
-// Stated only when the due's wall-clock time and day hold in UTC, since a task's rule starts at its `due_at` and advances in UTC.
+// The rule advances in the task's `timezone`, so it is stated in the zone the due is read in, and never without one.
 // Todoist words the repeat in the account's language and only English is read.
 export function recurrenceRules(
   due: TodoistItem["due"],
   dueAt: string | undefined,
-  timeZone: string,
+  zone: string | undefined,
 ): string[] | undefined {
   if (
     due?.is_recurring !== true ||
     typeof due.string !== "string" ||
     dueAt === undefined ||
+    zone === undefined ||
     (due.lang != null && due.lang !== "en")
   ) {
     return undefined;
   }
-  const at = Date.parse(dueAt);
-  const zone =
-    typeof due.timezone === "string" && due.timezone !== ""
-      ? due.timezone
-      : (due.date ?? "").endsWith("Z")
-        ? "UTC"
-        : timeZone;
-  const wall = wallIn(at, zone);
-  const utc = wallIn(at, "UTC");
-  if (wall === undefined || utc === undefined || !steady(at, zone)) {
-    return undefined;
-  }
+  const wall = wallIn(Date.parse(dueAt), zone);
+  if (wall === undefined) return undefined;
   // One space between words, so every later pattern sees single spaces.
   let words = due.string.trim().toLowerCase().split(/\s+/).join(" ");
   const atIndex = words.lastIndexOf(" at ");
@@ -145,11 +122,6 @@ export function recurrenceRules(
       words = words.slice(0, atIndex);
     }
   }
-  const shift = Math.round(
-    (Date.UTC(utc.year, utc.month - 1, utc.day) -
-      Date.UTC(wall.year, wall.month - 1, wall.day)) /
-      86_400_000,
-  );
   const line = (rule: string): string[] => [`RRULE:${rule}`];
   const every = (interval: number): string =>
     interval === 1 ? "" : `;INTERVAL=${String(interval)}`;
@@ -167,7 +139,7 @@ export function recurrenceRules(
     return step < 1 ? undefined : line(`FREQ=WEEKLY${every(step)}`);
   }
   if (/^every (?:weekday|workday)s?$/.test(words)) {
-    return wall.weekday >= 1 && wall.weekday <= 5 && shift === 0
+    return wall.weekday >= 1 && wall.weekday <= 5
       ? line("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR")
       : undefined;
   }
@@ -175,16 +147,14 @@ export function recurrenceRules(
     const listed = weekdays(words.slice(6));
     if (listed !== undefined) {
       if (!listed.includes(wall.weekday)) return undefined;
-      const inUtc = listed.map((day) => (day + shift + 7) % 7);
       return line(
-        `FREQ=WEEKLY;BYDAY=${inUtc
+        `FREQ=WEEKLY;BYDAY=${listed
           .sort((a, b) => a - b)
           .map((day) => days[day])
           .join(",")}`,
       );
     }
   }
-  if (shift !== 0) return undefined;
   if ((match = /^every (?:(\d+) |(other) )?months?$/.exec(words))) {
     const step = interval(match[1], match[2] !== undefined);
     return step < 1 || wall.day > 28

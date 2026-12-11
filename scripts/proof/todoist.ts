@@ -766,12 +766,14 @@ export async function proveTodoist(
         const after = await row("z");
         if (
           before.properties["due_at"] !== "2026-10-04T23:00:00.000Z" ||
+          before.properties["timezone"] !== "Europe/London" ||
           before.properties["status"] !== "completed" ||
           after.properties["due_at"] !== "2026-10-05T04:00:00.000Z" ||
+          after.properties["timezone"] !== "America/New_York" ||
           after.properties["status"] !== "completed"
         ) {
           throw new Error(
-            `z was due ${String(before.properties["due_at"])}, ${String(before.properties["status"])}; is due ${String(after.properties["due_at"])}, ${String(after.properties["status"])}`,
+            `z was due ${String(before.properties["due_at"])} in ${String(before.properties["timezone"])}, ${String(before.properties["status"])}; is due ${String(after.properties["due_at"])} in ${String(after.properties["timezone"])}, ${String(after.properties["status"])}`,
           );
         }
         return `z, completed, due ${before.properties["due_at"]} in London → ${after.properties["due_at"]} in New York`;
@@ -853,6 +855,52 @@ export async function proveTodoist(
           );
         }
         return `${waited}; Todoist kept "${held}" and the row "${kept}", and the next run sent it: Todoist holds "${landed}"`;
+      },
+    );
+
+    await check(
+      "todoist: a repeat is stated in the task's zone, whose clocks change, and a floating time names the account's zone, New York since it moved",
+      async () => {
+        todoist.put(
+          todoist.task("tz", {
+            content: "Call the New York office",
+            due: {
+              date: "2026-10-01T14:00:00Z",
+              string: "every day at 10:00",
+              lang: "en",
+              is_recurring: true,
+              timezone: "America/New_York",
+            },
+          }),
+          todoist.task("fl", {
+            content: "Stretch",
+            due: {
+              date: "2026-10-01T07:30:00",
+              string: "every weekday at 7:30",
+              lang: "en",
+              is_recurring: true,
+              timezone: null,
+            },
+          }),
+        );
+        await runOnce();
+        const fixed = (await row("tz")).properties;
+        const floating = (await row("fl")).properties;
+        if (
+          JSON.stringify(fixed["recurrence"]) !==
+            JSON.stringify(["RRULE:FREQ=DAILY"]) ||
+          fixed["timezone"] !== "America/New_York" ||
+          fixed["due_at"] !== "2026-10-01T14:00:00.000Z" ||
+          JSON.stringify(floating["recurrence"]) !==
+            JSON.stringify(["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"]) ||
+          floating["timezone"] !== "America/New_York" ||
+          floating["due_at"] !== "2026-10-01T11:30:00.000Z"
+        ) {
+          throw new Error(
+            `tz holds ${JSON.stringify(fixed["recurrence"])} in ${String(fixed["timezone"])} at ${String(fixed["due_at"])}; fl holds ${JSON.stringify(floating["recurrence"])} in ${String(floating["timezone"])} at ${String(floating["due_at"])}`,
+          );
+        }
+        return `tz repeats ${JSON.stringify(fixed["recurrence"])} in ${fixed["timezone"]}; fl, floating, repeats ${JSON.stringify(floating["recurrence"])} in ${floating["timezone"]}`;
       },
     );
 
