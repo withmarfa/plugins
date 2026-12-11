@@ -1144,6 +1144,30 @@ describe("connections a declined change did not carry", () => {
     expect(harness.server.targetsOf(made.id, "test.in-list")).toEqual([two.id]);
   });
 
+  it("of a declined create are not sent again until the row changes", async () => {
+    const held = listing([filed(2)]);
+    await harness.twoWay(held);
+    const two = harness.server.row("a:2");
+    const made = harness.server.insert(
+      undefined,
+      { title: "Made in Marfa" },
+      "test.entry",
+      "person",
+    );
+    harness.server.drawEdge(made.id, two.id, "test.in-list");
+    held.declined = new Set([made.id]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.targetsOf(made.id, "test.in-list")).toEqual([two.id]);
+    expect(harness.problems()[`declined:${made.id}`]).toBe(
+      `${made.id} is not the vendor's to take`,
+    );
+  });
+
   it("are left as a person drew them while the vendor was asked, or to a target not yet at the vendor, and wait to be carried", async () => {
     const held = connected([entry(1, [2]), entry(2), entry(3), entry(4)]);
     await harness.twoWay(held);

@@ -7,6 +7,7 @@ import {
   type Entry,
   type Inbound,
   type Item,
+  type Kind,
   type Log,
   type RunContext,
   type SettingsDeclaration,
@@ -159,6 +160,10 @@ export interface Vendor {
   unreachable?: Set<string> | undefined;
   refused?: Map<string, string> | undefined;
   declined?: Set<string> | undefined;
+  // A decline that asks for the person's version to be kept as a copy.
+  keepCopy?: boolean;
+  // How the kind treats a conflicted copy.
+  conflictedCopy?: Kind["conflictedCopy"];
   unreachableIn?: Map<string, string> | undefined;
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
   gone?: Map<string, string>;
@@ -267,6 +272,9 @@ export function twoWayConnector(held: Vendor) {
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
+        ...(held.conflictedCopy !== undefined && {
+          conflictedCopy: held.conflictedCopy,
+        }),
         ...(held.direction !== undefined && { direction: held.direction }),
         ...held.tagKind,
       },
@@ -358,7 +366,10 @@ export function twoWayConnector(held: Vendor) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
       if (held.declined?.has(change.item.id) === true) {
-        throw new Declined(`${change.item.id} is not the vendor's to take`);
+        throw new Declined(
+          `${change.item.id} is not the vendor's to take`,
+          held.keepCopy === true ? { keepCopy: true } : undefined,
+        );
       }
       const scope = held.unreachableIn?.get(change.item.id);
       if (scope !== undefined) {

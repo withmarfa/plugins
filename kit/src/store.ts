@@ -290,13 +290,14 @@ export function withRefusal(
   agreement: Agreement,
   change: string,
   reason: string,
+  as: "refused" | "declined" = "refused",
 ): Agreement | undefined {
   const full: Agreement = {
     ...agreement,
-    refused: { change, reason: capBytes(reason, reasonBytes) },
+    [as]: { change, reason: capBytes(reason, reasonBytes) },
   };
   if (fits(full)) return full;
-  const bare: Agreement = { ...agreement, refused: { change } };
+  const bare: Agreement = { ...agreement, [as]: { change } };
   return fits(bare) ? bare : undefined;
 }
 
