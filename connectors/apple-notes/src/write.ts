@@ -390,7 +390,6 @@ function folderLinks(items: readonly Item[] | undefined): string[] {
   return links;
 }
 
-// The folder a note ends in after the change's moves: one, since Notes holds a note in one folder.
 function movedTo(
   change: Change,
   current: string | undefined,
@@ -489,8 +488,6 @@ interface Settled {
   readonly held: boolean;
 }
 
-// Sends a kept create, which the bridge makes once for its `request`, links
-// the row, adds its tags and pin, and answers what Notes holds.
 async function settle(
   held: OutboundIntent,
   context: WriteContext,
@@ -545,8 +542,6 @@ async function settle(
   return { entry, held: true };
 }
 
-// One write to a note through the shortcut or a script, with the `etag` the
-// note was last read or answered with.
 async function sendTo(
   note: Note,
   route: string,
@@ -723,8 +718,6 @@ async function changeNote(
   return entryFor(note, session, plan?.wanted);
 }
 
-// A write that meets a note changed since it was read is sent once more on
-// the note as Notes now holds it, unless the text it adds to changed.
 async function retried(
   note: Note,
   route: string,
