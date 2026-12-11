@@ -25,11 +25,11 @@
       "type": "string",
       "description": "The name of that account, such as iCloud."
     },
-    "started_at": {
+    "apple_notes_created_at": {
       "type": "datetime",
       "description": "When the note was made in Notes."
     },
-    "edited_at": {
+    "apple_notes_updated_at": {
       "type": "datetime",
       "description": "When the note last changed in Notes."
     },

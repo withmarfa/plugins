@@ -10,6 +10,7 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
+import { lockedAway, withoutText } from "./locked.js";
 import { newMemory, type Memory } from "./memory.js";
 import {
   attachedTo,
@@ -73,8 +74,8 @@ export function connectorWith(memory: Memory) {
             "folder",
             "account_id",
             "account_name",
-            "started_at",
-            "edited_at",
+            "apple_notes_created_at",
+            "apple_notes_updated_at",
             "locked",
             "shared",
           ],
@@ -164,22 +165,31 @@ export function connectorWith(memory: Memory) {
         const unreadableBodies = bodyUnreadable(notes);
         const kept = new Map<string, string>();
         if (unreadableBodies.length > 0) {
-          for (const row of await held(noteType.id)) {
+          // An archived note that returns has no active row, and its body is
+          // the one to keep.
+          for (const row of await context.held(noteType.id, {
+            state: "any",
+          })) {
             const id = row.properties["note_id"];
             const body = row.properties["body"];
             if (typeof id === "string" && typeof body === "string")
               kept.set(id, body);
           }
         }
+        // Read before the notes are written, so a note new to Marfa is told from one it held.
+        const locked =
+          hints === undefined
+            ? await lockedAway(context, view, await held(noteType.id))
+            : [];
         await context.upsert(
           folderType.id,
           view.folders
             .filter((one) => wanted(folderType.id, one.id))
-            .map((one) => folderEntry(one, library, view)),
+            .map((one) => folderEntry(one, view)),
         );
         await context.upsert(
           noteType.id,
-          notes.map((one) => noteEntry(one, library, view, kept.get(one.id))),
+          notes.map((one) => noteEntry(one, view, kept.get(one.id))),
         );
         await context.upsert(
           fileType.id,
@@ -215,6 +225,7 @@ export function connectorWith(memory: Memory) {
             "folder_id",
             (row) => folders.has(String(row.properties["folder_id"])),
           );
+          await context.upsert(noteType.id, locked.map(withoutText));
           await archiveGone(
             await held(noteType.id),
             context,

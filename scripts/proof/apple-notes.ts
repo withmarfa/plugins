@@ -142,6 +142,14 @@ export async function proveAppleNotes(
           fileRow.properties["mime_type"],
           "image/jpeg",
         );
+        expect(
+          "the dates",
+          [
+            breadRow.properties["apple_notes_created_at"],
+            breadRow.properties["apple_notes_updated_at"],
+          ],
+          [bread.created, bread.modified],
+        );
         expect("the notes", rows.size, 24);
         if (problems.length > 0) throw new Error(problems.join("; "));
         return `${String(rows.size)} notes, ${String(folderRows.size)} folders and ${String(fileRows.size)} file read`;
@@ -236,17 +244,55 @@ export async function proveAppleNotes(
     );
 
     await check(
+      "apple-notes: a note that Notes locks under a new identifier loses the text Marfa held, and is archived",
+      async () => {
+        const diary = bridge.note(recipes, "Diary", "Dear diary", {
+          tags: ["private"],
+        });
+        await once();
+        const before = must(
+          (await notes()).get(`note:${diary.id}`),
+          "the diary",
+        );
+        if (before.properties["body"] !== "Dear diary")
+          throw new Error("the diary was not read");
+        bridge.deleteOnPhone(diary.id);
+        const locked = bridge.note(recipes, "Diary", "", { locked: true });
+        await once();
+        const rows = await notes();
+        const old = must(rows.get(`note:${diary.id}`), "the old diary");
+        const now = must(rows.get(`note:${locked.id}`), "the locked diary");
+        const tags = await tagsOf(marfa, old.id);
+        if (
+          old.state !== "archived" ||
+          old.properties["body"] !== undefined ||
+          tags.length > 0 ||
+          now.state !== "active" ||
+          now.properties["locked"] !== true ||
+          now.properties["body"] !== undefined
+        )
+          throw new Error(
+            `the old row is ${old.state} with ${JSON.stringify(old.properties["body"])} and ${JSON.stringify(tags)}, the new row ${now.state}`,
+          );
+        return "the old row is archived with no text, and the locked note is active";
+      },
+    );
+
+    await check(
       "apple-notes: a run with the bridge unavailable fails and archives nothing",
       async () => {
+        const archivedCount = async (): Promise<number> =>
+          [...(await notes()).values()].filter(
+            (one) => one.state === "archived",
+          ).length;
+        const before = await archivedCount();
         bridge.unavailable = "full_disk_access";
         const { code } = await runner.once();
         bridge.unavailable = undefined;
-        const archived = [...(await notes()).values()].filter(
-          (one) => one.state === "archived",
-        );
-        if (code === 0 || archived.length > 0)
+        const archived = (await archivedCount()) - before;
+        if (code === 0 || archived > 0)
           throw new Error(
-            `the run exited ${String(code)} and ${String(archived.length)} rows were archived`,
+            `the run exited ${String(code)} and ${String(archived)} rows were archived`,
           );
         return `the run exited ${String(code)} and nothing was archived`;
       },

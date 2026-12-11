@@ -19,6 +19,8 @@ A connector is a small process that holds a key to a Marfa instance. It register
   - [`rss`](./connectors/rss/README.md): the entries of the feeds it is given, read only, and on request the pictures they point to, saved as files.
   - [`google-calendar`](./connectors/google-calendar/README.md): a Google account's calendars and events, with series, changed occurrences and cancellations, and changes to events carried back.
   - [`raindrop`](./connectors/raindrop/README.md): syncs bookmarks, collections and highlights with Raindrop.io in both directions and imports saved page copies and uploaded files.
+  - [`apple-reminders`](./connectors/apple-reminders/README.md): the reminders and lists of Apple Reminders on a Mac, read and written through the Apple bridge, with changes carried back.
+  - [`apple-notes`](./connectors/apple-notes/README.md): the notes, folders and attachments of Apple Notes on a Mac, read only, through the Apple bridge; a locked note comes in by its title and dates.
 - `connectors/<name>/plugin/`: the plugin each connector is published as, generated from the connector's own definition and read by `marfa plugins check` and the release. Its `plugin.json` names the connector's source, its kinds with the direction each moves, its settings and the edge types it writes; each kind has a type file and its guidance. `pnpm build`, then `pnpm connectors:generate` regenerates the JSON, and CI fails when it is out of date.
 - [`scripts/`](./scripts): prepares the pinned Marfa server, holds the proof, which boots the pinned server and drives every connector against it, and holds the tests that guard the repository itself.
 

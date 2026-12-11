@@ -67,8 +67,8 @@ describe("the first run", () => {
       folder_id: baking.id,
       folder: "Baking",
       account_name: "iCloud",
-      started_at: pie.created,
-      edited_at: pie.modified,
+      apple_notes_created_at: pie.created,
+      apple_notes_updated_at: pie.modified,
       locked: false,
       shared: false,
     });
@@ -121,8 +121,10 @@ describe("a note whose text is empty or whose first line is blank", () => {
 describe("a locked note", () => {
   it("comes in by title and dates only, and a note locked later loses what Marfa held of it", async () => {
     const folder = w.bridge.folder("Private");
+    const other0 = w.bridge.note(folder, "Elsewhere", "Linked");
     const note = w.bridge.note(folder, "Diary", "Dear diary", {
       tags: ["secret"],
+      links: [other0.id],
     });
     const scan = w.bridge.attach(
       note,
@@ -135,6 +137,9 @@ describe("a locked note", () => {
     w.bridge.attach(other, "list.txt", Buffer.from("milk"), "text/plain");
     await ok(w);
     expect(noteRow(w, note.id).properties["body"]).toBe("Dear diary");
+    expect(targets(w, noteRow(w, note.id).id, "references")).toEqual([
+      noteRow(w, other0.id).id,
+    ]);
 
     w.bridge.edit(note.id, { locked: true });
     await ok(w);
@@ -142,7 +147,140 @@ describe("a locked note", () => {
     expect(row.properties).toMatchObject({ title: "Diary", locked: true });
     expect(row.properties["body"]).toBeUndefined();
     expect(tagsOf(w, row.id)).toEqual([]);
+    expect(targets(w, row.id, "references")).toEqual([]);
     expect(fileRow(w, scan.id).state).toBe("archived");
+  });
+});
+
+describe("a note that Notes locks under a new identifier", () => {
+  // Locking a note may give it a new `ZIDENTIFIER`: the unlocked note vanishes
+  // from the library and a locked one with the same title appears beside it.
+  const lockedAnew = (
+    folder: ReturnType<World["bridge"]["folder"]>,
+    title: string,
+  ) => w.bridge.note(folder, title, "", { locked: true });
+
+  it("clears the text Marfa held of the note that vanished, and archives it", async () => {
+    const folder = w.bridge.folder("Private");
+    const linked = w.bridge.note(folder, "Elsewhere", "Linked");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary", {
+      tags: ["secret"],
+      links: [linked.id],
+    });
+    const scan = w.bridge.attach(
+      diary,
+      "scan.pdf",
+      Buffer.from("pdf"),
+      "application/pdf",
+    );
+    for (const at of ["a", "b", "c"]) {
+      const spare = w.bridge.note(folder, `Spare ${at}`, "Text");
+      w.bridge.attach(spare, `${at}.txt`, Buffer.from(at), "text/plain");
+    }
+    await ok(w);
+    expect(noteRow(w, diary.id).properties["body"]).toBe("Dear diary");
+
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = lockedAnew(folder, "Diary");
+    await ok(w);
+
+    const old = noteRow(w, diary.id);
+    expect(old.state).toBe("archived");
+    expect(old.properties["body"]).toBeUndefined();
+    expect(old.properties).toMatchObject({ title: "Diary", note_id: diary.id });
+    expect(tagsOf(w, old.id)).toEqual([]);
+    expect(targets(w, old.id, "references")).toEqual([]);
+    expect(fileRow(w, scan.id).state).toBe("archived");
+    const now = noteRow(w, locked.id);
+    expect(now.state).toBe("active");
+    expect(now.properties).toMatchObject({ title: "Diary", locked: true });
+    expect(now.properties["body"]).toBeUndefined();
+  });
+
+  it("clears the text of a note with no title the same way", async () => {
+    const folder = w.bridge.folder("Private");
+    const bare = w.bridge.note(folder, "", "Only a body line");
+    w.bridge.note(folder, "Stays", "Text");
+    w.bridge.note(folder, "Stays too", "Text");
+    await ok(w);
+    w.bridge.deleteOnPhone(bare.id);
+    lockedAnew(folder, "");
+    await ok(w);
+    const old = noteRow(w, bare.id);
+    expect(old.state).toBe("archived");
+    expect(old.properties["body"]).toBeUndefined();
+  });
+
+  it("archives as usual, keeping the text, when two new locked notes share the title", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    w.bridge.deleteOnPhone(diary.id);
+    lockedAnew(folder, "Diary");
+    lockedAnew(folder, "Diary");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    expect(old.state).toBe("archived");
+    expect(old.properties["body"]).toBe("Dear diary");
+  });
+
+  it("archives as usual when two notes vanished that one new locked note could replace", async () => {
+    const folder = w.bridge.folder("Private");
+    const one = w.bridge.note(folder, "Diary", "First");
+    const two = w.bridge.note(folder, "Diary", "Second");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    w.bridge.note(folder, "Spare c", "Text");
+    await ok(w);
+    w.bridge.deleteOnPhone(one.id);
+    w.bridge.deleteOnPhone(two.id);
+    lockedAnew(folder, "Diary");
+    await ok(w);
+    expect(noteRow(w, one.id).properties["body"]).toBe("First");
+    expect(noteRow(w, two.id).properties["body"]).toBe("Second");
+    expect(noteRow(w, one.id).state).toBe("archived");
+  });
+
+  it("archives as usual when the locked note has another title, another folder, or was already held", async () => {
+    const folder = w.bridge.folder("Private");
+    const elsewhere = w.bridge.folder("Elsewhere");
+    const gone = w.bridge.note(folder, "Diary", "Dear diary");
+    const goneToo = w.bridge.note(folder, "Plans", "Plan text");
+    const heldLocked = w.bridge.note(folder, "Ledger", "Money", {
+      locked: true,
+    });
+    const goneThree = w.bridge.note(folder, "Ledger", "Money text");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    w.bridge.note(folder, "Spare c", "Text");
+    await ok(w);
+    expect(heldLocked.locked).toBe(true);
+    w.bridge.deleteOnPhone(gone.id);
+    w.bridge.deleteOnPhone(goneToo.id);
+    w.bridge.deleteOnPhone(goneThree.id);
+    lockedAnew(folder, "Diary entries");
+    lockedAnew(elsewhere, "Plans");
+    await ok(w);
+    expect(noteRow(w, gone.id).properties["body"]).toBe("Dear diary");
+    expect(noteRow(w, goneToo.id).properties["body"]).toBe("Plan text");
+    expect(noteRow(w, goneThree.id).properties["body"]).toBe("Money text");
+    expect(noteRow(w, goneThree.id).state).toBe("archived");
+  });
+
+  it("clears the text even while a large batch of archives is held", async () => {
+    const folder = w.bridge.folder("Private");
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, `Text ${String(at)}`),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    lockedAnew(folder, "Note 0");
+    await ok(w);
+    expect(noteRow(w, all[0]?.id ?? "").state).toBe("active");
+    expect(noteRow(w, all[0]?.id ?? "").properties["body"]).toBeUndefined();
+    expect(noteRow(w, all[1]?.id ?? "").properties["body"]).toBe("Text 1");
   });
 });
 
@@ -164,6 +302,23 @@ describe("a note whose text the bridge cannot read", () => {
     await ok(w);
     expect(noteRow(w, note.id).properties["body"]).toBe("Second draft");
     expect(problems(w)["body-unreadable"]).toBeUndefined();
+  });
+
+  it("keeps the body of an archived note that returns with its text unreadable", async () => {
+    const folder = w.bridge.folder("Notes");
+    const note = w.bridge.note(folder, "Plan", "First draft");
+    w.bridge.note(folder, "Other", "Text");
+    await ok(w);
+
+    w.bridge.deleteOnPhone(note.id);
+    await ok(w);
+    expect(noteRow(w, note.id).state).toBe("archived");
+
+    w.bridge.notes.set(note.id, { ...note, unreadable: ["body"] });
+    await ok(w);
+    expect(noteRow(w, note.id).state).toBe("active");
+    expect(noteRow(w, note.id).properties["body"]).toBe("First draft");
+    expect(problems(w)["body-unreadable"]).toContain("1 note has a body");
   });
 
   it("has no body to keep when Marfa never held one, and does not blank the rest", async () => {

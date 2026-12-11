@@ -1,6 +1,6 @@
 import type { Bridge } from "@withmarfa/apple-bridge";
 import type { Entry, TypeDefinition } from "@withmarfa/connector";
-import type { Attachment, Folder, Library, Note } from "./library.js";
+import type { Account, Attachment, Folder, Library, Note } from "./library.js";
 import fileDefinition from "./apple.notes.file.json" with { type: "json" };
 import folderDefinition from "./apple.notes.folder.json" with { type: "json" };
 import noteDefinition from "./apple.notes.note.json" with { type: "json" };
@@ -20,26 +20,32 @@ export const folderKey = (id: string): string => `folder:${id}`;
 export const fileKey = (id: string): string => `file:${id}`;
 
 // What of the library a run reads: the folders of active accounts, and what they hold.
+// The lookups an entry needs are built here once, so an entry costs the same
+// in a library of ten thousand notes as in one of ten.
 export interface View {
   readonly folders: readonly Folder[];
   readonly notes: readonly Note[];
   readonly attachments: readonly Attachment[];
+  readonly accounts: ReadonlyMap<string, Account>;
+  readonly folderById: ReadonlyMap<string, Folder>;
+  readonly noteIds: ReadonlySet<string>;
 }
 
 export function viewOf(library: Library): View {
-  const active = new Set(
-    library.accounts.filter((one) => one.active).map((one) => one.id),
-  );
+  const accounts = new Map(library.accounts.map((one) => [one.id, one]));
   const folders = library.folders.filter(
-    (one) => one.account !== null && active.has(one.account),
+    (one) => one.account !== null && accounts.get(one.account)?.active === true,
   );
-  const held = new Set(folders.map((one) => one.id));
-  const notes = library.notes.filter((one) => held.has(one.folder));
-  const present = new Set(notes.map((one) => one.id));
+  const folderById = new Map(folders.map((one) => [one.id, one]));
+  const notes = library.notes.filter((one) => folderById.has(one.folder));
+  const noteIds = new Set(notes.map((one) => one.id));
   return {
     folders,
     notes,
-    attachments: library.attachments.filter((one) => present.has(one.note)),
+    attachments: library.attachments.filter((one) => noteIds.has(one.note)),
+    accounts,
+    folderById,
+    noteIds,
   };
 }
 
@@ -49,17 +55,16 @@ export const hasUnreadable = (note: Note, part: string): boolean =>
 export const bodyUnreadable = (notes: readonly Note[]): Note[] =>
   notes.filter((one) => !one.locked && hasUnreadable(one, "body"));
 
+export const titleOf = (title: string): string =>
+  title === "" ? untitledNote : title;
+
 // `kept` is the body Marfa holds for the note. A body the bridge could not
 // read is that one, since an entry without a body clears it.
 export function noteEntry(
   note: Note,
-  library: Library,
   view: View,
   kept: string | undefined,
 ): Entry {
-  const folder = library.folders.find((one) => one.id === note.folder);
-  const account = library.accounts.find((one) => one.id === note.account);
-  const present = new Set(view.notes.map((one) => one.id));
   const body = note.locked
     ? null
     : hasUnreadable(note, "body")
@@ -69,14 +74,16 @@ export function noteEntry(
     source_id: noteKey(note.id),
     properties: {
       note_id: note.id,
-      title: note.title === "" ? untitledNote : note.title,
+      title: titleOf(note.title),
       body: body === "" ? null : body,
       folder_id: note.folder,
-      folder: folder?.name ?? null,
+      folder: view.folderById.get(note.folder)?.name ?? null,
       account_id: note.account,
-      account_name: account?.name ?? null,
-      started_at: note.created,
-      edited_at: note.modified,
+      account_name:
+        (note.account === null ? undefined : view.accounts.get(note.account))
+          ?.name ?? null,
+      apple_notes_created_at: note.created,
+      apple_notes_updated_at: note.modified,
       locked: note.locked,
       shared: note.shared,
     },
@@ -87,19 +94,17 @@ export function noteEntry(
     connections: {
       [inCollection]: [{ type: folderType.id, id: note.folder }],
       [references]: note.links
-        .filter((id) => id !== note.id && present.has(id))
+        .filter((id) => id !== note.id && view.noteIds.has(id))
         .map((id) => ({ type: noteType.id, id })),
     },
   };
 }
 
-export function folderEntry(
-  folder: Folder,
-  library: Library,
-  view: View,
-): Entry {
-  const account = library.accounts.find((one) => one.id === folder.account);
-  const parent = view.folders.find((one) => one.id === folder.parent);
+export function folderEntry(folder: Folder, view: View): Entry {
+  const account =
+    folder.account === null ? undefined : view.accounts.get(folder.account);
+  const parent =
+    folder.parent === null ? undefined : view.folderById.get(folder.parent);
   return {
     source_id: folderKey(folder.id),
     properties: {
