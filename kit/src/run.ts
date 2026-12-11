@@ -9,7 +9,6 @@ import {
   mark,
   noteWaiting,
   occurredKey,
-  settleUncopied,
   sideOf,
   stateKey,
   unreadKey,
@@ -71,7 +70,6 @@ import {
   Rows,
   Stopped,
   Unreachable,
-  uncopiedText,
   type Counts,
   type CopyKept,
   type Spec,
@@ -4262,25 +4260,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
-  // Once every field write has landed, so a change to a field either side made
-  // this run clears its condition.
-  const raiseUncopied = (): void => {
-    const ids = new Set(waitingIds);
-    for (const { rows } of lanes.values())
-      for (const id of rows.uncopied) ids.add(id);
-    for (const id of ids) {
-      const agreement = store.get(id);
-      if (agreement?.uncopied === undefined) continue;
-      const next = settleUncopied(agreement);
-      if (next !== agreement) store.set(id, next);
-      const standing = next.uncopied;
-      if (standing !== undefined)
-        raised.set(
-          `conflict-lost:${id}`,
-          uncopiedText(id, Object.keys(standing.vendor), standing.code),
-        );
-    }
-  };
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
   const settleTags = async (): Promise<void> => {
@@ -4749,7 +4728,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.pending !== undefined && { pending: base.pending }),
           ...(base?.file !== undefined && { file: base.file }),
-          ...(base?.uncopied !== undefined && { uncopied: base.uncopied }),
           ...(Object.keys(waiting).length > 0 && { waiting }),
         },
         moved,
@@ -5968,7 +5946,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     await settleTags();
-    raiseUncopied();
   } catch (error) {
     failure = error;
     if (

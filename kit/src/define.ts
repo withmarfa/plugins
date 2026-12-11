@@ -736,9 +736,9 @@ export interface Kind<K extends string = string> {
    * replaces, before the vendor's value is written.
    *
    * Where Marfa refuses that copy for good (`type_not_permitted`,
-   * `type_mismatch`), the vendor's value is written all the same, and
-   * `conflict-lost:<id>` stands until either side changes the field again. A
-   * refusal that may mend writes neither side until Marfa takes the copy.
+   * `type_mismatch`), the vendor's value is written all the same, and that
+   * run's `conflict-lost:<id>` names the refusal. A refusal that may mend
+   * writes neither side until Marfa takes the copy.
    */
   readonly conflictedCopy?: {
     readonly create?: boolean;

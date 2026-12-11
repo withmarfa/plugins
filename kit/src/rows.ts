@@ -293,14 +293,6 @@ const raced = new Set([
 // stands for as long as the vendor names it.
 const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 
-export function uncopiedText(
-  id: string,
-  fields: readonly string[],
-  code: string,
-): string {
-  return `the vendor's change to ${fields.join(", ")} on ${id} is the later one and was written, and Marfa refused to keep the change made in Marfa as a conflicted copy (${code}), so that change is only in the item's history`;
-}
-
 interface Batch {
   tried: number;
   refused: number;
@@ -432,8 +424,7 @@ export class Rows {
   readonly marked = new Set<string>();
   // Rows whose copy Marfa may take later: nothing of them is carried this run.
   readonly awaitingCopy = new Set<string>();
-  // Rows whose copy Marfa refused for good this run, after the vendor's value.
-  readonly uncopied = new Set<string>();
+  private readonly lostSaid = new Map<string, string>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -978,8 +969,6 @@ export class Rows {
         this.agree(row.id, merged.agreement, entry);
         if (keeping.copy !== undefined || keeping.lasting !== undefined)
           this.dropCopying(row.id);
-        if (keeping.lasting !== undefined)
-          this.markUncopied(row.id, merged.lost, keeping.lasting);
         this.report(row.id, merged, keeping);
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
         return;
@@ -1143,14 +1132,14 @@ export class Rows {
       this.counts.conflicts += 1;
     }
     if (merged.lost.length > 0) {
-      this.hooks.condition(
-        `conflict-lost:${id}`,
-        keeping.lasting !== undefined
-          ? uncopiedText(id, merged.lost, keeping.lasting)
-          : `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
-              (keeping.copy === undefined
-                ? ""
-                : `; it is kept in Marfa as the conflicted copy ${keeping.copy}`),
+      this.raiseLost(
+        id,
+        `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
+          (keeping.copy !== undefined
+            ? `; it is kept in Marfa as the conflicted copy ${keeping.copy}`
+            : keeping.lasting !== undefined
+              ? `; Marfa refused to keep it as a conflicted copy (${keeping.lasting}), so it is only in the item's history`
+              : ""),
       );
     }
     if (merged.kept.length > 0) {
@@ -1200,7 +1189,6 @@ export class Rows {
         (carriable(agreement.waiting) || was.tags?.due === true) && {
           copying: was.copying,
         }),
-      ...(was?.uncopied !== undefined && { uncopied: was.uncopied }),
       ...(was?.copy !== undefined && { copy: was.copy }),
     });
     const stored = this.store.get(id);
@@ -1810,28 +1798,23 @@ export class Rows {
       ...agreement,
       ...(copying !== undefined && { copying }),
     });
-    this.hooks.condition(
-      `conflict-lost:${row.id}`,
+    this.raiseLost(
+      row.id,
       `the vendor's change to ${merged.lost.join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
     );
   }
 
-  private markUncopied(
-    id: string,
-    fields: readonly string[],
-    code: string,
-  ): void {
-    this.uncopied.add(id);
-    const agreement = this.store.get(id);
-    if (agreement === undefined) return;
-    const vendor = { ...agreement.uncopied?.vendor };
-    const marfa = { ...agreement.uncopied?.marfa };
-    for (const field of fields) {
-      vendor[field] = agreement.vendor[field] ?? "";
-      marfa[field] = agreement.marfa[field] ?? "";
-    }
-    const next: Agreement = { ...agreement, uncopied: { vendor, marfa, code } };
-    if (fits(next)) this.store.set(id, next);
+  // A row the vendor sends twice in a run keeps every loss in its condition.
+  private raiseLost(id: string, text: string): void {
+    const said = this.lostSaid.get(id);
+    const message =
+      said === undefined
+        ? text
+        : said.includes(text)
+          ? said
+          : `${said}; also, ${text}`;
+    this.lostSaid.set(id, message);
+    this.hooks.condition(`conflict-lost:${id}`, message);
   }
 
   private dropCopying(id: string): void {

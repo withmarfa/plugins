@@ -516,9 +516,7 @@ export class Store {
             {
               item_id: id,
               waiting:
-                agreement.waiting !== undefined ||
-                agreement.tags?.due === true ||
-                agreement.uncopied !== undefined,
+                agreement.waiting !== undefined || agreement.tags?.due === true,
               record: agreement,
             },
           ],

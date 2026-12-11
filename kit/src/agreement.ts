@@ -68,10 +68,6 @@ export interface Agreement {
   // row does not hold, so a decline can put them back. Kept only within
   // `theirsBytes`; a decline then leaves the next read to write the rest.
   theirs?: Record<string, JsonValue>;
-  // Fields the vendor's later value was written to after Marfa refused, for
-  // good, the copy that would keep the person's: the marks both sides then
-  // agreed, and Marfa's code. Its condition stands while a field keeps them.
-  uncopied?: Uncopied;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;
@@ -113,38 +109,6 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
-}
-
-export interface Uncopied {
-  vendor: Record<string, string>;
-  marfa: Record<string, string>;
-  code: string;
-}
-
-// A field leaves the record once either side moves from the marks it holds,
-// or a change made in Marfa to it waits.
-export function settleUncopied(agreement: Agreement): Agreement {
-  const record = agreement.uncopied;
-  if (record === undefined) return agreement;
-  const vendor: Record<string, string> = {};
-  const marfa: Record<string, string> = {};
-  for (const [field, agreed] of Object.entries(record.vendor)) {
-    if (
-      at(agreement.vendor, field) === agreed &&
-      at(agreement.marfa, field) === record.marfa[field] &&
-      agreement.waiting?.[field] === undefined
-    ) {
-      vendor[field] = agreed;
-      marfa[field] = record.marfa[field] ?? "";
-    }
-  }
-  if (Object.keys(vendor).length === Object.keys(record.vendor).length)
-    return agreement;
-  const next: Agreement = { ...agreement };
-  Reflect.deleteProperty(next, "uncopied");
-  if (Object.keys(vendor).length > 0)
-    next.uncopied = { vendor, marfa, code: record.code };
-  return next;
 }
 
 export function mark(value: unknown): string {
