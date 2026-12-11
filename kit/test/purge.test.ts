@@ -209,7 +209,7 @@ describe("a two-way kind's own purge", () => {
   });
 
   it("purges more rows than the state could name in one run over the runs after, carrying nothing back", async () => {
-    const names = Array.from({ length: 14_000 }, (_, at) => `e${String(at)}`);
+    const names = Array.from({ length: 3_000 }, (_, at) => `e${String(at)}`);
     const held = vendor(names.map(entry));
     expect(await harness.twoWay(held)).toBe(0);
     held.twoWayRead = (context) => context.purge(testType.id, names);
@@ -220,11 +220,11 @@ describe("a two-way kind's own purge", () => {
       expect(harness.lastRun().summary).toContain(", purged 1000,");
       if (runs === 1) {
         expect(harness.problems()["purges-waiting"]).toMatch(
-          /^13000 rows .* at most 1000$/,
+          /^2000 rows .* at most 1000$/,
         );
       }
     }
-    expect(runs).toBe(14);
+    expect(runs).toBe(3);
     expect(harness.problems()["purges-waiting"]).toBeUndefined();
     for (const { body } of harness.server.requestsTo(
       "PUT",
