@@ -650,10 +650,13 @@ interface BodyPlan {
   readonly start: number;
 }
 
-// The body Notes held when the row last said the same, which an edit made in
-// Marfa is read against: text in neither Notes nor it is the person's.
-function baseOf(note: Note, writing: Writing): string | undefined {
-  return writing.memory.agreed.get(note.id);
+// The body Marfa and Notes last agreed on, which an edit made in Marfa is read
+// against: text in neither Notes nor it is the person's. Undefined where
+// Marfa's history no longer holds it, which is no base, never an empty one.
+function baseOf(change: Change): string | undefined {
+  const agreed = change.agreed?.["body"];
+  if (agreed === null) return "";
+  return typeof agreed === "string" ? agreed : undefined;
 }
 
 function described(steps: readonly Step[]): string {
@@ -722,7 +725,7 @@ function planBody(
   if (base === undefined)
     throw decline(
       item,
-      "the connector started again after the edit, so Marfa can't tell what the edit added",
+      "Marfa no longer holds the text the note had before the edit, so it can't tell what the edit added",
     );
   if (!sameBody(base, held))
     throw decline(
@@ -769,7 +772,7 @@ async function changeNote(
     }
   }
   const plan = change.changed.has("body")
-    ? planBody(item, found, baseOf(found, writing), writing)
+    ? planBody(item, found, baseOf(change), writing)
     : undefined;
 
   let add: string[] = [];
@@ -816,22 +819,24 @@ async function changeNote(
     }
   }
 
-  const { memory } = writing;
   let note = found;
   if (plan !== undefined)
-    note = await writeBody(plan, note, item, session, memory);
-  for (const tag of add)
-    note = await retried(note, "tags", { add: tag }, item, session);
-  for (const tag of remove)
-    note = await retried(note, "tags", { remove: tag }, item, session);
+    note = await writeBody(plan, note, item, session, writing.memory);
+  try {
+    for (const tag of add)
+      note = await retried(note, "tags", { add: tag }, item, session);
+    for (const tag of remove)
+      note = await retried(note, "tags", { remove: tag }, item, session);
+  } catch (error) {
+    // Declined tags are put back, which needs no copy of the whole note.
+    if (error instanceof BridgeRejected && error.code !== "invalid_request")
+      throw decline(item, clause(error.message), change.changed.size > 0);
+    throw error;
+  }
   if (pin !== undefined)
     note = await retried(note, "pin", { pinned: pin }, item, session);
   if (folder !== undefined)
     note = await retried(note, "move", { folder: folder.id }, item, session);
-  const row = plan?.wanted ?? textOf(item, "body") ?? "";
-  if (note.body !== null && sameBody(note.body, row))
-    memory.agreed.set(note.id, note.body);
-  else memory.agreed.delete(note.id);
   return entryFor(note, session, plan?.wanted);
 }
 

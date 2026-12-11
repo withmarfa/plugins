@@ -11,7 +11,7 @@ import {
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
 import { lockedAway, withoutText } from "./locked.js";
-import { agree, newMemory, quietDue, type Memory } from "./memory.js";
+import { newMemory, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
   bodyUnreadable,
@@ -112,6 +112,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "editable",
             "uneditable_reason",
           ],
+          agreedBase: true,
           conflictedCopy: { create: false, condition: copyCondition },
           tags: true,
           favorite: true,
@@ -236,9 +237,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
           noteType.id,
           notes.map((one) => noteEntry(one, view, kept.get(one.id))),
         );
-        const rows = await context.held(noteType.id);
-        heldRows.set(noteType.id, Promise.resolve(rows));
-        agree(memory, library.notes, rows);
         await context.upsert(
           fileType.id,
           view.attachments

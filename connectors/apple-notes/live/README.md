@@ -35,10 +35,11 @@ With `--write`, it then makes a folder named `Marfa live check <random>` with Ap
 1. A note made in Marfa is made in the folder with its text, a tag and the pin.
 1. Text added at the start, at the end and as a new checklist item reaches the note, and the run after writes nothing.
 1. Text added at the end that starts with a checklist item reaches the note exactly as written, and so does a table added at the end.
+1. Text added at the end while the connector waits reaches the note from a new connector process, started after the first is stopped, and the run after writes nothing.
 1. A change inside the text is declined: Notes keeps its text and Marfa keeps a conflicted copy.
 1. Putting the note in the bin moves it to Recently Deleted, and restoring it brings the same note back.
 
-Marfa writes a note's text only once it has been left alone for 2 minutes, so the check waits that long five times. At the end it deletes the folder, which moves the note to Recently Deleted. The first `--write` run asks for permission to control Notes.
+Marfa writes a note's text only once it has been left alone for 2 minutes, so the check waits that long six times. At the end it deletes the folder, which moves the note to Recently Deleted. The first `--write` run asks for permission to control Notes.
 
 The first run uploads every attachment, so a large library takes a while.
 

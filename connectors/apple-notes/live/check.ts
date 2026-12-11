@@ -337,6 +337,16 @@ async function check(
         throw new Error(`the run failed: ${said ?? ""}`);
       return said ?? "succeeded";
     };
+    // Stops the connector process, so the next run starts a new one that
+    // holds nothing the last one learned.
+    const restart = async (): Promise<void> => {
+      if (connector === undefined) return;
+      const stopping = connector;
+      connector = undefined;
+      stopping.kill("SIGTERM");
+      await stopping.exited;
+      exitedWith = undefined;
+    };
     const rows = (type: string): Promise<Map<string, Item>> =>
       proof.rowsOf(marfa, type, minted.source);
     const targets = async (from: Item, type: string): Promise<string[]> => {
@@ -496,7 +506,7 @@ async function check(
         return second;
       },
     );
-    if (writing) await writes(bridge, marfa, run, rows, folders);
+    if (writing) await writes(bridge, marfa, run, restart, rows, folders);
   } finally {
     if (connector !== undefined) {
       connector.kill("SIGTERM");
@@ -516,6 +526,7 @@ async function writes(
   bridge: ReturnType<BridgeModule["connectBridge"]>,
   marfa: MarfaClient,
   run: () => Promise<string>,
+  restart: () => Promise<void>,
   rows: (type: string) => Promise<Map<string, Item>>,
   folders: Folders,
 ): Promise<void> {
@@ -662,6 +673,30 @@ async function writes(
           return `Notes holds ${JSON.stringify(text)}`;
         },
       );
+
+    await statement(
+      "text added at the end while the connector waits reaches Notes from a connector started again",
+      async () => {
+        const row = await rowOf();
+        const wanted = `${bodyOf(row)}\n\nAdded before a restart`;
+        await proof.edit(marfa, row, { body: wanted });
+        await run();
+        const waited = must((await noteOf()).note, "note").body ?? "";
+        if (waited.includes("Added before a restart"))
+          throw new Error("the edit did not wait");
+        await restart();
+        await still();
+        const report = await run();
+        const text = must((await noteOf()).note, "note").body ?? "";
+        if (!sameBody(text, wanted))
+          throw new Error(`Notes holds ${JSON.stringify(text)} (${report})`);
+        const after = (await readLibrary(bridge)).revision;
+        await run();
+        if ((await readLibrary(bridge)).revision !== after)
+          throw new Error("the run after changed Notes again");
+        return `waited, then a new process wrote it: Notes holds ${JSON.stringify(text)}`;
+      },
+    );
 
     await statement(
       "a change inside the text is declined, Notes keeps its text and Marfa keeps a copy",

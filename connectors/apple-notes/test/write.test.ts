@@ -353,17 +353,93 @@ describe("text added in Marfa", () => {
     ]);
   });
 
-  it("is declined with a copy after the connector starts again, which can't tell what the edit added", async () => {
+  it("is carried by a connector started again while it waited", async () => {
     const { note, row } = await held("First");
     w.marfa.edit(row.id, { body: "First\n\nSecond" });
-    Object.assign(w.memory, newMemory());
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
     await ok(w);
     expect(w.bridge.writes()).toEqual([]);
-    expect(problem("declined:")).toContain("started again");
+    Object.assign(w.memory, newMemory());
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(writes(/\/append$/).map((one) => one.body)).toMatchObject([
+      { text: "Second" },
+    ]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
+    expect(problem("declined:")).toBe("");
+    expect(copies()).toEqual([]);
+  });
+
+  it("is carried into an empty note by a connector started again", async () => {
+    const { note, row } = await held("");
+    expect(row.properties["body"]).toBeUndefined();
+    w.marfa.edit(row.id, { body: "Written in Marfa" });
+    Object.assign(w.memory, newMemory());
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Written in Marfa");
+    expect(problem("declined:")).toBe("");
+  });
+
+  it("is declined with a copy after a restart when Notes lost text while it waited", async () => {
+    const { note, row } = await held("First\n\nOld");
+    w.marfa.edit(row.id, { body: "First\n\nOld\n\nNew" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+    await ok(w);
+    // Dated before Marfa last read the note, so the kit takes it for a read
+    // that lagged and offers Marfa's edit: only the connector sees the loss.
+    w.bridge.edit(note.id, { body: "First" }).modified =
+      "2026-09-24T23:00:00.000Z";
+    Object.assign(w.memory, newMemory());
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(problem("declined:")).toContain("changed in Notes");
+    expect(w.bridge.writes()).toEqual([]);
     expect(w.bridge.notes.get(note.id)?.body).toBe("First");
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "First\n\nOld\n\nNew",
+    ]);
+  });
+
+  it("is kept as a copy after a restart when Notes lost text later than it", async () => {
+    const { note, row } = await held("First\n\nOld");
+    w.marfa.edit(row.id, { body: "First\n\nOld\n\nNew" });
+    w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+    await ok(w);
+    w.bridge.edit(note.id, { body: "First" });
+    Object.assign(w.memory, newMemory());
+    w.clock.at += quietMs;
+    await ok(w);
+    expect(problem("conflict-lost:")).toContain("conflicted copy");
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "First\n\nOld\n\nNew",
+    ]);
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First");
+    expect(noteRow(w, note.id).properties["body"]).toBe("First");
+  });
+
+  it("is declined, and stays in the row, when Marfa's history no longer holds the text it was made from", async () => {
+    const { note, row } = await held("First");
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    w.marfa.snapshots.set(row.id, []);
+    await ok(w);
+    expect(problem("declined:")).toContain("no longer holds the text");
+    // With no agreed body the kit has nothing to put back, so the row is
+    // where the edit stays.
+    expect(noteRow(w, note.id).properties["body"]).toBe("First\n\nSecond");
+    expect(copies()).toEqual([]);
+    await ok(w);
+    expect(w.bridge.writes()).toEqual([]);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First");
+    w.bridge.edit(note.id, { body: "First\n\nFrom the phone" });
+    await ok(w);
     expect(copies().map((one) => one.properties["body"])).toEqual([
       "First\n\nSecond",
     ]);
+    expect(noteRow(w, note.id).properties["body"]).toBe(
+      "First\n\nFrom the phone",
+    );
   });
 
   it("never writes back text Notes removed, after a change was declined", async () => {
@@ -416,6 +492,9 @@ describe("text added in Marfa", () => {
     expect(noteRow(w, note.id).properties["body"]).toBe(
       "First\n\nFrom the phone",
     );
+    expect(copies().map((one) => one.properties["body"])).toEqual([
+      "First\n\nSecond",
+    ]);
   });
 });
 
@@ -612,6 +691,33 @@ describe("an edit sent as several writes", () => {
     expect(problem("declined:")).toBe("");
   });
 
+  for (const [what, phone] of [
+    ["", undefined],
+    [" and Notes changes", "From the phone"],
+  ] as const) {
+    it(`keeps the whole edit as a copy when the connector starts again part way${what}`, async () => {
+      const { note, row } = await held(before);
+      w.bridge.unavailableNext = {
+        target: /\/append$/,
+        reason: "write_failed",
+      };
+      w.marfa.edit(row.id, { body: wanted });
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(`Top\n\n${before}`);
+      const inNotes = `Top\n\n${before}${phone === undefined ? "" : `\n\n${phone}`}`;
+      if (phone !== undefined) w.bridge.edit(note.id, { body: inNotes });
+      Object.assign(w.memory, newMemory());
+      await ok(w);
+      expect(problem("conflict-lost:")).toContain("body");
+      expect(copies().map((one) => one.properties["body"])).toEqual([wanted]);
+      expect(noteRow(w, note.id).properties["body"]).toBe(inNotes);
+      await ok(w);
+      expect(writes(/\/prepend$/)).toHaveLength(1);
+      expect(writes(/\/append$/).map((one) => one.status)).toEqual([503]);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(inNotes);
+    });
+  }
+
   it("keeps the whole edit, and reads Notes again, when Notes changes before the rest is sent", async () => {
     const { note, row } = await held(before);
     w.bridge.unavailableNext = { target: /\/append$/, reason: "write_failed" };
@@ -796,11 +902,13 @@ describe("tags, the pin and the folder", () => {
     expect(noteRow(w, note.id).properties["folder_id"]).toBe(work.id);
   });
 
-  it("leaves a tag Notes holds inside other text, and says why", async () => {
+  it("leaves a tag Notes holds inside other text, puts it back, and says why", async () => {
     const { note, row } = await held("Text about #work", { tags: ["work"] });
     w.marfa.setTags(row.id, []);
     await ok(w);
-    expect(problem("tags-change-refused:")).toContain("tag_not_alone");
+    expect(problem("tags-declined:")).toContain("tag_not_alone");
+    expect(tagsOf(w, row.id)).toEqual(["work"]);
+    expect(copies()).toEqual([]);
     await ok(w);
     expect(writes(/\/tags$/).map((one) => one.status)).toEqual([422]);
     expect(w.bridge.notes.get(note.id)?.tags).toEqual(["work"]);

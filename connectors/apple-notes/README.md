@@ -57,11 +57,12 @@ Marfa doesn't send any other change. It keeps Notes as it is, puts the row back,
 - A change to the title, the note's first line.
 - A change to a note whose body holds an attachment placeholder, such as `[Image: IMG_0001.jpeg]`.
 - A change to text the note changed in Notes while it waited.
-- A change to a note's text made before the connector started again, since Marfa can't tell what it added.
 - Text that reached Notes but that Notes stored differently from how it was written. The text Notes stored stays in Notes.
 - A change Notes refuses, such as a title that two notes share.
 
-A tag that Notes holds inside other text, such as `#work` in a sentence, can't be removed without changing that text, so Marfa leaves it and a condition says why.
+Marfa reads each change to a note's text against the text Marfa and Notes last agreed on, which it finds in the item's version history, so a change waiting when the connector starts again is still sent. When the history no longer holds that text, Marfa can't tell what the change added, so it sends nothing, the row keeps your change, and a condition says why. Once the note changes in Notes, your change is kept as a conflicted copy.
+
+A tag that Notes holds inside other text, such as `#work` in a sentence, can't be removed without changing that text, so Marfa puts the tag back and a condition says why.
 
 ### Notes Marfa never changes
 
@@ -86,7 +87,7 @@ These clear the text of the row as it stands now. Marfa still keeps each earlier
 
 - **A note, folder or file gone from Notes** is archived, with its files, and comes back active when Notes serves it again. Deleting a note in Notes moves it to Recently Deleted, which the bridge doesn't serve, so it is archived too.
 - **A change Marfa sent whose answer was lost** is sent again at the next run with the same request, so the bridge makes it once.
-- **An edit sent as several writes that stopped part way**, such as text added at both the start and the end, sends only what is left at the next run, and the note isn't read from Notes until the edit finishes or is declined. When the rest is declined, the message says which part already reached Notes, and the conflicted copy holds the whole edit.
+- **An edit sent as several writes that stopped part way**, such as text added at both the start and the end, sends only what is left at the next run of the same connector process, and the note isn't read from Notes until the edit finishes or is declined. When the rest is declined, the message says which part already reached Notes, and the conflicted copy holds the whole edit.
 - **Notes can't read a note's text.** Marfa keeps the body it last held, including that of a note that was archived and comes back, and one condition, `body-unreadable`, says how many notes this holds for. A body is never blanked.
 - **Notes can't list a note's attachments.** Its files stay as they are, under one condition, `attachments-unreadable`.
 - **A bridge that is unavailable is not an empty library.** The run fails and nothing is archived.
@@ -97,9 +98,8 @@ These clear the text of the row as it stands now. Marfa still keeps each earlier
 ## Known limits
 
 - **Only some changes reach Notes.** See [What Marfa changes in Notes](#what-marfa-changes-in-notes). Folders and attachments are read only.
-- **A change made in both places.** When a note changes in Notes while a change made in Marfa waits, the later change wins. When Notes' change is the later one, Marfa's change isn't sent, and a condition, `conflict-lost`, says so.
-- **Right after the connector starts**, it can't tell whether a note changed in Notes while a change made in Marfa waited, so it declines a change to a note's text made before then, and keeps it as a conflicted copy.
-- **The connector starts again in the middle of an edit sent as several writes.** It no longer knows which part reached Notes, so the text Notes holds is the later change and replaces the edit in Marfa, and a condition, `conflict-lost`, says so. The edit stays in the row's history.
+- **A change made in both places.** When a note changes in Notes while a change made in Marfa waits, the later change wins. When Notes' change is the later one, Marfa's change isn't sent: the row takes Notes' text, your change is kept as a conflicted copy, and a condition, `conflict-lost`, names the copy.
+- **The connector starts again in the middle of an edit sent as several writes.** It no longer knows which part reached Notes, so the text Notes holds is the later change and the rest of the edit isn't sent. The whole edit is kept as a conflicted copy, and a condition, `conflict-lost`, names it.
 - **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them.
 - **Attachments** are fetched on the first run in full and again only when a file's bytes change. A large library takes longer at the first run.
 
