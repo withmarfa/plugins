@@ -191,7 +191,10 @@ describe("a two-way kind's own purge", () => {
     async function stopped(held: ReturnType<typeof vendor>): Promise<string> {
       expect(await harness.twoWay(held)).toBe(0);
       const { id } = harness.server.row("a");
-      harness.server.cutAnswer = { route: `DELETE /items/${id}`, applied: true };
+      harness.server.cutAnswer = {
+        route: `DELETE /items/${id}`,
+        applied: true,
+      };
       held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
       await harness.twoWay(held);
       expect(harness.server.byId(id).state).toBe("trashed");
@@ -212,9 +215,7 @@ describe("a two-way kind's own purge", () => {
       delete held.twoWayRead;
       held.entries = [entry("b")];
       expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
-      expect(held.changes.map((change) => change.kind)).not.toContain(
-        "purged",
-      );
+      expect(held.changes.map((change) => change.kind)).not.toContain("purged");
     });
 
     it("carries back no purge a person made of the row in the bin", async () => {
@@ -224,9 +225,7 @@ describe("a two-way kind's own purge", () => {
       delete held.twoWayRead;
       held.entries = [entry("b")];
       expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
-      expect(held.changes.map((change) => change.kind)).not.toContain(
-        "purged",
-      );
+      expect(held.changes.map((change) => change.kind)).not.toContain("purged");
     });
   });
 });
