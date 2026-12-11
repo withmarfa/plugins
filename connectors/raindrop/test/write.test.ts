@@ -375,12 +375,41 @@ describe("an edit made in Marfa", () => {
     const one = w.raindrop.bookmark("One", {
       collection: { $id: shared._id },
     });
+    const passage = w.raindrop.highlight(one._id, "A passage", "yellow");
     await ok();
+    expect(bookmarkRow(one._id).read_only_reason).toBe(
+      "The account can only view the collection this is in, in Raindrop.",
+    );
+    expect(rowOf(`highlight:${passage._id}`).read_only_reason).toBe(
+      "The account can only view the collection this is in, in Raindrop.",
+    );
+    expect(collectionRow(shared._id).read_only_reason).toBe(
+      "The account can only view this collection in Raindrop.",
+    );
     w.marfa.edit(bookmarkRow(one._id).id, { title: "Mine now" });
     await ok();
     expect(writes()).toEqual([]);
     expect(bookmarkRow(one._id).properties["title"]).toBe("One");
     expect(JSON.stringify(problems())).toContain("can only view");
+  });
+
+  it("loses its mark once the account may change its collection", async () => {
+    const shared = w.raindrop.collection("Shared", {
+      access: { level: 2, draggable: false },
+    });
+    const one = w.raindrop.bookmark("One", {
+      collection: { $id: shared._id },
+    });
+    const mine = w.raindrop.bookmark("Mine");
+    await ok();
+    expect(bookmarkRow(one._id).read_only_reason).not.toBeNull();
+    expect(bookmarkRow(mine._id).read_only_reason ?? null).toBeNull();
+
+    shared.access = { level: 4, draggable: true };
+    w.raindrop.bookmark("Another", { collection: { $id: shared._id } });
+    await ok();
+    expect(bookmarkRow(one._id).read_only_reason).toBeNull();
+    expect(collectionRow(shared._id).read_only_reason).toBeNull();
   });
 
   it("sends nothing in read-only mode", async () => {
@@ -715,6 +744,9 @@ describe("a collection", () => {
       access: { level: 3, draggable: true },
     });
     await ok();
+    expect(collectionRow(theirs._id).read_only_reason).toBe(
+      "The account doesn't own this collection in Raindrop.",
+    );
     w.marfa.edit(collectionRow(theirs._id).id, { title: "Mine" });
     await ok();
     expect(writes()).toEqual([]);

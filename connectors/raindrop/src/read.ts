@@ -18,6 +18,7 @@ import {
   RaindropFailed,
   type RaindropBookmark,
   type RaindropClient,
+  type RaindropCollection,
   type RaindropStats,
   type RaindropUser,
 } from "./client.js";
@@ -40,6 +41,7 @@ import {
   fileType,
   highlightType,
   placementOf,
+  viewOnlyOf,
 } from "./rows.js";
 import { Unclaimed } from "./journal.js";
 import { pack, unpack } from "./seen.js";
@@ -59,6 +61,7 @@ type Scope = Pick<
 
 interface Shared {
   readonly account: string;
+  collections(): Promise<readonly RaindropCollection[]>;
   readonly files: Files;
   readonly covers: Covers | undefined;
   readonly hinted: boolean;
@@ -143,8 +146,10 @@ export async function read(
   }
   const progress: Progress = { ...kept, account };
   const refusals: ThumbnailRefusals = { ...kept.thumbs };
+  let collections: Promise<RaindropCollection[]> | undefined;
   const shared: Shared = {
     account,
+    collections: () => (collections ??= client.collections()),
     files: new Files({
       client,
       account,
@@ -472,10 +477,10 @@ async function oneOf<T>(
 async function readCollections(
   scope: Scope,
   client: RaindropClient,
-  { account, unclaimed }: Shared,
+  { account, unclaimed, collections: listed }: Shared,
   user: RaindropUser,
 ): Promise<void> {
-  const collections = await client.collections();
+  const collections = await listed();
   const present = new Set(collections.map((collection) => collection._id));
   const placement = placementOf(user.groups);
   const entryOf = (
@@ -548,10 +553,15 @@ async function write(
       .filter((item) => spaceOf(item) === trash)
       .map((item) => String(item._id)),
   );
+  // Listed only when a bookmark is in a collection, so a hinted read of Unsorted bookmarks lists none.
+  const viewOnly = fresh.some((item) => spaceOf(item) > 0)
+    ? viewOnlyOf(await shared.collections())
+    : new Set<number>();
   const bookmarks = fresh.map((item) => {
     const bookmark = bookmarkOf(
       item,
       shared.account,
+      viewOnly,
       wasIn.get(String(item._id)),
     );
     const unclaimed = shared.unclaimed.highlightsOf(item);

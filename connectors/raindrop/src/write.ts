@@ -36,6 +36,7 @@ import {
   placementOf,
   raindropColors,
   spaceOf,
+  viewOnlyOf,
 } from "./rows.js";
 import {
   bookmarkMadeBy,
@@ -385,7 +386,11 @@ async function send(request: Making, session: Session): Promise<Made> {
   switch (request.kind) {
     case "bookmark": {
       const made = await client.createBookmark(request.body, once);
-      return { id: String(made._id), entry: bookmarkOf(made, account).entry };
+      return {
+        id: String(made._id),
+        entry: bookmarkOf(made, account, await viewOnlyIn(session, made))
+          .entry,
+      };
     }
     case "collection": {
       const made = await client.createCollection(request.body, once);
@@ -445,7 +450,8 @@ async function candidates(request: Making, session: Session): Promise<Made[]> {
         if (one !== undefined && bookmarkMadeBy(request, one)) {
           found.push({
             id: String(one._id),
-            entry: bookmarkOf(one, account).entry,
+            entry: bookmarkOf(one, account, await viewOnlyIn(session, one))
+              .entry,
           });
         }
       }
@@ -784,17 +790,14 @@ async function viewOnly(
   collection: number,
   session: Session,
 ): Promise<void> {
-  if (collection <= 0) return;
+  if (collection <= 0 || !(await viewOnlyIn(session)).has(collection)) return;
   const found = (await session.collections()).find(
     (one) => one._id === collection,
   );
-  const level = found?.access?.level;
-  if (level === 1 || level === 2) {
-    throw decline(
-      item,
-      `the account can only view the collection ${found?.title ?? String(collection)}`,
-    );
-  }
+  throw decline(
+    item,
+    `the account can only view the collection ${found?.title ?? String(collection)}`,
+  );
 }
 
 async function restoredTo(
@@ -816,14 +819,24 @@ async function restoredTo(
   return present ? wanted : unsorted;
 }
 
-function bookmarkEntry(
+async function viewOnlyIn(
+  session: Session,
+  bookmark?: RaindropBookmark,
+): Promise<ReadonlySet<number>> {
+  if (bookmark !== undefined && spaceOf(bookmark) <= 0) return new Set();
+  return viewOnlyOf(await session.collections());
+}
+
+async function bookmarkEntry(
   bookmark: RaindropBookmark,
   account: string,
+  session: Session,
   wasIn?: number,
-): Entry {
+): Promise<Entry> {
   return bookmarkOf(
     bookmark,
     account,
+    await viewOnlyIn(session, bookmark),
     wasIn !== undefined && wasIn > 0 ? String(wasIn) : undefined,
   ).entry;
 }
@@ -930,6 +943,7 @@ async function carriedBookmark(
     return bookmarkEntry(
       after,
       account,
+      session,
       was === trash ? Number(textOf(item, "raindrop_collection")) : was,
     );
   }
@@ -971,9 +985,9 @@ async function carriedBookmark(
   if (after === undefined) {
     return change.connections?.[inCollection] === undefined
       ? undefined
-      : bookmarkEntry(current, account, wasIn);
+      : bookmarkEntry(current, account, session, wasIn);
   }
-  return bookmarkEntry(after, account, wasIn);
+  return bookmarkEntry(after, account, session, wasIn);
 }
 
 function parentOf(change: Change): number | undefined {
