@@ -8,6 +8,8 @@ export interface HeldVendor {
   held: string[];
   gone: string[];
   size: number;
+  withdrawn?: string[];
+  marked?: Record<string, string>;
 }
 
 const vendor = (): HeldVendor =>
@@ -51,15 +53,17 @@ export const connector = defineConnector({
   ],
   async run(context) {
     await note("read");
-    const { held, gone } = vendor();
+    const { held, gone, withdrawn = [], marked = {} } = vendor();
     await context.upsert(
       holdsType,
       held.map((name) => ({
         source_id: name,
         properties: { title: name, vendor_id: name },
+        readOnlyReason: marked[name],
       })),
     );
     await context.archive(holdsType, gone);
+    await context.purge(holdsType, withdrawn);
   },
   preflight(inventory, context) {
     context.holdDeletes({
