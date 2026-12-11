@@ -27,6 +27,7 @@ import type {
   SettingsDeclaration,
   SettingValues,
   Item,
+  JsonValue,
   Log,
   RunContext,
   State,
@@ -358,6 +359,7 @@ export function specsOf<E extends SettingsDeclaration>(
           retired: kind.retired ?? [],
           twoWay,
           revive: kind.revive === true,
+          ...(kind.agreedBase === true && { agreedBase: true }),
           ...(kind.conflictedCopy !== undefined && {
             copies: kind.conflictedCopy,
           }),
@@ -495,7 +497,7 @@ export function observe(
     Reflect.deleteProperty(next, "refused");
     Reflect.deleteProperty(next, "declined");
     Reflect.deleteProperty(next, "made");
-    Reflect.deleteProperty(next, "copying");
+    if (next.tags?.due !== true) Reflect.deleteProperty(next, "copying");
   }
   return { next, own };
 }
@@ -3255,14 +3257,16 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
   };
   const invoke = async <T>(
-    change: Change,
+    given: Change,
     operation: "change" | "remake",
-    callback: () => Promise<T>,
+    callback: (change: Change) => Promise<T>,
     moved?: Carried,
     supersedes = false,
+    prepare?: (change: Change) => Promise<Change>,
   ): Promise<T> => {
     check();
     checkVendorRetry();
+    const change = prepare === undefined ? given : await prepare(given);
     activeOutbound = {
       change: structuredClone(change),
       operation,
@@ -3271,7 +3275,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     try {
       if (!outbound.has(change.item.id)) await verifyStatus(change);
-      const result = await callback();
+      const result = await callback(change);
       checkDurability();
       if (outboundBusy || phase.rootInFlight > 0) {
         phase.unfinishedOperations = true;
@@ -3985,14 +3989,52 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (unagreed !== undefined) Object.assign(change, { unagreed });
     const placement = await connections.placementOf(current, kind, agreement);
     if (placement !== undefined) Object.assign(change, { placement });
-    if (
-      change.kind === "restored" ||
+    return change.kind === "restored" ||
       (kind.fieldMap !== undefined &&
         kind.fieldMap.statusField() === undefined &&
         kind.outboundStatusField !== undefined)
+      ? replayedStatus(kind, change, current, agreement, false)
+      : change;
+  };
+  // Found by the agreement's marks in Marfa's history, newest first, so the
+  // base survives a restart and a declined change never becomes it. The
+  // vendor's mark goes first, since Marfa's differs where the vendor reshaped
+  // what it took.
+  const withAgreed = async (
+    kind: Spec,
+    agreement: Agreement,
+    change: Change,
+  ): Promise<Change> => {
+    if (
+      kind.agreedBase !== true ||
+      change.kind === "created" ||
+      change.made !== undefined ||
+      change.changed.size === 0
     )
-      return replayedStatus(kind, change, current, agreement, false);
-    return change;
+      return change;
+    const agreed: Record<string, JsonValue> = {};
+    const wanted = new Map<string, string[]>();
+    for (const field of change.changed) {
+      const vendor = agreement.vendor[field] ?? "";
+      const marfa = agreement.marfa[field] ?? "";
+      if (vendor === "") agreed[field] = null;
+      else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
+    }
+    if (wanted.size === 0) return { ...change, agreed };
+    const versions = (await setup.marfa.versions(change.item.id)).reverse();
+    for (const [field, marks] of wanted) {
+      for (const marked of marks) {
+        const found = versions.find(
+          (version) =>
+            Object.hasOwn(version.properties, field) &&
+            mark(version.properties[field]) === marked,
+        );
+        if (found === undefined) continue;
+        agreed[field] = found.properties[field] as JsonValue;
+        break;
+      }
+    }
+    return { ...change, agreed };
   };
   // The trash `carry` would send for a row this run, none where its refusal
   // stands. Reads the row from the run's batched lookup of rows the log and
@@ -4304,7 +4346,14 @@ export async function runOnce<E extends SettingsDeclaration>(
             unreached(change.item.id, error);
             return { taken: false, why: "unreachable" };
           }
-          if (error instanceof Refused || error instanceof Declined)
+          if (error instanceof Declined)
+            return {
+              taken: false,
+              why: "declined",
+              message: `the vendor declined the change to the tags of ${change.item.id}: ${logger.redact(error.message)}`,
+              keepCopy: error.keepCopy,
+            };
+          if (error instanceof Refused)
             return {
               taken: false,
               why: "refused",
@@ -4312,6 +4361,13 @@ export async function runOnce<E extends SettingsDeclaration>(
             };
           throw error;
         }
+      },
+      keepCopy: async (item, content) => {
+        const keeping: CopyKept = {};
+        await lane(item.type).rows.keepCopyAs(item, content, keeping);
+        return keeping.copy === undefined
+          ? { refused: keeping.refused ?? "the row's agreement is unknown" }
+          : { copy: keeping.copy };
       },
     });
     await sync.settleAll(due);
@@ -4490,8 +4546,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       answered = await invoke(
         change,
         "change",
-        () => callChange(change),
+        callChange,
         moved,
+        false,
+        (sent) => withAgreed(kind, agreement, sent),
       );
     } catch (error) {
       if (error instanceof Declined) {
@@ -5789,11 +5847,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       incoming,
     );
     if (twoWay) {
+      const awaitingCopy = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
+        for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
       for (const id of order) {
-        if (done.has(id)) continue;
+        if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (

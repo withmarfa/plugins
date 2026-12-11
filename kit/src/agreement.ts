@@ -1,4 +1,4 @@
-import type { Entry } from "./define.js";
+import type { Entry, JsonValue } from "./define.js";
 import { cleaned, fingerprint, instant } from "./values.js";
 
 export const stateKey = "@state";
@@ -58,11 +58,16 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
-  // The conflicted copy a declined edit is kept in, saved before it is asked
-  // for so a retry after a crash asks for the same one: the copy's id and a
-  // mark of the person's values of the fields put back. Dropped once the
-  // vendor's value is put back, or once nothing waits.
+  // The conflicted copy a declined edit, or one the vendor's later change
+  // replaces, is kept in, saved before it is asked for so a retry after a
+  // crash asks for the same one: the copy's id and a mark of the person's
+  // values of the fields concerned. Dropped once the vendor's value is
+  // written, or once nothing waits.
   copying?: { id: string; mark: string };
+  // The vendor's values of fields Marfa's later change kept from it, which the
+  // row does not hold, so a decline can put them back. Kept only within
+  // `theirsBytes`; a decline then leaves the next read to write the rest.
+  theirs?: Record<string, JsonValue>;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;
@@ -96,6 +101,9 @@ export interface AgreedTags {
   marks?: string[];
   favorite?: boolean;
   untaken?: string[];
+  // The untaken marks the vendor refused, and why: the row stays due, so its
+  // condition stands each run until the two sides agree.
+  refused?: { marks: string[]; reason: string };
   // A mark of the tags `original_values` holds as the row was last settled;
   // absent for none.
   left?: string;
