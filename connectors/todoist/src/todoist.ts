@@ -511,14 +511,32 @@ export function namedZoneOf(user: SyncAnswer["user"]): string | undefined {
 }
 
 export function timezoneOf(user: SyncAnswer["user"]): string | undefined {
-  const zone = namedZoneOf(user);
-  if (zone === undefined) return undefined;
+  return zoneNamed(namedZoneOf(user));
+}
+
+// Intl also takes a name in another case, and a numeric offset, which Marfa refuses as a task's `timezone`.
+export function zoneNamed(name: unknown): string | undefined {
+  if (typeof name !== "string" || !/^[A-Za-z]/.test(name)) return undefined;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: zone });
-    return zone;
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: name,
+    }).resolvedOptions().timeZone;
   } catch {
     return undefined;
   }
+}
+
+// The zone `dueOf` reads the due in: a time Todoist fixes is an instant, in the task's zone, and any other date is read in the account's.
+export function zoneOfDue(
+  due: TodoistItem["due"],
+  timeZone: string,
+): string | undefined {
+  const read = timeOf(due?.date);
+  if (read === undefined) return undefined;
+  if (!read.utc) return timeZone;
+  return typeof due?.timezone === "string" && due.timezone !== ""
+    ? zoneNamed(due.timezone)
+    : "UTC";
 }
 
 // A due's `lang` is worded differently from the user's `lang` and
@@ -708,6 +726,7 @@ export const taskFields = [
   "section_id",
   "parent_id",
   "child_order",
+  "timezone",
   "recurrence",
   "recurrence_text",
 ] as const;
@@ -726,6 +745,7 @@ export function entryOf(
   item: TodoistItem,
 ): Entry {
   const due = dueOf(item.due, timeZone);
+  const zone = zoneOfDue(item.due, timeZone);
   const completed = item.checked === true;
   return {
     source_id: sourceId(account, item.id),
@@ -737,6 +757,7 @@ export function entryOf(
         item.priority === undefined ? undefined : priorities[item.priority],
       due_at: due?.due_at,
       precision: due?.precision,
+      timezone: zone,
       status: completed ? "completed" : "not_started",
       completed_at: completed ? instantOf(item.completed_at) : undefined,
       url: `https://app.todoist.com/app/task/${encodeURIComponent(item.id)}`,
@@ -744,7 +765,7 @@ export function entryOf(
       section_id: present(item.section_id),
       parent_id: present(item.parent_id),
       child_order: item.child_order,
-      recurrence: recurrenceRules(item.due, due?.due_at, timeZone),
+      recurrence: recurrenceRules(item.due, due?.due_at, zone),
       recurrence_text: recurrenceTextOf(item.due),
     },
     // A task's labels are its Marfa tags. A task Todoist sends with none

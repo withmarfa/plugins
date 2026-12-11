@@ -897,6 +897,91 @@ describe("a due date moved in Marfa", () => {
   });
 });
 
+describe("a zone set in Marfa", () => {
+  it("is sent with a time made in Marfa", async () => {
+    todoist.put(todoist.task("seed"));
+    personsRow({
+      title: "Call New York",
+      due_at: "2026-10-01T14:00:00.000Z",
+      precision: "time",
+      timezone: "America/New_York",
+      status: "not_started",
+    });
+    await landed();
+    expect(todoist.commands("item_add").map((c) => c.args["due"])).toEqual([
+      { date: "2026-10-01T14:00:00Z", timezone: "America/New_York" },
+    ]);
+  });
+
+  it("fixes a time in the zone the row names, at the instant it holds, and a cleared zone sends nothing", async () => {
+    todoist.put(
+      todoist.task("f", {
+        due: {
+          date: "2026-10-01T10:00:00",
+          string: "every day at 10:00",
+          lang: "en",
+          is_recurring: true,
+          timezone: null,
+        },
+      }),
+      todoist.task("z", {
+        due: {
+          date: "2026-10-01T14:00:00Z",
+          string: "Oct 1 10:00",
+          lang: "en",
+          is_recurring: false,
+          timezone: "America/New_York",
+        },
+      }),
+      todoist.task("c", {
+        due: {
+          date: "2026-10-01T14:00:00Z",
+          string: "Oct 1 10:00",
+          lang: "en",
+          is_recurring: false,
+          timezone: "America/New_York",
+        },
+      }),
+    );
+    await landed();
+    expect(marfa.row(`${todoist.account}:f`).properties["timezone"]).toBe(
+      "Europe/London",
+    );
+    marfa.edit(marfa.row(`${todoist.account}:f`).id, {
+      timezone: "America/New_York",
+    });
+    marfa.edit(marfa.row(`${todoist.account}:z`).id, {
+      timezone: "Asia/Tokyo",
+    });
+    marfa.edit(marfa.row(`${todoist.account}:c`).id, { timezone: null });
+    await landed();
+    expect(
+      todoist.commands("item_update").map((c) => [c.args["id"], c.args["due"]]),
+    ).toEqual([
+      [
+        "f",
+        {
+          string: "every day at 10:00",
+          lang: "en",
+          date: "2026-10-01T09:00:00Z",
+          timezone: "America/New_York",
+        },
+      ],
+      ["z", { date: "2026-10-01T14:00:00Z", timezone: "Asia/Tokyo" }],
+    ]);
+    await landed();
+    expect(todoist.commands("item_update")).toHaveLength(2);
+    expect(marfa.row(`${todoist.account}:f`).properties).toMatchObject({
+      due_at: "2026-10-01T09:00:00.000Z",
+      timezone: "America/New_York",
+    });
+    expect(marfa.row(`${todoist.account}:z`).properties).toMatchObject({
+      due_at: "2026-10-01T14:00:00.000Z",
+      timezone: "Asia/Tokyo",
+    });
+  });
+});
+
 describe("a floating time moved across a change of the clocks", () => {
   it("is fixed in the account's zone in the hour the clocks repeat, and floats in the hour after they skip one", async () => {
     const floating = {

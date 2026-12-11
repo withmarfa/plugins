@@ -240,6 +240,7 @@ describe("the mapping", () => {
         priority: "urgent",
         due_at: "2026-09-29T23:00:00.000Z",
         precision: "day",
+        timezone: "Europe/London",
         status: "completed",
         completed_at: "2026-09-02T08:30:00.000Z",
         url: "https://app.todoist.com/app/task/6X7r",
@@ -419,12 +420,16 @@ describe("the mapping", () => {
     expect(timezoneOf({ tz_info: { timezone: "Europe/London" } })).toBe(
       "Europe/London",
     );
+    expect(timezoneOf({ tz_info: { timezone: "europe/london" } })).toBe(
+      "Europe/London",
+    );
     for (const user of [
       undefined,
       {},
       { tz_info: {} },
       { tz_info: { timezone: "" } },
       { tz_info: { timezone: "Mars/Olympus" } },
+      { tz_info: { timezone: "+01:00" } },
       { tz_info: { timezone: 60 } },
     ]) {
       expect(timezoneOf(user)).toBeUndefined();
@@ -452,6 +457,40 @@ describe("the mapping", () => {
     }
     expect(properties["status"]).toBe("not_started");
     expect(properties["completed_at"]).toBeUndefined();
+  });
+
+  it("names the zone a due is read in, as Marfa spells it", () => {
+    const read = (
+      due: NonNullable<TodoistItem["due"]> | null,
+      zone = "Europe/London",
+    ): Record<string, unknown> =>
+      entryOf("1", zone, task("a", { due })).properties;
+    expect(read(fixedSent)).toMatchObject({
+      due_at: "2026-12-06T13:00:00.000Z",
+      timezone: "Europe/Madrid",
+      recurrence: ["RRULE:FREQ=DAILY"],
+    });
+    expect(read({ ...fixedSent, timezone: "europe/madrid" })["timezone"]).toBe(
+      "Europe/Madrid",
+    );
+    // A floating time and a whole day are read in the account's zone.
+    expect(read({ date: "2026-10-01T09:00:00" })).toMatchObject({
+      due_at: "2026-10-01T08:00:00.000Z",
+      timezone: "Europe/London",
+    });
+    expect(read(wholeDaySent)).toMatchObject({
+      due_at: "2026-09-29T23:00:00.000Z",
+      timezone: "Europe/London",
+    });
+    expect(read({ date: "2026-10-01T09:00:00Z" })["timezone"]).toBe("UTC");
+    const unknown = read({ ...fixedSent, timezone: "Mars/Olympus" });
+    expect(unknown["due_at"]).toBe("2026-12-06T13:00:00.000Z");
+    expect(unknown["timezone"]).toBeUndefined();
+    expect(unknown["recurrence"]).toBeUndefined();
+    expect(
+      read({ ...fixedSent, timezone: "+01:00" })["timezone"],
+    ).toBeUndefined();
+    expect(read(null)["timezone"]).toBeUndefined();
   });
 
   it("keeps a recurring task's recurrence as Todoist words it, and none for a one-off", () => {
@@ -660,6 +699,7 @@ describe("the connector, run as a process", () => {
     expect(marfa.row("2671355:a").properties).toMatchObject({
       due_at: "2026-09-29T23:00:00.000Z",
       precision: "day",
+      timezone: "Europe/London",
     });
     answer = () => ({
       sync_token: "t2",
@@ -677,6 +717,7 @@ describe("the connector, run as a process", () => {
     expect((await once()).code).toBe(0);
     expect(marfa.row("2671355:a").properties).not.toHaveProperty("due_at");
     expect(marfa.row("2671355:a").properties).not.toHaveProperty("precision");
+    expect(marfa.row("2671355:a").properties).not.toHaveProperty("timezone");
   });
 
   it("reads due dates in UTC when Todoist names no timezone, and says so on every run it lasts", async () => {
@@ -782,9 +823,10 @@ describe("the connector, run as a process", () => {
       "t-delta",
       "*",
     ]);
-    expect(marfa.row("2671355:a").properties["due_at"]).toBe(
-      "2026-10-01T13:00:00.000Z",
-    );
+    expect(marfa.row("2671355:a").properties).toMatchObject({
+      due_at: "2026-10-01T13:00:00.000Z",
+      timezone: "America/New_York",
+    });
     expect(state()).toMatchObject({ timezone: "America/New_York" });
   });
 
