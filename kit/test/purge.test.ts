@@ -126,6 +126,24 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
   });
 
+  it("leaves a row a person restored after its trash took and was answered with a 5xx", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.once(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    harness.server.cutAnswer = {
+      route: `DELETE /items/${id}`,
+      applied: true,
+      status: 502,
+    };
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    await harness.once(held);
+    expect(harness.server.byId(id).state).toBe("trashed");
+    harness.server.restore(id);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
+  });
+
   it("purges no row of another source", async () => {
     const theirs = harness.server.insert(
       "a",

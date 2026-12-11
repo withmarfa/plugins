@@ -474,8 +474,9 @@ export class ScriptedServer {
   /** Apply the next state request, then lose its response. */
   loseStateAnswer = false;
   /** Lose the response to the next request on this route, having applied it
-   *  or not. */
-  cutAnswer: { route: string; applied: boolean } | undefined;
+   *  or not; with `status`, answer that failure in its place, as a proxy
+   *  does. */
+  cutAnswer: { route: string; applied: boolean; status?: number } | undefined;
   /** Replace the next applied state write's acknowledgment payload. */
   stateAnswer: { value: unknown } | undefined;
   /** The owner's mapping as the mapping door answers: the default while unset;
@@ -1678,16 +1679,23 @@ export class ScriptedServer {
         ? this.cutAnswer
         : undefined;
     const send: Send = (status, payload) => {
+      let answered = { status, payload };
       if (cut !== undefined) {
         this.cutAnswer = undefined;
-        res.destroy();
-        return;
+        if (cut.status === undefined) {
+          res.destroy();
+          return;
+        }
+        answered = {
+          status: cut.status,
+          payload: { error: { code: "bad_gateway", message: "bad_gateway" } },
+        };
       }
-      res.writeHead(status, {
+      res.writeHead(answered.status, {
         "Content-Type": "application/json",
         "X-Marfa-Contract": String(CONTRACT_VERSION),
       });
-      res.end(JSON.stringify(payload));
+      res.end(JSON.stringify(answered.payload));
     };
     const refuse: Refuse = (status, code, message = code, details) => {
       send(status, {

@@ -1684,7 +1684,13 @@ export class Rows {
           try {
             await this.marfa.trash(row.id, row.version);
           } catch (error) {
-            if (error instanceof Refusal) this.hooks.withdrawn?.unsent(row.id);
+            // A 5xx, as from a proxy, can follow a trash that committed.
+            if (
+              error instanceof Refusal &&
+              error.status !== undefined &&
+              error.status < 500
+            )
+              this.hooks.withdrawn?.unsent(row.id);
             throw error;
           }
           this.hooks.withdrawn?.trashed(row.id);
