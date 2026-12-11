@@ -31,7 +31,7 @@ Smart folders and Recently Deleted aren't read, and the folders of an inactive a
 
 ## What Marfa changes in Notes
 
-Notes can take only some kinds of change from another program, so Marfa sends only those, each as its own small write, and reads the note back after each one to check that Notes holds exactly the text sent:
+Notes can take only some kinds of change from another program, so Marfa sends only those, each as its own small write. Before it sends text, for a new note or added to one, Marfa checks that the text uses only forms Notes stores as written. After it adds text to a note, it reads the note back to check that Notes holds the text sent, setting aside blank lines and spaces at the ends of lines:
 
 | In Marfa                                                     | In Notes                                                                            |
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
@@ -46,6 +46,8 @@ Notes can take only some kinds of change from another program, so Marfa sends on
 | The item restored from the bin                               | The same note brought back from Recently Deleted. A note is never made again.       |
 
 Marfa makes a new note, or writes a note's text, only once its row has been left alone for 2 minutes, so a note being typed in Marfa reaches Notes once, not at each pause. A condition says how many changes wait. Tags, the pin, a move and the bin don't wait.
+
+A new note whose text uses a form Notes would store another way, as listed below, isn't made. The row stays in Marfa, and a condition says why.
 
 Marfa doesn't send any other change. It keeps Notes as it is, puts the row back, and keeps what you changed as a conflicted copy beside it, tagged `conflicted-copy`. Copy what you need into the note in Notes, then put the copy in the bin. This happens for:
 

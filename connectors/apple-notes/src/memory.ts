@@ -9,7 +9,7 @@ export interface Unfinished {
   readonly steps: readonly Step[];
   readonly landed: number;
   readonly body: string;
-  // Whether the next step's answer was lost, so it may have landed too.
+  // Whether the next step was sent with no answer read, so it may have landed too.
   readonly unsure: boolean;
 }
 

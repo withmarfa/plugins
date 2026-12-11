@@ -166,7 +166,7 @@ export function characters(text: string): number {
   return Array.from(graphemes.segment(text)).length;
 }
 
-export function textProblem(text: string): string | undefined {
+function textProblem(text: string): string | undefined {
   if (new TextEncoder().encode(text).length > largestText)
     return `the text it adds is over ${String(largestText / 1024)} KiB, more than Notes takes at once`;
   if (text.includes("\u0000") || text.includes("￼"))
@@ -203,7 +203,8 @@ function storedOtherwise(line: string): boolean {
 const otherwise =
   "it adds Markdown that Notes would store in another form, such as a star bullet, an underscore, an angle bracket, a bare link or an indented line";
 
-function addedProblem(text: string): string | undefined {
+/** Why Notes would not store this text as it is written, added to a note or making one; undefined where it would. */
+export function addedProblem(text: string): string | undefined {
   let fenced = false;
   for (const line of lines(text)) {
     if (line.trim() === "") continue;

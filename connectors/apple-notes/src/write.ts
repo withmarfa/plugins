@@ -25,12 +25,12 @@ import {
 } from "@withmarfa/connector";
 import { answerOf, uuidFor } from "./answers.js";
 import {
+  addedProblem,
   afterStep,
   characters,
   createdText,
   sameBody,
   stepsFrom,
-  textProblem,
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
@@ -191,12 +191,18 @@ async function guarded<T>(
     if (wait !== undefined)
       writing.memory.quiet.set(item.id, writing.now() + wait);
     const answer = answerFor(error, item, creating);
-    if (answer instanceof Declined || answer instanceof Refused) {
+    if (answer instanceof Declined || answer instanceof Refused)
       settled(writing.memory, item.id);
-      // Its note is read again, so the row shows what Notes holds.
-      const link = linkOf(item);
-      if (link !== undefined) writing.memory.unfinished.delete(link);
-    }
+    // A declined body is put back, so its note is read again and the row
+    // shows what Notes holds. A refused change stays pending, and a note read
+    // part way through its edit would bring Notes' half-written text over it.
+    const link = linkOf(item);
+    if (
+      answer instanceof Declined &&
+      change.changed.has("body") &&
+      link !== undefined
+    )
+      writing.memory.unfinished.delete(link);
     throw answer;
   }
 }
@@ -483,9 +489,11 @@ async function createNote(
     throw new Refused(
       `Notes would keep a line of tags only as plain text, not as tags, so ${named(item)} isn't made until they are tags in Marfa`,
     );
-  const problem = text === "" ? undefined : textProblem(text);
+  const problem = text === "" ? undefined : addedProblem(text);
   if (problem !== undefined)
-    throw new Refused(`Notes can't make ${named(item)}: ${problem}`);
+    throw new Refused(
+      `Notes can't make ${named(item)} as it is written in Marfa: ${problem}`,
+    );
   let format = "markdown";
   if (markdownTitle.test(title)) {
     if (text !== "")
@@ -788,20 +796,22 @@ async function changeNote(
   if (change.connections?.[inCollection] !== undefined) {
     const target = movedTo(change, found.folder, context);
     if (target !== undefined && target !== found.folder) {
+      // A declined move puts back the fields changed with it too.
+      const keepCopy = change.changed.size > 0;
       folder = session.folder(target);
       if (folder === undefined)
         throw decline(
           item,
           "Notes no longer has the folder it was moved to",
-          false,
+          keepCopy,
         );
       const unwritable = writableFolder(folder, session);
-      if (unwritable !== undefined) throw decline(item, unwritable, false);
+      if (unwritable !== undefined) throw decline(item, unwritable, keepCopy);
       if (folder.account !== found.account)
         throw decline(
           item,
           "Notes moves a note only between folders of its own account",
-          false,
+          keepCopy,
         );
     }
   }
@@ -833,7 +843,7 @@ function reasonOf(answer: Declined | Refused, item: Item): string {
 }
 
 // Sends each step from `plan.start`, keeping how many landed so a retry sends
-// only the rest, and checks after each that Notes holds exactly the text sent.
+// only the rest, and checks after each that Notes holds the text sent.
 async function writeBody(
   plan: BodyPlan,
   found: Note,
@@ -847,15 +857,15 @@ async function writeBody(
     const step = steps[at];
     if (step === undefined) break;
     const before = note.body ?? "";
-    const keep = (unsure: boolean) =>
-      memory.unfinished.set(note.id, {
-        wanted,
-        steps,
-        landed: at,
-        body: before,
-        unsure,
-      });
-    if (at > 0) keep(false);
+    // Kept before the send, so whatever ends the run after it, the next run
+    // reads whether this step landed.
+    memory.unfinished.set(note.id, {
+      wanted,
+      steps,
+      landed: at,
+      body: before,
+      unsure: true,
+    });
     const [route, fields]: [string, Record<string, JsonValue>] =
       step.kind === "checklist"
         ? ["checklist", { item: step.item }]
@@ -863,10 +873,6 @@ async function writeBody(
     try {
       note = await retried(note, route, fields, item, session, true);
     } catch (error) {
-      if (error instanceof BridgeOutcomeUnknown) {
-        keep(true);
-        throw error;
-      }
       const answer = answerFor(error, item, false);
       if (
         at === 0 ||

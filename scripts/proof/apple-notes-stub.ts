@@ -144,6 +144,8 @@ export class AppleNotesStub {
   settleMs = 0;
   /** The next write whose target matches is not applied, and answers as a lost one does. */
   dropNext: RegExp | undefined;
+  /** The next write whose target matches is applied, and answers this in place of its own answer. */
+  answerNext: { readonly target: RegExp; readonly answer: unknown } | undefined;
   /** The next write whose target matches is refused with this code. */
   refuseNext: { readonly target: RegExp; readonly code: string } | undefined;
   /** The next write whose target matches answers this `503`, with nothing written. */
@@ -455,6 +457,10 @@ export class AppleNotesStub {
         method === "POST"
           ? this.write(target, parsed)
           : this.route(method, target);
+      if (method === "POST" && this.answerNext?.target.test(target) === true) {
+        answer = this.answerNext.answer;
+        this.answerNext = undefined;
+      }
       if (method === "POST" && this.loseNext?.test(target) === true) {
         this.loseNext = undefined;
         const made = (answer as Json | undefined)?.["id"];
