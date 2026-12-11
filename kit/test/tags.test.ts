@@ -197,6 +197,29 @@ it("keeps a person's edit made while a tag change was sent, over the vendor's an
   expect(raised("conflict-lost:")).toEqual([]);
 });
 
+it("keeps a sent field the vendor holds in another form when the tags change after it", async () => {
+  const held = bookmarks();
+  const { entry } = held;
+  const tagged = held.answer;
+  // As Reminders holds an urgent and a high priority both as 1.
+  held.answer = (change) => {
+    tagged?.(change);
+    const title = change.item.properties["title"];
+    if (change.changed.has("title") && typeof title === "string")
+      Object.assign(entry.properties, { title: title.toUpperCase() });
+    return { ...entry, properties: { ...entry.properties } };
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.edit(row.id, { title: "Plan B" });
+  harness.server.setTags(row.id, ["a", "b", "m"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(held.entry.properties["title"]).toBe("PLAN B");
+  expect(held.entry.tags).toEqual(["a", "b", "m"]);
+  expect(harness.server.byId(row.id).properties["title"]).toBe("Plan B");
+});
+
 it("reads again and merges again when another writer changes the tags first", async () => {
   const held = bookmarks();
   expect(await harness.twoWay(held)).toBe(0);
