@@ -327,6 +327,8 @@ export class AppleBridgeStub {
   /** The clock the stub stamps changes with. */
   wall: () => number = () => Date.now();
   libraryReads = 0;
+  /** File bytes by route path, such as `/v1/notes/files/<id>`, served in signed ranges. */
+  readonly files = new Map<string, Buffer>();
 
   private server: Server | undefined;
   private portNumber = 0;
@@ -694,6 +696,11 @@ export class AppleBridgeStub {
         error: "not_approved",
         message: "The plugin isn't approved.",
       });
+    const file = method === "GET" ? this.range(target) : undefined;
+    if (file !== undefined && !(file instanceof Refusal)) {
+      this.requests.push({ method, target, body: undefined, status: 200 });
+      return this.signed(200, "application/octet-stream", file, nonce);
+    }
     let parsed: unknown;
     try {
       parsed =
@@ -704,6 +711,7 @@ export class AppleBridgeStub {
     let status = 200;
     let answer: unknown;
     try {
+      if (file instanceof Refusal) throw file;
       answer = this.route(method, target, parsed);
       if (method === "POST" && this.loseNext?.test(target) === true) {
         this.loseNext = undefined;
@@ -717,16 +725,50 @@ export class AppleBridgeStub {
       answer = error.body;
     }
     this.requests.push({ method, target, body: parsed, status });
-    const bytes = Buffer.from(JSON.stringify(sorted(answer)));
+    return this.signed(
+      status,
+      "application/json",
+      Buffer.from(JSON.stringify(sorted(answer))),
+      nonce,
+    );
+  }
+
+  private signed(
+    status: number,
+    type: string,
+    body: Buffer,
+    nonce: string,
+  ): { status: number; headers: Record<string, string>; body: Buffer } {
     const key = this.impostor ? Buffer.alloc(32, 7) : this.key;
     return {
       status,
       headers: {
-        "Content-Type": "application/json",
-        "MarfaBridge-Signature": `v1 ${answerSignature(key, { nonce, status, body: bytes })}`,
+        "Content-Type": type,
+        "MarfaBridge-Signature": `v1 ${answerSignature(key, { nonce, status, body })}`,
       },
-      body: bytes,
+      body,
     };
+  }
+
+  // The bytes of a held file's range, a refusal for a range it cannot give, or
+  // nothing for a target that is not a held file's.
+  private range(target: string): Buffer | Refusal | undefined {
+    const [path = "", search = ""] = target.split("?");
+    const held = this.files.get(path);
+    if (held === undefined) return undefined;
+    const query = new URLSearchParams(search);
+    const offset = Number(query.get("offset"));
+    const length = Number(query.get("length"));
+    if (
+      !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(length) ||
+      offset < 0 ||
+      length < 1 ||
+      length > 8 * 1024 * 1024 ||
+      offset + length > held.length
+    )
+      return refused("bad_range");
+    return held.subarray(offset, offset + length);
   }
 
   private unsigned(
