@@ -150,14 +150,15 @@ type Refuse = (
 ) => void;
 
 /** As the server judges `read_only_reason`: absent, `null`, or text that is
- *  not blank and at most 500 Unicode scalars. */
+ *  not only Unicode White_Space, as Rust's `trim` takes it, and at most 500
+ *  Unicode scalars. */
 function invalidReason(input: Record<string, unknown>): boolean {
   if (!Object.hasOwn(input, "read_only_reason")) return false;
   const value = input["read_only_reason"];
   if (value === null) return false;
   return (
     typeof value !== "string" ||
-    value.trim() === "" ||
+    /^\p{White_Space}*$/u.test(value) ||
     Array.from(value).length > 500
   );
 }

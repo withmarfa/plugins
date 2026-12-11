@@ -307,8 +307,10 @@ interface Batch {
 function markOf(entry: Entry): string | null | undefined {
   const reason = entry.readOnlyReason;
   if (reason === undefined) return null;
-  // Marfa counts Unicode scalar values, as `Array.from` does.
-  if (reason.trim() === "" || Array.from(reason).length > 500) return undefined;
+  // Marfa trims as Rust's `trim` does, by Unicode White_Space, and counts
+  // Unicode scalar values, as `Array.from` does.
+  if (/^\p{White_Space}*$/u.test(reason) || Array.from(reason).length > 500)
+    return undefined;
   return reason;
 }
 

@@ -79,7 +79,8 @@ describe("an entry's read-only reason", () => {
 
   it("leaves the mark as it stands for a reason Marfa would refuse, and says so", async () => {
     await harness.once(vendor([entry("Shared.")]));
-    for (const reason of ["   ", "x".repeat(501)]) {
+    // Marfa trims Unicode White_Space, which holds U+0085 and not U+FEFF.
+    for (const reason of ["   ", "\u0085\u3000", "x".repeat(501)]) {
       const held = vendor([entry(reason, `Title ${String(reason.length)}`)]);
       await harness.once(held);
       expect(harness.server.row("a").read_only_reason).toBe("Shared.");
@@ -88,9 +89,11 @@ describe("an entry's read-only reason", () => {
       );
     }
     expect(harness.server.row("a").properties["title"]).toBe("Title 501");
-    // The witness: 500 characters is a reason Marfa holds.
+    // The witness: 500 characters is a reason Marfa holds, as is U+FEFF.
     await harness.once(vendor([entry("y".repeat(500))]));
     expect(harness.server.row("a").read_only_reason).toBe("y".repeat(500));
+    await harness.once(vendor([entry("\ufeff")]));
+    expect(harness.server.row("a").read_only_reason).toBe("\ufeff");
     expect(harness.problems()).not.toHaveProperty("read-only-reason:a");
   });
 
