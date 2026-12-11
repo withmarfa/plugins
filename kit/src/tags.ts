@@ -2,7 +2,7 @@ import { mark, type Agreement, type AgreedTags } from "./agreement.js";
 import type { Change, Entry, Item } from "./define.js";
 import { conflictedCopyTag, Refusal, type Marfa } from "./marfa.js";
 import type { Spec } from "./rows.js";
-import { fits } from "./store.js";
+import { capBytes, fits, reasonBytes } from "./store.js";
 import { cleaned } from "./values.js";
 
 export const favoriteTag = "favorite";
@@ -361,6 +361,12 @@ export interface TagHost {
   owns(spec: Spec, item: Item, entry?: Entry): boolean;
   carries(spec: Spec, item: Item, entry?: Entry): "yes" | "never" | "later";
   send(change: Change): Promise<Sent>;
+  // Keeps the person's version of a row as a conflicted copy before what they
+  // changed is put back; the copy's id, or why it could not be kept.
+  keepCopy(
+    item: Item,
+    content: string,
+  ): Promise<{ copy: string } | { refused: string }>;
 }
 
 export type Sent =
@@ -370,6 +376,12 @@ export type Sent =
       readonly taken: false;
       readonly why: "refused";
       readonly message: string;
+    }
+  | {
+      readonly taken: false;
+      readonly why: "declined";
+      readonly message: string;
+      readonly keepCopy: boolean;
     };
 
 export interface DueTags {
@@ -683,6 +695,7 @@ export class TagSync {
       }
       const capped = landed.capped;
       await this.finish(id, {
+        waiting,
         spec,
         vendor: row.vendor,
         choice,
@@ -704,6 +717,7 @@ export class TagSync {
   private async finish(
     id: string,
     settling: {
+      waiting: () => AgreedTags;
       spec: Spec;
       vendor: VendorTags | undefined;
       choice: TagChoice;
@@ -719,9 +733,9 @@ export class TagSync {
       capped: string[];
     },
   ): Promise<void> {
-    const { choice, epoch, agreed, side, carried, unknown, tags, favorite } =
-      settling;
-    const capped = new Set(settling.capped);
+    const { choice, epoch, agreed, side, carried, unknown } = settling;
+    let { tags, favorite } = settling;
+    let capped = new Set(settling.capped);
     const vendorCapped = [...capped].filter((tag) => tag !== favoriteTag);
     if (vendorCapped.length > 0) {
       this.host.condition(
@@ -735,12 +749,12 @@ export class TagSync {
         `${id} holds Marfa's ${String(tagCount)} tags, so the vendor's favorite stays at the vendor only`,
       );
     }
-    const inMarfa = new Set([...tags].filter((tag) => !capped.has(tag)));
-    const favoriteInMarfa = favorite && !capped.has(favoriteTag);
     let vendorTags = settling.vendorTags;
     let vendorFavorite = settling.vendorFavorite;
     const untaken = new Set(agreed?.untaken ?? []);
     const standing = new Set<string>(carried === "later" ? untaken : []);
+    const refused = new Set(agreed?.refused?.marks ?? []);
+    let reason = agreed?.refused?.reason;
     if (carried === "yes") {
       const added =
         vendorTags === undefined
@@ -785,13 +799,36 @@ export class TagSync {
           ...(flip !== undefined && { favorite: flip }),
         };
         const sent = await this.host.send(change);
+        const refuse = (message: string): void => {
+          reason = message;
+          const marks = [
+            ...added.map((tag) => mark(`+${tag}`)),
+            ...removed.map((tag) => mark(`-${tag}`)),
+            ...(flip === undefined ? [] : [mark(`favorite:${String(flip)}`)]),
+          ];
+          for (const held of marks) {
+            standing.add(held);
+            refused.add(held);
+          }
+        };
         if (!sent.taken) {
-          if (sent.why === "refused") {
-            this.host.condition(`tags-change-refused:${id}`, sent.message);
-            for (const tag of added) standing.add(mark(`+${tag}`));
-            for (const tag of removed) standing.add(mark(`-${tag}`));
-            if (flip !== undefined)
-              standing.add(mark(`favorite:${String(flip)}`));
+          if (sent.why === "refused") refuse(sent.message);
+          if (sent.why === "declined") {
+            const back = await this.putBack(id, settling, {
+              tags,
+              favorite,
+              added,
+              removed,
+              flip,
+              sent,
+            });
+            if (back === "waiting") return;
+            if ("refused" in back) refuse(back.refused);
+            else {
+              tags = back.tags;
+              favorite = back.favorite;
+              capped = back.capped;
+            }
           }
         } else {
           const answered =
@@ -828,6 +865,10 @@ export class TagSync {
         }
       }
     }
+
+    const inMarfa = new Set([...tags].filter((tag) => !capped.has(tag)));
+    const favoriteInMarfa = favorite && !capped.has(favoriteTag);
+    const stillRefused = [...standing].filter((held) => refused.has(held));
 
     // Agreed: what both sides hold now, and each agreed tag a side has yet
     // to remove, so the removal is made again.
@@ -885,6 +926,13 @@ export class TagSync {
       !standing.has(mark(`favorite:${String(favoriteInMarfa)}`))
     )
       due = true;
+    if (stillRefused.length > 0) {
+      due = true;
+      this.host.condition(
+        `tags-change-refused:${id}`,
+        reason ?? `the vendor refused the change to the tags of ${id}`,
+      );
+    }
     let left = agreed?.left;
     if (keepsLeft(settling.spec, choice)) {
       const kept = await this.keepLeft(id, settling, vendorCapped);
@@ -902,12 +950,99 @@ export class TagSync {
       ...agreedTags,
       ...(agreedFavorite !== undefined && { favorite: agreedFavorite }),
       ...(standing.size > 0 && { untaken: [...standing].sort() }),
+      ...(stillRefused.length > 0 && {
+        refused: {
+          marks: stillRefused.sort(),
+          reason: capBytes(reason ?? "", reasonBytes),
+        },
+      }),
       ...(left !== undefined && { left }),
       ...(due && {
         seen: seenOf(tagsOn(choice) ? vendorTags : undefined, vendorFavorite),
         due: true,
       }),
     });
+  }
+
+  // A declined change of tags goes back to what the vendor holds, after the
+  // person's version is kept as a conflicted copy where the decline asks. The
+  // row is saved due before the copy, so a run that stops before the tags go
+  // back settles it again, under the same copy.
+  private async putBack(
+    id: string,
+    settling: {
+      waiting: () => AgreedTags;
+      choice: TagChoice;
+      vendorFavorite: boolean | undefined;
+    },
+    declined: {
+      tags: Set<string>;
+      favorite: boolean;
+      added: readonly string[];
+      removed: readonly string[];
+      flip: boolean | undefined;
+      sent: { message: string; keepCopy: boolean };
+    },
+  ): Promise<
+    | "waiting"
+    | { refused: string }
+    | { tags: Set<string>; favorite: boolean; capped: Set<string> }
+  > {
+    const { choice } = settling;
+    const { added, removed, flip, sent } = declined;
+    const tags = new Set(
+      [...declined.tags].filter((tag) => !added.includes(tag)),
+    );
+    for (const tag of removed) tags.add(tag);
+    const favorite =
+      flip === undefined
+        ? declined.favorite
+        : (settling.vendorFavorite ?? !flip);
+    const parts = [sent.message];
+    if (sent.keepCopy) {
+      if (!this.put(id, settling.waiting()) || !(await this.host.keep(id))) {
+        this.put(id, settling.waiting());
+        return "waiting";
+      }
+      const read = await this.host.marfa.tagged(id);
+      if (read === undefined) return "waiting";
+      const kept = await this.host.keepCopy(
+        read.item,
+        mark({ tags: [...declined.tags].sort(), favorite: declined.favorite }),
+      );
+      if ("refused" in kept)
+        return {
+          refused: `${sent.message}; the person's version could not be kept as a conflicted copy, so nothing was put back (${kept.refused})`,
+        };
+      parts.push(
+        `what the person changed is kept in Marfa as the conflicted copy ${kept.copy}`,
+      );
+    }
+    this.host.check();
+    const read = await this.host.marfa.tagged(id);
+    const side =
+      read === undefined ? undefined : this.marfaSide(read, choice, id);
+    const landed =
+      side === undefined
+        ? "gone"
+        : await this.land(id, choice, side, tags, favorite);
+    if (typeof landed !== "object") {
+      this.host.condition(
+        `tags-declined:${id}`,
+        `${parts.join("; ")}; putting the vendor's tags back is waiting`,
+      );
+      this.put(id, settling.waiting());
+      return "waiting";
+    }
+    const agreement = this.host.store.get(id);
+    if (agreement?.copying !== undefined) {
+      const next = { ...agreement };
+      delete next.copying;
+      this.host.store.set(id, next);
+    }
+    parts.push("the vendor's tags were put back");
+    this.host.condition(`tags-declined:${id}`, parts.join("; "));
+    return { tags, favorite, capped: new Set(landed.capped) };
   }
 
   // Writes under `original_values` the vendor tags this landing left out (Marfa

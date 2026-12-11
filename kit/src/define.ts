@@ -404,6 +404,17 @@ export interface Change {
   /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
   /**
+   * For each field in `changed`, the value the vendor and Marfa last agreed
+   * on, in the vendor's form where Marfa's history holds it, `null` for none:
+   * diff the person's edit against it, and compare it with the vendor's
+   * object to see whether the vendor moved since.
+   *
+   * Set only on a kind with `agreedBase`. A field is left out where Marfa's
+   * version history no longer holds the value. Absent for a create, where
+   * `made` is set, and where `changed` is empty.
+   */
+  readonly agreed?: Readonly<Record<string, JsonValue>>;
+  /**
    * When a create, remake, or trash or purge overtaking one whose answer was
    * lost (or a trash of a row whose create got no link, carried with none even
    * if the row has one since) was first sent, so the vendor may hold what it
@@ -692,6 +703,12 @@ export interface Kind<K extends string = string> {
   /** A binned row returns when the vendor changes it after its trash reached the vendor; carrying that trash must answer the vendor's entry, or the vendor's own close reads as a change. */
   readonly revive?: boolean;
   /**
+   * Hands each change `onChange` is called with its agreed base in
+   * `change.agreed`, read from the row's version history in Marfa, a request
+   * more for each change sent.
+   */
+  readonly agreedBase?: boolean;
+  /**
    * Whether the properties say the vendor holds the row archived. An entry that
    * says so leaves an archived row archived; one that does not brings it back if
    * its stored properties said archived, else only if this connector archived
@@ -714,7 +731,14 @@ export interface Kind<K extends string = string> {
    * - `condition` words the condition the kit raises for each copy that stands,
    *   in place of its own.
    *
-   * A copy a `Declined` asked to keep (`keepCopy`) is one of these.
+   * A copy a `Declined` asked to keep (`keepCopy`) is one of these. Declaring
+   * this also keeps, as a copy, a person's edit that the vendor's later change
+   * replaces, before the vendor's value is written.
+   *
+   * Where Marfa refuses that copy for good (`type_not_permitted`,
+   * `type_mismatch`), the vendor's value is written all the same, and that
+   * run's `conflict-lost:<id>` names the refusal. A refusal that may mend
+   * writes neither side until Marfa takes the copy.
    */
   readonly conflictedCopy?: {
     readonly create?: boolean;
@@ -836,7 +860,8 @@ export interface Connector<
    *   is. A refused trash waits for the row's restore, a refused purge is asked
    *   again a day after.
    * - `Declined` where the vendor is not to take it at all (an edit to
-   *   another person's work): changed fields and connections are put back (each
+   *   another person's work): changed fields, tags and connections are put
+   *   back (a field the vendor changed since to its current value, each
    *   connection type in one write where Marfa allows), except a create's or one
    *   carrying `made`, where nothing was agreed and the condition stands each
    *   run; state stays, nothing is retried until the row changes, and the
