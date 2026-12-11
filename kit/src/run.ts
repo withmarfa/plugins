@@ -4426,26 +4426,20 @@ export async function runOnce<E extends SettingsDeclaration>(
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
+    let holding = new Set<string>();
     if (agreement.withheld !== undefined) {
       const settled = settleWithheld(agreement, current.properties);
       if (!isDeepStrictEqual(settled, agreement)) {
         agreement = settled;
         store.set(current.id, agreement);
       }
-      // A trash carries no field, so it goes, and the record stands for a
-      // restore.
       const standing = agreement.withheld;
-      if (standing !== undefined && changeKind !== "trashed") {
+      if (standing !== undefined) {
+        holding = new Set(Object.keys(standing.vendor));
         raised.set(
           `conflict-lost:${current.id}`,
-          withheldText(
-            current.id,
-            Object.keys(standing.vendor),
-            standing.reason,
-            true,
-          ),
+          withheldText(current.id, [...holding], standing.reason, true),
         );
-        return;
       }
     }
     if (
@@ -4461,7 +4455,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     let changed =
       changeKind === "trashed"
         ? []
-        : changedInMarfa(agreement, carriable, current.properties);
+        : changedInMarfa(agreement, carriable, current.properties).filter(
+            (field) => !holding.has(field),
+          );
     if (changeKind !== "trashed") {
       const status = authorisedStatus(kind, current, agreement, changed);
       changed = status.changed;
@@ -4506,6 +4502,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
             key === connectKey ||
+            holding.has(key) ||
             mirrors(kind, key, current.properties) ||
             (binned && key === connectionsKey),
         ),
@@ -4726,8 +4723,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       next.stateBy = base.stateBy;
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
+    // A withheld field was not carried: an answer naming the vendor's value of
+    // it must not agree it, or the next entry would not ask for its copy.
+    for (const field of Object.keys(base?.withheld?.vendor ?? {})) {
+      const known = base?.vendor[field];
+      if (known === undefined) Reflect.deleteProperty(next.vendor, field);
+      else next.vendor[field] = known;
+    }
     const waiting: Record<string, string> = {};
     if (later) waiting[stateKey] = item.updated_at;
+    for (const field of Object.keys(base?.withheld?.vendor ?? {})) {
+      const since = base?.waiting?.[field];
+      if (since !== undefined) waiting[field] = since;
+    }
     const pending = base?.waiting?.[connectKey];
     if (pending !== undefined) waiting[connectKey] = pending;
     const connecting = base?.waiting?.[connectionsKey];
@@ -4752,8 +4760,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.pending !== undefined && { pending: base.pending }),
           ...(base?.file !== undefined && { file: base.file }),
-          ...(base?.withheld !== undefined &&
-            item.state === "trashed" && { withheld: base.withheld }),
+          ...(base?.withheld !== undefined && { withheld: base.withheld }),
           ...(Object.keys(waiting).length > 0 && { waiting }),
         },
         moved,

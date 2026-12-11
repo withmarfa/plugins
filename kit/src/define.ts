@@ -735,8 +735,8 @@ export interface Kind<K extends string = string> {
    * this also keeps, as a copy, a person's edit that the vendor's later change
    * replaces, before the vendor's value is written.
    *
-   * Where Marfa refuses that copy, neither value is written, and the edit is
-   * not carried while the row still holds it.
+   * Where Marfa refuses that copy, the conflicted fields keep the person's
+   * value, and it is not carried while the row still holds it.
    */
   readonly conflictedCopy?: {
     readonly create?: boolean;

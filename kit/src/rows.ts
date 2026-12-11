@@ -307,10 +307,69 @@ export function withheldText(
   reason: string | undefined,
   lasting: boolean,
 ): string {
-  const refused = `the vendor's change to ${fields.join(", ")} on ${id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${reason ?? "its reason was too long to keep"}), so neither is written`;
+  const named = fields.join(", ");
+  const refused = `the vendor's change to ${named} on ${id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${reason ?? "its reason was too long to keep"})`;
   return lasting
-    ? `${refused}: the change made in Marfa is not carried back while the row holds it`
-    : `${refused} yet`;
+    ? `${refused}, so only ${named} waits: the vendor's value is not written, and the change made in Marfa is not carried back while the row holds it, but the row's other changes still go both ways`
+    : `${refused}, so neither side is written yet`;
+}
+
+const unknownAgreement = "the row's agreement is unknown";
+
+function withLostHeld(
+  kind: Spec,
+  row: Item,
+  agreement: Agreement,
+  merged: Merged,
+  reason: string,
+): Merged | undefined {
+  const own = cleaned(row.properties);
+  const properties = { ...merged.properties };
+  const vendor = { ...merged.agreement.vendor };
+  const marfa = { ...merged.agreement.marfa };
+  const waiting = { ...merged.agreement.waiting };
+  const record: Withheld = { vendor: {}, mine: {} };
+  const status = kind.fieldMap?.statusField() ?? kind.statusField;
+  const keys =
+    status !== undefined && merged.lost.includes(status)
+      ? [...merged.lost, statusLiteralKey]
+      : merged.lost;
+  for (const key of keys) {
+    const value = held(own, key);
+    if (value === undefined) Reflect.deleteProperty(properties, key);
+    else properties[key] = value;
+  }
+  for (const field of merged.lost) {
+    record.vendor[field] = vendor[field] ?? "";
+    record.mine[field] = mark(held(own, field));
+    for (const [side, was] of [
+      [vendor, agreement.vendor],
+      [marfa, agreement.marfa],
+    ] as const) {
+      const agreed = was[field];
+      if (agreed === undefined) Reflect.deleteProperty(side, field);
+      else side[field] = agreed;
+    }
+    // Kept, so a later entry is weighed against when the person's change was
+    // seen, as this one was, and not against the write of the other fields.
+    waiting[field] = agreement.waiting?.[field] ?? row.updated_at;
+  }
+  const next: Agreement = { ...merged.agreement, vendor, marfa, waiting };
+  if (status !== undefined && merged.lost.includes(status)) {
+    Reflect.deleteProperty(next, "paired");
+    if (agreement.paired !== undefined) next.paired = agreement.paired;
+  }
+  const kept = [
+    { ...next, withheld: { ...record, reason: capBytes(reason, reasonBytes) } },
+    { ...next, withheld: record },
+  ].find(fits);
+  if (kept === undefined) return undefined;
+  const write =
+    merged.occurredAt !== undefined ||
+    [...new Set([...Object.keys(own), ...Object.keys(properties)])].some(
+      (key) => mark(held(properties, key)) !== mark(held(own, key)),
+    );
+  return { ...merged, properties, agreement: kept, write };
 }
 
 interface Batch {
@@ -914,7 +973,7 @@ export class Rows {
         this.hooks.omitted?.();
         return;
       }
-      const merged = this.merged(entry, row, agreement);
+      let merged = this.merged(entry, row, agreement);
       const rekey =
         this.kind.link === undefined && row.source_id !== entry.source_id
           ? entry.source_id
@@ -928,14 +987,8 @@ export class Rows {
       }
       this.checkStopped();
       if (attempt === 0) this.batch.tried += 1;
-      const map = this.kind.fieldMap;
-      const field = map?.statusField() ?? this.kind.statusField;
-      const paired = merged.agreement.paired;
-      const writesStatus =
-        field !== undefined &&
-        paired !== undefined &&
-        paired.row !== literalOf(row.properties, field);
       const keeping: CopyKept = {};
+      let copyRefused: string | undefined;
       if (
         merged.lost.length > 0 &&
         this.kind.copies !== undefined &&
@@ -948,10 +1001,25 @@ export class Rows {
           return;
         }
         if (keeping.copy === undefined) {
-          this.withhold(row, agreement, merged, keeping);
-          return;
+          const partial = this.withhold(row, agreement, merged, keeping);
+          if (partial === undefined) return;
+          merged = partial;
+          copyRefused = keeping.refused ?? unknownAgreement;
+          if (!merged.write && rekey === undefined) {
+            this.agree(row.id, merged.agreement, entry);
+            this.report(row.id, merged, undefined, copyRefused);
+            this.count(row.id, moved ? "updated" : "unchanged");
+            return;
+          }
         }
       }
+      const map = this.kind.fieldMap;
+      const field = map?.statusField() ?? this.kind.statusField;
+      const paired = merged.agreement.paired;
+      const writesStatus =
+        field !== undefined &&
+        paired !== undefined &&
+        paired.row !== literalOf(row.properties, field);
       if (writesStatus && agreement !== undefined) {
         const copying = this.store.get(row.id)?.copying;
         this.store.set(row.id, {
@@ -986,7 +1054,7 @@ export class Rows {
         this.index(written.item);
         this.agree(row.id, merged.agreement, entry);
         if (keeping.copy !== undefined) this.dropCopying(row.id);
-        this.report(row.id, merged, keeping.copy);
+        this.report(row.id, merged, keeping.copy, copyRefused);
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
         return;
       } catch (error) {
@@ -1143,7 +1211,12 @@ export class Rows {
     };
   }
 
-  private report(id: string, merged: Merged, copy?: string): void {
+  private report(
+    id: string,
+    merged: Merged,
+    copy?: string,
+    copyRefused?: string,
+  ): void {
     if (merged.seeded.length > 0) this.seeded += 1;
     if (merged.lost.length > 0 || merged.kept.length > 0) {
       this.counts.conflicts += 1;
@@ -1151,10 +1224,12 @@ export class Rows {
     if (merged.lost.length > 0) {
       this.hooks.condition(
         `conflict-lost:${id}`,
-        `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
-          (copy === undefined
-            ? ""
-            : `; it is kept in Marfa as the conflicted copy ${copy}`),
+        copyRefused !== undefined
+          ? withheldText(id, merged.lost, copyRefused, true)
+          : `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
+              (copy === undefined
+                ? ""
+                : `; it is kept in Marfa as the conflicted copy ${copy}`),
       );
     }
     if (merged.kept.length > 0) {
@@ -1795,48 +1870,41 @@ export class Rows {
     this.store.set(id, next);
   }
 
-  // Neither side is written, so the person's older change never goes over the
-  // vendor's later one. A refusal that may mend holds the run's state, so the
-  // vendor's entry is read again; one that cannot is kept with the agreement,
-  // so its condition stands with no entry read.
+  // The person's older change never goes over the vendor's later one. A
+  // refusal that may mend writes neither side and holds the run's state, so the
+  // vendor's entry is read again. One that cannot answers the merge with the
+  // lost fields as the row holds them and their agreement as it was, so the
+  // vendor's other changes are written, and keeps the record with the
+  // agreement, so its condition stands with no entry read.
   private withhold(
     row: Item,
     agreement: Agreement,
     merged: Merged,
     keeping: CopyKept,
-  ): void {
+  ): Merged | undefined {
+    const reason = keeping.refused ?? unknownAgreement;
+    const partial =
+      keeping.lasting === true
+        ? withLostHeld(this.kind, row, agreement, merged, reason)
+        : undefined;
+    if (partial !== undefined) return partial;
     this.withheld.add(row.id);
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();
-    const reason = keeping.refused ?? "the row's agreement is unknown";
+    this.held += 1;
     const copying = this.store.get(row.id)?.copying;
     const kept: Agreement = {
       ...agreement,
       ...(copying !== undefined && { copying }),
     };
     Reflect.deleteProperty(kept, "withheld");
-    let next: Agreement | undefined;
-    if (keeping.lasting === true) {
-      const record: Withheld = { vendor: {}, mine: {} };
-      for (const field of merged.lost) {
-        record.vendor[field] = merged.agreement.vendor[field] ?? "";
-        record.mine[field] = mark(held(row.properties, field));
-      }
-      next = [
-        {
-          ...kept,
-          withheld: { ...record, reason: capBytes(reason, reasonBytes) },
-        },
-        { ...kept, withheld: record },
-      ].find(fits);
-    }
-    if (next === undefined) this.held += 1;
-    this.store.set(row.id, next ?? kept);
+    this.store.set(row.id, kept);
     this.hooks.condition(
       `conflict-lost:${row.id}`,
-      withheldText(row.id, merged.lost, reason, next !== undefined),
+      withheldText(row.id, merged.lost, reason, false),
     );
+    return undefined;
   }
 
   private dropCopying(id: string): void {

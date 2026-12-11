@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Change, Entry } from "../src/define.js";
+import type { Change, Entry, TypeDefinition } from "../src/define.js";
 import { Unreachable } from "../src/rows.js";
 import type { Row } from "./scripted-server.js";
-import { Harness, vendor, type Vendor } from "./harness.js";
+import {
+  Harness,
+  linkedType,
+  testFields,
+  vendor,
+  type Vendor,
+} from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -159,7 +165,7 @@ describe("an edit the vendor's later change replaces", () => {
     );
   });
 
-  it("writes neither side where Marfa refuses the copy, and carries nothing", async () => {
+  it("writes neither value of the conflicted field where Marfa refuses the copy, and carries nothing", async () => {
     const { held, row } = await bothChanged(60_000, {
       conflictedCopy: { create: false },
     });
@@ -285,7 +291,7 @@ describe("an edit the vendor's later change replaces", () => {
       );
     });
 
-    it("carries a trash of the row, and still not the change after a restore", async () => {
+    it("carries a trash of the row, and a restore after it without the conflicted field", async () => {
       const { held, row } = await refusedForGood();
       harness.server.trash(row.id);
 
@@ -295,11 +301,224 @@ describe("an edit the vendor's later change replaces", () => {
       held.changes.length = 0;
       harness.server.restore(row.id);
       expect(await harness.twoWay(held)).toBe(0);
+      expect(
+        held.changes.map((change) => [change.kind, [...change.changed]]),
+      ).toEqual([["restored", []]]);
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+        "type_not_permitted",
+      );
+
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
       expect(held.changes).toEqual([]);
       expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
         "type_not_permitted",
       );
     });
+
+    it("carries an archive of the row without the conflicted field", async () => {
+      const { held, row } = await refusedForGood();
+      harness.server.transition(row.id, "archived");
+
+      expect(await harness.twoWay(held)).toBe(0);
+
+      expect(
+        held.changes.map((change) => [change.kind, [...change.changed]]),
+      ).toEqual([["archived", []]]);
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+        "type_not_permitted",
+      );
+    });
+
+    it("carries the person's edit to another field and holds the conflicted one", async () => {
+      const { held, row } = await refusedForGood();
+      harness.server.edit(row.id, { note: "first, edited by a person" });
+      // The vendor answers with its own title, which must not agree the field.
+      held.answer = (change) => ({
+        source_id: "a:1",
+        properties: {
+          ...one.properties,
+          title: "One, by the vendor",
+          note: change.item.properties["note"],
+        },
+      });
+
+      expect(await harness.twoWay(held)).toBe(0);
+
+      expect(held.changes.map((change) => [...change.changed])).toEqual([
+        ["note"],
+      ]);
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+        "only title waits",
+      );
+
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+        "type_not_permitted",
+      );
+
+      // The vendor's title still goes to a copy when the vendor sends it again.
+      held.entries = [
+        {
+          ...one,
+          properties: {
+            ...one.properties,
+            title: "One, by the vendor",
+            note: "first, edited by a person",
+          },
+          changed_at: at(harness.server.byId(row.id), 120_000),
+        },
+      ];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(copies().map((copy) => copy.properties["title"])).toEqual([
+        "One, by a person",
+      ]);
+      expect(harness.server.byId(row.id).properties["title"]).toBe(
+        "One, by the vendor",
+      );
+      expect(held.changes).toEqual([]);
+    });
+
+    it("makes the row again with the person's value where a remake follows a restore", async () => {
+      const { held, row } = await refusedForGood();
+      harness.server.trash(row.id);
+      expect(await harness.twoWay(held)).toBe(0);
+      held.gone = new Map([[row.id, "v2"]]);
+      held.changes.length = 0;
+
+      harness.server.restore(row.id);
+      expect(await harness.twoWay(held)).toBe(0);
+
+      const [remade] = held.remakes ?? [];
+      expect(remade?.change.item.properties["title"]).toBe("One, by a person");
+      expect([...(remade?.change.changed ?? [])]).toContain("title");
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toBeUndefined();
+      expect(harness.agreement(row.id)?.["withheld"]).toBeUndefined();
+
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()[`conflict-lost:${row.id}`]).toBeUndefined();
+    });
+  });
+
+  it("writes the vendor's other changes where Marfa refuses the copy for good, and holds only the conflicted field", async () => {
+    const { held, row } = await bothChanged(60_000, {
+      conflictedCopy: { create: false },
+    });
+    const [entry] = held.entries;
+    if (entry === undefined) throw new Error("no entry");
+    held.entries = [
+      {
+        ...entry,
+        properties: { ...entry.properties, note: "second, by the vendor" },
+      },
+    ];
+    held.token = "after";
+    harness.server.refuseNext("POST /items", 403, "type_not_permitted");
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    const written = harness.server.byId(row.id).properties;
+    expect(written["title"]).toBe("One, by a person");
+    expect(written["note"]).toBe("second, by the vendor");
+    expect(held.changes).toEqual([]);
+    expect(harness.kept()["state"]).toEqual(
+      expect.objectContaining({ token: "after" }),
+    );
+    expect(harness.problems()["held"]).toBeUndefined();
+    expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+      "type_not_permitted",
+    );
+
+    // The person takes the vendor's title, so both sides agree.
+    held.entries = [];
+    harness.server.edit(row.id, { title: "One, by the vendor" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(held.changes).toEqual([]);
+    expect(harness.server.byId(row.id).properties["note"]).toBe(
+      "second, by the vendor",
+    );
+    expect(harness.problems()[`conflict-lost:${row.id}`]).toBeUndefined();
+    expect(harness.agreement(row.id)?.["withheld"]).toBeUndefined();
+    expect(harness.agreement(row.id)?.["waiting"]).toBeUndefined();
+  });
+
+  it("holds a conflicted status where Marfa refuses the copy for good, and writes the vendor's other changes", async () => {
+    const kindType: TypeDefinition = {
+      ...linkedType,
+      fields: {
+        ...linkedType.fields,
+        status: {
+          type: "status",
+          status_values: [
+            { value: "open", group: "not_started" },
+            { value: "doing", group: "in_progress" },
+            { value: "done", group: "completed" },
+          ],
+        },
+      },
+    };
+    harness.server.types.set(linkedType.id, { ...kindType });
+    const first = {
+      source_id: "a:1",
+      properties: {
+        title: "One",
+        note: "first",
+        vendor_id: "v1",
+        status: "open",
+      },
+    };
+    const held = vendor([first]);
+    held.kindType = kindType;
+    held.kindFields = [...testFields, "status"];
+    held.conflictedCopy = { create: false };
+    await harness.twoWay(held);
+    const row = harness.server.row("a:1");
+    const edited = harness.server.edit(row.id, { status: "done" });
+    held.entries = [
+      {
+        ...first,
+        properties: {
+          ...first.properties,
+          status: "doing",
+          note: "second, by the vendor",
+        },
+        changed_at: at(edited, 60_000),
+      },
+    ];
+    held.changes.length = 0;
+    harness.server.refuseNext("POST /items", 403, "type_not_permitted");
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    const written = harness.server.byId(row.id).properties;
+    expect(written["status"]).toBe("done");
+    expect(written["note"]).toBe("second, by the vendor");
+    // The status stays paired as last agreed, not as the vendor's.
+    expect(harness.agreement(row.id)?.["paired"]).toMatchObject({
+      vendor: "open",
+      base: "open",
+    });
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()[`conflict-lost:${row.id}`]).toContain(
+      "only status waits",
+    );
+
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.byId(row.id).properties["status"]).toBe("done");
+
+    // The person takes the vendor's status, so both sides agree.
+    harness.server.edit(row.id, { status: "doing" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()[`conflict-lost:${row.id}`]).toBeUndefined();
   });
 
   it("keeps a row the vendor brought back from the bin restored where Marfa refuses the copy", async () => {
