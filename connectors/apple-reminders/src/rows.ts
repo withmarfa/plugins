@@ -51,7 +51,6 @@ export function priorityWordOf(word: unknown): Priority | null {
   return priorityOf(priorityNumber(word));
 }
 
-// Why Marfa may not change the list or its reminders, if it may not.
 export function readOnlyReasonOf(list: List | undefined): string | undefined {
   if (list === undefined) return "Reminders no longer lists its list.";
   if (list.shared)

@@ -1359,8 +1359,7 @@ export class Marfa {
     return this.seen(data.item);
   }
 
-  // Both at the version read, which a trash leaves as it was, so neither
-  // touches an item someone changed since.
+  // Both at the version read, which a trash leaves as it was.
   async trash(id: string, version: number): Promise<void> {
     const { error, response } = await this.client.DELETE("/items/{id}", {
       params: { path: { id }, query: { version } },
