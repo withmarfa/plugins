@@ -3819,8 +3819,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     // An unagreed change stays waiting under a mark of it, so its condition
     // stands each run and it is sent again only once it differs.
-    if (unagreed)
+    // A create with no field values has none to wait under, so it waits as
+    // the create it is.
+    if (unagreed) {
       for (const field of changed) waiting[field] ??= item.updated_at;
+      if (change.kind === "created" && !carriable(waiting))
+        waiting[createKey] ??= item.updated_at;
+    }
     const next: Agreement = {
       ...withoutWaiting(agreement),
       state: agreedState(item.state),
@@ -4133,21 +4138,29 @@ export async function runOnce<E extends SettingsDeclaration>(
     outbound.set(record.change.item.id, back);
     await saveOutbound();
   };
+  // The copies the originals' agreements name, read as loaded: the log's read
+  // of a row may drop `copying` from an original that no longer waits, and the
+  // copy is still to be held.
+  const copyingOf = (ids: Iterable<string>): Map<string, string> => {
+    const named = new Map<string, string>();
+    for (const id of ids) {
+      const copying = store.get(id)?.copying;
+      if (copying !== undefined) named.set(id, copying.id);
+    }
+    return named;
+  };
   // A run lost after Marfa wrote a declined edit's copy and before the copy's
   // agreement was saved leaves only the original's `copying` to know it by,
   // and that goes once the original is carried; so it is held before any row
   // is. Answers the copies that now wait to be looked at.
-  const keptCopies = async (ids: Iterable<string>): Promise<string[]> => {
+  const keptCopies = async (
+    copying: ReadonlyMap<string, string>,
+  ): Promise<string[]> => {
     const named = new Set<string>();
-    for (const id of ids) {
-      const copying = store.get(id)?.copying;
-      const kind = copying === undefined ? undefined : inLane(id)?.spec;
-      if (
-        copying !== undefined &&
-        kind?.copies?.create === false &&
-        kind.link !== undefined
-      )
-        named.add(copying.id);
+    for (const [id, copy] of copying) {
+      const kind = inLane(id)?.spec;
+      if (kind?.copies?.create === false && kind.link !== undefined)
+        named.add(copy);
     }
     if (named.size === 0) return [];
     await store.fetch([...named]);
@@ -4982,6 +4995,11 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    const copying = copyingOf([
+      ...read.rows.keys(),
+      ...read.connected.keys(),
+      ...waitingIds,
+    ]);
     const byType = new Map<string, Item[]>();
     for (const seen of read.rows.values()) {
       const last = seen.frames.at(-1)?.item;
@@ -5140,7 +5158,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
-    for (const id of await keptCopies(order)) order.add(id);
+    for (const id of await keptCopies(copying)) order.add(id);
     if (unagreed > 0) {
       raised.set(
         "unagreed",

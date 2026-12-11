@@ -362,6 +362,31 @@ describe("a declined edit kept as a conflicted copy", () => {
     expect(created(held)).toEqual([row.id]);
   });
 
+  it("keeps the condition of a declined create with no field values standing each run", async () => {
+    const held = vendor([]);
+    await harness.twoWay(held);
+    const row = harness.server.insert("mine", {}, "test.entry");
+    held.declined = new Set([row.id]);
+
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([row.id]);
+    expect(held.changes[0]?.changed).toEqual(new Set());
+
+    for (let run = 0; run < 3; run += 1) {
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(harness.problems()[`declined:${row.id}`]).toBe(
+        `${row.id} is not the vendor's to take`,
+      );
+    }
+
+    // Once the row changes it is asked about again.
+    harness.server.edit(row.id, { note: "Later" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([row.id]);
+  });
+
   it("gives a copy kept of a connected row the original's connections, and carries none of them", async () => {
     harness.server.grants = {
       type_permissions: { "test.entry": "write" },
@@ -524,6 +549,37 @@ describe("a kind that never creates a conflicted copy at the vendor", () => {
       [["updated", row.id]],
     );
     expect(harness.agreement(copy.id)?.["copy"]).toBe(true);
+  });
+
+  it("never creates a copy of its own where the person reverted the original and removed the tag before the run that held it", async () => {
+    const { held, row } = await edited({
+      keepCopy: true,
+      conflictedCopy: never,
+    });
+    loseTheCopysHold();
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    const [copy] = copies();
+    if (copy === undefined) throw new Error("no copy was kept");
+    expect(harness.agreement(copy.id)).toBeUndefined();
+    expect(harness.agreement(row.id)?.["copying"]).toBeDefined();
+
+    const properties = { ...harness.server.byId(row.id).properties };
+    properties["title"] = "One";
+    Reflect.deleteProperty(properties, "note");
+    harness.server.byId(row.id).properties = properties;
+    harness.server.edit(row.id, {});
+    harness.server.tags.set(copy.id, []);
+    held.entries = [];
+    held.declined = new Set();
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(created(held)).toEqual([]);
+    expect(held.changes.map((change) => change.item.id)).not.toContain(copy.id);
+    expect(harness.agreement(copy.id)?.["copy"]).toBe(true);
+    expect(harness.agreement(row.id)?.["copying"]).toBeUndefined();
   });
 
   it("still holds a copy it has met once it is binned and restored without its tag", async () => {
