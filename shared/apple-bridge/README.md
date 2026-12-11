@@ -41,6 +41,30 @@ const lists = await bridge.get("/v1/reminders/lists");
 
 A read that gets no answer in 15 seconds throws `BridgeUnreachable`. Nothing was changed, so the read is safe to make again.
 
+## Reading a file
+
+```ts
+const file = {
+  key: `${noteFile.id}:${noteFile.sha256}`,
+  load: async (signal: AbortSignal) => ({
+    bytes: bridge.readFile(
+      `/v1/notes/files/${noteFile.id}`,
+      { size: noteFile.size, sha256: noteFile.sha256 },
+      { signal },
+    ),
+    mime_type: noteFile.mimeType,
+  }),
+};
+```
+
+`readFile` returns a `ReadableStream` that a kit file's `load` hands on as its `bytes`. The path is the bridge's route for one file, and the client adds `?offset=<n>&length=<n>`. The size and SHA-256 come from the signed library answer that lists the file, never from the route that serves its bytes.
+
+- **A range at a time.** Each read of the stream asks the bridge for the next range of at most 8 MiB, so a file is never held whole. Each range is a signed `GET` under the same rules as `get`, and its answer may be up to 8 MiB of raw bytes. Answers to `get` and `send` keep their 16 MiB limit.
+- **Nothing partial.** The stream errors, and never ends, when an answer is unsigned or badly signed, is not the length asked for or is a bridge error, or when all the ranges together are not `size` bytes with the hash `sha256`. The last range is held back until the whole file's hash has matched, so a consumer that reads to the end has the whole file or an error.
+- **A file that changed** is `BridgeUnavailable` with `reason` `file_changed` and `retry` `true`: read the library again for the file's new size and hash. A range of the wrong length is `bad_answer`.
+- **An empty file** needs no request: its hash must be that of no bytes.
+- **Stopping.** The run's signal and the one passed in `options.signal` both end the stream with their own reason, and cancelling the stream ends any range in flight.
+
 ## Writing
 
 ```ts
@@ -69,7 +93,7 @@ const answer = await bridge.send("/v1/reminders/reminders", {
 | `BridgeOutcomeUnknown`  | No signed answer says whether a write was made ([Writing](#writing)).                                                                                                                                                                                                            | Throws `Unreachable`, never `Refused` or `Declined`, and sends the same `request` again in a later run.                                                                               |
 | `BridgeRefused`         | The key is not accepted: an unsigned `401` or `403`, or a signed `403`. It extends the kit's `SettingsRefused`, and its message names `apple-bridge approve <plugin>` and `marfa plugins secret <plugin> apple_bridge_key`.                                                      | Lets it through: the process exits 4 and waits for a settings change.                                                                                                                 |
 | `AccountsChanged`       | The accounts the bridge lists are not the ones this connector read from before ([Another Apple Account](#another-apple-account)). It extends the kit's `SettingsRefused` and carries `reason` `account_changed`.                                                                 | Lets it through: the process exits 4 and waits for a settings change.                                                                                                                 |
-| `NotTheBridge`          | An answer has no signature, or one this key does not make, except an unsigned `401` or `403`; or it is a redirect or larger than 16 MiB.                                                                                                                                         | Lets it fail the run. For a write it says nothing of whether the write was made, so the change waits and is sent again.                                                               |
+| `NotTheBridge`          | An answer has no signature, or one this key does not make, except an unsigned `401` or `403`; or it is a redirect, larger than 16 MiB, or, for a range of a file, larger than 8 MiB.                                                                                             | Lets it fail the run. For a write it says nothing of whether the write was made, so the change waits and is sent again.                                                               |
 | `BridgeUnreachable`     | The connection is refused, or a read gets no answer in 15 seconds: "The Apple bridge isn't running on this Mac, or isn't listening on port _n_."                                                                                                                                 | Lets it fail the run, and the host starts the connector again later. For a write, nothing was sent.                                                                                   |
 
 A run that is told to stop throws the stop, never one of these, and a write that was in flight then is sent again by the next run. No message, cause or log line holds the key or a request's body. `BridgeConflict` holds the `reminder` or `list` from the bridge's answer as a field, never in its message.

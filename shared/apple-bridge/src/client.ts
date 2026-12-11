@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   approveMessage,
   BridgeConflict,
@@ -31,6 +31,9 @@ export const largestAnswer = 16 * 1024 * 1024;
 // The bridge answers `413 too_large` to a longer body before it reads it.
 export const largestBody = 64 * 1024;
 
+// The most bytes of a file the bridge answers in one range.
+export const largestRange = 8 * 1024 * 1024;
+
 const requestTimeoutMs = 15_000;
 
 const noBody = new Uint8Array();
@@ -62,13 +65,43 @@ export interface Bridge {
    * write was made, and `BridgeRejected` before sending a body over 64 KiB.
    */
   send(target: string, body: unknown): Promise<unknown>;
+  /**
+   * A stream of the file's bytes, read from the bridge route `path` in signed
+   * ranges of at most 8 MiB, one range at a time as the stream is read.
+   *
+   * The stream errors, and never ends, unless every range is signed, has the
+   * length asked for and together they make `file.size` bytes with the hash
+   * `file.sha256`; the last range is held back until the hash matches. Reading
+   * stops when the run's signal or `options.signal` aborts.
+   */
+  readFile(
+    path: string,
+    file: BridgeFile,
+    options?: { readonly signal?: AbortSignal },
+  ): ReadableStream<Uint8Array>;
+}
+
+/** A file as the bridge's signed library describes it. */
+export interface BridgeFile {
+  /** The file's length in bytes. */
+  readonly size: number;
+  /** The SHA-256 of the file's bytes, as 64 lowercase hexadecimal digits. */
+  readonly sha256: string;
 }
 
 class TooLarge extends Error {}
 
-async function readBody(response: Response): Promise<Uint8Array> {
+interface Limits {
+  readonly signal: AbortSignal;
+  readonly largest: number;
+}
+
+async function readBody(
+  response: Response,
+  largest: number,
+): Promise<Uint8Array> {
   const declared = Number(response.headers.get("content-length"));
-  if (declared > largestAnswer) {
+  if (declared > largest) {
     await response.body?.cancel().catch(() => undefined);
     throw new TooLarge();
   }
@@ -82,7 +115,7 @@ async function readBody(response: Response): Promise<Uint8Array> {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
-      if (size > largestAnswer) throw new TooLarge();
+      if (size > largest) throw new TooLarge();
       chunks.push(next.value);
     }
   } finally {
@@ -147,6 +180,7 @@ export function connectBridge(options: BridgeOptions): Bridge {
     target: string,
     header: string,
     body: Uint8Array,
+    { signal, largest }: Limits,
   ): Promise<{ response: Response; body: Uint8Array }> {
     const limit = AbortSignal.timeout(timeoutMs);
     try {
@@ -163,14 +197,14 @@ export function connectBridge(options: BridgeOptions): Bridge {
           signal: AbortSignal.any([signal, limit]),
         },
       );
-      return { response, body: await readBody(response) };
+      return { response, body: await readBody(response, largest) };
     } catch (cause) {
       // The run stopping is its own, not the bridge's failure.
       signal.throwIfAborted();
       if (cause instanceof TooLarge) {
         throw new NotTheBridge(
           port,
-          "The answer is larger than the 16 MiB this client reads.",
+          `The answer is larger than the ${String(largest / (1024 * 1024))} MiB this client reads.`,
         );
       }
       if (!limit.aborted && isRedirect(cause)) {
@@ -236,11 +270,12 @@ export function connectBridge(options: BridgeOptions): Bridge {
     );
   }
 
-  const request = async (
+  const signedAnswer = async (
     method: Method,
     target: string,
     sent: Uint8Array,
-  ): Promise<unknown> => {
+    limits: Limits,
+  ): Promise<{ status: number; body: Uint8Array }> => {
     if (!isTarget(target)) {
       throw new Error(
         "an Apple bridge request target starts with / and holds none of %, .., //, # or \\",
@@ -257,6 +292,7 @@ export function connectBridge(options: BridgeOptions): Bridge {
       target,
       authorization({ plugin, ts, nonce, sig }),
       sent,
+      limits,
     );
     const status = response.status;
     const header = response.headers.get("MarfaBridge-Signature");
@@ -279,6 +315,18 @@ export function connectBridge(options: BridgeOptions): Bridge {
         `The answer (${String(status)}) carries a signature this plugin's key does not make.`,
       );
     }
+    return { status, body };
+  };
+
+  const request = async (
+    method: Method,
+    target: string,
+    sent: Uint8Array,
+  ): Promise<unknown> => {
+    const { status, body } = await signedAnswer(method, target, sent, {
+      signal,
+      largest: largestAnswer,
+    });
     const parsed = parse(body);
     if (status === 200 && parsed !== undefined) return parsed;
     if (status === 200 && method === "GET") {
@@ -289,6 +337,28 @@ export function connectBridge(options: BridgeOptions): Bridge {
     }
     throw failure(method, status, parsed);
   };
+
+  async function readRange(
+    path: string,
+    offset: number,
+    length: number,
+    limits: Limits,
+  ): Promise<Uint8Array> {
+    const { status, body } = await signedAnswer(
+      "GET",
+      `${path}?offset=${String(offset)}&length=${String(length)}`,
+      noBody,
+      limits,
+    );
+    if (status !== 200) throw failure("GET", status, parse(body));
+    if (body.byteLength !== length) {
+      throw new BridgeUnavailable(
+        `The Apple bridge answered ${String(body.byteLength)} bytes of the ${String(length)} asked for at ${String(offset)}.`,
+        "bad_answer",
+      );
+    }
+    return body;
+  }
 
   return {
     get: (target) => request("GET", target, noBody),
@@ -311,6 +381,65 @@ export function connectBridge(options: BridgeOptions): Bridge {
         );
       }
       return request("POST", target, sent);
+    },
+    readFile(path, file, options) {
+      if (!isTarget(path) || path.includes("?")) {
+        throw new Error(
+          "an Apple bridge file path starts with / and holds none of ?, %, .., //, # or \\",
+        );
+      }
+      if (
+        !Number.isSafeInteger(file.size) ||
+        file.size < 0 ||
+        !/^[0-9a-f]{64}$/.test(file.sha256)
+      ) {
+        throw new Error(
+          "an Apple bridge file has a size in bytes and a SHA-256 of 64 lowercase hexadecimal digits",
+        );
+      }
+      const stop = new AbortController();
+      const limits: Limits = {
+        signal: AbortSignal.any(
+          options?.signal === undefined
+            ? [signal, stop.signal]
+            : [signal, options.signal, stop.signal],
+        ),
+        largest: largestRange,
+      };
+      const hash = createHash("sha256");
+      let offset = 0;
+      return new ReadableStream<Uint8Array>(
+        {
+          async pull(stream) {
+            limits.signal.throwIfAborted();
+            const length = Math.min(largestRange, file.size - offset);
+            const bytes =
+              length === 0
+                ? noBody
+                : await readRange(path, offset, length, limits);
+            offset += length;
+            hash.update(bytes);
+            if (offset < file.size) {
+              stream.enqueue(bytes);
+              return;
+            }
+            // The last range goes out only once the whole file has checked.
+            if (hash.digest("hex") !== file.sha256) {
+              throw new BridgeUnavailable(
+                "The file the Apple bridge sent is not the one its library described: its SHA-256 differs, so it changed or was altered. Nothing was kept.",
+                "file_changed",
+                true,
+              );
+            }
+            if (bytes.byteLength > 0) stream.enqueue(bytes);
+            stream.close();
+          },
+          cancel() {
+            stop.abort();
+          },
+        },
+        { highWaterMark: 0 },
+      );
     },
   };
 }

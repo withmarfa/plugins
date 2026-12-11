@@ -51,6 +51,8 @@ export interface Answer {
 export class BridgeStub {
   readonly seen: Seen[] = [];
   answer: Answer = { status: 200, body: "{}" };
+  /** Answers each request itself, in place of `answer`. */
+  respond: ((seen: Seen) => Answer) | undefined;
   /** Called once a request has arrived whole, before it is answered. */
   arrived: (() => void) | undefined;
   private server: Server | undefined;
@@ -66,12 +68,13 @@ export class BridgeStub {
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
-        this.seen.push({
+        const seen: Seen = {
           method: request.method,
           target: request.url,
           headers: request.headers,
           body: Buffer.concat(chunks),
-        });
+        };
+        this.seen.push(seen);
         this.arrived?.();
         const {
           status,
@@ -81,7 +84,7 @@ export class BridgeStub {
           hang,
           drop,
           signedBody,
-        } = this.answer;
+        } = this.respond?.(seen) ?? this.answer;
         if (hang) return;
         if (drop) {
           request.socket.destroy();

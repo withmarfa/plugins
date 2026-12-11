@@ -3,7 +3,9 @@ export {
   connectBridge,
   largestAnswer,
   largestBody,
+  largestRange,
   type Bridge,
+  type BridgeFile,
   type BridgeOptions,
 } from "./client.js";
 export {
