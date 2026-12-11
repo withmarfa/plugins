@@ -237,6 +237,72 @@ export function sameBody(held: string, wanted: string): boolean {
   return a.length === b.length && same(b, 0, a, 0, a.length);
 }
 
+function counts(units: readonly Unit[]): Map<string, number> {
+  const seen = new Map<string, number>();
+  for (const one of units) seen.set(one.key, (seen.get(one.key) ?? 0) + 1);
+  return seen;
+}
+
+/**
+ * The lines of tags only, naming `tag` alone, that a write adding `tag` put
+ * into `before` to make `after`; undefined where it changed anything else.
+ */
+export function tagLinesAdded(
+  before: string,
+  after: string,
+  tag: string,
+): string[] | undefined {
+  const had = counts(unitsOf(before));
+  const added: string[] = [];
+  for (const one of unitsOf(after)) {
+    const left = had.get(one.key) ?? 0;
+    if (left > 0) {
+      had.set(one.key, left - 1);
+      continue;
+    }
+    const named = one.key.match(/#[\p{L}\p{N}_-]+/gu) ?? [];
+    if (
+      !tagsOnly.test(one.key) ||
+      named.some((name) => name.slice(1).toLowerCase() !== tag.toLowerCase())
+    )
+      return undefined;
+    added.push(one.key);
+  }
+  return sameBody(before, aside(after, before, added)) ? added : undefined;
+}
+
+/** Each of `own` that `body` holds, as often as it holds it. */
+export function stillHeld(body: string, own: readonly string[]): string[] {
+  const left = counts(unitsOf(body));
+  return own.filter((line) => {
+    const count = left.get(line) ?? 0;
+    left.set(line, count - 1);
+    return count > 0;
+  });
+}
+
+/** `held` without each of the `own` lines it holds more often than `base`, the last first. */
+export function aside(
+  held: string,
+  base: string,
+  own: readonly string[],
+): string {
+  const extra = counts(unitsOf(held));
+  for (const [key, count] of counts(unitsOf(base)))
+    extra.set(key, (extra.get(key) ?? 0) - count);
+  const kept = lines(held);
+  for (const line of own) {
+    if ((extra.get(line) ?? 0) <= 0) continue;
+    const at = kept.findLastIndex(
+      (one) => one.normalize("NFC").trimEnd() === line,
+    );
+    if (at === -1) continue;
+    kept.splice(at, 1);
+    extra.set(line, (extra.get(line) ?? 0) - 1);
+  }
+  return kept.join("\n");
+}
+
 /** The body Notes holds once the step lands on `held`. */
 export function afterStep(held: string, step: Step): string {
   if (step.kind === "prepend") return `${step.text}\n\n${held}`;

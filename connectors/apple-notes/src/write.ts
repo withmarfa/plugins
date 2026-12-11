@@ -27,6 +27,7 @@ import { answerOf, uuidFor } from "./answers.js";
 import {
   addedProblem,
   afterStep,
+  aside,
   characters,
   createdText,
   sameBody,
@@ -34,7 +35,7 @@ import {
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
-import { settled, type Memory, type Unfinished } from "./memory.js";
+import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
   editabilityOf,
   inCollection,
@@ -590,15 +591,16 @@ async function settle(
       `Notes doesn't show ${named(item)} yet, so the next run asks again`,
     );
   // Each is a no-op once Notes holds it, so a retry finishes what is missing.
+  const { memory } = writing;
   for (const tag of kept.tags)
-    note = await sendTo(note, "tags", { add: tag }, item, session);
+    note = await reported(note, "tags", { add: tag }, item, session, memory);
   if (kept.pinned && !note.pinned)
-    note = await sendTo(note, "pin", { pinned: true }, item, session);
+    note = await reported(note, "pin", { pinned: true }, item, session, memory);
   const body = item.properties["body"];
   const entry = await entryFor(
     note,
     session,
-    typeof body === "string" ? body : undefined,
+    typeof body === "string" && kept.tags.length === 0 ? body : undefined,
   );
   await context.outbound.acknowledge(item.id, held.token, entry);
   return { entry, held: true };
@@ -648,6 +650,8 @@ interface BodyPlan {
   readonly steps: readonly Step[];
   // The first step not yet in Notes.
   readonly start: number;
+  // The lines of tags of the connector's own the note holds.
+  readonly own: readonly string[];
 }
 
 // The body Marfa and Notes last agreed on, which an edit made in Marfa is read
@@ -705,6 +709,11 @@ function planBody(
   const held = note.body;
   if (held === null)
     throw decline(item, "Notes' text of it can't be read on this Mac");
+  const record = memory.own.get(note.id);
+  // A tag line Notes wrote for a tag the connector added is no change made in
+  // Notes, and is no text for the edit to hold.
+  const own =
+    record !== undefined && sameBody(record.body, held) ? record.lines : [];
   const unfinished = memory.unfinished.get(note.id);
   if (unfinished !== undefined) {
     const at = resumed(unfinished, held);
@@ -716,25 +725,27 @@ function planBody(
     const now = { ...unfinished, ...at, unsure: false };
     memory.unfinished.set(note.id, now);
     if (now.wanted === wanted && now.landed < now.steps.length)
-      return { wanted, steps: now.steps, start: now.landed };
+      return { wanted, steps: now.steps, start: now.landed, own };
     // What already landed is Marfa's own, so a later edit is read from there.
     base = now.body;
   }
-  if (sameBody(held, wanted)) return { wanted, steps: [], start: 0 };
+  if (sameBody(aside(held, wanted, own), wanted))
+    return { wanted, steps: [], start: 0, own };
   waitQuiet(item, writing);
   if (base === undefined)
     throw decline(
       item,
       "Marfa no longer holds the text the note had before the edit, so it can't tell what the edit added",
     );
-  if (!sameBody(base, held))
+  const seen = aside(held, base, own);
+  if (!sameBody(base, seen))
     throw decline(
       item,
       "the note changed in Notes while it was being edited in Marfa",
     );
-  const reading = stepsFrom(held, wanted);
+  const reading = stepsFrom(seen, wanted);
   if ("declined" in reading) throw decline(item, reading.declined);
-  return { wanted, steps: reading.steps, start: 0 };
+  return { wanted, steps: reading.steps, start: 0, own };
 }
 
 async function changeNote(
@@ -819,14 +830,22 @@ async function changeNote(
     }
   }
 
+  const { memory } = writing;
   let note = found;
   if (plan !== undefined)
-    note = await writeBody(plan, note, item, session, writing.memory);
+    note = await writeBody(plan, note, item, session, memory);
   try {
     for (const tag of add)
-      note = await retried(note, "tags", { add: tag }, item, session);
+      note = await retried(note, "tags", { add: tag }, item, session, memory);
     for (const tag of remove)
-      note = await retried(note, "tags", { remove: tag }, item, session);
+      note = await retried(
+        note,
+        "tags",
+        { remove: tag },
+        item,
+        session,
+        memory,
+      );
   } catch (error) {
     // Declined tags are put back, which needs no copy of the whole note.
     if (error instanceof BridgeRejected && error.code !== "invalid_request")
@@ -834,9 +853,16 @@ async function changeNote(
     throw error;
   }
   if (pin !== undefined)
-    note = await retried(note, "pin", { pinned: pin }, item, session);
+    note = await retried(note, "pin", { pinned: pin }, item, session, memory);
   if (folder !== undefined)
-    note = await retried(note, "move", { folder: folder.id }, item, session);
+    note = await retried(
+      note,
+      "move",
+      { folder: folder.id },
+      item,
+      session,
+      memory,
+    );
   return entryFor(note, session, plan?.wanted);
 }
 
@@ -876,7 +902,7 @@ async function writeBody(
         ? ["checklist", { item: step.item }]
         : [step.kind, { text: step.text, format: "markdown" }];
     try {
-      note = await retried(note, route, fields, item, session, true);
+      note = await retried(note, route, fields, item, session, memory, true);
     } catch (error) {
       const answer = answerFor(error, item, false);
       if (
@@ -896,7 +922,10 @@ async function writeBody(
       );
   }
   memory.unfinished.delete(note.id);
-  if (note.body === null || !sameBody(note.body, wanted))
+  if (
+    note.body === null ||
+    !sameBody(aside(note.body, wanted, plan.own), wanted)
+  )
     throw decline(
       item,
       `${described(steps)} reached Notes, but Notes stored it differently from how it was written in Marfa`,
@@ -910,10 +939,11 @@ async function retried(
   fields: Readonly<Record<string, JsonValue>>,
   item: Item,
   session: Session,
+  memory: Memory,
   body = false,
 ): Promise<Note> {
   try {
-    return await reported(note, route, fields, item, session, body);
+    return await reported(note, route, fields, item, session, memory, body);
   } catch (error) {
     if (!(error instanceof BridgeConflict)) throw error;
   }
@@ -928,7 +958,7 @@ async function retried(
       item,
       "the note changed in Notes while Marfa was writing to it",
     );
-  return reported(fresh, route, fields, item, session, body);
+  return reported(fresh, route, fields, item, session, memory, body);
 }
 
 // The note after a write, read again when its body is wanted and the bridge's
@@ -939,12 +969,20 @@ async function reported(
   fields: Readonly<Record<string, JsonValue>>,
   item: Item,
   session: Session,
-  body: boolean,
+  memory: Memory,
+  body = false,
 ): Promise<Note> {
-  const after = await sendTo(note, route, fields, item, session);
-  if (after !== note || !body) return after;
-  await session.reread();
-  return session.note(note.id) ?? after;
+  let after = await sendTo(note, route, fields, item, session);
+  if (after === note && body) {
+    await session.reread();
+    after = session.note(note.id) ?? after;
+  }
+  const tag =
+    route === "tags" && typeof fields["add"] === "string"
+      ? fields["add"]
+      : undefined;
+  ownWrite(memory, note, after === note ? undefined : after, tag);
+  return after;
 }
 
 async function deleteNote(
@@ -973,6 +1011,7 @@ async function deleteNote(
   }
   session.drop(link);
   writing.memory.unfinished.delete(link);
+  writing.memory.own.delete(link);
   return undefined;
 }
 

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   afterStep,
+  aside,
   largestItem,
   largestText,
   sameBody,
   stepsFrom,
+  stillHeld,
+  tagLinesAdded,
 } from "../src/diff.js";
 
 const held = [
@@ -324,5 +327,46 @@ describe("afterStep", () => {
     expect(afterStep("Body", { kind: "checklist", item: "First" })).toBe(
       "Body\n\n- [ ] First",
     );
+  });
+});
+
+describe("tagLinesAdded", () => {
+  it("names the line of the tag a write added", () => {
+    expect(tagLinesAdded("First", "First\n\n#food", "food")).toEqual(["#food"]);
+    expect(tagLinesAdded("First\n\n#food", "First\n\n#food", "food")).toEqual(
+      [],
+    );
+  });
+
+  it("is undefined where the write changed anything else", () => {
+    expect(tagLinesAdded("First", "First\n\n#home", "food")).toBeUndefined();
+    expect(
+      tagLinesAdded("First", "First\n\n#food #home", "food"),
+    ).toBeUndefined();
+    expect(tagLinesAdded("First", "Second\n\n#food", "food")).toBeUndefined();
+    expect(tagLinesAdded("First", "#food", "food")).toBeUndefined();
+  });
+});
+
+describe("aside", () => {
+  it("sets aside an own line the base doesn't hold, the last first", () => {
+    expect(aside("First\n\n#food", "First", ["#food"])).toBe("First\n");
+    expect(aside("#food\n\nFirst\n\n#food", "#food\n\nFirst", ["#food"])).toBe(
+      "#food\n\nFirst\n",
+    );
+  });
+
+  it("keeps an own line the base holds as often", () => {
+    expect(aside("First\n\n#food", "First\n\n#food", ["#food"])).toBe(
+      "First\n\n#food",
+    );
+  });
+});
+
+describe("stillHeld", () => {
+  it("keeps each own line as often as the body holds it", () => {
+    expect(stillHeld("First\n\n#food", ["#food", "#food", "#home"])).toEqual([
+      "#food",
+    ]);
   });
 });

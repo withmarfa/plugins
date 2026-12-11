@@ -64,6 +64,8 @@ Marfa reads each change to a note's text against the text Marfa and Notes last a
 
 A tag that Notes holds inside other text, such as `#work` in a sentence, can't be removed without changing that text, so Marfa puts the tag back and a condition says why.
 
+Notes adds a tag's line, such as `#work`, to the note's text when Marfa adds the tag. Marfa knows that line is its own, so a change you make to the text is still sent, whether or not the row shows the line yet. A tag's line added in Notes, or typed in Marfa, is text like any other.
+
 ### Notes Marfa never changes
 
 Each note row holds `editable`, and where it is `false`, `uneditable_reason` says why. Marfa never writes to these notes, and keeps a conflicted copy of a change you make to one:
@@ -100,7 +102,8 @@ These clear the text of the row as it stands now. Marfa still keeps each earlier
 - **Only some changes reach Notes.** See [What Marfa changes in Notes](#what-marfa-changes-in-notes). Folders and attachments are read only.
 - **A change made in both places.** When a note changes in Notes while a change made in Marfa waits, the later change wins. When Notes' change is the later one, Marfa's change isn't sent: the row takes Notes' text, your change is kept as a conflicted copy, and a condition, `conflict-lost`, names the copy.
 - **The connector starts again in the middle of an edit sent as several writes.** It no longer knows which part reached Notes, so the text Notes holds is the later change and the rest of the edit isn't sent. The whole edit is kept as a conflicted copy, and a condition, `conflict-lost`, names it.
-- **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them. Adding a tag adds its line to the note's text in Notes, so text you change in Marfa before then is kept as a conflicted copy and not sent, and a condition, `conflict-lost`, names the copy.
+- **A new note's tags and pin** reach Notes at the run after the note is made, because Notes needs a few seconds before it takes them.
+- **The connector starts again after it adds a tag.** It no longer knows which tag line in the note's text is its own. Where the row doesn't show that line, as on a note made in Marfa with tags, your next change to the text isn't sent: it's kept as a conflicted copy, and the row takes Notes' text. Changes after that are sent as usual.
 - **Attachments** are fetched on the first run in full and again only when a file's bytes change. A large library takes longer at the first run.
 
 ## Add it

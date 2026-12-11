@@ -91,7 +91,7 @@ describe("a note made in Marfa", () => {
     ).toHaveLength(1);
   });
 
-  it("keeps text changed while its tags waited as a copy, since adding them changed the note in Notes", async () => {
+  it("sends text changed while its tags waited, after the tag line they add to the note", async () => {
     const row = person({ title: "Groceries", body: "For the week" });
     w.marfa.setTags(row.id, ["food"]);
     w.bridge.unavailableNext = { target: /\/tags$/, reason: "note_settling" };
@@ -102,16 +102,18 @@ describe("a note made in Marfa", () => {
     await ok(w);
     await ok(w);
     expect(w.bridge.notes.get(link)).toMatchObject({
-      body: "For the week\n\n#food",
+      body: "For the week\n\n#food\n\nMilk",
       tags: ["food"],
     });
-    expect(copies().map((one) => one.properties["body"])).toEqual([
-      "For the week\n\nMilk",
+    expect(writes(/\/append$/).map((one) => one.body)).toMatchObject([
+      { text: "Milk" },
     ]);
-    expect(w.marfa.byId(row.id).properties["body"]).toBe(
-      "For the week\n\n#food",
-    );
-    expect(writes(/\/(append|prepend)$/)).toEqual([]);
+    expect(copies()).toEqual([]);
+    expect(problem("declined:")).toBe("");
+    expect(problem("conflict-lost:")).toBe("");
+    await ok(w);
+    expect(writes(/\/append$/)).toHaveLength(1);
+    expect(copies()).toEqual([]);
   });
 
   it("is made in the default folder when it is in none", async () => {
@@ -923,6 +925,133 @@ describe("tags, the pin and the folder", () => {
     await ok(w);
     expect(tagsOf(w, row.id)).toEqual(["favorite", "new"]);
     expect(noteRow(w, note.id).properties["folder_id"]).toBe(work.id);
+  });
+
+  describe("a tag line Notes writes into the note's text", () => {
+    it("is the connector's own when it added the tag, so text added after it is sent", async () => {
+      const { note, row } = await held("First");
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\n#food");
+      const now = String(noteRow(w, note.id).properties["body"]);
+      w.marfa.edit(row.id, { body: `${now}\n\nMilk` });
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\n#food\n\nMilk");
+      expect(copies()).toEqual([]);
+      expect(problem("declined:")).toBe("");
+    });
+
+    it("is the connector's own when it added the tag with text, so a later edit is sent", async () => {
+      const { note, row } = await held("First");
+      w.marfa.edit(row.id, { body: "First\n\nSecond" });
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(
+        "First\n\nSecond\n\n#food",
+      );
+      expect(noteRow(w, note.id).properties["body"]).toBe(
+        "First\n\nSecond\n\n#food",
+      );
+      w.marfa.edit(row.id, { body: "First\n\nSecond\n\n#food\n\nThird" });
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(
+        "First\n\nSecond\n\n#food\n\nThird",
+      );
+      expect(writes(/\/append$/).map((one) => one.body)).toMatchObject([
+        { text: "Second" },
+        { text: "Third" },
+      ]);
+      expect(copies()).toEqual([]);
+      expect(problem("declined:")).toBe("");
+      expect(problem("conflict-lost:")).toBe("");
+    });
+
+    it("goes with the tag removed in Marfa, beside text added after it, and the row follows", async () => {
+      const { note, row } = await held("First");
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      w.marfa.setTags(row.id, []);
+      w.marfa.edit(row.id, { body: "First\n\n#food\n\nMilk" });
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)).toMatchObject({
+        body: "First\n\nMilk",
+        tags: [],
+      });
+      expect(noteRow(w, note.id).properties["body"]).toBe("First\n\nMilk");
+      expect(copies()).toEqual([]);
+      expect(problem("declined:")).toBe("");
+      expect(problem("conflict-lost:")).toBe("");
+    });
+
+    it("from the phone, once read, is the note's text, and text added after it is sent", async () => {
+      const { note, row } = await held("First");
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      w.bridge.edit(note.id, {
+        body: "First\n\n#food\n\n#phone",
+        tags: ["food", "phone"],
+      });
+      await ok(w);
+      expect(noteRow(w, note.id).properties["body"]).toBe(
+        "First\n\n#food\n\n#phone",
+      );
+      w.marfa.edit(row.id, { body: "First\n\n#food\n\n#phone\n\nMilk" });
+      await ok(w);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(
+        "First\n\n#food\n\n#phone\n\nMilk",
+      );
+      expect(copies()).toEqual([]);
+    });
+
+    it("from the phone while an edit waits is a change in Notes, even beside the connector's own", async () => {
+      const row = person({ title: "Groceries", body: "For the week" });
+      w.marfa.setTags(row.id, ["food"]);
+      w.bridge.unavailableNext = {
+        target: /\/tags$/,
+        reason: "note_settling",
+      };
+      await ok(w);
+      const link = String(w.marfa.byId(row.id).properties["note_id"]);
+      w.marfa.edit(row.id, { body: "For the week\n\nMilk" });
+      w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+      await ok(w);
+      expect(w.bridge.notes.get(link)?.body).toBe("For the week\n\n#food");
+      // Dated before Marfa's edit, as a phone that synced late is, so the kit
+      // offers Marfa's edit to be carried.
+      w.bridge.edit(link, {
+        body: "For the week\n\n#food\n\n#phone",
+        tags: ["food", "phone"],
+      }).modified = "2026-09-24T23:00:00.000Z";
+      w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + quietMs;
+      await ok(w);
+      expect(problem("declined:")).toContain("changed in Notes");
+      expect(writes(/\/append$/)).toEqual([]);
+      expect(w.bridge.notes.get(link)?.body).toBe(
+        "For the week\n\n#food\n\n#phone",
+      );
+      expect(copies().map((one) => one.properties["body"])).toEqual([
+        "For the week\n\nMilk",
+      ]);
+    });
+
+    it("typed in Marfa is declined, even when it names the tag the connector added", async () => {
+      const { note, row } = await held("First", { title: "Typed" });
+      w.marfa.edit(row.id, { body: "First\n\nSecond" });
+      w.marfa.setTags(row.id, ["food"]);
+      await ok(w);
+      const typed = "First\n\nSecond\n\n#food\n\nMilk\n\n#food";
+      w.marfa.edit(row.id, { body: typed });
+      await ok(w);
+      expect(problem("declined:")).toContain("line of tags only");
+      expect(writes(/\/append$/).map((one) => one.body)).toMatchObject([
+        { text: "Second" },
+      ]);
+      expect(w.bridge.notes.get(note.id)?.body).toBe(
+        "First\n\nSecond\n\n#food",
+      );
+      expect(copies().map((one) => one.properties["body"])).toEqual([typed]);
+    });
   });
 
   it("leaves a tag Notes holds inside other text, puts it back, and says why", async () => {
