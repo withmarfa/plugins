@@ -13,7 +13,6 @@ import {
   type Agreement,
   type AgreedTags,
   type Merged,
-  type Withheld,
 } from "./agreement.js";
 import { namedField, stampStatus, type FieldMap } from "./mapping.js";
 import {
@@ -36,14 +35,7 @@ import {
   type NewRow,
   type Tombstone,
 } from "./marfa.js";
-import {
-  AgreementBlocked,
-  capBytes,
-  fits,
-  reasonBytes,
-  theirsBytes,
-  type Store,
-} from "./store.js";
+import { AgreementBlocked, fits, theirsBytes, type Store } from "./store.js";
 import type { OwnerLinks } from "./owner-links.js";
 import { notedTags, withOriginalTags, type TagChoice } from "./tags.js";
 import { cleaned, instant, uuidV7 } from "./values.js";
@@ -301,75 +293,12 @@ const raced = new Set([
 // stands for as long as the vendor names it.
 const unmendable = new Set(["type_not_permitted", "type_mismatch"]);
 
-export function withheldText(
+export function uncopiedText(
   id: string,
   fields: readonly string[],
-  reason: string | undefined,
-  lasting: boolean,
+  code: string,
 ): string {
-  const named = fields.join(", ");
-  const refused = `the vendor's change to ${named} on ${id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${reason ?? "its reason was too long to keep"})`;
-  return lasting
-    ? `${refused}, so only ${named} waits: the vendor's value is not written, and the change made in Marfa is not carried back while the row holds it, but the row's other changes still go both ways`
-    : `${refused}, so neither side is written yet`;
-}
-
-const unknownAgreement = "the row's agreement is unknown";
-
-function withLostHeld(
-  kind: Spec,
-  row: Item,
-  agreement: Agreement,
-  merged: Merged,
-  reason: string,
-): Merged | undefined {
-  const own = cleaned(row.properties);
-  const properties = { ...merged.properties };
-  const vendor = { ...merged.agreement.vendor };
-  const marfa = { ...merged.agreement.marfa };
-  const waiting = { ...merged.agreement.waiting };
-  const record: Withheld = { vendor: {}, mine: {} };
-  const status = kind.fieldMap?.statusField() ?? kind.statusField;
-  const keys =
-    status !== undefined && merged.lost.includes(status)
-      ? [...merged.lost, statusLiteralKey]
-      : merged.lost;
-  for (const key of keys) {
-    const value = held(own, key);
-    if (value === undefined) Reflect.deleteProperty(properties, key);
-    else properties[key] = value;
-  }
-  for (const field of merged.lost) {
-    record.vendor[field] = vendor[field] ?? "";
-    record.mine[field] = mark(held(own, field));
-    for (const [side, was] of [
-      [vendor, agreement.vendor],
-      [marfa, agreement.marfa],
-    ] as const) {
-      const agreed = was[field];
-      if (agreed === undefined) Reflect.deleteProperty(side, field);
-      else side[field] = agreed;
-    }
-    // Kept, so a later entry is weighed against when the person's change was
-    // seen, as this one was, and not against the write of the other fields.
-    waiting[field] = agreement.waiting?.[field] ?? row.updated_at;
-  }
-  const next: Agreement = { ...merged.agreement, vendor, marfa, waiting };
-  if (status !== undefined && merged.lost.includes(status)) {
-    Reflect.deleteProperty(next, "paired");
-    if (agreement.paired !== undefined) next.paired = agreement.paired;
-  }
-  const kept = [
-    { ...next, withheld: { ...record, reason: capBytes(reason, reasonBytes) } },
-    { ...next, withheld: record },
-  ].find(fits);
-  if (kept === undefined) return undefined;
-  const write =
-    merged.occurredAt !== undefined ||
-    [...new Set([...Object.keys(own), ...Object.keys(properties)])].some(
-      (key) => mark(held(properties, key)) !== mark(held(own, key)),
-    );
-  return { ...merged, properties, agreement: kept, write };
+  return `the vendor's change to ${fields.join(", ")} on ${id} is the later one and was written, and Marfa refused to keep the change made in Marfa as a conflicted copy (${code}), so that change is only in the item's history`;
 }
 
 interface Batch {
@@ -457,8 +386,8 @@ function vendorRead(bytes: Uint8Array | ReadableStream<Uint8Array>): {
 export interface CopyKept {
   copy?: string;
   refused?: string;
-  // Marfa refused the copy for a reason sending it again cannot mend.
-  lasting?: boolean;
+  // The code of a refusal that sending the copy again cannot mend.
+  lasting?: string;
 }
 
 export interface Hooks {
@@ -501,7 +430,10 @@ export class Rows {
   private readonly buried = new Map<string, Tombstone>();
   private readonly asked = new Set<string>();
   readonly marked = new Set<string>();
-  readonly withheld = new Set<string>();
+  // Rows whose copy Marfa may take later: nothing of them is carried this run.
+  readonly awaitingCopy = new Set<string>();
+  // Rows whose copy Marfa refused for good this run, after the vendor's value.
+  readonly uncopied = new Set<string>();
   private readonly vendorSaid = new Map<string, Entry>();
   readonly reached = new Set<string>();
   readonly tagged = new Map<string, Entry>();
@@ -973,7 +905,7 @@ export class Rows {
         this.hooks.omitted?.();
         return;
       }
-      let merged = this.merged(entry, row, agreement);
+      const merged = this.merged(entry, row, agreement);
       const rekey =
         this.kind.link === undefined && row.source_id !== entry.source_id
           ? entry.source_id
@@ -988,7 +920,6 @@ export class Rows {
       this.checkStopped();
       if (attempt === 0) this.batch.tried += 1;
       const keeping: CopyKept = {};
-      let copyRefused: string | undefined;
       if (
         merged.lost.length > 0 &&
         this.kind.copies !== undefined &&
@@ -1000,17 +931,9 @@ export class Rows {
           await this.absorb(error, entry.source_id, false, entry);
           return;
         }
-        if (keeping.copy === undefined) {
-          const partial = this.withhold(row, agreement, merged, keeping);
-          if (partial === undefined) return;
-          merged = partial;
-          copyRefused = keeping.refused ?? unknownAgreement;
-          if (!merged.write && rekey === undefined) {
-            this.agree(row.id, merged.agreement, entry);
-            this.report(row.id, merged, undefined, copyRefused);
-            this.count(row.id, moved ? "updated" : "unchanged");
-            return;
-          }
+        if (keeping.copy === undefined && keeping.lasting === undefined) {
+          this.awaitCopy(row, agreement, merged, keeping);
+          return;
         }
       }
       const map = this.kind.fieldMap;
@@ -1053,8 +976,11 @@ export class Rows {
         );
         this.index(written.item);
         this.agree(row.id, merged.agreement, entry);
-        if (keeping.copy !== undefined) this.dropCopying(row.id);
-        this.report(row.id, merged, keeping.copy, copyRefused);
+        if (keeping.copy !== undefined || keeping.lasting !== undefined)
+          this.dropCopying(row.id);
+        if (keeping.lasting !== undefined)
+          this.markUncopied(row.id, merged.lost, keeping.lasting);
+        this.report(row.id, merged, keeping);
         this.count(row.id, written.unchanged ? "unchanged" : "updated");
         return;
       } catch (error) {
@@ -1211,12 +1137,7 @@ export class Rows {
     };
   }
 
-  private report(
-    id: string,
-    merged: Merged,
-    copy?: string,
-    copyRefused?: string,
-  ): void {
+  private report(id: string, merged: Merged, keeping: CopyKept = {}): void {
     if (merged.seeded.length > 0) this.seeded += 1;
     if (merged.lost.length > 0 || merged.kept.length > 0) {
       this.counts.conflicts += 1;
@@ -1224,12 +1145,12 @@ export class Rows {
     if (merged.lost.length > 0) {
       this.hooks.condition(
         `conflict-lost:${id}`,
-        copyRefused !== undefined
-          ? withheldText(id, merged.lost, copyRefused, true)
+        keeping.lasting !== undefined
+          ? uncopiedText(id, merged.lost, keeping.lasting)
           : `the vendor's change to ${merged.lost.join(", ")} on ${id} is the later one, so the change made in Marfa is not carried back` +
-              (copy === undefined
+              (keeping.copy === undefined
                 ? ""
-                : `; it is kept in Marfa as the conflicted copy ${copy}`),
+                : `; it is kept in Marfa as the conflicted copy ${keeping.copy}`),
       );
     }
     if (merged.kept.length > 0) {
@@ -1279,6 +1200,7 @@ export class Rows {
         (carriable(agreement.waiting) || was.tags?.due === true) && {
           copying: was.copying,
         }),
+      ...(was?.uncopied !== undefined && { uncopied: was.uncopied }),
       ...(was?.copy !== undefined && { copy: was.copy }),
     });
     const stored = this.store.get(id);
@@ -1870,41 +1792,46 @@ export class Rows {
     this.store.set(id, next);
   }
 
-  // The person's older change never goes over the vendor's later one. A
-  // refusal that may mend writes neither side and holds the run's state, so the
-  // vendor's entry is read again. One that cannot answers the merge with the
-  // lost fields as the row holds them and their agreement as it was, so the
-  // vendor's other changes are written, and keeps the record with the
-  // agreement, so its condition stands with no entry read.
-  private withhold(
+  // A copy Marfa may take later: neither side is written, and the run's state
+  // is held, so the vendor's entry is read again and the copy asked again.
+  private awaitCopy(
     row: Item,
     agreement: Agreement,
     merged: Merged,
     keeping: CopyKept,
-  ): Merged | undefined {
-    const reason = keeping.refused ?? unknownAgreement;
-    const partial =
-      keeping.lasting === true
-        ? withLostHeld(this.kind, row, agreement, merged, reason)
-        : undefined;
-    if (partial !== undefined) return partial;
-    this.withheld.add(row.id);
+  ): void {
+    this.awaitingCopy.add(row.id);
     this.counts.skipped += 1;
     this.counts.conflicts += 1;
     this.hooks.omitted?.();
     this.held += 1;
     const copying = this.store.get(row.id)?.copying;
-    const kept: Agreement = {
+    this.store.set(row.id, {
       ...agreement,
       ...(copying !== undefined && { copying }),
-    };
-    Reflect.deleteProperty(kept, "withheld");
-    this.store.set(row.id, kept);
+    });
     this.hooks.condition(
       `conflict-lost:${row.id}`,
-      withheldText(row.id, merged.lost, reason, false),
+      `the vendor's change to ${merged.lost.join(", ")} on ${row.id} is the later one, but the change made in Marfa could not be kept as a conflicted copy (${keeping.refused ?? "the row's agreement is unknown"}), so neither side is written yet`,
     );
-    return undefined;
+  }
+
+  private markUncopied(
+    id: string,
+    fields: readonly string[],
+    code: string,
+  ): void {
+    this.uncopied.add(id);
+    const agreement = this.store.get(id);
+    if (agreement === undefined) return;
+    const vendor = { ...agreement.uncopied?.vendor };
+    const marfa = { ...agreement.uncopied?.marfa };
+    for (const field of fields) {
+      vendor[field] = agreement.vendor[field] ?? "";
+      marfa[field] = agreement.marfa[field] ?? "";
+    }
+    const next: Agreement = { ...agreement, uncopied: { vendor, marfa, code } };
+    if (fits(next)) this.store.set(id, next);
   }
 
   private dropCopying(id: string): void {
@@ -1961,7 +1888,7 @@ export class Rows {
       } catch (error) {
         if (error instanceof Refusal && causeOf(error) === "refused") {
           keeping.refused = error.message;
-          keeping.lasting = unmendable.has(error.code);
+          if (unmendable.has(error.code)) keeping.lasting = error.code;
           return false;
         }
         throw error;

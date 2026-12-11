@@ -9,7 +9,7 @@ import {
   mark,
   noteWaiting,
   occurredKey,
-  settleWithheld,
+  settleUncopied,
   sideOf,
   stateKey,
   unreadKey,
@@ -71,7 +71,7 @@ import {
   Rows,
   Stopped,
   Unreachable,
-  withheldText,
+  uncopiedText,
   type Counts,
   type CopyKept,
   type Spec,
@@ -4262,6 +4262,25 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
+  // Once every field write has landed, so a change to a field either side made
+  // this run clears its condition.
+  const raiseUncopied = (): void => {
+    const ids = new Set(waitingIds);
+    for (const { rows } of lanes.values())
+      for (const id of rows.uncopied) ids.add(id);
+    for (const id of ids) {
+      const agreement = store.get(id);
+      if (agreement?.uncopied === undefined) continue;
+      const next = settleUncopied(agreement);
+      if (next !== agreement) store.set(id, next);
+      const standing = next.uncopied;
+      if (standing !== undefined)
+        raised.set(
+          `conflict-lost:${id}`,
+          uncopiedText(id, Object.keys(standing.vendor), standing.code),
+        );
+    }
+  };
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
   const settleTags = async (): Promise<void> => {
@@ -4426,22 +4445,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
-    let holding = new Set<string>();
-    if (agreement.withheld !== undefined) {
-      const settled = settleWithheld(agreement, current.properties);
-      if (!isDeepStrictEqual(settled, agreement)) {
-        agreement = settled;
-        store.set(current.id, agreement);
-      }
-      const standing = agreement.withheld;
-      if (standing !== undefined) {
-        holding = new Set(Object.keys(standing.vendor));
-        raised.set(
-          `conflict-lost:${current.id}`,
-          withheldText(current.id, [...holding], standing.reason, true),
-        );
-      }
-    }
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
@@ -4455,9 +4458,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     let changed =
       changeKind === "trashed"
         ? []
-        : changedInMarfa(agreement, carriable, current.properties).filter(
-            (field) => !holding.has(field),
-          );
+        : changedInMarfa(agreement, carriable, current.properties);
     if (changeKind !== "trashed") {
       const status = authorisedStatus(kind, current, agreement, changed);
       changed = status.changed;
@@ -4502,7 +4503,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
             key === connectKey ||
-            holding.has(key) ||
             mirrors(kind, key, current.properties) ||
             (binned && key === connectionsKey),
         ),
@@ -4723,19 +4723,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       next.stateBy = base.stateBy;
       if (base.stateAt !== undefined) next.stateAt = base.stateAt;
     }
-    // A withheld field was not carried: an answer naming the vendor's value of
-    // it must not agree it, or the next entry would not ask for its copy.
-    for (const field of Object.keys(base?.withheld?.vendor ?? {})) {
-      const known = base?.vendor[field];
-      if (known === undefined) Reflect.deleteProperty(next.vendor, field);
-      else next.vendor[field] = known;
-    }
     const waiting: Record<string, string> = {};
     if (later) waiting[stateKey] = item.updated_at;
-    for (const field of Object.keys(base?.withheld?.vendor ?? {})) {
-      const since = base?.waiting?.[field];
-      if (since !== undefined) waiting[field] = since;
-    }
     const pending = base?.waiting?.[connectKey];
     if (pending !== undefined) waiting[connectKey] = pending;
     const connecting = base?.waiting?.[connectionsKey];
@@ -4760,7 +4749,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.pending !== undefined && { pending: base.pending }),
           ...(base?.file !== undefined && { file: base.file }),
-          ...(base?.withheld !== undefined && { withheld: base.withheld }),
+          ...(base?.uncopied !== undefined && { uncopied: base.uncopied }),
           ...(Object.keys(waiting).length > 0 && { waiting }),
         },
         moved,
@@ -5880,13 +5869,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       incoming,
     );
     if (twoWay) {
-      const withheld = new Set<string>();
+      const awaitingCopy = new Set<string>();
       for (const { rows } of lanes.values()) {
         for (const id of rows.marked) order.add(id);
-        for (const id of rows.withheld) withheld.add(id);
+        for (const id of rows.awaitingCopy) awaitingCopy.add(id);
       }
       for (const id of order) {
-        if (done.has(id) || withheld.has(id)) continue;
+        if (done.has(id) || awaitingCopy.has(id)) continue;
         const agreement = store.get(id);
         const found = await find(id);
         if (
@@ -5979,6 +5968,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     await settleTags();
+    raiseUncopied();
   } catch (error) {
     failure = error;
     if (
