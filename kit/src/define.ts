@@ -784,6 +784,8 @@ export interface Connector<
   readonly title?: string;
   readonly mark?: string;
   readonly maker?: string;
+  /** The oldest Marfa release the connector's runs need, such as 0.0.145 for `purge` and `readOnlyReason`; the generator writes it where the definition alone needs an older one. */
+  readonly marfa?: string;
   readonly source: string;
   /** The name an owner reads for `source` (`GitHub`): the system, not the route or account. Set at start, only where the owner set none. */
   readonly sourceName?: string;
