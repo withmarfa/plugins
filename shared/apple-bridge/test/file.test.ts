@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   BridgeNotFound,
   BridgeRefused,
@@ -322,6 +322,26 @@ describe("stopping", () => {
       stop.abort(new Error("load stopped"));
     };
     expect(await pending).toMatchObject({ message: "load stopped" });
+  });
+
+  it("ends a range in flight when the reader cancels", async () => {
+    const bytes = bytesOf(100);
+    serve(bytes, () => ({ status: 200, body: "", hang: true }));
+    const fetched = vi.spyOn(globalThis, "fetch");
+    try {
+      const reader = client().readFile(path, described(bytes)).getReader();
+      const pending = reader.read();
+      await vi.waitFor(() => {
+        expect(stub.seen).toHaveLength(1);
+      });
+      const sent = fetched.mock.calls[0]?.[1]?.signal;
+      expect(sent?.aborted).toBe(false);
+      await reader.cancel();
+      expect(await pending).toMatchObject({ done: true });
+      expect(sent?.aborted).toBe(true);
+    } finally {
+      fetched.mockRestore();
+    }
   });
 
   it("stops asking when the reader cancels", async () => {
