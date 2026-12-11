@@ -4,6 +4,7 @@ import {
   type RunContext,
   type SettingsDeclaration,
 } from "../src/define.js";
+import { withdrawnBytes, type Kept } from "../src/store.js";
 import { start } from "./installed.js";
 import { Harness, testType, vendor } from "./harness.js";
 
@@ -126,6 +127,21 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
   });
 
+  it("trashes again a row a person restored long ago whose trash got no answer and did not take", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.once(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    harness.server.trash(id);
+    harness.server.restore(id);
+    expect(await harness.once(held)).toBe(0);
+    harness.server.cutAnswer = { route: `DELETE /items/${id}`, applied: false };
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    await harness.once(held);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual([]);
+  });
+
   it("leaves a row a person restored after its trash took and was answered with a 5xx", async () => {
     const held = vendor([entry("a")]);
     expect(await harness.once(held)).toBe(0);
@@ -192,17 +208,58 @@ describe("a two-way kind's own purge", () => {
     expect(held.changes.map((change) => change.kind)).not.toContain("purged");
   });
 
-  it("carries nothing back for more purges in one run than a thousand", async () => {
-    const names = Array.from({ length: 1_005 }, (_, at) => `e${String(at)}`);
+  it("purges more rows than the state could name in one run over the runs after, carrying nothing back", async () => {
+    const names = Array.from({ length: 14_000 }, (_, at) => `e${String(at)}`);
     const held = vendor(names.map(entry));
     expect(await harness.twoWay(held)).toBe(0);
     held.twoWayRead = (context) => context.purge(testType.id, names);
-    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
-    expect(harness.server.rows).toEqual([]);
+    let runs = 0;
+    while (harness.server.rows.length > 0 && runs < 20) {
+      runs += 1;
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+      expect(harness.lastRun().summary).toContain(", purged 1000,");
+      if (runs === 1) {
+        expect(harness.problems()["purges-waiting"]).toMatch(
+          /^13000 rows .* at most 1000$/,
+        );
+      }
+    }
+    expect(runs).toBe(14);
+    expect(harness.problems()["purges-waiting"]).toBeUndefined();
+    for (const { body } of harness.server.requestsTo(
+      "PUT",
+      "/connectors/connector-1/state",
+    )) {
+      const { withdrawn, trashing } = (body as { state: Kept }).state;
+      expect(
+        Buffer.byteLength(JSON.stringify({ withdrawn, trashing })),
+      ).toBeLessThanOrEqual(withdrawnBytes);
+    }
     delete held.twoWayRead;
     held.entries = [];
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     expect(held.changes).toEqual([]);
+  });
+
+  it("leaves a purge for a later run while the state has no room to name it", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.twoWay(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    const kept = harness.server.states.get("test");
+    const filler = Array.from(
+      { length: Math.ceil(withdrawnBytes / 39) },
+      (_, at) => `0190a000-0000-7000-9000-${String(at).padStart(12, "0")}`,
+    );
+    if (kept !== undefined) kept["withdrawn"] = filler;
+    held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(harness.problems()["purges-waiting"]).toContain("no room");
+    // The witness: with the room back, the same purge goes through.
+    const after = harness.server.states.get("test");
+    if (after !== undefined) after["withdrawn"] = [];
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.rows).toEqual([]);
   });
 
   describe("after a stop between the trash and the purge", () => {

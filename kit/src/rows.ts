@@ -421,10 +421,13 @@ export interface Hooks {
 // watch passes the purge or the vendor sends the row again: one a person
 // restored since is theirs, and a two-way kind's watch carries no purge of one
 // back. A trash sent and not answered may not have taken, so it is kept apart
-// from one that did.
+// from one that did, with the row's `updated_at` before it.
 export interface Withdrawn {
-  of(id: string): "trashed" | "sent" | undefined;
-  keep(sending: readonly string[], binned: readonly string[]): Promise<void>;
+  of(id: string): "trashed" | { before: string } | undefined;
+  // Names in the state, before any trash, as many of `rows` as the run may
+  // still purge, and gives those back.
+  admit(rows: readonly Item[]): Promise<readonly Item[]>;
+  sending(row: Item): Promise<void>;
   trashed(id: string): void;
   unsent(id: string): void;
   drop(id: string): void;
@@ -1634,19 +1637,21 @@ export class Rows {
         continue;
       }
       this.reached.add(row.id);
-      if (row.state !== "trashed" && (await this.restoredSinceTrash(row))) {
+      const purgeable =
+        row.state === "trashed" ? row : await this.unrestored(row);
+      if (purgeable === undefined) {
         this.counts.skipped += 1;
         continue;
       }
-      purging.push([key, row]);
+      purging.push([key, purgeable]);
     }
-    // Kept before any trash, so a stop between the trash and the purge still
+    // Named before any trash, so a stop between the trash and the purge still
     // leaves the bin to the kit and the watch carries nothing.
-    await this.hooks.withdrawn?.keep(
-      purging.flatMap(([, row]) => (row.state === "trashed" ? [] : [row.id])),
-      purging.flatMap(([, row]) => (row.state === "trashed" ? [row.id] : [])),
-    );
+    const rows = purging.map(([, row]) => row);
+    const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
+    this.counts.skipped += rows.length - admitted.size;
     for (const [key, row] of purging) {
+      if (!admitted.has(row)) continue;
       this.checkStopped();
       this.batch.tried += 1;
       try {
@@ -1658,19 +1663,24 @@ export class Rows {
     this.judge();
   }
 
-  // A row the kit trashed is out of the bin only by another's restore. One
-  // whose trash got no answer is, unless the trash never took.
-  private async restoredSinceTrash(row: Item): Promise<boolean> {
+  // The row to trash, or none where another restored it since the kit's
+  // trash. One whose trash got no answer was restored unless the trash never
+  // took: a trash and a restore each move `updated_at` and not the version.
+  private async unrestored(row: Item): Promise<Item | undefined> {
     const kept = this.hooks.withdrawn?.of(row.id);
-    if (kept !== "sent") return kept === "trashed";
+    if (kept === undefined) return row;
+    if (kept === "trashed") return undefined;
     const item = await this.marfa.item(row.id, true);
-    if (item === undefined || !Object.hasOwn(item, "state_writer")) return true;
+    if (item === undefined) return undefined;
+    this.index(item);
+    if (Date.parse(item.updated_at) === Date.parse(kept.before)) return item;
+    if (!Object.hasOwn(item, "state_writer")) return undefined;
     const writer = item.state_writer;
-    return !(
-      writer === null ||
+    return writer === null ||
       (writer?.kind === "key" &&
         (writer.id === this.keyId || this.ownKeys.includes(writer.id)))
-    );
+      ? item
+      : undefined;
   }
 
   private async purgeRow(given: Item): Promise<void> {
@@ -1678,9 +1688,9 @@ export class Rows {
     for (let attempt = 0; ; attempt += 1) {
       try {
         if (row.state === "trashed") {
-          await this.hooks.withdrawn?.keep([], [row.id]);
+          this.hooks.withdrawn?.trashed(row.id);
         } else {
-          await this.hooks.withdrawn?.keep([row.id], []);
+          await this.hooks.withdrawn?.sending(row);
           try {
             await this.marfa.trash(row.id, row.version);
           } catch (error) {

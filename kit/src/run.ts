@@ -112,6 +112,8 @@ import {
   purgeBytes,
   purgeOf,
   purgeRefusalLimit,
+  purgesPerRun,
+  withdrawnBytes,
   stateBytes,
   type Purge,
 } from "./store.js";
@@ -1971,11 +1973,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(stored.ownKeys ?? []).filter((id) => id !== setup.keyId),
   ].slice(0, 8);
   const withdrawnIds = new Set(stored.withdrawn ?? []);
-  const trashingIds = new Set(stored.trashing ?? []);
+  const trashing = new Map(Object.entries(stored.trashing ?? {}));
   const keptWithdrawn = (): Pick<Kept, "withdrawn" | "trashing"> => ({
     ...(withdrawnIds.size > 0 && { withdrawn: [...withdrawnIds] }),
-    ...(trashingIds.size > 0 && { trashing: [...trashingIds] }),
+    ...(trashing.size > 0 && { trashing: Object.fromEntries(trashing) }),
   });
+  let purgesLeft = purgesPerRun;
+  let purgesWaiting = 0;
   for (const [type, spec] of specs) {
     const held = stored.statusReturns?.filter((r) => (r.own ?? r.to) === type);
     if (!held?.length) continue;
@@ -2321,30 +2325,80 @@ export async function runOnce<E extends SettingsDeclaration>(
       phase.unfinishedOperations ||
       setup.fenced?.() === true,
     withdrawn: {
-      of: (id: string) =>
-        withdrawnIds.has(id)
-          ? "trashed"
-          : trashingIds.has(id)
-            ? "sent"
-            : undefined,
-      keep: async (sending: readonly string[], binned: readonly string[]) => {
-        const sent = sending.filter((id) => !trashingIds.has(id));
-        const kept = binned.filter((id) => !withdrawnIds.has(id));
-        if (sent.length === 0 && kept.length === 0) return;
-        for (const id of sent) trashingIds.add(id);
-        for (const id of kept) withdrawnIds.add(id);
+      of: (id: string) => {
+        if (withdrawnIds.has(id)) return "trashed" as const;
+        const before = trashing.get(id);
+        return before === undefined ? undefined : { before };
+      },
+      admit: async (rows: readonly Item[]) => {
+        let bytes = Buffer.byteLength(
+          JSON.stringify({
+            withdrawn: [...withdrawnIds],
+            trashing: Object.fromEntries(trashing),
+          }),
+        );
+        const admitted: Item[] = [];
+        let changed = false;
+        let full = false;
+        for (const row of rows) {
+          if (purgesLeft === 0) break;
+          const binned = row.state === "trashed";
+          const named = binned
+            ? withdrawnIds.has(row.id)
+            : trashing.get(row.id) === row.updated_at;
+          const cost = named
+            ? 0
+            : Buffer.byteLength(
+                binned
+                  ? `${JSON.stringify(row.id)},`
+                  : `${JSON.stringify(row.id)}:${JSON.stringify(row.updated_at)},`,
+              );
+          if (bytes + cost > withdrawnBytes) {
+            full = true;
+            continue;
+          }
+          bytes += cost;
+          purgesLeft -= 1;
+          admitted.push(row);
+          if (named) continue;
+          changed = true;
+          if (binned) {
+            withdrawnIds.add(row.id);
+            trashing.delete(row.id);
+          } else {
+            withdrawnIds.delete(row.id);
+            trashing.set(row.id, row.updated_at);
+          }
+        }
+        const waiting = rows.length - admitted.length;
+        if (waiting > 0) {
+          purgesWaiting += waiting;
+          raised.set(
+            "purges-waiting",
+            full
+              ? `${String(purgesWaiting)} rows the vendor withdrew wait for a later run, since the state has no room to name more rows being purged; a row someone else changed or restored keeps its name there until it is purged or the vendor sends it again`
+              : `${String(purgesWaiting)} rows the vendor withdrew wait for a later run, since a run purges at most ${String(purgesPerRun)}`,
+          );
+        }
+        if (changed) await saveOutbound();
+        return admitted;
+      },
+      sending: async (row: Item) => {
+        if (trashing.get(row.id) === row.updated_at) return;
+        withdrawnIds.delete(row.id);
+        trashing.set(row.id, row.updated_at);
         await saveOutbound();
       },
       trashed: (id: string) => {
         withdrawnIds.add(id);
-        trashingIds.delete(id);
+        trashing.delete(id);
       },
       unsent: (id: string) => {
-        trashingIds.delete(id);
+        trashing.delete(id);
       },
       drop: (id: string) => {
         withdrawnIds.delete(id);
-        trashingIds.delete(id);
+        trashing.delete(id);
       },
     },
   };
@@ -5130,13 +5184,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       [...read.rows]
         .filter(
           ([id, seen]) =>
-            seen.purged && (withdrawnIds.has(id) || trashingIds.has(id)),
+            seen.purged && (withdrawnIds.has(id) || trashing.has(id)),
         )
         .map(([id]) => id),
     );
     for (const id of ownPurges) {
       withdrawnIds.delete(id);
-      trashingIds.delete(id);
+      trashing.delete(id);
     }
     for (const [id, seen] of read.rows) {
       if (ownPurges.has(id)) continue;

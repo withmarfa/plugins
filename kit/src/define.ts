@@ -276,6 +276,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   /**
    * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
    * A row someone else changed in Marfa stays in the bin and raises a condition; one a person restored is left until the vendor sends it again.
+   * A run purges at most 1,000 rows; the rest raise `purges-waiting` and wait for a later run that names them again.
    * A kind that holds its archives holds these with them.
    */
   readonly purge: (type: string, keys: readonly string[]) => Promise<void>;
