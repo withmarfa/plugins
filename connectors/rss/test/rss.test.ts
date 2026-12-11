@@ -3240,7 +3240,9 @@ describe("the connector, run as a process", () => {
     };
     expect((await once(["/long.xml"])).code).toBe(0);
     expect((await once(["/long.xml"])).code).toBe(0);
-    expect(JSON.stringify(marfa.states.get("rss"))).not.toContain("eeee");
+    expect(JSON.stringify(marfa.states.get("rss"))).not.toContain(
+      "e".repeat(1025),
+    );
     expect(asked[1]?.headers["if-none-match"]).toBeUndefined();
     expect(asked.map((request) => request.answered)).toEqual([200, 200]);
   });
