@@ -1180,6 +1180,85 @@ export class ScriptedServer {
     return copy;
   }
 
+  /** The copies a `POST /items` naming `conflicted_copy_of` wrote, by their ids, with the original each was asked of. */
+  readonly copiesAsked = new Map<string, string>();
+
+  /**
+   * A conflicted copy a client asks for (`versions/copy-asked`), written as
+   * the contract says: under the client's id, tagged and joined to the
+   * original. A repeat answers the copy as it stands, and an id another item
+   * holds is `id_reused`.
+   */
+  private askedCopy(
+    input: Record<string, unknown>,
+    send: Send,
+    refuse: Refuse,
+  ): void {
+    const original = this.rows.find(
+      (row) => row.id === input["conflicted_copy_of"],
+    );
+    if (original === undefined || this.permission(original.type) === "none") {
+      refuse(404, "item_not_found");
+      return;
+    }
+    const named = ["source", "source_id", "version", "mode", "state", "edges"];
+    const first = named.find((field) => input[field] !== undefined);
+    if (first !== undefined) {
+      refuse(400, "validation_error", first);
+      return;
+    }
+    const id = input["id"];
+    if (typeof id !== "string") {
+      refuse(400, "missing_required_field", "id");
+      return;
+    }
+    const held = this.rows.find((row) => row.id === id);
+    if (held !== undefined) {
+      if (this.copiesAsked.get(id) !== original.id) {
+        refuse(409, "id_reused");
+        return;
+      }
+      send(200, {
+        item: { ...this.wire(held), edges: {} },
+        metadata: this.metadata(held),
+        acknowledged: true,
+      });
+      return;
+    }
+    const properties = { ...(input["properties"] ?? {}) } as Record<
+      string,
+      unknown
+    >;
+    const field = this.types.get(original.type)?.["link_field"];
+    if (
+      typeof field === "string" &&
+      properties[field] === original.properties[field]
+    )
+      Reflect.deleteProperty(properties, field);
+    const copy = this.newRow(
+      String(input["type"]),
+      original.source,
+      undefined,
+      properties,
+      input["occurred_at"] as string | undefined,
+      input["tier"] === "feed" ? "feed" : "library",
+      connectorWriter,
+      id,
+    );
+    this.rows.push(copy);
+    this.copiesAsked.set(id, original.id);
+    this.tags.set(copy.id, [
+      ...(this.tags.get(original.id) ?? []),
+      "conflicted-copy",
+    ]);
+    this.announce("item.created", copy);
+    this.drawEdge(copy.id, original.id, "derived-from");
+    send(201, {
+      item: { ...this.wire(copy), edges: {} },
+      metadata: this.metadata(copy),
+    });
+  }
+
   insert(
     sourceId: string | undefined,
     properties: Record<string, unknown>,
@@ -1429,11 +1508,14 @@ export class ScriptedServer {
     occurredAt: string | undefined,
     tier: "feed" | "library",
     writer = ownerWriter,
+    id?: string,
   ): Row {
     const at = this.now();
     this.sequence += 1;
     const row: Row = {
-      id: `0190a000-0000-7000-8000-${String(this.sequence).padStart(12, "0")}`,
+      id:
+        id ??
+        `0190a000-0000-7000-8000-${String(this.sequence).padStart(12, "0")}`,
       type,
       source,
       source_id: sourceId,
@@ -2256,6 +2338,14 @@ export class ScriptedServer {
     if (method === "GET" && url.pathname === "/items") {
       this.listItems(url.searchParams, send, refuse);
       this.afterRead?.(request);
+      return;
+    }
+    if (
+      method === "POST" &&
+      url.pathname === "/items" &&
+      input["conflicted_copy_of"] !== undefined
+    ) {
+      this.askedCopy(input, send, refuse);
       return;
     }
     if (method === "POST" && url.pathname === "/items") {

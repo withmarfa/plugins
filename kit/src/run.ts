@@ -69,6 +69,7 @@ import {
   Stopped,
   Unreachable,
   type Counts,
+  type CopyKept,
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
@@ -358,6 +359,9 @@ export function specsOf<E extends SettingsDeclaration>(
           retired: kind.retired ?? [],
           twoWay,
           revive: kind.revive === true,
+          ...(kind.conflictedCopy !== undefined && {
+            copies: kind.conflictedCopy,
+          }),
           archived: kind.archived,
           connections: new Set(
             (connector.connections ?? [])
@@ -3705,12 +3709,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     fields: readonly string[],
     landed: readonly string[],
     waits: readonly string[],
+    copy?: string,
   ): string => {
     const named = [
       ...fields.map(namedField),
       ...landed.map((type) => `the ${type} connections`),
     ];
     const parts = [message];
+    if (copy !== undefined)
+      parts.push(
+        `what the person changed is kept in Marfa as the conflicted copy ${copy}`,
+      );
     if (named.length > 0)
       parts.push(
         `${named.join(", ")} ${named.length === 1 && fields.length === 1 ? "was" : "were"} put back`,
@@ -3750,18 +3759,33 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return { landed, waits };
   };
+  // Where the decline asks for it, the person's version of the row is kept as a
+  // conflicted copy before the vendor's value is put back on the row. A copy
+  // Marfa refuses leaves the edit where it is, as a refusal does.
   const decline = async (
     kind: Spec,
     item: Item,
     changed: readonly string[],
+    change: Change,
     error: Declined,
     moved?: Carried,
   ): Promise<void> => {
     const rows = lane(kind.type).rows;
+    const keeping: CopyKept | undefined = error.keepCopy ? {} : undefined;
     const back =
       changed.length === 0 || item.state === "trashed"
         ? []
-        : await rows.putBack(item.id, changed);
+        : await rows.putBack(item.id, changed, false, keeping);
+    if (keeping?.refused !== undefined) {
+      refuse(
+        item.id,
+        change,
+        new Refused(
+          `${error.message}; the person's version could not be kept as a conflicted copy, so nothing was put back (${keeping.refused})`,
+        ),
+      );
+      return;
+    }
     const undo = moved === undefined ? {} : undoOf(moved);
     const { landed, waits } =
       Object.keys(undo).length === 0
@@ -3769,7 +3793,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : await undoDeclined(item, undo);
     raised.set(
       `declined:${item.id}`,
-      declinedMessage(error.message, back, landed, waits),
+      declinedMessage(error.message, back, landed, waits, keeping?.copy),
     );
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
@@ -4082,17 +4106,27 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A conflicted copy is Marfa's record of an edit that lost to another
   // writer's, not a new item: left for a person to resolve, unlinked and
-  // waiting, so every run looks again and removing its tag carries it. Its
+  // waiting, so every run looks again and removing its tag carries it, unless
+  // the kind never creates one, which keeps it as a copy once seen. Its
   // original is not named, since a connector's key cannot read the derived-from
   // edge. A row gone since is left, and one whose create was sent is never
   // asked.
-  const leftInMarfa = async (item: Item): Promise<boolean> => {
+  const leftInMarfa = async (
+    kind: Spec,
+    item: Item,
+    agreement: Agreement,
+  ): Promise<boolean> => {
     const tags = await setup.marfa.tags(item.id);
     if (tags === undefined) return true;
-    if (!tags.includes(conflictedCopyTag)) return false;
+    const never = kind.copies?.create === false;
+    const tagged = tags.includes(conflictedCopyTag);
+    if (!tagged && !(never && agreement.copy === true)) return false;
+    if (never && agreement.copy !== true)
+      store.set(item.id, { ...agreement, copy: true });
     raised.set(
       `conflicted-copy:${item.id}`,
-      `${item.id} is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide, so it is not created at the vendor: keep what you want from it in the original and put it in the bin, or remove the tag to have it created as a new item`,
+      kind.copies?.condition?.(item) ??
+        `${item.id} is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
     );
     return true;
   };
@@ -4241,7 +4275,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       changeKind === "created" &&
       agreement.attempted === undefined &&
       !outbound.has(current.id) &&
-      (await leftInMarfa(current))
+      (await leftInMarfa(kind, current, agreement))
     )
       return;
     const carriable = watchedFields(kind).filter(
@@ -4368,6 +4402,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           kind,
           current,
           changed,
+          change,
           error,
           connected && changeKind !== "created" ? moved : undefined,
         );
@@ -5136,6 +5171,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           forRow(spec, item),
           item,
           [...change.changed],
+          change,
           error,
           own && change.kind !== "created" && record.operation !== "remake"
             ? record.moved
@@ -5394,7 +5430,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           remade = await invoke(change, "remake", () => callRemake(change));
         } catch (error) {
           if (error instanceof Declined) {
-            await decline(kind, item, [...change.changed], error);
+            await decline(kind, item, [...change.changed], change, error);
             // Back from another row's trash, a declined remake only returns it.
             if (cascade) returned(id);
           } else if (error instanceof Unreachable) unreached(id, error);

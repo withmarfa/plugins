@@ -1,0 +1,313 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { Row } from "./scripted-server.js";
+import { Harness, vendor, type Vendor } from "./harness.js";
+import { uuidV7 } from "../src/values.js";
+
+let harness: Harness;
+beforeEach(async () => {
+  harness = await Harness.create();
+});
+afterEach(async () => {
+  await harness.close();
+});
+
+const one = { source_id: "a:1", properties: { title: "One", vendor_id: "v1" } };
+
+// A row made by the vendor, then edited by a person in a way the vendor will
+// not take.
+async function edited(
+  options: Partial<Vendor> = {},
+): Promise<{ held: Vendor; row: Row }> {
+  const held = vendor([one]);
+  Object.assign(held, options);
+  await harness.twoWay(held);
+  const row = harness.server.row("a:1");
+  harness.server.edit(row.id, { title: "One, edited", note: "A note" });
+  held.declined = new Set([row.id]);
+  held.changes.length = 0;
+  return { held, row };
+}
+
+function copies(): Row[] {
+  return harness.server.rows.filter((row) =>
+    (harness.server.tags.get(row.id) ?? []).includes("conflicted-copy"),
+  );
+}
+
+function copyRequests(): number {
+  return harness.server
+    .requestsTo("POST", "/items")
+    .filter((request) => request.body !== undefined).length;
+}
+
+function created(held: Vendor): string[] {
+  return held.changes
+    .filter((change) => change.kind === "created")
+    .map((change) => change.item.id);
+}
+
+function copyConditions(): [string, string][] {
+  return Object.entries(harness.problems()).filter(([key]) =>
+    key.startsWith("conflicted-copy:"),
+  );
+}
+
+describe("a declined edit kept as a conflicted copy", () => {
+  it("keeps the person's version as a copy, then puts the vendor's value back", async () => {
+    const { held, row } = await edited({ keepCopy: true });
+    const before = harness.server.requests.length;
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    const kept = copies();
+    expect(kept).toHaveLength(1);
+    const [copy] = kept;
+    if (copy === undefined) throw new Error("no copy was kept");
+    expect(copy.properties["title"]).toBe("One, edited");
+    expect(copy.properties["note"]).toBe("A note");
+    expect(copy.source).toBe(row.source);
+    expect(copy.source_id).toBeUndefined();
+    expect(harness.server.linkOf(copy)).toBeUndefined();
+    expect(harness.server.copiesAsked.get(copy.id)).toBe(row.id);
+    expect(harness.server.edges).toContainEqual(
+      expect.objectContaining({
+        from_id: copy.id,
+        to_id: row.id,
+        edge_type: "derived-from",
+      }),
+    );
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+    expect(harness.server.byId(row.id).properties["note"]).toBeUndefined();
+    expect(harness.lastRun().summary).toContain(
+      `${row.id} is not the vendor's to take; what the person changed is kept in Marfa as the conflicted copy ${copy.id}; title, note were put back`,
+    );
+
+    // The copy is made before the value goes back.
+    const writes = harness.server.requests
+      .slice(before)
+      .filter((request) =>
+        ["POST /items", `PATCH /items/${row.id}`].includes(
+          `${request.method} ${request.path}`,
+        ),
+      )
+      .map((request) => `${request.method} ${request.path}`);
+    expect(writes).toEqual(["POST /items", `PATCH /items/${row.id}`]);
+
+    // Nothing reaches the vendor for the copy, and the agreement drops its id.
+    expect(created(held)).toEqual([]);
+    expect(harness.agreement(row.id)?.["copying"]).toBeUndefined();
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(created(held)).toEqual([]);
+    expect(copies()).toHaveLength(1);
+    expect(copyRequests()).toBe(1);
+    expect(copyConditions().map(([key]) => key)).toEqual([
+      `conflicted-copy:${copy.id}`,
+    ]);
+  });
+
+  it("keeps a copy under an id of the kind Marfa asks a client to choose", () => {
+    expect(uuidV7(Date.UTC(2026, 11, 11))).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  it("saves the copy's id before asking for it, so a run lost before the request loses nothing", async () => {
+    const { held, row } = await edited({ keepCopy: true });
+    harness.server.refuseNext("POST /items", 503, "unavailable");
+
+    expect(await harness.twoWay(held)).not.toBe(0);
+
+    // The edit stands, no copy was made, and the id is kept to ask again with.
+    expect(copies()).toEqual([]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One, edited");
+    const saved = harness.agreement(row.id)?.["copying"] as {
+      id: string;
+    };
+    expect(saved.id).toMatch(/^[0-9a-f-]{36}$/);
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copies().map((copy) => copy.id)).toEqual([saved.id]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+    expect(harness.agreement(row.id)?.["copying"]).toBeUndefined();
+  });
+
+  it("makes no second copy where the run was lost after the copy and before the value went back", async () => {
+    const { held, row } = await edited({ keepCopy: true });
+    harness.server.refuseNext(`PATCH /items/${row.id}`, 503, "unavailable");
+
+    expect(await harness.twoWay(held)).not.toBe(0);
+
+    // The copy stands and the person's edit is still on the row.
+    const [copy] = copies();
+    expect(copy?.properties["title"]).toBe("One, edited");
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One, edited");
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copies().map((one) => one.id)).toEqual([copy?.id]);
+    expect(copyRequests()).toBe(2);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+    expect(harness.server.byId(row.id).properties["note"]).toBeUndefined();
+    expect(created(held)).toEqual([]);
+  });
+
+  it("keeps a second copy only for an edit that differs from the first", async () => {
+    const { held, row } = await edited({ keepCopy: true });
+    harness.server.refuseNext(`PATCH /items/${row.id}`, 503, "unavailable");
+    expect(await harness.twoWay(held)).not.toBe(0);
+    expect(copies()).toHaveLength(1);
+
+    // The person edits again before the run that puts the value back.
+    harness.server.edit(row.id, { note: "A later note" });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copies().map((copy) => copy.properties["note"])).toEqual([
+      "A note",
+      "A later note",
+    ]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+  });
+
+  it("puts nothing back where Marfa refuses the copy, and does not ask the vendor again until the row changes", async () => {
+    const { held, row } = await edited({ keepCopy: true });
+    harness.server.refuseNext("POST /items", 403, "type_not_permitted");
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(copies()).toEqual([]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One, edited");
+    const said = harness.problems()[`change-refused:${row.id}`];
+    expect(said).toContain("could not be kept as a conflicted copy");
+    expect(said).toContain("nothing was put back");
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(copyRequests()).toBe(1);
+  });
+
+  it("keeps no copy where the decline does not ask for one", async () => {
+    const { held, row } = await edited();
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(copies()).toEqual([]);
+    expect(copyRequests()).toBe(0);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+    expect(harness.agreement(row.id)?.["copying"]).toBeUndefined();
+    expect(harness.lastRun().summary).toContain(
+      `${row.id} is not the vendor's to take; title, note were put back`,
+    );
+    expect(harness.lastRun().summary).not.toContain("conflicted copy");
+  });
+
+  it("keeps no copy of a create, which has nothing to put back", async () => {
+    const held = vendor([]);
+    await harness.twoWay(held);
+    const row = harness.server.insert("mine", { title: "Mine" }, "test.entry");
+    held.declined = new Set([row.id]);
+    held.keepCopy = true;
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(copies()).toEqual([]);
+    expect(copyRequests()).toBe(0);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("Mine");
+  });
+});
+
+describe("a kind that never creates a conflicted copy at the vendor", () => {
+  const never = {
+    create: false,
+    condition: (copy: { id: string }) =>
+      `${copy.id} holds an edit the vendor could not take, so it stays in Marfa`,
+  };
+
+  it("keeps a copy of its own out of onChange and the vendor, says its own words, and ignores the tag being removed", async () => {
+    const { held, row } = await edited({
+      keepCopy: true,
+      conflictedCopy: never,
+    });
+    expect(await harness.twoWay(held)).toBe(0);
+    const [copy] = copies();
+    expect(copy).toBeDefined();
+    const id = copy?.id ?? "";
+
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(copyConditions()).toEqual([
+      [
+        `conflicted-copy:${id}`,
+        `${id} holds an edit the vendor could not take, so it stays in Marfa`,
+      ],
+    ]);
+    expect(harness.agreement(id)?.["copy"]).toBe(true);
+
+    // Removing the tag is no way to have it created.
+    harness.server.tags.set(id, []);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([]);
+    expect(held.changes.map((change) => change.item.id)).not.toContain(id);
+    expect(copyConditions().map(([key]) => key)).toEqual([
+      `conflicted-copy:${id}`,
+    ]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe("One");
+  });
+
+  it("holds a copy Marfa wrote itself, and clears its condition once it is in the bin", async () => {
+    const held = vendor([one]);
+    held.conflictedCopy = never;
+    await harness.twoWay(held);
+    const row = harness.server.row("a:1");
+    const copy = harness.server.conflictedCopy(row.id, { note: "Theirs" });
+
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(copyConditions()[0]?.[1]).toBe(
+      `${copy.id} holds an edit the vendor could not take, so it stays in Marfa`,
+    );
+
+    harness.server.tags.set(copy.id, []);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([]);
+
+    harness.server.trash(copy.id);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([]);
+    expect(copyConditions()).toEqual([]);
+  });
+
+  it("words the standing condition without the tag as a way out", async () => {
+    const held = vendor([one]);
+    held.conflictedCopy = { create: false };
+    await harness.twoWay(held);
+    const copy = harness.server.conflictedCopy(harness.server.row("a:1").id, {
+      note: "Theirs",
+    });
+
+    expect(await harness.twoWay(held)).toBe(0);
+    const text = copyConditions()[0]?.[1] ?? "";
+    expect(text).toContain(`${copy.id} is tagged conflicted-copy`);
+    expect(text).not.toContain("remove the tag");
+  });
+
+  it("gives a kind that only words the condition the way out it has today", async () => {
+    const held = vendor([one]);
+    held.conflictedCopy = { condition: (copy) => `see ${copy.id}` };
+    await harness.twoWay(held);
+    const copy = harness.server.conflictedCopy(harness.server.row("a:1").id, {
+      note: "Theirs",
+    });
+
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copyConditions()[0]?.[1]).toBe(`see ${copy.id}`);
+    harness.server.tags.set(copy.id, []);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(created(held)).toEqual([copy.id]);
+  });
+});

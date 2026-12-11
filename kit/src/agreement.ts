@@ -55,6 +55,13 @@ export interface Agreement {
   // When the create that made and linked the row was first sent, until a change
   // is carried: its fields were never agreed.
   made?: string;
+  // The conflicted copy a declined edit is kept in, saved before it is asked
+  // for so a retry after a crash asks for the same one: the copy's id and a
+  // mark of the content it holds. Dropped once the vendor's value is put back.
+  copying?: { id: string; mark: string };
+  // A conflicted copy a kind never creates at the vendor, kept so removing its
+  // tag does not have it created.
+  copy?: true;
   connections?: Record<string, string[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };

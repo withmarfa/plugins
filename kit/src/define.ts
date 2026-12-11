@@ -700,6 +700,24 @@ export interface Kind<K extends string = string> {
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,
   ) => boolean;
+  /**
+   * How the kind treats a conflicted copy, a row tagged `conflicted-copy`: the
+   * kit leaves it in Marfa, raises a condition naming it, and by default
+   * creates it at the vendor once its tag is removed.
+   *
+   * - `create: false` never creates one at the vendor, whether or not the tag
+   *   stays: the vendor holds the original, and a second row there would be a
+   *   second note, task or file. The copy waits for a person to put it in the
+   *   bin.
+   * - `condition` words the condition the kit raises for each copy that stands,
+   *   in place of its own.
+   *
+   * A copy a `Declined` asked to keep (`keepCopy`) is one of these.
+   */
+  readonly conflictedCopy?: {
+    readonly create?: boolean;
+    readonly condition?: (copy: Item) => string;
+  };
   /** Entries carry the vendor's tags as `tags`, kept both ways tag by tag as the owner's mapping says. */
   readonly tags?: boolean;
   /** Entries carry the vendor's favorite as `favorite`, kept as Marfa's `favorite` tag both ways. */
@@ -820,7 +838,12 @@ export interface Connector<
    *   connection type in one write where Marfa allows, a create's excepted),
    *   state stays, nothing is retried until the row changes, and the message is
    *   a condition. A type whose put-back Marfa refused, held or did not finish
-   *   is worked out afresh next run.
+   *   is worked out afresh next run. `new Declined(message, { keepCopy: true })`
+   *   first keeps the person's version of the row as a conflicted copy, which
+   *   Marfa writes beside the row and the kit never creates at the vendor where
+   *   the kind sets `conflictedCopy.create` to `false`; only once the copy
+   *   stands are the fields put back. Where Marfa refuses the copy, nothing is
+   *   put back and the change is treated as `Refused`.
    *
    * Any other throw fails the run and the change waits. For a purge, the
    * answer's `changed_at` keeps it remembered past the vendor's own change.

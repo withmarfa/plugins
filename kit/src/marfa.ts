@@ -1561,6 +1561,31 @@ export class Marfa {
     return data.results;
   }
 
+  // Keeps `properties` beside `original` as a conflicted copy under `id`, a
+  // client-made id, so a repeat finds the copy it made: Marfa answers it with
+  // the copy as it stands. Answers whether the copy was written by this call.
+  async copyOf(
+    original: Item,
+    id: string,
+    properties: Record<string, unknown>,
+  ): Promise<boolean> {
+    const { data, error, response } = await this.client.POST("/items", {
+      body: {
+        id,
+        conflicted_copy_of: original.id,
+        type: this.types?.servedAs(original.id) ?? this.out(original.type),
+        ...(original.tier !== undefined && { tier: original.tier }),
+        occurred_at: original.occurred_at,
+        properties:
+          this.types?.properties(properties, { id: original.id }) ?? properties,
+      },
+    });
+    if (data === undefined) throw refusal(response, error);
+    if (data.acknowledged === true) return false;
+    this.landed.writes += 1;
+    return true;
+  }
+
   // Replaces a row's properties at the version read; on a moved version the
   // server merges over what landed, shown by a jump past one. Says whether
   // Marfa found the write changed nothing.
