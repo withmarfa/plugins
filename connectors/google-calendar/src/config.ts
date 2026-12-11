@@ -51,12 +51,13 @@ export const eventReadOnly = [
   "visibility",
   "ical_uid",
   "etag",
-  "editable",
-  "uneditable_reason",
   childOf,
 ] as const;
 
-export const eventDerived = ["etag", "editable", "uneditable_reason"] as const;
+export const eventDerived = ["etag"] as const;
+
+// A published plugin never narrows, so the type still declares these; `retired` clears them from existing rows.
+export const eventRetired = ["editable", "uneditable_reason"] as const;
 
 // A batch of trashes and purges is held when it would delete more than this many events of one calendar and over a quarter of what it holds.
 export const deleteLimit = 10;
@@ -99,8 +100,6 @@ export const eventFields = [
   "visibility",
   "ical_uid",
   "etag",
-  "editable",
-  "uneditable_reason",
 ] as const;
 
 export { calendarDefinition, eventDefinition };

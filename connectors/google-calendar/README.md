@@ -9,6 +9,8 @@ Reads the calendars and events of one Google account into Marfa, and carries cha
 | `calendar` | `google.calendar.calendar` | No                   |
 | `event`    | `google.calendar.event`    | Yes                  |
 
+Marfa marks an event read only, with the reason, when Google or the event's guests keep Marfa from changing it: an event on a calendar the account can only view, a kind of event Google reserves, a locked event, an event someone else organizes, or an event with a guest other than the account. The connector declines an edit to it and puts the edit back.
+
 ## Add it
 
 1. Install the plugin: `marfa plugins install google-calendar`.

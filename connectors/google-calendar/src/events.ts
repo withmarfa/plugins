@@ -334,7 +334,6 @@ export function eventEntry(
   if (times === undefined) return undefined;
   const link = linkOf(calendar.id, event.id);
   const raw = event.raw;
-  const reason = uneditable(event, calendar);
   const original =
     event.recurringEventId === undefined
       ? undefined
@@ -386,9 +385,8 @@ export function eventEntry(
         visibility: text(raw, "visibility"),
         ical_uid: text(raw, "iCalUID"),
         etag: text(raw, "etag"),
-        editable: reason === undefined,
-        uneditable_reason: reason,
       },
+      readOnlyReason: uneditable(event, calendar),
       occurred_at: iso(times.first),
       changed_at: text(raw, "updated"),
       connections,

@@ -480,8 +480,8 @@ describe("an event made in Marfa", () => {
       google_id: `${me}/${id}`,
       calendar_id: me,
       etag: calendar.event(me, id)?.["etag"],
-      editable: true,
     });
+    expect(server.byId(one.id).read_only_reason ?? null).toBeNull();
     expect(placesOf(one.id)).toEqual([me]);
 
     await landed();
@@ -1176,6 +1176,7 @@ describe("an event Marfa may not change", () => {
       );
       await landed();
       const one = row(`${on}/${id}`);
+      expect(one.read_only_reason).toContain(reason);
       const before = calendar.calls.length;
 
       server.edit(one.id, { title: "Changed" });
@@ -3272,7 +3273,7 @@ describe("the safety stop", () => {
         { email: "kim@example.com" },
       ],
     };
-    // Guests added in Google after the read, so the rows still say editable.
+    // Guests added in Google after the read, so the rows are not yet marked read only.
     for (let n = 0; n < 6; n += 1) {
       const id = `e${String(n)}`;
       calendar.put(me, { ...calendar.event(me, id), ...kim });
