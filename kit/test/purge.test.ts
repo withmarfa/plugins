@@ -112,7 +112,7 @@ describe("a two-way kind's own purge", () => {
     expect(await harness.twoWay(held)).toBe(0);
     held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
-    held.twoWayRead = undefined;
+    delete held.twoWayRead;
     held.entries = [entry("b")];
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["b"]);
