@@ -1,10 +1,12 @@
-import type { MarfaClient } from "@withmarfa/client";
+import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
   edit,
   hostMintedKey,
   moved,
+  purge,
+  registration,
   restore,
   rowsOf,
   setTags,
@@ -26,8 +28,9 @@ export async function proveAppleNotes(
 ): Promise<void> {
   const bridge = await new AppleNotesStub().start();
   try {
-    const { key } = await hostMintedKey(url, "apple-notes");
-    const runner = new ConnectorUnderProof("apple-notes", url, key, {
+    const key = await hostMintedKey(url, "apple-notes");
+    const own = createClient({ baseUrl: url, credential: key.key });
+    const runner = new ConnectorUnderProof("apple-notes", url, key.key, {
       apple_bridge_key: stubKey,
       apple_bridge_port: bridge.port,
     });
@@ -160,6 +163,11 @@ export async function proveAppleNotes(
         );
         expect("the locked body", secretRow.properties["body"] ?? null, null);
         expect("the locked flag", secretRow.properties["locked"], true);
+        expect(
+          "the locked mark",
+          secretRow.read_only_reason,
+          "The note is locked in Notes.",
+        );
         expect("the file's note", await targets(fileRow, "attached-to"), [
           breadRow.id,
         ]);
@@ -272,7 +280,7 @@ export async function proveAppleNotes(
     );
 
     await check(
-      "apple-notes: a note that Notes locks under a new identifier loses the text Marfa held, and is archived",
+      "apple-notes: a note that Notes locks under a new identifier has its row purged, and the locked note comes in at the next run",
       async () => {
         const diary = bridge.note(recipes, "Diary", "Dear diary", {
           tags: ["private"],
@@ -287,22 +295,70 @@ export async function proveAppleNotes(
         bridge.deleteOnPhone(diary.id);
         const locked = bridge.note(recipes, "Diary", "", { locked: true });
         await once();
-        const rows = await notes();
-        const old = must(rows.get(`note:${diary.id}`), "the old diary");
-        const now = must(rows.get(`note:${locked.id}`), "the locked diary");
-        const tags = await tagsOf(marfa, old.id);
+        const after = await notes();
+        if (after.has(`note:${diary.id}`) || after.has(`note:${locked.id}`))
+          throw new Error(
+            `the old row is ${String(after.get(`note:${diary.id}`)?.state)}, the locked one ${String(after.get(`note:${locked.id}`)?.state)}`,
+          );
+        const { response } = await marfa.GET("/items/{id}", {
+          params: { path: { id: before.id }, query: { state: "any" } },
+        });
+        if (response.status !== 404)
+          throw new Error(`the old row answers ${String(response.status)}`);
+        await once();
+        const now = must(
+          (await notes()).get(`note:${locked.id}`),
+          "the locked diary",
+        );
         if (
-          old.state !== "archived" ||
-          old.properties["body"] !== undefined ||
-          tags.length > 0 ||
           now.state !== "active" ||
           now.properties["locked"] !== true ||
-          now.properties["body"] !== undefined
+          now.properties["body"] !== undefined ||
+          now.read_only_reason !== "The note is locked in Notes."
         )
           throw new Error(
-            `the old row is ${old.state} with ${JSON.stringify(old.properties["body"])} and ${JSON.stringify(tags)}, the new row ${now.state}`,
+            `the locked row is ${now.state}, marked ${JSON.stringify(now.read_only_reason)}`,
           );
-        return "the old row is archived with no text, and the locked note is active";
+        return "the old row is purged, and the locked note is active and read only at the next run";
+      },
+    );
+
+    await check(
+      "apple-notes: the row of a note locked under a new identifier that a person changed in Marfa stays in the bin until the owner purges it",
+      async () => {
+        const journal = bridge.note(recipes, "Journal", "Day one", {
+          tags: ["private"],
+        });
+        await once();
+        const row = must(
+          (await notes()).get(`note:${journal.id}`),
+          "the journal",
+        );
+        await setTags(marfa, row.id, ["private", "kept"]);
+        await once();
+        bridge.deleteOnPhone(journal.id);
+        bridge.note(recipes, "Journal", "", { locked: true });
+        await once();
+        const binned = must(
+          (await notes()).get(`note:${journal.id}`),
+          "the binned journal",
+        );
+        const refused = (await registration(own, key.id)).problems[
+          `purge-refused:${row.id}`
+        ];
+        if (binned.state !== "trashed" || refused === undefined)
+          throw new Error(
+            `the row is ${binned.state}, and the run raised ${JSON.stringify(refused)}`,
+          );
+        await purge(marfa, row.id);
+        await once();
+        const after = (await registration(own, key.id)).problems;
+        if (
+          (await notes()).has(`note:${journal.id}`) ||
+          after[`purge-refused:${row.id}`] !== undefined
+        )
+          throw new Error(`the run still raised ${JSON.stringify(after)}`);
+        return `in the bin with ${JSON.stringify(refused)}, and gone once the owner purges it`;
       },
     );
 
@@ -367,7 +423,7 @@ export async function proveAppleNotes(
         if (
           bridge.writes().length !== sent ||
           after.properties["title"] !== "Holiday plans 2031" ||
-          after.properties["editable"] !== false ||
+          after.read_only_reason !== "The folder is shared in Notes." ||
           copies.length !== 1
         )
           throw new Error(

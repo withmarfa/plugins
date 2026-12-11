@@ -23,8 +23,8 @@ Each run reads the whole library from the bridge in one snapshot, and writes onl
 | A folder inside a folder | A `child-of` connection to the parent folder's row.                                                   |
 | Dates                    | `apple_notes_created_at` and `apple_notes_updated_at`, and the item's `occurred_at` and `changed_at`. |
 | Account                  | `account_id` and `account_name`.                                                                      |
-| A shared note or folder  | `shared`.                                                                                             |
-| A locked note            | `locked`, and the title and dates only. Its text is never read. See [Locked notes](#locked-notes).    |
+| A shared note or folder  | `shared`, and each note it covers marked read only in Marfa, with the reason.                         |
+| A locked note            | `locked`, the title and dates only, and the note marked read only. See [Locked notes](#locked-notes). |
 | An attachment            | A file row `attached-to` its note, with `title` as its name and the bytes in `blob_ref`.              |
 
 Smart folders and Recently Deleted aren't read, and the folders of an inactive account aren't either.
@@ -68,22 +68,35 @@ Notes adds a tag's line, such as `#work`, to the note's text when Marfa adds the
 
 ### Notes Marfa never changes
 
-Each note row holds `editable`, and where it is `false`, `uneditable_reason` says why. Marfa never writes to these notes, and keeps a conflicted copy of a change you make to one:
+Marfa marks these notes read only, and shows the reason beside each one. Marfa never writes to them, and keeps a conflicted copy of a change you make to one, even from an app that lets you change a read-only item:
 
-- A locked note.
-- A shared note, or a note in a shared folder.
-- A note outside the iCloud account, such as one on the Mac only.
+| Note                                                           | Reason                           |
+| -------------------------------------------------------------- | -------------------------------- |
+| A locked note                                                  | "The note is locked in Notes."   |
+| A note in a shared folder                                      | "The folder is shared in Notes." |
+| A shared note                                                  | "The note is shared in Notes."   |
+| A note outside the iCloud account, such as one on the Mac only | "The note is not in iCloud."     |
+
+A note that stops being locked or shared loses the mark at the next run.
 
 Marfa never deletes a note for good. A note purged in Marfa stays in Notes, and a run that would put more than 20 notes, and more than a quarter of a folder, in Recently Deleted holds the batch until you set `apple_notes_confirm_deletes` to the value its condition names.
 
 ## Locked notes
 
-A locked note comes into Marfa by its title and dates only, and Marfa never holds text of a note while it is locked. When a note becomes locked, Marfa removes the last unlocked text it held, whichever way Notes locks it:
+A locked note comes into Marfa by its title and dates only, marked read only. Marfa never holds text of a note while it is locked. When a note becomes locked, Marfa removes the unlocked text it held, in one of two ways, depending on how Notes locks it:
 
-- **The note keeps its identifier.** The row stays, with its body, tags and `references` connections cleared.
-- **The note gets a new identifier.** Notes may lock a note by making a new note, so the unlocked note vanishes and a locked one with the same title appears in the same folder, in the same read. The connector takes the vanished row to be the note that was locked, clears its body, tags and `references` connections and archives it, as for any note gone from Notes. This needs one vanished row and one new locked note with that title and folder. When it can't tell which note was locked, because two new locked notes or two vanished notes share the title, it archives the vanished rows as usual and leaves their text.
+- **The note keeps its identifier.** The row stays, with its body, tags and `references` connections cleared. Marfa keeps each earlier version of an item, so the unlocked text stays in the row's history.
+- **The note gets a new identifier.** Notes may lock a note by making a new note, so the unlocked note vanishes and a locked one with the same title appears in the same folder. Marfa purges the row of the note that vanished, which removes it with its history and its connections, and the locked note's row comes in at the next run. This needs one vanished row and one new locked note with that title and folder. When the connector can't tell which note was locked, because two new locked notes or two vanished notes share the title, it archives the vanished rows as usual and keeps their text.
 
-These clear the text of the row as it stands now. Marfa still keeps each earlier version of an item, so the unlocked text stays in the history of the row, and the files of a locked note stay archived. The connector can't purge a row yet, because a connector key holds no permission to purge and the kit has no call for it.
+The files of a locked note are archived, as for any note gone from Notes.
+
+What happens to a purge:
+
+- **A row only the connector wrote** is purged.
+- **A row someone changed in Marfa**, such as one you edited or tagged, is put in the bin and stays there whole, old text included, because Marfa purges a row for a connector only when that connector alone wrote it. The condition `purge-refused:<id>` names it at each run until you purge or restore it, or the bin's retention ends.
+- **A large batch.** A purge counts with the run's archives. When a run holds a large batch of archives, the purge waits with it, and the text stays until you set `apple_notes_confirm_archives`, which confirms both.
+- **More than 1,000 rows.** A run purges at most 1,000 rows. The condition `purges-waiting` says how many wait, and the runs after purge them.
+- **A row you restore from the bin** after the connector put it there stays, and the connector leaves it alone.
 
 ## What happens when something is missing
 

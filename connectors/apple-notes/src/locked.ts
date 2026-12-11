@@ -1,12 +1,15 @@
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import type { Item, RunContext } from "@withmarfa/connector";
 import type { Note } from "./library.js";
-import { noteKey, noteType, references, titleOf, type View } from "./rows.js";
+import { noteType, titleOf, type View } from "./rows.js";
 import type { Settings } from "./settings.js";
 
 // Locking a note in Notes may give it a new identifier. The unlocked note then
 // vanishes from the library and a locked one with the same title appears in
 // the same folder. The owner decided that a locked note leaves no unlocked text
-// in Marfa, so the row that vanished is taken for the note that was locked.
+// in Marfa, so the row that vanished is purged.
+
+/** The state key holding the notes whose rows are being purged. */
+export const lockedKey = "locked_away";
 
 const placeOf = (title: string, folder: string): string =>
   JSON.stringify([title, folder]);
@@ -15,6 +18,11 @@ const text = (row: Item, field: string): string | undefined => {
   const value = row.properties[field];
   return typeof value === "string" ? value : undefined;
 };
+
+interface Pair {
+  readonly row: Item;
+  readonly note: Note;
+}
 
 /**
  * The held rows of notes that vanished, each paired with the new locked note
@@ -25,14 +33,14 @@ const text = (row: Item, field: string): string | undefined => {
  * `vanished` are active rows whose note the library no longer serves, and
  * `appeared` the locked notes Marfa has held no row for.
  */
-export function lockedFrom(
+function lockedFrom(
   vanished: readonly Item[],
   appeared: readonly Note[],
-): Item[] {
-  const lockedAt = new Map<string, number>();
+): Pair[] {
+  const lockedAt = new Map<string, Note[]>();
   for (const note of appeared) {
     const place = placeOf(titleOf(note.title), note.folder);
-    lockedAt.set(place, (lockedAt.get(place) ?? 0) + 1);
+    lockedAt.set(place, [...(lockedAt.get(place) ?? []), note]);
   }
   const vanishedAt = new Map<string, number>();
   const places = new Map<Item, string>();
@@ -44,24 +52,76 @@ export function lockedFrom(
     places.set(row, place);
     vanishedAt.set(place, (vanishedAt.get(place) ?? 0) + 1);
   }
-  return vanished.filter((row) => {
+  const pairs: Pair[] = [];
+  for (const row of vanished) {
     const place = places.get(row);
-    return (
+    const body = row.properties["body"];
+    const notes = place === undefined ? undefined : lockedAt.get(place);
+    if (
       place !== undefined &&
-      row.properties["body"] !== undefined &&
-      row.properties["body"] !== null &&
-      lockedAt.get(place) === 1 &&
-      vanishedAt.get(place) === 1
-    );
-  });
+      vanishedAt.get(place) === 1 &&
+      body !== undefined &&
+      body !== null &&
+      notes?.length === 1 &&
+      notes[0] !== undefined
+    )
+      pairs.push({ row, note: notes[0] });
+  }
+  return pairs;
 }
 
-/** The rows Marfa holds the text of that Notes locked under a new identifier. */
+const idsIn = (value: unknown): string[] =>
+  Array.isArray(value)
+    ? value.filter((one): one is string => typeof one === "string")
+    : [];
+
+const noteIdOf = (row: Item): string => String(row.properties["note_id"]);
+
+export interface LockedAway {
+  /** The notes whose rows Marfa still holds, to be purged. */
+  readonly withdrawn: readonly string[];
+  /** New locked notes kept out of Marfa until the state names their pair. */
+  readonly waiting: ReadonlySet<string>;
+}
+
+/**
+ * The notes Notes locked under a new identifier, whose rows Marfa purges.
+ *
+ * A pair is found only while the locked note has no row, so the locked note
+ * waits until a run has saved the pair in the state. Every run after names the
+ * row again until Marfa no longer holds it, since the kit keeps no purge it
+ * held back, refused or had no room for.
+ */
 export async function lockedAway(
+  context: Pick<RunContext<Settings>, "known" | "state">,
+  view: View,
+  heldNotes: readonly Item[],
+): Promise<LockedAway> {
+  const saved = new Set(idsIn(context.state.get(lockedKey)));
+  const named = new Set([...saved].filter((id) => !view.noteIds.has(id)));
+  const pairs = await pairsOf(context, view, heldNotes);
+  for (const { row } of pairs) named.add(noteIdOf(row));
+  const known =
+    named.size === 0
+      ? new Set<string>()
+      : await context.known(noteType.id, [...named]);
+  const withdrawn = [...named].filter((id) => known.has(id));
+  context.state.set(lockedKey, withdrawn.length > 0 ? withdrawn : undefined);
+  const waiting = new Set(
+    pairs
+      .filter(
+        ({ row }) => known.has(noteIdOf(row)) && !saved.has(noteIdOf(row)),
+      )
+      .map(({ note }) => note.id),
+  );
+  return { withdrawn, waiting };
+}
+
+async function pairsOf(
   context: Pick<RunContext<Settings>, "known">,
   view: View,
   heldNotes: readonly Item[],
-): Promise<Item[]> {
+): Promise<Pair[]> {
   const heldIds = new Set<string>();
   const vanished: Item[] = [];
   for (const row of heldNotes) {
@@ -81,20 +141,4 @@ export async function lockedAway(
     vanished,
     fresh.filter((one) => !known.has(one.id)),
   );
-}
-
-/** The held row as it stands without its text: no body, tags or references. */
-export function withoutText(row: Item): Entry {
-  const properties: Record<string, unknown> = {
-    ...row.properties,
-    body: null,
-    editable: false,
-    uneditable_reason: "The note is locked in Notes.",
-  };
-  return {
-    source_id: noteKey(String(properties["note_id"])),
-    properties,
-    tags: [],
-    connections: { [references]: [] },
-  };
 }

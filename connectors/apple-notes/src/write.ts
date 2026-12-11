@@ -37,9 +37,9 @@ import {
 import type { Folder, Library, Note } from "./library.js";
 import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
-  editabilityOf,
   inCollection,
   noteEntry,
+  readOnlyReasonOf,
   titleOf,
   untitledNote,
 } from "./rows.js";
@@ -633,18 +633,13 @@ function checkEditable(
   session: Session,
   writing: Writing,
 ): void {
-  const { editable, reason } = editabilityOf(
-    note,
-    session.folder(note.folder),
-    session.account(note.account),
-  );
-  if (!editable)
-    throw decline(item, clause(reason ?? "Notes keeps it read only"));
-  if (own(item, writing) && item.properties["editable"] === false)
-    throw decline(
-      item,
-      clause(textOf(item, "uneditable_reason") ?? "Notes keeps it read only"),
-    );
+  const folder = session.folder(note.folder);
+  if (folder === undefined)
+    throw decline(item, "Notes no longer lists its folder");
+  const reason = readOnlyReasonOf(note, folder, session.account(note.account));
+  if (reason !== undefined) throw decline(item, clause(reason));
+  if (own(item, writing) && typeof item.read_only_reason === "string")
+    throw decline(item, clause(item.read_only_reason));
 }
 
 interface BodyPlan {

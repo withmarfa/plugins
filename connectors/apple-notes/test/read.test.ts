@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withdrawnBytes } from "../../../kit/dist/store.js";
 import {
+  confirmation,
   fileRow,
   folderRow,
   noteRow,
@@ -9,6 +11,7 @@ import {
   tagsOf,
   targets,
 } from "./helpers.js";
+import { lockedKey } from "../src/locked.js";
 import { fileType, folderType, noteType, world, type World } from "./world.js";
 
 let w: World;
@@ -141,10 +144,13 @@ describe("a locked note", () => {
       noteRow(w, other0.id).id,
     ]);
 
+    expect(noteRow(w, note.id).read_only_reason ?? null).toBeNull();
+
     w.bridge.edit(note.id, { locked: true });
     await ok(w);
     const row = noteRow(w, note.id);
     expect(row.properties).toMatchObject({ title: "Diary", locked: true });
+    expect(row.read_only_reason).toBe("The note is locked in Notes.");
     expect(row.properties["body"]).toBeUndefined();
     expect(tagsOf(w, row.id)).toEqual([]);
     expect(targets(w, row.id, "references")).toEqual([]);
@@ -160,7 +166,16 @@ describe("a note that Notes locks under a new identifier", () => {
     title: string,
   ) => w.bridge.note(folder, title, "", { locked: true });
 
-  it("clears the text Marfa held of the note that vanished, and archives it", async () => {
+  const lockedAwayNow = (): unknown =>
+    (
+      w.marfa.states.get("apple-notes")?.["state"] as
+        Record<string, unknown> | undefined
+    )?.[lockedKey];
+
+  const gone = (id: string): boolean =>
+    !w.marfa.rows.some((one) => one.source_id === `note:${id}`);
+
+  it("purges the row Marfa held of the note that vanished, and brings in the locked note at the next run", async () => {
     const folder = w.bridge.folder("Private");
     const linked = w.bridge.note(folder, "Elsewhere", "Linked");
     const diary = w.bridge.note(folder, "Diary", "Dear diary", {
@@ -178,26 +193,36 @@ describe("a note that Notes locks under a new identifier", () => {
       w.bridge.attach(spare, `${at}.txt`, Buffer.from(at), "text/plain");
     }
     await ok(w);
-    expect(noteRow(w, diary.id).properties["body"]).toBe("Dear diary");
+    const old = noteRow(w, diary.id);
+    expect(old.properties["body"]).toBe("Dear diary");
 
     w.bridge.deleteOnPhone(diary.id);
     const locked = lockedAnew(folder, "Diary");
     await ok(w);
 
-    const old = noteRow(w, diary.id);
-    expect(old.state).toBe("archived");
-    expect(old.properties["body"]).toBeUndefined();
-    expect(old.properties).toMatchObject({ title: "Diary", note_id: diary.id });
-    expect(tagsOf(w, old.id)).toEqual([]);
-    expect(targets(w, old.id, "references")).toEqual([]);
+    expect(gone(diary.id)).toBe(true);
+    expect(
+      w.marfa.tombstones.has(`apple.notes.note\u0000link:${diary.id}`),
+    ).toBe(true);
+    expect(w.marfa.edges.some((one) => one.from_id === old.id)).toBe(false);
+    expect(w.harness.lastRun().summary).toContain("purged 1");
     expect(fileRow(w, scan.id).state).toBe("archived");
+    // Kept out until the state holds which row it stands for, so a run that
+    // fails before the state is saved can still pair the two.
+    expect(gone(locked.id)).toBe(true);
+    expect(lockedAwayNow()).toEqual([diary.id]);
+
+    await ok(w);
     const now = noteRow(w, locked.id);
     expect(now.state).toBe("active");
     expect(now.properties).toMatchObject({ title: "Diary", locked: true });
     expect(now.properties["body"]).toBeUndefined();
+    expect(now.read_only_reason).toBe("The note is locked in Notes.");
+    await ok(w);
+    expect(lockedAwayNow()).toBeUndefined();
   });
 
-  it("clears the text of a note with no title the same way", async () => {
+  it("purges the row of a note with no title the same way", async () => {
     const folder = w.bridge.folder("Private");
     const bare = w.bridge.note(folder, "", "Only a body line");
     w.bridge.note(folder, "Stays", "Text");
@@ -206,9 +231,134 @@ describe("a note that Notes locks under a new identifier", () => {
     w.bridge.deleteOnPhone(bare.id);
     lockedAnew(folder, "");
     await ok(w);
-    const old = noteRow(w, bare.id);
-    expect(old.state).toBe("archived");
-    expect(old.properties["body"]).toBeUndefined();
+    expect(gone(bare.id)).toBe(true);
+  });
+
+  it("holds the purge with a large batch of archives, keeps it across a run that saved no state, and purges once the owner confirms", async () => {
+    const folder = w.bridge.folder("Private");
+    const all = Array.from({ length: 30 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, `Text ${String(at)}`),
+    );
+    await ok(w);
+    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
+    const locked = lockedAnew(folder, "Note 0");
+    // A row the instance refuses keeps the run's state from being saved.
+    const refused = w.bridge.note(folder, "Refused", "Text").id;
+    w.marfa.entryRefusals.set(`note:${refused}`, {
+      status: 400,
+      code: "invalid_properties",
+      message: "refused",
+    });
+    await ok(w);
+    const first = noteRow(w, all[0]?.id ?? "");
+    expect(first.state).toBe("active");
+    expect(first.properties["body"]).toBe("Text 0");
+    expect(problems(w)["archives-held"]).toContain("purge");
+    expect(gone(locked.id)).toBe(true);
+    expect(gone(refused)).toBe(true);
+    expect(lockedAwayNow()).toBeUndefined();
+
+    w.marfa.entryRefusals.clear();
+    await ok(w);
+    // The pairing is found again, since the locked note was kept out.
+    expect(gone(locked.id)).toBe(true);
+    expect(lockedAwayNow()).toEqual([all[0]?.id]);
+    expect(problems(w)["archives-held"]).toContain("purge");
+
+    await ok(w);
+    expect(noteRow(w, locked.id).state).toBe("active");
+    const value = confirmation(
+      w,
+      "archives-held",
+      "apple_notes_confirm_archives",
+    );
+    await ok(w, { apple_notes_confirm_archives: value });
+    expect(gone(all[0]?.id ?? "")).toBe(true);
+    expect(noteRow(w, all[1]?.id ?? "").state).toBe("archived");
+    expect(noteRow(w, all[1]?.id ?? "").properties["body"]).toBe("Text 1");
+  });
+
+  it("names a purge again at a later run while the kit has no room for it, and purges it then", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const kept = w.marfa.states.get("apple-notes");
+    if (kept === undefined) throw new Error("no state");
+    kept["withdrawn"] = Array.from(
+      { length: Math.ceil(withdrawnBytes / 39) },
+      (_, at) => `0190a000-0000-7000-9000-${String(at).padStart(12, "0")}`,
+    );
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = lockedAnew(folder, "Diary");
+    await ok(w);
+    expect(noteRow(w, diary.id).state).toBe("active");
+    expect(problems(w)["purges-waiting"]).toContain("no room");
+
+    await ok(w);
+    expect(noteRow(w, locked.id).state).toBe("active");
+    expect(noteRow(w, diary.id).state).toBe("active");
+    expect(problems(w)["purges-waiting"]).toContain("no room");
+
+    // The witness: with room again, the run after purges it.
+    const after = w.marfa.states.get("apple-notes");
+    if (after !== undefined) after["withdrawn"] = [];
+    await ok(w);
+    expect(gone(diary.id)).toBe(true);
+    expect(problems(w)["purges-waiting"]).toBeUndefined();
+  });
+
+  it("purges past the kit's 1,000 a run over the runs after", async () => {
+    const folder = w.bridge.folder("Private");
+    const all = Array.from({ length: 1_001 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, `Text ${String(at)}`),
+    );
+    await ok(w);
+    for (const one of all) {
+      w.bridge.deleteOnPhone(one.id);
+      lockedAnew(folder, one.title);
+    }
+    await ok(w);
+    const value = confirmation(
+      w,
+      "archives-held",
+      "apple_notes_confirm_archives",
+    );
+    await ok(w, { apple_notes_confirm_archives: value });
+    expect(w.harness.lastRun().summary).toContain("purged 1000");
+    expect(problems(w)["purges-waiting"]).toMatch(/^1 rows .* at most 1000$/u);
+    await ok(w);
+    expect(all.every((one) => gone(one.id))).toBe(true);
+    expect(problems(w)["purges-waiting"]).toBeUndefined();
+    expect(w.marfa.rows.filter((one) => one.type === noteType)).toHaveLength(
+      1_001,
+    );
+  });
+
+  it("keeps a row a person changed in Marfa in the bin, says so at every run, and forgets it once the owner purges it", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    w.marfa.edit(old.id, { body: "Dear diary, more" });
+    w.bridge.deleteOnPhone(diary.id);
+    lockedAnew(folder, "Diary");
+    await ok(w, { apple_notes_read_only: true });
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+    expect(problems(w)[`purge-refused:${old.id}`]).toBeDefined();
+
+    await ok(w, { apple_notes_read_only: true });
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+    expect(problems(w)[`purge-refused:${old.id}`]).toBeDefined();
+    expect(lockedAwayNow()).toEqual([diary.id]);
+
+    w.marfa.purgeById(old.id);
+    await ok(w, { apple_notes_read_only: true });
+    expect(problems(w)[`purge-refused:${old.id}`]).toBeUndefined();
+    expect(lockedAwayNow()).toBeUndefined();
   });
 
   it("archives as usual, keeping the text, when two new locked notes share the title", async () => {
@@ -267,20 +417,6 @@ describe("a note that Notes locks under a new identifier", () => {
     expect(noteRow(w, goneToo.id).properties["body"]).toBe("Plan text");
     expect(noteRow(w, goneThree.id).properties["body"]).toBe("Money text");
     expect(noteRow(w, goneThree.id).state).toBe("archived");
-  });
-
-  it("clears the text even while a large batch of archives is held", async () => {
-    const folder = w.bridge.folder("Private");
-    const all = Array.from({ length: 30 }, (_, at) =>
-      w.bridge.note(folder, `Note ${String(at)}`, `Text ${String(at)}`),
-    );
-    await ok(w);
-    for (const one of all.slice(0, 25)) w.bridge.deleteOnPhone(one.id);
-    lockedAnew(folder, "Note 0");
-    await ok(w);
-    expect(noteRow(w, all[0]?.id ?? "").state).toBe("active");
-    expect(noteRow(w, all[0]?.id ?? "").properties["body"]).toBeUndefined();
-    expect(noteRow(w, all[1]?.id ?? "").properties["body"]).toBe("Text 1");
   });
 });
 

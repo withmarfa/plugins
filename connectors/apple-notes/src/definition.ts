@@ -10,7 +10,7 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
-import { lockedAway, withoutText } from "./locked.js";
+import { lockedAway } from "./locked.js";
 import { newMemory, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
@@ -65,6 +65,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
       title: "Apple Notes",
       mark: "simple-icons:apple",
       maker: "WithMarfa",
+      marfa: "0.0.145",
       description:
         "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
       source,
@@ -88,8 +89,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "apple_notes_updated_at",
             "locked",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           readOnly: [
             "folder_id",
@@ -100,8 +99,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "apple_notes_updated_at",
             "locked",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           derived: [
             "folder_id",
@@ -109,8 +106,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "account_id",
             "account_name",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           agreedBase: true,
           conflictedCopy: { create: false, condition: copyCondition },
@@ -226,7 +221,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         const locked =
           hints === undefined
             ? await lockedAway(context, view, await held(noteType.id))
-            : [];
+            : { withdrawn: [], waiting: new Set<string>() };
         await context.upsert(
           folderType.id,
           view.folders
@@ -235,7 +230,9 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         );
         await context.upsert(
           noteType.id,
-          notes.map((one) => noteEntry(one, view, kept.get(one.id))),
+          notes
+            .filter((one) => !locked.waiting.has(one.id))
+            .map((one) => noteEntry(one, view, kept.get(one.id))),
         );
         await context.upsert(
           fileType.id,
@@ -271,13 +268,18 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "folder_id",
             (row) => folders.has(String(row.properties["folder_id"])),
           );
-          await context.upsert(noteType.id, locked.map(withoutText));
+          const withdrawn = new Set(locked.withdrawn);
+          if (locked.withdrawn.length > 0)
+            await context.purge(noteType.id, locked.withdrawn);
           await archiveGone(
             await held(noteType.id),
             context,
             noteType.id,
             "note_id",
-            (row) => notesHere.has(String(row.properties["note_id"])),
+            (row) => {
+              const id = String(row.properties["note_id"]);
+              return notesHere.has(id) || withdrawn.has(id);
+            },
           );
           await archiveGone(
             await held(fileType.id),
