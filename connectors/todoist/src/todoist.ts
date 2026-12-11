@@ -533,7 +533,7 @@ export function zoneOfDue(
 ): string | undefined {
   const read = timeOf(due?.date);
   if (read === undefined) return undefined;
-  if (!read.utc) return timeZone;
+  if (!read.utc) return zoneNamed(timeZone);
   return typeof due?.timezone === "string" && due.timezone !== ""
     ? zoneNamed(due.timezone)
     : "UTC";

@@ -483,6 +483,12 @@ describe("the mapping", () => {
       timezone: "Europe/London",
     });
     expect(read({ date: "2026-10-01T09:00:00Z" })["timezone"]).toBe("UTC");
+    expect(
+      read({ date: "2026-10-01T09:00:00" }, "europe/london")["timezone"],
+    ).toBe("Europe/London");
+    expect(
+      read({ date: "2026-10-01T09:00:00" }, "+01:00")["timezone"],
+    ).toBeUndefined();
     const unknown = read({ ...fixedSent, timezone: "Mars/Olympus" });
     expect(unknown["due_at"]).toBe("2026-12-06T13:00:00.000Z");
     expect(unknown["timezone"]).toBeUndefined();
