@@ -366,6 +366,7 @@ function stored(id: string, extra: Record<string, unknown> = {}): Item {
     state: "active",
     version: 1,
     fingerprint: null,
+    read_only_reason: null,
     schema_version: 1,
     occurred_at: stamp,
     created_at: stamp,

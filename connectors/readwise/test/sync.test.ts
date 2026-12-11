@@ -385,6 +385,7 @@ it.each(["refresh", "source", "export"] as const)(
       state: "active",
       version: 1,
       fingerprint: null,
+      read_only_reason: null,
       schema_version: 1,
       occurred_at: "2026-01-01T00:00:00Z",
       created_at: "2026-01-01T00:00:00Z",
