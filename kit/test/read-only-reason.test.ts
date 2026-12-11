@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry } from "../src/define.js";
+import { digest, intentOf } from "../src/inbound-retry.js";
 import { Harness, vendor } from "./harness.js";
 
 let harness: Harness;
@@ -113,5 +114,19 @@ describe("an entry's read-only reason", () => {
     expect(row.read_only_reason ?? null).toBeNull();
     expect(patches()).toHaveLength(1);
     expect(patches()[0]).not.toHaveProperty("read_only_reason");
+  });
+});
+
+describe("an entry kept for a retry", () => {
+  it("keeps the reason, so a changed reason is a new attempt", () => {
+    const kept = intentOf("test.entry", entry("Shared list"));
+
+    expect(kept.entry.readOnlyReason).toBe("Shared list");
+    expect(digest(kept)).not.toBe(
+      digest(intentOf("test.entry", entry("View only"))),
+    );
+    expect(intentOf("test.entry", entry()).entry).not.toHaveProperty(
+      "readOnlyReason",
+    );
   });
 });
