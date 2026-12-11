@@ -216,6 +216,8 @@ describe("a declined edit kept as a conflicted copy", () => {
     Reflect.deleteProperty(properties, "note");
     harness.server.byId(row.id).properties = properties;
     harness.server.edit(row.id, {});
+    // The vendor sends nothing, so only the log's read of the row settles it.
+    held.entries = [];
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
 
