@@ -24,6 +24,9 @@ export const multilineRelease = "0.0.133";
 // The first Marfa release that takes `connector.inbound`; an older one refuses the key.
 export const inboundRelease = "0.0.142";
 
+// The first Marfa release that takes `connector.inbound.unread`; an older one refuses the key.
+export const unreadRelease = "0.0.147";
+
 export const pluginFolder = "plugin";
 
 // The limits `marfa plugins check` holds a plugin's description, a type's description and its guidance to.
@@ -114,6 +117,17 @@ function inboundProblems(connector: Connector): string[] {
     list(events ?? [], `an inbound events list for ${kind}`, false);
   }
   list(declared.whenAnyKind, "an inbound whenAnyKind list", true);
+  const unread = declared.unread ?? [];
+  list(unread, "an inbound unread list", true);
+  const read = new Set([
+    ...Object.values(declared.events).flatMap((events) => events ?? []),
+    ...declared.whenAnyKind,
+  ]);
+  for (const event of unread.filter((event) => read.has(event))) {
+    problems.push(
+      `an inbound unread list naming no event a kind reads or whenAnyKind names, not ${event}`,
+    );
+  }
   const secret = (connector.settings ?? []).find(
     (setting) => setting.name === declared.signature.secretSetting,
   );
@@ -161,6 +175,7 @@ function inboundOf(
       ]),
     ),
     when_any_kind: [...declared.whenAnyKind],
+    ...(declared.unread === undefined ? {} : { unread: [...declared.unread] }),
     signature: {
       header: declared.signature.header,
       algorithm: declared.signature.algorithm,
@@ -195,13 +210,15 @@ function manifestOf(connector: Connector): Record<string, unknown> {
     mark: connector.mark,
     maker: connector.maker,
     marfa: laterRelease(
-      inbound !== undefined
-        ? inboundRelease
-        : (connector.settings ?? []).some(
-              (setting) => setting.multiline === true,
-            )
-          ? multilineRelease
-          : marfaRelease,
+      inbound?.unread !== undefined
+        ? unreadRelease
+        : inbound !== undefined
+          ? inboundRelease
+          : (connector.settings ?? []).some(
+                (setting) => setting.multiline === true,
+              )
+            ? multilineRelease
+            : marfaRelease,
       connector.marfa,
     ),
     connector: {

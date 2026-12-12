@@ -56,12 +56,16 @@ describe("the inbound declaration and hints()", () => {
   ]);
   const readEvents = new Set([...readers.keys(), ...everythingEvents]);
 
-  it("names the same events as the code reads, so an event added on one side only fails", () => {
+  it("names the same events as the code reads, and as unread only events it reads for no kind, so an event added on one side only fails", () => {
     expect([...declaredEvents].sort()).toEqual([...readEvents].sort());
     expect([...declared.whenAnyKind].sort()).toEqual(
       [...everythingEvents].sort(),
     );
     expect(Object.keys(fullest).sort()).toEqual([...readers.keys()].sort());
+    for (const event of declared.unread ?? []) {
+      expect(readEvents.has(event), event).toBe(false);
+      expect(hints(delivery(event, {})), event).toEqual([]);
+    }
   });
 
   it("gives, for each event, the kinds whose type hints() names for a delivery of it", () => {

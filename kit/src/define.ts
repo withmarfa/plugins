@@ -606,9 +606,9 @@ export type HmacEncoding = "hex" | "base64";
 
 /**
  * Lets the server check the sender's signature on the raw body at receipt and
- * decline with `202`, storing nothing, a delivery only turned-off kinds read.
- * A delivery whose event no list names, or that repeats the event header, is
- * stored.
+ * decline with `202`, storing nothing, a delivery only turned-off kinds read or
+ * one whose event is `unread`. A delivery whose event no list names, or that
+ * repeats the event header, is stored.
  *
  * Header names are lowercased by the server. Each list holds 1 to 200
  * characters per event, with no event twice; `prefix` is at most 100.
@@ -623,6 +623,8 @@ export interface InboundDeclaration<
   readonly events: Readonly<Partial<Record<K, readonly string[]>>>;
   /** Events stored while any kind is on and declined once every kind is off: the ones that make a run read everything. */
   readonly whenAnyKind: readonly string[];
+  /** Events no kind reads, declined whatever kinds are on; never one `events` or `whenAnyKind` names. */
+  readonly unread?: readonly string[];
   readonly signature: {
     readonly header: string;
     /** What the header's value starts with before the digest, such as `sha256=`; empty for none. */

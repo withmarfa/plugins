@@ -313,6 +313,15 @@ describe("the generated plugin folder of each connector", () => {
       `${settings}, inbound: { declaration: { eventHeader: "X-Event", events: { item: ["created", "edited"] }, whenAnyKind: ["ping"], signature: { header: "X-Signature", prefix: "sha256=", algorithm: "sha256", encoding: "hex", secretSetting: "hook_secret"${change} } }, verify: () => true, hints: () => "everything" }`;
     const place = await repository({
       hooked: ["hooked", { extra: inbound("") }],
+      unread: [
+        "unread",
+        {
+          extra: inbound("").replace(
+            `whenAnyKind: ["ping"],`,
+            `whenAnyKind: ["ping"], unread: ["push"],`,
+          ),
+        },
+      ],
       plain: ["plain"],
     });
     const made = await written(place);
@@ -336,6 +345,9 @@ describe("the generated plugin folder of each connector", () => {
     expect(
       manifest(made.get("connectors/hooked/plugin/plugin.json"))["marfa"],
     ).toBe("0.0.142");
+    const unread = manifest(made.get("connectors/unread/plugin/plugin.json"));
+    expect(unread.connector).toHaveProperty("inbound.unread", ["push"]);
+    expect(unread["marfa"]).toBe("0.0.147");
     expect(
       manifest(made.get("connectors/plain/plugin/plugin.json"))["marfa"],
     ).toBe("0.0.123");
@@ -403,6 +415,18 @@ describe("the generated plugin folder of each connector", () => {
         ),
       ),
     ).toContain("an inbound whenAnyKind list of events of 1 to 200 characters");
+    const overlap = await refused(
+      declaration(
+        `{ item: ["a"] }`,
+        `secretSetting: "hook_secret"`,
+        `["b"], unread: ["a", "b", "c"]`,
+      ),
+    );
+    const read =
+      "an inbound unread list naming no event a kind reads or whenAnyKind names, not";
+    expect(overlap).toContain(`${read} a`);
+    expect(overlap).toContain(`${read} b`);
+    expect(overlap).not.toContain(`${read} c`);
     expect(
       await refused(
         declaration(`{ item: ["a"] }`, `secretSetting: "hook_secret"`).replace(
