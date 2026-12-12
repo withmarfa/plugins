@@ -154,9 +154,9 @@ describe("purging a row the vendor withdrew", () => {
     expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["a", "b", "c"]);
     for (const name of ["a", "b", "c"])
-      expect(
-        harness.server.requestsTo("DELETE", `/items/${id(name)}`),
-      ).toEqual([]);
+      expect(harness.server.requestsTo("DELETE", `/items/${id(name)}`)).toEqual(
+        [],
+      );
     expect(harness.problems()).toEqual({});
     expect(harness.lastRun().summary).toMatch(/, purged 2$/);
   });
@@ -249,7 +249,12 @@ describe("an entry under a key the kit purged", () => {
     expect(await harness.once(held)).toBe(0);
     // A row made under the key and purged between two runs, which no run saw.
     harness.server.advance(60_000);
-    const again = harness.server.insert("a", { title: "a" }, testType.id, "test");
+    const again = harness.server.insert(
+      "a",
+      { title: "a" },
+      testType.id,
+      "test",
+    );
     harness.server.trash(again.id);
     harness.server.purge("a");
     delete held.read;
@@ -298,7 +303,10 @@ describe("an entry under a key the kit purged", () => {
       source: "test",
       types: [
         { type: linkedType, fields: testFields },
-        { type: fileType, fields: ["asset_id", "title", "blob_ref", "mime_type"] },
+        {
+          type: fileType,
+          fields: ["asset_id", "title", "blob_ref", "mime_type"],
+        },
       ],
       connections: [
         {
@@ -322,9 +330,9 @@ describe("an entry under a key the kit purged", () => {
     expect(await once(), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["a", "b", "f:a", "f:b"]);
     expect(harness.server.row("f:a").id).not.toBe(file);
-    expect(harness.server.targetsOf(harness.server.row("f:a").id, "attached-to")).toEqual([
-      harness.server.row("a").id,
-    ]);
+    expect(
+      harness.server.targetsOf(harness.server.row("f:a").id, "attached-to"),
+    ).toEqual([harness.server.row("a").id]);
   });
 
   it("stays out where the state gave up the key, the oldest first", async () => {

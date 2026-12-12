@@ -275,7 +275,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
   /**
    * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
-   * A row someone else changed in Marfa stays in the bin and raises a condition; one a person restored is left until the vendor sends it again.
+   * A row someone else changed in Marfa stays in the bin and raises a condition; one whose state a person or another app last moved, as by restoring it, is left.
    * A run purges at most 1,000 rows; the rest raise `purges-waiting` and wait for a later run that names them again.
    * A kind that holds its archives holds these with them.
    */
@@ -322,14 +322,6 @@ export interface RunContext<E extends SettingsDeclaration> {
    * manually assigned without an agreement. Proves an imported identity, not that the vendor still has it.
    */
   readonly known: (
-    type: string,
-    keys: readonly string[],
-  ) => Promise<ReadonlySet<string>>;
-  /**
-   * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
-   * `purge` put in the bin and someone else has since taken out of it.
-   */
-  readonly restored: (
     type: string,
     keys: readonly string[],
   ) => Promise<ReadonlySet<string>>;

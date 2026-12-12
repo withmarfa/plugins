@@ -416,13 +416,17 @@ export interface Hooks {
   fenced(): boolean;
   withdrawn?: Withdrawn;
   ownTombstones?: OwnTombstones;
+  // The rows a purge of `host` takes with it, by `with-hosts` connections.
+  parts?(host: Item): Promise<readonly Item[]>;
+  // Notes the tombstones the kit's purge of these rows, of any type, left.
+  purged?(rows: readonly Item[]): Promise<void>;
 }
 
 // The rows the kit puts in the bin to purge, kept across runs until the
-// watch passes the purge or the vendor sends the row again: one a person
-// restored since is theirs, and a two-way kind's watch carries no purge of one
-// back. A trash sent and not answered may not have taken, so it is kept apart
-// from one that did, with the row's `updated_at` before it.
+// watch passes the purge or the vendor sends the row again once it is out of
+// the bin: a two-way kind's watch carries no purge of one back. A trash sent
+// and not answered may not have taken, so it is kept apart from one that did,
+// with the row's `updated_at` before it.
 export interface Withdrawn {
   of(id: string): "trashed" | { before: string } | undefined;
   // Names in the state, before any trash, as many of `rows` as the run may
@@ -434,13 +438,19 @@ export interface Withdrawn {
   drop(id: string): void;
 }
 
-// The keys, `link:` or `key:` and the value, under which the kit's own purge
-// left a tombstone: an entry under one is new, not a row a person purged.
+// The tombstones the kit's own purge left, by key (`link:` or `key:` and the
+// value) and `purged_at`: an entry under one is new, not a row a person
+// purged. A later purge under the key moves `purged_at`, so it is a person's.
 // Each goes once a row holds its key again.
 export interface OwnTombstones {
-  has(type: string, key: string): boolean;
-  left(type: string, keys: readonly string[]): void;
+  has(type: string, key: string, purgedAt: string): boolean;
+  left(type: string, tombstones: readonly OwnTombstone[]): void;
   cleared(type: string, keys: readonly string[]): void;
+}
+
+export interface OwnTombstone {
+  readonly key: string;
+  readonly purgedAt: string;
 }
 
 export class Rows {
@@ -721,10 +731,17 @@ export class Rows {
         ),
         `key:${entry.source_id}`,
       ]
-        .filter(
-          (key) => this.hooks.ownTombstones?.has(this.kind.type, key) !== true,
-        )
-        .map((key) => this.buried.get(key))
+        .map((key) => {
+          const tombstone = this.buried.get(key);
+          return tombstone === undefined ||
+            this.hooks.ownTombstones?.has(
+              this.kind.type,
+              key,
+              tombstone.purged_at,
+            ) === true
+            ? undefined
+            : tombstone;
+        })
         .find((tombstone) => tombstone !== undefined);
       if (
         buried !== undefined &&
@@ -841,7 +858,6 @@ export class Rows {
       return;
     }
     this.reached.add(found.id);
-    this.hooks.withdrawn?.drop(found.id);
     this.hooks.ownTombstones?.cleared(this.kind.type, this.keysOf(found));
     let agreement = this.store.get(found.id);
     const agreed = this.agreedFile(given, agreement);
@@ -882,6 +898,9 @@ export class Rows {
       }
       this.index(row);
       moved = true;
+      // A row matched in the bin keeps the kit's record of its trash until
+      // it is out of the bin: the watch reads a purge of it by that record.
+      this.hooks.withdrawn?.drop(row.id);
       if (found.state === "trashed") {
         this.revived += 1;
         this.hooks.condition(
@@ -963,6 +982,7 @@ export class Rows {
           ? wanted
           : undefined;
       if (!merged.write && rekey === undefined && mark === undefined) {
+        this.hooks.withdrawn?.drop(row.id);
         this.agree(row.id, merged.agreement, entry);
         this.report(row.id, merged);
         if (moved) this.count(row.id, "updated");
@@ -1028,6 +1048,7 @@ export class Rows {
           mark,
         );
         this.index(written.item);
+        this.hooks.withdrawn?.drop(row.id);
         this.agree(row.id, merged.agreement, entry);
         if (keeping.copy !== undefined || keeping.lasting !== undefined)
           this.dropCopying(row.id);
@@ -1664,17 +1685,60 @@ export class Rows {
     const rows = purging.map(([, row]) => row);
     const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
     this.counts.skipped += rows.length - admitted.size;
-    for (const [key, row] of purging) {
-      if (!admitted.has(row)) continue;
-      this.checkStopped();
-      this.batch.tried += 1;
-      try {
-        await this.purgeRow(row);
-      } catch (error) {
-        await this.absorb(error, key);
+    const gone: Item[] = [];
+    try {
+      for (const [key, row] of purging) {
+        if (!admitted.has(row)) continue;
+        this.checkStopped();
+        this.batch.tried += 1;
+        try {
+          // Read before the trash: the purge takes the parts' edges with them.
+          const parts = (await this.hooks.parts?.(row)) ?? [];
+          if (await this.purgeRow(row)) gone.push(row, ...parts);
+        } catch (error) {
+          await this.absorb(error, key);
+        }
       }
+    } finally {
+      if (gone.length > 0) await this.hooks.purged?.(gone);
     }
     this.judge();
+  }
+
+  // Notes, of these rows of the kind, the tombstones the kit's purge left.
+  async tombstonesLeft(rows: readonly Item[]): Promise<void> {
+    const links = new Set<string>();
+    const keys = new Set<string>();
+    for (const row of rows) {
+      const value = this.linkOf(row.properties);
+      if (value !== undefined) links.add(value);
+      if (row.source === this.kind.source && row.source_id !== undefined)
+        keys.add(row.source_id);
+    }
+    const left: OwnTombstone[] = [];
+    const learn = (prefix: string, tombstones: readonly Tombstone[]) => {
+      for (const tombstone of tombstones) {
+        this.buried.set(`${prefix}${tombstone.key}`, tombstone);
+        left.push({
+          key: `${prefix}${tombstone.key}`,
+          purgedAt: tombstone.purged_at,
+        });
+      }
+    };
+    if (this.kind.link !== undefined && links.size > 0) {
+      const found = await this.marfa.lookup(this.kind.type, {
+        links: [...links],
+      });
+      learn("link:", found.tombstones);
+    }
+    if (keys.size > 0) {
+      const found = await this.marfa.lookup(this.kind.type, {
+        source: this.kind.source,
+        source_ids: [...keys],
+      });
+      learn("key:", found.tombstones);
+    }
+    this.hooks.ownTombstones?.left(this.kind.type, left);
   }
 
   // The keys a tombstone of the row would be found under.
@@ -1686,33 +1750,23 @@ export class Rows {
     ];
   }
 
-  async restored(keys: readonly string[]): Promise<Set<string>> {
-    const found = new Set<string>();
-    for (const [key, row] of await this.named(keys)) {
-      if (
-        row.state === "trashed" ||
-        this.hooks.withdrawn?.of(row.id) === undefined
-      )
-        continue;
-      const left = await this.unrestored(row);
-      if (left === undefined && this.byId.get(row.id)?.state !== "trashed")
-        found.add(key);
-    }
-    return found;
-  }
-
-  // The row to trash, or none where another restored it since the kit's
-  // trash. One whose trash got no answer was restored unless the trash never
-  // took: a trash and a restore each move `updated_at` and not the version.
+  // The row to trash, or none where a person or another app last moved its
+  // state, such as by restoring it from the kit's trash. One whose trash got
+  // no answer did not take where the row's `updated_at` is unmoved: a trash
+  // and a restore each move it and not the version.
   private async unrestored(row: Item): Promise<Item | undefined> {
     const kept = this.hooks.withdrawn?.of(row.id);
-    if (kept === undefined) return row;
     if (kept === "trashed") return undefined;
     const item = await this.marfa.item(row.id, true);
     if (item === undefined) return undefined;
     this.index(item);
-    if (Date.parse(item.updated_at) === Date.parse(kept.before)) return item;
-    if (!Object.hasOwn(item, "state_writer")) return undefined;
+    if (
+      kept !== undefined &&
+      Date.parse(item.updated_at) === Date.parse(kept.before)
+    )
+      return item;
+    if (!Object.hasOwn(item, "state_writer"))
+      return kept === undefined ? item : undefined;
     const writer = item.state_writer;
     return writer === null ||
       (writer?.kind === "key" &&
@@ -1721,7 +1775,7 @@ export class Rows {
       : undefined;
   }
 
-  private async purgeRow(given: Item): Promise<void> {
+  private async purgeRow(given: Item): Promise<boolean> {
     let row = given;
     for (let attempt = 0; ; attempt += 1) {
       try {
@@ -1762,25 +1816,24 @@ export class Rows {
             `purge-refused:${row.id}`,
             `${row.id} is in the bin and not purged, since someone else changed it in Marfa; purge or restore it there`,
           );
-          return;
+          return false;
         }
         // Restored, or changed, since it was read.
         if (error.code === "invalid_transition") {
           this.counts.skipped += 1;
-          return;
+          return false;
         }
         if (attempt > 0 || error.code !== "version_conflict") throw error;
         const fresh = await this.marfa.item(row.id, true);
-        if (fresh === undefined) return;
+        if (fresh === undefined) return false;
         this.index(fresh);
         row = fresh;
         continue;
       }
       this.store.forget(row.id);
       if (!this.kind.twoWay) this.hooks.withdrawn?.drop(row.id);
-      this.hooks.ownTombstones?.left(this.kind.type, this.keysOf(row));
       this.count(row.id, "purged");
-      return;
+      return true;
     }
   }
 

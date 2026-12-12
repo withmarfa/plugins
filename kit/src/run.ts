@@ -72,6 +72,7 @@ import {
   Unreachable,
   type Counts,
   type CopyKept,
+  type OwnTombstone,
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
@@ -1975,14 +1976,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   ].slice(0, 8);
   const withdrawnIds = new Set(stored.withdrawn ?? []);
   const trashing = new Map(Object.entries(stored.trashing ?? {}));
-  const ownTombstones = new Set(stored.ownTombstones ?? []);
+  const ownTombstones = new Map(Object.entries(stored.ownTombstones ?? {}));
   const keptWithdrawn = (): Pick<
     Kept,
     "withdrawn" | "trashing" | "ownTombstones"
   > => ({
     ...(withdrawnIds.size > 0 && { withdrawn: [...withdrawnIds] }),
     ...(trashing.size > 0 && { trashing: Object.fromEntries(trashing) }),
-    ...(ownTombstones.size > 0 && { ownTombstones: [...ownTombstones] }),
+    ...(ownTombstones.size > 0 && {
+      ownTombstones: Object.fromEntries(ownTombstones),
+    }),
   });
   let purgesLeft = purgesPerRun;
   let purgesWaiting = 0;
@@ -2408,23 +2411,63 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
     },
     ownTombstones: {
-      has: (type: string, key: string) => ownTombstones.has(`${type}\n${key}`),
-      left: (type: string, keys: readonly string[]) => {
-        for (const key of keys) {
+      has: (type: string, key: string, purgedAt: string) => {
+        const left = ownTombstones.get(`${type}\n${key}`);
+        return left !== undefined && Date.parse(left) === Date.parse(purgedAt);
+      },
+      left: (type: string, tombstones: readonly OwnTombstone[]) => {
+        for (const { key, purgedAt } of tombstones) {
           const named = `${type}\n${key}`;
           ownTombstones.delete(named);
-          ownTombstones.add(named);
+          ownTombstones.set(named, purgedAt);
         }
-        let bytes = Buffer.byteLength(JSON.stringify([...ownTombstones]));
-        for (const named of ownTombstones) {
+        let bytes = Buffer.byteLength(
+          JSON.stringify(Object.fromEntries(ownTombstones)),
+        );
+        for (const [named, purgedAt] of ownTombstones) {
           if (bytes <= ownTombstoneBytes) break;
           ownTombstones.delete(named);
-          bytes -= Buffer.byteLength(JSON.stringify(named)) + 1;
+          bytes -= Buffer.byteLength(
+            `${JSON.stringify(named)}:${JSON.stringify(purgedAt)},`,
+          );
         }
       },
       cleared: (type: string, keys: readonly string[]) => {
         for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
       },
+    },
+    parts: async (host: Item) => {
+      const ids = new Set<string>();
+      const types = new Set<string>();
+      for (const kind of connector.connections ?? []) {
+        if (kind.cascade_on_delete !== "with-hosts") continue;
+        // The server takes a `with-hosts` edge's source with its target.
+        const wire = wireOf(kind.id);
+        const [hosts, parts] = wire.inbound
+          ? [kind.from_type_constraints, kind.to_type_constraints]
+          : [kind.to_type_constraints, kind.from_type_constraints];
+        if (hosts !== undefined && !hosts.includes(host.type)) continue;
+        for (const edge of await setup.marfa.edgesInto(host.id, wire.edge)) {
+          ids.add(edge.from_id);
+          for (const type of parts ?? lanes.keys()) types.add(type);
+        }
+      }
+      const parts: Item[] = [];
+      for (const type of types) {
+        if (ids.size === 0) break;
+        const lane = lanes.get(type);
+        if (lane === undefined || lane.spec.off !== undefined) continue;
+        const found = await setup.marfa.lookup(type, { ids: [...ids] });
+        parts.push(...found.data.filter((item) => ids.delete(item.id)));
+      }
+      return parts;
+    },
+    purged: async (rows: readonly Item[]) => {
+      const byType = new Map<string, Item[]>();
+      for (const row of rows)
+        byType.set(row.type, [...(byType.get(row.type) ?? []), row]);
+      for (const [type, items] of byType)
+        await lanes.get(type)?.rows.tombstonesLeft(items);
     },
   };
   const lanes = new Map(
@@ -2761,7 +2804,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         known: (type, keys) => serial(scope, () => known(type, keys)),
-        restored: (type, keys) => serial(scope, () => restored(type, keys)),
         held: (type, options) => serial(scope, () => heldRows(type, options)),
         inspect: (type, by) => serial(scope, () => inspect(type, by)),
         written,
@@ -2782,7 +2824,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     known: (type, keys) => unscoped(() => known(type, keys)),
-    restored: (type, keys) => unscoped(() => restored(type, keys)),
     held: (type, options) => unscoped(() => heldRows(type, options)),
     inspect: (type, by) => unscoped(() => inspect(type, by)),
     written,
@@ -2878,11 +2919,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     return new Set(
       [...found].filter(([, row]) => told.has(row.id)).map(([key]) => key),
     );
-  };
-  const restored: RunContext<E>["restored"] = async (type, keys) => {
-    const { rows, spec } = lane(type);
-    if (spec.off !== undefined) return new Set<string>();
-    return rows.restored(keys);
   };
   const linkedEach: RunContext<E>["linkedEach"] = async (
     type,

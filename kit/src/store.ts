@@ -96,8 +96,9 @@ export interface Kept extends KeptHolds {
   // rows whose trash got no answer, each with its `updated_at` before it.
   withdrawn?: string[];
   trashing?: Record<string, string>;
-  // As `OwnTombstones` keeps them: the type, then the tombstone's key.
-  ownTombstones?: string[];
+  // As `OwnTombstones` keeps them: the type, then the tombstone's key, to its
+  // `purged_at`.
+  ownTombstones?: Record<string, string>;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -129,7 +130,10 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&
       Object.keys(kept.trashing).length > 0 && { trashing: kept.trashing }),
-    ...(kept.ownTombstones?.length && { ownTombstones: kept.ownTombstones }),
+    ...(kept.ownTombstones !== undefined &&
+      Object.keys(kept.ownTombstones).length > 0 && {
+        ownTombstones: kept.ownTombstones,
+      }),
   };
 }
 
@@ -267,9 +271,12 @@ function keptOf(value: unknown, problems: unknown): Kept {
         (id): id is string => typeof id === "string" && id !== "",
       ),
     }),
-    ...(Array.isArray(kept["ownTombstones"]) && {
-      ownTombstones: kept["ownTombstones"].filter(
-        (key): key is string => typeof key === "string" && key !== "",
+    ...(isRecord(kept["ownTombstones"]) && {
+      ownTombstones: Object.fromEntries(
+        Object.entries(kept["ownTombstones"]).filter(
+          (entry): entry is [string, string] =>
+            entry[0] !== "" && typeof entry[1] === "string",
+        ),
       ),
     }),
     ...(isRecord(kept["trashing"]) && {
