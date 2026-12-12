@@ -1,4 +1,4 @@
-import type { Item, RunContext, State } from "@withmarfa/connector";
+import type { Item, RunContext } from "@withmarfa/connector";
 import type { Note } from "./library.js";
 import { noteType, titleOf, type View } from "./rows.js";
 import type { Settings } from "./settings.js";
@@ -17,28 +17,6 @@ export interface Locked {
   readonly waiting: ReadonlySet<string>;
   /** The notes whose rows stand for a locked note, kept with their files. */
   readonly standing: ReadonlySet<string>;
-  /** The notes that vanished as Notes locked them under a new identifier. */
-  readonly paired: ReadonlySet<string>;
-}
-
-const pairedKey = "locked_anew";
-
-/** The notes the last scheduled run found Notes locked under a new identifier. */
-export function pairedOf(state: State): ReadonlySet<string> {
-  const kept = state.get(pairedKey);
-  return new Set(
-    Array.isArray(kept)
-      ? kept.filter((one): one is string => typeof one === "string")
-      : [],
-  );
-}
-
-/** Keeps the notes a scheduled run paired, for the writes of the next run. */
-export function keepPaired(state: State, paired: ReadonlySet<string>): void {
-  const kept = pairedOf(state);
-  if (kept.size === paired.size && [...paired].every((id) => kept.has(id)))
-    return;
-  state.set(pairedKey, [...paired].sort());
 }
 
 const text = (row: Item, field: string): string | undefined => {
@@ -50,7 +28,7 @@ const placeOf = (title: string, folder: string): string =>
   JSON.stringify([title, folder]);
 
 /** Where a row's note sat in Notes, which a note locked anew keeps. */
-function placeOfRow(row: Item): string | undefined {
+export function placeOfRow(row: Item): string | undefined {
   const title = text(row, "title");
   const folder = text(row, "folder_id");
   return title === undefined || folder === undefined
@@ -58,7 +36,7 @@ function placeOfRow(row: Item): string | undefined {
     : placeOf(title, folder);
 }
 
-const placeOfNote = (note: Note): string =>
+export const placeOfNote = (note: Note): string =>
   placeOf(titleOf(note.title), note.folder);
 
 const noteIdOf = (row: Item): string | undefined => text(row, "note_id");
@@ -175,16 +153,14 @@ export async function lockedOf(
     );
   });
   const appeared = locked.filter((one) => !rows.has(one.id));
-  const paired = new Set<string>();
   for (const { row, note } of pairsOf(vanished, appeared)) {
     const id = noteIdOf(row);
     if (id === undefined) continue;
     if (purgeable(row)) purge.add(id);
     standing.add(id);
-    paired.add(id);
     waiting.add(note.id);
   }
-  return { purge: [...purge], waiting, standing, paired };
+  return { purge: [...purge], waiting, standing };
 }
 
 /**

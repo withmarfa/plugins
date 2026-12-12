@@ -35,7 +35,7 @@ import {
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
-import { pairedOf } from "./locked.js";
+import { placeOfNote, placeOfRow } from "./locked.js";
 import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
   inCollection,
@@ -271,7 +271,7 @@ async function carried(
     if (deleting) return undefined;
     return (await createNote(change, context, session, writing)).entry;
   }
-  if (await standsForLocked(item, link, context, session)) return undefined;
+  if (await standsForLocked(item, link, session)) return undefined;
   return deleting
     ? deleteNote(change, link, session, writing)
     : changeNote(change, link, context, session, writing);
@@ -280,19 +280,21 @@ async function carried(
 // A row of a note Notes locked, other than the locked note's own row, is
 // left to the person as it is: Notes takes nothing of it, and every change to
 // it settles in Marfa. Notes may lock a note under a new identifier, so a
-// note gone from Notes stands for the locked note the last scheduled run
-// paired it with.
+// note gone from Notes stands for a locked note in its place.
 async function standsForLocked(
   item: Item,
   link: string,
-  context: WriteContext,
   session: Session,
 ): Promise<boolean> {
   if (item.properties["locked"] === true) return false;
   await session.library();
   const note = session.note(link);
   if (note !== undefined) return note.locked;
-  return pairedOf(context.state).has(link);
+  const place = placeOfRow(item);
+  return (
+    place !== undefined &&
+    session.view().notes.some((one) => one.locked && placeOfNote(one) === place)
+  );
 }
 
 interface Making {
@@ -1127,7 +1129,7 @@ async function remade(
   if (link === undefined) return false;
   await session.library();
   if (session.note(link) !== undefined) return false;
-  if (await standsForLocked(item, link, context, session)) return false;
+  if (await standsForLocked(item, link, session)) return false;
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
   const wanted = [into, was]
