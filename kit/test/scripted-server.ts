@@ -1025,8 +1025,8 @@ export class ScriptedServer {
   }
 
   /** A cascading edge type bins every active target at every depth, marked with
-   *  the root; a comment on a `with-hosts` edge is binned with its last active
-   *  host. No other `with-hosts` type is modelled. */
+   *  the root; the part on a `with-hosts` edge is binned with its last host out
+   *  of the bin. */
   private cascadeFrom(id: string, root: string): void {
     const rule = (edge: EdgeRow): unknown =>
       this.edgeTypes.get(edge.edge_type)?.["cascade_on_delete"];
@@ -1037,11 +1037,7 @@ export class ScriptedServer {
         this.cascadeTrash(target.id, root);
         this.cascadeFrom(target.id, root);
       }
-      if (
-        edge.to_id === id &&
-        edge.edge_type === "comments-on" &&
-        rule(edge) === "with-hosts"
-      ) {
+      if (edge.to_id === id && rule(edge) === "with-hosts") {
         const part = this.byId(edge.from_id);
         if (part.state === "trashed") continue;
         const hosted = this.edges.filter(
@@ -1152,6 +1148,12 @@ export class ScriptedServer {
     }
     // A row's agreement goes with it, as the instance's foreign key takes it.
     for (const held of this.agreementsBySource.values()) held.delete(id);
+    const withHosts = (edge: EdgeRow): boolean =>
+      this.edgeTypes.get(edge.edge_type)?.["cascade_on_delete"] ===
+      "with-hosts";
+    const parts = this.edges
+      .filter((edge) => edge.to_id === id && withHosts(edge))
+      .map((edge) => edge.from_id);
     for (const edge of this.edges.filter(
       (candidate) => candidate.from_id === id || candidate.to_id === id,
     )) {
@@ -1161,6 +1163,16 @@ export class ScriptedServer {
       (edge) => edge.from_id !== id && edge.to_id !== id,
     );
     this.announce("item.purged", row);
+    // A part that went to the bin with its hosts goes with the last of them.
+    for (const part of new Set(parts)) {
+      const held = this.rows.find((candidate) => candidate.id === part);
+      if (
+        held?.state === "trashed" &&
+        held.trashed_by_cascade === true &&
+        !this.edges.some((edge) => edge.from_id === part && withHosts(edge))
+      )
+        this.purgeById(part);
+    }
   }
 
   /**

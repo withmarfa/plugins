@@ -585,7 +585,7 @@ describe("the pictures an entry points to", () => {
     });
   });
 
-  it("archives the pictures of an entry that is archived or trashed, and brings them back with the entry", async () => {
+  it("archives the pictures of an entry that is archived, leaves those of a trashed entry in the bin with it, and brings them back with the entry", async () => {
     pictures["/a.png"] = { body: png(1) };
     pictures["/b.png"] = { body: png(2) };
     documents["/one.json"] = [
@@ -595,16 +595,12 @@ describe("the pictures an entry points to", () => {
     expect((await once()).code).toBe(0);
     marfa.transition(entry("e1").id, "archived");
     marfa.trash(entry("e2").id);
-    const trashedFiles = filesOf("e2");
-    for (const file of trashedFiles) {
-      if (file.state !== "trashed") marfa.transition(file.id, "active");
-    }
 
     const archiving = await once();
     expect(archiving.code).toBe(0);
-    expect(archiving.output).toContain("2 archived with their entries");
+    expect(archiving.output).toContain("1 archived with their entries");
     expect(filesOf("e1").map((row) => row.state)).toEqual(["archived"]);
-    expect(filesOf("e2").map((row) => row.state)).not.toContain("active");
+    expect(filesOf("e2").map((row) => row.state)).toEqual(["trashed"]);
 
     marfa.transition(entry("e1").id, "active");
     asked = [];
