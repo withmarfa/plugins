@@ -83,6 +83,13 @@ export async function proveAppleNotes(
         if (!response.ok) throw new Error("the edge was not removed");
       }
     };
+    const gone = async (item: Item, what: string): Promise<void> => {
+      const { response } = await marfa.GET("/items/{id}", {
+        params: { path: { id: item.id }, query: { state: "any" } },
+      });
+      if (response.status !== 404)
+        throw new Error(`${what} answers ${String(response.status)}`);
+    };
     const bytesOf = async (item: Item): Promise<Buffer> => {
       const result = await marfa.GET("/blobs/{hash}", {
         params: { path: { hash: String(item.properties["blob_ref"]) } },
@@ -280,15 +287,20 @@ export async function proveAppleNotes(
     );
 
     await check(
-      "apple-notes: a note that Notes locks under a new identifier has its row purged, and the locked note comes in at the next run",
+      "apple-notes: a note that Notes locks under a new identifier has its row purged with its file, and the locked note comes in at the next run",
       async () => {
         const diary = bridge.note(recipes, "Diary", "Dear diary", {
           tags: ["private"],
         });
+        const page = bridge.attach(diary, "page.jpg", photo, "image/jpeg");
         await once();
         const before = must(
           (await notes()).get(`note:${diary.id}`),
           "the diary",
+        );
+        const file = must(
+          (await files()).get(`file:${page.id}`),
+          "the diary's file",
         );
         if (before.properties["body"] !== "Dear diary")
           throw new Error("the diary was not read");
@@ -300,11 +312,8 @@ export async function proveAppleNotes(
           throw new Error(
             `the old row is ${String(after.get(`note:${diary.id}`)?.state)}, the locked one ${String(after.get(`note:${locked.id}`)?.state)}`,
           );
-        const { response } = await marfa.GET("/items/{id}", {
-          params: { path: { id: before.id }, query: { state: "any" } },
-        });
-        if (response.status !== 404)
-          throw new Error(`the old row answers ${String(response.status)}`);
+        await gone(before, "the old row");
+        await gone(file, "the file's row");
         await once();
         const now = must(
           (await notes()).get(`note:${locked.id}`),
@@ -319,7 +328,50 @@ export async function proveAppleNotes(
           throw new Error(
             `the locked row is ${now.state}, marked ${JSON.stringify(now.read_only_reason)}`,
           );
-        return "the old row is purged, and the locked note is active and read only at the next run";
+        return "the old row and its file are purged, and the locked note is active and read only at the next run";
+      },
+    );
+
+    await check(
+      "apple-notes: a note that Notes locks in place has its row purged with its file, and comes back at the next run as a new row with its title only",
+      async () => {
+        const letters = bridge.note(recipes, "Letters", "Dear Ann", {
+          tags: ["private"],
+        });
+        const page = bridge.attach(letters, "letter.jpg", photo, "image/jpeg");
+        await once();
+        const before = must(
+          (await notes()).get(`note:${letters.id}`),
+          "the letters",
+        );
+        const file = must(
+          (await files()).get(`file:${page.id}`),
+          "the letter's file",
+        );
+        if (before.properties["body"] !== "Dear Ann")
+          throw new Error("the letters were not read");
+        bridge.edit(letters.id, { locked: true });
+        await once();
+        await gone(before, "the unlocked row");
+        await gone(file, "the file's row");
+        if ((await notes()).has(`note:${letters.id}`))
+          throw new Error("the locked note came in with its old row purging");
+        await once();
+        const now = must(
+          (await notes()).get(`note:${letters.id}`),
+          "the locked letters",
+        );
+        if (
+          now.id === before.id ||
+          now.state !== "active" ||
+          now.properties["locked"] !== true ||
+          now.properties["body"] !== undefined ||
+          now.read_only_reason !== "The note is locked in Notes."
+        )
+          throw new Error(
+            `the locked row is ${now.state}, holds ${JSON.stringify(now.properties["body"])}, marked ${JSON.stringify(now.read_only_reason)}`,
+          );
+        return "the row and its file are purged, and a new read-only row holds the title";
       },
     );
 
@@ -359,6 +411,53 @@ export async function proveAppleNotes(
         )
           throw new Error(`the run still raised ${JSON.stringify(after)}`);
         return `in the bin with ${JSON.stringify(refused)}, and gone once the owner purges it`;
+      },
+    );
+
+    await check(
+      "apple-notes: a row that the owner restores from the bin after its note was locked keeps its text, and nothing of it goes to Notes",
+      async () => {
+        const log = bridge.note(recipes, "Log", "Day one", {
+          tags: ["private"],
+        });
+        await once();
+        const row = must((await notes()).get(`note:${log.id}`), "the log");
+        await setTags(marfa, row.id, ["private", "kept"]);
+        await once();
+        bridge.deleteOnPhone(log.id);
+        const locked = bridge.note(recipes, "Log", "", { locked: true });
+        await once();
+        const binned = must(
+          (await notes()).get(`note:${log.id}`),
+          "the binned log",
+        );
+        if (binned.state !== "trashed")
+          throw new Error(`the row is ${binned.state}, not in the bin`);
+        const sent = bridge.writes().length;
+        await restore(marfa, row.id);
+        await once();
+        await once();
+        const after = must(
+          (await notes()).get(`note:${log.id}`),
+          "the restored log",
+        );
+        const problems = (await registration(own, key.id)).problems;
+        const raised = Object.keys(problems).filter((one) =>
+          one.endsWith(row.id),
+        );
+        if (
+          after.state !== "active" ||
+          after.properties["body"] !== binned.properties["body"] ||
+          !String(after.properties["body"]).startsWith("Day one") ||
+          bridge.writes().length !== sent ||
+          bridge.notes.has(log.id) ||
+          raised.length > 0 ||
+          !(await notes()).has(`note:${locked.id}`)
+        )
+          throw new Error(
+            `the row is ${after.state} with ${JSON.stringify(after.properties["body"])}, ${String(bridge.writes().length - sent)} writes, and the run raised ${JSON.stringify(raised)}`,
+          );
+        return "the restored row is active with its text, no write reached Notes, and the locked note has its own row";
       },
     );
 
