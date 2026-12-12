@@ -1157,6 +1157,22 @@ describe("a note put in the bin in Marfa", () => {
     expect(w.bridge.notes.size).toBe(1);
   });
 
+  it("comes back when restored, though a locked note with a row of its own shares its title and folder", async () => {
+    const locked = w.bridge.note(home, "Plan", "", { locked: true });
+    const { note, row } = await held("Keep me");
+    expect(noteRow(w, locked.id).properties).toMatchObject({ locked: true });
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.bridge.notes.has(note.id)).toBe(false);
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+    expect(writes(/\/restore$/)).toHaveLength(1);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Keep me");
+    expect(w.marfa.byId(row.id).state).toBe("active");
+    expect(noteRow(w, locked.id).properties).toMatchObject({ locked: true });
+  });
+
   it("is never made again when Notes no longer holds it", async () => {
     const { note, row } = await held("Gone soon");
     w.marfa.trash(row.id);

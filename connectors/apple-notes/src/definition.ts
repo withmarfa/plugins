@@ -10,7 +10,7 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
-import { lockedOf, lockedWaiting, type Locked } from "./locked.js";
+import { keepPaired, lockedOf, lockedWaiting, type Locked } from "./locked.js";
 import { newMemory, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
@@ -236,7 +236,9 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
                 purge: [],
                 waiting: await lockedWaiting(context, source, notes),
                 standing: new Set<string>(),
+                paired: new Set<string>(),
               };
+        if (hints === undefined) keepPaired(context.state, locked.paired);
         await context.upsert(
           folderType.id,
           view.folders
