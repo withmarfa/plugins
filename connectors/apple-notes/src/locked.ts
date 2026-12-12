@@ -106,8 +106,10 @@ export interface LockedAway {
  * A locked note under a new identifier is paired only while it has no row, so
  * it waits until a run has saved the pair in the state. A locked note that
  * kept its identifier waits until its row is purged, then comes in as a new
- * row. Every run names a row again until Marfa no longer holds it, since the
- * kit keeps no purge it held back, refused or had no room for.
+ * row.
+ *
+ * Every run names a row again until Marfa no longer holds it, since the kit
+ * keeps no purge it held back, refused or had no room for.
  */
 export async function lockedAway(
   context: Pick<RunContext<Settings>, "known" | "restored" | "state">,
