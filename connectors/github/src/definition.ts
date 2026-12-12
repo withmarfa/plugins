@@ -159,7 +159,6 @@ export const inboundDeclaration: InboundDeclaration<
     release: ["release"],
   },
   whenAnyKind: ["installation", "installation_repositories", "repository"],
-  // Sent to an App with this connector's permissions, or to one an owner gave more, and read by no kind.
   unread: [
     "code_scanning_alert",
     "commit_comment",
