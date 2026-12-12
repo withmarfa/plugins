@@ -11,7 +11,7 @@ import {
   tagsOf,
   targets,
 } from "./helpers.js";
-import { lockedKey } from "../src/locked.js";
+import { keptKey, lockedKey } from "../src/locked.js";
 import { fileType, folderType, noteType, world, type World } from "./world.js";
 
 let w: World;
@@ -121,8 +121,36 @@ describe("a note whose text is empty or whose first line is blank", () => {
   });
 });
 
+const lockedState = (key: string): unknown =>
+  (
+    w.marfa.states.get("apple-notes")?.["state"] as
+      Record<string, unknown> | undefined
+  )?.[key];
+
+const lockedAwayNow = (): unknown => lockedState(lockedKey);
+const keptNow = (): unknown => lockedState(keptKey);
+
+const gone = (id: string): boolean =>
+  !w.marfa.rows.some((one) => one.source_id === `note:${id}`);
+
+const holding = (text: string): boolean =>
+  w.marfa.rows.some((one) => JSON.stringify(one.properties).includes(text));
+
 describe("a locked note", () => {
-  it("comes in by title and dates only, and a note locked later loses what Marfa held of it", async () => {
+  it("comes in by title and dates only", async () => {
+    const folder = w.bridge.folder("Private");
+    const note = w.bridge.note(folder, "Diary", "Dear diary", {
+      locked: true,
+    });
+    await ok(w);
+    const row = noteRow(w, note.id);
+    expect(row.properties).toMatchObject({ title: "Diary", locked: true });
+    expect(row.properties["body"]).toBeUndefined();
+    expect(row.read_only_reason).toBe("The note is locked in Notes.");
+    expect(lockedAwayNow()).toBeUndefined();
+  });
+
+  it("has its row purged with its files once locked, and comes back as a new row with its title only", async () => {
     const folder = w.bridge.folder("Private");
     const other0 = w.bridge.note(folder, "Elsewhere", "Linked");
     const note = w.bridge.note(folder, "Diary", "Dear diary", {
@@ -137,24 +165,147 @@ describe("a locked note", () => {
     );
     // Another file stays, since a batch that takes every file is held.
     const other = w.bridge.note(folder, "Shopping", "Milk");
-    w.bridge.attach(other, "list.txt", Buffer.from("milk"), "text/plain");
+    const list = w.bridge.attach(
+      other,
+      "list.txt",
+      Buffer.from("milk"),
+      "text/plain",
+    );
     await ok(w);
-    expect(noteRow(w, note.id).properties["body"]).toBe("Dear diary");
-    expect(targets(w, noteRow(w, note.id).id, "references")).toEqual([
+    const old = noteRow(w, note.id);
+    expect(old.properties["body"]).toBe("Dear diary");
+    expect(targets(w, old.id, "references")).toEqual([
       noteRow(w, other0.id).id,
     ]);
-
-    expect(noteRow(w, note.id).read_only_reason ?? null).toBeNull();
+    expect(old.read_only_reason ?? null).toBeNull();
+    const file = fileRow(w, scan.id).id;
 
     w.bridge.edit(note.id, { locked: true });
+    // The purge comes after the lock, so only the kit's own purge lets the
+    // locked note in before it changes again.
+    w.marfa.advance(86_400_000);
+    await ok(w);
+    expect(gone(note.id)).toBe(true);
+    expect(w.marfa.rows.some((one) => one.id === file)).toBe(false);
+    expect(fileRow(w, list.id).state).toBe("active");
+    expect(holding("Dear diary")).toBe(false);
+    expect(w.harness.lastRun().summary).toContain("purged 1");
+    expect(lockedAwayNow()).toEqual([note.id]);
+
     await ok(w);
     const row = noteRow(w, note.id);
+    expect(row.id).not.toBe(old.id);
     expect(row.properties).toMatchObject({ title: "Diary", locked: true });
-    expect(row.read_only_reason).toBe("The note is locked in Notes.");
     expect(row.properties["body"]).toBeUndefined();
+    expect(row.read_only_reason).toBe("The note is locked in Notes.");
     expect(tagsOf(w, row.id)).toEqual([]);
     expect(targets(w, row.id, "references")).toEqual([]);
-    expect(fileRow(w, scan.id).state).toBe("archived");
+    expect(lockedAwayNow()).toBeUndefined();
+    await ok(w);
+    expect(noteRow(w, note.id).id).toBe(row.id);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("has the row of a note with files and no text purged once locked", async () => {
+    const folder = w.bridge.folder("Private");
+    const photo = w.bridge.note(folder, "Photo", "");
+    const image = w.bridge.attach(
+      photo,
+      "photo.jpg",
+      Buffer.from("jpg"),
+      "image/jpeg",
+    );
+    for (const at of ["a", "b", "c"]) {
+      const spare = w.bridge.note(folder, `Spare ${at}`, "Text");
+      w.bridge.attach(spare, `${at}.txt`, Buffer.from(at), "text/plain");
+    }
+    await ok(w);
+    const file = fileRow(w, image.id).id;
+    w.bridge.edit(photo.id, { locked: true });
+    await ok(w);
+    expect(gone(photo.id)).toBe(true);
+    expect(w.marfa.rows.some((one) => one.id === file)).toBe(false);
+    await ok(w);
+    expect(noteRow(w, photo.id).properties).toMatchObject({
+      title: "Photo",
+      locked: true,
+    });
+  });
+
+  it("keeps the locked note out while its row waits in the bin, and after the owner purges it until it changes in Notes", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    w.marfa.edit(old.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+    w.bridge.edit(diary.id, { locked: true });
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+    expect(
+      w.marfa.rows.filter((one) => one.source_id === `note:${diary.id}`),
+    ).toHaveLength(1);
+
+    // The owner's purge comes after the lock in Notes.
+    w.marfa.advance(86_400_000);
+    w.marfa.purgeById(old.id);
+    await ok(w);
+    expect(gone(diary.id)).toBe(true);
+    expect(lockedAwayNow()).toBeUndefined();
+    expect(w.harness.lastRun().summary).toContain(
+      "1 entry names a row purged in Marfa",
+    );
+
+    w.harness.clock.advance(2 * 86_400_000);
+    w.bridge.edit(diary.id, { title: "Diary, locked" });
+    await ok(w);
+    expect(noteRow(w, diary.id).properties).toMatchObject({
+      title: "Diary, locked",
+      locked: true,
+    });
+  });
+
+  it("keeps a row a person restored from the purge, with their text, and carries nothing of it to Notes", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    // A version a person wrote keeps the purge from Marfa.
+    w.marfa.edit(old.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+    expect(w.bridge.notes.get(diary.id)?.body).toBe("Dear diary\n\nMore");
+    w.bridge.edit(diary.id, { locked: true });
+    await ok(w);
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+    expect(problems(w)[`purge-refused:${old.id}`]).toBeDefined();
+    expect(lockedAwayNow()).toEqual([diary.id]);
+
+    w.marfa.restore(old.id);
+    const sent = w.bridge.writes().length;
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.writes().slice(sent)).toEqual([]);
+    const row = w.marfa.byId(old.id);
+    expect(row.state).toBe("active");
+    expect(row.properties["body"]).toBe("Dear diary\n\nMore");
+    expect(lockedAwayNow()).toBeUndefined();
+    expect(keptNow()).toEqual([diary.id]);
+    expect(
+      w.marfa.rows.filter((one) => one.source_id === `note:${diary.id}`),
+    ).toHaveLength(1);
+    expect(w.bridge.notes.get(diary.id)?.body).toBe("Dear diary\n\nMore");
+    expect(problems(w)).toEqual({});
+
+    // Once Notes holds it unlocked again, the row syncs as before.
+    w.bridge.edit(diary.id, { locked: false, body: "Dear diary, again" });
+    await ok(w);
+    expect(keptNow()).toBeUndefined();
+    expect(w.marfa.byId(old.id).properties["body"]).toBe("Dear diary, again");
   });
 });
 
@@ -165,15 +316,6 @@ describe("a note that Notes locks under a new identifier", () => {
     folder: ReturnType<World["bridge"]["folder"]>,
     title: string,
   ) => w.bridge.note(folder, title, "", { locked: true });
-
-  const lockedAwayNow = (): unknown =>
-    (
-      w.marfa.states.get("apple-notes")?.["state"] as
-        Record<string, unknown> | undefined
-    )?.[lockedKey];
-
-  const gone = (id: string): boolean =>
-    !w.marfa.rows.some((one) => one.source_id === `note:${id}`);
 
   it("purges the row Marfa held of the note that vanished, and brings in the locked note at the next run", async () => {
     const folder = w.bridge.folder("Private");
@@ -195,6 +337,7 @@ describe("a note that Notes locks under a new identifier", () => {
     await ok(w);
     const old = noteRow(w, diary.id);
     expect(old.properties["body"]).toBe("Dear diary");
+    const file = fileRow(w, scan.id).id;
 
     w.bridge.deleteOnPhone(diary.id);
     const locked = lockedAnew(folder, "Diary");
@@ -206,7 +349,8 @@ describe("a note that Notes locks under a new identifier", () => {
     ).toBe(true);
     expect(w.marfa.edges.some((one) => one.from_id === old.id)).toBe(false);
     expect(w.harness.lastRun().summary).toContain("purged 1");
-    expect(fileRow(w, scan.id).state).toBe("archived");
+    expect(w.marfa.rows.some((one) => one.id === file)).toBe(false);
+    expect(holding("Dear diary")).toBe(false);
     // Kept out until the state holds which row it stands for, so a run that
     // fails before the state is saved can still pair the two.
     expect(gone(locked.id)).toBe(true);
@@ -359,6 +503,82 @@ describe("a note that Notes locks under a new identifier", () => {
     await ok(w, { apple_notes_read_only: true });
     expect(problems(w)[`purge-refused:${old.id}`]).toBeUndefined();
     expect(lockedAwayNow()).toBeUndefined();
+  });
+
+  it("purges the row of a note with files and no text", async () => {
+    const folder = w.bridge.folder("Private");
+    const photo = w.bridge.note(folder, "Photo", "");
+    const image = w.bridge.attach(
+      photo,
+      "photo.jpg",
+      Buffer.from("jpg"),
+      "image/jpeg",
+    );
+    for (const at of ["a", "b", "c"]) {
+      const spare = w.bridge.note(folder, `Spare ${at}`, "Text");
+      w.bridge.attach(spare, `${at}.txt`, Buffer.from(at), "text/plain");
+    }
+    await ok(w);
+    const file = fileRow(w, image.id).id;
+    w.bridge.deleteOnPhone(photo.id);
+    lockedAnew(folder, "Photo");
+    await ok(w);
+    expect(gone(photo.id)).toBe(true);
+    expect(w.marfa.rows.some((one) => one.id === file)).toBe(false);
+  });
+
+  it("keeps a row a person restored from the purge, with their text, restores nothing in Notes, and brings in the locked note", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    w.marfa.edit(old.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = lockedAnew(folder, "Diary");
+    await ok(w);
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+
+    w.marfa.restore(old.id);
+    const sent = w.bridge.writes().length;
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.writes().slice(sent)).toEqual([]);
+    const row = w.marfa.byId(old.id);
+    expect(row.state).toBe("active");
+    expect(row.properties["body"]).toBe("Dear diary\n\nMore");
+    expect(lockedAwayNow()).toBeUndefined();
+    expect(keptNow()).toEqual([diary.id]);
+    expect(noteRow(w, locked.id).properties).toMatchObject({
+      title: "Diary",
+      locked: true,
+    });
+    expect(problems(w)).toEqual({});
+  });
+
+  it("says a change it could not carry waits in the bin with its row", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const old = noteRow(w, diary.id);
+    w.marfa.edit(old.id, { body: "Dear diary, more" });
+    w.bridge.deleteOnPhone(diary.id);
+    lockedAnew(folder, "Diary");
+    await ok(w);
+    expect(w.marfa.byId(old.id).state).toBe("trashed");
+    const said = Object.entries(problems(w))
+      .filter(([key]) => key.startsWith("unreachable:"))
+      .map(([, message]) => message);
+    expect(said).toEqual([
+      expect.stringContaining(
+        "waits there for the owner to purge or restore it",
+      ),
+    ]);
+    expect(said.join()).not.toContain("archives");
   });
 
   it("archives as usual, keeping the text, when two new locked notes share the title", async () => {

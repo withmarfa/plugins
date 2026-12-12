@@ -220,8 +220,17 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         // Read before the notes are written, so a note new to Marfa is told from one it held.
         const locked =
           hints === undefined
-            ? await lockedAway(context, view, await held(noteType.id))
-            : { withdrawn: [], waiting: new Set<string>() };
+            ? await lockedAway(
+                context,
+                view,
+                await held(noteType.id),
+                await held(fileType.id),
+              )
+            : {
+                withdrawn: [],
+                kept: new Set<string>(),
+                waiting: new Set<string>(),
+              };
         await context.upsert(
           folderType.id,
           view.folders
@@ -278,17 +287,26 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "note_id",
             (row) => {
               const id = String(row.properties["note_id"]);
-              return notesHere.has(id) || withdrawn.has(id);
+              return (
+                notesHere.has(id) || withdrawn.has(id) || locked.kept.has(id)
+              );
             },
           );
+          // The files of a purged note go with it.
           await archiveGone(
             await held(fileType.id),
             context,
             fileType.id,
             "attachment_id",
-            (row) =>
-              files.has(String(row.properties["attachment_id"])) ||
-              attachmentsUnreadable.has(String(row.properties["note_id"])),
+            (row) => {
+              const note = String(row.properties["note_id"]);
+              return (
+                files.has(String(row.properties["attachment_id"])) ||
+                attachmentsUnreadable.has(note) ||
+                withdrawn.has(note) ||
+                locked.kept.has(note)
+              );
+            },
           );
           memory.revision = library.revision;
         }

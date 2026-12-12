@@ -3,13 +3,16 @@ import type { Note } from "./library.js";
 import { noteType, titleOf, type View } from "./rows.js";
 import type { Settings } from "./settings.js";
 
-// Locking a note in Notes may give it a new identifier. The unlocked note then
-// vanishes from the library and a locked one with the same title appears in
-// the same folder. A locked note leaves no unlocked text in Marfa, so the row
-// that vanished is purged.
+// A locked note leaves no unlocked text in Marfa: the row that held its text
+// and files is purged, and the locked note comes in as a new row with its
+// title only. Locking keeps the note's identifier, or gives it a new one: the
+// unlocked note then vanishes from the library and a locked one with the same
+// title appears in the same folder.
 
 /** The state key holding the notes whose rows are being purged. */
 export const lockedKey = "locked_away";
+/** The state key holding the notes whose rows a person restored from that purge. */
+export const keptKey = "locked_kept";
 
 const placeOf = (title: string, folder: string): string =>
   JSON.stringify([title, folder]);
@@ -36,6 +39,7 @@ interface Pair {
 function lockedFrom(
   vanished: readonly Item[],
   appeared: readonly Note[],
+  holds: (row: Item) => boolean,
 ): Pair[] {
   const lockedAt = new Map<string, Note[]>();
   for (const note of appeared) {
@@ -55,13 +59,11 @@ function lockedFrom(
   const pairs: Pair[] = [];
   for (const row of vanished) {
     const place = places.get(row);
-    const body = row.properties["body"];
     const notes = place === undefined ? undefined : lockedAt.get(place);
     if (
       place !== undefined &&
       vanishedAt.get(place) === 1 &&
-      body !== undefined &&
-      body !== null &&
+      holds(row) &&
       notes?.length === 1 &&
       notes[0] !== undefined
     )
@@ -77,50 +79,96 @@ const idsIn = (value: unknown): string[] =>
 
 const noteIdOf = (row: Item): string => String(row.properties["note_id"]);
 
+/** The notes whose rows are being purged, and those a person restored. */
+export function lockedNotes(state: { get(key: string): unknown }): {
+  readonly away: ReadonlySet<string>;
+  readonly kept: ReadonlySet<string>;
+} {
+  return {
+    away: new Set(idsIn(state.get(lockedKey))),
+    kept: new Set(idsIn(state.get(keptKey))),
+  };
+}
+
 export interface LockedAway {
   /** The notes whose rows Marfa still holds, to be purged. */
   readonly withdrawn: readonly string[];
-  /** New locked notes kept out of Marfa until the state names their pair. */
+  /** The notes whose rows a person restored from the purge, left alone. */
+  readonly kept: ReadonlySet<string>;
+  /** Locked notes kept out of Marfa while the row for them is purged or kept. */
   readonly waiting: ReadonlySet<string>;
 }
 
 /**
- * The notes Notes locked under a new identifier, whose rows Marfa purges.
+ * The notes Notes locked whose rows still hold text or files, which Marfa
+ * purges, and the notes whose rows a person restored from that purge.
  *
- * A pair is found only while the locked note has no row, so the locked note
- * waits until a run has saved the pair in the state. Every run after names the
- * row again until Marfa no longer holds it, since the kit keeps no purge it
- * held back, refused or had no room for.
+ * A locked note under a new identifier is paired only while it has no row, so
+ * it waits until a run has saved the pair in the state. A locked note that
+ * kept its identifier waits until its row is purged, then comes in as a new
+ * row. Every run names a row again until Marfa no longer holds it, since the
+ * kit keeps no purge it held back, refused or had no room for.
  */
 export async function lockedAway(
-  context: Pick<RunContext<Settings>, "known" | "state">,
+  context: Pick<RunContext<Settings>, "known" | "restored" | "state">,
   view: View,
   heldNotes: readonly Item[],
+  heldFiles: readonly Item[],
 ): Promise<LockedAway> {
-  const saved = new Set(idsIn(context.state.get(lockedKey)));
-  const named = new Set([...saved].filter((id) => !view.noteIds.has(id)));
-  const pairs = await pairsOf(context, view, heldNotes);
-  for (const { row } of pairs) named.add(noteIdOf(row));
+  const { away: saved, kept: keptBefore } = lockedNotes(context.state);
+  const locked = new Set(
+    view.notes.filter((one) => one.locked).map((one) => one.id),
+  );
+  // Notes holds the note unlocked again, so its row stays as it is.
+  const open = (id: string): boolean => view.noteIds.has(id) && !locked.has(id);
+  const withFiles = new Set(heldFiles.map(noteIdOf));
+  const holds = (row: Item): boolean => {
+    const body = row.properties["body"];
+    return (
+      (typeof body === "string" && body !== "") || withFiles.has(noteIdOf(row))
+    );
+  };
+  const pairs = await pairsOf(context, view, heldNotes, holds);
+  const named = new Set(
+    [
+      ...saved,
+      ...heldNotes
+        .filter((row) => locked.has(noteIdOf(row)) && holds(row))
+        .map(noteIdOf),
+      ...pairs.map(({ row }) => noteIdOf(row)),
+    ].filter((id) => !open(id)),
+  );
+  const keeping = [...keptBefore].filter((id) => !open(id));
+  const asked = [...new Set([...named, ...keeping])];
   const known =
-    named.size === 0
+    asked.length === 0
       ? new Set<string>()
-      : await context.known(noteType.id, [...named]);
-  const withdrawn = [...named].filter((id) => known.has(id));
+      : await context.known(noteType.id, asked);
+  const back = [...named].filter((id) => saved.has(id) && known.has(id));
+  const restored =
+    back.length === 0
+      ? new Set<string>()
+      : await context.restored(noteType.id, back);
+  const kept = new Set([...keeping, ...restored].filter((id) => known.has(id)));
+  const withdrawn = [...named].filter((id) => known.has(id) && !kept.has(id));
   context.state.set(lockedKey, withdrawn.length > 0 ? withdrawn : undefined);
-  const waiting = new Set(
-    pairs
+  context.state.set(keptKey, kept.size > 0 ? [...kept] : undefined);
+  const waiting = new Set([
+    ...pairs
       .filter(
         ({ row }) => known.has(noteIdOf(row)) && !saved.has(noteIdOf(row)),
       )
       .map(({ note }) => note.id),
-  );
-  return { withdrawn, waiting };
+    ...[...withdrawn, ...kept].filter((id) => locked.has(id)),
+  ]);
+  return { withdrawn, kept, waiting };
 }
 
 async function pairsOf(
   context: Pick<RunContext<Settings>, "known">,
   view: View,
   heldNotes: readonly Item[],
+  holds: (row: Item) => boolean,
 ): Promise<Pair[]> {
   const heldIds = new Set<string>();
   const vanished: Item[] = [];
@@ -140,5 +188,6 @@ async function pairsOf(
   return lockedFrom(
     vanished,
     fresh.filter((one) => !known.has(one.id)),
+    holds,
   );
 }
