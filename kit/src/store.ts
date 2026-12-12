@@ -30,6 +30,10 @@ export const purgeBytes = 128 * 1024;
 export const purgesPerRun = 1_000;
 export const withdrawnBytes = 96 * 1024;
 
+// The tombstones the kit's own purges left, the oldest given up first, so an
+// entry under one of their keys blocks again as after a person's purge.
+export const ownTombstoneBytes = 16 * 1024;
+
 // A purge carries the row's own fields and its link, never the rest of its
 // properties, edges or extensions, unless a row policy needs its properties to
 // decide ownership when the purge is retried. Without a link it carries none,
@@ -92,6 +96,8 @@ export interface Kept extends KeptHolds {
   // rows whose trash got no answer, each with its `updated_at` before it.
   withdrawn?: string[];
   trashing?: Record<string, string>;
+  // As `OwnTombstones` keeps them: the type, then the tombstone's key.
+  ownTombstones?: string[];
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -123,6 +129,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&
       Object.keys(kept.trashing).length > 0 && { trashing: kept.trashing }),
+    ...(kept.ownTombstones?.length && { ownTombstones: kept.ownTombstones }),
   };
 }
 
@@ -258,6 +265,11 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Array.isArray(kept["withdrawn"]) && {
       withdrawn: kept["withdrawn"].filter(
         (id): id is string => typeof id === "string" && id !== "",
+      ),
+    }),
+    ...(Array.isArray(kept["ownTombstones"]) && {
+      ownTombstones: kept["ownTombstones"].filter(
+        (key): key is string => typeof key === "string" && key !== "",
       ),
     }),
     ...(isRecord(kept["trashing"]) && {

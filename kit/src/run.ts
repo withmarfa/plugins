@@ -113,6 +113,7 @@ import {
   purgeOf,
   purgeRefusalLimit,
   purgesPerRun,
+  ownTombstoneBytes,
   withdrawnBytes,
   stateBytes,
   type Purge,
@@ -1974,9 +1975,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   ].slice(0, 8);
   const withdrawnIds = new Set(stored.withdrawn ?? []);
   const trashing = new Map(Object.entries(stored.trashing ?? {}));
-  const keptWithdrawn = (): Pick<Kept, "withdrawn" | "trashing"> => ({
+  const ownTombstones = new Set(stored.ownTombstones ?? []);
+  const keptWithdrawn = (): Pick<
+    Kept,
+    "withdrawn" | "trashing" | "ownTombstones"
+  > => ({
     ...(withdrawnIds.size > 0 && { withdrawn: [...withdrawnIds] }),
     ...(trashing.size > 0 && { trashing: Object.fromEntries(trashing) }),
+    ...(ownTombstones.size > 0 && { ownTombstones: [...ownTombstones] }),
   });
   let purgesLeft = purgesPerRun;
   let purgesWaiting = 0;
@@ -2401,6 +2407,25 @@ export async function runOnce<E extends SettingsDeclaration>(
         trashing.delete(id);
       },
     },
+    ownTombstones: {
+      has: (type: string, key: string) => ownTombstones.has(`${type}\n${key}`),
+      left: (type: string, keys: readonly string[]) => {
+        for (const key of keys) {
+          const named = `${type}\n${key}`;
+          ownTombstones.delete(named);
+          ownTombstones.add(named);
+        }
+        let bytes = Buffer.byteLength(JSON.stringify([...ownTombstones]));
+        for (const named of ownTombstones) {
+          if (bytes <= ownTombstoneBytes) break;
+          ownTombstones.delete(named);
+          bytes -= Buffer.byteLength(JSON.stringify(named)) + 1;
+        }
+      },
+      cleared: (type: string, keys: readonly string[]) => {
+        for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
+      },
+    },
   };
   const lanes = new Map(
     [...specs.values()].map((spec) => [
@@ -2736,6 +2761,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         linked: (...args) => serial(scope, () => linked(...args)),
         linkedEach: (...args) => serial(scope, () => linkedEach(...args)),
         known: (type, keys) => serial(scope, () => known(type, keys)),
+        restored: (type, keys) => serial(scope, () => restored(type, keys)),
         held: (type, options) => serial(scope, () => heldRows(type, options)),
         inspect: (type, by) => serial(scope, () => inspect(type, by)),
         written,
@@ -2756,6 +2782,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     linked: (...args) => unscoped(() => linked(...args)),
     linkedEach: (...args) => unscoped(() => linkedEach(...args)),
     known: (type, keys) => unscoped(() => known(type, keys)),
+    restored: (type, keys) => unscoped(() => restored(type, keys)),
     held: (type, options) => unscoped(() => heldRows(type, options)),
     inspect: (type, by) => unscoped(() => inspect(type, by)),
     written,
@@ -2851,6 +2878,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     return new Set(
       [...found].filter(([, row]) => told.has(row.id)).map(([key]) => key),
     );
+  };
+  const restored: RunContext<E>["restored"] = async (type, keys) => {
+    const { rows, spec } = lane(type);
+    if (spec.off !== undefined) return new Set<string>();
+    return rows.restored(keys);
   };
   const linkedEach: RunContext<E>["linkedEach"] = async (
     type,

@@ -150,6 +150,7 @@ async function recentEntries<E extends SettingsDeclaration>(
         new Map<string, Item[]>(targets.ids.map((id) => [id, []])),
       ),
     known: () => Promise.resolve(new Set<string>()),
+    restored: () => Promise.resolve(new Set<string>()),
     held: () => Promise.resolve([]),
     inspect: () => Promise.resolve({ items: [], tombstones: [] }),
     written: (type: string): readonly string[] =>

@@ -326,6 +326,14 @@ export interface RunContext<E extends SettingsDeclaration> {
     keys: readonly string[],
   ) => Promise<ReadonlySet<string>>;
   /**
+   * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
+   * `purge` put in the bin and someone else has since taken out of it.
+   */
+  readonly restored: (
+    type: string,
+    keys: readonly string[],
+  ) => Promise<ReadonlySet<string>>;
+  /**
    * The type's active rows that carry a link value (or, with no link, were
    * written under the connector's source), whether or not the vendor was told.
    * Connections a run names show from the next run.
