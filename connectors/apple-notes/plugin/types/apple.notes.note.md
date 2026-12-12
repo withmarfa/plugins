@@ -8,4 +8,4 @@
 
 **Edges:** `in-collection` runs to its one folder, and `references` to each note it links to. Its files are `attached-to` it.
 
-**Gone:** a note deleted in Notes is archived, and one locked under a new identifier is purged. The bin moves a note to Recently Deleted; a restore brings it back.
+**Gone:** a deleted note is archived; a locked one is purged with its files and returns as a new row. A trash goes to Recently Deleted; a restore brings it back.
