@@ -108,12 +108,10 @@ function pairsOf(
  * What a run does about locked notes, from the library and every row Marfa
  * holds of notes and files.
  *
- * A row this connector wrote, out of the bin, that holds text or files of a
- * note now locked is purged; the kit leaves one whose state a person or
- * another app last moved. Every other row of a locked note, such as one in
- * the bin, one a person restored or one another source wrote, stands for it
- * as it is. The locked note's own row comes in only while no row stands for
- * it.
+ * A row this connector wrote, out of the bin, holding text or files of a note
+ * now locked is purged, unless a person or another app last moved its state.
+ * Every other row of a locked note stands for it as it is, and the locked
+ * note's own row comes in only while no row stands for it.
  *
  * `notes` are the note rows in every state, `files` the file rows, and `made`
  * the notes an unfinished create from Marfa may have made.
