@@ -2370,6 +2370,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       },
       admit: async (rows: readonly Item[]) => {
         let bytes = heldBytes();
+        let notedBytes =
+          Buffer.byteLength(JSON.stringify(Object.fromEntries(ownTombstones))) -
+          2;
         const admitted: Item[] = [];
         let changed = false;
         let full = false;
@@ -2386,7 +2389,14 @@ export async function runOnce<E extends SettingsDeclaration>(
                   ? `${JSON.stringify(row.id)},`
                   : `${JSON.stringify(row.id)}:${JSON.stringify(row.updated_at)},`,
               );
-          if (bytes + cost > withdrawnBytes) bytes = roomFor(bytes, cost);
+          if (
+            bytes + cost > withdrawnBytes &&
+            bytes - notedBytes + cost <= withdrawnBytes
+          ) {
+            const left = roomFor(bytes, cost);
+            notedBytes -= bytes - left;
+            bytes = left;
+          }
           if (bytes + cost > withdrawnBytes) {
             full = true;
             continue;

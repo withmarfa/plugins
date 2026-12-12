@@ -581,6 +581,31 @@ describe("a two-way kind's own purge", () => {
     expect(harness.server.rows).toEqual([]);
   });
 
+  it("keeps every key it noted while the rows being purged alone fill the state", async () => {
+    const held = vendor([entry("a")]);
+    expect(await harness.twoWay(held)).toBe(0);
+    const { id } = harness.server.row("a");
+    const kept = harness.server.states.get("test");
+    const noted = Object.fromEntries(
+      Array.from({ length: 10 }, (_, at) => [
+        `${testType.id}\nkey:old${String(at)}`,
+        "2026-01-01T00:00:00.000Z",
+      ]),
+    );
+    if (kept !== undefined) {
+      kept["withdrawn"] = Array.from(
+        { length: Math.ceil(withdrawnBytes / 39) },
+        (_, at) => `0190a000-0000-7000-9000-${String(at).padStart(12, "0")}`,
+      );
+      kept["ownTombstones"] = noted;
+    }
+    held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.byId(id).state).toBe("active");
+    expect(harness.problems()["purges-waiting"]).toContain("no room");
+    expect(harness.kept()["ownTombstones"]).toEqual(noted);
+  });
+
   describe("after a stop between the trash and the purge", () => {
     async function stopped(held: ReturnType<typeof vendor>): Promise<string> {
       expect(await harness.twoWay(held)).toBe(0);
