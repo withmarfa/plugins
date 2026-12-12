@@ -277,6 +277,42 @@ describe("a locked note", () => {
     expect(problems(w)).toEqual({});
   });
 
+  it("brings back every file of a note with many files once Notes unlocks it", async () => {
+    const folder = w.bridge.folder("Private");
+    const note = w.bridge.note(folder, "Scans", "Receipts");
+    const scans = Array.from({ length: 150 }, (_, at) =>
+      w.bridge.attach(
+        note,
+        `scan ${String(at)}.pdf`,
+        Buffer.from(`pdf ${String(at)}`),
+        "application/pdf",
+      ),
+    );
+    const other = w.bridge.note(folder, "Shopping", "Milk");
+    w.bridge.attach(other, "list.txt", Buffer.from("milk"), "text/plain");
+    await ok(w);
+    const files = scans.map((scan) => fileRow(w, scan.id).id);
+    w.bridge.edit(note.id, { locked: true });
+    w.marfa.advance(86_400_000);
+    await ok(w);
+    expect(w.marfa.rows.some((one) => files.includes(one.id))).toBe(false);
+    await ok(w);
+    const locked = noteRow(w, note.id);
+    expect(locked.properties).toMatchObject({ locked: true });
+
+    w.bridge.edit(note.id, { locked: false });
+    await ok(w);
+    const row = noteRow(w, note.id);
+    expect(row.properties).toMatchObject({ body: "Receipts", locked: false });
+    for (const scan of scans) {
+      const back = fileRow(w, scan.id);
+      expect(back.state).toBe("active");
+      expect(targets(w, back.id, "attached-to")).toEqual([row.id]);
+    }
+    expect(w.harness.lastRun().summary).not.toContain("purged in Marfa");
+    expect(problems(w)).toEqual({});
+  });
+
   it("puts a row a person changed in the bin, says so once, keeps the locked note out, and after the owner purges it until it changes in Notes", async () => {
     const folder = w.bridge.folder("Private");
     const diary = w.bridge.note(folder, "Diary", "Dear diary");

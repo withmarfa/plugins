@@ -107,6 +107,8 @@ While one of these rows stands for the locked note, the locked note stays out of
 
 When Notes unlocks a note whose row was purged, the note's row takes its text again and its files come back as new rows.
 
+Marfa remembers the notes and files it purged, about the last 1,000, so that each comes back without waiting for a change in Notes. Past that, it forgets the oldest first, and a file before its note. A note it forgot comes in once it changes in Notes, as a note you purged does. A file it forgot stays out of Marfa, since Notes gives a file no date of change, and the run's summary counts it among the entries that name rows purged in Marfa.
+
 ## What happens when something is missing
 
 - **A note, folder or file gone from Notes** is archived, with its files, and comes back active when Notes serves it again. Deleting a note in Notes moves it to Recently Deleted, which the bridge doesn't serve, so it is archived too.
