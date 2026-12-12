@@ -286,7 +286,10 @@ describe("an entry under a key the kit purged", () => {
     const files = (host: string) =>
       Array.from({ length: count }, (_, at) => ({
         source_id: `f:${fileId(host, at)}`,
-        properties: { asset_id: fileId(host, at), title: `${host}${at}.txt` },
+        properties: {
+          asset_id: fileId(host, at),
+          title: `${host}${String(at)}.txt`,
+        },
         file: {
           key: fileId(host, at),
           load: () =>
