@@ -440,7 +440,8 @@ export interface Withdrawn {
 
 // The tombstones the kit's own purge left, by key (`link:` or `key:` and the
 // value) and `purged_at`: an entry under one is new, not a row a person
-// purged. A later purge under the key moves `purged_at`, so it is a person's.
+// purged. A later purge under the key moves `purged_at`, so one the kit did
+// not note here is someone else's.
 // Each goes once a row holds its key again.
 export interface OwnTombstones {
   has(type: string, key: string, purgedAt: string): boolean;
