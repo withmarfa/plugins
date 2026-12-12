@@ -24,15 +24,13 @@ export const purgeRefusalLimit = 7;
 export const purgeBytes = 128 * 1024;
 
 // The rows the kit is purging are named in the state until the watch sees each
-// purge, so a run purges at most this many, and their names take at most
-// `withdrawnBytes`: a thousand trashes in flight take about 66 KB, which leaves
-// the owner's links their room beside the purges and the journals.
+// purge, so a run purges at most this many. Their names and the tombstones the
+// kit's own purges left take at most `withdrawnBytes`, the oldest tombstones
+// given up first to make room: a thousand trashes in flight take about 66 KB,
+// which leaves the owner's links their room beside the purges and the journals.
+// An entry under a tombstone given up blocks as after a person's purge.
 export const purgesPerRun = 1_000;
 export const withdrawnBytes = 96 * 1024;
-
-// The tombstones the kit's own purges left, the oldest given up first, so an
-// entry under one of their keys blocks again as after a person's purge.
-export const ownTombstoneBytes = 16 * 1024;
 
 // A purge carries the row's own fields and its link, never the rest of its
 // properties, edges or extensions, unless a row policy needs its properties to

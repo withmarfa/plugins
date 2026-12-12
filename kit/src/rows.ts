@@ -418,8 +418,14 @@ export interface Hooks {
   ownTombstones?: OwnTombstones;
   // The rows a purge of `host` takes with it, by `with-hosts` connections.
   parts?(host: Item): Promise<readonly Item[]>;
-  // Notes the tombstones the kit's purge of these rows, of any type, left.
-  purged?(rows: readonly Item[]): Promise<void>;
+  // Notes the tombstones the kit's purges left, each row with the parts its
+  // purge took, of any type.
+  purged?(purges: readonly Purged[]): Promise<void>;
+}
+
+export interface Purged {
+  readonly row: Item;
+  readonly parts: readonly Item[];
 }
 
 // The rows the kit puts in the bin to purge, kept across runs until the
@@ -441,15 +447,16 @@ export interface Withdrawn {
 // The tombstones the kit's own purge left, by key (`link:` or `key:` and the
 // value) and `purged_at`: an entry under one is new, not a row a person
 // purged. A later purge under the key moves `purged_at`, so one the kit did
-// not note here is someone else's.
+// not note here is someone else's. One purge leaves every key of a row with
+// the same `purged_at`, so one key of each row is noted.
 // Each goes once a row holds its key again.
 export interface OwnTombstones {
   has(type: string, key: string, purgedAt: string): boolean;
-  left(type: string, tombstones: readonly OwnTombstone[]): void;
   cleared(type: string, keys: readonly string[]): void;
 }
 
 export interface OwnTombstone {
+  readonly type: string;
   readonly key: string;
   readonly purgedAt: string;
 }
@@ -724,26 +731,32 @@ export class Rows {
         matched.push([entry, row]);
         continue;
       }
-      const buried = [
+      const found = [
         ...(value === undefined ? [] : [`link:${value}`]),
         ...earlier(entry).map(
           (before) =>
             `${this.kind.link === undefined ? "key" : "link"}:${before}`,
         ),
         `key:${entry.source_id}`,
-      ]
-        .map((key) => {
-          const tombstone = this.buried.get(key);
-          return tombstone === undefined ||
-            this.hooks.ownTombstones?.has(
-              this.kind.type,
-              key,
-              tombstone.purged_at,
-            ) === true
-            ? undefined
-            : tombstone;
-        })
-        .find((tombstone) => tombstone !== undefined);
+      ].flatMap((key) => {
+        const tombstone = this.buried.get(key);
+        return tombstone === undefined ? [] : [[key, tombstone] as const];
+      });
+      const own = new Set(
+        found
+          .filter(
+            ([key, tombstone]) =>
+              this.hooks.ownTombstones?.has(
+                this.kind.type,
+                key,
+                tombstone.purged_at,
+              ) === true,
+          )
+          .map(([, tombstone]) => Date.parse(tombstone.purged_at)),
+      );
+      const buried = found
+        .map(([, tombstone]) => tombstone)
+        .find((tombstone) => !own.has(Date.parse(tombstone.purged_at)));
       if (
         buried !== undefined &&
         !laterThan(entry.changed_at, buried.settled_at)
@@ -1686,7 +1699,7 @@ export class Rows {
     const rows = purging.map(([, row]) => row);
     const admitted = new Set((await this.hooks.withdrawn?.admit(rows)) ?? rows);
     this.counts.skipped += rows.length - admitted.size;
-    const gone: Item[] = [];
+    const gone: Purged[] = [];
     try {
       for (const [key, row] of purging) {
         if (!admitted.has(row)) continue;
@@ -1695,7 +1708,7 @@ export class Rows {
         try {
           // Read before the trash: the purge takes the parts' edges with them.
           const parts = (await this.hooks.parts?.(row)) ?? [];
-          if (await this.purgeRow(row)) gone.push(row, ...parts);
+          if (await this.purgeRow(row)) gone.push({ row, parts });
         } catch (error) {
           await this.absorb(error, key);
         }
@@ -1706,40 +1719,52 @@ export class Rows {
     this.judge();
   }
 
-  // Notes, of these rows of the kind, the tombstones the kit's purge left.
-  async tombstonesLeft(rows: readonly Item[]): Promise<void> {
-    const links = new Set<string>();
-    const keys = new Set<string>();
+  // The tombstone the kit's purge of each of these rows of the kind left, by
+  // row id: under its link where it has one, else under its key.
+  async tombstonesOf(
+    rows: readonly Item[],
+  ): Promise<Map<string, OwnTombstone>> {
+    const links = new Map<string, string>();
+    const keys = new Map<string, string>();
     for (const row of rows) {
-      const value = this.linkOf(row.properties);
-      if (value !== undefined) links.add(value);
+      const value =
+        this.kind.link === undefined ? undefined : this.linkOf(row.properties);
+      if (value !== undefined) links.set(value, row.id);
       if (row.source === this.kind.source && row.source_id !== undefined)
-        keys.add(row.source_id);
+        keys.set(row.source_id, row.id);
     }
-    const left: OwnTombstone[] = [];
-    const learn = (prefix: string, tombstones: readonly Tombstone[]) => {
+    const left = new Map<string, OwnTombstone>();
+    const learn = (
+      prefix: string,
+      tombstones: readonly Tombstone[],
+      rowOf: Map<string, string>,
+    ) => {
       for (const tombstone of tombstones) {
-        this.buried.set(`${prefix}${tombstone.key}`, tombstone);
-        left.push({
-          key: `${prefix}${tombstone.key}`,
-          purgedAt: tombstone.purged_at,
-        });
+        const key = `${prefix}${tombstone.key}`;
+        this.buried.set(key, tombstone);
+        const id = rowOf.get(tombstone.key);
+        if (id !== undefined && !left.has(id))
+          left.set(id, {
+            type: this.kind.type,
+            key,
+            purgedAt: tombstone.purged_at,
+          });
       }
     };
-    if (this.kind.link !== undefined && links.size > 0) {
+    if (links.size > 0) {
       const found = await this.marfa.lookup(this.kind.type, {
-        links: [...links],
+        links: [...links.keys()],
       });
-      learn("link:", found.tombstones);
+      learn("link:", found.tombstones, links);
     }
     if (keys.size > 0) {
       const found = await this.marfa.lookup(this.kind.type, {
         source: this.kind.source,
-        source_ids: [...keys],
+        source_ids: [...keys.keys()],
       });
-      learn("key:", found.tombstones);
+      learn("key:", found.tombstones, keys);
     }
-    this.hooks.ownTombstones?.left(this.kind.type, left);
+    return left;
   }
 
   // The keys a tombstone of the row would be found under.

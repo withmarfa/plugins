@@ -4,7 +4,7 @@ import {
   type RunContext,
   type SettingsDeclaration,
 } from "../src/define.js";
-import { ownTombstoneBytes, withdrawnBytes, type Kept } from "../src/store.js";
+import { withdrawnBytes, type Kept } from "../src/store.js";
 import { start } from "./installed.js";
 import {
   Harness,
@@ -266,7 +266,9 @@ describe("an entry under a key the kit purged", () => {
     );
   });
 
-  it("keeps a file purged with its host out no longer than the host", async () => {
+  // Hosts `a` and `b`, each with `count` files on a `with-hosts` connection,
+  // whose ids are as long as Apple Notes' (a UUID).
+  function withFiles(count: number) {
     const fileType = {
       id: "test.file",
       label: "File",
@@ -279,25 +281,27 @@ describe("an entry under a key the kit purged", () => {
       type_permissions: { "test.entry": "write", "test.file": "write" },
       edge_permissions: { "attached-to": "write" },
     };
-    const files = (host: string) => ({
-      source_id: `f:${host}`,
-      properties: { asset_id: `f${host}`, title: `${host}.txt` },
-      file: {
-        key: host,
-        load: () =>
-          Promise.resolve({
-            bytes: new TextEncoder().encode(host),
-            mime_type: "text/plain",
-          }),
-      },
-      connections: { "attached-to": [{ type: linkedType.id, id: host }] },
-    });
-    let read: (context: RunContext<SettingsDeclaration>) => Promise<void>;
+    const fileId = (host: string, at: number) =>
+      `${host}${String(at).padStart(35, "0")}`;
+    const files = (host: string) =>
+      Array.from({ length: count }, (_, at) => ({
+        source_id: `f:${fileId(host, at)}`,
+        properties: { asset_id: fileId(host, at), title: `${host}${at}.txt` },
+        file: {
+          key: fileId(host, at),
+          load: () =>
+            Promise.resolve({
+              bytes: new TextEncoder().encode(host),
+              mime_type: "text/plain",
+            }),
+        },
+        connections: { "attached-to": [{ type: linkedType.id, id: host }] },
+      }));
     const readAll = async (context: RunContext<SettingsDeclaration>) => {
       await context.upsert(linkedType.id, [entry("a"), entry("b")]);
-      await context.upsert("test.file", [files("a"), files("b")]);
+      await context.upsert("test.file", [...files("a"), ...files("b")]);
     };
-    read = readAll;
+    let read = readAll;
     const connector = defineConnector({
       name: "test",
       source: "test",
@@ -320,38 +324,128 @@ describe("an entry under a key the kit purged", () => {
       settings: [],
       run: (context) => read(context),
     });
-    const once = () => start(connector, harness.runtime(["--once"]));
-    expect(await once(), harness.lines.join("\n")).toBe(0);
-    const file = harness.server.row("f:a").id;
-    read = (context) => context.purge(linkedType.id, ["a"]);
-    expect(await once(), harness.lines.join("\n")).toBe(0);
+    return {
+      fileId,
+      once: () => start(connector, harness.runtime(["--once"])),
+      purgeHost: () => {
+        read = (context) => context.purge(linkedType.id, ["a"]);
+      },
+      readAll: () => {
+        read = readAll;
+      },
+    };
+  }
+
+  const filesOf = (host: string) =>
+    sourceIds().filter((id) => id?.startsWith(`f:${host}`)).length;
+
+  it("keeps a file purged with its host out no longer than the host", async () => {
+    const notes = withFiles(1);
+    const named = `f:${notes.fileId("a", 0)}`;
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    const file = harness.server.row(named).id;
+    notes.purgeHost();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
     expect(harness.server.rows.some((row) => row.id === file)).toBe(false);
-    read = readAll;
-    expect(await once(), harness.lines.join("\n")).toBe(0);
-    expect(sourceIds()).toEqual(["a", "b", "f:a", "f:b"]);
-    expect(harness.server.row("f:a").id).not.toBe(file);
+    notes.readAll();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual(["a", "b", named, `f:${notes.fileId("b", 0)}`]);
+    expect(harness.server.row(named).id).not.toBe(file);
     expect(
-      harness.server.targetsOf(harness.server.row("f:a").id, "attached-to"),
+      harness.server.targetsOf(harness.server.row(named).id, "attached-to"),
     ).toEqual([harness.server.row("a").id]);
   });
 
-  it("stays out where the state gave up the key, the oldest first", async () => {
-    const names = Array.from({ length: 1_000 }, (_, at) => `e${String(at)}`);
-    const held = vendor(names.map(entry));
-    expect(await harness.once(held)).toBe(0);
-    held.read = (context) => context.purge(testType.id, names);
-    expect(await harness.once(held)).toBe(0);
-    const kept = harness.kept()["ownTombstones"] as Record<string, string>;
-    expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThanOrEqual(
-      ownTombstoneBytes,
+  it("lets a host with many parts back with every part", async () => {
+    const notes = withFiles(150);
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    notes.purgeHost();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).not.toContain("a");
+    expect(filesOf("a")).toBe(0);
+    notes.readAll();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toContain("a");
+    expect(filesOf("a")).toBe(150);
+    expect(harness.lastRun().summary).not.toContain("purged in Marfa");
+  });
+
+  it("gives up its parts' keys before the host's where the state has no room for all", async () => {
+    const notes = withFiles(150);
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    // Names the watch never passes, which leave about 4 KiB of the room.
+    const kept = harness.server.states.get("test");
+    if (kept !== undefined)
+      kept["withdrawn"] = Array.from(
+        { length: Math.floor((withdrawnBytes - 4096) / 39) },
+        (_, at) => `0190a000-0000-7000-9000-${String(at).padStart(12, "0")}`,
+      );
+    notes.purgeHost();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    const { withdrawn, trashing, ownTombstones } = harness.kept();
+    expect(
+      Buffer.byteLength(JSON.stringify({ withdrawn, trashing, ownTombstones })),
+    ).toBeLessThanOrEqual(withdrawnBytes);
+    notes.readAll();
+    expect(await notes.once(), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toContain("a");
+    const back = filesOf("a");
+    expect(back).toBeGreaterThan(0);
+    expect(back).toBeLessThan(150);
+    expect(harness.lastRun().summary).toContain(
+      `${String(150 - back)} entries name rows purged in Marfa`,
     );
-    expect(Object.keys(kept)).not.toContain(`${testType.id}\nkey:e0`);
-    expect(Object.keys(kept)).toContain(`${testType.id}\nkey:e999`);
+  });
+
+  it("stays out where the state gave up the key, the oldest first", async () => {
+    const first = Array.from({ length: 1_000 }, (_, at) => `e${String(at)}`);
+    const then = Array.from({ length: 1_000 }, (_, at) => `f${String(at)}`);
+    const held = vendor([...first, ...then].map(entry));
+    expect(await harness.once(held)).toBe(0);
+    held.read = (context) => context.purge(testType.id, first);
+    expect(await harness.once(held)).toBe(0);
+    held.read = (context) => context.purge(testType.id, then);
+    expect(await harness.once(held)).toBe(0);
+    const { withdrawn, trashing, ownTombstones } = harness.kept();
+    expect(
+      Buffer.byteLength(JSON.stringify({ withdrawn, trashing, ownTombstones })),
+    ).toBeLessThanOrEqual(withdrawnBytes);
+    const keys = Object.keys(ownTombstones as Record<string, string>);
+    expect(keys).not.toContain(`${testType.id}\nkey:e0`);
+    expect(keys).toContain(`${testType.id}\nkey:f999`);
     delete held.read;
     expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
     const back = new Set(sourceIds());
     expect(back.has("e0")).toBe(false);
-    expect(back.has("e999")).toBe(true);
+    expect(back.has("f999")).toBe(true);
+  });
+
+  it("gives up the oldest keys to name a purge the state has no room for", async () => {
+    const held = vendor([entry("a"), entry("b")]);
+    expect(await harness.once(held)).toBe(0);
+    const old = (at: number) =>
+      `${testType.id}\nkey:old${String(at).padStart(8, "0")}`;
+    const count = Math.ceil(withdrawnBytes / 57);
+    const kept = harness.server.states.get("test");
+    if (kept !== undefined)
+      kept["ownTombstones"] = Object.fromEntries(
+        Array.from({ length: count }, (_, at) => [
+          old(at),
+          "2026-01-01T00:00:00.000Z",
+        ]),
+      );
+    held.read = (context) => context.purge(testType.id, ["a"]);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual(["b"]);
+    expect(harness.problems()["purges-waiting"]).toBeUndefined();
+    const { withdrawn, trashing, ownTombstones } = harness.kept();
+    expect(
+      Buffer.byteLength(JSON.stringify({ withdrawn, trashing, ownTombstones })),
+    ).toBeLessThanOrEqual(withdrawnBytes);
+    const keys = Object.keys(ownTombstones as Record<string, string>);
+    expect(keys).not.toContain(old(0));
+    expect(keys).toContain(old(count - 1));
+    expect(keys).toContain(`${testType.id}\nkey:a`);
   });
 
   it("comes back under a two-way kind's link, from the next run's state", async () => {
@@ -449,9 +543,12 @@ describe("a two-way kind's own purge", () => {
       "PUT",
       "/connectors/connector-1/state",
     )) {
-      const { withdrawn, trashing } = (body as { state: Kept }).state;
+      const { withdrawn, trashing, ownTombstones } = (body as { state: Kept })
+        .state;
       expect(
-        Buffer.byteLength(JSON.stringify({ withdrawn, trashing })),
+        Buffer.byteLength(
+          JSON.stringify({ withdrawn, trashing, ownTombstones }),
+        ),
       ).toBeLessThanOrEqual(withdrawnBytes);
     }
     delete held.twoWayRead;
