@@ -4,7 +4,7 @@
   "description": "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
   "mark": "simple-icons:apple",
   "maker": "WithMarfa",
-  "marfa": "0.0.123",
+  "marfa": "0.0.145",
   "connector": {
     "source": "apple-notes",
     "source_name": "Apple Notes",

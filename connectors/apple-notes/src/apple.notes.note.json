@@ -40,14 +40,6 @@
     "shared": {
       "type": "boolean",
       "description": "Whether the note, or a folder above it, is shared with other people."
-    },
-    "editable": {
-      "type": "boolean",
-      "description": "Whether Marfa may change the note in Notes: false for a locked or shared note, a note in a shared folder and a note outside iCloud."
-    },
-    "uneditable_reason": {
-      "type": "string",
-      "description": "Why editable is false."
     }
   },
   "display_hints": { "title_field": "title" }

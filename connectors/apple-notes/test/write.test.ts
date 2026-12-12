@@ -863,10 +863,15 @@ describe("a change Notes can't take", () => {
     expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond");
   });
 
-  for (const [what, setUp] of [
-    ["locked", () => w.bridge.note(home, "Locked", "", { locked: true })],
+  for (const [what, reason, setUp] of [
+    [
+      "locked",
+      "The note is locked in Notes.",
+      () => w.bridge.note(home, "Locked", "", { locked: true }),
+    ],
     [
       "in a shared folder",
+      "The folder is shared in Notes.",
       () =>
         w.bridge.note(
           w.bridge.folder("Family", { shared: true }),
@@ -874,9 +879,14 @@ describe("a change Notes can't take", () => {
           "Text",
         ),
     ],
-    ["shared", () => w.bridge.note(home, "Shared", "Text", { shared: true })],
+    [
+      "shared",
+      "The note is shared in Notes.",
+      () => w.bridge.note(home, "Shared", "Text", { shared: true }),
+    ],
     [
       "outside iCloud",
+      "The note is not in iCloud.",
       () => {
         const other = w.bridge.account("On My Mac");
         other.kind = "local";
@@ -892,14 +902,32 @@ describe("a change Notes can't take", () => {
       const note = setUp();
       await ok(w);
       const row = noteRow(w, note.id);
-      expect(row.properties["editable"]).toBe(false);
-      expect(row.properties["uneditable_reason"]).toBeTruthy();
+      expect(row.read_only_reason).toBe(reason);
+      expect(row.properties).not.toHaveProperty("editable");
+      expect(row.properties).not.toHaveProperty("uneditable_reason");
       w.marfa.edit(row.id, { body: "Text\n\nMore" });
       await ok(w);
       expect(w.bridge.writes()).toEqual([]);
       expect(problem("declined:")).not.toBe("");
     });
   }
+
+  it("is declined while the row Marfa holds is marked read only, though Notes no longer says so", async () => {
+    const note = w.bridge.note(home, "Shared", "Text", { shared: true });
+    w.bridge.note(home, "Spare", "Text");
+    await ok(w);
+    const row = noteRow(w, note.id);
+    expect(row.read_only_reason).toBe("The note is shared in Notes.");
+    w.bridge.edit(note.id, { shared: false });
+    w.marfa.trash(row.id);
+    await ok(w);
+    expect(w.marfa.byId(row.id).read_only_reason).toBe(
+      "The note is shared in Notes.",
+    );
+    expect(w.bridge.writes()).toEqual([]);
+    expect(w.bridge.notes.has(note.id)).toBe(true);
+    expect(problem("declined:")).toContain("the note is shared in Notes");
+  });
 });
 
 describe("tags, the pin and the folder", () => {

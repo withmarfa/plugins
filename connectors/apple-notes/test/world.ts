@@ -49,6 +49,8 @@ export interface World {
   // so a row's change is still long enough to carry.
   readonly clock: { at: number };
   once(settings?: Record<string, unknown>): Promise<number>;
+  // Runs on a schedule, looking at Marfa between runs, until the harness stops it.
+  every(settings?: Record<string, unknown>): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -78,6 +80,16 @@ export async function world(): Promise<World> {
       return start(
         built,
         harness.runtime(["--once"], {
+          apple_bridge_key: stubKey,
+          apple_bridge_port: bridge.port,
+          ...settings,
+        }),
+      );
+    },
+    every(settings = {}) {
+      return start(
+        built,
+        harness.runtime(["--every", "15m"], {
           apple_bridge_key: stubKey,
           apple_bridge_port: bridge.port,
           ...settings,

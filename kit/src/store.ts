@@ -24,9 +24,11 @@ export const purgeRefusalLimit = 7;
 export const purgeBytes = 128 * 1024;
 
 // The rows the kit is purging are named in the state until the watch sees each
-// purge, so a run purges at most this many, and their names take at most
-// `withdrawnBytes`: a thousand trashes in flight take about 66 KB, which leaves
-// the owner's links their room beside the purges and the journals.
+// purge, so a run purges at most this many. Their names and the tombstones the
+// kit's own purges left take at most `withdrawnBytes`, the oldest tombstones
+// given up first to make room: a thousand trashes in flight take about 66 KB,
+// which leaves the owner's links their room beside the purges and the journals.
+// An entry under a tombstone given up blocks as after a person's purge.
 export const purgesPerRun = 1_000;
 export const withdrawnBytes = 96 * 1024;
 
@@ -92,6 +94,9 @@ export interface Kept extends KeptHolds {
   // rows whose trash got no answer, each with its `updated_at` before it.
   withdrawn?: string[];
   trashing?: Record<string, string>;
+  // As `OwnTombstones` keeps them: the type, then the tombstone's key, to its
+  // `purged_at`.
+  ownTombstones?: Record<string, string>;
 }
 
 // The state document as the instance keeps it, without the conditions.
@@ -123,6 +128,10 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&
       Object.keys(kept.trashing).length > 0 && { trashing: kept.trashing }),
+    ...(kept.ownTombstones !== undefined &&
+      Object.keys(kept.ownTombstones).length > 0 && {
+        ownTombstones: kept.ownTombstones,
+      }),
   };
 }
 
@@ -258,6 +267,14 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Array.isArray(kept["withdrawn"]) && {
       withdrawn: kept["withdrawn"].filter(
         (id): id is string => typeof id === "string" && id !== "",
+      ),
+    }),
+    ...(isRecord(kept["ownTombstones"]) && {
+      ownTombstones: Object.fromEntries(
+        Object.entries(kept["ownTombstones"]).filter(
+          (entry): entry is [string, string] =>
+            entry[0] !== "" && typeof entry[1] === "string",
+        ),
       ),
     }),
     ...(isRecord(kept["trashing"]) && {

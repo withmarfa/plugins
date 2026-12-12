@@ -72,6 +72,8 @@ import {
   Unreachable,
   type Counts,
   type CopyKept,
+  type OwnTombstone,
+  type Purged,
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
@@ -1974,10 +1976,46 @@ export async function runOnce<E extends SettingsDeclaration>(
   ].slice(0, 8);
   const withdrawnIds = new Set(stored.withdrawn ?? []);
   const trashing = new Map(Object.entries(stored.trashing ?? {}));
-  const keptWithdrawn = (): Pick<Kept, "withdrawn" | "trashing"> => ({
+  const ownTombstones = new Map(Object.entries(stored.ownTombstones ?? {}));
+  const keptWithdrawn = (): Pick<
+    Kept,
+    "withdrawn" | "trashing" | "ownTombstones"
+  > => ({
     ...(withdrawnIds.size > 0 && { withdrawn: [...withdrawnIds] }),
     ...(trashing.size > 0 && { trashing: Object.fromEntries(trashing) }),
+    ...(ownTombstones.size > 0 && {
+      ownTombstones: Object.fromEntries(ownTombstones),
+    }),
   });
+  const heldBytes = () =>
+    Buffer.byteLength(
+      JSON.stringify({
+        withdrawn: [...withdrawnIds],
+        trashing: Object.fromEntries(trashing),
+        ownTombstones: Object.fromEntries(ownTombstones),
+      }),
+    );
+  // Gives up the oldest of the kit's own tombstones until `more` bytes fit
+  // beside `bytes`, and gives back the bytes then held.
+  const roomFor = (bytes: number, more: number): number => {
+    for (const [named, purgedAt] of ownTombstones) {
+      if (bytes + more <= withdrawnBytes) break;
+      ownTombstones.delete(named);
+      bytes -=
+        Buffer.byteLength(
+          `${JSON.stringify(named)}:${JSON.stringify(purgedAt)}`,
+        ) + (ownTombstones.size > 0 ? 1 : 0);
+    }
+    return bytes;
+  };
+  const noteOwn = (tombstones: readonly OwnTombstone[]) => {
+    for (const { type, key, purgedAt } of tombstones) {
+      const named = `${type}\n${key}`;
+      ownTombstones.delete(named);
+      ownTombstones.set(named, purgedAt);
+    }
+    roomFor(heldBytes(), 0);
+  };
   let purgesLeft = purgesPerRun;
   let purgesWaiting = 0;
   for (const [type, spec] of specs) {
@@ -2331,12 +2369,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         return before === undefined ? undefined : { before };
       },
       admit: async (rows: readonly Item[]) => {
-        let bytes = Buffer.byteLength(
-          JSON.stringify({
-            withdrawn: [...withdrawnIds],
-            trashing: Object.fromEntries(trashing),
-          }),
-        );
+        let bytes = heldBytes();
+        let notedBytes =
+          Buffer.byteLength(JSON.stringify(Object.fromEntries(ownTombstones))) -
+          2;
         const admitted: Item[] = [];
         let changed = false;
         let full = false;
@@ -2353,6 +2389,14 @@ export async function runOnce<E extends SettingsDeclaration>(
                   ? `${JSON.stringify(row.id)},`
                   : `${JSON.stringify(row.id)}:${JSON.stringify(row.updated_at)},`,
               );
+          if (
+            bytes + cost > withdrawnBytes &&
+            bytes - notedBytes + cost <= withdrawnBytes
+          ) {
+            const left = roomFor(bytes, cost);
+            notedBytes -= bytes - left;
+            bytes = left;
+          }
           if (bytes + cost > withdrawnBytes) {
             full = true;
             continue;
@@ -2400,6 +2444,62 @@ export async function runOnce<E extends SettingsDeclaration>(
         withdrawnIds.delete(id);
         trashing.delete(id);
       },
+    },
+    ownTombstones: {
+      has: (type: string, key: string, purgedAt: string) => {
+        const left = ownTombstones.get(`${type}\n${key}`);
+        return left !== undefined && Date.parse(left) === Date.parse(purgedAt);
+      },
+      cleared: (type: string, keys: readonly string[]) => {
+        for (const key of keys) ownTombstones.delete(`${type}\n${key}`);
+      },
+    },
+    parts: async (host: Item) => {
+      const ids = new Set<string>();
+      const types = new Set<string>();
+      for (const kind of connector.connections ?? []) {
+        if (kind.cascade_on_delete !== "with-hosts") continue;
+        // The server takes a `with-hosts` edge's source with its target.
+        const wire = wireOf(kind.id);
+        const [hosts, parts] = wire.inbound
+          ? [kind.from_type_constraints, kind.to_type_constraints]
+          : [kind.to_type_constraints, kind.from_type_constraints];
+        if (hosts !== undefined && !hosts.includes(host.type)) continue;
+        for (const edge of await setup.marfa.edgesInto(host.id, wire.edge)) {
+          ids.add(edge.from_id);
+          for (const type of parts ?? lanes.keys()) types.add(type);
+        }
+      }
+      const parts: Item[] = [];
+      for (const type of types) {
+        if (ids.size === 0) break;
+        const lane = lanes.get(type);
+        if (lane === undefined || lane.spec.off !== undefined) continue;
+        const found = await setup.marfa.lookup(type, { ids: [...ids] });
+        parts.push(...found.data.filter((item) => ids.delete(item.id)));
+      }
+      return parts;
+    },
+    purged: async (purges: readonly Purged[]) => {
+      const byType = new Map<string, Item[]>();
+      for (const { row, parts } of purges)
+        for (const one of [row, ...parts])
+          byType.set(one.type, [...(byType.get(one.type) ?? []), one]);
+      const left = new Map<string, OwnTombstone>();
+      for (const [type, items] of byType) {
+        const found = await lanes.get(type)?.rows.tombstonesOf(items);
+        for (const [id, tombstone] of found ?? []) left.set(id, tombstone);
+      }
+      // The oldest go first when the state is full, and a part comes back
+      // only once its host does, so a host's is noted after its parts'.
+      noteOwn(
+        purges.flatMap(({ row, parts }) =>
+          [...parts, row].flatMap((one) => {
+            const tombstone = left.get(one.id);
+            return tombstone === undefined ? [] : [tombstone];
+          }),
+        ),
+      );
     },
   };
   const lanes = new Map(

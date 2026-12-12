@@ -35,11 +35,12 @@ import {
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
+import { placeOfNote, placeOfRow } from "./locked.js";
 import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
-  editabilityOf,
   inCollection,
   noteEntry,
+  readOnlyReasonOf,
   titleOf,
   untitledNote,
 } from "./rows.js";
@@ -129,6 +130,12 @@ function decline(item: Item, reason: string, keepCopy = true): Declined {
   );
 }
 
+function noLongerHeld(item: Item): Unreachable {
+  return new Unreachable(
+    `Notes no longer holds ${named(item)}, so the next read archives it`,
+  );
+}
+
 function answerFor(error: unknown, item: Item, creating: boolean): unknown {
   if (
     error instanceof BridgeRefused ||
@@ -149,10 +156,7 @@ function answerFor(error: unknown, item: Item, creating: boolean): unknown {
     return new Unreachable(
       `The Apple bridge didn't say whether it changed ${named(item)}, so the next run reads Notes and sends what is missing`,
     );
-  if (error instanceof BridgeNotFound)
-    return new Unreachable(
-      `Notes no longer holds ${named(item)}, so the next read archives it`,
-    );
+  if (error instanceof BridgeNotFound) return noLongerHeld(item);
   if (error instanceof BridgeUnavailable)
     return new Unreachable(error.message, {
       scope: `apple-bridge-${error.reason}`,
@@ -267,9 +271,30 @@ async function carried(
     if (deleting) return undefined;
     return (await createNote(change, context, session, writing)).entry;
   }
+  if (await standsForLocked(item, link, session)) return undefined;
   return deleting
     ? deleteNote(change, link, session, writing)
     : changeNote(change, link, context, session, writing);
+}
+
+// A row of a note Notes locked, other than the locked note's own row, is
+// left to the person as it is: Notes takes nothing of it, and every change to
+// it settles in Marfa. Notes may lock a note under a new identifier, so a
+// note gone from Notes stands for a locked note in its place.
+async function standsForLocked(
+  item: Item,
+  link: string,
+  session: Session,
+): Promise<boolean> {
+  if (item.properties["locked"] === true) return false;
+  await session.library();
+  const note = session.note(link);
+  if (note !== undefined) return note.locked;
+  const place = placeOfRow(item);
+  return (
+    place !== undefined &&
+    session.view().notes.some((one) => one.locked && placeOfNote(one) === place)
+  );
 }
 
 interface Making {
@@ -633,18 +658,13 @@ function checkEditable(
   session: Session,
   writing: Writing,
 ): void {
-  const { editable, reason } = editabilityOf(
-    note,
-    session.folder(note.folder),
-    session.account(note.account),
-  );
-  if (!editable)
-    throw decline(item, clause(reason ?? "Notes keeps it read only"));
-  if (own(item, writing) && item.properties["editable"] === false)
-    throw decline(
-      item,
-      clause(textOf(item, "uneditable_reason") ?? "Notes keeps it read only"),
-    );
+  const folder = session.folder(note.folder);
+  if (folder === undefined)
+    throw decline(item, "Notes no longer lists its folder");
+  const reason = readOnlyReasonOf(note, folder, session.account(note.account));
+  if (reason !== undefined) throw decline(item, clause(reason));
+  if (own(item, writing) && typeof item.read_only_reason === "string")
+    throw decline(item, clause(item.read_only_reason));
 }
 
 interface BodyPlan {
@@ -760,10 +780,7 @@ async function changeNote(
   const { item, kind } = change;
   await session.library();
   const found = session.note(link);
-  if (found === undefined)
-    throw new Unreachable(
-      `Notes no longer holds ${named(item)}, so the next read archives it`,
-    );
+  if (found === undefined) throw noLongerHeld(item);
   if (
     kind === "archived" &&
     change.changed.size === 0 &&
@@ -1095,7 +1112,7 @@ async function overtaken(
 // A restored row comes back as the same note: nothing is made while Notes
 // holds it, and a note in Recently Deleted is restored by its id. A note
 // Notes no longer holds is never made again from the row, which holds only
-// its text.
+// its text, and one that stands for a locked note restores nothing in Notes.
 async function remade(
   change: Change,
   context: WriteContext,
@@ -1112,6 +1129,7 @@ async function remade(
   if (link === undefined) return false;
   await session.library();
   if (session.note(link) !== undefined) return false;
+  if (await standsForLocked(item, link, session)) return false;
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
   const wanted = [into, was]

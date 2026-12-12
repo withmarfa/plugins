@@ -10,7 +10,7 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
-import { lockedAway, withoutText } from "./locked.js";
+import { lockedOf, lockedWaiting, type Locked } from "./locked.js";
 import { newMemory, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
@@ -49,6 +49,10 @@ async function archiveGone(
   if (gone.length > 0) await context.archive(type, gone);
 }
 
+function uniqueRows(rows: readonly Item[]): Item[] {
+  return [...new Map(rows.map((row) => [row.id, row])).values()];
+}
+
 function copyCondition(copy: Item): string {
   const title = copy.properties["title"];
   const named =
@@ -65,6 +69,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
       title: "Apple Notes",
       mark: "simple-icons:apple",
       maker: "WithMarfa",
+      marfa: "0.0.145",
       description:
         "Notes, folders and attachments from Apple Notes on a Mac, with notes kept in step both ways through the Apple bridge.",
       source,
@@ -88,8 +93,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "apple_notes_updated_at",
             "locked",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           readOnly: [
             "folder_id",
@@ -100,8 +103,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "apple_notes_updated_at",
             "locked",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           derived: [
             "folder_id",
@@ -109,8 +110,6 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "account_id",
             "account_name",
             "shared",
-            "editable",
-            "uneditable_reason",
           ],
           agreedBase: true,
           conflictedCopy: { create: false, condition: copyCondition },
@@ -209,24 +208,35 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         };
         const notes = view.notes.filter((one) => wanted(noteType.id, one.id));
         const unreadableBodies = bodyUnreadable(notes);
-        const kept = new Map<string, string>();
-        if (unreadableBodies.length > 0) {
-          // An archived note that returns has no active row, and its body is
-          // the one to keep.
-          for (const row of await context.held(noteType.id, {
-            state: "any",
-          })) {
-            const id = row.properties["note_id"];
-            const body = row.properties["body"];
-            if (typeof id === "string" && typeof body === "string")
-              kept.set(id, body);
-          }
-        }
         // Read before the notes are written, so a note new to Marfa is told from one it held.
-        const locked =
-          hints === undefined
-            ? await lockedAway(context, view, await held(noteType.id))
+        const everyNote =
+          hints === undefined || unreadableBodies.length > 0
+            ? await context.held(noteType.id, { state: "any" })
             : [];
+        const kept = new Map<string, string>();
+        // An archived note that returns has no active row, and its body is
+        // the one to keep.
+        for (const row of everyNote) {
+          const id = row.properties["note_id"];
+          const body = row.properties["body"];
+          if (typeof id === "string" && typeof body === "string")
+            kept.set(id, body);
+        }
+        const locked: Locked =
+          hints === undefined
+            ? await lockedOf(
+                context,
+                source,
+                view,
+                uniqueRows([...everyNote, ...(await held(noteType.id))]),
+                await context.held(fileType.id, { state: "any" }),
+                left.made,
+              )
+            : {
+                purge: [],
+                waiting: await lockedWaiting(context, source, notes),
+                standing: new Set<string>(),
+              };
         await context.upsert(
           folderType.id,
           view.folders
@@ -235,7 +245,9 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
         );
         await context.upsert(
           noteType.id,
-          notes.map((one) => noteEntry(one, view, kept.get(one.id))),
+          notes
+            .filter((one) => !locked.waiting.has(one.id))
+            .map((one) => noteEntry(one, view, kept.get(one.id))),
         );
         await context.upsert(
           fileType.id,
@@ -264,6 +276,9 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
           const folders = present(view.folders);
           const notesHere = new Set([...present(view.notes), ...left.made]);
           const files = present(view.attachments);
+          const lockedNotes = new Set(
+            view.notes.filter((one) => one.locked).map((one) => one.id),
+          );
           await archiveGone(
             await held(folderType.id),
             context,
@@ -271,22 +286,34 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             "folder_id",
             (row) => folders.has(String(row.properties["folder_id"])),
           );
-          await context.upsert(noteType.id, locked.map(withoutText));
+          if (locked.purge.length > 0)
+            await context.purge(noteType.id, locked.purge);
           await archiveGone(
             await held(noteType.id),
             context,
             noteType.id,
             "note_id",
-            (row) => notesHere.has(String(row.properties["note_id"])),
+            (row) => {
+              const id = String(row.properties["note_id"]);
+              return notesHere.has(id) || locked.standing.has(id);
+            },
           );
+          // The files of a purged note go with it, and a locked note's files
+          // are not listed.
           await archiveGone(
             await held(fileType.id),
             context,
             fileType.id,
             "attachment_id",
-            (row) =>
-              files.has(String(row.properties["attachment_id"])) ||
-              attachmentsUnreadable.has(String(row.properties["note_id"])),
+            (row) => {
+              const note = String(row.properties["note_id"]);
+              return (
+                files.has(String(row.properties["attachment_id"])) ||
+                attachmentsUnreadable.has(note) ||
+                lockedNotes.has(note) ||
+                locked.standing.has(note)
+              );
+            },
           );
           memory.revision = library.revision;
         }
