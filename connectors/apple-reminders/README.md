@@ -81,7 +81,7 @@ If you map the `reminder` kind onto `core.task`, or `list` onto `core.collection
 
 ## A change made in both places
 
-When you change a reminder in Marfa and Reminders changes the same field before the next run, the later change wins. Where Reminders's is later, the reminder takes Reminders's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the reminder, holding the reminder as you left it, with a condition that names it. Copy what you need into the reminder in Reminders, then put the copy in the bin. The connector never makes a conflicted copy in Reminders, even if you remove its tag.
+When you change a reminder in Marfa and Reminders changes the same field before the next run, the later change wins. Where Reminders' is later, the reminder takes Reminders' value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the reminder, holding the reminder as you left it, with a condition that names it. Copy what you need into the reminder in Reminders, then put the copy in the bin. The connector never makes a conflicted copy in Reminders, even if you remove its tag.
 
 ## Known limits
 
