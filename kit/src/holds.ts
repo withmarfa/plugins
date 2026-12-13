@@ -1,22 +1,30 @@
 import { createHash } from "node:crypto";
 import type { Setting, SettingsDeclaration } from "./define.js";
 
-// A batch of deletes is held when it is more than this many, and more than this
-// share of the whole it is part of (as Marfa's own folder rule holds a mass
-// removal), so a small whole can still be emptied.
+/**
+ * The default `limit` of a hold: a batch of more than this, and of more than a
+ * quarter of its whole, is held, as Marfa's folder rule holds a mass removal,
+ * so a small whole can still be emptied.
+ */
 export const holdLimit = 20;
 
 export const holdShare = 0.25;
+
+// More than this many is held whatever the share, as Marfa's folder ceiling
+// pauses a removal in a large folder. No `limit` a connector gives raises it.
+export const holdCeiling = 100;
+
 // The most archives one run writes, and the most keys the state keeps, 8 bytes
 // a key, so they stay far under the 512 KiB the state may take.
 export const releaseLimit = 16_000;
 
+/** Whether `count` of the `size` of a whole is held: the delete hold's rule. */
 export function overHold(
   count: number,
   size: number,
   limit = holdLimit,
 ): boolean {
-  return count > limit && count > size * holdShare;
+  return count > holdCeiling || (count > limit && count > size * holdShare);
 }
 
 // Archives are inferred from what the vendor no longer reports, and a source
@@ -103,7 +111,7 @@ export interface DeleteBatch {
   readonly things: string;
   /**
    * More than this many, and more than a quarter of a whole, is held. 20 where
-   * left out.
+   * left out. More than 100 is held whatever this is and whatever the share.
    */
   readonly limit?: number;
   /**
@@ -427,7 +435,7 @@ export class Holds {
     )
       ? ` To keep the ${batch.things}, restore the trashed rows in Marfa.`
       : "";
-    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
+    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
   }
@@ -591,7 +599,7 @@ export class Holds {
             : "them";
         this.options.condition(
           "archives-held",
-          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is every active row of a kind or more than ${String(holdLimit)} rows and a quarter of one, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
+          `Set ${setting}=${offered} for one run to ${withPurges ? "archive or purge" : "archive"} ${which}. ${vendor} reports ${listed.join(" and ")} ${withPurges ? "gone or withdrawn" : "gone"}, which is every active row of a kind, more than ${String(holdLimit)} rows and a quarter of one, or more than ${String(holdCeiling)} rows, so none is archived and the rest of the run is written.${stale(setting, given, this.confirmed.archives)} If they are not gone, the hold ends once ${vendor} sends them again.`,
         );
       }
     }

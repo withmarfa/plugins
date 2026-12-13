@@ -12,6 +12,7 @@ import {
 import {
   Declined,
   LinkTaken,
+  overHold,
   Refused,
   Unreachable,
   type Change,
@@ -1166,9 +1167,6 @@ interface Deleting {
   readonly trashed: boolean;
 }
 
-// More than this many, and more than a quarter of a whole, is held.
-const holdLimit = 20;
-
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];
@@ -1209,18 +1207,17 @@ export async function preflight(
   const all = [...inLibrary, ...[...byFolder.values()].flat()];
   if (all.length === 0) return;
   const size = library.notes.length;
-  const from =
-    all.length > holdLimit && all.length * 4 > size
-      ? [{ where: "in Notes", size, deletes: all }]
-      : [
-          ...[...byFolder].map(([folder, deletes]) => ({
-            where: `in ${session.folder(folder)?.name ?? "a folder"}`,
-            size: session.inFolder(folder),
-            deletes,
-          })),
-          ...(inLibrary.length > 0
-            ? [{ where: "in Notes", size, deletes: inLibrary }]
-            : []),
-        ];
+  const from = overHold(all.length, size)
+    ? [{ where: "in Notes", size, deletes: all }]
+    : [
+        ...[...byFolder].map(([folder, deletes]) => ({
+          where: `in ${session.folder(folder)?.name ?? "a folder"}`,
+          size: session.inFolder(folder),
+          deletes,
+        })),
+        ...(inLibrary.length > 0
+          ? [{ where: "in Notes", size, deletes: inLibrary }]
+          : []),
+      ];
   context.holdDeletes({ vendor: "Apple Notes", things: "notes", from });
 }

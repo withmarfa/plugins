@@ -12,6 +12,7 @@ import {
 import {
   Declined,
   LinkTaken,
+  overHold,
   Refused,
   Unreachable,
   type Change,
@@ -1318,9 +1319,6 @@ interface Deleting {
   readonly trashed: boolean;
 }
 
-// More than this many, and more than a quarter of a whole, is held.
-const holdLimit = 20;
-
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];
@@ -1372,18 +1370,17 @@ export async function preflight(
     deletes.reduce((sum, one) => sum + 1 + (one.takes?.length ?? 0), 0);
   const size = library.reminders.length + readLists(library).length;
   const total = count(all);
-  const from =
-    total > holdLimit && total * 4 > size
-      ? [{ where: "in Reminders", size, deletes: all }]
-      : [
-          ...[...byList].map(([list, deletes]) => ({
-            where: `in ${session.list(list)?.name ?? "a list"}`,
-            size: session.inList(list).length,
-            deletes,
-          })),
-          ...(inLibrary.length > 0
-            ? [{ where: "in Reminders", size, deletes: inLibrary }]
-            : []),
-        ];
+  const from = overHold(total, size)
+    ? [{ where: "in Reminders", size, deletes: all }]
+    : [
+        ...[...byList].map(([list, deletes]) => ({
+          where: `in ${session.list(list)?.name ?? "a list"}`,
+          size: session.inList(list).length,
+          deletes,
+        })),
+        ...(inLibrary.length > 0
+          ? [{ where: "in Reminders", size, deletes: inLibrary }]
+          : []),
+      ];
   context.holdDeletes({ vendor: "Apple Reminders", things: "reminders", from });
 }

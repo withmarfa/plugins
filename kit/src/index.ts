@@ -49,7 +49,13 @@ export {
   type PreflightContext,
   type WatchContext,
 } from "./define.js";
-export { type DeleteBatch, type Deleting, type DeletingFrom } from "./holds.js";
+export {
+  holdLimit,
+  overHold,
+  type DeleteBatch,
+  type Deleting,
+  type DeletingFrom,
+} from "./holds.js";
 export { main } from "./main.js";
 export { exitCode } from "./exit.js";
 export { ConfigurationError, SettingsRefused } from "./environment.js";

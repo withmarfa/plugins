@@ -1630,7 +1630,8 @@ function deletedBy(
 /**
  * Holds a batch of trashes and purges that would delete more than
  * `deleteLimit` events of one calendar and more than a quarter of the events
- * it holds, unless `google_calendar_confirm_deletes` names that batch.
+ * it holds, or more than 100 of them, unless `google_calendar_confirm_deletes`
+ * names that batch.
  */
 export async function preflight(
   changes: readonly Change[],

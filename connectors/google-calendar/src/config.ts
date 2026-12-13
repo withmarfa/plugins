@@ -59,7 +59,7 @@ export const eventDerived = ["etag"] as const;
 // A published plugin never narrows, so the type still declares these; `retired` clears them from existing rows.
 export const eventRetired = ["editable", "uneditable_reason"] as const;
 
-// A batch of trashes and purges is held when it would delete more than this many events of one calendar and over a quarter of what it holds.
+// A batch of trashes and purges is held when it would delete more than this many events of one calendar and over a quarter of what it holds, or more than 100 whatever the share.
 export const deleteLimit = 10;
 
 // Google's contacts-birthdays calendar, which is not a calendar of events a person made.
