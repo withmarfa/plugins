@@ -62,9 +62,10 @@ doesn't stop within 75 seconds, nothing changes: the link stays unused,
 `run` has stopped. If launchd or systemd refuses to stop the service,
 `install` and `uninstall` change nothing, exit with code `1` and print the
 command that stops it. If the service doesn't load or start once the link is
-used, `install` removes the service file it wrote and puts `service.json` back
-as it was, so the machine is linked with no service: install again with a new
-link, or run `marfa-connector-host run` under your own supervisor. Installing
+used, `install` puts the service file and `service.json` back as they were,
+or records no service when it had already removed the service it replaced. The
+machine is then linked with no service running: install again with a new link,
+or run `marfa-connector-host run` under your own supervisor. Installing
 a host again with `--no-service` removes the service it had.
 
 ### Which service a host owns

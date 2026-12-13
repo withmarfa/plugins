@@ -559,7 +559,6 @@ export function serviceFor(
     const domain = `gui/${String(uid)}`;
     const target = `${domain}/${label}`;
     const loaded = (): boolean => tried(run, "launchctl", ["print", target]);
-    const holder = `launchd already has a job named ${label}. If no host should run as ${label}, run launchctl bootout ${target}, then run the command again.`;
     const load = (): Failure | undefined => {
       for (let attempt = 1; ; attempt++) {
         const failed = failure(run, "launchctl", ["bootstrap", domain, file]);
@@ -576,7 +575,7 @@ export function serviceFor(
       check(own) {
         if (!own && loaded())
           throw new ServiceRefused(
-            `${holder} No service file says that job runs this folder. The link was not used.`,
+            `launchd already has a job named ${label}, and no service file says that job runs this folder. If no host should run as ${label}, run launchctl bootout ${target}, then run the command again. The link was not used.`,
           );
       },
       // `install` has already stopped the service this folder owns; the label may be loaded by a host this one cannot tell is its own, which `bootstrap` then refuses.
