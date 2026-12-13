@@ -535,10 +535,9 @@ export interface PreflightContext<
 > extends WatchContext<E> {
   /**
    * Holds the batch (raises `deletes-held` and throws) where it would delete
-   * more than the limit and a quarter of a whole, or more than 100 of a whole,
-   * cascades counted, unless the
-   * text setting `<connector>_confirm_deletes` names exactly that batch: every
-   * delete of every whole and what each cascade takes.
+   * more than the limit and a quarter of a whole, or more than 100 of it,
+   * cascades counted, unless `<connector>_confirm_deletes` names exactly that
+   * batch: every delete of every whole and what each cascade takes.
    *
    * A confirmation passes one batch; the kit spends it before anything is sent.
    * Only from `preflight`.
@@ -767,9 +766,8 @@ export interface Kind<K extends string = string> {
   /**
    * Holds the run's archives of the kind when they would take every active row
    * of it, are over 20 rows and a quarter of its active rows, or are over 100
-   * rows: none is
-   * written, the rest of the run is, and `archives-held` names the value the
-   * text setting `<connector>_confirm_archives` needs to pass that batch once.
+   * rows: none is written, the rest of the run is, and `archives-held` names the
+   * value `<connector>_confirm_archives` needs to pass that batch once.
    *
    * Counted after a whole vendor read, a retry's archive included; unwritten
    * ones are counted again next run, so none is lost. Where the server names
