@@ -120,6 +120,13 @@ function strayTest(path: string): boolean {
   );
 }
 
+// Codex reads at most 32 KiB (`project_doc_max_bytes`) of project instructions and drops the rest.
+const instructionLimit = 32_768;
+
+function overInstructionLimit(text: string): boolean {
+  return Buffer.byteLength(text) >= instructionLimit;
+}
+
 function offHosted(workflow: string): string[] {
   const document = parse(workflow) as {
     jobs?: Record<string, Record<string, unknown>>;
@@ -348,5 +355,20 @@ describe("the tree", () => {
       trackedPaths().filter((path) => path.endsWith(".ts")).length,
     ).toBeGreaterThan(0);
     expect(trackedPaths().filter(strayTest)).toEqual([]);
+  });
+
+  it("keeps AGENTS.md under 32 KiB, so Codex reads every rule, and CLAUDE.md a link to it", () => {
+    expect(
+      [
+        "a".repeat(instructionLimit - 1),
+        "a".repeat(instructionLimit),
+        "é".repeat(instructionLimit / 2),
+      ].map(overInstructionLimit),
+    ).toEqual([false, true, true]);
+    const files = new Map(tree().map((file) => [file.path, file.text]));
+    const instructions = files.get("AGENTS.md");
+    expect(instructions).toBeDefined();
+    expect(overInstructionLimit(instructions ?? "")).toBe(false);
+    expect(files.get("CLAUDE.md")).toBe("AGENTS.md");
   });
 });

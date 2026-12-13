@@ -199,6 +199,7 @@ describe("what a change runs beyond formatting and the scan", () => {
       ["host/README.md"],
       [],
     ],
+    ["the scripts' README, which is documentation", ["scripts/README.md"], []],
     [
       "the connector host's proof group",
       ["scripts/proof/connector-host.ts"],
