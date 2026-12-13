@@ -131,18 +131,25 @@ describe("a kind's fields mapped onto the target's", () => {
     });
   });
 
-  it("names as left out only a field neither a template nor a field's from reads", async () => {
+  it("says in the log, once per mapping version, which fields the owner's mapping leaves out, and raises no condition", async () => {
+    const said = (): string[] =>
+      harness.lines.filter((line) => line.includes("lands on"));
     mapFields(standard);
     expect(await harness.twoWay(held())).toBe(0);
-    const warning = harness.problems()["mapping-fields:entry"];
-    expect(warning).toContain("without link,");
-    expect(warning).not.toMatch(/without[^,]*\btitle\b/);
+    expect(said()).toHaveLength(1);
+    expect(said()[0]).toContain("without link,");
+    expect(said()[0]).not.toMatch(/without[^,]*\btitle\b/);
+    expect(harness.problems()).not.toHaveProperty("mapping-fields:entry");
+
+    expect(await quiet(held())).toBe(0);
+    expect(await quiet(held())).toBe(0);
+    expect(said()).toHaveLength(1);
 
     mapFields({ ...standard, title: { from: "note" } }, { version: 2 });
     expect(await quiet(held())).toBe(0);
-    expect(harness.problems()["mapping-fields:entry"]).toContain(
-      "without title, link,",
-    );
+    expect(said()).toHaveLength(2);
+    expect(said()[1]).toContain("without title, link,");
+    expect(harness.problems()).not.toHaveProperty("mapping-fields:entry");
   });
 
   it("counts no update for a row the first run after the mapping sends again and Marfa finds unchanged", async () => {
