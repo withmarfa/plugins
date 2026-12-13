@@ -275,7 +275,6 @@ async function carried(
   if (await standsForLocked(item, link, session, context)) {
     if (
       deleting ||
-      kind !== "updated" ||
       (change.changed.size === 0 &&
         change.tags === undefined &&
         change.favorite === undefined)
@@ -312,7 +311,7 @@ async function standsForLocked(
       `Notes does not hold ${named(item)} and the read of the library has not yet said whether a locked note stands for it`,
     );
   return Object.entries(record.pairs).some(
-    ([lockedId, id]) => id === link && session.note(lockedId) !== undefined,
+    ([lockedId, id]) => id === link && session.note(lockedId)?.locked === true,
   );
 }
 

@@ -13,6 +13,7 @@ import {
 } from "./helpers.js";
 import { fileType, folderType, noteType, world, type World } from "./world.js";
 import { newMemory } from "../src/memory.js";
+import { quietMs } from "../src/write.js";
 
 let w: World;
 
@@ -947,9 +948,8 @@ describe("a note that Notes locks under a new identifier", () => {
       const row = noteRow(w, diary.id);
       w.marfa.edit(row.id, { body: "Dear diary\n\nMore" });
       await ok(w);
-      // Notes locks a copy of the note, which holds its text, and keeps no other.
+      // Notes locks a copy of the note, which holds its text, and puts the note in Recently Deleted.
       w.bridge.deleteOnPhone(diary.id);
-      w.bridge.forget(diary.id);
       const locked = w.bridge.note(folder, "Diary", "Dear diary\n\nMore", {
         locked: true,
       });
@@ -1027,6 +1027,49 @@ describe("a note that Notes locks under a new identifier", () => {
       });
       expect(underKey(locked.id)).toHaveLength(1);
     });
+  });
+
+  it("restores nothing from Recently Deleted for a row restored after a run in which another write was refused", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    const spare = w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const row = noteRow(w, diary.id);
+    const spareRow = noteRow(w, spare.id);
+    w.marfa.edit(row.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = w.bridge.note(folder, "Diary", "Dear diary\n\nMore", {
+      locked: true,
+    });
+    w.bridge.edit(spare.id, { body: "Text, changed" });
+    w.marfa.refuseWhere(
+      `PATCH /items/${spareRow.id}`,
+      () => true,
+      400,
+      "validation_error",
+    );
+    await w.once();
+    w.marfa.stopRefusing();
+    expect(w.harness.lastRun().summary).toContain("the state is held");
+    expect(w.marfa.byId(row.id).state).toBe("trashed");
+
+    const sent = w.bridge.writes().length;
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+
+    // Witness: with no pair kept, the restore brings the note back from Recently Deleted.
+    expect(w.bridge.writes().slice(sent)).toEqual([]);
+    expect(w.bridge.deleted.has(diary.id)).toBe(true);
+    expect(
+      [...w.bridge.notes.values()]
+        .filter((one) => one.title === "Diary")
+        .map((one) => one.id),
+    ).toEqual([locked.id]);
+    expect(w.marfa.byId(row.id).state).toBe("active");
   });
 
   it("archives the row of a note deleted on the phone, and purges nothing, when the locked note of the same title is not new", async () => {
@@ -1326,3 +1369,120 @@ describe("what a person changes in Marfa while Notes is kept read only", () => {
     expect(w.bridge.requests.every((one) => one.method === "GET")).toBe(true);
   });
 });
+
+describe.each([
+  { lock: "under its own identifier", anew: false },
+  { lock: "under a new identifier", anew: true },
+])(
+  "an edit kept from a note Notes locks $lock, on a row put in the bin and restored",
+  ({ anew }) => {
+    const copies = () =>
+      w.marfa.rows.filter((one) =>
+        (w.marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
+      );
+
+    // Locks the note, and answers the note Notes holds locked.
+    const lock = (id: string) => {
+      if (!anew) return w.bridge.edit(id, { locked: true });
+      const note = w.bridge.notes.get(id);
+      if (note === undefined) throw new Error(`no note ${id}`);
+      const folder = w.bridge.folders.get(note.folder);
+      if (folder === undefined) throw new Error(`no folder ${note.folder}`);
+      w.bridge.deleteOnPhone(id);
+      return w.bridge.note(folder, note.title, note.body, { locked: true });
+    };
+
+    // The connector's clock past the quiet time after the row's last edit,
+    // which the unlock's own write to the row starts again.
+    const quietOver = (id: string) => {
+      w.clock.at = Date.parse(w.marfa.byId(id).updated_at) + 10 * quietMs;
+    };
+
+    const synced = async () => {
+      const folder = w.bridge.folder("Private");
+      const diary = w.bridge.note(folder, "Diary", "Dear diary");
+      w.bridge.note(folder, "Spare a", "Text");
+      w.bridge.note(folder, "Spare b", "Text");
+      await ok(w);
+      return { diary, row: noteRow(w, diary.id) };
+    };
+
+    // An edit made in Marfa and not yet sent when Notes locks the note.
+    const unsent = async () => {
+      const { diary, row } = await synced();
+      w.marfa.edit(row.id, { body: "Dear diary\n\nThe edit" });
+      w.clock.at = Date.parse(w.marfa.byId(row.id).updated_at) + 10_000;
+      await ok(w);
+      expect(w.bridge.notes.get(diary.id)?.body).toBe("Dear diary");
+      const locked = lock(diary.id);
+      await ok(w);
+      expect(w.marfa.byId(row.id).state).toBe("trashed");
+      w.marfa.restore(row.id);
+      await ok(w);
+      return { locked, row, edit: "Dear diary\n\nThe edit" };
+    };
+
+    // An edit made while the note is locked, then the row put in the bin and restored.
+    const whileLocked = async () => {
+      const { diary, row } = await synced();
+      w.marfa.edit(row.id, { body: "Dear diary\n\nSent" });
+      await ok(w);
+      expect(w.bridge.notes.get(diary.id)?.body).toBe("Dear diary\n\nSent");
+      const locked = lock(diary.id);
+      await ok(w);
+      w.marfa.restore(row.id);
+      await ok(w);
+      const edit = "Dear diary\n\nSent\n\nThe edit";
+      w.marfa.edit(row.id, { body: edit });
+      await ok(w);
+      w.marfa.trash(row.id);
+      await ok(w);
+      w.marfa.restore(row.id);
+      await ok(w);
+      return { locked, row, edit };
+    };
+
+    describe.each([
+      { made: "before the lock and not yet sent", setup: unsent },
+      { made: "while locked", setup: whileLocked },
+    ])("made $made", ({ setup }) => {
+      it("is sent to Notes when Notes unlocks the note with its text as it was", async () => {
+        const { locked, row, edit } = await setup();
+        expect(w.marfa.byId(row.id).properties["body"]).toBe(edit);
+        expect(problems(w)).toEqual({});
+
+        // Notes takes a write to a note it made only once the note settles.
+        w.harness.clock.advance(3 * 60_000);
+        quietOver(row.id);
+        w.bridge.edit(locked.id, { locked: false });
+        await ok(w);
+        await ok(w);
+
+        expect(w.bridge.notes.get(locked.id)?.body).toBe(edit);
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          note_id: locked.id,
+          body: edit,
+        });
+        expect(copies()).toEqual([]);
+        expect(problems(w)).toEqual({});
+      });
+
+      it("is kept as one conflicted copy when Notes unlocks the note with other text", async () => {
+        const { locked, row, edit } = await setup();
+
+        quietOver(row.id);
+        w.harness.clock.advance(60_000);
+        w.bridge.edit(locked.id, { locked: false, body: "Dear diary, open" });
+        await ok(w);
+        await ok(w);
+
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          note_id: locked.id,
+          body: "Dear diary, open",
+        });
+        expect(copies().map((one) => one.properties["body"])).toEqual([edit]);
+        expect(w.bridge.notes.get(locked.id)?.body).toBe("Dear diary, open");
+      });
+    });
+  },
+);

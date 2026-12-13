@@ -8,16 +8,16 @@ import type { Settings } from "./settings.js";
 // with its title only. Locking keeps the note's identifier, or gives it a new
 // one: the unlocked note then vanishes from the library and a locked one with
 // the same title appears in the same folder. Each full read pairs them and
-// keeps the pair in the connector's state, so the row a person kept goes on
-// standing for the locked note, and takes the note's identifier once Notes
-// unlocks it.
+// keeps the pair in the connector's state, whatever the run's writes did, so
+// the row a person kept goes on standing for the locked note, and takes the
+// note's identifier once Notes unlocks it.
 
 export interface Locked {
   /** The notes whose rows Marfa purges. */
   readonly purge: readonly string[];
   /** The locked notes kept out of Marfa while another row stands for them. */
   readonly waiting: ReadonlySet<string>;
-  /** The notes whose rows stand for a locked note, kept with their files. */
+  /** The notes whose rows stand for a locked note, or move onto one Notes unlocked, kept with their files. */
   readonly standing: ReadonlySet<string>;
   /** Each note Notes unlocked, and the vanished note whose row now takes its identifier. */
   readonly moved: ReadonlyMap<string, string>;
@@ -29,7 +29,7 @@ export interface Locked {
 export interface LockedRecord {
   /** The locked notes in the library, left out where too many to keep. */
   readonly seen?: readonly string[];
-  /** Each locked note, and the vanished note whose row stands for it. */
+  /** Each locked note, and the vanished note whose row stands for it, kept once unlocked until the row takes its identifier. */
   readonly pairs: Readonly<Record<string, string>>;
 }
 
@@ -59,12 +59,12 @@ export function recordOf(state: Pick<State, "get">): LockedRecord | undefined {
   };
 }
 
-/** Keeps the record for the next full read. */
+/** Keeps the record for the next full read, though a write of the run is refused. */
 export function keepRecord(
-  state: Pick<State, "set">,
+  state: Pick<State, "setFromRead">,
   record: LockedRecord,
 ): void {
-  state.set(recordKey, record);
+  state.setFromRead(recordKey, record);
 }
 
 const text = (row: Item, field: string): string | undefined => {
@@ -215,7 +215,12 @@ export async function lockedOf(
     )
       continue;
     if (note.locked) stands(lockedId, row, id);
-    else if (row.state !== "trashed") moved.set(lockedId, id);
+    else if (row.state !== "trashed") {
+      // Kept until the move lands, so a refused move is tried again.
+      pairs[lockedId] = id;
+      standing.add(id);
+      moved.set(lockedId, id);
+    }
   }
 
   const paired = new Set(Object.values(pairs));
