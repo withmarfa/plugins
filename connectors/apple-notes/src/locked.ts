@@ -137,9 +137,9 @@ function pairsOf(
  * A row this connector wrote, out of the bin, holding text or files of a note
  * now locked is purged. Every other row of a locked note stands for it as it
  * is, and the locked note's own row comes in only while no row stands for it.
- * A vanished note's row stands for a locked note new since the last full
- * read, so a locked note that only shares its title is never taken for it,
- * and with no record nothing is paired.
+ *
+ * A vanished note's row stands only for a locked note new since the last
+ * full read, so one that only shares its title is never taken for it.
  *
  * `notes` are the note rows in every state, `files` the file rows, and `made`
  * the notes an unfinished create from Marfa may have made.
@@ -234,10 +234,7 @@ export async function lockedOf(
   const appeared =
     before?.seen === undefined
       ? []
-      : locked.filter(
-          (one) =>
-            !rows.has(one.id) && !seen.has(one.id) && pairs[one.id] === undefined,
-        );
+      : locked.filter((one) => !rows.has(one.id) && !seen.has(one.id));
   for (const { row, note } of pairsOf(vanished, appeared)) {
     const id = noteIdOf(row);
     if (id !== undefined) stands(note.id, row, id);
@@ -250,9 +247,7 @@ export async function lockedOf(
     standing,
     moved,
     record:
-      JSON.stringify(ids).length > seenBytes
-        ? { pairs }
-        : { seen: ids, pairs },
+      JSON.stringify(ids).length > seenBytes ? { pairs } : { seen: ids, pairs },
   };
 }
 
