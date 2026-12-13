@@ -18,6 +18,10 @@ Moving the due date in Marfa keeps the time floating, or fixed in its zone, as T
 
 A task's Todoist labels are its Marfa tags, in both directions. A tag added or removed in Marfa is added to or removed from the task's current labels one at a time, so a label someone gave the task in Todoist since is kept. Marfa refuses a few tags (`favorite`, `conflicted-copy`, a blank name, `.`, `..`, and names over 128 characters); a label with one of those names stays in Todoist and is left out of Marfa. The old `labels` field is no longer written: the next write of each task clears it, whatever you choose for `tags` in the mapping. With the default, `tags: marfa`, each label reaches Marfa as a tag, so nothing is lost. If you map `tags` to `none`, the old `labels` values are cleared and kept nowhere in Marfa: they stay in Todoist only. If you map `tags` to a field, the tags go to that field and `labels` is still cleared. A task you make in Marfa is made in Todoist with its tags as its labels, and a task you restore from the bin in Marfa is made again with the tags it holds.
 
+## A change made in both places
+
+When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
+
 ## When Todoist's answer to a create is lost
 
 A task you make in Marfa is sent to Todoist as a command with a `uuid` and a `temp_id`. The connector saves both in its outbound journal before it sends the command. If the connection drops before the answer arrives, the next run sends the saved command again. Todoist skips a command whose `uuid` it already ran and answers with the task it made, so the row is linked to that task and no second task is made. Todoist keeps a `uuid` for at least 14 days, so a command sent again after longer than that can make a second task.

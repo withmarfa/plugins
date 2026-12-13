@@ -50,6 +50,10 @@ A change you make in Marfa to a bookmark, collection or highlight reaches Raindr
 - **Another account.** Before it sends any change, a create included, the connector checks the token's account against the one it keeps. A token for another account, or a change to a row read from another account, stops the run with exit code `4` and changes nothing, as a read with that token does.
 - **Refusals.** If Raindrop answers `403` to one bookmark, collection or highlight, that change is refused and the run sends the rest. Only a `401`, or a `403` to the account itself, stops the connector with exit code `4`.
 
+## A change made in both places
+
+When you change a bookmark in Marfa and Raindrop changes the same field before the next run, the later change wins. Where Raindrop's is later, the bookmark takes Raindrop's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the bookmark, holding the bookmark as you left it, with a condition that names it. Copy what you need into the bookmark in Raindrop, then put the copy in the bin. The connector never makes a conflicted copy in Raindrop, even if you remove its tag.
+
 ## Copies and files
 
 Raindrop keeps a permanent copy of a page for **Pro** accounts only, and an uploaded file for any account. Each is a row attached to its bookmark, with the bytes held in Marfa.

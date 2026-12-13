@@ -101,6 +101,12 @@ function summary(): string {
   return marfa.runs.at(-1)?.summary ?? "";
 }
 
+function copies(): Row[] {
+  return marfa.rows.filter((row) =>
+    (marfa.tags.get(row.id) ?? []).includes("conflicted-copy"),
+  );
+}
+
 function personsRow(properties: Record<string, unknown>): Row {
   return marfa.insert(undefined, properties, "todoist.task", "person");
 }
@@ -1092,6 +1098,39 @@ describe("a conflict", () => {
     expect(summary()).toContain(
       `the vendor's change to title on ${row.id} is the later one, so the change made in Marfa is not carried back`,
     );
+  });
+
+  it("keeps a description Marfa lost as a conflicted copy, and writes Todoist's", async () => {
+    todoist.put(todoist.task("a", { description: "First" }));
+    await landed();
+    const row = marfa.row(`${todoist.account}:a`);
+    todoist.now = "2026-09-26T12:00:00.000000Z";
+    todoist.edit("a", { description: "Written in Todoist" });
+    marfa.edit(row.id, { description: "Written in Marfa" });
+    await landed();
+
+    expect(marfa.byId(row.id).properties["description"]).toBe(
+      "Written in Todoist",
+    );
+    expect(todoist.commands()).toEqual([]);
+    expect(copies().map((copy) => copy.properties["description"])).toEqual([
+      "Written in Marfa",
+    ]);
+    expect(summary()).toContain("conflicted copy");
+  });
+
+  it("keeps no copy of a description Todoist changed alone", async () => {
+    todoist.put(todoist.task("a", { description: "First" }));
+    await landed();
+    const row = marfa.row(`${todoist.account}:a`);
+    todoist.now = "2026-09-26T12:00:00.000000Z";
+    todoist.edit("a", { description: "Written in Todoist" });
+    await landed();
+
+    expect(marfa.byId(row.id).properties["description"]).toBe(
+      "Written in Todoist",
+    );
+    expect(copies()).toEqual([]);
   });
 });
 

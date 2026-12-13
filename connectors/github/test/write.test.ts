@@ -124,6 +124,12 @@ function row(link: string) {
   return found;
 }
 
+function copies() {
+  return marfa.rows.filter((one) =>
+    (marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
+  );
+}
+
 function written(): string[] {
   return github
     .writes()
@@ -420,6 +426,30 @@ describe("an issue changed in Marfa", () => {
     expect(output).toContain("conflicts 1");
   });
 
+  it("keeps a body Marfa lost as a conflicted copy, and writes GitHub's", async () => {
+    const issue = github.addIssue(repository, { title: "Before", body: "Old" });
+    await ok();
+    marfa.edit(row(issue.node).id, { body: "Written in Marfa" });
+    github.edit(issue, { body: "Written in GitHub" });
+    await ok();
+    expect(issue.body).toBe("Written in GitHub");
+    expect(row(issue.node).properties["body"]).toBe("Written in GitHub");
+    expect(github.writes()).toEqual([]);
+    expect(copies().map((copy) => copy.properties["body"])).toEqual([
+      "Written in Marfa",
+    ]);
+    expect(github.issues).toHaveLength(1);
+  });
+
+  it("keeps no copy of a body GitHub changed alone", async () => {
+    const issue = github.addIssue(repository, { title: "Before", body: "Old" });
+    await ok();
+    github.edit(issue, { body: "Written in GitHub" });
+    await ok();
+    expect(row(issue.node).properties["body"]).toBe("Written in GitHub");
+    expect(copies()).toEqual([]);
+  });
+
   it("is put back and sent nowhere where the connector runs read only", async () => {
     const issue = github.addIssue(repository, { title: "Before" });
     await ok({ github_read_only: "true" });
@@ -684,7 +714,9 @@ describe("a row made in Marfa", () => {
     await ok();
     expect(github.writes()).toEqual([]);
     expect(github.issues).toHaveLength(1);
-    expect(output).toContain(`${copy.id} is tagged conflicted-copy`);
+    expect(output).toContain(
+      `"Before" holds a change to an issue that GitHub did not take`,
+    );
     expect(marfa.byId(copy.id).state).toBe("active");
     expect(marfa.byId(copy.id).properties["body"]).toBe("Theirs");
     expect(marfa.byId(copy.id).properties["github_id"]).toBeUndefined();
