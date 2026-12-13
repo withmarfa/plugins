@@ -1015,6 +1015,55 @@ describe("a note that Notes locks under a new identifier", () => {
       expect(problems(w)).toEqual({});
     });
 
+    describe("after the row is edited and archived while locked", () => {
+      const archived = async () => {
+        const { locked, row } = await standing();
+        const edit = "Dear diary\n\nMore\n\nWhile locked";
+        w.marfa.edit(row.id, { body: edit });
+        w.marfa.transition(row.id, "archived");
+        await ok(w);
+        expect(w.marfa.byId(row.id).state).toBe("archived");
+        expect(problems(w)).toEqual({});
+        return { locked, row, edit };
+      };
+
+      it("keeps the edit as one conflicted copy, and the row archived, when Notes unlocks it with other text", async () => {
+        const { locked, row, edit } = await archived();
+        const sent = w.bridge.writes().length;
+        w.harness.clock.advance(3 * 60_000);
+        w.bridge.edit(locked.id, { locked: false, body: "Dear diary, open" });
+        await ok(w);
+        await ok(w);
+
+        expect(w.marfa.byId(row.id)).toMatchObject({ state: "archived" });
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          note_id: locked.id,
+          body: "Dear diary, open",
+        });
+        expect(underKey(locked.id)).toHaveLength(1);
+        expect(copies().map((one) => one.properties["body"])).toEqual([edit]);
+        expect(w.bridge.writes().slice(sent)).toEqual([]);
+      });
+
+      it("sends the edit to Notes, with no copy, and keeps the row archived, when Notes unlocks it with its text as it was", async () => {
+        const { locked, row, edit } = await archived();
+        w.harness.clock.advance(3 * 60_000);
+        w.bridge.edit(locked.id, { locked: false });
+        await ok(w);
+        await ok(w);
+
+        expect(w.bridge.notes.get(locked.id)?.body).toBe(edit);
+        expect(w.marfa.byId(row.id)).toMatchObject({ state: "archived" });
+        expect(w.marfa.byId(row.id).properties).toMatchObject({
+          note_id: locked.id,
+          body: edit,
+        });
+        expect(underKey(locked.id)).toHaveLength(1);
+        expect(copies()).toEqual([]);
+        expect(problems(w)).toEqual({});
+      });
+    });
+
     it("matches the row though the connector started again while the note was locked", async () => {
       const { locked, row } = await standing();
       Object.assign(w.memory, newMemory());
@@ -1070,6 +1119,49 @@ describe("a note that Notes locks under a new identifier", () => {
         .map((one) => one.id),
     ).toEqual([locked.id]);
     expect(w.marfa.byId(row.id).state).toBe("active");
+  });
+
+  it("restores nothing from Recently Deleted for a row restored after Notes unlocks the note and before the next run", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const row = noteRow(w, diary.id);
+    w.marfa.edit(row.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = w.bridge.note(folder, "Diary", "Dear diary\n\nMore", {
+      locked: true,
+    });
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("trashed");
+    expect(problems(w)[`purge-refused:${row.id}`]).toBeDefined();
+
+    const sent = w.bridge.writes().length;
+    w.bridge.edit(locked.id, { locked: false });
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+
+    expect(w.bridge.writes().slice(sent)).toEqual([]);
+    expect(w.bridge.deleted.has(diary.id)).toBe(true);
+    expect(
+      [...w.bridge.notes.values()]
+        .filter((one) => one.title === "Diary")
+        .map((one) => one.id),
+    ).toEqual([locked.id]);
+    expect(w.marfa.byId(row.id)).toMatchObject({ state: "active" });
+    expect(w.marfa.byId(row.id).properties["note_id"]).toBe(locked.id);
+    expect(
+      w.marfa.rows.filter(
+        (one) =>
+          one.type === noteType &&
+          one.state === "active" &&
+          one.properties["title"] === "Diary",
+      ),
+    ).toHaveLength(1);
   });
 
   it("archives the row of a note deleted on the phone, and purges nothing, when the locked note of the same title is not new", async () => {

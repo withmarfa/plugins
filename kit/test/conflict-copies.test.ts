@@ -1059,3 +1059,78 @@ describe("a restore with an edit the vendor will not take yet, left in the row",
     );
   });
 });
+
+describe("an archive with an edit the vendor will not take yet, left in the row", () => {
+  // A row the vendor made, edited and archived by a person while the vendor
+  // cannot take it.
+  async function archivedAndLeft() {
+    const held = vendor([one]);
+    held.conflictedCopy = { create: false };
+    held.leave = true;
+    await harness.twoWay(held);
+    const row = harness.server.row("a:1");
+    held.declined = new Set([row.id]);
+    const edited = harness.server.edit(row.id, { title: "One, by a person" });
+    harness.server.transition(row.id, "archived");
+    held.entries = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    return { held, row, edited };
+  }
+
+  it("settles the archive, keeps the edit and raises nothing", async () => {
+    const { held, row } = await archivedAndLeft();
+
+    expect(harness.server.byId(row.id).state).toBe("archived");
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by a person",
+    );
+    expect(harness.agreement(row.id)?.["state"]).toBe("archived");
+    expect(held.changes.map((change) => change.kind)).toContain("archived");
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("keeps the edit as a copy when the vendor's later change arrives", async () => {
+    const { held, row, edited } = await archivedAndLeft();
+
+    held.declined = undefined;
+    held.entries = [
+      {
+        ...one,
+        properties: { ...one.properties, title: "One, by the vendor" },
+        changed_at: at(edited, 60_000),
+      },
+    ];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(harness.server.byId(row.id)).toMatchObject({ state: "archived" });
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by the vendor",
+    );
+    expect(copies().map((copy) => copy.properties["title"])).toEqual([
+      "One, by a person",
+    ]);
+    expect(held.changes).toEqual([]);
+  });
+
+  it("sends the edit, with no copy, once the vendor takes it and changed nothing", async () => {
+    const { held, row } = await archivedAndLeft();
+
+    held.declined = undefined;
+    held.entries = [one];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(copies()).toEqual([]);
+    expect(
+      held.changes.map((change) => [change.item.id, [...change.changed]]),
+    ).toEqual([[row.id, ["title"]]]);
+    expect(harness.server.byId(row.id)).toMatchObject({ state: "archived" });
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by a person",
+    );
+    expect(harness.problems()).toEqual({});
+  });
+});
