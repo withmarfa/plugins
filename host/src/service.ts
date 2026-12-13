@@ -331,16 +331,6 @@ function byHand(
     : `systemctl --user disable --now ${label}; rm ${shellQuoted(file)}; systemctl --user daemon-reload`;
 }
 
-function stopByHand(
-  platform: NodeJS.Platform,
-  uid: number,
-  label: string,
-): string {
-  return platform === "darwin"
-    ? `launchctl bootout gui/${String(uid)}/${label}`
-    : `systemctl --user disable --now ${label}`;
-}
-
 function fromXml(text: string): string {
   return text
     .replaceAll("&quot;", '"')
@@ -487,7 +477,7 @@ function judged(home: Home, place: Place): Owned {
     if (named.label === expected.label) return own();
     return {
       kind: "refused",
-      reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. If this folder was copied or moved here, stop ${named.label} if it still runs (${stopByHand(place.platform, place.uid, named.label)}), then delete ${home.serviceRecord} and ${again}.`,
+      reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. If this folder was copied or moved here, stop ${named.label} if it still runs (${place.platform === "darwin" ? `launchctl bootout gui/${String(place.uid)}/${named.label}` : `systemctl --user disable --now ${named.label}`}), then delete ${home.serviceRecord} and ${again}.`,
     };
   }
   if (folder === null)
