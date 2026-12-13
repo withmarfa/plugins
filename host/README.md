@@ -83,7 +83,11 @@ its own name left behind, `install` and `uninstall` change nothing, even when
 `service.json` records no service. Before it uses the link, `install` also
 refuses when launchd already has a job with the service's label, or systemd
 knows the unit from another file, and no service file says that job runs this
-folder.
+folder. A service that `service.json` names and whose file is gone is still
+this folder's, unless launchd has a job with its label or systemd knows the
+unit from another file. On macOS, `install` refuses before it uses the link
+when there's no logged-in session, as over SSH, because a LaunchAgent loads
+only in one: log in, or install with `--no-service`.
 
 When the host can't tell which service is its own, `install` and `uninstall`
 change nothing, exit with code `1` and say why and what to do; `status`
@@ -99,16 +103,22 @@ Each refusal names one of these ways out. After it, run the same command
 again:
 
 - **`service.json` can't be read, or names a service whose file is gone:**
-  delete the folder's `service.json`.
+  delete the folder's `service.json`. When a job still runs with that
+  service's label and no host should run as it, stop it as the next item
+  says.
 - **The folder is a copy of a host that's still there:** delete the copy's
   `service.json`, or delete the copy. The original keeps its service.
 - **A service file runs this folder but `service.json` doesn't name it, runs
   a folder that's gone, or doesn't say which folder it runs:** if no host
-  should run as that service, stop it and remove its file. On macOS, run
-  `launchctl bootout gui/$(id -u)/<label>`, then remove
-  `~/Library/LaunchAgents/<label>.plist`. On Linux, run
-  `systemctl --user disable --now <unit>`, remove the unit file, then run
-  `systemctl --user daemon-reload`.
+  should run as that service, stop it and remove its file. Another host, such
+  as yours beside a test `HOME`, can hold the same label, so stop the job only
+  when it was loaded from that file. The refusal prints the line to run. On
+  macOS, it runs `launchctl bootout gui/$(id -u)/<label>` only when
+  `launchctl print gui/$(id -u)/<label>` names the file as its `path`, then
+  removes `~/Library/LaunchAgents/<label>.plist`. On Linux, it runs
+  `systemctl --user disable --now <unit>` only when
+  `systemctl --user show --property=FragmentPath --value <unit>` is the file,
+  then removes the unit file and runs `systemctl --user daemon-reload`.
 - **launchd already has a job with the label:** if no host should run as it,
   run `launchctl bootout gui/$(id -u)/<label>`.
 - **systemd knows the unit from another file:** if no host should run as it,
@@ -334,7 +344,7 @@ It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.m
 
 The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600, in its folder (macOS `~/Library/Application Support/Marfa/Connector Host/`, Linux `$XDG_DATA_HOME/marfa/connector-host/`, or `MARFA_CONNECTOR_HOST_HOME`; an installed release is `versions/<version>/` and `current` names the one in use); it passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it. One `run` uses a folder at a time: `run.lock` holds its process ID, the release it runs and the boot it started in (the boot ID on Linux, `kern.bootsessionuuid` on macOS, which no step of the wall clock moves, and the boot time only as a fallback elsewhere), linked into place whole, and a lock whose process is gone or which another boot wrote is taken over. `install` and `uninstall` refuse with "Stop the running host first" while a `run` the service would not stop uses the folder. They stop the service's own `run` first (changing nothing if the service manager refuses) and wait, on the monotonic clock, until they hold the lock themselves and that `run`'s process has exited: only then does `install` redeem the link (which ends the old host key and gives the new one only in its answer) and `uninstall` remove the service's file and the folder. If the wait runs out, nothing changes and the message names the command to run. The LaunchAgent (`ExitTimeOut`) and the unit (`KillMode=mixed`, `TimeoutStopSec`) give `run` 70 seconds to stop, so it stops its connectors itself within their 30-second grace.
 
-A host acts on a service only by the rule in [Which service a host owns](#which-service-a-host-owns) (`ownedService` in `src/service.ts`), because a label is global to the user's launchd domain or systemd manager and `service.json` moves with a copied, restored or renamed folder, so neither alone proves a service is this folder's. The service file is the host's own: every one names the folder's real path in `MARFA_CONNECTOR_HOST_HOME`, and one written before that names it only in the program it starts, which the host reads instead. Folders are compared by device and inode. The one service acted on with no file to read is a recorded one whose label is this folder's own, whose file is gone. `launchctl print` is never parsed to decide ownership. `ownedService` also reads the files of the default label and of this folder's hashed label, and refuses while either runs this folder and is not the service it owns, so nothing is deleted or loaded beside a service file that still runs the folder. `install` writes a service file only where none is or where the service this folder owns is (`claimRefusal`). Before it redeems the link, it refuses when the label is loaded (the exit status of `launchctl print`, never its output) or systemd's `FragmentPath` for the unit is another file, unless the service is the one this folder owns. It runs no `bootout` before `bootstrap`. When `bootstrap` (or `daemon-reload`, `enable` or `restart`) fails, it puts back the service file and `service.json` as they were (`{"service":"none"}` when it had removed the service it replaced), so a retry is judged as the first attempt was and stops nothing. `launchctl bootout` exit 112, a `gui` domain with no login session, counts as not loaded. Every refusal names a way out the owner can take without the host.
+A host acts on a service only by the rule in [Which service a host owns](#which-service-a-host-owns) (`ownedService` in `src/service.ts`), because a label is global to the user's launchd domain or systemd manager and `service.json` moves with a copied, restored or renamed folder, so neither alone proves a service is this folder's. The service file is the host's own: every one names the folder's real path in `MARFA_CONNECTOR_HOST_HOME`, and one written before that names it only in the program it starts, which the host reads instead. Folders are compared by device and inode. The one service acted on with no file to read is a recorded one whose label is this folder's own, whose file is gone, and only while launchd has no job of that label (the exit status of `launchctl print`) and systemd's `FragmentPath` for it names no other file. `launchctl print` is never parsed to decide ownership; the line a refusal prints for a person compares its `path` with the file before it runs `bootout`. `ownedService` also reads the files of the default label and of this folder's hashed label, and refuses while either runs this folder and is not the service it owns, so nothing is deleted or loaded beside a service file that still runs the folder. `install` writes a service file only where none is or where the service this folder owns is (`claimRefusal`). Before it redeems the link, it refuses when the label is loaded (the exit status of `launchctl print`, never its output) or systemd's `FragmentPath` for the unit is another file, unless the service is the one this folder owns, by label, so a reinstall under another `HOME` or `XDG_CONFIG_HOME` is not refused. `launchctl print` exit 112, no `gui` domain, refuses before the link is used. It runs no `bootout` before `bootstrap`. When `bootstrap` (or `daemon-reload`, `enable` or `restart`) fails, it puts back the service file and `service.json` as they were (`{"service":"none"}` when it had removed the service it replaced), so a retry is judged as the first attempt was and stops nothing. `launchctl bootout` exit 112, a `gui` domain with no login session, counts as not loaded. Every refusal names a way out the owner can take without the host.
 
 ### Exit codes and what the host does
 

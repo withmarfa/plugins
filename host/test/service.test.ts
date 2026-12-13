@@ -222,7 +222,7 @@ WantedBy=default.target
     expect(existsSync(file)).toBe(false);
   });
 
-  it("refuses a Linux machine whose systemd user manager cannot be reached, and asks nothing of macOS", () => {
+  it("refuses a Linux machine whose systemd user manager cannot be reached, and asks macOS only whether the label is loaded", () => {
     const home = scratch();
     const asked: string[] = [];
     const missing = (file: string, args: string[]): string => {
@@ -237,8 +237,9 @@ WantedBy=default.target
     );
     expect(asked[0]).toBe("systemctl --user show-environment");
     asked.length = 0;
-    serviceIn("darwin", home, 501, missing)?.check(true);
-    expect(asked).toEqual([]);
+    const mac = serviceIn("darwin", home, 501, missing);
+    mac?.check(true);
+    expect(asked).toEqual([`launchctl print gui/501/${String(mac?.label)}`]);
   });
 
   it.each(["daemon-reload", "enable", "restart"])(

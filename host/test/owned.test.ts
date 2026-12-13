@@ -9,6 +9,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -125,6 +126,14 @@ function installed(home: Home, place: Place): { label: string; file: string } {
   writeServiceRecord(home, record);
   serviceFile(record.file, record.label, home.root);
   return record;
+}
+
+function macSteps(label: string, file: string): string {
+  return `[ "$(launchctl print gui/501/${label} 2>/dev/null | sed -n 's/^[[:space:]]*path = //p')" = '${file}' ] && launchctl bootout gui/501/${label}; rm -f '${file}'`;
+}
+
+function linuxSteps(unit: string, file: string): string {
+  return `[ "$(systemctl --user show --property=FragmentPath --value ${unit})" = '${file}' ] && systemctl --user disable --now ${unit}; rm -f '${file}'; systemctl --user daemon-reload`;
 }
 
 function reason(owned: Owned): string {
@@ -408,7 +417,7 @@ describe("the service a host folder owns", () => {
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, "bplist00");
     expect(reason(ownedService(home, mac(userHome, launchd())))).toBe(
-      `${file} does not say which folder the service ${defaultLabel} runs, so the host cannot tell whether it is this folder's, ${home.root}. If no host should run as ${defaultLabel}, remove it yourself, then run the command again: launchctl bootout gui/501/${defaultLabel}; rm '${file}'`,
+      `${file} does not say which folder the service ${defaultLabel} runs, so the host cannot tell whether it is this folder's, ${home.root}. If no host should run as ${defaultLabel}, remove it yourself, then run the command again: ${macSteps(defaultLabel, file)}`,
     );
   });
 });
@@ -521,6 +530,70 @@ describe("installing and uninstalling a host beside another", () => {
       "bootout",
       `gui/501/${record.label}`,
     ]);
+  });
+
+  it("installs its own service again when HOME has changed since it was installed", async () => {
+    const home = new Home(join(scratch(), "Test Host"));
+    const before = installed(home, mac(scratch(), launchd(), home.root));
+    // The label is loaded: the host's own service runs it.
+    const run = launchd(() => 0, { print: 0 });
+    const place = mac(scratch(), run, home.root);
+    const next = serviceRecord(home.root, place);
+    expect(next?.label).toBe(before.label);
+    expect(next?.file).not.toBe(before.file);
+    await installing(home, place);
+    expect(run.calls).toContainEqual([
+      "launchctl",
+      "bootstrap",
+      "gui/501",
+      String(next?.file),
+    ]);
+    expect(existsSync(before.file)).toBe(false);
+  });
+
+  it("refuses a recorded default service whose file is gone while launchd holds its label", async () => {
+    const userHome = scratch();
+    const home = defaultHome(userHome);
+    const record = installed(home, mac(userHome, launchd()));
+    rmSync(record.file);
+    const run = launchd(() => 0, { print: 0 });
+    const place = mac(userHome, run);
+    const said = reason(ownedService(home, place));
+    expect(said).toContain(`launchd has a job named ${defaultLabel}`);
+    expect(said).toContain(
+      `If no host should run as ${defaultLabel}, remove it yourself, then run the command again: ${macSteps(defaultLabel, record.file)}`,
+    );
+    expect(said).toContain(`delete ${home.serviceRecord}`);
+    await expect(
+      uninstall(home, ownedService(home, place), {}, userHome),
+    ).rejects.toThrow("Nothing was removed.");
+    expect(run.calls.filter((call) => call[1] !== "print")).toEqual([]);
+    expect(existsSync(home.hostKey)).toBe(true);
+    // The witness: with the label not loaded, the record's service is still its own.
+    expect(ownedService(home, mac(userHome, launchd())).kind).toBe("service");
+  });
+
+  it("refuses a recorded default unit whose file is gone while systemd knows it from another file", () => {
+    const userHome = scratch();
+    const env = { XDG_CONFIG_HOME: join(scratch(), "config") };
+    const home = new Home(homeFolder({}, "linux", userHome));
+    const record = installed(home, linux(userHome, systemd(), env));
+    rmSync(record.file);
+    const other = join(scratch(), "marfa-connector-host.service");
+    const said = reason(
+      ownedService(home, linux(userHome, systemd(other), env)),
+    );
+    expect(said).toContain(
+      `systemd knows the unit marfa-connector-host.service from ${other}`,
+    );
+    expect(said).toContain(
+      "If no host should run as marfa-connector-host.service,",
+    );
+    expect(said).toContain(`delete ${home.serviceRecord}`);
+    for (const known of ["", record.file])
+      expect(
+        ownedService(home, linux(userHome, systemd(known), env)).kind,
+      ).toBe("service");
   });
 
   it("acts on no service for a copied record that names another host's service", async () => {
@@ -963,6 +1036,29 @@ describe("an install whose service does not load", () => {
     expect(run.calls.filter((call) => call[1] !== "print")).toEqual([]);
   });
 
+  it.each([
+    ["a new host", false],
+    ["its own service", true],
+  ])(
+    "refuses before it uses the link to install %s when launchd has no GUI session, as over SSH",
+    async (_, own) => {
+      const home = new Home(join(scratch(), "Test Host"));
+      const userHome = scratch();
+      if (own) installed(home, mac(userHome, launchd(), home.root));
+      const run = launchd(() => 112, { print: 112 });
+      let asked = 0;
+      const refused = installing(home, mac(userHome, run, home.root), () => {
+        asked += 1;
+        return redeem();
+      });
+      await expect(refused).rejects.toThrow(
+        /logged-in session\. The link was not used\..*--no-service/,
+      );
+      expect(asked).toBe(0);
+      expect(run.calls.filter((call) => call[1] !== "print")).toEqual([]);
+    },
+  );
+
   it("refuses before it uses the link when systemd knows the unit from another file", async () => {
     const userHome = scratch();
     const env = { XDG_CONFIG_HOME: join(scratch(), "config") };
@@ -1010,7 +1106,7 @@ describe("a service file that runs this folder but is not in its record", () => 
       const file = defaultPlist(userHome);
       serviceFile(file, defaultLabel, home.root);
       expect(reason(ownedService(home, place))).toContain(
-        `launchctl bootout gui/501/${defaultLabel}; rm '${file}'`,
+        `If no host should run as ${defaultLabel}, remove it yourself, then run the command again: ${macSteps(defaultLabel, file)}`,
       );
       await expect(
         uninstall(home, ownedService(home, place), {}, userHome),
@@ -1051,13 +1147,61 @@ describe("a service file that runs this folder but is not in its record", () => 
           linux(userHome, systemd(), { XDG_CONFIG_HOME: config }),
         ),
       ),
-    ).toContain(
-      `systemctl --user disable --now marfa-connector-host.service; rm '${file}'; systemctl --user daemon-reload`,
-    );
+    ).toContain(linuxSteps("marfa-connector-host.service", file));
   });
 });
 
 describe("the way out of each refusal", () => {
+  it.each([
+    ["darwin", "launchctl"],
+    ["linux", "systemctl"],
+  ] as const)(
+    "on %s, stops the job only when %s loaded it from the file the printed steps remove",
+    (platform, manager) => {
+      const userHome = join(scratch(), "O'Brien $HOME");
+      mkdirSync(userHome);
+      const bin = scratch();
+      const log = join(bin, "calls");
+      // A stand-in for the service manager: `print` and `show` name the file it loaded the job from, and a stop is logged.
+      writeFileSync(
+        join(bin, manager),
+        manager === "launchctl"
+          ? `#!/bin/sh\ncase "$1" in\n  print) [ -n "$LOADED_FROM" ] || exit 113; printf '\\tpath = %s\\n' "$LOADED_FROM";;\n  bootout) echo "bootout $2" >> "$LOG";;\nesac\n`
+          : `#!/bin/sh\ncase "$2" in\n  show) printf '%s\\n' "$LOADED_FROM";;\n  disable) echo "disable $4" >> "$LOG";;\nesac\n`,
+        { mode: 0o755 },
+      );
+      const place =
+        platform === "darwin"
+          ? mac(userHome, launchd())
+          : linux(userHome, systemd(), {});
+      const service = newService(new Home(join(scratch(), "Test Host")), place);
+      if (service === undefined) throw new Error("no service");
+      const paste = (loadedFrom: string): string[] => {
+        mkdirSync(join(service.file, ".."), { recursive: true });
+        writeFileSync(service.file, "");
+        rmSync(log, { force: true });
+        execFileSync("/bin/sh", ["-c", service.byHand], {
+          env: {
+            PATH: `${bin}:/usr/bin:/bin`,
+            LOADED_FROM: loadedFrom,
+            LOG: log,
+          },
+        });
+        expect(existsSync(service.file)).toBe(false);
+        return existsSync(log)
+          ? readFileSync(log, "utf8").trim().split("\n")
+          : [];
+      };
+      expect(paste(join(scratch(), "Library", "elsewhere.plist"))).toEqual([]);
+      expect(paste("")).toEqual([]);
+      expect(paste(service.file)).toEqual([
+        platform === "darwin"
+          ? `bootout gui/501/${service.label}`
+          : `disable ${service.label}`,
+      ]);
+    },
+  );
+
   it("deletes an unreadable record", () => {
     const home = new Home(scratch());
     writeFileSync(home.serviceRecord, "{");
@@ -1078,7 +1222,7 @@ describe("the way out of each refusal", () => {
     writeFileSync(file, "bplist00");
     const place = mac(userHome, launchd());
     expect(reason(ownedService(home, place))).toContain(
-      `launchctl bootout gui/501/${defaultLabel}; rm '${file}'`,
+      macSteps(defaultLabel, file),
     );
     rmSync(file);
     expect(ownedService(home, place).kind).toBe("unrecorded");
@@ -1110,7 +1254,7 @@ describe("the way out of each refusal", () => {
     const file = defaultPlist(userHome);
     serviceFile(file, defaultLabel, join(scratch(), "Deleted Host"));
     expect(reason(ownedService(home, mac(userHome, launchd())))).toContain(
-      `launchctl bootout gui/501/${defaultLabel}; rm '${file}'`,
+      macSteps(defaultLabel, file),
     );
   });
 
@@ -1121,9 +1265,7 @@ describe("the way out of each refusal", () => {
     renameSync(old.root, join(scratch(), "Host B"));
     const place = mac(userHome, launchd(), old.root);
     const said = reason(ownedService(old, place));
-    expect(said).toContain(
-      `launchctl bootout gui/501/${record.label}; rm '${record.file}'`,
-    );
+    expect(said).toContain(macSteps(record.label, record.file));
     rmSync(record.file);
     await installing(old, place);
     expect(existsSync(record.file)).toBe(true);

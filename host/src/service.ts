@@ -326,9 +326,12 @@ function byHand(
   uid: number,
   { label, file }: ServiceRecord,
 ): string {
+  const target = `gui/${String(uid)}/${label}`;
+  const removed = `rm -f ${shellQuoted(file)}`;
+  // Another host, such as the owner's own beside a test HOME, can hold the label, so the job is stopped only when it was loaded from this file.
   return platform === "darwin"
-    ? `launchctl bootout gui/${String(uid)}/${label}; rm ${shellQuoted(file)}`
-    : `systemctl --user disable --now ${label}; rm ${shellQuoted(file)}; systemctl --user daemon-reload`;
+    ? `[ "$(launchctl print ${target} 2>/dev/null | sed -n 's/^[[:space:]]*path = //p')" = ${shellQuoted(file)} ] && launchctl bootout ${target}; ${removed}`
+    : `[ "$(systemctl --user show --property=FragmentPath --value ${label})" = ${shellQuoted(file)} ] && systemctl --user disable --now ${label}; ${removed}; systemctl --user daemon-reload`;
 }
 
 function fromXml(text: string): string {
@@ -474,7 +477,8 @@ function judged(home: Home, place: Place): Owned {
   const folder = servedFolder(place.platform, named.file);
   if (folder === undefined) {
     if (record === undefined) return stray({ kind: "unrecorded" });
-    if (named.label === expected.label) return own();
+    if (named.label === expected.label)
+      return heldElsewhere(home, place, named, steps(named)) ?? own();
     return {
       kind: "refused",
       reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. If this folder was copied or moved here, stop ${named.label} if it still runs (${place.platform === "darwin" ? `launchctl bootout gui/${String(place.uid)}/${named.label}` : `systemctl --user disable --now ${named.label}`}), then delete ${home.serviceRecord} and ${again}.`,
@@ -488,12 +492,54 @@ function judged(home: Home, place: Place): Owned {
   if (samePath(folder, home.root)) return own();
   const ways =
     statIfThere(folder) === undefined
-      ? `If you moved this host from ${folder}, move it back and uninstall it there. Otherwise remove the service yourself, then ${again}: ${steps(named)}`
+      ? `If you moved this host from ${folder}, move it back and uninstall it there. If no host should run as ${named.label}, remove it yourself, then ${again}: ${steps(named)}`
       : `${record === undefined ? "" : `If this folder is a copy of that host, delete ${home.serviceRecord} and ${again}, or delete this folder; that host keeps its service. `}If no host should run as ${named.label}, remove it yourself, then ${again}: ${steps(named)}`;
   return {
     kind: "refused",
     reason: `The service ${named.label} (${named.file}) runs the host in ${folder}, not the one in this folder, ${home.root}. ${ways}`,
   };
+}
+
+// The record's own label whose file is gone, while the service manager holds a job of that label the host cannot tell is the one it installed.
+function heldElsewhere(
+  home: Home,
+  place: Place,
+  { label, file }: ServiceRecord,
+  steps: string,
+): Owned | undefined {
+  const run = place.run ?? exec;
+  const gone = `${home.serviceRecord} names the service ${label}, but its file ${file} is gone`;
+  const otherHost = `If another host runs as ${label}, delete ${home.serviceRecord} and ${again}.`;
+  if (place.platform === "darwin") {
+    if (
+      !tried(run, "launchctl", ["print", `gui/${String(place.uid)}/${label}`])
+    )
+      return undefined;
+    return {
+      kind: "refused",
+      reason: `${gone} and launchd has a job named ${label}, so the host cannot tell whether that job is this folder's. ${otherHost} If no host should run as ${label}, remove it yourself, then ${again}: ${steps}`,
+    };
+  }
+  const fragment = fragmentPath(run, label);
+  if (fragment === "" || samePath(fragment, file)) return undefined;
+  return {
+    kind: "refused",
+    reason: `${gone} and systemd knows the unit ${label} from ${fragment}, so that unit is not this folder's. ${otherHost} If no host should run as ${label}, run systemctl --user disable --now ${label}, remove ${fragment}, run systemctl --user daemon-reload, then ${again}.`,
+  };
+}
+
+function fragmentPath(run: Exec, label: string): string {
+  try {
+    return run("systemctl", [
+      "--user",
+      "show",
+      "--property=FragmentPath",
+      "--value",
+      label,
+    ]).trim();
+  } catch {
+    return "";
+  }
 }
 
 // A service file at this folder's default or hashed label that runs this folder but is not the one it owns, such as one an install before every host had its own label wrote: acting beside it, or deleting the folder it runs, would leave it running a folder that is gone.
@@ -512,7 +558,7 @@ function strayService(
     if (typeof folder === "string" && samePath(folder, home.root))
       return {
         kind: "refused",
-        reason: `${candidate.file} runs the host in this folder, ${home.root}, as the service ${candidate.label}, which ${home.serviceRecord} does not name. Nothing is changed while it runs this folder. If a host was moved out of this folder, move it back and uninstall it here. Otherwise remove the service yourself, then ${again}: ${byHand(place.platform, place.uid, candidate)}`,
+        reason: `${candidate.file} runs the host in this folder, ${home.root}, as the service ${candidate.label}, which ${home.serviceRecord} does not name. Nothing is changed while it runs this folder. If a host was moved out of this folder, move it back and uninstall it here. If no host should run as ${candidate.label}, remove it yourself, then ${again}: ${byHand(place.platform, place.uid, candidate)}`,
       };
   }
   return undefined;
@@ -573,7 +619,12 @@ export function serviceFor(
       runs: () => servedFolder(platform, file),
       // The exit status of `print` says only whether the label is loaded; which folder it runs is read from its file, never from `print`.
       check(own) {
-        if (!own && loaded())
+        const printed = failure(run, "launchctl", ["print", target]);
+        if (printed?.status === 112)
+          throw new ServiceRefused(
+            `launchd has no GUI session for this user (${printed.detail}), as over SSH, and a LaunchAgent loads only in a logged-in session. The link was not used. Log in to this Mac and run the command again, or run marfa-connector-host install with the same link and --no-service, then run \`marfa-connector-host run\` under your own supervisor.`,
+          );
+        if (!own && printed === undefined)
           throw new ServiceRefused(
             `launchd already has a job named ${label}, and no service file says that job runs this folder. If no host should run as ${label}, run launchctl bootout ${target}, then run the command again. The link was not used.`,
           );
@@ -627,18 +678,7 @@ export function serviceFor(
             "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Run marfa-connector-host install with the same link and --no-service, then run `marfa-connector-host run` under your own supervisor.",
           );
         // A unit of this name in another folder of the search path would be shadowed by this file, and `restart` would then stop the job it runs.
-        let fragment: string;
-        try {
-          fragment = run("systemctl", [
-            "--user",
-            "show",
-            "--property=FragmentPath",
-            "--value",
-            label,
-          ]).trim();
-        } catch {
-          fragment = "";
-        }
+        const fragment = fragmentPath(run, label);
         if (fragment !== "" && !samePath(fragment, file))
           throw new ServiceRefused(
             `systemd already knows the unit ${label} from ${fragment}, not from ${file}. If no host should run as ${label}, run systemctl --user disable --now ${label}, remove ${fragment}, run systemctl --user daemon-reload, then run the command again.`,

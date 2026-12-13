@@ -168,7 +168,7 @@ export async function install(
       ? undefined
       : claimRefusal(next.service, target.owned, home);
   if (taken !== undefined) throw new ServiceRefused(`${taken} ${unused}`);
-  next?.service.check(old?.file === next.service.file);
+  next?.service.check(old?.label === next.service.label);
   const running = ownRun(home, old);
   if (old !== undefined) stopService(old, unused);
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
