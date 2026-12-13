@@ -311,7 +311,7 @@ async function standsForLocked(
       `Notes does not hold ${named(item)} and the read of the library has not yet said whether a locked note stands for it`,
     );
   return Object.entries(record.pairs).some(
-    ([lockedId, id]) => id === link && session.note(lockedId)?.locked === true,
+    ([lockedId, id]) => id === link && session.note(lockedId) !== undefined,
   );
 }
 
