@@ -164,7 +164,7 @@ function failure(run: Exec, file: string, args: string[]): Failure | undefined {
   }
 }
 
-// `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded, and 113 is launchd's "Could not find specified service"; `systemctl stop` exits 5 for a unit that is not loaded.
+// `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded and 113 for "Could not find specified service" (macOS 27); `systemctl stop` exits 5 for a unit systemd does not know (`translate_bus_error_to_exit_status` in systemd's src/systemctl/systemctl-util.c).
 const notLoaded = { launchctl: [3, 113], systemctl: [5] };
 
 export interface Service {
@@ -201,7 +201,7 @@ function fileName(platform: NodeJS.Platform, label: string): string {
 }
 
 // The real path of `path`, or of its nearest parent that exists with the rest joined on, so a folder not made yet resolves as it will once made.
-export function resolvedFolder(path: string): string {
+function resolvedFolder(path: string): string {
   const absolute = resolve(path);
   try {
     return realpathSync.native(absolute);
@@ -269,7 +269,7 @@ export function serviceRecord(
   return { label, file: join(base, "systemd", "user", label) };
 }
 
-export function readServiceRecord(
+function readServiceRecord(
   home: Home,
   platform: NodeJS.Platform,
 ): ServiceRecord | "none" | undefined {
