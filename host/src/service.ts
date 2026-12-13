@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { realpathSync, rmSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readIfThere, writeWhole } from "./files.js";
+import { homeFolder, type Home } from "./home.js";
 import { installedVersion } from "./update.js";
 
-export const launchdLabel = "so.marfa.connector-host";
-export const systemdUnit = "marfa-connector-host.service";
+const launchdLabel = "so.marfa.connector-host";
+const systemdUnit = "marfa-connector-host";
 
 export interface Program {
   args: string[];
@@ -40,7 +42,7 @@ export function installedProgram(
   };
 }
 
-export function launchAgent(program: Program): string {
+export function launchAgent(label: string, program: Program): string {
   const strings = (values: string[]): string =>
     values.map((value) => `    <string>${xml(value)}</string>`).join("\n");
   const environment =
@@ -57,7 +59,7 @@ export function launchAgent(program: Program): string {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${launchdLabel}</string>
+  <string>${xml(label)}</string>
   <key>ProgramArguments</key>
   <array>
 ${strings([...program.args, "run"])}
@@ -111,7 +113,7 @@ export type Exec = (file: string, args: string[]) => string;
 const exec: Exec = (file, args) =>
   execFileSync(file, args, {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
 
 export class ServiceRefused extends Error {
@@ -131,19 +133,48 @@ const bootstrapTries = 5;
 const bootstrapWaitMs = 1_000;
 
 function tried(run: Exec, file: string, args: string[]): boolean {
+  return failure(run, file, args) === undefined;
+}
+
+interface Failure {
+  status: number | undefined;
+  detail: string;
+}
+
+function failure(run: Exec, file: string, args: string[]): Failure | undefined {
   try {
     run(file, args);
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (error) {
+    const { status, stderr, message } = error as {
+      status?: number | null;
+      stderr?: string;
+      message?: string;
+    };
+    const said = (typeof stderr === "string" ? stderr : "").trim();
+    return {
+      status: typeof status === "number" ? status : undefined,
+      detail:
+        said !== ""
+          ? said
+          : typeof status === "number"
+            ? `exit ${String(status)}`
+            : (message ?? String(error)),
+    };
   }
 }
 
+// `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded, and 113 is launchd's "Could not find specified service"; `systemctl stop` exits 5 for a unit that is not loaded.
+const notLoaded = { launchctl: [3, 113], systemctl: [5] };
+
 export interface Service {
+  // The launchd label, or the systemd unit's name.
+  label: string;
   file: string;
   // `install` asks before it spends the one-time link.
   check(): void;
   install(program: Program): string[];
+  // Throws `ServiceRefused` when the service manager refuses to stop a service it holds.
   stop(): void;
   start(): void;
   remove(): void;
@@ -155,23 +186,166 @@ function positive(text: string | undefined): number | undefined {
   return Number.isInteger(value) && value > 0 ? value : undefined;
 }
 
+export interface ServiceRecord {
+  label: string;
+  file: string;
+}
+
+const ownLabel: Partial<Record<NodeJS.Platform, RegExp>> = {
+  darwin: /^so\.marfa\.connector-host(\.[0-9a-f]{12})?$/,
+  linux: /^marfa-connector-host(-[0-9a-f]{12})?\.service$/,
+};
+
+function fileName(platform: NodeJS.Platform, label: string): string {
+  return platform === "darwin" ? `${label}.plist` : label;
+}
+
+// The real path of `path`, or of its nearest parent that exists with the rest joined on, so a folder not made yet resolves as it will once made.
+export function resolvedFolder(path: string): string {
+  const absolute = resolve(path);
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const parent = dirname(absolute);
+  return parent === absolute
+    ? absolute
+    : join(resolvedFolder(parent), basename(absolute));
+}
+
+export interface Place {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  userHome: string;
+  uid: number;
+  run?: Exec;
+  wait?: (ms: number) => void;
+}
+
+function defaultFolder(place: Place): string {
+  return homeFolder(
+    { ...place.env, MARFA_CONNECTOR_HOST_HOME: "" },
+    place.platform,
+    place.userHome,
+  );
+}
+
+function isDefaultFolder(root: string, place: Place): boolean {
+  return resolvedFolder(root) === resolvedFolder(defaultFolder(place));
+}
+
+// The default folder's service is `so.marfa.connector-host` (`marfa-connector-host.service`); any other folder's adds a hash of its resolved path, so hosts in different folders never share a service.
+export function serviceRecord(
+  root: string,
+  place: Place,
+): ServiceRecord | undefined {
+  const { platform, env, userHome } = place;
+  if (platform !== "darwin" && platform !== "linux") return undefined;
+  const hash = isDefaultFolder(root, place)
+    ? undefined
+    : createHash("sha256")
+        .update(resolvedFolder(root))
+        .digest("hex")
+        .slice(0, 12);
+  const label =
+    platform === "darwin"
+      ? hash === undefined
+        ? launchdLabel
+        : `${launchdLabel}.${hash}`
+      : `${hash === undefined ? systemdUnit : `${systemdUnit}-${hash}`}.service`;
+  if (platform === "darwin")
+    return {
+      label,
+      file: join(
+        userHome,
+        "Library",
+        "LaunchAgents",
+        fileName(platform, label),
+      ),
+    };
+  const config = env["XDG_CONFIG_HOME"];
+  const base = config?.startsWith("/") ? config : join(userHome, ".config");
+  return { label, file: join(base, "systemd", "user", label) };
+}
+
+export function readServiceRecord(
+  home: Home,
+  platform: NodeJS.Platform,
+): ServiceRecord | "none" | undefined {
+  const text = readIfThere(home.serviceRecord);
+  if (text === undefined) return undefined;
+  let held: unknown;
+  try {
+    held = (JSON.parse(text) as { service?: unknown }).service;
+  } catch {
+    held = undefined;
+  }
+  if (held === "none") return "none";
+  const { label, file } = (held ?? {}) as Partial<ServiceRecord>;
+  if (
+    typeof label === "string" &&
+    typeof file === "string" &&
+    ownLabel[platform]?.test(label) === true &&
+    isAbsolute(file) &&
+    basename(file) === fileName(platform, label)
+  )
+    return { label, file };
+  throw new ServiceRefused(
+    `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own. Nothing was changed.`,
+  );
+}
+
+export function writeServiceRecord(
+  home: Home,
+  record: ServiceRecord | "none",
+): void {
+  writeWhole(
+    home.serviceRecord,
+    `${JSON.stringify({ service: record }, null, 2)}\n`,
+  );
+}
+
+export type Owned =
+  | { kind: "service"; service: Service }
+  // Installed with `--no-service`.
+  | { kind: "none" }
+  // A folder other than the default with no record names no service.
+  | { kind: "unrecorded" }
+  | { kind: "unsupported" };
+
+// What `uninstall`, `status` and a new `install` act on: only the service the folder's record names, or the default folder's own service when that folder has no record.
+export function ownedService(home: Home, place: Place): Owned {
+  if (place.platform !== "darwin" && place.platform !== "linux")
+    return { kind: "unsupported" };
+  const record = readServiceRecord(home, place.platform);
+  if (record === "none") return { kind: "none" };
+  if (record === undefined && !isDefaultFolder(home.root, place))
+    return { kind: "unrecorded" };
+  const service = serviceFor(
+    place.platform,
+    record ?? serviceRecord(home.root, place),
+    place,
+  );
+  return service === undefined
+    ? { kind: "unsupported" }
+    : { kind: "service", service };
+}
+
+export function newService(home: Home, place: Place): Service | undefined {
+  return serviceFor(place.platform, serviceRecord(home.root, place), place);
+}
+
 export function serviceFor(
   platform: NodeJS.Platform,
-  env: NodeJS.ProcessEnv,
-  userHome: string,
-  uid: number,
-  run: Exec = exec,
-  wait: (ms: number) => void = pause,
+  record: ServiceRecord | undefined,
+  { uid, run = exec, wait = pause }: Pick<Place, "uid" | "run" | "wait">,
 ): Service | undefined {
+  if (record === undefined) return undefined;
+  const { label, file } = record;
   if (platform === "darwin") {
-    const file = join(
-      userHome,
-      "Library",
-      "LaunchAgents",
-      `${launchdLabel}.plist`,
-    );
     const domain = `gui/${String(uid)}`;
-    const target = `${domain}/${launchdLabel}`;
+    const target = `${domain}/${label}`;
     const load = (refusal: string): void => {
       for (let attempt = 1; ; attempt++) {
         if (tried(run, "launchctl", ["bootstrap", domain, file])) return;
@@ -183,16 +357,26 @@ export function serviceFor(
       }
     };
     return {
+      label,
       file,
       check: () => undefined,
       install(program) {
-        writeWhole(file, launchAgent(program));
+        writeWhole(file, launchAgent(label, program));
         tried(run, "launchctl", ["bootout", target]);
         load("The service is written but launchd did not load it.");
         return [];
       },
       stop() {
-        tried(run, "launchctl", ["bootout", target]);
+        const failed = failure(run, "launchctl", ["bootout", target]);
+        if (
+          failed === undefined ||
+          (failed.status !== undefined &&
+            notLoaded.launchctl.includes(failed.status))
+        )
+          return;
+        throw new ServiceRefused(
+          `launchd did not stop the service ${label} (${failed.detail}). Run: launchctl bootout ${target}`,
+        );
       },
       start() {
         load("launchd did not load the service again.");
@@ -213,10 +397,8 @@ export function serviceFor(
     };
   }
   if (platform === "linux") {
-    const config = env["XDG_CONFIG_HOME"];
-    const base = config?.startsWith("/") ? config : join(userHome, ".config");
-    const file = join(base, "systemd", "user", systemdUnit);
     return {
+      label,
       file,
       check() {
         // Missing `systemctl` and a session with no user manager (a
@@ -231,11 +413,11 @@ export function serviceFor(
         writeWhole(file, systemdService(program));
         try {
           run("systemctl", ["--user", "daemon-reload"]);
-          run("systemctl", ["--user", "enable", systemdUnit]);
-          run("systemctl", ["--user", "restart", systemdUnit]);
+          run("systemctl", ["--user", "enable", label]);
+          run("systemctl", ["--user", "restart", label]);
         } catch (error) {
           if (earlier === undefined) {
-            tried(run, "systemctl", ["--user", "disable", systemdUnit]);
+            tried(run, "systemctl", ["--user", "disable", label]);
             rmSync(file, { force: true });
           } else writeWhole(file, earlier);
           tried(run, "systemctl", ["--user", "daemon-reload"]);
@@ -249,16 +431,25 @@ export function serviceFor(
         ];
       },
       stop() {
-        tried(run, "systemctl", ["--user", "stop", systemdUnit]);
+        const failed = failure(run, "systemctl", ["--user", "stop", label]);
+        if (
+          failed === undefined ||
+          (failed.status !== undefined &&
+            notLoaded.systemctl.includes(failed.status))
+        )
+          return;
+        throw new ServiceRefused(
+          `systemd did not stop the service ${label} (${failed.detail}). Run: systemctl --user stop ${label}`,
+        );
       },
       start() {
-        if (!tried(run, "systemctl", ["--user", "start", systemdUnit]))
+        if (!tried(run, "systemctl", ["--user", "start", label]))
           throw new ServiceRefused(
-            `systemd did not start the service again. Run: systemctl --user start ${systemdUnit}`,
+            `systemd did not start the service again. Run: systemctl --user start ${label}`,
           );
       },
       remove() {
-        tried(run, "systemctl", ["--user", "disable", "--now", systemdUnit]);
+        tried(run, "systemctl", ["--user", "disable", "--now", label]);
         rmSync(file, { force: true });
         tried(run, "systemctl", ["--user", "daemon-reload"]);
       },
@@ -270,7 +461,7 @@ export function serviceFor(
               "show",
               "--property=MainPID",
               "--value",
-              systemdUnit,
+              label,
             ]).trim(),
           );
         } catch {

@@ -7,6 +7,7 @@ import {
   ownRun,
   Refused,
   run,
+  serviceNote,
   setUpdates,
   status,
   statusJson,
@@ -18,7 +19,13 @@ import {
 import { Home, homeFolder, safePluginName } from "./home.js";
 import { LinkRefused } from "./link.js";
 import { RedeemRefused } from "./marfa.js";
-import { installedProgram, serviceFor, ServiceRefused } from "./service.js";
+import {
+  installedProgram,
+  newService,
+  ownedService,
+  ServiceRefused,
+  type Place,
+} from "./service.js";
 import {
   activateRelease,
   hostPlatform,
@@ -58,14 +65,12 @@ const io: Io = {
   },
 };
 
-function serviceHere() {
-  return serviceFor(
-    process.platform,
-    process.env,
-    homedir(),
-    process.getuid?.() ?? 0,
-  );
-}
+const here: Place = {
+  platform: process.platform,
+  env: process.env,
+  userHome: homedir(),
+  uid: process.getuid?.() ?? 0,
+};
 
 async function confirm(question: string): Promise<boolean> {
   const prompt = createInterface({
@@ -103,26 +108,30 @@ async function main(args: string[]): Promise<number> {
       }
       const service = flags.includes("--no-service")
         ? undefined
-        : serviceHere();
+        : newService(home, here);
       if (!flags.includes("--no-service") && service === undefined) {
         io.err(
           `This system (${process.platform}) has no service the host can install. Install with --no-service and run \`marfa-connector-host run\` under your own supervisor.`,
         );
         return 1;
       }
+      const owned = ownedService(home, here);
       await install(
         home,
         link,
         io,
         service === undefined
-          ? undefined
+          ? { owned }
           : {
-              service,
-              program: installedProgram(
-                home.root,
-                process.env,
-                import.meta.url,
-              ),
+              owned,
+              service: {
+                service,
+                program: installedProgram(
+                  home.root,
+                  process.env,
+                  import.meta.url,
+                ),
+              },
             },
       );
       return 0;
@@ -240,7 +249,7 @@ async function main(args: string[]): Promise<number> {
     case "status": {
       if (!known(["--json"], 0)) return 2;
       const print = flags.includes("--json") ? statusJson : status;
-      print(home, io, serviceHere());
+      print(home, io, ownedService(home, here));
       return 0;
     }
     case "logs": {
@@ -255,9 +264,11 @@ async function main(args: string[]): Promise<number> {
     }
     case "uninstall": {
       if (!known(["--yes"], 0)) return 2;
-      const service = serviceHere();
-      ownRun(home, service);
-      const plan = uninstallPlan(home, service);
+      const owned = ownedService(home, here);
+      ownRun(home, owned.kind === "service" ? owned.service : undefined);
+      const note = serviceNote(owned, home.root);
+      if (note !== undefined) io.out(note);
+      const plan = uninstallPlan(home, owned);
       if (plan.length === 0) {
         io.out("Nothing to remove: the host is not installed here.");
         return 0;
@@ -274,7 +285,7 @@ async function main(args: string[]): Promise<number> {
           return 1;
         }
       }
-      await uninstall(home, service);
+      await uninstall(home, owned);
       io.out(
         "Removed. The host is still listed in your Marfa: remove it with `marfa hosts remove <host>` so its connectors can run elsewhere.",
       );

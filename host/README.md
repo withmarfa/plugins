@@ -33,7 +33,16 @@ on your `PATH` (`~/.local/bin`). It then runs
 On macOS this loads the LaunchAgent `so.marfa.connector-host`; on Linux it
 enables the systemd user unit `marfa-connector-host.service` and prints the
 `loginctl enable-linger` command that keeps it running while you're logged
-out. The service runs `current/bin/marfa-connector-host`, so a later update
+out. Those names belong to the host in the default folder (see [Files](#files)).
+A host in any other folder, such as one that `MARFA_CONNECTOR_HOST_HOME` names
+for a test, gets a service of its own: `so.marfa.connector-host.<hash>` or
+`marfa-connector-host-<hash>.service`, where `<hash>` is 12 hexadecimal digits
+of the SHA-256 of the folder's real path. So hosts in different folders never
+share, replace or remove each other's service. `install` records the service it
+set up, or that it set up none, in `service.json` in the host's folder, and
+`status`, `uninstall` and a later `install` act only on that service. A host in
+the default folder with no `service.json` owns the default service; a host in
+any other folder with none owns no service. The service runs `current/bin/marfa-connector-host`, so a later update
 does not rewrite the service file. `install` sets up a service only from an
 installed release; from any other copy it refuses and names `--no-service`.
 With `--no-service`, it installs no service, and you run
@@ -48,9 +57,13 @@ every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
 `run` they stop themselves. Either one waits for that `run` to stop before it
-uses the link or removes anything. If it doesn't stop within 75 seconds,
-nothing changes: the link stays unused, `install` starts the service again,
-and the message says what to run once the `run` has stopped.
+uses the link or removes anything, until that `run`'s process has exited. If
+it doesn't stop within 75 seconds, nothing changes: the link stays unused,
+`install` starts the service again, and the message says what to run once the
+`run` has stopped. If launchd or systemd refuses to stop the service,
+`install` and `uninstall` change nothing, exit with code `1` and print the
+command that stops it. Installing a host again with `--no-service` removes the
+service it had.
 
 ## Updates
 
@@ -104,6 +117,11 @@ marfa-connector-host updates off     # turn the daily update check off (or on)
 marfa-connector-host uninstall       # removes the service, the command and every file
 ```
 
+`status` and `uninstall` name the service the host owns. For a host installed
+with `--no-service`, or in a folder other than the default with no
+`service.json`, they say that there is none, and they stop or remove no
+service.
+
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
 at this install. After you uninstall, remove the host from your Marfa with
 `marfa hosts remove <host>` so its connectors can run elsewhere.
@@ -117,19 +135,19 @@ one JSON object.
 linked or running. It exits `1`, and prints nothing on standard output, if it
 can't read the host's files.
 
-| Field           | Value                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| `linked`        | Whether this machine is linked to a Marfa.                                                 |
-| `name`, `id`    | The host's name and ID, or `null` when not linked.                                         |
-| `origin`        | The address of the Marfa it is linked to, or `null`.                                       |
-| `release`       | The installed release that answers, or `null` for a copy built from source.                |
-| `files`         | The host's folder.                                                                         |
-| `daily_updates` | Whether `host.json` leaves the daily update check on.                                      |
-| `service`       | `installed`, and the service's `file` or `null`. `null` on a system with no known service. |
-| `running`       | Whether a `run` is using the folder and has written its status.                            |
-| `pid`           | The process ID of that `run`, or `null`.                                                   |
-| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                 |
-| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                         |
+| Field           | Value                                                                                                                                                                               |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linked`        | Whether this machine is linked to a Marfa.                                                                                                                                          |
+| `name`, `id`    | The host's name and ID, or `null` when not linked.                                                                                                                                  |
+| `origin`        | The address of the Marfa it is linked to, or `null`.                                                                                                                                |
+| `release`       | The installed release that answers, or `null` for a copy built from source.                                                                                                         |
+| `files`         | The host's folder.                                                                                                                                                                  |
+| `daily_updates` | Whether `host.json` leaves the daily update check on.                                                                                                                               |
+| `service`       | `installed`, the service's `file` or `null`, and its `label` (the launchd label or systemd unit) or `null` when the host owns no service. `null` on a system with no known service. |
+| `running`       | Whether a `run` is using the folder and has written its status.                                                                                                                     |
+| `pid`           | The process ID of that `run`, or `null`.                                                                                                                                            |
+| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                                                                                                          |
+| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                                                                                                                  |
 
 `marfa-connector-host update --check --json` asks which release is newest,
 and installs nothing.
@@ -159,6 +177,8 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
 - `host.json`: the Marfa address, the host's name and ID, and `"updates": false`
   when the daily check is off.
 - `host.key`: the host's own key, mode 600.
+- `service.json`: the label and file of the service `install` set up, or
+  `"none"` after `--no-service`.
 - `run.lock`: the process ID of the `run` that uses the folder, the boot it
   started in and the release it runs, so only one does and no update deletes
   that release.

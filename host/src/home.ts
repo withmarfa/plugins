@@ -46,6 +46,10 @@ export class Home {
     return join(this.root, "status.json");
   }
 
+  get serviceRecord(): string {
+    return join(this.root, "service.json");
+  }
+
   get lock(): string {
     return join(this.root, "run.lock");
   }

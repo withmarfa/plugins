@@ -2,15 +2,41 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { homeFolder } from "../src/home.js";
 import {
   installedProgram,
   launchAgent,
   ServiceRefused,
   serviceFor,
+  serviceRecord,
   systemdService,
   updateExit,
+  type Exec,
 } from "../src/service.js";
 import { scratch } from "./helpers.js";
+
+// The service of the default folder under `userHome`.
+function serviceIn(
+  platform: NodeJS.Platform,
+  userHome: string,
+  uid: number,
+  run?: Exec,
+  wait?: (ms: number) => void,
+) {
+  const place = {
+    platform,
+    env: {},
+    userHome,
+    uid,
+    ...(run === undefined ? {} : { run }),
+    ...(wait === undefined ? {} : { wait }),
+  };
+  return serviceFor(
+    platform,
+    serviceRecord(homeFolder({}, platform, userHome), place),
+    place,
+  );
+}
 
 const program = {
   args: [
@@ -23,7 +49,8 @@ const program = {
 
 describe("the connector host's service", () => {
   it("is a LaunchAgent that starts at load, restarts only after a failure and runs in the background", () => {
-    expect(launchAgent(program)).toBe(`<?xml version="1.0" encoding="UTF-8"?>
+    expect(launchAgent("so.marfa.connector-host", program))
+      .toBe(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -53,8 +80,9 @@ describe("the connector host's service", () => {
   });
 
   it("names a chosen folder in the LaunchAgent, escaped", () => {
-    expect(launchAgent({ ...program, home: "/srv/a&b" }))
-      .toContain(`  <key>EnvironmentVariables</key>
+    expect(
+      launchAgent("so.marfa.connector-host", { ...program, home: "/srv/a&b" }),
+    ).toContain(`  <key>EnvironmentVariables</key>
   <dict>
     <key>MARFA_CONNECTOR_HOST_HOME</key>
     <string>/srv/a&amp;b</string>
@@ -81,7 +109,7 @@ WantedBy=default.target
   it("loads the LaunchAgent with launchctl bootstrap in the user's GUI domain", () => {
     const home = scratch();
     const ran: string[] = [];
-    const service = serviceFor("darwin", {}, home, 501, (file, args) => {
+    const service = serviceIn("darwin", home, 501, (file, args) => {
       ran.push([file, ...args].join(" "));
       return "";
     });
@@ -93,7 +121,9 @@ WantedBy=default.target
     );
     expect(service?.file).toBe(file);
     expect(service?.install(program)).toEqual([]);
-    expect(readFileSync(file, "utf8")).toBe(launchAgent(program));
+    expect(readFileSync(file, "utf8")).toBe(
+      launchAgent("so.marfa.connector-host", program),
+    );
     expect(ran).toEqual([
       "launchctl bootout gui/501/so.marfa.connector-host",
       `launchctl bootstrap gui/501 ${file}`,
@@ -105,7 +135,7 @@ WantedBy=default.target
   it("enables the systemd unit and prints the linger line rather than running it", () => {
     const home = scratch();
     const ran: string[] = [];
-    const service = serviceFor("linux", {}, home, 1000, (file, args) => {
+    const service = serviceIn("linux", home, 1000, (file, args) => {
       ran.push([file, ...args].join(" "));
       return "";
     });
@@ -126,7 +156,7 @@ WantedBy=default.target
       "systemctl --user enable marfa-connector-host.service",
       "systemctl --user restart marfa-connector-host.service",
     ]);
-    expect(serviceFor("win32", {}, home, 0)).toBeUndefined();
+    expect(serviceIn("win32", home, 0)).toBeUndefined();
   });
 
   it("tries launchctl bootstrap again when it fails just after bootout", () => {
@@ -134,9 +164,8 @@ WantedBy=default.target
     const ran: string[] = [];
     let failures = 2;
     const waits: number[] = [];
-    const service = serviceFor(
+    const service = serviceIn(
       "darwin",
-      {},
       home,
       501,
       (file, args) => {
@@ -160,9 +189,8 @@ WantedBy=default.target
       "LaunchAgents",
       "so.marfa.connector-host.plist",
     );
-    const service = serviceFor(
+    const service = serviceIn(
       "darwin",
-      {},
       home,
       501,
       (_file, args) => {
@@ -191,15 +219,15 @@ WantedBy=default.target
       asked.push([file, ...args].join(" "));
       throw new Error("spawnSync systemctl ENOENT");
     };
-    expect(() => serviceFor("linux", {}, home, 1000, missing)?.check()).toThrow(
+    expect(() => serviceIn("linux", home, 1000, missing)?.check()).toThrow(
       ServiceRefused,
     );
-    expect(() => serviceFor("linux", {}, home, 1000, missing)?.check()).toThrow(
+    expect(() => serviceIn("linux", home, 1000, missing)?.check()).toThrow(
       "--no-service",
     );
     expect(asked[0]).toBe("systemctl --user show-environment");
     asked.length = 0;
-    serviceFor("darwin", {}, home, 501, missing)?.check();
+    serviceIn("darwin", home, 501, missing)?.check();
     expect(asked).toEqual([]);
   });
 
@@ -211,7 +239,7 @@ WantedBy=default.target
         if (args[1] === step) throw new Error(`${step} failed`);
         return "";
       };
-      const service = serviceFor("linux", {}, home, 1000, failing);
+      const service = serviceIn("linux", home, 1000, failing);
       const file = service?.file ?? "";
       expect(() => service?.install(program)).toThrow(ServiceRefused);
       expect(existsSync(file)).toBe(false);
@@ -233,14 +261,7 @@ WantedBy=default.target
         if (failing[platform]-- > 0) throw new Error("failed");
         return "";
       };
-    serviceFor(
-      "darwin",
-      {},
-      home,
-      501,
-      exec("darwin"),
-      () => undefined,
-    )?.start();
+    serviceIn("darwin", home, 501, exec("darwin"), () => undefined)?.start();
     const file = join(
       home,
       "Library",
@@ -252,26 +273,19 @@ WantedBy=default.target
       `launchctl bootstrap gui/501 ${file}`,
     ]);
     ran.length = 0;
-    serviceFor("linux", {}, home, 1000, exec("linux"))?.start();
+    serviceIn("linux", home, 1000, exec("linux"))?.start();
     expect(ran).toEqual([
       "systemctl --user start marfa-connector-host.service",
     ]);
     failing.linux = 1;
     expect(() =>
-      serviceFor("linux", {}, home, 1000, exec("linux"))?.start(),
+      serviceIn("linux", home, 1000, exec("linux"))?.start(),
     ).toThrow(
       "systemd did not start the service again. Run: systemctl --user start marfa-connector-host.service",
     );
     failing.darwin = 5;
     expect(() =>
-      serviceFor(
-        "darwin",
-        {},
-        home,
-        501,
-        exec("darwin"),
-        () => undefined,
-      )?.start(),
+      serviceIn("darwin", home, 501, exec("darwin"), () => undefined)?.start(),
     ).toThrow(
       `launchd did not load the service again. Run: launchctl bootstrap gui/501 '${file}'`,
     );
@@ -285,16 +299,14 @@ WantedBy=default.target
       systemctl: "4343\n",
     };
     const answering = (file: string): string => answers[file] ?? "";
-    expect(serviceFor("darwin", {}, home, 501, answering)?.pid()).toBe(4242);
-    expect(serviceFor("linux", {}, home, 1000, answering)?.pid()).toBe(4343);
+    expect(serviceIn("darwin", home, 501, answering)?.pid()).toBe(4242);
+    expect(serviceIn("linux", home, 1000, answering)?.pid()).toBe(4343);
     answers["systemctl"] = "0\n";
-    expect(
-      serviceFor("linux", {}, home, 1000, answering)?.pid(),
-    ).toBeUndefined();
+    expect(serviceIn("linux", home, 1000, answering)?.pid()).toBeUndefined();
     const failing = (): string => {
       throw new Error("Could not find service");
     };
-    expect(serviceFor("darwin", {}, home, 501, failing)?.pid()).toBeUndefined();
+    expect(serviceIn("darwin", home, 501, failing)?.pid()).toBeUndefined();
   });
 
   it("runs the current link, and a newer release exits non-zero", () => {

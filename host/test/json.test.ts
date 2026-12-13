@@ -15,7 +15,7 @@ import {
 import { writeSecret } from "../src/files.js";
 import { Home } from "../src/home.js";
 import { takeLock } from "../src/lock.js";
-import type { Service } from "../src/service.js";
+import type { Owned, Service } from "../src/service.js";
 import { UpdateRefused } from "../src/update.js";
 import { scratch } from "./helpers.js";
 
@@ -55,9 +55,11 @@ function releaseModule(home: Home, version: string): string {
 }
 
 function serviceAt(installed: boolean): Service {
-  const file = join(scratch(), "so.marfa.connector-host.plist");
+  const label = "so.marfa.connector-host";
+  const file = join(scratch(), `${label}.plist`);
   if (installed) writeFileSync(file, "service");
   return {
+    label,
     file,
     check: () => undefined,
     install: () => [],
@@ -70,11 +72,16 @@ function serviceAt(installed: boolean): Service {
 
 function reported(
   home: Home,
-  service: Service | undefined,
+  service: Service | Owned,
   moduleUrl?: string,
 ): unknown {
   const io = printed();
-  statusJson(home, io, service, moduleUrl);
+  statusJson(
+    home,
+    io,
+    "kind" in service ? service : { kind: "service", service },
+    moduleUrl,
+  );
   expect(io.outs).toHaveLength(1);
   expect(io.errs).toEqual([]);
   expect(io.outs[0]).not.toContain("marfa_k1");
@@ -113,7 +120,11 @@ describe("status as JSON", () => {
       release: "0.0.7",
       files: home.root,
       daily_updates: true,
-      service: { installed: true, file: service.file },
+      service: {
+        installed: true,
+        file: service.file,
+        label: "so.marfa.connector-host",
+      },
       running: true,
       pid: process.pid,
       polled_at: "2026-11-23T09:00:00.000Z",
@@ -139,7 +150,11 @@ describe("status as JSON", () => {
       release: null,
       files: home.root,
       daily_updates: false,
-      service: { installed: false, file: null },
+      service: {
+        installed: false,
+        file: null,
+        label: "so.marfa.connector-host",
+      },
       running: false,
       pid: null,
       polled_at: null,
@@ -157,7 +172,11 @@ describe("status as JSON", () => {
       release: null,
       files: home.root,
       daily_updates: true,
-      service: { installed: false, file: null },
+      service: {
+        installed: false,
+        file: null,
+        label: "so.marfa.connector-host",
+      },
       running: false,
       pid: null,
       polled_at: null,
@@ -167,7 +186,9 @@ describe("status as JSON", () => {
   });
 
   it("gives a null service where the platform has no service manager it knows", () => {
-    expect(reported(linkedHome(), undefined)).toMatchObject({ service: null });
+    expect(reported(linkedHome(), { kind: "unsupported" })).toMatchObject({
+      service: null,
+    });
   });
 
   it("reports a poll error beside the last time Marfa answered", () => {
@@ -175,7 +196,7 @@ describe("status as JSON", () => {
     const report = whileRunning(
       home,
       { polledAt: "2026-11-23T09:00:00.000Z", pollError: "fetch failed" },
-      () => reported(home, undefined),
+      () => reported(home, { kind: "unsupported" }),
     );
     expect(report).toMatchObject({
       running: true,
@@ -187,7 +208,7 @@ describe("status as JSON", () => {
   it("prints the release in the text form from the same place", () => {
     const home = linkedHome();
     const io = printed();
-    status(home, io, undefined, releaseModule(home, "0.0.7"));
+    status(home, io, { kind: "unsupported" }, releaseModule(home, "0.0.7"));
     expect(io.outs).toEqual([
       'Host "Studio Mac" (host-1) for https://marfa.example.com',
       `Files: ${home.root}`,
