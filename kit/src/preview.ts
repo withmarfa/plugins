@@ -172,7 +172,11 @@ async function recentEntries<E extends SettingsDeclaration>(
   });
   const context: RunContext<E> = {
     ...base,
-    state: { get: () => undefined, set: () => undefined },
+    state: {
+      get: () => undefined,
+      set: () => undefined,
+      setFromRead: () => undefined,
+    },
     forScope: scoped,
   };
   let thrown: unknown;

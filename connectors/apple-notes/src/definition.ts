@@ -10,7 +10,13 @@ import {
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
-import { lockedOf, lockedWaiting, type Locked } from "./locked.js";
+import {
+  keepRecord,
+  lockedOf,
+  lockedWaiting,
+  recordOf,
+  type Locked,
+} from "./locked.js";
 import { newMemory, quietDue, type Memory } from "./memory.js";
 import {
   attachedTo,
@@ -231,11 +237,18 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
                 uniqueRows([...everyNote, ...(await held(noteType.id))]),
                 await context.held(fileType.id, { state: "any" }),
                 left.made,
+                recordOf(context.state),
               )
             : {
                 purge: [],
-                waiting: await lockedWaiting(context, source, notes),
+                // A note Notes unlocked waits for the full read to move the row that stood for it.
+                waiting: new Set([
+                  ...(await lockedWaiting(context, source, notes)),
+                  ...Object.keys(recordOf(context.state)?.pairs ?? {}),
+                ]),
                 standing: new Set<string>(),
+                moved: new Map<string, string>(),
+                record: undefined,
               };
         await context.upsert(
           folderType.id,
@@ -247,7 +260,10 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
           noteType.id,
           notes
             .filter((one) => !locked.waiting.has(one.id))
-            .map((one) => noteEntry(one, view, kept.get(one.id))),
+            .map((one) => ({
+              ...noteEntry(one, view, kept.get(one.id)),
+              movedFrom: locked.moved.get(one.id),
+            })),
         );
         await context.upsert(
           fileType.id,
@@ -316,6 +332,8 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             },
           );
           memory.revision = library.revision;
+          if (locked.record !== undefined)
+            keepRecord(context.state, locked.record);
         }
       },
       async changed({ env, signal }) {

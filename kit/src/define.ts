@@ -147,6 +147,12 @@ export interface State {
   get(key: string): unknown;
   /** Kept only if every write in the run lands. */
   set(key: string, value: unknown): void;
+  /**
+   * Kept at the end of the run even where a write did not land or the run
+   * failed later. Only for a value worked out from a whole read of the vendor,
+   * never one that holds only once this run's writes land.
+   */
+  setFromRead(key: string, value: unknown): void;
 }
 
 /** A scope advances only after its row and connection intent is acknowledged. */
@@ -275,7 +281,7 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
   /**
    * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
-   * A row someone else changed in Marfa stays in the bin and raises a condition; one whose state a person or another app last moved, as by restoring it, is left.
+   * A row someone else changed in Marfa stays in the bin and raises a condition; one whose state a person or another app moved is put in the bin as well, and its purge is refused; one a person restored from the kit's own trash is left.
    * A run purges at most 1,000 rows; the rest raise `purges-waiting` and wait for a later run that names them again.
    * A kind that holds its archives holds these with them.
    */
@@ -889,6 +895,12 @@ export interface Connector<
    *   the kind sets `conflictedCopy.create` to `false`; only once the copy
    *   stands are the fields put back. Where Marfa refuses the copy, nothing is
    *   put back and the change is treated as `Refused`.
+   *   `new Declined(message, { leave: true })`, for an update, restore or
+   *   archive the vendor cannot take yet, settles the move between states and
+   *   leaves the row, its tags and favorite as the person has them, agrees
+   *   nothing and raises no condition; the read that sees the vendor's
+   *   own change to the field then keeps the edit as a conflicted copy where
+   *   the kind declares one, and otherwise the edit is offered again.
    *
    * Any other throw fails the run and the change waits. For a purge, the
    * answer's `changed_at` keeps it remembered past the vendor's own change.

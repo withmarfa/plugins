@@ -36,7 +36,7 @@ import {
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
-import { placeOfNote, placeOfRow } from "./locked.js";
+import { recordOf } from "./locked.js";
 import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
   inCollection,
@@ -272,29 +272,46 @@ async function carried(
     if (deleting) return undefined;
     return (await createNote(change, context, session, writing)).entry;
   }
-  if (await standsForLocked(item, link, session)) return undefined;
+  if (await standsForLocked(item, link, session, context)) {
+    if (
+      deleting ||
+      (change.changed.size === 0 &&
+        change.tags === undefined &&
+        change.favorite === undefined)
+    )
+      return undefined;
+    throw new Declined(
+      `Notes has ${named(item)} locked, so what changed stays in Marfa until Notes unlocks it`,
+      { leave: true },
+    );
+  }
   return deleting
     ? deleteNote(change, link, session, writing)
     : changeNote(change, link, context, session, writing);
 }
 
 // A row of a note Notes locked, other than the locked note's own row, is
-// left to the person as it is: Notes takes nothing of it, and every change to
-// it settles in Marfa. Notes may lock a note under a new identifier, so a
-// note gone from Notes stands for a locked note in its place.
+// left to the person as it is: Notes takes nothing of it. Notes may lock a
+// note under a new identifier, so a note gone from Notes stands for a locked
+// note in its place, as the read last paired them, until the read moves the
+// row onto that note once Notes unlocks it.
 async function standsForLocked(
   item: Item,
   link: string,
   session: Session,
+  context: WriteContext,
 ): Promise<boolean> {
   if (item.properties["locked"] === true) return false;
   await session.library();
   const note = session.note(link);
   if (note !== undefined) return note.locked;
-  const place = placeOfRow(item);
-  return (
-    place !== undefined &&
-    session.view().notes.some((one) => one.locked && placeOfNote(one) === place)
+  const record = recordOf(context.state);
+  if (record === undefined)
+    throw new Unreachable(
+      `Notes does not hold ${named(item)} and the read of the library has not yet said whether a locked note stands for it`,
+    );
+  return Object.entries(record.pairs).some(
+    ([lockedId, id]) => id === link && session.note(lockedId) !== undefined,
   );
 }
 
@@ -781,6 +798,12 @@ async function changeNote(
   const { item, kind } = change;
   await session.library();
   const found = session.note(link);
+  // An edit to a row the read archived waits, raising nothing, in case Notes holds the note again.
+  if (found === undefined && item.state === "archived" && kind === "updated")
+    throw new Declined(
+      `Notes no longer holds ${named(item)}, so what changed stays in Marfa`,
+      { leave: true },
+    );
   if (found === undefined) throw noLongerHeld(item);
   if (
     kind === "archived" &&
@@ -1130,7 +1153,13 @@ async function remade(
   if (link === undefined) return false;
   await session.library();
   if (session.note(link) !== undefined) return false;
-  if (await standsForLocked(item, link, session)) return false;
+  if (await standsForLocked(item, link, session, context)) return false;
+  if (recordOf(context.state)?.binned?.includes(link) === true)
+    throw decline(
+      item,
+      "Notes unlocked it under a new identifier while it was in the bin, and the unlocked note is its own row",
+      false,
+    );
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
   const wanted = [into, was]

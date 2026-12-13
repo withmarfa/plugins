@@ -48,14 +48,21 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.lastRun().summary).toMatch(/, purged 1$/);
   });
 
-  it("purges a row already in the bin without trashing it again", async () => {
-    const held = vendor([entry("a")]);
+  it("purges a row already in the bin without trashing it again, and leaves one a person put there", async () => {
+    const held = vendor([entry("a"), entry("b")]);
     expect(await harness.once(held)).toBe(0);
-    const { id } = harness.server.trash(harness.server.row("a").id);
-    held.read = (context) => context.purge(testType.id, ["a"]);
-    expect(await harness.once(held)).toBe(0);
-    expect(sourceIds()).toEqual([]);
-    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toEqual([]);
+    const theirs = harness.server.trash(harness.server.row("a").id).id;
+    // A server job's move takes nothing from the connector's key.
+    const binned = harness.server.trash(harness.server.row("b").id, null).id;
+    held.read = (context) => context.purge(testType.id, ["a", "b"]);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual(["a"]);
+    expect(harness.server.byId(theirs).state).toBe("trashed");
+    expect(harness.problems()[`purge-refused:${theirs}`]).toContain(
+      "in the bin",
+    );
+    for (const id of [theirs, binned])
+      expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toEqual([]);
   });
 
   it("keeps a row someone else changed in the bin, says so, and writes the rest of the run", async () => {
@@ -88,13 +95,13 @@ describe("purging a row the vendor withdrew", () => {
     expect(await harness.once(held)).toBe(0);
     expect(harness.server.byId(id).state).toBe("active");
     expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
-    // The vendor sending it again leaves it the person's.
+    // Once the vendor sends it again, a later withdrawal bins it again.
     held.read = (context) => context.upsert(testType.id, [entry("a")]);
     expect(await harness.once(held)).toBe(0);
     held.read = (context) => context.purge(testType.id, ["a"]);
     expect(await harness.once(held)).toBe(0);
-    expect(harness.server.byId(id).state).toBe("active");
-    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
+    expect(harness.server.byId(id).state).toBe("trashed");
+    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(2);
   });
 
   it("trashes again on the next run a row whose trash Marfa answered with a failure", async () => {
@@ -134,7 +141,7 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toHaveLength(1);
   });
 
-  it("leaves a row whose state a person or another app last moved, and purges one the connector moved or nobody did", async () => {
+  it("puts in the bin a row a person or another app moved before, says so, and purges one the connector moved or nobody did", async () => {
     const held = vendor(["a", "b", "c", "d", "e"].map(entry));
     expect(await harness.once(held)).toBe(0);
     const id = (name: string): string => harness.server.row(name).id;
@@ -153,12 +160,16 @@ describe("purging a row the vendor withdrew", () => {
       context.purge(testType.id, ["a", "b", "c", "d", "e"]);
     expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["a", "b", "c"]);
-    for (const name of ["a", "b", "c"])
-      expect(harness.server.requestsTo("DELETE", `/items/${id(name)}`)).toEqual(
-        [],
+    for (const name of ["a", "b", "c"]) {
+      expect(harness.server.row(name).state).toBe("trashed");
+      expect(
+        harness.server.requestsTo("DELETE", `/items/${id(name)}`),
+      ).toHaveLength(1);
+      expect(harness.problems()[`purge-refused:${id(name)}`]).toContain(
+        "in the bin",
       );
-    expect(harness.problems()).toEqual({});
-    expect(harness.lastRun().summary).toMatch(/, purged 2$/);
+    }
+    expect(harness.lastRun().summary).toContain("skipped 3, purged 2");
   });
 
   it("leaves a row a person restored after its trash took and was answered with a 5xx", async () => {
@@ -514,7 +525,8 @@ describe("a two-way kind's own purge", () => {
   it("is not carried back for a row already in the bin", async () => {
     const held = vendor([entry("a"), entry("b")]);
     expect(await harness.twoWay(held)).toBe(0);
-    harness.server.trash(harness.server.row("a").id);
+    // A server job's trash, which leaves the row the connector's to purge.
+    harness.server.trash(harness.server.row("a").id, null);
     held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["b"]);

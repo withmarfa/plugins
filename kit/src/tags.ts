@@ -371,7 +371,8 @@ export interface TagHost {
 
 export type Sent =
   | { readonly taken: true; readonly answer: Entry | undefined }
-  | { readonly taken: false; readonly why: "unreachable" }
+  // Not taken yet, and sent again next run: "left" raises nothing.
+  | { readonly taken: false; readonly why: "unreachable" | "left" }
   | {
       readonly taken: false;
       readonly why: "refused";

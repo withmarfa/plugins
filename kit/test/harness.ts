@@ -162,6 +162,10 @@ export interface Vendor {
   declined?: Set<string> | undefined;
   // A decline that asks for the person's version to be kept as a copy.
   keepCopy?: boolean;
+  // A decline that leaves the person's edit in the row, unagreed.
+  leave?: boolean;
+  // Kept with `setFromRead` by the one-way connector's read.
+  fromRead?: string;
   // How the kind treats a conflicted copy.
   conflictedCopy?: Kind["conflictedCopy"];
   agreedBase?: boolean;
@@ -249,6 +253,8 @@ export function testConnector(held: Vendor) {
       if (held.fail !== undefined) throw held.fail;
       if (held.read !== undefined) return held.read(context);
       if (held.token !== undefined) context.state.set("token", held.token);
+      if (held.fromRead !== undefined)
+        context.state.setFromRead("read", held.fromRead);
       await context.upsert(testType.id, held.entries);
       if (held.archived.length > 0) {
         await context.archive(testType.id, held.archived);
@@ -368,10 +374,10 @@ export function twoWayConnector(held: Vendor) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
       if (held.declined?.has(change.item.id) === true) {
-        throw new Declined(
-          `${change.item.id} is not the vendor's to take`,
-          held.keepCopy === true ? { keepCopy: true } : undefined,
-        );
+        throw new Declined(`${change.item.id} is not the vendor's to take`, {
+          ...(held.keepCopy === true && { keepCopy: true }),
+          ...(held.leave === true && { leave: true }),
+        });
       }
       const scope = held.unreachableIn?.get(change.item.id);
       if (scope !== undefined) {
@@ -411,7 +417,9 @@ export function twoWayConnector(held: Vendor) {
       const reason = held.refused?.get(change.item.id);
       if (reason !== undefined) throw new Refused(reason);
       if (held.declined?.has(change.item.id) === true) {
-        throw new Declined(`${change.item.id} is not the vendor's to take`);
+        throw new Declined(`${change.item.id} is not the vendor's to take`, {
+          ...(held.leave === true && { leave: true }),
+        });
       }
       if (held.remakeFail?.id === change.item.id) {
         const { error } = held.remakeFail;

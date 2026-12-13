@@ -349,6 +349,28 @@ describe("the state", () => {
     expect(harness.kept()).toMatchObject({ state: { token: "t1" } });
   });
 
+  it("keeps what the read alone set where a write is refused, and holds the rest", async () => {
+    const held = vendor([one]);
+    held.token = "t1";
+    held.fromRead = "r1";
+    await harness.once(held);
+
+    harness.server.entryRefusals.set("a:2", {
+      status: 400,
+      code: "invalid_properties",
+      message: "title is over its length cap",
+    });
+    held.entries = [one, two];
+    held.token = "t2";
+    held.fromRead = "r2";
+    expect(await harness.once(held)).toBe(0);
+
+    expect(harness.lastRun().summary).toContain("the state is held");
+    expect(harness.kept()).toMatchObject({
+      state: { token: "t1", read: "r2" },
+    });
+  });
+
   it("is held where a create meets a row another process made first, and a field another writer changed is put back from the vendor", async () => {
     const held = vendor([one, two]);
     held.token = "t1";

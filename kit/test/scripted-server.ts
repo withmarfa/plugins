@@ -611,6 +611,9 @@ export class ScriptedServer {
   readonly snapshots = new Map<string, Snapshot[]>();
   private readonly writers = new Map<string, Writer>();
   private readonly stateWriters = new Map<string, StateWriter | null>();
+  // Items a writer other than the connector's key moved between states, which
+  // the connector's key may no longer purge.
+  private readonly movedByOthers = new Set<string>();
   private readonly http = createServer((req, res) => {
     void this.answer(req, res);
   });
@@ -993,12 +996,19 @@ export class ScriptedServer {
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
-    if (row.state !== state) this.stateWriters.set(row.id, by);
+    if (row.state !== state) this.moved(row.id, by);
     row.state = state;
     if (state !== "trashed") this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.state_changed", row);
     return row;
+  }
+
+  // A server job's move, recorded as no writer, takes nothing from the key.
+  private moved(id: string, by: StateWriter | null): void {
+    this.stateWriters.set(id, by);
+    if (by !== null && (by.kind !== "key" || by.id !== connectorWriter.id))
+      this.movedByOthers.add(id);
   }
 
   stateWriter(id: string): StateWriter | null {
@@ -1007,35 +1017,36 @@ export class ScriptedServer {
 
   setStateWriter(id: string, writer: StateWriter | null): void {
     this.byId(id);
-    this.stateWriters.set(id, writer);
+    this.moved(id, writer);
   }
 
   /** A person bins a row. The server writes no version and announces the row as
    *  before the trash with only its state changed, while the row it then holds
    *  has the trash's time, so the trash frame and the purge's differ in
-   *  `updated_at`. */
-  trash(id: string): Row {
+   *  `updated_at`. `by` names a sign-in other than a person's. */
+  trash(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
     const before = { ...row, state: "trashed" as const };
+    if (row.state !== "trashed") this.moved(id, by);
     row.state = "trashed";
     row.updated_at = this.now();
     this.announce("item.trashed", before);
-    this.cascadeFrom(id, id);
+    this.cascadeFrom(id, id, by);
     return row;
   }
 
   /** A cascading edge type bins every active target at every depth, marked with
    *  the root; the part on a `with-hosts` edge is binned with its last host out
    *  of the bin. */
-  private cascadeFrom(id: string, root: string): void {
+  private cascadeFrom(id: string, root: string, by: StateWriter | null): void {
     const rule = (edge: EdgeRow): unknown =>
       this.edgeTypes.get(edge.edge_type)?.["cascade_on_delete"];
     for (const edge of this.edges) {
       if (edge.from_id === id && rule(edge) === "cascade") {
         const target = this.byId(edge.to_id);
         if (target.state === "trashed") continue;
-        this.cascadeTrash(target.id, root);
-        this.cascadeFrom(target.id, root);
+        this.cascadeTrash(target.id, root, by);
+        this.cascadeFrom(target.id, root, by);
       }
       if (edge.to_id === id && rule(edge) === "with-hosts") {
         const part = this.byId(edge.from_id);
@@ -1046,14 +1057,19 @@ export class ScriptedServer {
         if (hosted.some((one) => this.byId(one.to_id).state !== "trashed")) {
           continue;
         }
-        this.cascadeTrash(part.id, root);
-        this.cascadeFrom(part.id, root);
+        this.cascadeTrash(part.id, root, by);
+        this.cascadeFrom(part.id, root, by);
       }
     }
   }
 
-  cascadeTrash(id: string, root: string): Row {
+  cascadeTrash(
+    id: string,
+    root: string,
+    by: StateWriter | null = personWriter,
+  ): Row {
     const row = this.byId(id);
+    if (row.state !== "trashed") this.moved(id, by);
     // Announced as it was before the trash, as `trash` is.
     const before = {
       ...row,
@@ -1073,7 +1089,7 @@ export class ScriptedServer {
   restore(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
     row.state = "active";
-    this.stateWriters.set(id, by);
+    this.moved(id, by);
     this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.restored", row);
@@ -2802,8 +2818,7 @@ export class ScriptedServer {
           refuse(409, "version_conflict");
           return;
         }
-        this.trash(id);
-        this.stateWriters.set(id, connectorWriter);
+        this.trash(id, connectorWriter);
         send(200, { ok: true });
         return;
       }
@@ -2828,6 +2843,7 @@ export class ScriptedServer {
         // (`plugins/purge-own-source`); a missing item is refused the same way.
         const own =
           row?.source === this.keySource &&
+          !this.movedByOthers.has(row.id) &&
           [
             ...(this.snapshots.get(row.id) ?? []).map((one) => one.writer),
             this.writers.get(row.id) ?? null,
