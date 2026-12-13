@@ -1,4 +1,4 @@
-import type { Item, RunContext } from "@withmarfa/connector";
+import type { Item, RunContext, State } from "@withmarfa/connector";
 import type { Note } from "./library.js";
 import { noteType, titleOf, type View } from "./rows.js";
 import type { Settings } from "./settings.js";
@@ -7,8 +7,10 @@ import type { Settings } from "./settings.js";
 // held its text and files is purged, and the locked note comes in as a new row
 // with its title only. Locking keeps the note's identifier, or gives it a new
 // one: the unlocked note then vanishes from the library and a locked one with
-// the same title appears in the same folder. Every run works this out afresh
-// from what Notes and Marfa hold.
+// the same title appears in the same folder. Each full read pairs them and
+// keeps the pair in the connector's state, so the row a person kept goes on
+// standing for the locked note, and takes the note's identifier once Notes
+// unlocks it.
 
 export interface Locked {
   /** The notes whose rows Marfa purges. */
@@ -17,6 +19,52 @@ export interface Locked {
   readonly waiting: ReadonlySet<string>;
   /** The notes whose rows stand for a locked note, kept with their files. */
   readonly standing: ReadonlySet<string>;
+  /** Each note Notes unlocked, and the vanished note whose row now takes its identifier. */
+  readonly moved: ReadonlyMap<string, string>;
+  /** What the next full read starts from. */
+  readonly record: LockedRecord | undefined;
+}
+
+/** What a full read kept of locked notes. */
+export interface LockedRecord {
+  /** The locked notes in the library, left out where too many to keep. */
+  readonly seen?: readonly string[];
+  /** Each locked note, and the vanished note whose row stands for it. */
+  readonly pairs: Readonly<Record<string, string>>;
+}
+
+const recordKey = "locked";
+// Past this, a library with very many locked notes keeps no list of them,
+// and a note locked anew is archived as any vanished note is.
+const seenBytes = 64 * 1024;
+
+const strings = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((one) => typeof one === "string");
+
+/** The record the last full read kept, or none before the first. */
+export function recordOf(state: Pick<State, "get">): LockedRecord | undefined {
+  const value = state.get(recordKey);
+  if (typeof value !== "object" || value === null) return undefined;
+  const { seen, pairs } = value as Record<string, unknown>;
+  if (
+    (seen !== undefined && !strings(seen)) ||
+    typeof pairs !== "object" ||
+    pairs === null ||
+    !Object.values(pairs).every((one) => typeof one === "string")
+  )
+    return undefined;
+  return {
+    ...(seen !== undefined && { seen }),
+    pairs: pairs as Record<string, string>,
+  };
+}
+
+/** Keeps the record for the next full read. */
+export function keepRecord(
+  state: Pick<State, "set">,
+  record: LockedRecord,
+): void {
+  state.set(recordKey, record);
 }
 
 const text = (row: Item, field: string): string | undefined => {
@@ -83,12 +131,15 @@ function pairsOf(
 }
 
 /**
- * What a run does about locked notes, from the library and every row Marfa
- * holds of notes and files.
+ * What a full read does about locked notes, from the library, every row
+ * Marfa holds of notes and files, and the record the last full read kept.
  *
  * A row this connector wrote, out of the bin, holding text or files of a note
  * now locked is purged. Every other row of a locked note stands for it as it
  * is, and the locked note's own row comes in only while no row stands for it.
+ * A vanished note's row stands for a locked note new since the last full
+ * read, so a locked note that only shares its title is never taken for it,
+ * and with no record nothing is paired.
  *
  * `notes` are the note rows in every state, `files` the file rows, and `made`
  * the notes an unfinished create from Marfa may have made.
@@ -100,6 +151,7 @@ export async function lockedOf(
   notes: readonly Item[],
   files: readonly Item[],
   made: ReadonlySet<string>,
+  before: LockedRecord | undefined,
 ): Promise<Locked> {
   const withFiles = new Set(
     files
@@ -141,25 +193,67 @@ export async function lockedOf(
     }
   }
 
+  const pairs: Record<string, string> = {};
+  const moved = new Map<string, string>();
+  const stands = (lockedId: string, row: Item, id: string): void => {
+    pairs[lockedId] = id;
+    if (purgeable(row)) purge.add(id);
+    standing.add(id);
+    waiting.add(lockedId);
+  };
+  // A pair holds while the note stays locked and its row stands, whatever
+  // either is called since, and moves the row onto the note once it unlocks.
+  const inLibrary = new Map(view.notes.map((one) => [one.id, one]));
+  for (const [lockedId, id] of Object.entries(before?.pairs ?? {})) {
+    const note = inLibrary.get(lockedId);
+    const row = rows.get(id)?.find(holds);
+    if (
+      note === undefined ||
+      row === undefined ||
+      rows.has(lockedId) ||
+      view.noteIds.has(id)
+    )
+      continue;
+    if (note.locked) stands(lockedId, row, id);
+    else if (row.state !== "trashed") moved.set(lockedId, id);
+  }
+
+  const paired = new Set(Object.values(pairs));
   const vanished = notes.filter((row) => {
     const id = noteIdOf(row);
     return (
       id !== undefined &&
       !view.noteIds.has(id) &&
       !made.has(id) &&
+      !paired.has(id) &&
       row.state !== "archived" &&
       holds(row)
     );
   });
-  const appeared = locked.filter((one) => !rows.has(one.id));
+  const seen = new Set(before?.seen);
+  const appeared =
+    before?.seen === undefined
+      ? []
+      : locked.filter(
+          (one) =>
+            !rows.has(one.id) && !seen.has(one.id) && pairs[one.id] === undefined,
+        );
   for (const { row, note } of pairsOf(vanished, appeared)) {
     const id = noteIdOf(row);
-    if (id === undefined) continue;
-    if (purgeable(row)) purge.add(id);
-    standing.add(id);
-    waiting.add(note.id);
+    if (id !== undefined) stands(note.id, row, id);
   }
-  return { purge: [...purge], waiting, standing };
+
+  const ids = locked.map((one) => one.id);
+  return {
+    purge: [...purge],
+    waiting,
+    standing,
+    moved,
+    record:
+      JSON.stringify(ids).length > seenBytes
+        ? { pairs }
+        : { seen: ids, pairs },
+  };
 }
 
 /**

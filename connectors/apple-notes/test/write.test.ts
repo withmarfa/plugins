@@ -1158,6 +1158,30 @@ describe("a row restored for a note deleted on the phone", () => {
     expect(w.marfa.byId(row.id).state).toBe("active");
     expect(problems(w)).toEqual({});
   });
+
+  it("keeps an edit made to its archived row in Marfa, raising nothing, and sends it once the row is restored", async () => {
+    // Another note stays, since a read that would archive every note is held.
+    w.bridge.note(home, "Other", "Text");
+    const { note, row } = await held("Money text", { title: "Ledger" });
+    w.bridge.deleteOnPhone(note.id);
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("archived");
+
+    w.marfa.edit(row.id, { body: "Money text\n\nKept" });
+    await ok(w);
+    await ok(w);
+    expect(w.marfa.byId(row.id).properties["body"]).toBe("Money text\n\nKept");
+    expect(problems(w)).toEqual({});
+
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+    // Notes takes a write to a note it restored only once it settles.
+    w.harness.clock.advance(60_000);
+    await ok(w);
+    expect(w.bridge.notes.get(note.id)?.body).toBe("Money text\n\nKept");
+    expect(problems(w)).toEqual({});
+  });
 });
 
 describe("a note put in the bin in Marfa", () => {
