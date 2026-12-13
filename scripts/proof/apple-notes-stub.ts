@@ -699,7 +699,7 @@ export class AppleNotesStub {
     folderName: string,
     except?: string,
   ): boolean {
-    return [...this.notes.values(), ...this.deleted.values()].some(
+    return [...this.notes.values()].some(
       (one) =>
         one.id !== except &&
         fold(one.title) === fold(title) &&
