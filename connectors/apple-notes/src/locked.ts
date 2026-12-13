@@ -31,6 +31,8 @@ export interface LockedRecord {
   readonly seen?: readonly string[];
   /** Each locked note, and the vanished note whose row stands for it, kept once unlocked until the row takes its identifier. */
   readonly pairs: Readonly<Record<string, string>>;
+  /** The vanished notes whose row was in the bin when Notes unlocked the note it stood for. */
+  readonly binned?: readonly string[];
 }
 
 const recordKey = "locked";
@@ -45,9 +47,10 @@ const strings = (value: unknown): value is string[] =>
 export function recordOf(state: Pick<State, "get">): LockedRecord | undefined {
   const value = state.get(recordKey);
   if (typeof value !== "object" || value === null) return undefined;
-  const { seen, pairs } = value as Record<string, unknown>;
+  const { seen, pairs, binned } = value as Record<string, unknown>;
   if (
     (seen !== undefined && !strings(seen)) ||
+    (binned !== undefined && !strings(binned)) ||
     typeof pairs !== "object" ||
     pairs === null ||
     !Object.values(pairs).every((one) => typeof one === "string")
@@ -56,6 +59,7 @@ export function recordOf(state: Pick<State, "get">): LockedRecord | undefined {
   return {
     ...(seen !== undefined && { seen }),
     pairs: pairs as Record<string, string>,
+    ...(binned !== undefined && { binned }),
   };
 }
 
@@ -195,6 +199,12 @@ export async function lockedOf(
 
   const pairs: Record<string, string> = {};
   const moved = new Map<string, string>();
+  // Kept while a row of the vanished note is held, so restoring it brings back no old note.
+  const binned = new Set(
+    (before?.binned ?? []).filter(
+      (id) => rows.has(id) && !view.noteIds.has(id),
+    ),
+  );
   const stands = (lockedId: string, row: Item, id: string): void => {
     pairs[lockedId] = id;
     if (purgeable(row)) purge.add(id);
@@ -215,7 +225,8 @@ export async function lockedOf(
     )
       continue;
     if (note.locked) stands(lockedId, row, id);
-    else if (row.state !== "trashed") {
+    else if (row.state === "trashed") binned.add(id);
+    else {
       // Kept until the move lands, so a refused move is tried again.
       pairs[lockedId] = id;
       standing.add(id);
@@ -246,13 +257,17 @@ export async function lockedOf(
   }
 
   const ids = locked.map((one) => one.id);
+  const kept = {
+    pairs,
+    ...(binned.size > 0 && { binned: [...binned] }),
+  };
   return {
     purge: [...purge],
     waiting,
     standing,
     moved,
     record:
-      JSON.stringify(ids).length > seenBytes ? { pairs } : { seen: ids, pairs },
+      JSON.stringify(ids).length > seenBytes ? kept : { seen: ids, ...kept },
   };
 }
 

@@ -1154,6 +1154,12 @@ async function remade(
   await session.library();
   if (session.note(link) !== undefined) return false;
   if (await standsForLocked(item, link, session, context)) return false;
+  if (recordOf(context.state)?.binned?.includes(link) === true)
+    throw decline(
+      item,
+      "Notes unlocked it under a new identifier while it was in the bin, and the unlocked note is its own row",
+      false,
+    );
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
   const wanted = [into, was]

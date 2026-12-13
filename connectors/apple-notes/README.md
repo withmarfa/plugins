@@ -113,6 +113,8 @@ Tags and the favorite you changed meanwhile are sent to Notes once it unlocks th
 
 When Notes unlocks a note whose row was purged, the note's row takes its text again and its files come back as new rows.
 
+When Notes unlocks a note locked under a new identifier while the row that stood for it is in the bin, the unlocked note comes in as its own row. Restoring the old row then brings back nothing in Notes: Marfa doesn't restore the note it held from Recently Deleted, says so once with the condition `declined:<id>`, and archives the row with its text and files, as for any note gone from Notes.
+
 Marfa remembers the notes and files it purged, about the last 1,000, so that each comes back without waiting for a change in Notes. Past that, it forgets the oldest first, and a file before its note. A note it forgot comes in once it changes in Notes, as a note you purged does. A file it forgot stays out of Marfa, since Notes gives a file no date of change, and the run's summary counts it among the entries that name rows purged in Marfa.
 
 ## What happens when something is missing

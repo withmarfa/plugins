@@ -1164,6 +1164,52 @@ describe("a note that Notes locks under a new identifier", () => {
     ).toHaveLength(1);
   });
 
+  it("restores nothing from Recently Deleted for a row restored after Notes unlocked the note while the row was in the bin", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const row = noteRow(w, diary.id);
+    w.marfa.edit(row.id, { body: "Dear diary\n\nMore" });
+    await ok(w);
+
+    w.bridge.deleteOnPhone(diary.id);
+    const locked = w.bridge.note(folder, "Diary", "Dear diary\n\nMore", {
+      locked: true,
+    });
+    await ok(w);
+    expect(w.marfa.byId(row.id).state).toBe("trashed");
+
+    w.bridge.edit(locked.id, { locked: false });
+    await ok(w);
+    const unlocked = noteRow(w, locked.id);
+    expect(unlocked.id).not.toBe(row.id);
+
+    const sent = w.bridge.writes().length;
+    w.marfa.restore(row.id);
+    await ok(w);
+    expect(problems(w)[`declined:${row.id}`]).toContain(
+      "Notes unlocked it under a new identifier while it was in the bin",
+    );
+    // A row that stays is archived as any note gone from Notes, with its text.
+    expect(w.marfa.byId(row.id)).toMatchObject({ state: "archived" });
+    w.marfa.restore(row.id);
+    await ok(w);
+    await ok(w);
+
+    expect(w.bridge.writes().slice(sent)).toEqual([]);
+    expect(w.bridge.deleted.has(diary.id)).toBe(true);
+    expect(
+      [...w.bridge.notes.values()]
+        .filter((one) => one.title === "Diary")
+        .map((one) => one.id),
+    ).toEqual([locked.id]);
+    expect(w.marfa.byId(row.id)).toMatchObject({ state: "archived" });
+    expect(w.marfa.byId(row.id).properties["body"]).toBe("Dear diary\n\nMore");
+    expect(w.marfa.byId(unlocked.id)).toMatchObject({ state: "active" });
+  });
+
   it("archives the row of a note deleted on the phone, and purges nothing, when the locked note of the same title is not new", async () => {
     const folder = w.bridge.folder("Private");
     const ledger = w.bridge.note(folder, "Ledger", "", { locked: true });
