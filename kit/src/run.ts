@@ -4617,6 +4617,8 @@ export async function runOnce<E extends SettingsDeclaration>(
             unreached(change.item.id, error);
             return { taken: false, why: "unreachable" };
           }
+          if (error instanceof Declined && error.leave)
+            return { taken: false, why: "left" };
           if (error instanceof Declined)
             return {
               taken: false,

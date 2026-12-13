@@ -635,6 +635,29 @@ describe("a declined change of tags", () => {
     expect(harness.problems()[`tags-declined:${row.id}`]).toBeUndefined();
   });
 
+  it("leaves the person's tags unagreed, raising nothing, and sends them once the vendor takes them", async () => {
+    const held = bookmarks();
+    await harness.twoWay(held);
+    const row = harness.server.row("one");
+    harness.server.setTags(row.id, ["a", "b", "m"]);
+    held.declined = new Set([row.id]);
+    held.leave = true;
+    held.changes.length = 0;
+
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(tagChanges(held)).toHaveLength(2);
+    expect(tagsOf(row.id)).toEqual(["a", "b", "m"]);
+    expect(held.entry.tags).toEqual(["a", "b"]);
+    expect(harness.problems()).toEqual({});
+
+    held.declined = undefined;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.entry.tags).toEqual(["a", "b", "m"]);
+    expect(tagsOf(row.id)).toEqual(["a", "b", "m"]);
+    expect(harness.problems()).toEqual({});
+  });
+
   it("keeps the person's tags on a copy first where the decline asks for one", async () => {
     const held = bookmarks();
     held.conflictedCopy = { create: false };
