@@ -27,8 +27,8 @@ afterEach(async () => {
     rmSync(folder, { recursive: true, force: true });
 });
 
-export function scratch(): string {
-  const folder = mkdtempSync(join(tmpdir(), "connector-host-"));
+export function scratch(base = tmpdir()): string {
+  const folder = mkdtempSync(join(base, "connector-host-"));
   folders.push(folder);
   return folder;
 }

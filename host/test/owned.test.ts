@@ -161,11 +161,13 @@ describe("the service label of a host folder", () => {
   });
 
   it("decides the default folder by device and inode, not by how its path is spelled", () => {
-    const userHome = scratch();
+    // macOS reaches every folder of the data volume through `/System/Volumes/Data` too, a path `realpath` leaves as it is; `TMPDIR` may be on another volume.
+    const userHome = scratch(
+      process.platform === "darwin" ? "/private/tmp" : undefined,
+    );
     const root = homeFolder({}, "darwin", userHome);
     mkdirSync(root, { recursive: true });
     const real = realpathSync(root);
-    // macOS reaches every folder of the data volume through `/System/Volumes/Data` too, a path `realpath` leaves as it is.
     const firmlinked = join("/System/Volumes/Data", real);
     const alias = existsSync(firmlinked) ? firmlinked : real;
     expect(realpathSync.native(alias)).toBe(alias);
