@@ -154,7 +154,28 @@ function failure(run: Exec, file: string, args: string[]): Failure | undefined {
 }
 
 // `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded and 113 for "Could not find specified service" (macOS 27); `systemctl stop` exits 5 for a unit systemd does not know (`translate_bus_error_to_exit_status` in systemd's src/systemctl/systemctl-util.c).
-const notLoaded = { launchctl: [3, 113], systemctl: [5] };
+const notLoaded: Record<string, number[]> = {
+  launchctl: [3, 113],
+  systemctl: [5],
+};
+
+function stopped(
+  run: Exec,
+  manager: string,
+  label: string,
+  file: string,
+  args: string[],
+): void {
+  const failed = failure(run, file, args);
+  if (
+    failed === undefined ||
+    (failed.status !== undefined && notLoaded[file]?.includes(failed.status))
+  )
+    return;
+  throw new ServiceRefused(
+    `${manager} did not stop the service ${label} (${failed.detail}). Run: ${[file, ...args].join(" ")}`,
+  );
+}
 
 export interface Service {
   // The launchd label, or the systemd unit's name.
@@ -485,16 +506,7 @@ export function serviceFor(
         return [];
       },
       stop() {
-        const failed = failure(run, "launchctl", ["bootout", target]);
-        if (
-          failed === undefined ||
-          (failed.status !== undefined &&
-            notLoaded.launchctl.includes(failed.status))
-        )
-          return;
-        throw new ServiceRefused(
-          `launchd did not stop the service ${label} (${failed.detail}). Run: launchctl bootout ${target}`,
-        );
+        stopped(run, "launchd", label, "launchctl", ["bootout", target]);
       },
       start() {
         load("launchd did not load the service again.");
@@ -550,16 +562,7 @@ export function serviceFor(
         ];
       },
       stop() {
-        const failed = failure(run, "systemctl", ["--user", "stop", label]);
-        if (
-          failed === undefined ||
-          (failed.status !== undefined &&
-            notLoaded.systemctl.includes(failed.status))
-        )
-          return;
-        throw new ServiceRefused(
-          `systemd did not stop the service ${label} (${failed.detail}). Run: systemctl --user stop ${label}`,
-        );
+        stopped(run, "systemd", label, "systemctl", ["--user", "stop", label]);
       },
       start() {
         if (!tried(run, "systemctl", ["--user", "start", label]))
