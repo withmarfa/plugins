@@ -48,14 +48,21 @@ describe("purging a row the vendor withdrew", () => {
     expect(harness.lastRun().summary).toMatch(/, purged 1$/);
   });
 
-  it("purges a row already in the bin without trashing it again", async () => {
-    const held = vendor([entry("a")]);
+  it("purges a row already in the bin without trashing it again, and leaves one a person put there", async () => {
+    const held = vendor([entry("a"), entry("b")]);
     expect(await harness.once(held)).toBe(0);
-    const { id } = harness.server.trash(harness.server.row("a").id);
-    held.read = (context) => context.purge(testType.id, ["a"]);
-    expect(await harness.once(held)).toBe(0);
-    expect(sourceIds()).toEqual([]);
-    expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toEqual([]);
+    const theirs = harness.server.trash(harness.server.row("a").id).id;
+    // A server job's move takes nothing from the connector's key.
+    const binned = harness.server.trash(harness.server.row("b").id, null).id;
+    held.read = (context) => context.purge(testType.id, ["a", "b"]);
+    expect(await harness.once(held), harness.lines.join("\n")).toBe(0);
+    expect(sourceIds()).toEqual(["a"]);
+    expect(harness.server.byId(theirs).state).toBe("trashed");
+    expect(harness.problems()[`purge-refused:${theirs}`]).toContain(
+      "in the bin",
+    );
+    for (const id of [theirs, binned])
+      expect(harness.server.requestsTo("DELETE", `/items/${id}`)).toEqual([]);
   });
 
   it("keeps a row someone else changed in the bin, says so, and writes the rest of the run", async () => {
@@ -518,7 +525,8 @@ describe("a two-way kind's own purge", () => {
   it("is not carried back for a row already in the bin", async () => {
     const held = vendor([entry("a"), entry("b")]);
     expect(await harness.twoWay(held)).toBe(0);
-    harness.server.trash(harness.server.row("a").id);
+    // A server job's trash, which leaves the row the connector's to purge.
+    harness.server.trash(harness.server.row("a").id, null);
     held.twoWayRead = (context) => context.purge(testType.id, ["a"]);
     expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
     expect(sourceIds()).toEqual(["b"]);
