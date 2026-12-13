@@ -33,8 +33,16 @@ on your `PATH` (`~/.local/bin`). It then runs
 On macOS this loads the LaunchAgent `so.marfa.connector-host`; on Linux it
 enables the systemd user unit `marfa-connector-host.service` and prints the
 `loginctl enable-linger` command that keeps it running while you're logged
-out. The service runs `current/bin/marfa-connector-host`, so a later update
-does not rewrite the service file. `install` sets up a service only from an
+out. Those names belong only to the host in the default folder of your
+account's own home folder: `~/Library/Application Support/Marfa/Connector Host`
+on macOS and `~/.local/share/marfa/connector-host` on Linux. A host in any
+other folder, such as one that `MARFA_CONNECTOR_HOST_HOME`, `XDG_DATA_HOME` or
+another `HOME` gives it, gets a service of its own: `so.marfa.connector-host.<hash>` or
+`marfa-connector-host-<hash>.service`, where `<hash>` is the first 12
+hexadecimal digits of the SHA-256 of the folder's real path. So hosts in
+different folders never share, replace or remove each other's service. The
+service runs `current/bin/marfa-connector-host` in the host's folder, so a
+later update does not rewrite the service file. `install` sets up a service only from an
 installed release; from any other copy it refuses and names `--no-service`.
 With `--no-service`, it installs no service, and you run
 `marfa-connector-host run` under your own supervisor. To pass it to the
@@ -47,10 +55,75 @@ Installing again with a new link replaces the host's identity and deletes
 every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
-`run` they stop themselves. Either one waits for that `run` to stop before it
-uses the link or removes anything. If it doesn't stop within 75 seconds,
-nothing changes: the link stays unused, `install` starts the service again,
-and the message says what to run once the `run` has stopped.
+`run` they stop themselves. Either one waits until that `run` has stopped and
+its process has exited before it uses the link or removes anything. If it
+doesn't stop within 75 seconds, nothing changes: the link stays unused,
+`install` starts the service again, and the message says what to run once the
+`run` has stopped. If launchd or systemd refuses to stop the service,
+`install` and `uninstall` change nothing, exit with code `1` and print the
+command that stops it. If the service doesn't load or start once the link is
+used, `install` puts the service file and `service.json` back as they were,
+or records no service when it had already removed the service it replaced. The
+machine is then linked with no service running: install again with a new link,
+or run `marfa-connector-host run` under your own supervisor. Installing
+a host again with `--no-service` removes the service it had.
+
+### Which service a host owns
+
+A host stops, replaces or deletes a service only when both of these hold:
+
+- Its folder's `service.json` names that service, or the host is in the
+  default folder and has no `service.json`.
+- The service's file names this folder as the one it runs.
+
+The host also reads the service files for the default name and for this
+folder's own name. While either one runs this folder and `service.json`
+doesn't name it, such as a service that an install from before each host had
+its own name left behind, `install` and `uninstall` change nothing, even when
+`service.json` records no service. Before it uses the link, `install` also
+refuses when launchd already has a job with the service's label, or systemd
+knows the unit from another file, and no service file says that job runs this
+folder. A service that `service.json` names and whose file is gone is still
+this folder's, unless launchd has a job with its label or systemd knows the
+unit from another file. On macOS, `install` refuses before it uses the link
+when there's no logged-in session, as over SSH, because a LaunchAgent loads
+only in one: log in, or install with `--no-service`.
+
+When the host can't tell which service is its own, `install` and `uninstall`
+change nothing, exit with code `1` and say why and what to do; `status`
+reports the service as unknown and says why. A host outside the default
+folder with no `service.json`, or in the default folder with no
+`service.json` and no service file, owns no service.
+
+Moving a host's folder isn't supported, because its service still runs the old
+path. Uninstall a host before you move it. If you've moved one, move it back
+and uninstall it there.
+
+Each refusal names one of these ways out. After it, run the same command
+again:
+
+- **`service.json` can't be read, or names a service whose file is gone:**
+  delete the folder's `service.json`. When a job still runs with that
+  service's label and no host should run as it, stop it as the next item
+  says.
+- **The folder is a copy of a host that's still there:** delete the copy's
+  `service.json`, or delete the copy. The original keeps its service.
+- **A service file runs this folder but `service.json` doesn't name it, runs
+  a folder that's gone, or doesn't say which folder it runs:** if no host
+  should run as that service, stop it and remove its file. Another host, such
+  as yours beside a test `HOME`, can hold the same label, so stop the job only
+  when it was loaded from that file. The refusal prints the line to run. On
+  macOS, it runs `launchctl bootout gui/$(id -u)/<label>` only when
+  `launchctl print gui/$(id -u)/<label>` names the file as its `path`, then
+  removes `~/Library/LaunchAgents/<label>.plist`. On Linux, it runs
+  `systemctl --user disable --now <unit>` only when
+  `systemctl --user show --property=FragmentPath --value <unit>` is the file,
+  then removes the unit file and runs `systemctl --user daemon-reload`.
+- **launchd already has a job with the label:** if no host should run as it,
+  run `launchctl bootout gui/$(id -u)/<label>`.
+- **systemd knows the unit from another file:** if no host should run as it,
+  run `systemctl --user disable --now <unit>`, remove that file, then run
+  `systemctl --user daemon-reload`.
 
 ## Updates
 
@@ -104,6 +177,13 @@ marfa-connector-host updates off     # turn the daily update check off (or on)
 marfa-connector-host uninstall       # removes the service, the command and every file
 ```
 
+`status` and `uninstall` name the service the host owns (see
+[Which service a host owns](#which-service-a-host-owns)). For a host installed
+with `--no-service`, or that owns no service, they say that there is none, and
+they stop or remove no service. When `MARFA_CONNECTOR_HOST_HOME`
+is a link to the host's folder, `uninstall` deletes the folder it links to and
+leaves the link.
+
 Uninstall removes the `~/.local/bin/marfa-connector-host` link when it points
 at this install. After you uninstall, remove the host from your Marfa with
 `marfa hosts remove <host>` so its connectors can run elsewhere.
@@ -117,19 +197,19 @@ one JSON object.
 linked or running. It exits `1`, and prints nothing on standard output, if it
 can't read the host's files.
 
-| Field           | Value                                                                                      |
-| --------------- | ------------------------------------------------------------------------------------------ |
-| `linked`        | Whether this machine is linked to a Marfa.                                                 |
-| `name`, `id`    | The host's name and ID, or `null` when not linked.                                         |
-| `origin`        | The address of the Marfa it is linked to, or `null`.                                       |
-| `release`       | The installed release that answers, or `null` for a copy built from source.                |
-| `files`         | The host's folder.                                                                         |
-| `daily_updates` | Whether `host.json` leaves the daily update check on.                                      |
-| `service`       | `installed`, and the service's `file` or `null`. `null` on a system with no known service. |
-| `running`       | Whether a `run` is using the folder and has written its status.                            |
-| `pid`           | The process ID of that `run`, or `null`.                                                   |
-| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                 |
-| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                         |
+| Field           | Value                                                                                                                                                                                                                                                       |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linked`        | Whether this machine is linked to a Marfa.                                                                                                                                                                                                                  |
+| `name`, `id`    | The host's name and ID, or `null` when not linked.                                                                                                                                                                                                          |
+| `origin`        | The address of the Marfa it is linked to, or `null`.                                                                                                                                                                                                        |
+| `release`       | The installed release that answers, or `null` for a copy built from source.                                                                                                                                                                                 |
+| `files`         | The host's folder.                                                                                                                                                                                                                                          |
+| `daily_updates` | Whether `host.json` leaves the daily update check on.                                                                                                                                                                                                       |
+| `service`       | `installed`, the service's `file` or `null`, its `label` (the launchd label or systemd unit) or `null` when the host owns no service, and `unknown`: why the host can't tell which service is its own, or `null`. `null` on a system with no known service. |
+| `running`       | Whether a `run` is using the folder and has written its status.                                                                                                                                                                                             |
+| `pid`           | The process ID of that `run`, or `null`.                                                                                                                                                                                                                    |
+| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                                                                                                                                                                                  |
+| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                                                                                                                                                                                          |
 
 `marfa-connector-host update --check --json` asks which release is newest,
 and installs nothing.
@@ -159,6 +239,9 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
 - `host.json`: the Marfa address, the host's name and ID, and `"updates": false`
   when the daily check is off.
 - `host.key`: the host's own key, mode 600.
+- `service.json`: the label and file of the service `install` set up, or
+  `"none"` after `--no-service`. A copy in another folder doesn't make that folder own
+  the service (see [Which service a host owns](#which-service-a-host-owns)).
 - `run.lock`: the process ID of the `run` that uses the folder, the boot it
   started in and the release it runs, so only one does and no update deletes
   that release.
@@ -255,11 +338,13 @@ This section is the reference for maintainers of the host. How an owner uses it 
 
 ### What it runs and how it supervises
 
-It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.marfa.connector-host`) or a systemd user unit (`marfa-connector-host.service`), asks `GET /connector-hosts/self` every 60 seconds what to run, fetches each connector's code from the `connector.code` its plugin names (https only, cut past `size`, kept only when its SHA-256 matches), mints each connector's key through `POST /connector-hosts/self/connectors/{plugin}/key`, and supervises one process per connector: started as `<node> --permission --allow-fs-read=<code> --allow-net --no-experimental-sqlite --no-experimental-ffi --max-old-space-size=512 <code> --every <run_every_minutes>m` (`src/permission-flags.ts`, with the interval `GET /connector-hosts/self` answers for the connector) with only `MARFA_API_URL`, `MARFA_API_KEY`, `PATH`, `HOME`, `TZ`, `LANG`, `LC_*` and, when the host has `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_*` and `MARFA_OTEL_*` in its environment, restarted or held by its exit code (`host/src/supervisor.ts`), woken with `SIGUSR2` for run now and once for a pause, which the connector ends by stopping itself after the run under way (it sends `SIGTERM` only when a connector leaves the host, its version or code changes, its `run_every_minutes` changes (at once, with no back-off, and never for a paused connector, which starts on the new interval once resumed), a file its sandbox was given is replaced, the sandbox can start again, or the host stops), and its key and code deleted when it leaves the host. A `run_every_minutes` that is not an integer from 5 to 1440 starts no connector (a Marfa older than v0.0.129 omits it): the host logs once for each plugin and value that Marfa must be updated to v0.0.129 or later, `status` says the same, and the connector starts when a later poll brings a valid value. On macOS the process is `sandbox-exec` with the profile in `host/src/macos-profile.ts`, and on Linux it is `lib/sandbox`. The host records the executable it spawned as `launch`. Both modes keep the Node flags. The host probes the sandbox for each start (`src/sandbox.ts`, one probe shared by starts at the same time, no answer kept), passes that answer to that start, and logs why it is not `on` once for each change; an exit never decides it. The answer is `off` only for `SandboxUnavailable` (`src/sandbox-plan.ts`), which names what no connector can cause: no launcher or one that cannot run, the launcher's exit `69` (it decides by the kernel's error), `sandbox-exec` refused or its profile not understood, or something the sandbox must refuse left open. Any other failure, a timeout or a lack of ports, memory, processes or descriptors included, is `unknown`: the connector is not started, and the host checks again after 5 seconds, doubling to 5 minutes, whatever the owner asks for. While a connector runs with `off`, the host checks again after a minute, doubling to an hour until a start is `on`, and once the answer is `on` stops it with `SIGTERM` and starts it again. A Landlock rule holds a file, not its path, so on Linux the host takes the identity (device, inode and birth time, since a file system reuses inode numbers) of each path `lib/sandbox --inputs <node>` prints before the probe (`src/inputs.ts`), and restarts a sandboxed connector once one is replaced and they have then stayed the same for 5 seconds. A write in place counts only for `/etc/nsswitch.conf`, which the rules are made from. At least a minute passes between these restarts, doubling to 15 minutes, until an hour passes without one. The launcher allows the libraries of each service on the `hosts:` line of `/etc/nsswitch.conf` and the one Unix socket `resolve` or an `mdns` service uses (Landlock ABI 9), and allows route netlink sockets for `myhostname`; keeps the fence with `mymachines` and lets only the names of registered machines fail; it refuses to start for an installed service it does not know. Its filter lets `clone` start only a thread, with no namespace flag, and answers `clone3` with `ENOSYS`, so glibc uses `clone`. It is a static musl binary (`host/sandbox/.cargo/config.toml`). The host durably reserves a sequence before each launch and reports that sequence and mode with the current connector key ID to `PUT /connector-hosts/self/connectors/{plugin}/sandbox`. `marfa-connector-host status` prints "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits." and still says the connector is running. The owner reads this report as `host_sandbox`, independently of connector state and problems. `src/supervisor.ts` holds the loop and its waits, `src/code.ts` the fetch, `src/child.ts` the command line and environment, `src/service.ts` the service files and `src/commands.ts` the commands. Under the permission model Node never delivers `SIGUSR1` to a listener, so the wake signal is `SIGUSR2`. The service runs `<home>/current/bin/marfa-connector-host`, a shell script that starts the Node beside it (`../lib/node ../lib/host.mjs`) with no extra flags, and `run` listens for `SIGUSR1` itself, because `SIGUSR1` from any process of the same user opens a Node process's inspector. An update points `current` at `versions/<version>/` and `run` exits `75`, which the service restarts on; a clean stop stays `0`. `marfa-connector-host update` installs a newer release the same way (`update --check` only says whether there is one; it and `status` take `--json`, which apps read, with the fields `host/README.md` lists), and `run` checks once a day, off its loop and one check at a time, unless `host.json` holds `"updates": false` (`marfa-connector-host updates on|off` writes it) or a `run` the owner supervises has `MARFA_CONNECTOR_HOST_NO_UPDATE=1`; the service does not take that variable from a shell. Every fetch has a deadline (30 seconds to the first byte, 60 seconds in all, 10 minutes for the archive) and stops when the host stops. The repository it updates from is written into the bundle at build time from `scripts/release/repository.ts`, so a fork's release updates from the fork. Each stager (the daily check, `update`, `install-host.sh`) unpacks into its own `versions/.stage-<pid>-*` folder; placing a release (`src/update.ts`, and `marfa-connector-host activate <version>`, which `install-host.sh` runs from the staged copy) holds `update.lock`, taken like `run.lock`, sets an existing copy of that version aside and puts it back if anything after fails, and switches `current` by renaming a new link over it. Every step that changes the tree at `versions/<version>` or at a copy set aside is one rename, and nothing is deleted under either name: a copy to delete (a failed copy, a copy set aside that is no longer needed, a pruned release) is first renamed to a name of its own, `.discard-<random>`, so a stop at any point leaves a whole copy there or none. The next placement puts back a copy set aside when none is there, deletes it when one is, and deletes any copy to discard. Pruning removes only finished version folders and keeps the two newest, the one `current` names and the one a live `run` holds `run.lock` for. It also holds `node.json`, the Node 26 release the host carries: its version and, for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`, the archive's file name and SHA-256, copied from that release's `SHASUMS256.txt` after its signature was checked against the Node.js release keys. Nothing else names the version: CI and the release read it from here.
+It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.marfa.connector-host`) or a systemd user unit (`marfa-connector-host.service`), each with a hash of the folder's real path added for any folder but the default one under the account's home from the password database (`os.userInfo()`, not `HOME`, and on Linux not `XDG_DATA_HOME`; the same folder is told by device and inode, not by path), asks `GET /connector-hosts/self` every 60 seconds what to run, fetches each connector's code from the `connector.code` its plugin names (https only, cut past `size`, kept only when its SHA-256 matches), mints each connector's key through `POST /connector-hosts/self/connectors/{plugin}/key`, and supervises one process per connector: started as `<node> --permission --allow-fs-read=<code> --allow-net --no-experimental-sqlite --no-experimental-ffi --max-old-space-size=512 <code> --every <run_every_minutes>m` (`src/permission-flags.ts`, with the interval `GET /connector-hosts/self` answers for the connector) with only `MARFA_API_URL`, `MARFA_API_KEY`, `PATH`, `HOME`, `TZ`, `LANG`, `LC_*` and, when the host has `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_*` and `MARFA_OTEL_*` in its environment, restarted or held by its exit code (`host/src/supervisor.ts`), woken with `SIGUSR2` for run now and once for a pause, which the connector ends by stopping itself after the run under way (it sends `SIGTERM` only when a connector leaves the host, its version or code changes, its `run_every_minutes` changes (at once, with no back-off, and never for a paused connector, which starts on the new interval once resumed), a file its sandbox was given is replaced, the sandbox can start again, or the host stops), and its key and code deleted when it leaves the host. A `run_every_minutes` that is not an integer from 5 to 1440 starts no connector (a Marfa older than v0.0.129 omits it): the host logs once for each plugin and value that Marfa must be updated to v0.0.129 or later, `status` says the same, and the connector starts when a later poll brings a valid value. On macOS the process is `sandbox-exec` with the profile in `host/src/macos-profile.ts`, and on Linux it is `lib/sandbox`. The host records the executable it spawned as `launch`. Both modes keep the Node flags. The host probes the sandbox for each start (`src/sandbox.ts`, one probe shared by starts at the same time, no answer kept), passes that answer to that start, and logs why it is not `on` once for each change; an exit never decides it. The answer is `off` only for `SandboxUnavailable` (`src/sandbox-plan.ts`), which names what no connector can cause: no launcher or one that cannot run, the launcher's exit `69` (it decides by the kernel's error), `sandbox-exec` refused or its profile not understood, or something the sandbox must refuse left open. Any other failure, a timeout or a lack of ports, memory, processes or descriptors included, is `unknown`: the connector is not started, and the host checks again after 5 seconds, doubling to 5 minutes, whatever the owner asks for. While a connector runs with `off`, the host checks again after a minute, doubling to an hour until a start is `on`, and once the answer is `on` stops it with `SIGTERM` and starts it again. A Landlock rule holds a file, not its path, so on Linux the host takes the identity (device, inode and birth time, since a file system reuses inode numbers) of each path `lib/sandbox --inputs <node>` prints before the probe (`src/inputs.ts`), and restarts a sandboxed connector once one is replaced and they have then stayed the same for 5 seconds. A write in place counts only for `/etc/nsswitch.conf`, which the rules are made from. At least a minute passes between these restarts, doubling to 15 minutes, until an hour passes without one. The launcher allows the libraries of each service on the `hosts:` line of `/etc/nsswitch.conf` and the one Unix socket `resolve` or an `mdns` service uses (Landlock ABI 9), and allows route netlink sockets for `myhostname`; keeps the fence with `mymachines` and lets only the names of registered machines fail; it refuses to start for an installed service it does not know. Its filter lets `clone` start only a thread, with no namespace flag, and answers `clone3` with `ENOSYS`, so glibc uses `clone`. It is a static musl binary (`host/sandbox/.cargo/config.toml`). The host durably reserves a sequence before each launch and reports that sequence and mode with the current connector key ID to `PUT /connector-hosts/self/connectors/{plugin}/sandbox`. `marfa-connector-host status` prints "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits." and still says the connector is running. The owner reads this report as `host_sandbox`, independently of connector state and problems. `src/supervisor.ts` holds the loop and its waits, `src/code.ts` the fetch, `src/child.ts` the command line and environment, `src/service.ts` the service files and `src/commands.ts` the commands. Under the permission model Node never delivers `SIGUSR1` to a listener, so the wake signal is `SIGUSR2`. The service runs `<home>/current/bin/marfa-connector-host`, a shell script that starts the Node beside it (`../lib/node ../lib/host.mjs`) with no extra flags, and `run` listens for `SIGUSR1` itself, because `SIGUSR1` from any process of the same user opens a Node process's inspector. An update points `current` at `versions/<version>/` and `run` exits `75`, which the service restarts on; a clean stop stays `0`. `marfa-connector-host update` installs a newer release the same way (`update --check` only says whether there is one; it and `status` take `--json`, which apps read, with the fields `host/README.md` lists), and `run` checks once a day, off its loop and one check at a time, unless `host.json` holds `"updates": false` (`marfa-connector-host updates on|off` writes it) or a `run` the owner supervises has `MARFA_CONNECTOR_HOST_NO_UPDATE=1`; the service does not take that variable from a shell. Every fetch has a deadline (30 seconds to the first byte, 60 seconds in all, 10 minutes for the archive) and stops when the host stops. The repository it updates from is written into the bundle at build time from `scripts/release/repository.ts`, so a fork's release updates from the fork. Each stager (the daily check, `update`, `install-host.sh`) unpacks into its own `versions/.stage-<pid>-*` folder; placing a release (`src/update.ts`, and `marfa-connector-host activate <version>`, which `install-host.sh` runs from the staged copy) holds `update.lock`, taken like `run.lock`, sets an existing copy of that version aside and puts it back if anything after fails, and switches `current` by renaming a new link over it. Every step that changes the tree at `versions/<version>` or at a copy set aside is one rename, and nothing is deleted under either name: a copy to delete (a failed copy, a copy set aside that is no longer needed, a pruned release) is first renamed to a name of its own, `.discard-<random>`, so a stop at any point leaves a whole copy there or none. The next placement puts back a copy set aside when none is there, deletes it when one is, and deletes any copy to discard. Pruning removes only finished version folders and keeps the two newest, the one `current` names and the one a live `run` holds `run.lock` for. It also holds `node.json`, the Node 26 release the host carries: its version and, for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`, the archive's file name and SHA-256, copied from that release's `SHASUMS256.txt` after its signature was checked against the Node.js release keys. Nothing else names the version: CI and the release read it from here.
 
 ### Keys, locks and stopping
 
-The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600, in its folder (macOS `~/Library/Application Support/Marfa/Connector Host/`, Linux `$XDG_DATA_HOME/marfa/connector-host/`, or `MARFA_CONNECTOR_HOST_HOME`; an installed release is `versions/<version>/` and `current` names the one in use); it passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it. One `run` uses a folder at a time: `run.lock` holds its process ID, the release it runs and the boot it started in (the boot ID on Linux, `kern.bootsessionuuid` on macOS, which no step of the wall clock moves, and the boot time only as a fallback elsewhere), linked into place whole, and a lock whose process is gone or which another boot wrote is taken over. `install` and `uninstall` refuse with "Stop the running host first" while a `run` the service would not stop uses the folder. They stop the service's own `run` first and wait, on the monotonic clock, until they hold the lock themselves: only then does `install` redeem the link (which ends the old host key and gives the new one only in its answer) and `uninstall` remove the service's file and the folder. If the wait runs out, nothing changes and the message names the command to run. The LaunchAgent (`ExitTimeOut`) and the unit (`KillMode=mixed`, `TimeoutStopSec`) give `run` 70 seconds to stop, so it stops its connectors itself within their 30-second grace.
+The connector host keeps its own key in `host.key` and each connector's key in `connectors/<plugin>/key`, mode 600, in its folder (macOS `~/Library/Application Support/Marfa/Connector Host/`, Linux `$XDG_DATA_HOME/marfa/connector-host/`, or `MARFA_CONNECTOR_HOST_HOME`; an installed release is `versions/<version>/` and `current` names the one in use); it passes a connector's key only in that connector's `MARFA_API_KEY`, never on a command line or in `status`, and deletes the connectors' keys when Marfa refuses its own, when it is installed again and when a connector leaves it. One `run` uses a folder at a time: `run.lock` holds its process ID, the release it runs and the boot it started in (the boot ID on Linux, `kern.bootsessionuuid` on macOS, which no step of the wall clock moves, and the boot time only as a fallback elsewhere), linked into place whole, and a lock whose process is gone or which another boot wrote is taken over. `install` and `uninstall` refuse with "Stop the running host first" while a `run` the service would not stop uses the folder. They stop the service's own `run` first (changing nothing if the service manager refuses) and wait, on the monotonic clock, until they hold the lock themselves and that `run`'s process has exited: only then does `install` redeem the link (which ends the old host key and gives the new one only in its answer) and `uninstall` remove the service's file and the folder. If the wait runs out, nothing changes and the message names the command to run. The LaunchAgent (`ExitTimeOut`) and the unit (`KillMode=mixed`, `TimeoutStopSec`) give `run` 70 seconds to stop, so it stops its connectors itself within their 30-second grace.
+
+A host acts on a service only by the rule in [Which service a host owns](#which-service-a-host-owns) (`ownedService` in `src/service.ts`), because a label is global to the user's launchd domain or systemd manager and `service.json` moves with a copied, restored or renamed folder, so neither alone proves a service is this folder's. The service file is the host's own: every one names the folder's real path in `MARFA_CONNECTOR_HOST_HOME`, and one written before that names it only in the program it starts, which the host reads instead. Folders are compared by device and inode. The one service acted on with no file to read is a recorded one whose label is this folder's own, whose file is gone, and only while launchd has no job of that label (the exit status of `launchctl print`) and systemd's `FragmentPath` for it names no other file. `launchctl print` is never parsed to decide ownership; the line a refusal prints for a person compares its `path` with the file before it runs `bootout`. `ownedService` also reads the files of the default label and of this folder's hashed label, and refuses while either runs this folder and is not the service it owns, so nothing is deleted or loaded beside a service file that still runs the folder. `install` writes a service file only where none is or where the service this folder owns is (`claimRefusal`). Before it redeems the link, it refuses when the label is loaded (the exit status of `launchctl print`, never its output) or systemd's `FragmentPath` for the unit is another file, unless the service is the one this folder owns, by label, so a reinstall under another `HOME` or `XDG_CONFIG_HOME` is not refused. `launchctl print` exit 112, no `gui` domain, refuses before the link is used. It runs no `bootout` before `bootstrap`. When `bootstrap` (or `daemon-reload`, `enable` or `restart`) fails, it puts back the service file and `service.json` as they were (`{"service":"none"}` when it had removed the service it replaced), so a retry is judged as the first attempt was and stops nothing. `launchctl bootout` exit 112, a `gui` domain with no login session, counts as not loaded. Every refusal names a way out the owner can take without the host.
 
 ### Exit codes and what the host does
 

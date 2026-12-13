@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,6 +26,8 @@ import {
   status,
   uninstall,
   uninstallPlan,
+  type FolderWait,
+  type InstallTarget,
   type Io,
 } from "../src/commands.js";
 import { writeSecret } from "../src/files.js";
@@ -33,7 +36,7 @@ import { Home } from "../src/home.js";
 import { LinkRefused } from "../src/link.js";
 import { takeLock } from "../src/lock.js";
 import { RedeemRefused } from "../src/marfa.js";
-import { ServiceRefused, type Service } from "../src/service.js";
+import { ServiceRefused, type Owned, type Service } from "../src/service.js";
 import { updatesOff } from "../src/update.js";
 import { assigned, marfaAnswer, scratch, until } from "./helpers.js";
 
@@ -63,10 +66,13 @@ function recordingService(
   stopped: () => void = () => undefined,
 ): Service & { calls: string[] } {
   const calls: string[] = [];
-  const file = join(folder, "so.marfa.connector-host.plist");
+  const label = "so.marfa.connector-host";
+  const file = join(folder, `${label}.plist`);
   return {
     calls,
+    label,
     file,
+    byHand: "",
     check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);
@@ -88,8 +94,27 @@ function recordingService(
     pid() {
       return pid;
     },
+    runs: () => undefined,
   };
 }
+
+const unsupported: Owned = { kind: "unsupported" };
+
+const bare: InstallTarget = { owned: { kind: "unrecorded" } };
+
+function owning(service: Service): Owned {
+  return { kind: "service", service };
+}
+
+function serving(service: Service, args = ["/node"]): InstallTarget {
+  return {
+    owned: owning(service),
+    service: { service, program: { args, home: "/host" } },
+  };
+}
+
+// The test's own process stands in for the run that holds the lock, so it never exits: say it has.
+const exited: FolderWait = { alive: () => false };
 
 // A monotonic clock that moves ten seconds each time it is read, so a wait for the folder runs out after a few tries.
 function leaping(): { monotonic: () => number } {
@@ -117,9 +142,9 @@ describe("installing the connector host", () => {
       asked += 1;
       return Promise.resolve(redeemed());
     };
-    await expect(
-      install(home, link, printed(), undefined, send),
-    ).rejects.toThrow(refusal);
+    await expect(install(home, link, printed(), bare, send)).rejects.toThrow(
+      refusal,
+    );
     expect(asked).toBe(0);
     expect(existsSync(home.root)).toBe(false);
   });
@@ -135,7 +160,7 @@ describe("installing the connector host", () => {
         home,
         "https://marfa.example.com/connect#old",
         printed(),
-        undefined,
+        bare,
         send,
       ),
     ).rejects.toThrow(RedeemRefused);
@@ -154,7 +179,7 @@ describe("installing the connector host", () => {
         home,
         "https://marfa.example.com/connect#code",
         printed(),
-        { service, program: { args: ["/node"], home: undefined } },
+        serving(service),
         () => {
           asked += 1;
           return Promise.resolve(redeemed());
@@ -174,13 +199,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#code",
       io,
-      {
-        service,
-        program: {
-          args: ["/node", "--disable-sigusr1", "/main.js"],
-          home: undefined,
-        },
-      },
+      serving(service, ["/node", "--disable-sigusr1", "/main.js"]),
       () => Promise.resolve(redeemed()),
     );
     expect(JSON.parse(readFileSync(home.hostJson, "utf8"))).toEqual({
@@ -194,7 +213,10 @@ describe("installing the connector host", () => {
       "marfa_k1_host_secret",
     );
     expect(io.lines.join("\n")).not.toContain("marfa_k1_host_secret");
-    expect(service.calls).toEqual(["install /node --disable-sigusr1 /main.js"]);
+    expect(service.calls).toEqual([
+      "stop",
+      "install /node --disable-sigusr1 /main.js",
+    ]);
   });
 
   it("replaces the identity on a new link and deletes every connector's key and code", async () => {
@@ -203,7 +225,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#one",
       printed(),
-      undefined,
+      bare,
       () => Promise.resolve(redeemed("marfa_k1_first")),
     );
     writeSecret(home.key("rss"), "marfa_k1_rss");
@@ -213,7 +235,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#two",
       printed(),
-      undefined,
+      bare,
       () => Promise.resolve(redeemed("marfa_k1_second")),
     );
     expect(readFileSync(home.hostKey, "utf8")).toBe("marfa_k1_second");
@@ -230,10 +252,7 @@ describe("installing the connector host", () => {
       return Promise.resolve(redeemed("marfa_k1_second"));
     };
     const elsewhere = recordingService(scratch(), process.pid + 1);
-    for (const service of [
-      undefined,
-      { service: elsewhere, program: { args: ["/node"], home: undefined } },
-    ])
+    for (const service of [bare, serving(elsewhere)])
       await expect(
         install(
           home,
@@ -263,11 +282,12 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#two",
       printed(),
-      { service, program: { args: ["/node"], home: undefined } },
+      serving(service),
       () => {
         service.calls.push("redeem");
         return Promise.resolve(redeemed("marfa_k1_second"));
       },
+      exited,
     );
     expect(service.calls).toEqual(["stop", "redeem", "install /node"]);
     expect(keyWhenStopped).toBe("marfa_k1_host_secret");
@@ -286,7 +306,7 @@ describe("installing the connector host", () => {
       asked += 1;
       return Promise.resolve(redeemed("marfa_k1_second"));
     };
-    const target = { service, program: { args: ["/node"], home: undefined } };
+    const target = serving(service);
     await expect(
       install(
         home,
@@ -339,7 +359,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#one",
       printed(),
-      undefined,
+      bare,
       () => Promise.resolve(redeemed("marfa_k1_first")),
     );
     writeSecret(home.key("rss"), "marfa_k1_rss");
@@ -348,7 +368,7 @@ describe("installing the connector host", () => {
         home,
         "https://marfa.example.com/connect#two",
         printed(),
-        undefined,
+        bare,
         () =>
           Promise.resolve(
             marfaAnswer(404, { error: { code: "connector_link_not_found" } }),
@@ -370,7 +390,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#code",
       printed(),
-      undefined,
+      bare,
       () => Promise.resolve(redeemed()),
     );
     expect(JSON.parse(readFileSync(home.hostJson, "utf8"))).toEqual({
@@ -389,7 +409,7 @@ describe("installing the connector host", () => {
       home,
       "https://marfa.example.com/connect#code",
       printed(),
-      undefined,
+      bare,
       () => Promise.resolve(redeemed()),
     );
     expect(JSON.parse(readFileSync(home.hostJson, "utf8"))).toEqual({
@@ -435,7 +455,7 @@ async function linked(): Promise<Home> {
     home,
     "https://marfa.example.com/connect#code",
     printed(),
-    undefined,
+    bare,
     () => Promise.resolve(redeemed()),
   );
   return home;
@@ -618,7 +638,7 @@ describe("the connector host's status, logs and uninstall", () => {
   it("says the host is not running, and prints no key", async () => {
     const home = await linked();
     const io = printed();
-    status(home, io, undefined);
+    status(home, io, unsupported);
     expect(io.lines).toEqual([
       'Host "Studio Mac" (host-1) for https://marfa.example.com',
       `Files: ${home.root}`,
@@ -658,7 +678,7 @@ describe("the connector host's status, logs and uninstall", () => {
     );
     const taken = takeLock(home.lock);
     const io = printed();
-    status(home, io, undefined);
+    status(home, io, unsupported);
     if ("lock" in taken) taken.lock.release();
     expect(io.lines[2]).toBe("Daily update check: on");
     expect(io.lines.slice(3)).toEqual([
@@ -695,7 +715,7 @@ describe("the connector host's status, logs and uninstall", () => {
     );
     const taken = takeLock(home.lock);
     const io = printed();
-    status(home, io, undefined);
+    status(home, io, unsupported);
     if ("lock" in taken) taken.lock.release();
     expect(io.lines.join("\n")).not.toContain("runs every");
     expect(io.lines.join("\n")).not.toContain("undefined");
@@ -736,7 +756,7 @@ describe("the connector host's status, logs and uninstall", () => {
     );
     const taken = takeLock(home.lock);
     const io = printed();
-    status(home, io, undefined);
+    status(home, io, unsupported);
     if ("lock" in taken) taken.lock.release();
     expect(io.lines.slice(3)).toEqual([
       `Running as process ${String(process.pid)}.`,
@@ -764,7 +784,7 @@ describe("the connector host's status, logs and uninstall", () => {
     const home = await linked();
     const release = holdLock(home);
     const service = recordingService(scratch(), process.pid + 1);
-    for (const one of [undefined, service])
+    for (const one of [bare.owned, owning(service)])
       await expect(uninstall(home, one)).rejects.toThrow(
         "Stop the running host first",
       );
@@ -772,7 +792,7 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(existsSync(home.hostKey)).toBe(true);
     release();
     // The witness: once it has stopped, the folder goes.
-    await uninstall(home, service);
+    await uninstall(home, owning(service));
     expect(existsSync(home.root)).toBe(false);
   });
 
@@ -781,7 +801,7 @@ describe("the connector host's status, logs and uninstall", () => {
     const release = holdLock(home);
     const service = recordingService(scratch(), process.pid);
     writeFileSync(service.file, "service");
-    await expect(uninstall(home, service, leaping())).rejects.toThrow(
+    await expect(uninstall(home, owning(service), leaping())).rejects.toThrow(
       `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host uninstall again.`,
     );
     expect(service.calls).toEqual(["stop"]);
@@ -790,13 +810,39 @@ describe("the connector host's status, logs and uninstall", () => {
     release();
   });
 
-  it("stops the service's own run, then removes the folder", async () => {
+  it("stops the service's own run and removes the folder only once its process has exited", async () => {
     const home = await linked();
     const release = holdLock(home);
     const service = recordingService(scratch(), process.pid, release);
-    await uninstall(home, service);
+    const asked: boolean[] = [];
+    // The run frees its lock at once but its process exits a few looks later.
+    let looks = 3;
+    await uninstall(home, owning(service), {
+      alive: (pid) => {
+        expect(pid).toBe(process.pid);
+        asked.push(existsSync(home.hostKey));
+        return --looks > 0;
+      },
+    });
+    expect(asked).toEqual([true, true, true]);
     expect(service.calls).toEqual(["stop", "remove"]);
     expect(existsSync(home.root)).toBe(false);
+  });
+
+  it("removes nothing when the service's own run frees the folder but its process does not exit", async () => {
+    const home = await linked();
+    const release = holdLock(home);
+    const service = recordingService(scratch(), process.pid, release);
+    writeFileSync(service.file, "service");
+    await expect(
+      uninstall(home, owning(service), { ...leaping(), alive: () => true }),
+    ).rejects.toThrow(
+      `Stop the running host first: marfa-connector-host run, process ${String(process.pid)}, still uses ${home.root}. Once it has stopped, run marfa-connector-host uninstall again.`,
+    );
+    expect(service.calls).toEqual(["stop"]);
+    expect(existsSync(service.file)).toBe(true);
+    expect(existsSync(home.hostKey)).toBe(true);
+    expect(existsSync(home.lock)).toBe(false);
   });
 
   it("says what it removes, then removes the service and the whole folder", async () => {
@@ -804,14 +850,14 @@ describe("the connector host's status, logs and uninstall", () => {
     writeSecret(home.key("rss"), "marfa_k1_rss");
     const service = recordingService(scratch());
     writeFileSync(service.file, "service");
-    expect(uninstallPlan(home, service)).toEqual([
-      `the service, ${service.file}`,
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+    expect(uninstallPlan(home, owning(service))).toEqual([
+      `the service so.marfa.connector-host, ${service.file}`,
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(home.root)}`,
     ]);
-    await uninstall(home, service);
+    await uninstall(home, owning(service));
     expect(service.calls).toEqual(["stop", "remove"]);
     expect(existsSync(home.root)).toBe(false);
-    expect(uninstallPlan(home, undefined)).toEqual([]);
+    expect(uninstallPlan(home, bare.owned)).toEqual([]);
     expect(readdirSync(join(home.root, ".."))).toEqual([]);
   });
 
@@ -821,20 +867,20 @@ describe("the connector host's status, logs and uninstall", () => {
     mkdirSync(join(userHome, ".local", "bin"), { recursive: true });
     const link = commandLink(userHome);
     symlinkSync(join(home.root, "bin", "marfa-connector-host"), link);
-    expect(uninstallPlan(home, undefined, userHome)).toEqual([
+    expect(uninstallPlan(home, bare.owned, userHome)).toEqual([
       `the command, ${link}`,
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(home.root)}`,
     ]);
-    await uninstall(home, undefined, {}, userHome);
+    await uninstall(home, bare.owned, {}, userHome);
     expect(() => readlinkSync(link)).toThrow();
 
     const other = await linked();
     const outside = join(scratch(), "marfa-connector-host");
     symlinkSync(outside, link);
-    expect(uninstallPlan(other, undefined, userHome)).toEqual([
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${other.root}`,
+    expect(uninstallPlan(other, bare.owned, userHome)).toEqual([
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(other.root)}`,
     ]);
-    await uninstall(other, undefined, {}, userHome);
+    await uninstall(other, bare.owned, {}, userHome);
     expect(readlinkSync(link)).toBe(outside);
     expect(existsSync(other.root)).toBe(false);
   });
