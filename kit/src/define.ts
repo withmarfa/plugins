@@ -535,7 +535,8 @@ export interface PreflightContext<
 > extends WatchContext<E> {
   /**
    * Holds the batch (raises `deletes-held` and throws) where it would delete
-   * more than the limit and a quarter of a whole, cascades counted, unless the
+   * more than the limit and a quarter of a whole, or more than 100 of a whole,
+   * cascades counted, unless the
    * text setting `<connector>_confirm_deletes` names exactly that batch: every
    * delete of every whole and what each cascade takes.
    *
@@ -765,7 +766,8 @@ export interface Kind<K extends string = string> {
   readonly favorite?: boolean;
   /**
    * Holds the run's archives of the kind when they would take every active row
-   * of it, or are over 20 rows and a quarter of its active rows: none is
+   * of it, are over 20 rows and a quarter of its active rows, or are over 100
+   * rows: none is
    * written, the rest of the run is, and `archives-held` names the value the
    * text setting `<connector>_confirm_archives` needs to pass that batch once.
    *
