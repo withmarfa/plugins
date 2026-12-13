@@ -890,9 +890,10 @@ export interface Connector<
    *   stands are the fields put back. Where Marfa refuses the copy, nothing is
    *   put back and the change is treated as `Refused`.
    *   `new Declined(message, { leave: true })`, for an update the vendor cannot
-   *   take yet, leaves the row as the person has it, agrees nothing and raises
-   *   no condition; the read that sees the vendor's own change to the field
-   *   then keeps the edit as a conflicted copy where the kind declares one.
+   *   take yet, leaves the row, its tags and favorite as the person has them,
+   *   agrees nothing and raises no condition; the read that sees the vendor's
+   *   own change to the field then keeps the edit as a conflicted copy where
+   *   the kind declares one, and otherwise the edit is offered again.
    *
    * Any other throw fails the run and the change waits. For a purge, the
    * answer's `changed_at` keeps it remembered past the vendor's own change.

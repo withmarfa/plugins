@@ -106,7 +106,7 @@ export class Declined extends Error {
   /** Whether the person's version is kept as a conflicted copy before the vendor's value is put back. */
   readonly keepCopy: boolean;
 
-  /** Whether a change to a row the vendor holds is left in the row, unagreed and with no condition, for the next read of the vendor's own change to keep as a conflicted copy. */
+  /** Whether a change to a row the vendor holds, tags and favorite included, is left in the row, unagreed and with no condition, for the next read of the vendor's own change to keep as a conflicted copy. */
   readonly leave: boolean;
 
   constructor(
