@@ -71,10 +71,12 @@ A host stops, replaces or deletes a service only when both of these hold:
   default folder and has no `service.json`.
 - The service's file names this folder as the one it runs.
 
-Otherwise `install` and `uninstall` change nothing, exit with code `1` and say
-which folder the service runs; `status` reports the service as unknown and
-says why. In the default folder with no `service.json` and no service file,
-the host owns no service.
+When `service.json` can't be read, or the service it names runs another
+folder or doesn't say which folder it runs, `install` and `uninstall` change
+nothing, exit with code `1` and say why; `status` reports the service as
+unknown and says why. A host outside the default folder with no
+`service.json`, or in the default folder with no `service.json` and no
+service file, owns no service.
 
 Moving a host's folder isn't supported, because its service still runs the old
 path. Uninstall a host before you move it. If you have moved one, move it back
@@ -134,8 +136,8 @@ marfa-connector-host uninstall       # removes the service, the command and ever
 
 `status` and `uninstall` name the service the host owns (see
 [Which service a host owns](#which-service-a-host-owns)). For a host installed
-with `--no-service`, or with no service it can show is its own, they say that
-there is none, and they stop or remove no service. When `MARFA_CONNECTOR_HOST_HOME`
+with `--no-service`, or that owns no service, they say that there is none, and
+they stop or remove no service. When `MARFA_CONNECTOR_HOST_HOME`
 is a link to the host's folder, `uninstall` deletes the folder it links to and
 leaves the link.
 
