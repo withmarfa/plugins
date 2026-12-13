@@ -2,6 +2,7 @@ import {
   defineConnector,
   verifyHmac,
   type InboundDeclaration,
+  type Item,
   type SettingsDeclaration,
   type SettingValues,
   type TypeDefinition,
@@ -195,6 +196,12 @@ export const inboundDeclaration: InboundDeclaration<
   },
 };
 
+function issueCopyCondition(copy: Item): string {
+  const title = copy.properties["title"];
+  const named = typeof title === "string" && title !== "" ? title : "An issue";
+  return `"${named}" holds a change to an issue that GitHub did not take. Copy what you need into the issue on GitHub, then put the copy in the bin.`;
+}
+
 export function connector(settings: Settings = {}) {
   // A process that reads no stars holds no star field, so it never puts back the marks another process sets.
   const starFields =
@@ -286,6 +293,8 @@ export function connector(settings: Settings = {}) {
         ],
         derived: ["private", "github_files"],
         revive: true,
+        // A second issue on GitHub would notify other people of a duplicate nobody asked for.
+        conflictedCopy: { create: false, condition: issueCopyCondition },
         unreadable: (field, value) =>
           field === "assignees" && !assigneesReadable(value),
       },

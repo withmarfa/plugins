@@ -1,6 +1,7 @@
 import {
   defineConnector,
   type Entry,
+  type Item,
   type Log,
   type TypeDefinition,
 } from "@withmarfa/connector";
@@ -34,6 +35,12 @@ import todoistTask from "./todoist.task.json" with { type: "json" };
 const taskType = todoistTask.id;
 const source = "todoist";
 
+function copyCondition(copy: Item): string {
+  const title = copy.properties["title"];
+  const named = typeof title === "string" && title !== "" ? title : "A task";
+  return `"${named}" holds a change to a task that Todoist did not take. Copy what you need into the task in Todoist, then put the copy in the bin.`;
+}
+
 export function connector() {
   return defineConnector({
     name: "todoist",
@@ -55,6 +62,8 @@ export function connector() {
         fields: taskFields,
         // `labels` stays declared, as a published type never narrows, and is cleared on the next write.
         retired: ["labels"],
+        // A second task in Todoist would be a duplicate nobody asked for.
+        conflictedCopy: { create: false, condition: copyCondition },
         tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
       },

@@ -35,6 +35,12 @@ const rowOf = (key: string): Row => {
 const bookmarkRow = (id: number): Row => rowOf(`bookmark:${String(id)}`);
 const collectionRow = (id: number): Row => rowOf(`collection:${String(id)}`);
 
+function copies(): Row[] {
+  return w.marfa.rows.filter((one) =>
+    (w.marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
+  );
+}
+
 function person(type: string, properties: Record<string, unknown>): Row {
   return w.marfa.insert(undefined, properties, type, "person");
 }
@@ -410,6 +416,35 @@ describe("an edit made in Marfa", () => {
     await ok();
     expect(bookmarkRow(one._id).read_only_reason).toBeNull();
     expect(collectionRow(shared._id).read_only_reason).toBeNull();
+  });
+
+  it("keeps a note Marfa lost as a conflicted copy, and writes Raindrop's", async () => {
+    const one = w.raindrop.bookmark("One", { note: "First" });
+    await ok();
+    w.marfa.edit(bookmarkRow(one._id).id, { notes: "Written in Marfa" });
+    w.harness.clock.advance(120_000);
+    w.raindrop.edit(one._id, { note: "Written in Raindrop" });
+    await ok();
+    expect(bookmarkRow(one._id).properties["notes"]).toBe(
+      "Written in Raindrop",
+    );
+    expect(writes()).toEqual([]);
+    expect(copies().map((copy) => copy.properties["notes"])).toEqual([
+      "Written in Marfa",
+    ]);
+    expect(w.raindrop.bookmarks.size).toBe(1);
+  });
+
+  it("keeps no copy of a note Raindrop changed alone", async () => {
+    const one = w.raindrop.bookmark("One", { note: "First" });
+    await ok();
+    w.harness.clock.advance(120_000);
+    w.raindrop.edit(one._id, { note: "Written in Raindrop" });
+    await ok();
+    expect(bookmarkRow(one._id).properties["notes"]).toBe(
+      "Written in Raindrop",
+    );
+    expect(copies()).toEqual([]);
   });
 
   it("sends nothing in read-only mode", async () => {

@@ -18,6 +18,11 @@ export const reminderRow = (w: World, id: string): Row =>
   rowOf(w, `reminder:${id}`);
 export const listRow = (w: World, id: string): Row => rowOf(w, `list:${id}`);
 
+export const copies = (w: World): Row[] =>
+  w.marfa.rows.filter((one) =>
+    (w.marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
+  );
+
 export function person(
   w: World,
   type: string,

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  copies,
   edgeOf,
   listRow,
   ok,
@@ -110,6 +111,39 @@ describe("a change Reminders made meanwhile", () => {
       title: "From the phone",
       description: "From Marfa",
     });
+  });
+});
+
+describe("a note changed in both places", () => {
+  it("keeps Marfa's text as a conflicted copy when Reminders' change is later, and writes Reminders'", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox, { notes: "First" });
+    await ok(w);
+    const row = reminderRow(w, one.id);
+    w.marfa.edit(row.id, { description: "Written in Marfa" });
+    w.harness.clock.advance(120_000);
+    w.bridge.edit(one.id, { notes: "Written in Reminders" });
+    await ok(w);
+    expect(writes(w)).toEqual([]);
+    expect(w.bridge.reminders.get(one.id)?.notes).toBe("Written in Reminders");
+    expect(reminderRow(w, one.id).properties["description"]).toBe(
+      "Written in Reminders",
+    );
+    expect(copies(w).map((copy) => copy.properties["description"])).toEqual([
+      "Written in Marfa",
+    ]);
+    expect(w.bridge.reminders.size).toBe(1);
+  });
+
+  it("keeps no copy of a note Reminders changed alone", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox, { notes: "First" });
+    await ok(w);
+    w.harness.clock.advance(120_000);
+    w.bridge.edit(one.id, { notes: "Written in Reminders" });
+    await ok(w);
+    expect(reminderRow(w, one.id).properties["description"]).toBe(
+      "Written in Reminders",
+    );
+    expect(copies(w)).toEqual([]);
   });
 });
 

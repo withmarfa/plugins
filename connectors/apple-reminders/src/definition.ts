@@ -6,6 +6,7 @@ import {
 import {
   defineConnector,
   type Connector,
+  type Item,
   type RunContext,
 } from "@withmarfa/connector";
 import { readRevision } from "./library.js";
@@ -26,6 +27,13 @@ import { name, settings, type Settings } from "./settings.js";
 import { carry, preflight, remake, unclaimed, type Writing } from "./write.js";
 
 const source = "apple-reminders";
+
+function copyCondition(copy: Item): string {
+  const title = copy.properties["title"];
+  const named =
+    typeof title === "string" && title !== "" ? title : "A reminder";
+  return `"${named}" holds a change to a reminder that Reminders did not take. Copy what you need into the reminder in Reminders, then put the copy in the bin.`;
+}
 
 async function archiveGone(
   context: RunContext<Settings>,
@@ -90,6 +98,8 @@ export function connectorWith(memory: Memory) {
           ],
           derived: ["section_id", "list_id", "account_id"],
           retired: retiredReminderFields,
+          // A second reminder in Reminders would be a duplicate nobody asked for.
+          conflictedCopy: { create: false, condition: copyCondition },
           tags: true,
           favorite: true,
           holdArchives: true,

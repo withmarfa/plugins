@@ -1,4 +1,8 @@
-import { defineConnector, SettingsRefused } from "@withmarfa/connector";
+import {
+  defineConnector,
+  SettingsRefused,
+  type Item,
+} from "@withmarfa/connector";
 import { Pacer, type PacerClock } from "@withmarfa/connector/pacer";
 import { thumbnailFromAddress } from "@withmarfa/connector/thumbnails";
 import { endpoint, RaindropClient } from "./client.js";
@@ -21,6 +25,13 @@ export interface Options {
   readonly now?: () => Date;
   readonly clock?: PacerClock;
   readonly thumbnail?: typeof thumbnailFromAddress;
+}
+
+function copyCondition(copy: Item): string {
+  const title = copy.properties["title"];
+  const named =
+    typeof title === "string" && title !== "" ? title : "A bookmark";
+  return `"${named}" holds a change to a bookmark that Raindrop did not take. Copy what you need into the bookmark in Raindrop, then put the copy in the bin.`;
 }
 
 function wholeNumber(name: string, value: number): void {
@@ -83,6 +94,8 @@ export function connector(options: Options = {}) {
           "thumbnail",
           "original_values",
         ],
+        // A second bookmark in Raindrop would be a duplicate nobody asked for.
+        conflictedCopy: { create: false, condition: copyCondition },
         tags: true,
         favorite: true,
         readOnly: [
