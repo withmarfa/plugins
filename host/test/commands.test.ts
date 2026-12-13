@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -92,6 +93,7 @@ function recordingService(
     pid() {
       return pid;
     },
+    runs: () => undefined,
   };
 }
 
@@ -106,7 +108,7 @@ function owning(service: Service): Owned {
 function serving(service: Service, args = ["/node"]): InstallTarget {
   return {
     owned: owning(service),
-    service: { service, program: { args, home: undefined } },
+    service: { service, program: { args, home: "/host" } },
   };
 }
 
@@ -210,7 +212,10 @@ describe("installing the connector host", () => {
       "marfa_k1_host_secret",
     );
     expect(io.lines.join("\n")).not.toContain("marfa_k1_host_secret");
-    expect(service.calls).toEqual(["install /node --disable-sigusr1 /main.js"]);
+    expect(service.calls).toEqual([
+      "stop",
+      "install /node --disable-sigusr1 /main.js",
+    ]);
   });
 
   it("replaces the identity on a new link and deletes every connector's key and code", async () => {
@@ -846,7 +851,7 @@ describe("the connector host's status, logs and uninstall", () => {
     writeFileSync(service.file, "service");
     expect(uninstallPlan(home, owning(service))).toEqual([
       `the service so.marfa.connector-host, ${service.file}`,
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(home.root)}`,
     ]);
     await uninstall(home, owning(service));
     expect(service.calls).toEqual(["stop", "remove"]);
@@ -863,7 +868,7 @@ describe("the connector host's status, logs and uninstall", () => {
     symlinkSync(join(home.root, "bin", "marfa-connector-host"), link);
     expect(uninstallPlan(home, bare.owned, userHome)).toEqual([
       `the command, ${link}`,
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(home.root)}`,
     ]);
     await uninstall(home, bare.owned, {}, userHome);
     expect(() => readlinkSync(link)).toThrow();
@@ -872,7 +877,7 @@ describe("the connector host's status, logs and uninstall", () => {
     const outside = join(scratch(), "marfa-connector-host");
     symlinkSync(outside, link);
     expect(uninstallPlan(other, bare.owned, userHome)).toEqual([
-      `the host's folder, with its key, its connectors' keys, their code and the logs: ${other.root}`,
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(other.root)}`,
     ]);
     await uninstall(other, bare.owned, {}, userHome);
     expect(readlinkSync(link)).toBe(outside);

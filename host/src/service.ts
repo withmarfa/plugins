@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync, rmSync } from "node:fs";
+import { realpathSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readIfThere, writeWhole } from "./files.js";
 import { homeFolder, type Home } from "./home.js";
@@ -11,7 +11,8 @@ const systemdUnit = "marfa-connector-host";
 
 export interface Program {
   args: string[];
-  home: string | undefined;
+  // The folder's real path, written into the service file so the host can read back which folder a service runs.
+  home: string;
 }
 
 function xml(text: string): string {
@@ -25,35 +26,21 @@ function xml(text: string): string {
 // `KeepAlive` and systemd's `Restart=on-failure` restart only a non-zero exit: an update restarts the host, a clean stop does not.
 export const updateExit = 75;
 
+const launcher = join("current", "bin", "marfa-connector-host");
+
 // The `current` link, never one version's path, so an update does not rewrite the service file.
-export function installedProgram(
-  root: string,
-  env: NodeJS.ProcessEnv,
-  moduleUrl: string,
-): Program {
+export function installedProgram(root: string, moduleUrl: string): Program {
   if (installedVersion(root, moduleUrl) === undefined)
     throw new ServiceRefused(
       `This copy is not a release installed in ${root}, so a service could not start it. Install with --no-service and run \`marfa-connector-host run\` under your own supervisor, or install a release with install-host.sh.`,
     );
-  const chosen = env["MARFA_CONNECTOR_HOST_HOME"];
-  return {
-    args: [join(root, "current", "bin", "marfa-connector-host")],
-    home: chosen === undefined || chosen === "" ? undefined : root,
-  };
+  const real = realpathSync.native(root);
+  return { args: [join(real, launcher)], home: real };
 }
 
 export function launchAgent(label: string, program: Program): string {
   const strings = (values: string[]): string =>
     values.map((value) => `    <string>${xml(value)}</string>`).join("\n");
-  const environment =
-    program.home === undefined
-      ? ""
-      : `  <key>EnvironmentVariables</key>
-  <dict>
-    <key>MARFA_CONNECTOR_HOST_HOME</key>
-    <string>${xml(program.home)}</string>
-  </dict>
-`;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -64,7 +51,12 @@ export function launchAgent(label: string, program: Program): string {
   <array>
 ${strings([...program.args, "run"])}
   </array>
-${environment}  <key>RunAtLoad</key>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MARFA_CONNECTOR_HOST_HOME</key>
+    <string>${xml(program.home)}</string>
+  </dict>
+  <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <dict>
@@ -89,17 +81,14 @@ function quoted(value: string): string {
 }
 
 export function systemdService(program: Program): string {
-  const environment =
-    program.home === undefined
-      ? ""
-      : `Environment=${quoted(`MARFA_CONNECTOR_HOST_HOME=${program.home}`)}\n`;
   return `[Unit]
 Description=Marfa connector host
 After=network-online.target
 
 [Service]
 ExecStart=${[...program.args, "run"].map(quoted).join(" ")}
-${environment}Restart=on-failure
+Environment=${quoted(`MARFA_CONNECTOR_HOST_HOME=${program.home}`)}
+Restart=on-failure
 KillMode=mixed
 TimeoutStopSec=70
 
@@ -179,6 +168,8 @@ export interface Service {
   start(): void;
   remove(): void;
   pid(): number | undefined;
+  // The folder its file runs, `null` when the file does not say, or `undefined` with no file.
+  runs(): string | null | undefined;
 }
 
 function positive(text: string | undefined): number | undefined {
@@ -214,25 +205,52 @@ function resolvedFolder(path: string): string {
     : join(resolvedFolder(parent), basename(absolute));
 }
 
-export interface Place {
-  platform: NodeJS.Platform;
-  env: NodeJS.ProcessEnv;
-  userHome: string;
-  uid: number;
-  run?: Exec;
-  wait?: (ms: number) => void;
+function statIfThere(path: string): { dev: number; ino: number } | undefined {
+  try {
+    return statSync(path);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return undefined;
+    throw error;
+  }
 }
 
-function defaultFolder(place: Place): string {
-  return homeFolder(
-    { ...place.env, MARFA_CONNECTOR_HOST_HOME: "" },
-    place.platform,
-    place.userHome,
+// By device and inode, since one folder has more than one path (`/System/Volumes/Data/Users/...` is `/Users/...`); by resolved path only when neither exists.
+function sameFolder(one: string, other: string): boolean {
+  const a = statIfThere(one);
+  const b = statIfThere(other);
+  if (a !== undefined && b !== undefined)
+    return a.dev === b.dev && a.ino === b.ino;
+  return (
+    a === undefined &&
+    b === undefined &&
+    resolvedFolder(one) === resolvedFolder(other)
   );
 }
 
+export interface Place {
+  platform: NodeJS.Platform;
+  env: NodeJS.ProcessEnv;
+  // `HOME`, which the service file goes under.
+  userHome: string;
+  // The account's home from the password database, which decides the default folder: a host run with another `HOME` is not the default host.
+  accountHome: string;
+  uid: number;
+  run?: Exec;
+  wait?: (ms: number) => void;
+  // A test names the default folder's label, so it never acts on the real one.
+  defaultLabel?: string;
+}
+
 function isDefaultFolder(root: string, place: Place): boolean {
-  return resolvedFolder(root) === resolvedFolder(defaultFolder(place));
+  return sameFolder(
+    root,
+    homeFolder(
+      { ...place.env, MARFA_CONNECTOR_HOST_HOME: "" },
+      place.platform,
+      place.accountHome,
+    ),
+  );
 }
 
 // The default folder's service is `so.marfa.connector-host` (`marfa-connector-host.service`); any other folder's adds a hash of its resolved path, so hosts in different folders never share a service.
@@ -249,11 +267,12 @@ export function serviceRecord(
         .digest("hex")
         .slice(0, 12);
   const label =
-    platform === "darwin"
-      ? hash === undefined
-        ? launchdLabel
-        : `${launchdLabel}.${hash}`
-      : `${hash === undefined ? systemdUnit : `${systemdUnit}-${hash}`}.service`;
+    hash === undefined
+      ? (place.defaultLabel ??
+        (platform === "darwin" ? launchdLabel : `${systemdUnit}.service`))
+      : platform === "darwin"
+        ? `${launchdLabel}.${hash}`
+        : `${systemdUnit}-${hash}.service`;
   if (platform === "darwin")
     return {
       label,
@@ -269,10 +288,62 @@ export function serviceRecord(
   return { label, file: join(base, "systemd", "user", label) };
 }
 
+function fromXml(text: string): string {
+  return text
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+function unquoted(text: string): string {
+  return text.replace(
+    /\\(.)|%%|\$\$/g,
+    (whole, escaped: string | undefined) => escaped ?? whole.charAt(0),
+  );
+}
+
+function launcherFolder(path: string): string | undefined {
+  const suffix = `/${launcher}`;
+  return path.endsWith(suffix) ? path.slice(0, -suffix.length) : undefined;
+}
+
+// A file written before every one named `MARFA_CONNECTOR_HOST_HOME` names the folder only in the program it starts.
+function servedFolder(
+  platform: NodeJS.Platform,
+  file: string,
+): string | null | undefined {
+  const text = readIfThere(file);
+  if (text === undefined) return undefined;
+  const quotedValue = String.raw`"((?:[^"\\]|\\.)*)"`;
+  const [home, program, decode] =
+    platform === "darwin"
+      ? [
+          /<key>MARFA_CONNECTOR_HOST_HOME<\/key>\s*<string>([^<]*)<\/string>/,
+          /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]*)<\/string>/,
+          fromXml,
+        ]
+      : [
+          new RegExp(
+            String.raw`^Environment="MARFA_CONNECTOR_HOST_HOME=((?:[^"\\]|\\.)*)"$`,
+            "m",
+          ),
+          new RegExp(`^ExecStart=${quotedValue}`, "m"),
+          unquoted,
+        ];
+  const named = home.exec(text)?.[1];
+  if (named !== undefined) return decode(named);
+  const started = program.exec(text)?.[1];
+  return (
+    (started === undefined ? undefined : launcherFolder(decode(started))) ??
+    null
+  );
+}
+
 function readServiceRecord(
   home: Home,
-  platform: NodeJS.Platform,
-): ServiceRecord | "none" | undefined {
+  place: Place,
+): ServiceRecord | "none" | "unreadable" | undefined {
   const text = readIfThere(home.serviceRecord);
   if (text === undefined) return undefined;
   let held: unknown;
@@ -286,14 +357,13 @@ function readServiceRecord(
   if (
     typeof label === "string" &&
     typeof file === "string" &&
-    ownLabel[platform]?.test(label) === true &&
+    (ownLabel[place.platform]?.test(label) === true ||
+      label === place.defaultLabel) &&
     isAbsolute(file) &&
-    basename(file) === fileName(platform, label)
+    basename(file) === fileName(place.platform, label)
   )
     return { label, file };
-  throw new ServiceRefused(
-    `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own. Nothing was changed.`,
-  );
+  return "unreadable";
 }
 
 export function writeServiceRecord(
@@ -310,26 +380,73 @@ export type Owned =
   | { kind: "service"; service: Service }
   // Installed with `--no-service`.
   | { kind: "none" }
-  // A folder other than the default with no record names no service.
+  // No record, and not the default folder, or the default folder with no service file to show its service runs it.
   | { kind: "unrecorded" }
+  // The host cannot tell that the service it would act on is its own; `reason` says why.
+  | { kind: "refused"; reason: string }
   | { kind: "unsupported" };
 
-// What `uninstall`, `status` and a new `install` act on: only the service the folder's record names, or the default folder's own service when that folder has no record.
+const moving =
+  "Moving a host's folder is not supported: uninstall a host before you move it, or move it back and uninstall it there.";
+
+// A host acts on a service only when its `service.json` names it, or it is the default folder with no record, and the service's own file says it runs this folder. Labels are global and `service.json` moves with a copied, restored or renamed folder, so neither is enough alone. The one service acted on with no file to read is the one the record names when it is this folder's own label: the file of a service this folder installed is gone.
 export function ownedService(home: Home, place: Place): Owned {
-  if (place.platform !== "darwin" && place.platform !== "linux")
-    return { kind: "unsupported" };
-  const record = readServiceRecord(home, place.platform);
+  const expected = serviceRecord(home.root, place);
+  if (expected === undefined) return { kind: "unsupported" };
+  const record = readServiceRecord(home, place);
+  if (record === "unreadable")
+    return {
+      kind: "refused",
+      reason: `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own.`,
+    };
   if (record === "none") return { kind: "none" };
   if (record === undefined && !isDefaultFolder(home.root, place))
     return { kind: "unrecorded" };
-  const service = serviceFor(
-    place.platform,
-    record ?? serviceRecord(home.root, place),
-    place,
-  );
-  return service === undefined
-    ? { kind: "unsupported" }
-    : { kind: "service", service };
+  const named = record ?? expected;
+  const own = (): Owned => {
+    const service = serviceFor(place.platform, named, place);
+    return service === undefined
+      ? { kind: "unsupported" }
+      : { kind: "service", service };
+  };
+  const folder = servedFolder(place.platform, named.file);
+  if (folder === undefined) {
+    if (record === undefined) return { kind: "unrecorded" };
+    if (named.label === expected.label) return own();
+    return {
+      kind: "refused",
+      reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. ${moving}`,
+    };
+  }
+  if (folder === null)
+    return {
+      kind: "refused",
+      reason: `${named.file} does not say which folder the service ${named.label} runs, so the host cannot tell whether it is this folder's, ${home.root}.`,
+    };
+  if (sameFolder(folder, home.root)) return own();
+  return {
+    kind: "refused",
+    reason: `The service ${named.label} (${named.file}) runs the host in ${folder}, not the one in this folder, ${home.root}. ${moving}`,
+  };
+}
+
+// `install` writes a service file only where there is none, or where the service this folder owns already is.
+export function claimRefusal(
+  next: Service,
+  owned: Owned,
+  home: Home,
+): string | undefined {
+  if (owned.kind === "service" && owned.service.file === next.file)
+    return undefined;
+  const folder = next.runs();
+  if (folder === undefined) return undefined;
+  const runs =
+    folder === null
+      ? "does not say which folder it runs"
+      : sameFolder(folder, home.root)
+        ? "runs this folder, so it may belong to a host that was moved out of it"
+        : `runs the host in ${folder}`;
+  return `${next.file} already holds the service ${next.label}, which ${home.serviceRecord} does not name, and it ${runs}. ${moving}`;
 }
 
 export function newService(home: Home, place: Place): Service | undefined {
@@ -359,10 +476,11 @@ export function serviceFor(
     return {
       label,
       file,
+      runs: () => servedFolder(platform, file),
       check: () => undefined,
+      // `install` has already stopped the service this folder owns; the label may be loaded by a host this one cannot tell is its own, which `bootstrap` then refuses.
       install(program) {
         writeWhole(file, launchAgent(label, program));
-        tried(run, "launchctl", ["bootout", target]);
         load("The service is written but launchd did not load it.");
         return [];
       },
@@ -400,6 +518,7 @@ export function serviceFor(
     return {
       label,
       file,
+      runs: () => servedFolder(platform, file),
       check() {
         // Missing `systemctl` and a session with no user manager (a
         // container, `su`) both fail here.

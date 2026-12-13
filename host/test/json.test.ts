@@ -67,6 +67,7 @@ function serviceAt(installed: boolean): Service {
     start: () => undefined,
     remove: () => undefined,
     pid: () => undefined,
+    runs: () => undefined,
   };
 }
 
@@ -124,6 +125,7 @@ describe("status as JSON", () => {
         installed: true,
         file: service.file,
         label: "so.marfa.connector-host",
+        unknown: null,
       },
       running: true,
       pid: process.pid,
@@ -154,6 +156,7 @@ describe("status as JSON", () => {
         installed: false,
         file: null,
         label: "so.marfa.connector-host",
+        unknown: null,
       },
       running: false,
       pid: null,
@@ -176,6 +179,7 @@ describe("status as JSON", () => {
         installed: false,
         file: null,
         label: "so.marfa.connector-host",
+        unknown: null,
       },
       running: false,
       pid: null,

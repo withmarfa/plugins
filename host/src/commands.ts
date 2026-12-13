@@ -3,6 +3,7 @@ import {
   mkdirSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   rmdirSync,
   rmSync,
 } from "node:fs";
@@ -18,6 +19,7 @@ import { alive, holder, takeLock, type Lock } from "./lock.js";
 import { CappedLog, hostLog } from "./log.js";
 import { hostApi, redeem } from "./marfa.js";
 import {
+  claimRefusal,
   ServiceRefused,
   updateExit,
   writeServiceRecord,
@@ -75,7 +77,10 @@ export interface FolderWait {
   alive?: (pid: number) => boolean;
 }
 
-function ownService(owned: Owned): Service | undefined {
+// The service this folder owns, or `undefined` when it owns none; refused when the host cannot tell.
+export function ownService(owned: Owned, then: string): Service | undefined {
+  if (owned.kind === "refused")
+    throw new ServiceRefused(`${owned.reason} ${then}`);
   return owned.kind === "service" ? owned.service : undefined;
 }
 
@@ -155,13 +160,17 @@ export async function install(
   wait: FolderWait = {},
 ): Promise<void> {
   const { origin, code } = parseLink(link);
+  const unused = "The link was not used.";
   const next = target.service;
+  const old = ownService(target.owned, unused);
+  const taken =
+    next === undefined
+      ? undefined
+      : claimRefusal(next.service, target.owned, home);
+  if (taken !== undefined) throw new ServiceRefused(`${taken} ${unused}`);
   next?.service.check();
-  const old = ownService(target.owned);
   const running = ownRun(home, old);
-  const stopped =
-    old !== undefined && (running !== undefined || existsSync(old.file));
-  if (stopped) stopService(old, "The link was not used.");
+  if (old !== undefined) stopService(old, unused);
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
   let lock: Lock | undefined;
   let redeemed: Awaited<ReturnType<typeof redeem>>;
@@ -176,7 +185,7 @@ export async function install(
   } catch (error) {
     lock?.release();
     unmake(home.root, made);
-    if (stopped)
+    if (old !== undefined && existsSync(old.file))
       try {
         old.start();
       } catch (again) {
@@ -210,8 +219,7 @@ export async function install(
   }
   io.out(`Linked as "${redeemed.host.name}" to ${origin}.`);
   io.out(`Files: ${home.root}`);
-  if (replaced && stopped)
-    io.out(`Removed the service ${old.label}: ${old.file}`);
+  if (replaced) io.out(`Removed the service ${old.label}: ${old.file}`);
   if (next === undefined) {
     io.out(
       "No service was installed. Run `marfa-connector-host run` to run the connectors Marfa assigns to this host.",
@@ -422,6 +430,8 @@ export interface StatusReport {
     installed: boolean;
     file: string | null;
     label: string | null;
+    // Why the host cannot tell which service is its own, or `null`.
+    unknown: string | null;
   } | null;
   running: boolean;
   pid: number | null;
@@ -442,7 +452,7 @@ function readState(
     pid === undefined || text === undefined
       ? undefined
       : (JSON.parse(text) as HostStatus);
-  const service = ownService(owned);
+  const service = owned.kind === "service" ? owned.service : undefined;
   const installed = service !== undefined && existsSync(service.file);
   return {
     current,
@@ -461,6 +471,7 @@ function readState(
               installed,
               file: installed ? service.file : null,
               label: service?.label ?? null,
+              unknown: owned.kind === "refused" ? owned.reason : null,
             },
       running: current !== undefined,
       pid: current === undefined ? null : (pid ?? null),
@@ -487,6 +498,8 @@ function serviceLine(owned: Owned, installed: boolean): string | undefined {
       return "Service: none, installed with --no-service";
     case "unrecorded":
       return "Service: none recorded in this folder";
+    case "refused":
+      return `Service: unknown. ${owned.reason}`;
     case "unsupported":
       return undefined;
   }
@@ -573,17 +586,40 @@ export function commandLink(userHome: string): string {
   return join(userHome, ".local", "bin", "marfa-connector-host");
 }
 
-function linkInside(link: string, root: string): boolean {
-  let target: string;
+// `folders` are the host's folder as named and as resolved: the link may name either.
+function linkInside(link: string, ...folders: string[]): boolean {
+  let named: string;
   try {
-    target = readlinkSync(link);
+    const target = readlinkSync(link);
+    named = isAbsolute(target) ? target : resolve(dirname(link), target);
   } catch {
     return false;
   }
-  const resolved = isAbsolute(target) ? target : resolve(dirname(link), target);
-  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
-  return resolved === root || resolved.startsWith(prefix);
+  let real = named;
+  try {
+    real = realpathSync.native(named);
+  } catch {
+    // A link into a folder already gone is compared as written.
+  }
+  return folders.some((folder) => {
+    const prefix = folder.endsWith(sep) ? folder : `${folder}${sep}`;
+    return [named, real].some(
+      (target) => target === folder || target.startsWith(prefix),
+    );
+  });
 }
+
+// The folder itself when `root` is a link to it, so `uninstall` deletes the host's files and not only the link.
+function realFolder(home: Home): string | undefined {
+  try {
+    return realpathSync.native(home.root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+const nothingRemoved = "Nothing was removed.";
 
 // Said before the plan when `uninstall` touches no service.
 export function serviceNote(owned: Owned, root: string): string | undefined {
@@ -603,17 +639,20 @@ export function uninstallPlan(
   userHome = homedir(),
 ): string[] {
   const command = commandLink(userHome);
-  const service = ownService(owned);
+  const service = ownService(owned, nothingRemoved);
+  const folder = realFolder(home);
   return [
     ...(service !== undefined && existsSync(service.file)
       ? [`the service ${service.label}, ${service.file}`]
       : []),
-    ...(linkInside(command, home.root) ? [`the command, ${command}`] : []),
-    ...(existsSync(home.root)
-      ? [
-          `the host's folder, with its key, its connectors' keys, their code and the logs: ${home.root}`,
-        ]
+    ...(linkInside(command, home.root, folder ?? home.root)
+      ? [`the command, ${command}`]
       : []),
+    ...(folder === undefined
+      ? []
+      : [
+          `the host's folder, with its key, its connectors' keys, their code and the logs: ${folder}`,
+        ]),
   ];
 }
 
@@ -623,26 +662,27 @@ export async function uninstall(
   wait: FolderWait = {},
   userHome = homedir(),
 ): Promise<void> {
-  const service = ownService(owned);
+  const service = ownService(owned, nothingRemoved);
   const running = ownRun(home, service);
-  if (service !== undefined) stopService(service, "Nothing was removed.");
+  if (service !== undefined) stopService(service, nothingRemoved);
   const command = commandLink(userHome);
-  if (existsSync(home.root)) {
-    const lock = await folderLock(
-      home,
-      wait,
-      "marfa-connector-host uninstall again",
-      running,
-    );
-    try {
-      service?.remove();
-      if (linkInside(command, home.root)) rmSync(command);
-      rmSync(home.root, { recursive: true, force: true });
-    } finally {
-      lock.release();
-    }
+  const folder = realFolder(home);
+  if (folder === undefined) {
+    service?.remove();
+    if (linkInside(command, home.root)) rmSync(command);
     return;
   }
-  service?.remove();
-  if (linkInside(command, home.root)) rmSync(command);
+  const lock = await folderLock(
+    home,
+    wait,
+    "marfa-connector-host uninstall again",
+    running,
+  );
+  try {
+    service?.remove();
+    if (linkInside(command, home.root, folder)) rmSync(command);
+    rmSync(folder, { recursive: true, force: true });
+  } finally {
+    lock.release();
+  }
 }

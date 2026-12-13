@@ -2,6 +2,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -18,18 +21,21 @@ import {
 } from "../src/commands.js";
 import { Home, homeFolder } from "../src/home.js";
 import {
+  launchAgent,
   newService,
   ownedService,
-  ServiceRefused,
   serviceRecord,
+  systemdService,
   writeServiceRecord,
   type Exec,
+  type Owned,
   type Place,
 } from "../src/service.js";
 import { marfaAnswer, scratch } from "./helpers.js";
 
 const defaultLabel = "so.marfa.connector-host";
 const hashed = /^so\.marfa\.connector-host\.[0-9a-f]{12}$/;
+const link = "https://marfa.example.com/connect#code";
 
 function printed(): Io & { lines: string[] } {
   const lines: string[] = [];
@@ -73,6 +79,7 @@ function mac(userHome: string, run: Exec, root?: string): Place {
     platform: "darwin",
     env: root === undefined ? {} : { MARFA_CONNECTOR_HOST_HOME: root },
     userHome,
+    accountHome: userHome,
     uid: 501,
     run,
     wait: () => undefined,
@@ -86,6 +93,33 @@ function defaultHome(userHome: string): Home {
 function linkedFolder(home: Home): void {
   mkdirSync(home.root, { recursive: true });
   writeFileSync(home.hostKey, "marfa_k1_host_secret");
+}
+
+// The service file `install` writes for the folder `runs`.
+function serviceFile(file: string, label: string, runs: string): void {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(
+    file,
+    launchAgent(label, {
+      args: [join(runs, "current", "bin", "marfa-connector-host")],
+      home: runs,
+    }),
+  );
+}
+
+// A host installed in `home` as `install` leaves it: its record, and its service file running it.
+function installed(home: Home, place: Place): { label: string; file: string } {
+  linkedFolder(home);
+  const record = serviceRecord(home.root, place);
+  if (record === undefined) throw new Error("no record");
+  writeServiceRecord(home, record);
+  serviceFile(record.file, record.label, home.root);
+  return record;
+}
+
+function reason(owned: Owned): string {
+  if (owned.kind !== "refused") throw new Error(`owned is ${owned.kind}`);
+  return owned.reason;
 }
 
 describe("the service label of a host folder", () => {
@@ -108,6 +142,38 @@ describe("the service label of a host folder", () => {
     );
   });
 
+  it("is not the default label for the default folder under another HOME", () => {
+    const userHome = scratch();
+    const place: Place = {
+      ...mac(userHome, launchd()),
+      accountHome: scratch(),
+    };
+    const record = serviceRecord(homeFolder({}, "darwin", userHome), place);
+    expect(record?.label).toMatch(hashed);
+    expect(record?.file).toBe(
+      join(
+        userHome,
+        "Library",
+        "LaunchAgents",
+        `${String(record?.label)}.plist`,
+      ),
+    );
+  });
+
+  it("decides the default folder by device and inode, not by how its path is spelled", () => {
+    const userHome = scratch();
+    const root = homeFolder({}, "darwin", userHome);
+    mkdirSync(root, { recursive: true });
+    const real = realpathSync(root);
+    // macOS reaches every folder of the data volume through `/System/Volumes/Data` too, a path `realpath` leaves as it is.
+    const firmlinked = join("/System/Volumes/Data", real);
+    const alias = existsSync(firmlinked) ? firmlinked : real;
+    expect(realpathSync.native(alias)).toBe(alias);
+    expect(serviceRecord(alias, mac(userHome, launchd()))?.label).toBe(
+      defaultLabel,
+    );
+  });
+
   it("is the default label when MARFA_CONNECTOR_HOST_HOME names the default folder", () => {
     const userHome = scratch();
     const root = homeFolder({}, "darwin", userHome);
@@ -123,6 +189,7 @@ describe("the service label of a host folder", () => {
       platform: "linux",
       env: { XDG_CONFIG_HOME: config },
       userHome,
+      accountHome: userHome,
       uid: 1000,
     };
     expect(serviceRecord(homeFolder({}, "linux", userHome), place)).toEqual({
@@ -163,16 +230,49 @@ describe("the service label of a host folder", () => {
 });
 
 describe("the service a host folder owns", () => {
-  it("is the one its record names", () => {
+  it("is the one its record names when that service's file runs this folder", () => {
     const userHome = scratch();
-    const home = new Home(scratch());
+    const home = new Home(join(scratch(), "Test Host"));
     const place = mac(userHome, launchd());
-    const record = serviceRecord(home.root, place);
-    if (record === undefined) throw new Error("no record");
-    writeServiceRecord(home, record);
+    const record = installed(home, place);
     const owned = ownedService(home, place);
     expect(owned.kind === "service" && owned.service.label).toBe(record.label);
     expect(owned.kind === "service" && owned.service.file).toBe(record.file);
+  });
+
+  it("reads back a folder whose path XML or systemd must escape", () => {
+    const userHome = scratch();
+    const root = join(scratch(), `Host & <Co> "50%" $HOME \\ 'q'`);
+    const mine = new Home(root);
+    const place = mac(userHome, launchd());
+    installed(mine, place);
+    expect(ownedService(mine, place).kind).toBe("service");
+
+    const config = scratch();
+    const linux: Place = {
+      platform: "linux",
+      env: { XDG_CONFIG_HOME: config },
+      userHome,
+      accountHome: userHome,
+      uid: 1000,
+      run: () => "",
+    };
+    const record = serviceRecord(root, linux);
+    if (record === undefined) throw new Error("no record");
+    writeServiceRecord(mine, record);
+    mkdirSync(join(record.file, ".."), { recursive: true });
+    writeFileSync(
+      record.file,
+      systemdService({ args: ["/node"], home: realpathSync(root) }),
+    );
+    expect(ownedService(mine, linux).kind).toBe("service");
+    writeFileSync(
+      record.file,
+      systemdService({ args: ["/node"], home: scratch() }),
+    );
+    expect(reason(ownedService(mine, linux))).toContain(
+      "not the one in this folder",
+    );
   });
 
   it("is none for a host installed with --no-service", () => {
@@ -183,10 +283,50 @@ describe("the service a host folder owns", () => {
     });
   });
 
-  it("is the default label for the default folder with no record", () => {
+  it("is the default service for the default folder with no record when its file runs this folder", () => {
     const userHome = scratch();
-    const owned = ownedService(defaultHome(userHome), mac(userHome, launchd()));
+    const home = defaultHome(userHome);
+    linkedFolder(home);
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      `${defaultLabel}.plist`,
+    );
+    serviceFile(file, defaultLabel, home.root);
+    const owned = ownedService(home, mac(userHome, launchd()));
     expect(owned.kind === "service" && owned.service.label).toBe(defaultLabel);
+  });
+
+  it("is the default service for a file an install before every file named its folder wrote", () => {
+    const userHome = scratch();
+    const home = defaultHome(userHome);
+    linkedFolder(home);
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      `${defaultLabel}.plist`,
+    );
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(
+      file,
+      launchAgent(defaultLabel, {
+        args: [join(home.root, "current", "bin", "marfa-connector-host")],
+        home: "",
+      }).replace(/ {2}<key>EnvironmentVariables<\/key>[\s\S]*?<\/dict>\n/, ""),
+    );
+    expect(readFileSync(file, "utf8")).not.toContain(
+      "MARFA_CONNECTOR_HOST_HOME",
+    );
+    expect(ownedService(home, mac(userHome, launchd())).kind).toBe("service");
+  });
+
+  it("is no service for the default folder with no record and no service file", () => {
+    const userHome = scratch();
+    expect(
+      ownedService(defaultHome(userHome), mac(userHome, launchd())),
+    ).toEqual({ kind: "unrecorded" });
   });
 
   it("is no service for any other folder with no record", () => {
@@ -213,15 +353,50 @@ describe("the service a host folder owns", () => {
       "names a relative file",
       { label: defaultLabel, file: `${defaultLabel}.plist` },
     ],
-  ])("refuses a record that %s", (_, service) => {
+  ])("is unknown for a record that %s", (_, service) => {
     const home = new Home(scratch());
     mkdirSync(home.root, { recursive: true });
     writeFileSync(
       home.serviceRecord,
       typeof service === "string" ? service : JSON.stringify({ service }),
     );
-    expect(() => ownedService(home, mac(scratch(), launchd()))).toThrow(
-      ServiceRefused,
+    expect(reason(ownedService(home, mac(scratch(), launchd())))).toBe(
+      `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own.`,
+    );
+  });
+
+  it("is unknown for the default folder with no record when the default service runs another folder", () => {
+    const userHome = scratch();
+    const home = defaultHome(userHome);
+    linkedFolder(home);
+    const elsewhere = join(scratch(), "Older Host");
+    mkdirSync(elsewhere);
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      `${defaultLabel}.plist`,
+    );
+    serviceFile(file, defaultLabel, elsewhere);
+    const said = reason(ownedService(home, mac(userHome, launchd())));
+    expect(said).toContain(elsewhere);
+    expect(said).toContain(home.root);
+  });
+
+  it("is unknown for a service file that does not say which folder it runs", () => {
+    const userHome = scratch();
+    const home = defaultHome(userHome);
+    linkedFolder(home);
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      `${defaultLabel}.plist`,
+    );
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "bplist00");
+    expect(reason(ownedService(home, mac(userHome, launchd())))).toBe(
+      `${file} does not say which folder the service ${defaultLabel} runs, so the host cannot tell whether it is this folder's, ${home.root}.`,
     );
   });
 });
@@ -270,6 +445,7 @@ describe("stopping a host's service", () => {
       platform: "linux",
       env: {},
       userHome,
+      accountHome: userHome,
       uid: 1000,
       run,
     });
@@ -285,16 +461,14 @@ describe("installing and uninstalling a host beside another", () => {
   it("keeps the folder and the service file when launchd refuses to stop the service", async () => {
     const userHome = scratch();
     const home = defaultHome(userHome);
-    linkedFolder(home);
     const place = mac(
       userHome,
       launchd(() => 125),
     );
-    const owned = ownedService(home, place);
-    const file = owned.kind === "service" ? owned.service.file : "";
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, "plist");
-    await expect(uninstall(home, owned, {}, userHome)).rejects.toThrow(
+    const { file } = installed(home, place);
+    await expect(
+      uninstall(home, ownedService(home, place), {}, userHome),
+    ).rejects.toThrow(
       /^launchd did not stop the service so\.marfa\.connector-host \(.*\)\. Run: launchctl bootout gui\/501\/so\.marfa\.connector-host Nothing was removed\.$/,
     );
     expect(existsSync(file)).toBe(true);
@@ -304,13 +478,10 @@ describe("installing and uninstalling a host beside another", () => {
   it("removes a service file launchd holds no job for, then the folder", async () => {
     const userHome = scratch();
     const home = defaultHome(userHome);
-    linkedFolder(home);
     const run = launchd();
-    const owned = ownedService(home, mac(userHome, run));
-    const file = owned.kind === "service" ? owned.service.file : "";
-    mkdirSync(join(file, ".."), { recursive: true });
-    writeFileSync(file, "plist");
-    await uninstall(home, owned, {}, userHome);
+    const place = mac(userHome, run);
+    const { file } = installed(home, place);
+    await uninstall(home, ownedService(home, place), {}, userHome);
     expect(existsSync(file)).toBe(false);
     expect(existsSync(home.root)).toBe(false);
     expect(run.calls).toContainEqual([
@@ -320,35 +491,161 @@ describe("installing and uninstalling a host beside another", () => {
     ]);
   });
 
-  it("uninstalls a host whose recorded service file is already gone", async () => {
+  it("stops the recorded service and removes the folder when the service's file is already gone", async () => {
     const userHome = scratch();
     const home = new Home(join(scratch(), "Test Host"));
-    linkedFolder(home);
     const run = launchd();
     const place = mac(userHome, run, home.root);
-    const record = serviceRecord(home.root, place);
-    if (record === undefined) throw new Error("no record");
-    writeServiceRecord(home, record);
+    const record = installed(home, place);
+    rmSync(record.file);
     const owned = ownedService(home, place);
     expect(uninstallPlan(home, owned, userHome)).not.toContainEqual(
       expect.stringContaining("the service"),
     );
     await uninstall(home, owned, {}, userHome);
     expect(existsSync(home.root)).toBe(false);
+    expect(run.calls).toContainEqual([
+      "launchctl",
+      "bootout",
+      `gui/501/${record.label}`,
+    ]);
+  });
+
+  it("acts on no service for a copied record that names another host's service", async () => {
+    const userHome = scratch();
+    const run = launchd();
+    const original = new Home(join(scratch(), "Host A"));
+    const record = installed(original, mac(userHome, run));
+    const copy = new Home(join(scratch(), "Host C"));
+    linkedFolder(copy);
+    writeFileSync(copy.serviceRecord, readFileSync(original.serviceRecord));
+    const place = mac(userHome, run, copy.root);
+    const owned = ownedService(copy, place);
+    expect(reason(owned)).toContain(original.root);
+    expect(reason(owned)).toContain(copy.root);
+    expect(() => uninstallPlan(copy, owned, userHome)).toThrow(
+      "Nothing was removed.",
+    );
+    await expect(uninstall(copy, owned, {}, userHome)).rejects.toThrow(
+      "Nothing was removed.",
+    );
+    // Gone, the other host's file shows nothing, and the label is still not this folder's.
+    rmSync(record.file);
+    expect(reason(ownedService(copy, place))).toContain(
+      `this folder's service is ${String(serviceRecord(copy.root, place)?.label)}`,
+    );
+    expect(run.calls).toEqual([]);
+    expect(existsSync(copy.hostKey)).toBe(true);
+    expect(existsSync(original.hostKey)).toBe(true);
+  });
+
+  it("acts on neither service when a host's folder is renamed and a new host is installed at its old path", async () => {
+    const userHome = scratch();
+    const run = launchd();
+    const old = new Home(join(scratch(), "Host A"));
+    const record = installed(old, mac(userHome, run));
+    const moved = new Home(join(scratch(), "Host B"));
+    renameSync(old.root, moved.root);
+
+    const fromMoved = ownedService(moved, mac(userHome, run, moved.root));
+    expect(reason(fromMoved)).toContain(old.root);
+    expect(reason(fromMoved)).toContain(moved.root);
+    expect(reason(fromMoved)).toContain("uninstall a host before you move it");
+    await expect(uninstall(moved, fromMoved, {}, userHome)).rejects.toThrow(
+      "Nothing was removed.",
+    );
+
+    const place = mac(userHome, run, old.root);
+    const next = newService(old, place);
+    if (next === undefined) throw new Error("no service");
+    expect(next.label).toBe(record.label);
+    let asked = 0;
+    await expect(
+      install(
+        old,
+        link,
+        printed(),
+        {
+          owned: ownedService(old, place),
+          service: {
+            service: next,
+            program: { args: ["/node"], home: old.root },
+          },
+        },
+        () => {
+          asked += 1;
+          return redeem();
+        },
+      ),
+    ).rejects.toThrow(
+      `${record.file} already holds the service ${record.label}, which ${old.serviceRecord} does not name, and it runs this folder, so it may belong to a host that was moved out of it.`,
+    );
+    expect(asked).toBe(0);
+    expect(run.calls).toEqual([]);
+    expect(readFileSync(record.file, "utf8")).toContain(
+      `<string>${old.root}</string>`,
+    );
+    expect(existsSync(moved.hostKey)).toBe(true);
+  });
+
+  it("does not stop the default service, nor install the host, when that service runs another folder", async () => {
+    const userHome = scratch();
+    const run = launchd();
+    const home = defaultHome(userHome);
+    linkedFolder(home);
+    const elsewhere = join(scratch(), "Older Host");
+    mkdirSync(elsewhere);
+    const file = join(
+      userHome,
+      "Library",
+      "LaunchAgents",
+      `${defaultLabel}.plist`,
+    );
+    serviceFile(file, defaultLabel, elsewhere);
+    const place = mac(userHome, run);
+    await expect(
+      uninstall(home, ownedService(home, place), {}, userHome),
+    ).rejects.toThrow("Nothing was removed.");
+    await expect(
+      install(
+        home,
+        link,
+        printed(),
+        { owned: ownedService(home, place) },
+        redeem,
+      ),
+    ).rejects.toThrow("The link was not used.");
+    expect(run.calls).toEqual([]);
+    expect(existsSync(file)).toBe(true);
+    expect(existsSync(home.hostKey)).toBe(true);
+  });
+
+  it("deletes the folder a link names, and names that folder, when uninstalled through the link", async () => {
+    const userHome = scratch();
+    const real = new Home(join(scratch(), "Real Host"));
+    linkedFolder(real);
+    const through = new Home(join(scratch(), "Linked Host"));
+    symlinkSync(real.root, through.root);
+    writeServiceRecord(through, "none");
+    const owned = ownedService(through, mac(userHome, launchd(), through.root));
+    expect(uninstallPlan(through, owned, userHome)).toEqual([
+      `the host's folder, with its key, its connectors' keys, their code and the logs: ${realpathSync(real.root)}`,
+    ]);
+    await uninstall(through, owned, {}, userHome);
+    expect(existsSync(real.root)).toBe(false);
   });
 
   it("installs and uninstalls a test host without touching the default host's label, file or folder", async () => {
     const userHome = scratch();
     const main = defaultHome(userHome);
-    linkedFolder(main);
+    installed(main, mac(userHome, launchd()));
     const mainFile = join(
       userHome,
       "Library",
       "LaunchAgents",
       `${defaultLabel}.plist`,
     );
-    mkdirSync(join(mainFile, ".."), { recursive: true });
-    writeFileSync(mainFile, "the default host's service");
+    const mainText = readFileSync(mainFile, "utf8");
 
     const home = new Home(join(scratch(), "Test Host"));
     const run = launchd();
@@ -358,7 +655,7 @@ describe("installing and uninstalling a host beside another", () => {
     const io = printed();
     await install(
       home,
-      "https://marfa.example.com/connect#code",
+      link,
       io,
       {
         owned: ownedService(home, place),
@@ -387,7 +684,7 @@ describe("installing and uninstalling a host beside another", () => {
     );
     for (const call of run.calls)
       expect(call).not.toContain(`gui/501/${defaultLabel}`);
-    expect(readFileSync(mainFile, "utf8")).toBe("the default host's service");
+    expect(readFileSync(mainFile, "utf8")).toBe(mainText);
     expect(existsSync(main.hostKey)).toBe(true);
   });
 
@@ -398,7 +695,7 @@ describe("installing and uninstalling a host beside another", () => {
     const place = mac(userHome, run, home.root);
     await install(
       home,
-      "https://marfa.example.com/connect#code",
+      link,
       printed(),
       { owned: ownedService(home, place) },
       redeem,
@@ -415,25 +712,30 @@ describe("installing and uninstalling a host beside another", () => {
     expect(run.calls).toEqual([]);
   });
 
-  it("removes the recorded service when the host is installed again with --no-service", async () => {
+  it("makes no service call installing the default folder with --no-service when it has no record and no service", async () => {
     const userHome = scratch();
-    const home = new Home(join(scratch(), "Test Host"));
-    linkedFolder(home);
+    const home = defaultHome(userHome);
     const run = launchd();
-    const place = mac(userHome, run, home.root);
-    const record = serviceRecord(home.root, place);
-    if (record === undefined) throw new Error("no record");
-    writeServiceRecord(home, record);
-    mkdirSync(join(record.file, ".."), { recursive: true });
-    writeFileSync(record.file, "plist");
     const io = printed();
     await install(
       home,
-      "https://marfa.example.com/connect#code",
+      link,
       io,
-      { owned: ownedService(home, place) },
+      { owned: ownedService(home, mac(userHome, run)) },
       redeem,
     );
+    expect(run.calls).toEqual([]);
+    expect(io.lines.join("\n")).not.toContain("Removed the service");
+  });
+
+  it("removes the recorded service when the host is installed again with --no-service", async () => {
+    const userHome = scratch();
+    const home = new Home(join(scratch(), "Test Host"));
+    const run = launchd();
+    const place = mac(userHome, run, home.root);
+    const record = installed(home, place);
+    const io = printed();
+    await install(home, link, io, { owned: ownedService(home, place) }, redeem);
     expect(existsSync(record.file)).toBe(false);
     expect(io.lines).toContain(
       `Removed the service ${record.label}: ${record.file}`,
@@ -443,8 +745,7 @@ describe("installing and uninstalling a host beside another", () => {
 });
 
 describe("the status of a host's service", () => {
-  it("names the label, or why there is none", () => {
-    const userHome = scratch();
+  function linkedDefault(userHome: string): Home {
     const home = defaultHome(userHome);
     mkdirSync(home.root, { recursive: true });
     writeFileSync(
@@ -456,20 +757,34 @@ describe("the status of a host's service", () => {
       }),
     );
     writeFileSync(home.hostKey, "marfa_k1_host_secret");
-    const lines = (owned: Parameters<typeof status>[2]) => {
-      const io = printed();
-      status(home, io, owned);
-      return io.lines.filter((line) => line.startsWith("Service:"));
-    };
-    const owned = ownedService(home, mac(userHome, launchd()));
-    expect(lines(owned)).toEqual([`Service: ${defaultLabel}, not installed`]);
-    expect(lines({ kind: "none" })).toEqual([
+    return home;
+  }
+
+  const serviceLines = (home: Home, owned: Owned): string[] => {
+    const io = printed();
+    status(home, io, owned);
+    return io.lines.filter((line) => line.startsWith("Service:"));
+  };
+
+  it("names the label, or why there is none", () => {
+    const userHome = scratch();
+    const home = linkedDefault(userHome);
+    const place = mac(userHome, launchd());
+    const { file } = installed(home, place);
+    expect(serviceLines(home, ownedService(home, place))).toEqual([
+      `Service: ${defaultLabel}, ${file}`,
+    ]);
+    rmSync(file);
+    expect(serviceLines(home, ownedService(home, place))).toEqual([
+      `Service: ${defaultLabel}, not installed`,
+    ]);
+    expect(serviceLines(home, { kind: "none" })).toEqual([
       "Service: none, installed with --no-service",
     ]);
-    expect(lines({ kind: "unrecorded" })).toEqual([
+    expect(serviceLines(home, { kind: "unrecorded" })).toEqual([
       "Service: none recorded in this folder",
     ]);
-    expect(lines({ kind: "unsupported" })).toEqual([]);
+    expect(serviceLines(home, { kind: "unsupported" })).toEqual([]);
 
     const io = printed();
     statusJson(home, io, { kind: "none" });
@@ -479,6 +794,26 @@ describe("the status of a host's service", () => {
       installed: false,
       file: null,
       label: null,
+      unknown: null,
+    });
+  });
+
+  it("reports the service as unknown, with the reason, when the record cannot be read", () => {
+    const userHome = scratch();
+    const home = linkedDefault(userHome);
+    writeFileSync(home.serviceRecord, "{");
+    const owned = ownedService(home, mac(userHome, launchd()));
+    const why = `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own.`;
+    expect(serviceLines(home, owned)).toEqual([`Service: unknown. ${why}`]);
+    const io = printed();
+    statusJson(home, io, owned);
+    const report = JSON.parse(String(io.lines[0])) as Record<string, unknown>;
+    expect(report["linked"]).toBe(true);
+    expect(report["service"]).toEqual({
+      installed: false,
+      file: null,
+      label: null,
+      unknown: why,
     });
   });
 });

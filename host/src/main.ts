@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { createInterface } from "node:readline/promises";
 import {
   install,
   logs,
   ownRun,
+  ownService,
   Refused,
   run,
   serviceNote,
@@ -65,10 +66,20 @@ const io: Io = {
   },
 };
 
+// The password database's home, not `HOME`: a host run with another `HOME` is not the default host. A process whose user has no entry there, as in some containers, has only `HOME`.
+function accountHome(): string {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return homedir();
+  }
+}
+
 const here: Place = {
   platform: process.platform,
   env: process.env,
   userHome: homedir(),
+  accountHome: accountHome(),
   uid: process.getuid?.() ?? 0,
 };
 
@@ -126,11 +137,7 @@ async function main(args: string[]): Promise<number> {
               owned,
               service: {
                 service,
-                program: installedProgram(
-                  home.root,
-                  process.env,
-                  import.meta.url,
-                ),
+                program: installedProgram(home.root, import.meta.url),
               },
             },
       );
@@ -265,7 +272,7 @@ async function main(args: string[]): Promise<number> {
     case "uninstall": {
       if (!known(["--yes"], 0)) return 2;
       const owned = ownedService(home, here);
-      ownRun(home, owned.kind === "service" ? owned.service : undefined);
+      ownRun(home, ownService(owned, "Nothing was removed."));
       const note = serviceNote(owned, home.root);
       if (note !== undefined) io.out(note);
       const plan = uninstallPlan(home, owned);

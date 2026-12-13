@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -27,6 +33,7 @@ function serviceIn(
     platform,
     env: {},
     userHome,
+    accountHome: userHome,
     uid,
     ...(run === undefined ? {} : { run }),
     ...(wait === undefined ? {} : { wait }),
@@ -44,7 +51,7 @@ const program = {
     "--disable-sigusr1",
     "/opt/Marfa Host/main.js",
   ],
-  home: undefined,
+  home: "/srv/Marfa Host",
 };
 
 describe("the connector host's service", () => {
@@ -63,6 +70,11 @@ describe("the connector host's service", () => {
     <string>/opt/Marfa Host/main.js</string>
     <string>run</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MARFA_CONNECTOR_HOST_HOME</key>
+    <string>/srv/Marfa Host</string>
+  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -79,7 +91,7 @@ describe("the connector host's service", () => {
 `);
   });
 
-  it("names a chosen folder in the LaunchAgent, escaped", () => {
+  it("names the folder in the LaunchAgent, escaped", () => {
     expect(
       launchAgent("so.marfa.connector-host", { ...program, home: "/srv/a&b" }),
     ).toContain(`  <key>EnvironmentVariables</key>
@@ -124,10 +136,7 @@ WantedBy=default.target
     expect(readFileSync(file, "utf8")).toBe(
       launchAgent("so.marfa.connector-host", program),
     );
-    expect(ran).toEqual([
-      "launchctl bootout gui/501/so.marfa.connector-host",
-      `launchctl bootstrap gui/501 ${file}`,
-    ]);
+    expect(ran).toEqual([`launchctl bootstrap gui/501 ${file}`]);
     service?.remove();
     expect(existsSync(file)).toBe(false);
   });
@@ -159,7 +168,7 @@ WantedBy=default.target
     expect(serviceIn("win32", home, 0)).toBeUndefined();
   });
 
-  it("tries launchctl bootstrap again when it fails just after bootout", () => {
+  it("tries launchctl bootstrap again when it fails", () => {
     const home = scratch();
     const ran: string[] = [];
     let failures = 2;
@@ -177,7 +186,7 @@ WantedBy=default.target
       (ms) => waits.push(ms),
     );
     service?.install(program);
-    expect(ran).toEqual(["bootout", "bootstrap", "bootstrap", "bootstrap"]);
+    expect(ran).toEqual(["bootstrap", "bootstrap", "bootstrap"]);
     expect(waits).toHaveLength(2);
   });
 
@@ -315,18 +324,13 @@ WantedBy=default.target
     mkdirSync(join(root, "versions", "0.0.3", "lib"), { recursive: true });
     writeFileSync(file, "export {}\n");
     const self = pathToFileURL(file).href;
-    const program = installedProgram(root, {}, self);
+    const program = installedProgram(root, self);
+    const real = realpathSync(root);
     expect(program.args).toEqual([
-      join(root, "current", "bin", "marfa-connector-host"),
+      join(real, "current", "bin", "marfa-connector-host"),
     ]);
     expect(program.args.join(" ")).not.toContain("versions");
-    expect(program.home).toBeUndefined();
-    expect(
-      installedProgram(root, { MARFA_CONNECTOR_HOST_HOME: "" }, self).home,
-    ).toBe(undefined);
-    expect(
-      installedProgram(root, { MARFA_CONNECTOR_HOST_HOME: root }, self).home,
-    ).toBe(root);
+    expect(program.home).toBe(real);
     expect(updateExit).not.toBe(0);
   });
 
@@ -335,10 +339,10 @@ WantedBy=default.target
     const built = join(scratch(), "dist", "main.js");
     mkdirSync(join(built, ".."), { recursive: true });
     writeFileSync(built, "export {}\n");
-    expect(() => installedProgram(root, {}, pathToFileURL(built).href)).toThrow(
+    expect(() => installedProgram(root, pathToFileURL(built).href)).toThrow(
       ServiceRefused,
     );
-    expect(() => installedProgram(root, {}, pathToFileURL(built).href)).toThrow(
+    expect(() => installedProgram(root, pathToFileURL(built).href)).toThrow(
       /--no-service/,
     );
   });
