@@ -27,8 +27,8 @@ const text = (row: Item, field: string): string | undefined => {
 const placeOf = (title: string, folder: string): string =>
   JSON.stringify([title, folder]);
 
-/** Where a row's note sat in Notes, which a note locked anew keeps. */
-export function placeOfRow(row: Item): string | undefined {
+// Where a row's note sat in Notes, which a note locked anew keeps.
+function placeOfRow(row: Item): string | undefined {
   const title = text(row, "title");
   const folder = text(row, "folder_id");
   return title === undefined || folder === undefined
@@ -36,7 +36,7 @@ export function placeOfRow(row: Item): string | undefined {
     : placeOf(title, folder);
 }
 
-export const placeOfNote = (note: Note): string =>
+const placeOfNote = (note: Note): string =>
   placeOf(titleOf(note.title), note.folder);
 
 const noteIdOf = (row: Item): string | undefined => text(row, "note_id");
@@ -87,9 +87,8 @@ function pairsOf(
  * holds of notes and files.
  *
  * A row this connector wrote, out of the bin, holding text or files of a note
- * now locked is purged, unless a person or another app last moved its state.
- * Every other row of a locked note stands for it as it is, and the locked
- * note's own row comes in only while no row stands for it.
+ * now locked is purged. Every other row of a locked note stands for it as it
+ * is, and the locked note's own row comes in only while no row stands for it.
  *
  * `notes` are the note rows in every state, `files` the file rows, and `made`
  * the notes an unfinished create from Marfa may have made.

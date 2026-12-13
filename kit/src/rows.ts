@@ -106,9 +106,16 @@ export class Declined extends Error {
   /** Whether the person's version is kept as a conflicted copy before the vendor's value is put back. */
   readonly keepCopy: boolean;
 
-  constructor(message?: string, options?: { keepCopy?: boolean }) {
+  /** Whether a change to a row the vendor holds is left in the row, unagreed and with no condition, for the next read of the vendor's own change to keep as a conflicted copy. */
+  readonly leave: boolean;
+
+  constructor(
+    message?: string,
+    options?: { keepCopy?: boolean; leave?: boolean },
+  ) {
     super(message);
     this.keepCopy = options?.keepCopy === true;
+    this.leave = options?.leave === true;
   }
 }
 
@@ -1776,10 +1783,11 @@ export class Rows {
     ];
   }
 
-  // The row to trash, or none where a person or another app last moved its
-  // state, such as by restoring it from the kit's trash. One whose trash got
-  // no answer did not take where the row's `updated_at` is unmoved: a trash
-  // and a restore each move it and not the version.
+  // The row to trash, or none where a person or another app restored it from
+  // the kit's own trash. A row the kit never trashed goes to the bin whoever
+  // moved it last, and Marfa then refuses its purge. One whose trash got no
+  // answer did not take where the row's `updated_at` is unmoved: a trash and a
+  // restore each move it and not the version.
   private async unrestored(row: Item): Promise<Item | undefined> {
     const kept = this.hooks.withdrawn?.of(row.id);
     if (kept === "trashed") return undefined;
@@ -1791,8 +1799,8 @@ export class Rows {
       Date.parse(item.updated_at) === Date.parse(kept.before)
     )
       return item;
-    if (!Object.hasOwn(item, "state_writer"))
-      return kept === undefined ? item : undefined;
+    if (kept === undefined) return item;
+    if (!Object.hasOwn(item, "state_writer")) return undefined;
     const writer = item.state_writer;
     return writer === null ||
       (writer?.kind === "key" &&

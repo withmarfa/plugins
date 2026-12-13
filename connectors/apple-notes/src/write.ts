@@ -36,7 +36,6 @@ import {
   type Step,
 } from "./diff.js";
 import type { Folder, Library, Note } from "./library.js";
-import { placeOfNote, placeOfRow } from "./locked.js";
 import { ownWrite, settled, type Memory, type Unfinished } from "./memory.js";
 import {
   inCollection,
@@ -272,30 +271,39 @@ async function carried(
     if (deleting) return undefined;
     return (await createNote(change, context, session, writing)).entry;
   }
-  if (await standsForLocked(item, link, session)) return undefined;
+  if (await standsForLocked(item, link, session, writing)) {
+    if (deleting || kind !== "updated" || change.changed.size === 0)
+      return undefined;
+    throw new Declined(
+      `Notes has ${named(item)} locked, so what changed stays in Marfa until Notes unlocks it`,
+      { leave: true },
+    );
+  }
   return deleting
     ? deleteNote(change, link, session, writing)
     : changeNote(change, link, context, session, writing);
 }
 
 // A row of a note Notes locked, other than the locked note's own row, is
-// left to the person as it is: Notes takes nothing of it, and every change to
-// it settles in Marfa. Notes may lock a note under a new identifier, so a
-// note gone from Notes stands for a locked note in its place.
+// left to the person as it is: Notes takes nothing of it. Notes may lock a
+// note under a new identifier, so a note gone from Notes stands for a locked
+// note in its place, as the read last paired them.
 async function standsForLocked(
   item: Item,
   link: string,
   session: Session,
+  writing: Writing,
 ): Promise<boolean> {
   if (item.properties["locked"] === true) return false;
   await session.library();
   const note = session.note(link);
   if (note !== undefined) return note.locked;
-  const place = placeOfRow(item);
-  return (
-    place !== undefined &&
-    session.view().notes.some((one) => one.locked && placeOfNote(one) === place)
-  );
+  const { standing } = writing.memory;
+  if (standing === undefined)
+    throw new Unreachable(
+      `Notes does not hold ${named(item)} and the read of the library has not yet said whether a locked note stands for it`,
+    );
+  return standing.has(link);
 }
 
 interface Making {
@@ -1130,7 +1138,7 @@ async function remade(
   if (link === undefined) return false;
   await session.library();
   if (session.note(link) !== undefined) return false;
-  if (await standsForLocked(item, link, session)) return false;
+  if (await standsForLocked(item, link, session, writing)) return false;
   const into = movedTo(change, undefined, context);
   const was = own(item, writing) ? textOf(item, "folder_id") : undefined;
   const wanted = [into, was]

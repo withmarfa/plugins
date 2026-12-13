@@ -22,6 +22,9 @@ export interface Memory {
   // The lines of tags Notes wrote into each note's text for tags the
   // connector added, while Notes holds the body the connector last saw.
   readonly own: Map<string, Own>;
+  // The notes whose rows stand for a locked note, as the last full read of
+  // the library worked it out, and none before the first.
+  standing: ReadonlySet<string> | undefined;
 }
 
 export interface Own {
@@ -35,6 +38,7 @@ export function newMemory(): Memory {
     unfinished: new Map(),
     quiet: new Map(),
     own: new Map(),
+    standing: undefined,
   };
 }
 

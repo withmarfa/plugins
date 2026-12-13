@@ -162,6 +162,8 @@ export interface Vendor {
   declined?: Set<string> | undefined;
   // A decline that asks for the person's version to be kept as a copy.
   keepCopy?: boolean;
+  // A decline that leaves the person's edit in the row, unagreed.
+  leave?: boolean;
   // How the kind treats a conflicted copy.
   conflictedCopy?: Kind["conflictedCopy"];
   agreedBase?: boolean;
@@ -368,10 +370,10 @@ export function twoWayConnector(held: Vendor) {
         throw new Unreachable(`${change.item.id} cannot be reached`);
       }
       if (held.declined?.has(change.item.id) === true) {
-        throw new Declined(
-          `${change.item.id} is not the vendor's to take`,
-          held.keepCopy === true ? { keepCopy: true } : undefined,
-        );
+        throw new Declined(`${change.item.id} is not the vendor's to take`, {
+          ...(held.keepCopy === true && { keepCopy: true }),
+          ...(held.leave === true && { leave: true }),
+        });
       }
       const scope = held.unreachableIn?.get(change.item.id);
       if (scope !== undefined) {

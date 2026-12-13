@@ -316,6 +316,7 @@ export function connectorWith(memory: Memory, now: () => number = Date.now) {
             },
           );
           memory.revision = library.revision;
+          memory.standing = locked.standing;
         }
       },
       async changed({ env, signal }) {

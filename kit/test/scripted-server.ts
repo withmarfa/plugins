@@ -611,6 +611,9 @@ export class ScriptedServer {
   readonly snapshots = new Map<string, Snapshot[]>();
   private readonly writers = new Map<string, Writer>();
   private readonly stateWriters = new Map<string, StateWriter | null>();
+  // Items a writer other than the connector's key moved between states, which
+  // the connector's key may no longer purge.
+  private readonly movedByOthers = new Set<string>();
   private readonly http = createServer((req, res) => {
     void this.answer(req, res);
   });
@@ -993,12 +996,18 @@ export class ScriptedServer {
     by: StateWriter | null = personWriter,
   ): Row {
     const row = this.byId(id);
-    if (row.state !== state) this.stateWriters.set(row.id, by);
+    if (row.state !== state) this.moved(row.id, by);
     row.state = state;
     if (state !== "trashed") this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.state_changed", row);
     return row;
+  }
+
+  private moved(id: string, by: StateWriter | null): void {
+    this.stateWriters.set(id, by);
+    if (by?.kind !== "key" || by.id !== connectorWriter.id)
+      this.movedByOthers.add(id);
   }
 
   stateWriter(id: string): StateWriter | null {
@@ -1073,7 +1082,7 @@ export class ScriptedServer {
   restore(id: string, by: StateWriter | null = personWriter): Row {
     const row = this.byId(id);
     row.state = "active";
-    this.stateWriters.set(id, by);
+    this.moved(id, by);
     this.leaveBin(row);
     row.updated_at = this.now();
     this.announce("item.restored", row);
@@ -2828,6 +2837,7 @@ export class ScriptedServer {
         // (`plugins/purge-own-source`); a missing item is refused the same way.
         const own =
           row?.source === this.keySource &&
+          !this.movedByOthers.has(row.id) &&
           [
             ...(this.snapshots.get(row.id) ?? []).map((one) => one.writer),
             this.writers.get(row.id) ?? null,

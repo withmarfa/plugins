@@ -4034,6 +4034,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return { landed, waits };
   };
+  // The agreement keeps the marks of what the two sides agreed, so the vendor's
+  // next change to a field finds the person's edit unagreed.
+  const leave = (item: Item, changed: readonly string[]): void => {
+    const agreement = store.get(item.id);
+    if (agreement === undefined) return;
+    const waiting = { ...agreement.waiting };
+    for (const field of changed) waiting[field] ??= item.updated_at;
+    const next: Agreement = { ...agreement, waiting };
+    Reflect.deleteProperty(next, "declined");
+    store.set(item.id, next);
+  };
   const decline = async (
     kind: Spec,
     item: Item,
@@ -4042,6 +4053,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     error: Declined,
     moved?: Carried,
   ): Promise<void> => {
+    if (error.leave && change.kind === "updated" && change.made === undefined) {
+      leave(item, changed);
+      return;
+    }
     const rows = lane(kind.type).rows;
     const keeping: CopyKept | undefined = error.keepCopy ? {} : undefined;
     // Neither a create nor the first change after one whose answer was lost

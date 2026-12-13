@@ -349,6 +349,122 @@ describe("a locked note", () => {
     });
   });
 
+  it("puts in the bin a row a person moved before the note was locked, and says its purge was refused", async () => {
+    const folder = w.bridge.folder("Private");
+    const diary = w.bridge.note(folder, "Diary", "Dear diary");
+    const plain = w.bridge.note(folder, "Plain", "Plain text");
+    w.bridge.note(folder, "Spare a", "Text");
+    w.bridge.note(folder, "Spare b", "Text");
+    await ok(w);
+    const moved = noteRow(w, diary.id);
+    const untouched = noteRow(w, plain.id);
+    w.marfa.transition(moved.id, "archived");
+    w.marfa.restore(moved.id);
+    await ok(w);
+
+    w.bridge.edit(diary.id, { locked: true });
+    w.bridge.edit(plain.id, { locked: true });
+    await ok(w);
+
+    expect(w.marfa.byId(moved.id).state).toBe("trashed");
+    expect(problems(w)[`purge-refused:${moved.id}`]).toBeDefined();
+    expect(gone(plain.id)).toBe(true);
+    expect(w.marfa.rows.some((one) => one.id === untouched.id)).toBe(false);
+  });
+
+  describe("a row edited in Marfa while its note stays locked", () => {
+    const copies = () =>
+      w.marfa.rows.filter((one) =>
+        (w.marfa.tags.get(one.id) ?? []).includes("conflicted-copy"),
+      );
+
+    // A row a person kept after the lock, in a note locked under its own id.
+    const kept = async () => {
+      const folder = w.bridge.folder("Private");
+      const diary = w.bridge.note(folder, "Diary", "Dear diary");
+      w.bridge.note(folder, "Spare a", "Text");
+      w.bridge.note(folder, "Spare b", "Text");
+      await ok(w);
+      const row = noteRow(w, diary.id);
+      w.marfa.edit(row.id, { body: "Dear diary\n\nMore" });
+      await ok(w);
+      w.bridge.edit(diary.id, { locked: true });
+      await ok(w);
+      w.marfa.restore(row.id);
+      await ok(w);
+      return { diary, row };
+    };
+
+    it("is kept as one conflicted copy holding the latest edit once Notes unlocks it", async () => {
+      const { diary, row } = await kept();
+      const sent = w.bridge.writes().length;
+
+      w.marfa.edit(row.id, { body: "Dear diary\n\nMore\n\nFirst edit" });
+      await ok(w);
+      w.marfa.edit(row.id, { body: "Dear diary\n\nMore\n\nSecond edit" });
+      await ok(w);
+      await ok(w);
+      expect(w.bridge.writes().slice(sent)).toEqual([]);
+      expect(copies()).toEqual([]);
+      expect(problems(w)).toEqual({});
+
+      w.harness.clock.advance(60_000);
+      w.bridge.edit(diary.id, { locked: false, body: "Dear diary, open" });
+      await ok(w);
+
+      expect(w.marfa.byId(row.id).properties["body"]).toBe("Dear diary, open");
+      expect(copies().map((one) => one.properties["body"])).toEqual([
+        "Dear diary\n\nMore\n\nSecond edit",
+      ]);
+      await ok(w);
+      expect(copies()).toHaveLength(1);
+      expect(w.bridge.writes().slice(sent)).toEqual([]);
+    });
+
+    it("makes no copy when Notes unlocks it and nothing was edited", async () => {
+      const { diary, row } = await kept();
+
+      w.harness.clock.advance(60_000);
+      w.bridge.edit(diary.id, { locked: false, body: "Dear diary, open" });
+      await ok(w);
+
+      expect(w.marfa.byId(row.id).properties["body"]).toBe("Dear diary, open");
+      expect(copies()).toEqual([]);
+    });
+
+    it("keeps its copy and its place through a run where another write is refused", async () => {
+      const { diary, row } = await kept();
+      const spare = noteRow(
+        w,
+        [...w.bridge.notes.values()].find((one) => one.title === "Spare a")
+          ?.id ?? "",
+      );
+      w.marfa.edit(row.id, { body: "Dear diary\n\nMore\n\nLast edit" });
+      await ok(w);
+
+      w.bridge.edit(spare.properties["note_id"] as string, {
+        body: "Text, changed",
+      });
+      w.harness.clock.advance(60_000);
+      w.bridge.edit(diary.id, { locked: false, body: "Dear diary, open" });
+      w.marfa.refuseWhere(
+        `PATCH /items/${spare.id}`,
+        () => true,
+        400,
+        "validation_error",
+      );
+      await w.once();
+      w.marfa.stopRefusing();
+      await ok(w);
+      await ok(w);
+
+      expect(w.marfa.byId(row.id).properties["body"]).toBe("Dear diary, open");
+      expect(copies().map((one) => one.properties["body"])).toEqual([
+        "Dear diary\n\nMore\n\nLast edit",
+      ]);
+    });
+  });
+
   it("keeps a row a person restored from the bin, with their text, though another write of the run failed, and carries nothing of it to Notes", async () => {
     const folder = w.bridge.folder("Private");
     const diary = w.bridge.note(folder, "Diary", "Dear diary");

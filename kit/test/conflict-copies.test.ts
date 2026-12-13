@@ -904,3 +904,61 @@ describe("the agreed base a change carries", () => {
     expect(held.changes[0]?.agreed).toBeUndefined();
   });
 });
+
+describe("an edit the vendor will not take yet, left in the row", () => {
+  async function left() {
+    const { held, row } = await bothChanged(60_000, {
+      conflictedCopy: { create: false },
+      leave: true,
+    });
+    const vendorsEntries = held.entries;
+    held.entries = [];
+    held.declined = new Set([row.id]);
+    return { held, row, vendorsEntries };
+  }
+
+  it("keeps the edit as a copy when the vendor's later change arrives, however often it was edited", async () => {
+    const { held, row, vendorsEntries } = await left();
+
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.problems()[`declined:${row.id}`]).toBeUndefined();
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by a person",
+    );
+    expect(copies()).toEqual([]);
+
+    harness.server.edit(row.id, { title: "One, edited again" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(copies()).toEqual([]);
+    expect(harness.problems()[`declined:${row.id}`]).toBeUndefined();
+
+    held.declined = undefined;
+    held.entries = vendorsEntries;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by the vendor",
+    );
+    const [copy, ...more] = copies();
+    expect(more).toEqual([]);
+    expect(copy?.properties["title"]).toBe("One, edited again");
+    expect(held.changes).toEqual([]);
+  });
+
+  it("makes no copy when the vendor changed nothing, and sends the edit once it takes it", async () => {
+    const { held, row } = await left();
+    expect(await harness.twoWay(held)).toBe(0);
+
+    held.declined = undefined;
+    held.entries = [one];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(copies()).toEqual([]);
+    expect(held.changes.map((change) => change.item.id)).toEqual([row.id]);
+    expect(harness.server.byId(row.id).properties["title"]).toBe(
+      "One, by a person",
+    );
+  });
+});
