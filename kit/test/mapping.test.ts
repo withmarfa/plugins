@@ -93,9 +93,10 @@ describe("a kind mapped onto another type", () => {
       note: "first",
       vendor_id: "v1",
     });
-    expect(harness.lastRun().summary).toContain(
+    expect(harness.lines.join("\n")).toContain(
       `the kind entry lands on ${target} without link`,
     );
+    expect(harness.problems()).not.toHaveProperty("mapping-fields:entry");
 
     held.entries = [{ ...one, properties: { ...one.properties, title: "1" } }];
     expect(await quiet(held)).toBe(0);

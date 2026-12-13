@@ -1949,6 +1949,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
   }
   const stored = loaded ?? { state: {}, conditions: {} };
+  if (
+    applied.plan !== undefined &&
+    stored.mapping?.version !== applied.plan.version
+  )
+    for (const note of applied.plan.notes.values()) logger.info(note);
   const ownerLinks = new OwnerLinks(stored.ownerLinks);
   const pairedMapping = [...(applied.plan?.kinds.values() ?? [])].some(
     (kind) => kind.fields?.statusField() !== undefined,

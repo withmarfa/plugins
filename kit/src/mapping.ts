@@ -59,6 +59,9 @@ export interface Plan {
   readonly kinds: ReadonlyMap<string, KindPlan>;
   readonly map: TypeMap;
   readonly conditions: ReadonlyMap<string, string>;
+  // What the owner's mapping leaves out, which the run says once per mapping
+  // version and never keeps as a condition, since the owner chose it.
+  readonly notes: ReadonlyMap<string, string>;
 }
 
 export function defaultMapping(): Mapping {
@@ -738,6 +741,7 @@ export async function planKinds<E extends SettingsDeclaration>(
   edgeTypes: () => Promise<readonly EdgeType[]>,
 ): Promise<Plan> {
   const conditions = new Map<string, string>();
+  const notes = new Map<string, string>();
   const owns = new Set(connector.types.map((kind) => kind.type.id));
   const chosen = connector.types.map((kind) => {
     const entry =
@@ -810,8 +814,8 @@ export async function planKinds<E extends SettingsDeclaration>(
       const read = await readByTemplates(entry);
       const unread = shaped.omitted.filter((field) => !read.has(field));
       if (unread.length > 0)
-        conditions.set(
-          `mapping-fields:${label}`,
+        notes.set(
+          label,
           `the kind ${label} lands on ${target} without ${unread.join(", ")}, since its mapping fills no field from them`,
         );
       const ownStatus = ownType?.status;
@@ -878,8 +882,8 @@ export async function planKinds<E extends SettingsDeclaration>(
       ...omittedTables.map((table) => `the table ${table}`),
     ];
     if (left.length > 0) {
-      conditions.set(
-        `mapping-fields:${label}`,
+      notes.set(
+        label,
         `the kind ${label} lands on ${target} without ${left.join(", ")}, ${entry?.fields === undefined ? "which that type does not declare" : "since its mapping fills no field from them, or that type does not declare them"}`,
       );
     }
@@ -919,6 +923,7 @@ export async function planKinds<E extends SettingsDeclaration>(
     kinds: plans,
     map: new TypeMap(plans.values()),
     conditions,
+    notes,
   };
 }
 

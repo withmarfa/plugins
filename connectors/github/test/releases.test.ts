@@ -946,3 +946,53 @@ describe("releases", () => {
     });
   });
 });
+
+describe("a connector set up for releases alone", () => {
+  const problems = (): Record<string, string> =>
+    marfa.problems.get("github") ?? {};
+
+  it("raises no condition about issues or about the fields its notice leaves out", async () => {
+    asNotices();
+    const repo = github.addRepository("someone/tracker", {
+      private: false,
+      issuesOff: true,
+    });
+    await once();
+    github.addRelease(repo, { name: "First", tag: "v1" });
+    await once();
+    expect(marfa.rows.some((one) => one.type === "common.notice.update")).toBe(
+      true,
+    );
+    expect(Object.keys(problems())).toEqual([]);
+  });
+
+  it("raises issues-off once the issue kind is on, and not again once it is off", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", {
+      private: false,
+      issuesOff: true,
+    });
+    await once();
+    expect(problems()).not.toHaveProperty(`issues-off:${repo.node}`);
+    marfa.mapping.kinds["issue"] = { enabled: true };
+    marfa.mapping.version += 1;
+    await once();
+    expect(problems()).toHaveProperty(`issues-off:${repo.node}`);
+    marfa.mapping.kinds["issue"] = { enabled: false };
+    marfa.mapping.version += 1;
+    await once();
+    expect(problems()).not.toHaveProperty(`issues-off:${repo.node}`);
+  });
+
+  it("raises issues-off while only the comment kind is on", async () => {
+    releasesOnly();
+    const repo = github.addRepository("someone/tracker", {
+      private: false,
+      issuesOff: true,
+    });
+    marfa.mapping.kinds["comment"] = { enabled: true };
+    marfa.mapping.version += 1;
+    await once();
+    expect(problems()).toHaveProperty(`issues-off:${repo.node}`);
+  });
+});

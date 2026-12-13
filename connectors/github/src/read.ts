@@ -361,6 +361,9 @@ async function readAll(
 ): Promise<void> {
   const { state, log, secret, signal } = context;
   const light = releasesOnly(context);
+  const issuesOn = [issueType, commentType].some(
+    (type) => context.written(type).length > 0,
+  );
   const unsettled = takeUnsettled(state);
   if (unsettled.has(everywhere)) {
     log.condition(
@@ -442,7 +445,7 @@ async function readAll(
           scope === undefined ||
           scope.admits(repository.full_name);
         if (assessed) coverage.reached(`issues-off:${repository.node_id}`);
-        if (repository.has_issues === false && assessed) {
+        if (issuesOn && repository.has_issues === false && assessed) {
           log.condition(
             `issues-off:${repository.node_id}`,
             `${repository.full_name} has its issues turned off on GitHub, so its issues and comments are left as they are, bar the private marker, which follows its visibility`,
