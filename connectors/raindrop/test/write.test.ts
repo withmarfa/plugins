@@ -1245,6 +1245,36 @@ describe("the delete hold", () => {
     expect(confirmation()).toMatch(/^21:/);
   });
 
+  it.each([
+    [100, false],
+    [101, true],
+  ])(
+    "of %i deletes spread over collections that none of them holds: held %s",
+    async (count, holds) => {
+      const trashed: ReturnType<typeof w.raindrop.bookmark>[] = [];
+      for (const name of ["A", "B", "C"]) {
+        const c = w.raindrop.collection(name);
+        for (let at = 0; at < 184; at += 1) {
+          const one = w.raindrop.bookmark(`${name} ${String(at)}`, {
+            collection: { $id: c._id },
+          });
+          if (at < 34) trashed.push(one);
+        }
+      }
+      await ok();
+      for (const one of trashed.slice(0, count))
+        w.marfa.trash(bookmarkRow(one._id).id);
+      if (holds) {
+        expect(await run()).not.toBe(0);
+        expect(writes()).toEqual([]);
+        expect(confirmation()).toMatch(/^101:/);
+      } else {
+        expect(await run(), pending().join()).toBe(0);
+        expect(writes()).not.toEqual([]);
+      }
+    },
+  );
+
   it("counts a bookmark Raindrop refuses in the library and sends the rest", async () => {
     const all = Array.from({ length: 21 }, (_, at) =>
       w.raindrop.bookmark(`B ${String(at)}`),

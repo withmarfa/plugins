@@ -34,6 +34,11 @@ describe("confirmationOf", () => {
     [21, 21, true],
     [25, 100, false],
     [26, 100, true],
+    [21, 40, true],
+    [30, 200, false],
+    [100, 10_000, false],
+    [101, 10_000, true],
+    [101, 100_000, true],
   ])("holds %i of %i: %s", (count, size, holds) => {
     expect(overHold(count, size)).toBe(holds);
   });
@@ -157,6 +162,26 @@ it("holds a batch its cascades make large, sends nothing and reads nothing, then
   expect(f.deleted.sort()).toEqual(["e0", "e1", "e2"]);
   expect(held()).toBeUndefined();
   expect(harness.kept()["confirmed"]).toEqual({ deletes: first });
+});
+
+it("holds more than 100 deletes of a very large whole, and no more than 100", async () => {
+  const f = fixture({ size: 210 });
+  expect(await f.once()).toBe(0);
+  f.size(10_000);
+  trash(0, 100);
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toHaveLength(100);
+  expect(held()).toBeUndefined();
+  trash(100, 201);
+  expect(await f.once()).toBe(1);
+  expect(f.deleted).toHaveLength(100);
+  expect(held()).toContain(
+    "would delete 101 of the 10000 entries in Inbox in Test Vendor",
+  );
+  expect(held()).toContain("or more than 100 entries");
+  const first = value();
+  expect(await f.once({ [confirm]: first }), harness.lines.join("\n")).toBe(0);
+  expect(f.deleted).toHaveLength(201);
 });
 
 it("lets a value left after its batch release no later batch", async () => {

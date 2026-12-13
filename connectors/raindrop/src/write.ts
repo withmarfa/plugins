@@ -1,6 +1,8 @@
 import {
   Declined,
   LinkTaken,
+  holdLimit,
+  overHold,
   Refused,
   SettingsRefused,
   Unreachable,
@@ -1295,9 +1297,6 @@ interface Planned {
   readonly bookmark?: { readonly link: string; readonly purge: boolean };
 }
 
-// More than this many, and more than a quarter of a whole, is held.
-const holdLimit = 20;
-
 async function counts(
   session: Session,
 ): Promise<{ all: number; unsorted: number; trash: number }> {
@@ -1452,7 +1451,7 @@ export async function preflight(
     0,
   );
   const size = stats.all + stats.trash + all.length;
-  const overLibrary = total > holdLimit && total * 4 > size;
+  const overLibrary = overHold(total, size);
   const from = [];
   if (overLibrary) {
     from.push({ where: "in the library", size, deletes: library });

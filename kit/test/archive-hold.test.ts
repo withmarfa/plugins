@@ -244,6 +244,11 @@ it.each([
   [20, 20, true],
   [26, 100, true],
   [25, 100, false],
+  [21, 40, true],
+  [30, 200, false],
+  [100, 10_000, false],
+  [101, 10_000, true],
+  [40, 40, true],
 ])("holds %i archives of %i active rows: %s", (count, size, holds) => {
   expect(archivesOverHold(count, size)).toBe(holds);
 });
@@ -255,6 +260,20 @@ it("never holds a kind with no active rows", async () => {
   expect(await f.once()).toBe(0);
   expect(held()).toBeUndefined();
   expect(harness.kept()["gathered"]).toBeUndefined();
+});
+
+it("holds more than 100 archives of a large kind whatever their share, and none fewer", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 2000) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  f.vendor({ held: names(100, 2000), gone: names(0, 100) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toBeUndefined();
+  expect(f.active(names(0, 100))).toBe(0);
+  f.vendor({ held: names(101, 2000), gone: names(100, 201) });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(held()).toContain("101 of the 1900 active Entry rows");
+  expect(f.active(names(100, 201))).toBe(101);
 });
 
 it("holds a small kind that would lose every row, then archives it once confirmed", async () => {

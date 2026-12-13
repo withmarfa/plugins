@@ -79,7 +79,7 @@ Marfa marks these notes read only, and shows the reason beside each one. Marfa n
 
 A note that stops being locked or shared loses the mark at the next run.
 
-Marfa never deletes a note for good. A note purged in Marfa stays in Notes, and a run that would put more than 20 notes, and more than a quarter of a folder, in Recently Deleted holds the batch until you set `apple_notes_confirm_deletes` to the value its condition names.
+Marfa never deletes a note for good. A note purged in Marfa stays in Notes, and a run that would put more than 20 notes and a quarter of a folder, or more than 100 notes whatever their share, in Recently Deleted holds the batch until you set `apple_notes_confirm_deletes` to the value its condition names.
 
 ## Locked notes
 
@@ -117,7 +117,7 @@ Marfa remembers the notes and files it purged, about the last 1,000, so that eac
 - **Notes can't read a note's text.** Marfa keeps the body it last held, including that of a note that was archived and comes back, and one condition, `body-unreadable`, says how many notes this holds for. A body is never blanked.
 - **Notes can't list a note's attachments.** Its files stay as they are, under one condition, `attachments-unreadable`.
 - **A bridge that is unavailable is not an empty library.** The run fails and nothing is archived.
-- **Large batches.** A run that would archive every note, folder or file, or more than 20 and more than a quarter of them, holds the batch until you set `apple_notes_confirm_archives` to the value its condition names.
+- **Large batches.** A run that would archive every note, folder or file, more than 20 and more than a quarter of them, or more than 100 of them, holds the batch until you set `apple_notes_confirm_archives` to the value its condition names.
 - **Another Apple Account.** When an account the connector read from is gone or inactive, it reads nothing and stops with exit code `4` until you set `apple_notes_confirm_accounts` to the value its message names.
 - **A busy Notes store.** While the bridge hashes attachments it answers that it is busy. The run waits and tries again, up to five times, then fails.
 
