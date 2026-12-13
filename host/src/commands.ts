@@ -168,7 +168,7 @@ export async function install(
       ? undefined
       : claimRefusal(next.service, target.owned, home);
   if (taken !== undefined) throw new ServiceRefused(`${taken} ${unused}`);
-  next?.service.check();
+  next?.service.check(old?.file === next.service.file);
   const running = ownRun(home, old);
   if (old !== undefined) stopService(old, unused);
   const made = mkdirSync(home.root, { recursive: true, mode: 0o700 });
@@ -196,6 +196,7 @@ export async function install(
   const replaced =
     old !== undefined &&
     (old.label !== next?.service.label || old.file !== next.service.file);
+  const recordBefore = readIfThere(home.serviceRecord);
   try {
     const keepUpdatesOff = updatesOff(home.root);
     rmSync(home.connectors, { recursive: true, force: true });
@@ -226,7 +227,17 @@ export async function install(
     );
     return;
   }
-  const notes = next.service.install(next.program);
+  let notes: string[];
+  try {
+    notes = next.service.install(next.program);
+  } catch (error) {
+    // A record naming a service that never loaded would make the next install stop whatever job holds that label.
+    if (replaced) writeServiceRecord(home, "none");
+    else if (recordBefore === undefined)
+      rmSync(home.serviceRecord, { force: true });
+    else writeWhole(home.serviceRecord, recordBefore);
+    throw error;
+  }
   io.out(
     `The host runs as the service ${next.service.label}: ${next.service.file}`,
   );

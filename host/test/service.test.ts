@@ -217,8 +217,9 @@ WantedBy=default.target
     }
     expect(refusal).toBeInstanceOf(ServiceRefused);
     expect((refusal as Error).message).toBe(
-      `The service is written but launchd did not load it. Run: launchctl bootstrap gui/501 '${file}'`,
+      `This machine is linked, but launchd did not load the service so.marfa.connector-host (Bootstrap failed: 5: Input/output error), so ${file} was removed. launchd already has a job named so.marfa.connector-host: if no host should run as so.marfa.connector-host, run launchctl bootout gui/501/so.marfa.connector-host first. Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
     );
+    expect(existsSync(file)).toBe(false);
   });
 
   it("refuses a Linux machine whose systemd user manager cannot be reached, and asks nothing of macOS", () => {
@@ -228,15 +229,15 @@ WantedBy=default.target
       asked.push([file, ...args].join(" "));
       throw new Error("spawnSync systemctl ENOENT");
     };
-    expect(() => serviceIn("linux", home, 1000, missing)?.check()).toThrow(
+    expect(() => serviceIn("linux", home, 1000, missing)?.check(false)).toThrow(
       ServiceRefused,
     );
-    expect(() => serviceIn("linux", home, 1000, missing)?.check()).toThrow(
+    expect(() => serviceIn("linux", home, 1000, missing)?.check(false)).toThrow(
       "--no-service",
     );
     expect(asked[0]).toBe("systemctl --user show-environment");
     asked.length = 0;
-    serviceIn("darwin", home, 501, missing)?.check();
+    serviceIn("darwin", home, 501, missing)?.check(true);
     expect(asked).toEqual([]);
   });
 

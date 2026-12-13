@@ -153,9 +153,9 @@ function failure(run: Exec, file: string, args: string[]): Failure | undefined {
   }
 }
 
-// `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded and 113 for "Could not find specified service" (macOS 27); `systemctl stop` exits 5 for a unit systemd does not know (`translate_bus_error_to_exit_status` in systemd's src/systemctl/systemctl-util.c).
+// `launchctl bootout` exits 3 (ESRCH) for a label that is not loaded, 112 for "Could not find domain for user gui" (no GUI login, as over SSH) and 113 for "Could not find specified service" (macOS 27); `systemctl stop` exits 5 for a unit systemd does not know (`translate_bus_error_to_exit_status` in systemd's src/systemctl/systemctl-util.c).
 const notLoaded: Record<string, number[]> = {
-  launchctl: [3, 113],
+  launchctl: [3, 112, 113],
   systemctl: [5],
 };
 
@@ -181,8 +181,10 @@ export interface Service {
   // The launchd label, or the systemd unit's name.
   label: string;
   file: string;
-  // `install` asks before it spends the one-time link.
-  check(): void;
+  // The commands that stop and remove this service by hand.
+  byHand: string;
+  // `install` asks before it spends the one-time link; `own` when the service this folder owns is this one, which `install` stops itself.
+  check(own: boolean): void;
   install(program: Program): string[];
   // Throws `ServiceRefused` when the service manager refuses to stop a service it holds.
   stop(): void;
@@ -236,8 +238,8 @@ function statIfThere(path: string): { dev: number; ino: number } | undefined {
   }
 }
 
-// By device and inode, since one folder has more than one path (`/System/Volumes/Data/Users/...` is `/Users/...`); by resolved path only when neither exists.
-function sameFolder(one: string, other: string): boolean {
+// By device and inode, since one file or folder has more than one path (`/System/Volumes/Data/Users/...` is `/Users/...`); by resolved path only when neither exists.
+function samePath(one: string, other: string): boolean {
   const a = statIfThere(one);
   const b = statIfThere(other);
   if (a !== undefined && b !== undefined)
@@ -263,14 +265,47 @@ export interface Place {
   defaultLabel?: string;
 }
 
+// From the account's home alone, as `homeFolder` places it with no variable set: a host whose `HOME`, `XDG_DATA_HOME` or `MARFA_CONNECTOR_HOST_HOME` moves its folder elsewhere is not the default host.
 function isDefaultFolder(root: string, place: Place): boolean {
-  return sameFolder(
-    root,
-    homeFolder(
-      { ...place.env, MARFA_CONNECTOR_HOST_HOME: "" },
-      place.platform,
-      place.accountHome,
-    ),
+  return samePath(root, homeFolder({}, place.platform, place.accountHome));
+}
+
+function labelled(place: Place, label: string): ServiceRecord {
+  if (place.platform === "darwin")
+    return {
+      label,
+      file: join(
+        place.userHome,
+        "Library",
+        "LaunchAgents",
+        fileName(place.platform, label),
+      ),
+    };
+  const config = place.env["XDG_CONFIG_HOME"];
+  const base = config?.startsWith("/")
+    ? config
+    : join(place.userHome, ".config");
+  return { label, file: join(base, "systemd", "user", label) };
+}
+
+function defaultService(place: Place): ServiceRecord {
+  return labelled(
+    place,
+    place.defaultLabel ??
+      (place.platform === "darwin" ? launchdLabel : `${systemdUnit}.service`),
+  );
+}
+
+function hashedService(root: string, place: Place): ServiceRecord {
+  const hash = createHash("sha256")
+    .update(resolvedFolder(root))
+    .digest("hex")
+    .slice(0, 12);
+  return labelled(
+    place,
+    place.platform === "darwin"
+      ? `${launchdLabel}.${hash}`
+      : `${systemdUnit}-${hash}.service`,
   );
 }
 
@@ -279,34 +314,31 @@ export function serviceRecord(
   root: string,
   place: Place,
 ): ServiceRecord | undefined {
-  const { platform, env, userHome } = place;
-  if (platform !== "darwin" && platform !== "linux") return undefined;
-  const hash = isDefaultFolder(root, place)
-    ? undefined
-    : createHash("sha256")
-        .update(resolvedFolder(root))
-        .digest("hex")
-        .slice(0, 12);
-  const label =
-    hash === undefined
-      ? (place.defaultLabel ??
-        (platform === "darwin" ? launchdLabel : `${systemdUnit}.service`))
-      : platform === "darwin"
-        ? `${launchdLabel}.${hash}`
-        : `${systemdUnit}-${hash}.service`;
-  if (platform === "darwin")
-    return {
-      label,
-      file: join(
-        userHome,
-        "Library",
-        "LaunchAgents",
-        fileName(platform, label),
-      ),
-    };
-  const config = env["XDG_CONFIG_HOME"];
-  const base = config?.startsWith("/") ? config : join(userHome, ".config");
-  return { label, file: join(base, "systemd", "user", label) };
+  if (place.platform !== "darwin" && place.platform !== "linux")
+    return undefined;
+  return isDefaultFolder(root, place)
+    ? defaultService(place)
+    : hashedService(root, place);
+}
+
+function byHand(
+  platform: NodeJS.Platform,
+  uid: number,
+  { label, file }: ServiceRecord,
+): string {
+  return platform === "darwin"
+    ? `launchctl bootout gui/${String(uid)}/${label}; rm ${shellQuoted(file)}`
+    : `systemctl --user disable --now ${label}; rm ${shellQuoted(file)}; systemctl --user daemon-reload`;
+}
+
+function stopByHand(
+  platform: NodeJS.Platform,
+  uid: number,
+  label: string,
+): string {
+  return platform === "darwin"
+    ? `launchctl bootout gui/${String(uid)}/${label}`
+    : `systemctl --user disable --now ${label}`;
 }
 
 function fromXml(text: string): string {
@@ -407,51 +439,96 @@ export type Owned =
   | { kind: "refused"; reason: string }
   | { kind: "unsupported" };
 
-const moving =
-  "Moving a host's folder is not supported: uninstall a host before you move it, or move it back and uninstall it there.";
+const again = "run the command again";
 
-// A host acts on a service only when its `service.json` names it, or it is the default folder with no record, and the service's own file says it runs this folder. Labels are global and `service.json` moves with a copied, restored or renamed folder, so neither is enough alone. The one service acted on with no file to read is the one the record names when it is this folder's own label: the file of a service this folder installed is gone.
+// Unreadable or looping paths make the service unknown, not a crash: the owner fixes the path and runs the command again.
+const unreadable = new Set(["EACCES", "EPERM", "ELOOP"]);
+
+// A host acts on a service only when its `service.json` names it, or it is the default folder with no record, and the service's own file says it runs this folder. Labels are global and `service.json` moves with a copied, restored or renamed folder, so neither is enough alone. The one service acted on with no file to read is the one the record names when it is this folder's own label: the file of a service this folder installed is gone. Every refusal names a way out the owner can take.
 export function ownedService(home: Home, place: Place): Owned {
+  try {
+    return judged(home, place);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === undefined || !unreadable.has(code)) throw error;
+    return {
+      kind: "refused",
+      reason: `The host could not read what tells it which service is its own (${(error as Error).message}). Fix that path, then ${again}.`,
+    };
+  }
+}
+
+function judged(home: Home, place: Place): Owned {
   const expected = serviceRecord(home.root, place);
   if (expected === undefined) return { kind: "unsupported" };
   const record = readServiceRecord(home, place);
+  const steps = (service: ServiceRecord): string =>
+    byHand(place.platform, place.uid, service);
   if (record === "unreadable")
     return {
       kind: "refused",
-      reason: `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own.`,
+      reason: `${home.serviceRecord} does not name a service this host installs, so the host cannot tell which service is its own. To go on, delete ${home.serviceRecord} and ${again}.`,
     };
-  if (record === "none") return { kind: "none" };
+  const stray = (owned: Owned): Owned =>
+    strayService(home, place, owned) ?? owned;
+  if (record === "none") return stray({ kind: "none" });
   if (record === undefined && !isDefaultFolder(home.root, place))
-    return { kind: "unrecorded" };
+    return stray({ kind: "unrecorded" });
   const named = record ?? expected;
   const own = (): Owned => {
     const service = serviceFor(place.platform, named, place);
     return service === undefined
       ? { kind: "unsupported" }
-      : { kind: "service", service };
+      : stray({ kind: "service", service });
   };
   const folder = servedFolder(place.platform, named.file);
   if (folder === undefined) {
-    if (record === undefined) return { kind: "unrecorded" };
+    if (record === undefined) return stray({ kind: "unrecorded" });
     if (named.label === expected.label) return own();
     return {
       kind: "refused",
-      reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. ${moving}`,
+      reason: `${home.serviceRecord} names the service ${named.label}, but this folder's service is ${expected.label} and ${named.file} is gone, so the host cannot tell which folder ${named.label} runs. If this folder was copied or moved here, stop ${named.label} if it still runs (${stopByHand(place.platform, place.uid, named.label)}), then delete ${home.serviceRecord} and ${again}.`,
     };
   }
   if (folder === null)
     return {
       kind: "refused",
-      reason: `${named.file} does not say which folder the service ${named.label} runs, so the host cannot tell whether it is this folder's, ${home.root}.`,
+      reason: `${named.file} does not say which folder the service ${named.label} runs, so the host cannot tell whether it is this folder's, ${home.root}. If no host should run as ${named.label}, remove it yourself, then ${again}: ${steps(named)}`,
     };
-  if (sameFolder(folder, home.root)) return own();
+  if (samePath(folder, home.root)) return own();
+  const ways =
+    statIfThere(folder) === undefined
+      ? `If you moved this host from ${folder}, move it back and uninstall it there. Otherwise remove the service yourself, then ${again}: ${steps(named)}`
+      : `${record === undefined ? "" : `If this folder is a copy of that host, delete ${home.serviceRecord} and ${again}, or delete this folder; that host keeps its service. `}If no host should run as ${named.label}, remove it yourself, then ${again}: ${steps(named)}`;
   return {
     kind: "refused",
-    reason: `The service ${named.label} (${named.file}) runs the host in ${folder}, not the one in this folder, ${home.root}. ${moving}`,
+    reason: `The service ${named.label} (${named.file}) runs the host in ${folder}, not the one in this folder, ${home.root}. ${ways}`,
   };
 }
 
-// `install` writes a service file only where there is none, or where the service this folder owns already is.
+// A service file at this folder's default or hashed label that runs this folder but is not the one it owns, such as one an install before every host had its own label wrote: acting beside it, or deleting the folder it runs, would leave it running a folder that is gone.
+function strayService(
+  home: Home,
+  place: Place,
+  owned: Owned,
+): Owned | undefined {
+  const ownFile = owned.kind === "service" ? owned.service.file : undefined;
+  for (const candidate of [
+    defaultService(place),
+    hashedService(home.root, place),
+  ]) {
+    if (candidate.file === ownFile) continue;
+    const folder = servedFolder(place.platform, candidate.file);
+    if (typeof folder === "string" && samePath(folder, home.root))
+      return {
+        kind: "refused",
+        reason: `${candidate.file} runs the host in this folder, ${home.root}, as the service ${candidate.label}, which ${home.serviceRecord} does not name. Nothing is changed while it runs this folder. If a host was moved out of this folder, move it back and uninstall it here. Otherwise remove the service yourself, then ${again}: ${byHand(place.platform, place.uid, candidate)}`,
+      };
+  }
+  return undefined;
+}
+
+// `install` writes a service file only where there is none, or where the service this folder owns already is; a file there that runs this folder is refused by `ownedService` before this.
 export function claimRefusal(
   next: Service,
   owned: Owned,
@@ -464,10 +541,8 @@ export function claimRefusal(
   const runs =
     folder === null
       ? "does not say which folder it runs"
-      : sameFolder(folder, home.root)
-        ? "runs this folder, so it may belong to a host that was moved out of it"
-        : `runs the host in ${folder}`;
-  return `${next.file} already holds the service ${next.label}, which ${home.serviceRecord} does not name, and it ${runs}. ${moving}`;
+      : `runs the host in ${folder}`;
+  return `${next.file} already holds the service ${next.label}, which ${home.serviceRecord} does not name, and it ${runs}. If no host should run as ${next.label}, remove it yourself, then ${again}: ${next.byHand}`;
 }
 
 export function newService(home: Home, place: Place): Service | undefined {
@@ -481,35 +556,58 @@ export function serviceFor(
 ): Service | undefined {
   if (record === undefined) return undefined;
   const { label, file } = record;
+  const manual = byHand(platform, uid, record);
+  const restore = (earlier: string | undefined): string => {
+    if (earlier === undefined) {
+      rmSync(file, { force: true });
+      return `${file} was removed`;
+    }
+    writeWhole(file, earlier);
+    return `${file} was put back as it was`;
+  };
   if (platform === "darwin") {
     const domain = `gui/${String(uid)}`;
     const target = `${domain}/${label}`;
-    const load = (refusal: string): void => {
+    const loaded = (): boolean => tried(run, "launchctl", ["print", target]);
+    const holder = `launchd already has a job named ${label}. If no host should run as ${label}, run launchctl bootout ${target}, then run the command again.`;
+    const load = (): Failure | undefined => {
       for (let attempt = 1; ; attempt++) {
-        if (tried(run, "launchctl", ["bootstrap", domain, file])) return;
-        if (attempt === bootstrapTries)
-          throw new ServiceRefused(
-            `${refusal} Run: launchctl bootstrap ${domain} ${shellQuoted(file)}`,
-          );
+        const failed = failure(run, "launchctl", ["bootstrap", domain, file]);
+        if (failed === undefined || attempt === bootstrapTries) return failed;
         wait(bootstrapWaitMs);
       }
     };
     return {
       label,
       file,
+      byHand: manual,
       runs: () => servedFolder(platform, file),
-      check: () => undefined,
+      // The exit status of `print` says only whether the label is loaded; which folder it runs is read from its file, never from `print`.
+      check(own) {
+        if (!own && loaded())
+          throw new ServiceRefused(
+            `${holder} No service file says that job runs this folder. The link was not used.`,
+          );
+      },
       // `install` has already stopped the service this folder owns; the label may be loaded by a host this one cannot tell is its own, which `bootstrap` then refuses.
       install(program) {
+        const earlier = readIfThere(file);
         writeWhole(file, launchAgent(label, program));
-        load("The service is written but launchd did not load it.");
-        return [];
+        const failed = load();
+        if (failed === undefined) return [];
+        const undone = restore(earlier);
+        throw new ServiceRefused(
+          `This machine is linked, but launchd did not load the service ${label} (${failed.detail}), so ${undone}. ${loaded() ? `launchd already has a job named ${label}: if no host should run as ${label}, run launchctl bootout ${target} first. ` : ""}Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
+        );
       },
       stop() {
         stopped(run, "launchd", label, "launchctl", ["bootout", target]);
       },
       start() {
-        load("launchd did not load the service again.");
+        if (load() !== undefined)
+          throw new ServiceRefused(
+            `launchd did not load the service again. Run: launchctl bootstrap ${domain} ${shellQuoted(file)}`,
+          );
       },
       remove() {
         tried(run, "launchctl", ["bootout", target]);
@@ -530,6 +628,7 @@ export function serviceFor(
     return {
       label,
       file,
+      byHand: manual,
       runs: () => servedFolder(platform, file),
       check() {
         // Missing `systemctl` and a session with no user manager (a
@@ -537,6 +636,23 @@ export function serviceFor(
         if (!tried(run, "systemctl", ["--user", "show-environment"]))
           throw new ServiceRefused(
             "This machine has no systemd user manager the host can use (`systemctl --user` fails here), so no service can be installed. The link was not used. Run marfa-connector-host install with the same link and --no-service, then run `marfa-connector-host run` under your own supervisor.",
+          );
+        // A unit of this name in another folder of the search path would be shadowed by this file, and `restart` would then stop the job it runs.
+        let fragment: string;
+        try {
+          fragment = run("systemctl", [
+            "--user",
+            "show",
+            "--property=FragmentPath",
+            "--value",
+            label,
+          ]).trim();
+        } catch {
+          fragment = "";
+        }
+        if (fragment !== "" && !samePath(fragment, file))
+          throw new ServiceRefused(
+            `systemd already knows the unit ${label} from ${fragment}, not from ${file}. If no host should run as ${label}, run systemctl --user disable --now ${label}, remove ${fragment}, run systemctl --user daemon-reload, then run the command again.`,
           );
       },
       install(program) {
@@ -547,13 +663,12 @@ export function serviceFor(
           run("systemctl", ["--user", "enable", label]);
           run("systemctl", ["--user", "restart", label]);
         } catch (error) {
-          if (earlier === undefined) {
+          if (earlier === undefined)
             tried(run, "systemctl", ["--user", "disable", label]);
-            rmSync(file, { force: true });
-          } else writeWhole(file, earlier);
+          const undone = restore(earlier);
           tried(run, "systemctl", ["--user", "daemon-reload"]);
           throw new ServiceRefused(
-            `This machine is linked, but systemd did not start the service (${error instanceof Error ? error.message : String(error)}). Run \`marfa-connector-host run\` under your own supervisor.`,
+            `This machine is linked, but systemd did not start the service ${label} (${error instanceof Error ? error.message : String(error)}), so ${undone}. Install again with a new link, or run \`marfa-connector-host run\` under your own supervisor.`,
           );
         }
         return [

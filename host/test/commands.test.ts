@@ -72,6 +72,7 @@ function recordingService(
     calls,
     label,
     file,
+    byHand: "",
     check: () => undefined,
     install(program) {
       calls.push(`install ${program.args.join(" ")}`);

@@ -61,6 +61,7 @@ function serviceAt(installed: boolean): Service {
   return {
     label,
     file,
+    byHand: "",
     check: () => undefined,
     install: () => [],
     stop: () => undefined,
