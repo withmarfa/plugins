@@ -36,8 +36,8 @@ enables the systemd user unit `marfa-connector-host.service` and prints the
 out. Those names belong to the host in the default folder (see [Files](#files)).
 A host in any other folder, such as one that `MARFA_CONNECTOR_HOST_HOME` names
 for a test, gets a service of its own: `so.marfa.connector-host.<hash>` or
-`marfa-connector-host-<hash>.service`, where `<hash>` is 12 hexadecimal digits
-of the SHA-256 of the folder's real path. So hosts in different folders never
+`marfa-connector-host-<hash>.service`, where `<hash>` is the first 12 hexadecimal
+digits of the SHA-256 of the folder's real path. So hosts in different folders never
 share, replace or remove each other's service. `install` records the service it
 set up, or that it set up none, in `service.json` in the host's folder, and
 `status`, `uninstall` and a later `install` act only on that service. A host in
@@ -56,9 +56,9 @@ Installing again with a new link replaces the host's identity and deletes
 every connector's key and code. `"updates": false` in `host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
-`run` they stop themselves. Either one waits for that `run` to stop before it
-uses the link or removes anything, until that `run`'s process has exited. If
-it doesn't stop within 75 seconds, nothing changes: the link stays unused,
+`run` they stop themselves. Either one waits until that `run` has stopped and
+its process has exited before it uses the link or removes anything. If it
+doesn't stop within 75 seconds, nothing changes: the link stays unused,
 `install` starts the service again, and the message says what to run once the
 `run` has stopped. If launchd or systemd refuses to stop the service,
 `install` and `uninstall` change nothing, exit with code `1` and print the
