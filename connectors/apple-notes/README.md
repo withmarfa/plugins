@@ -109,7 +109,7 @@ While one of these rows stands for the locked note, the locked note stays out of
 - **Notes' text is as it was when Notes locked the note.** Your change is sent to Notes as any other change, and there is no copy.
 - **You changed nothing.** There is no copy.
 
-Tags and the favorite you changed meanwhile are sent to Notes once it unlocks the note. Once you purge the row, Marfa treats the locked note as one you removed, and it comes in once it changes in Notes. A row that stood for a note locked under a new identifier is purged with its pair, and the locked note comes in at the next run.
+Tags and the favorite you changed meanwhile are sent to Notes once it unlocks the note. Once you purge the row, Marfa treats the locked note as one you removed, and it comes in once it changes in Notes. Once you purge a row that stood for a note locked under a new identifier, the locked note comes in at the next run.
 
 When Notes unlocks a note whose row was purged, the note's row takes its text again and its files come back as new rows.
 
