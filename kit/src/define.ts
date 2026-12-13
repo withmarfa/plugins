@@ -147,6 +147,12 @@ export interface State {
   get(key: string): unknown;
   /** Kept only if every write in the run lands. */
   set(key: string, value: unknown): void;
+  /**
+   * Kept at the end of the run even where a write did not land or the run
+   * failed later. Only for a value worked out from a whole read of the vendor,
+   * never one that holds only once this run's writes land.
+   */
+  setFromRead(key: string, value: unknown): void;
 }
 
 /** A scope advances only after its row and connection intent is acknowledged. */
@@ -889,9 +895,10 @@ export interface Connector<
    *   the kind sets `conflictedCopy.create` to `false`; only once the copy
    *   stands are the fields put back. Where Marfa refuses the copy, nothing is
    *   put back and the change is treated as `Refused`.
-   *   `new Declined(message, { leave: true })`, for an update the vendor cannot
-   *   take yet, leaves the row, its tags and favorite as the person has them,
-   *   agrees nothing and raises no condition; the read that sees the vendor's
+   *   `new Declined(message, { leave: true })`, for an update, restore or
+   *   archive the vendor cannot take yet, settles the move between states and
+   *   leaves the row, its tags and favorite as the person has them, agrees
+   *   nothing and raises no condition; the read that sees the vendor's
    *   own change to the field then keeps the edit as a conflicted copy where
    *   the kind declares one, and otherwise the edit is offered again.
    *

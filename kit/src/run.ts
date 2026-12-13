@@ -2614,10 +2614,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       );
     }
   };
+  const fromRead = new Map<string, unknown>();
   const state: State = {
     get: (key) => draft[key],
     set: (key, value) => {
       draft[key] = value;
+      fromRead.delete(key);
+    },
+    setFromRead: (key, value) => {
+      draft[key] = value;
+      fromRead.set(key, value);
     },
   };
   const log: Log = {
@@ -4035,7 +4041,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     return { landed, waits };
   };
   // The agreement keeps the marks of what the two sides agreed, so the vendor's
-  // next change to a field finds the person's edit unagreed.
+  // next change to a field finds the person's edit unagreed. A restore or
+  // archive is settled, as the vendor has nothing of it to take.
   const leave = (item: Item, changed: readonly string[]): void => {
     const agreement = store.get(item.id);
     if (agreement === undefined) return;
@@ -4043,6 +4050,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const field of changed) waiting[field] ??= item.updated_at;
     const next: Agreement = { ...agreement, waiting };
     Reflect.deleteProperty(next, "declined");
+    const state = agreedState(item.state);
+    if (state !== agreement.state) {
+      next.state = state;
+      Reflect.deleteProperty(next, "stateBy");
+      Reflect.deleteProperty(next, "stateAt");
+      Reflect.deleteProperty(waiting, stateKey);
+    }
     store.set(item.id, next);
   };
   const decline = async (
@@ -4053,7 +4067,13 @@ export async function runOnce<E extends SettingsDeclaration>(
     error: Declined,
     moved?: Carried,
   ): Promise<void> => {
-    if (error.leave && change.kind === "updated" && change.made === undefined) {
+    if (
+      error.leave &&
+      (change.kind === "updated" ||
+        change.kind === "restored" ||
+        change.kind === "archived") &&
+      change.made === undefined
+    ) {
       leave(item, changed);
       return;
     }
@@ -6334,7 +6354,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(acknowledged.inbound !== undefined && {
       inbound: acknowledged.inbound,
     }),
-    state: landed ? draft : acknowledged.state,
+    state: landed
+      ? draft
+      : { ...acknowledged.state, ...Object.fromEntries(fromRead) },
     conditions: {},
     ...(pastLog && read?.cursor !== undefined
       ? { cursor: read.cursor, watched }

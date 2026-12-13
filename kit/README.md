@@ -212,6 +212,8 @@ A type's `tables` hold many small records that belong to one item and are read w
 
 `state.get` and `state.set` keep a small value between runs, such as a sync token. It is kept on the instance, under the key's own source, and only when every write in the run landed, so a connector needs no disk of its own and can start anywhere, empty.
 
+`state.setFromRead(key, value)` keeps a value at the end of the run even when a write did not land or the run failed after the call. Use it only for a value worked out from a whole read of the vendor, such as what the read found there, and call it once that read is done. A value that holds only once the run's writes land, such as a cursor past entries a refused write left out, belongs in `state.set`, which the next run then reads from the last run whose writes all landed. A later `state.set` of the same key makes it wait for the writes again.
+
 The private state envelope and the explicit problem snapshot must each fit 512 KiB, independently, and each required agreement must fit 16 KiB. A save the server refuses, such as one past its 512 KiB cap, fails the run, so a run never reports success while its progress stands still.
 
 ### Scopes and checkpoints
@@ -358,13 +360,14 @@ A connector that can carry only some edits, such as an append or a rename but no
 
 #### Leaving an edit for the vendor's next change to replace
 
-Where the vendor cannot take an edit yet and will show a change of its own later, such as a note it has locked, `new Declined(message, { leave: true })` settles the edit in Marfa and agrees nothing with the vendor.
+Where the vendor cannot take an edit yet and will show a change of its own later, such as a note it has locked, `new Declined(message, { leave: true })` settles the edit in Marfa and agrees nothing with the vendor. Throw it from `onChange` or `remake`.
 
 - **What happens.** The row keeps the person's values, nothing is put back and no condition is raised. The row's agreement is left as it was, so `onChange` is asked again each run while the edit differs from it, and answers `leave` again for as long as the vendor cannot take it.
 - **When the vendor's change arrives.** The read that sees the vendor change the same field treats the edit as one that lost: on a kind that declares `conflictedCopy` it is kept as a conflicted copy and the vendor's value is written ([Keeping an edit the vendor's later change replaces](#keeping-an-edit-the-vendors-later-change-replaces)). However often the row was edited meanwhile, one copy holds the latest edit.
 - **When the vendor changed nothing.** Where the vendor's value is still the one last agreed, or the vendor changed it before the edit, the edit is merged as any other and offered to `onChange` again, which sends it once the vendor can take it. No copy is made.
 - **Tags and favorite.** A change of tags or favorite declined with `leave` is not put back and raises no condition. It stays unagreed and is offered to `onChange` again each run until the vendor takes it.
-- **What it covers.** `leave` applies to an update of a row the vendor already holds: its fields, tags and favorite. For any other change, `Declined` acts as it does without it.
+- **A restore or an archive.** The row's move between states is settled in Marfa, so it is not offered again, and the fields that changed beside it stay unagreed as an update's do.
+- **What it covers.** `leave` applies to an update, a restore or an archive of a row the vendor already holds: its fields, tags and favorite. For a create, a trash, a purge or the first change after a create whose answer was lost, `Declined` acts as it does without it.
 
 #### The agreed base of a change
 
