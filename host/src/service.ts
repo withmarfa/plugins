@@ -238,7 +238,7 @@ function statIfThere(path: string): { dev: number; ino: number } | undefined {
   }
 }
 
-// By device and inode, since one file or folder has more than one path (`/System/Volumes/Data/Users/...` is `/Users/...`); by resolved path only when neither exists.
+// By device and inode, since one file or folder has more than one path (a firmlink under `/System/Volumes/Data` names the same folder); by resolved path only when neither exists.
 function samePath(one: string, other: string): boolean {
   const a = statIfThere(one);
   const b = statIfThere(other);
