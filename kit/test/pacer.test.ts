@@ -421,8 +421,7 @@ describe("a 429", () => {
 
   describe("when the vendor's clock differs from this one", () => {
     const ahead = 10 * 60_000;
-    const vendorDate = (): string =>
-      new Date(start + ahead).toUTCString().replace(/ GMT$/, " GMT");
+    const vendorDate = (): string => new Date(start + ahead).toUTCString();
 
     it("measures a reset time against the vendor's own Date header", async () => {
       // The vendor says it is ten minutes later than it is here and that the
