@@ -1,7 +1,10 @@
 import type { Entry, Item, RowPolicy } from "@withmarfa/connector";
-import { isReaderManaged, readerMutableSourceFields } from "../readwise.js";
+import {
+  isReaderManaged,
+  readerMutableSourceFields,
+  sourceType,
+} from "../readwise.js";
 export function readerPolicy(
-  type: string,
   account: string | undefined,
   item?: Item,
   entry?: Entry,
@@ -13,11 +16,12 @@ export function readerPolicy(
   )
     return { owned: false };
   const incoming =
-    entry !== undefined && isReaderManaged(type, entry.properties, account);
+    entry !== undefined &&
+    isReaderManaged(sourceType.id, entry.properties, account);
   const managed =
-    item !== undefined && isReaderManaged(type, item.properties, account);
+    item !== undefined &&
+    isReaderManaged(sourceType.id, item.properties, account);
   const properties = item?.properties;
-  const kind = type === "readwise.source" ? "document" : "highlight";
   const link = properties?.["canonical_key"];
   const explicit =
     properties?.["reader_create"] === true &&
@@ -25,7 +29,7 @@ export function readerPolicy(
     properties["reader_id"] == null &&
     (link == null ||
       (typeof link === "string" &&
-        link.startsWith(`${account}:reader-${kind}:`)));
+        link.startsWith(`${account}:reader-document:`)));
   if (!incoming && !managed && !explicit) return { owned: false };
   return {
     owned: true,

@@ -52,7 +52,7 @@ it("adopts an export row through verified identity evidence when Reader is turne
           ),
           policy: (item, entry) =>
             reader
-              ? readerPolicy(sourceType.id, "sample", item, entry, true)
+              ? readerPolicy("sample", item, entry, true)
               : { owned: true },
         },
         { type: highlightType, fields: highlightFields },

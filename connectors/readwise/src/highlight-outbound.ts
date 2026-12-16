@@ -47,7 +47,6 @@ function sourceOf(change: Change): Item | undefined {
 }
 
 interface Identities {
-  /** The highlight's ID in Reader, where it came from there. */
   reader: string | undefined;
   highlights: number | undefined;
 }
@@ -83,7 +82,6 @@ function refuseLong(item: Item, field: Written): void {
     );
 }
 
-/** What the change sets at Readwise, refused before anything is sent where Readwise would refuse or cut it. */
 function wantedOf({ item, changed }: Change): Partial<Record<Written, string>> {
   const wanted: Partial<Record<Written, string>> = {};
   for (const field of written)
@@ -185,7 +183,6 @@ async function readerHighlight(
   return document;
 }
 
-/** Sends a note and tags where Reader holds others, and reads the highlight back. */
 async function sendToReader(
   before: ReaderDocument,
   note: string | undefined,
@@ -715,7 +712,6 @@ function deletedIds(context: OutboundContext): string[] {
     : [];
 }
 
-/** What a trash or purge deletes, named by the API that deletes it. A pending create names something only once its row is linked. */
 function doomed(change: Change, context: OutboundContext): Identities {
   const pending = context.outbound.get(change.item.id);
   const step =
@@ -750,7 +746,6 @@ export async function deleteHighlight(
     await context.outbound.acknowledge(change.item.id, pending.token);
 }
 
-/** The deletes a batch of trashes and purges of highlights comes to. */
 export function highlightDeletes(
   changes: readonly Change[],
   context: OutboundContext,

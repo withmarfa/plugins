@@ -12,7 +12,6 @@ const book = {
 };
 const excerpt = "excerpt-of";
 
-/** Only these sources at Readwise, and nothing in Marfa. */
 async function library(
   ...sources: Run["vendor"]["sources"]
 ): Promise<Run & { highlight: (under: string, text: string) => string }> {

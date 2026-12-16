@@ -107,7 +107,6 @@ export class HighlightsClient extends Client {
     };
   }
 
-  /** How many highlights the account holds. */
   async count(): Promise<number> {
     const url = new URL("highlights/", this.base);
     url.searchParams.set("page_size", "1");
@@ -146,7 +145,6 @@ export class HighlightsClient extends Client {
     await this.write("DELETE", `${path(of, id)}tags/${String(tag)}/`);
   }
 
-  /** Adds and removes these tags alone, and answers with what the highlight or source then holds. */
   async retag(
     of: Tagged,
     id: number,

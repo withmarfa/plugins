@@ -46,7 +46,6 @@ function each(
   return Object.fromEntries(fields.map((field) => [field, policy]));
 }
 
-/** Whether what is written, or the row where nothing is, came from Reader. */
 function fromReader(item: Item | undefined, entry: Entry | undefined): boolean {
   return (entry ?? item)?.properties["readwise_source"] === "reader";
 }
@@ -87,7 +86,6 @@ function sourcePolicy(
   const type = sourceType.id;
   if (config.reader) {
     const reader = readerPolicy(
-      type,
       config.account,
       item,
       entry,

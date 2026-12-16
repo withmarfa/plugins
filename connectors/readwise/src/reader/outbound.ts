@@ -400,7 +400,6 @@ function tagsAfter(
     ? undefined
     : [...next];
 }
-/** The fraction a status set in Marfa stands for, where the document is not already in its part of the way. */
 function fractionFor(change: Change, held: number): number | undefined {
   const { properties: row } = change.item;
   if (

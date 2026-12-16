@@ -44,7 +44,6 @@ export function sentSource({ properties: row }: Item): SentSource {
   };
 }
 
-/** Whether a source of Marfa's own was made from this one. */
 export function madeFrom(own: Source, row: Item): boolean {
   const sent = sentSource(row);
   return (

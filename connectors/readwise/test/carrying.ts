@@ -17,7 +17,6 @@ import type { settings } from "../src/settings.js";
 
 type Vendor = Awaited<ReturnType<typeof readwiseVendor>>;
 
-/** A row as the kit hands it over, with nothing in it but what is given. */
 export function rowOf(
   type: "source" | "highlight",
   properties: Record<string, unknown>,
@@ -174,11 +173,9 @@ export async function carrying(env: Record<string, unknown> = {}) {
       settled(change.item.id, () => remake(change, context)),
     preflight: (changes: { purges?: Change[]; trashes?: Change[] }) =>
       preflight({ purges: [], trashes: [], ...changes }, context),
-    /** The run stops as the next step of this kind is taken. */
     stopAt: (at: NonNullable<typeof stopAt>) => {
       stopAt = at;
     },
-    /** What was written, as `METHOD path body`. */
     sent: () =>
       vendor.writes.map(({ method, path, body }) =>
         [
