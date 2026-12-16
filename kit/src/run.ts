@@ -112,6 +112,7 @@ import {
   type CarriedKind,
   type Kept,
   capBytes,
+  fits,
   reasonBytes,
   Store,
   withRefusal,
@@ -3939,10 +3940,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           (key, message) => raised.set(key, message),
         );
         if (settled.differs && held !== undefined) differing += 1;
-        next = {
-          ...settled.next,
-          ...(begun?.since !== undefined && { settled: begun.since }),
-        };
+        next = settled.next;
+        // Left out where it doesn't fit: an agreement too large to save stops
+        // every run, and a row with no mark is at most settled twice.
+        const marked =
+          begun?.since === undefined ? next : { ...next, settled: begun.since };
+        if (fits(marked)) next = marked;
         store.set(id, next);
       }
       if (link !== next.link) keepAgreedLink(kind, item, next);
@@ -5468,27 +5471,31 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     keepCarried();
     const beginning = [...specs.values()].filter(starting);
+    if (
+      tagChoicesMoved ||
+      Object.entries(carriedKinds).some(
+        ([type, { on }]) => !on && stored.carried?.[type]?.on === true,
+      )
+    )
+      await unscoped(saveOutbound);
+    // A batch of archives an earlier run released and a stop cut short is
+    // finished before this run writes anything else.
+    await holds.finish(settling);
+    // Settled though the vendor has asked the connector to wait: what a person
+    // does in that wait is theirs to have sent.
     const anew = beginning.flatMap(({ type }) => {
       const record = carriedKinds[type];
       return record === undefined || record.since !== undefined ? [] : [record];
     });
-    if (
-      tagChoicesMoved ||
-      anew.length > 0 ||
-      Object.entries(carriedKinds).some(
-        ([type, { on }]) => !on && stored.carried?.[type]?.on === true,
-      )
-    ) {
+    if (anew.length > 0) {
       const since = await unscoped(saveOutbound);
-      if (anew.length > 0) {
-        for (const record of anew) record.since = since;
-        keepCarried();
-        await unscoped(saveOutbound);
-      }
+      for (const record of anew) record.since = since;
+      keepCarried();
+      await unscoped(saveOutbound);
     }
-    // A batch of archives an earlier run released and a stop cut short is
-    // finished before this run writes anything else.
-    await holds.finish(settling);
+    const settledKinds = new Map<string, ReadonlyMap<string, TaggedRow>>();
+    for (const spec of beginning)
+      settledKinds.set(spec.type, await settleKind(spec));
     checkVendorRetry();
     const inbound = connector.inbound;
     if (inbound !== undefined) {
@@ -5580,9 +5587,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       ? undefined
       : stored.cursor;
-    const settledKinds = new Map<string, ReadonlyMap<string, TaggedRow>>();
-    for (const spec of beginning)
-      settledKinds.set(spec.type, await settleKind(spec));
     read = await new Watch(
       setup.marfa,
       watching,

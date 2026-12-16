@@ -308,7 +308,7 @@ Turning on sending must not act on what a person did while nothing was sent. The
 - **A purge still waiting to be sent** is let go when the owner turns its kind off or `carries` leaves it out, and the condition `purges-let-go` says so. A new `carriesFrom` doesn't drop one.
 - **A journaled write** already on its way is finished as [Outbound journal](#outbound-journal) says, and what was done to its row since isn't sent. One the vendor refused is dropped. A create whose row went to the bin before waits until the row is restored, and the condition `outbound-pending:<id>` says so.
 - **Tags that don't fit** in the row's agreement aren't sent while they don't fit, and the condition `tags-unkept:<id>` says so.
-- **What is sent.** Everything from then on, including a change made while the run reads the rows. A run that stops before every row is settled finishes on the next run. It leaves the rows already settled as they are, so a change made to them in between is sent.
+- **What is sent.** Everything from then on, including a change made while the run reads the rows. The kit settles the kind even while the vendor has asked the connector to wait, so a change made during that wait is sent once it ends. A run that stops before every row is settled finishes on the next run. It leaves the rows already settled as they are, so a change made to them in between is sent.
 
 ### The link
 

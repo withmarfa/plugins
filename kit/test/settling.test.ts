@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
+import { Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -754,6 +755,34 @@ it("sends an edit, a purge and a new row made after a run stopped with its rows 
   ]);
 });
 
+it("sends what is done while the vendor has asked the connector to wait", async () => {
+  const held = things();
+  expect(await harness.twoWay(held)).toBe(0);
+  const wait = 60 * 60 * 1000;
+  held.pushFail = {
+    id: id("two"),
+    error: new Unreachable("busy", {
+      retryAt: new Date(harness.clock.now().getTime() + wait).toISOString(),
+    }),
+  };
+  harness.server.edit(id("two"), { title: "Asked for too soon" });
+  await harness.twoWay(held);
+  expect(harness.kept()["outboundRetryAt"]).toBeDefined();
+  held.pushFail = undefined;
+  held.changes = [];
+  harness.server.setTags(id("two"), ["a"]);
+
+  held.carriesFrom = "second";
+  expect(await harness.twoWay(held)).not.toBe(0);
+  expect(harness.problems()).toHaveProperty([`from-before:${linkedType.id}`]);
+  harness.server.edit(id("one"), { title: "Mine" });
+  harness.server.trash(id("two"));
+  harness.clock.advance(wait + 1000);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes).sort()).toEqual(["trashed", "updated title"]);
+});
+
 it("records that a kind is off though the run then fails", async () => {
   const held = things();
   expect(await harness.twoWay(held)).toBe(0);
@@ -794,6 +823,29 @@ it("sends no tag from before where the agreement has no room to say which", asyn
   expect(await harness.twoWay(held)).toBe(0);
   expect(asked(held.changes)).toEqual([]);
   expect(tags("one")).toHaveLength(many.length + 2);
+});
+
+it("settles a row whose agreement has no room for when it was settled", async () => {
+  const held = things();
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.setTags(id("one"), ["a", "b", "mine"]);
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const full = {
+    ...harness.agreement(id("one")),
+    file: { key: "", ref: "r", mime: "text/plain" },
+  };
+  full.file.key = "k".repeat(16 * 1024 - 60 - bytes(full));
+  harness.server.agreements.set(id("one"), {
+    record: full,
+    waiting: false,
+    updated_at: "",
+  });
+
+  held.carries = undefined;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual([]);
 });
 
 it("sends no tag or favorite from before of a row with nothing agreed", async () => {
