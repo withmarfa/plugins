@@ -379,6 +379,8 @@ describe("reading a podcast feed", () => {
       now,
     );
     expect(show.properties["url"]).toBe("https://feeds.example.com/");
-    expect(episodes[0]?.fields["url"]).toBe("https://feeds.example.com/episodes/a");
+    expect(episodes[0]?.fields["url"]).toBe(
+      "https://feeds.example.com/episodes/a",
+    );
   });
 });
