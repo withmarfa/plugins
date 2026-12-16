@@ -287,7 +287,7 @@ export async function proveReadwiseWithReader(
       },
     );
     await verify(
-      "reader fixture: with Reader off, the export keeps refreshing managed Reader fields and preserves pending edits",
+      "reader fixture: with Reader off, the export keeps refreshing managed Reader fields, and an edit made then stays in Marfa only",
       async () => {
         const writesBefore = vendor.writes.length;
         const document = vendor.documents.get("doc-1");
@@ -313,12 +313,12 @@ export async function proveReadwiseWithReader(
           JSON.stringify(vendor.writes),
         );
         await once(reader);
-        assert.equal(document.title, "Pending local title");
-        assert.equal(
-          (await row("adoption:source:1")).properties["canonical_key"],
-          "adoption:reader-document:doc-1",
-        );
-        return "Reader read with Reader off, pending title retained, carried once Reader is on";
+        assert.equal(document.title, "New remote title");
+        assert.equal(vendor.writes.length, writesBefore);
+        const held = (await row("adoption:source:1")).properties;
+        assert.equal(held["title"], "Pending local title");
+        assert.equal(held["canonical_key"], "adoption:reader-document:doc-1");
+        return "Reader read with Reader off, the title kept in Marfa and not sent once Reader is on";
       },
     );
     await verify(

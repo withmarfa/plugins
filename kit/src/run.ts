@@ -12,6 +12,8 @@ import {
   sideOf,
   stateKey,
   unreadKey,
+  vendorConnections,
+  withConnections,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -4366,6 +4368,20 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return next;
   };
+  // Settling marks Marfa's side of a row whose create is still unanswered, so a
+  // create the vendor never took has to unsay it. A field with the vendor's own
+  // mark was agreed, and stays.
+  const withoutFields = (
+    { link }: Pick<Spec, "link">,
+    agreement: Agreement,
+  ): Agreement => ({
+    ...agreement,
+    marfa: Object.fromEntries(
+      Object.entries(agreement.marfa).filter(
+        ([field]) => field === link || agreement.vendor[field] !== undefined,
+      ),
+    ),
+  });
   const planOf = (
     spec: Spec,
     item: Item,
@@ -4642,8 +4658,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       return undefined;
     if (cascaded(live)) return "its row is in the bin with another row's trash";
-    if (settledMeanwhile(record)?.state === "trashed")
-      return "its row was put in the bin before its kind's changes were sent";
     return trashOver(record, live);
   };
   // A row restored before the overtaking trash or purge was answered gets its
@@ -4753,6 +4767,45 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
+  const loggedTags = (): Map<string, Spec> => {
+    const logged = new Map<string, Spec>();
+    const settling = (type: string | undefined): Spec | undefined => {
+      const spec = type === undefined ? undefined : specs.get(type);
+      return spec?.tags === undefined || spec.off !== undefined
+        ? undefined
+        : spec;
+    };
+    for (const [id, type] of read?.tagged ?? []) {
+      const spec = settling(type);
+      if (spec !== undefined) logged.set(id, spec);
+    }
+    for (const [id, seen] of read?.rows ?? []) {
+      const spec = settling(seen.frames.at(-1)?.item.type);
+      if (
+        spec !== undefined &&
+        !seen.purged &&
+        (typeof spec.tags?.tags === "object" ||
+          read?.resync === true ||
+          joined.has(spec.type))
+      )
+        logged.set(id, spec);
+    }
+    return logged;
+  };
+  // The log names a change to a row's tags once, so each is due before the
+  // cursor passes it. Settling one that was settled already sends nothing.
+  const keepTagsDue = async (): Promise<void> => {
+    const logged = loggedTags();
+    await store.fetch(logged.keys());
+    for (const id of logged.keys()) {
+      const agreement = store.get(id);
+      if (agreement !== undefined)
+        store.set(id, {
+          ...agreement,
+          tags: { epoch: "", ...agreement.tags, due: true },
+        });
+    }
+  };
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
   const settleTags = async (): Promise<void> => {
@@ -4779,27 +4832,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
       }
     }
-    const changed = [
-      ...(read?.tagged ?? []),
-      ...[...(read?.rows ?? [])].flatMap(([id, seen]) => {
-        const type = seen.frames.at(-1)?.item.type;
-        const choice = type === undefined ? undefined : specs.get(type)?.tags;
-        return type !== undefined &&
-          choice !== undefined &&
-          !seen.purged &&
-          (typeof choice.tags === "object" ||
-            read?.resync === true ||
-            joined.has(type))
-          ? [[id, type] as const]
-          : [];
-      }),
-    ];
-    for (const [id, type] of changed) {
-      if (due.has(id)) continue;
-      const spec = specs.get(type);
-      if (spec?.tags !== undefined && spec.off === undefined)
-        due.set(id, { spec, quiet: false });
-    }
+    for (const [id, spec] of loggedTags())
+      if (!due.has(id)) due.set(id, { spec, quiet: false });
     for (const id of waitingIds)
       if (!due.has(id) && store.get(id)?.tags?.due === true)
         due.set(id, { quiet: false });
@@ -4923,6 +4957,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
+    if (changeKind === "created") agreement = withoutFields(kind, agreement);
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
@@ -5097,15 +5132,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   const settledConnections = (
     agreement: Agreement,
     moved: Carried | undefined,
+    targets = moved?.agreed,
   ): Agreement => {
     if (moved === undefined) return agreement;
-    const next: Agreement = { ...agreement, connections: moved.agreed };
-    for (const [type, held] of Object.entries(agreement.apart ?? {})) {
-      const vendor = new Set(held);
+    let next: Agreement = { ...agreement, connections: { ...targets } };
+    for (const type of Object.keys(agreement.apart ?? {})) {
+      const vendor = new Set(vendorConnections(agreement, type));
       for (const { id } of moved.connections[type]?.added ?? []) vendor.add(id);
       for (const { id } of moved.connections[type]?.removed ?? [])
         vendor.delete(id);
-      next.apart = { ...next.apart, [type]: [...vendor].sort() };
+      next = withConnections(next, type, targets?.[type] ?? [], vendor);
     }
     if (moved.deferred) {
       next.waiting = {
@@ -5279,11 +5315,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (meanwhile === undefined || agreed === undefined) return;
       const { link } = agreed;
       const next: Agreement = {
-        ...settledConnections(meanwhile, record.moved),
+        ...settledConnections(meanwhile, record.moved, meanwhile.connections),
         vendor: agreed.vendor,
-        ...(meanwhile.connections !== undefined && {
-          connections: meanwhile.connections,
-        }),
         ...(agreed.paired !== undefined &&
           meanwhile.paired !== undefined && {
             paired: {
@@ -5861,15 +5894,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (settledKinds.size > 0) {
       // Kept before anything that may fail, so the next run does not settle
       // again what a person changes from now on. The tags are read again there.
-      await store.fetch(read.tagged.keys());
-      for (const [id, type] of read.tagged) {
-        const agreement = store.get(id);
-        if (agreement !== undefined && specs.get(type)?.tags !== undefined)
-          store.set(id, {
-            ...agreement,
-            tags: { epoch: "", ...agreement.tags, due: true },
-          });
-      }
+      await keepTagsDue();
       await store.flush(undefined, check);
       acknowledged = {
         ...acknowledged,
@@ -6144,6 +6169,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (error instanceof Unreachable) {
           unreached(id, error);
           continue;
+        }
+        if (
+          over === undefined &&
+          change.kind === "created" &&
+          agreement !== undefined &&
+          (error instanceof Refused || error instanceof Declined)
+        ) {
+          const { spec } = lane(change.item.type);
+          store.set(id, withoutFields(spec, store.get(id) ?? agreement));
         }
         if (error instanceof Refused && change.kind !== "purged")
           refuse(id, change, error);
@@ -6630,6 +6664,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     checkDurability();
     if (fenced) throw new Error("the hold was lost, so nothing more is kept");
     await store.flush();
+    if (failure !== undefined && recorded) {
+      await keepTagsDue();
+      await store.flush();
+    }
   } catch (error) {
     flushed = false;
     failure ??= error;

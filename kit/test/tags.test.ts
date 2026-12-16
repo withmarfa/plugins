@@ -271,6 +271,64 @@ it("loses and doubles no tag when a run stops between Marfa's write and the agre
   expect(new Set(held.entry.tags).size).toBe(held.entry.tags.length);
 });
 
+it.each([
+  ["as Marfa tags", undefined],
+  ["in a field", { field: "note" }],
+] as const)(
+  "sends once the tags changed in Marfa, kept %s, before a run that failed",
+  async (_where, kept) => {
+    harness.server.mapping = {
+      version: 1,
+      kinds: { entry: kept === undefined ? {} : { tags: kept } },
+      rewrites: [],
+    };
+    const held = bookmarks();
+    expect(await harness.twoWay(held)).toBe(0);
+    const row = harness.server.row("one");
+    if (kept === undefined) harness.server.setTags(row.id, ["a", "m"]);
+    else harness.server.edit(row.id, { note: ["a", "m"] });
+    held.fail = new Error("the vendor's read broke");
+    expect(await harness.twoWay(held)).not.toBe(0);
+    expect(await harness.twoWay(held)).not.toBe(0);
+    expect(tagChanges(held)).toEqual([]);
+
+    held.fail = undefined;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(tagChanges(held).map((change) => change.tags)).toEqual([
+      { added: ["m"], removed: ["b"] },
+    ]);
+  },
+);
+
+it("sends a favorite left by a run that stopped among the tags, and no row's twice", async () => {
+  const entries = ["one", "two"].map((id) => ({
+    source_id: id,
+    properties: { title: id, vendor_id: `v-${id}` },
+    favorite: false,
+  }));
+  const held = Object.assign(vendor(entries), { tagKind: { favorite: true } });
+  expect(await harness.twoWay(held)).toBe(0);
+  const [one, two] = entries.map(
+    (entry) => harness.server.row(entry.source_id).id,
+  );
+  harness.server.setTags(one ?? "", ["favorite"]);
+  harness.server.setTags(two ?? "", ["favorite"]);
+  held.pushFail = { id: two ?? "", error: new Error("the connector broke") };
+  // The vendor says nothing of either row from here on.
+  held.entries = [];
+  expect(await harness.twoWay(held)).not.toBe(0);
+  expect(tagChanges(held).map((change) => change.item.id)).toEqual([one, two]);
+
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held).map((change) => change.item.id)).toEqual([
+    one,
+    two,
+    two,
+  ]);
+});
+
 it("keeps a tag added in Marfa and sends nothing where the kind does not carry changes back", async () => {
   const held = bookmarks(["a"]);
   expect(await harness.once(held)).toBe(0);

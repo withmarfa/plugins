@@ -4,6 +4,8 @@ import {
   laterThan,
   mark,
   held,
+  vendorConnections,
+  withConnections,
   type AgreedTags,
   type Agreement,
 } from "./agreement.js";
@@ -63,7 +65,7 @@ export function settleRow(
     else marfa[field] = value;
   }
   const state = agreedState(item.state);
-  const next: Agreement = { ...agreement, marfa, state };
+  let next: Agreement = { ...agreement, marfa, state };
   for (const key of [
     "waiting",
     "refused",
@@ -102,8 +104,12 @@ export function settleRow(
     const was = agreement.connections?.[type] ?? [];
     if (mark([...was].sort()) === mark(now)) continue;
     differs = true;
-    next.apart = { [type]: was, ...next.apart };
-    next.connections = { ...next.connections, [type]: now };
+    next = withConnections(
+      next,
+      type,
+      now,
+      vendorConnections(agreement, type) ?? [],
+    );
   }
   if (kind.tags?.sends !== true) return { next, differs };
   const tags = apartTags(kind.tags, agreement.tags, {

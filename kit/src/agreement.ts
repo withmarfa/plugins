@@ -72,9 +72,10 @@ export interface Agreement {
   // tag does not have it created.
   copy?: true;
   connections?: Record<string, string[]>;
-  // What the vendor last named of a type whose connections in Marfa are agreed
-  // to differ from it.
-  apart?: Record<string, string[]>;
+  // Where the vendor's connections of a type are agreed to differ: each target
+  // it alone names, and the place in `connections` of each it does not name.
+  // Naming a target on both sides would pass the cap at half the connections.
+  apart?: Record<string, (string | number)[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
@@ -98,6 +99,40 @@ export interface Agreement {
   tags?: AgreedTags;
   // The `since` of the beginning of its kind the row was settled for.
   settled?: string;
+}
+
+export function vendorConnections(
+  agreement: Agreement,
+  type: string,
+): string[] | undefined {
+  const apart = agreement.apart?.[type] ?? [];
+  return agreement.connections?.[type]
+    ?.filter((_, at) => !apart.includes(at))
+    .concat(apart.filter((one) => typeof one === "string"));
+}
+
+export function withConnections(
+  agreement: Agreement,
+  type: string,
+  targets: Iterable<string>,
+  vendor: Iterable<string>,
+): Agreement {
+  const own = [...targets].sort();
+  const named = new Set(vendor);
+  const differ = [
+    ...own.flatMap((target, at) => (named.has(target) ? [] : [at])),
+    ...[...named].filter((target) => !own.includes(target)).sort(),
+  ];
+  const apart = { ...agreement.apart };
+  if (differ.length > 0) apart[type] = differ;
+  else Reflect.deleteProperty(apart, type);
+  const next: Agreement = {
+    ...agreement,
+    connections: { ...agreement.connections, [type]: own },
+    apart,
+  };
+  if (Object.keys(apart).length === 0) Reflect.deleteProperty(next, "apart");
+  return next;
 }
 
 export type TagPart = "tags" | "favorite";

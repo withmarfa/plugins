@@ -4,28 +4,29 @@ import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
-import { createGzip } from "node:zlib";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import {
-  canonicalFeedUrl,
   decodeFeed,
   feedKey,
-  feedList,
-  privateHosts,
   maxFeedAttributes,
+  maxFeedBytes,
   maxFeedElements,
   maxFeedEntries,
   maxFieldLength,
-  readFeed,
-  renderVersion,
   TooManyAttributes,
   TooManyElements,
   TooManyEntries,
-} from "../src/feeds.js";
+} from "@withmarfa/feeds";
 import { isPrivate } from "@withmarfa/connector/network";
-import { getFeed, maxFeedBytes, TooLarge } from "../src/fetch.js";
+import { gzipBomb } from "../../../shared/feeds/test/bomb.js";
+import {
+  feedList,
+  privateHosts,
+  readFeed,
+  renderVersion,
+} from "../src/feeds.js";
 
 function heavyFeed(bytes: number): string {
   const attributes = Array.from(
@@ -44,23 +45,6 @@ const fixtureBytes = (name: string): Buffer =>
   readFileSync(resolve(import.meta.dirname, "fixtures", name));
 const at = (url: string, name?: string) => ({ url, key: feedKey(url, name) });
 
-/** Zeros, gzipped: a few hundred KiB on the wire for every 256 MiB inside. */
-async function gzipBomb(bytes: number): Promise<Buffer> {
-  const gzip = createGzip({ level: 9 });
-  const chunks: Buffer[] = [];
-  gzip.on("data", (chunk: Buffer) => chunks.push(chunk));
-  const done = new Promise((ended) => gzip.on("end", ended));
-  const zeros = Buffer.alloc(16 * 1024 * 1024);
-  for (let written = 0; written < bytes; written += zeros.byteLength) {
-    if (!gzip.write(zeros)) {
-      await new Promise((drained) => gzip.once("drain", drained));
-    }
-  }
-  gzip.end();
-  await done;
-  return Buffer.concat(chunks);
-}
-
 function manyItems(count: number): string {
   const items = Array.from(
     { length: count },
@@ -71,33 +55,6 @@ function manyItems(count: number): string {
 }
 
 describe("a feed's identity", () => {
-  it("keeps a path's case and drops the scheme, www and a trailing slash", () => {
-    expect(canonicalFeedUrl("https://WWW.Example.COM/Feed/")).toBe(
-      "example.com/Feed",
-    );
-    expect(canonicalFeedUrl("http://example.com/Feed")).toBe(
-      "example.com/Feed",
-    );
-    expect(canonicalFeedUrl("https://example.com/feed")).not.toBe(
-      canonicalFeedUrl("https://example.com/Feed"),
-    );
-  });
-
-  it("keys a feed apart from its address's credentials and fragment, and keeps a port", () => {
-    expect(
-      canonicalFeedUrl("https://reader:pass@www.example.org:443/rss.xml#top"),
-    ).toBe("example.org/rss.xml");
-    expect(feedKey("https://reader:pass@example.org/rss.xml")).toBe(
-      feedKey("https://reader:rotated@example.org/rss.xml"),
-    );
-    expect(canonicalFeedUrl("https://example.org:8443/rss.xml")).toBe(
-      "example.org:8443/rss.xml",
-    );
-    expect(canonicalFeedUrl("https://example.org/rss.xml?page=2")).toBe(
-      "example.org/rss.xml?page=2",
-    );
-  });
-
   it("keys a feed by its name in the list, else its address, and never by an id it declares", () => {
     const named = feedKey("https://example.org/rss.xml?token=a", "news");
     expect(named).toMatch(/^[0-9a-f]{32}$/);
@@ -381,45 +338,6 @@ describe("reading a feed", () => {
         (entry) => entry.properties["entry_id"],
       ),
     ).toEqual(["https://example.org/a", "https://example.com/a"]);
-  });
-
-  it("reads the charset a feed's bytes are in", () => {
-    const latin = Buffer.from(
-      '<?xml version="1.0" encoding="ISO-8859-1"?><t>Résumé</t>',
-      "latin1",
-    );
-    expect(decodeFeed(latin, "application/xml")).toContain("Résumé");
-    expect(decodeFeed(latin, "text/xml; charset=ISO-8859-1")).toContain(
-      "Résumé",
-    );
-    expect(decodeFeed(latin, "text/xml; charset=no-such-charset")).toContain(
-      "Résumé",
-    );
-    const utf8 = Buffer.from("<?xml version='1.0'?><t>Résumé</t>", "utf8");
-    expect(decodeFeed(utf8, null)).toContain("Résumé");
-    const utf16 = Buffer.from("﻿<?xml version='1.0'?><t>Résumé</t>", "utf16le");
-    expect(decodeFeed(utf16, "application/xml; charset=utf-8")).toContain(
-      "Résumé",
-    );
-    const latinDeclaredUtf8 = Buffer.from(
-      '<?xml version="1.0" encoding="utf-8"?><t>Résumé</t>',
-      "latin1",
-    );
-    expect(
-      decodeFeed(latinDeclaredUtf8, "text/xml; charset=ISO-8859-1"),
-    ).toContain("Résumé");
-    const markedUtf8 = Buffer.concat([
-      Buffer.from([0xef, 0xbb, 0xbf]),
-      Buffer.from("<?xml version='1.0'?><t>Résumé</t>", "utf8"),
-    ]);
-    expect(decodeFeed(markedUtf8, "text/xml; charset=ISO-8859-1")).toContain(
-      "Résumé",
-    );
-    const unmarked16 = Buffer.from(
-      "<?xml version='1.0'?><t>Résumé</t>",
-      "utf16le",
-    );
-    expect(decodeFeed(unmarked16, null)).toContain("Résumé");
   });
 
   it("reads a UTF-8 feed whose declaration names UTF-16 out of habit", () => {
@@ -1713,61 +1631,7 @@ describe("feeds as they are found in the wild", () => {
   });
 });
 
-describe("fetching a feed", () => {
-  let server: Server;
-  let base: string;
-  let answer: (res: import("node:http").ServerResponse) => void;
-
-  beforeEach(async () => {
-    server = createServer((_, res) => {
-      answer(res);
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
-  });
-
-  afterEach(async () => {
-    server.closeAllConnections();
-    await new Promise((done) => server.close(done));
-  });
-
-  it("stops a compressed bomb at the cap, holding memory to a fraction of what it unpacks to", async () => {
-    const unpacked = 1024 * 1024 * 1024;
-    const bomb = await gzipBomb(unpacked);
-    expect(bomb.byteLength).toBeLessThan(maxFeedBytes);
-    answer = (res) => {
-      res
-        .writeHead(200, {
-          "Content-Type": "application/xml",
-          "Content-Encoding": "gzip",
-        })
-        .end(bomb);
-    };
-    const before = process.resourceUsage().maxRSS;
-    await expect(
-      getFeed(`${base}/bomb.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
-    ).rejects.toBeInstanceOf(TooLarge);
-    const grewKiB = process.resourceUsage().maxRSS - before;
-    expect(grewKiB * 1024).toBeLessThan(unpacked / 8);
-  });
-
-  it("stops a plain body past the cap, whether or not it declares its length", async () => {
-    const big = Buffer.alloc(maxFeedBytes + 1, 0x20);
-    for (const declared of [true, false]) {
-      answer = (res) => {
-        res.writeHead(200, {
-          "Content-Type": "application/xml",
-          ...(!declared && { "Transfer-Encoding": "chunked" }),
-          ...(declared && { "Content-Length": String(big.byteLength) }),
-        });
-        res.end(big);
-      };
-      await expect(
-        getFeed(`${base}/big.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
-      ).rejects.toBeInstanceOf(TooLarge);
-    }
-  });
-
+describe("limits on what a feed holds", () => {
   it("passes over quoted attribute values and counts declarations it does not know, so neither hides entries or elements from the count", () => {
     const rss = (items: string): string =>
       `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>${items}</channel></rss>`;

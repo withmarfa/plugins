@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
-import { Unreachable } from "../src/rows.js";
+import { Refused, Unreachable } from "../src/rows.js";
 import {
   Harness,
   linkedType,
@@ -434,13 +434,12 @@ describe("connections", () => {
       .map((target) => harness.server.byId(target).source_id ?? target)
       .sort();
 
-  // The vendor holds "two"; the person took it away and drew "three" before.
-  async function begun(): Promise<Vendor> {
+  async function connected(entries: Entry[]): Promise<Vendor> {
     harness.server.grants = {
       type_permissions: { [linkedType.id]: "write" },
       edge_permissions: { [blocks]: "write" },
     };
-    const held = vendor([blocking("one", "two"), ...rest]);
+    const held = vendor(entries);
     held.connections = [
       {
         id: blocks,
@@ -450,6 +449,12 @@ describe("connections", () => {
       },
     ];
     expect(await harness.twoWay(held)).toBe(0);
+    return held;
+  }
+
+  // The vendor holds "two"; the person took it away and drew "three" before.
+  async function begun(): Promise<Vendor> {
+    const held = await connected([blocking("one", "two"), ...rest]);
     harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
     harness.server.drawEdge(id("one"), id("three"), blocks);
     held.carriesFrom = "second";
@@ -503,6 +508,45 @@ describe("connections", () => {
     }
     expect(held.changes).toEqual([]);
   });
+
+  it.each([
+    ["the vendor names", (names: string[]) => names],
+    ["a person drew", () => []],
+  ] as const)(
+    "has room for the many connections %s",
+    async (_whose, vendors) => {
+      const names = Array.from(
+        { length: 300 },
+        (_, at) => `n${String(at).padStart(3, "0")}`,
+      );
+      const many = names.map((name) => blocking(name));
+      const held = await connected([
+        blocking("one", ...vendors(names)),
+        ...many,
+      ]);
+      const drawn = new Set(blocked());
+      for (const name of names)
+        if (!drawn.has(name))
+          harness.server.drawEdge(id("one"), id(name), blocks);
+      const undraw = (name: string): void => {
+        const edge = harness.server.edges.find((one) => one.to_id === id(name));
+        harness.server.removeEdge(edge?.id ?? "");
+      };
+      undraw("n000");
+      held.carriesFrom = "second";
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(blocked()).toEqual(names.slice(1));
+
+      undraw("n001");
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes.map((change) => change.connections)).toMatchObject([
+        { [blocks]: { added: [], removed: [{ id: id("n001") }] } },
+      ]);
+      expect(blocked()).toEqual(names.slice(2));
+    },
+  );
 
   it("takes a change the vendor says once while one in Marfa waits", async () => {
     const held = await begun();
@@ -681,19 +725,101 @@ describe("a row with a write under way", () => {
     expect(harness.kept()["outbound"]).toBeUndefined();
   });
 
-  it("holds a create whose row went to the bin before, until it is restored", async () => {
+  it("sends the trash in place of a create whose row went to the bin before", async () => {
     const { held, made } = await createUnderWay((id) =>
       harness.server.trash(id),
     );
-    expect(held.changes).toEqual([]);
-    expect(harness.problems()[`outbound-pending:${made}`]).toContain(
-      "put in the bin before",
-    );
-    harness.server.restore(made);
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(held.changes).toHaveLength(1);
+    expect(held.changes[0]).toMatchObject({
+      kind: "trashed",
+      item: { id: made },
+      attempted: expect.any(String) as unknown,
+    });
     expect(harness.kept()["outbound"]).toBeUndefined();
+
+    held.entries.push(entry("three"));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(shown("three")).toBeDefined();
+    expect(held.changes).toHaveLength(1);
+  });
+
+  describe("names every field of a row the vendor never took", () => {
+    // Created by hand, tried once with the vendor's answer, then settled.
+    async function tried(
+      answer: (held: Vendor, made: string) => void,
+      act: (made: string) => void = () => undefined,
+    ): Promise<{ held: Vendor; made: string }> {
+      const held = things();
+      held.journaled = true;
+      expect(await harness.twoWay(held)).toBe(0);
+      const made = handMade("By hand").id;
+      answer(held, made);
+      expect(await harness.twoWay(held)).toBe(0);
+      held.carries = [];
+      expect(await harness.twoWay(held)).toBe(0);
+      act(made);
+      held.carries = undefined;
+      held.changes = [];
+      return { held, made };
+    }
+    const refusing = (held: Vendor, made: string): void => {
+      held.refused = new Map([[made, "not today"]]);
+    };
+    const unanswering = (held: Vendor, made: string): void => {
+      held.unreachable = new Set([made]);
+    };
+
+    it.each([
+      ["refused", refusing],
+      ["not answered", unanswering],
+    ] as const)(
+      "when its create was %s and its row comes back from the bin",
+      async (_how, answer) => {
+        const { held, made } = await tried(answer, (id) =>
+          harness.server.trash(id),
+        );
+        held.refused = undefined;
+        held.unreachable = undefined;
+        expect(await harness.twoWay(held)).toBe(0);
+        held.changes = [];
+        harness.server.restore(made);
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(asked(held.changes)).toEqual(["created title favorite:false"]);
+      },
+    );
+
+    it.each([
+      ["refused", refusing, "created note title favorite:false"],
+      [
+        "declined",
+        (held: Vendor, made: string) => {
+          held.declined = new Set([made]);
+        },
+        "created note title favorite:false",
+      ],
+      [
+        "linked and then refused",
+        (held: Vendor, made: string) => {
+          held.failAfterLink = { id: made, error: new Refused("not today") };
+        },
+        "updated note title",
+      ],
+    ] as const)(
+      "when its create is %s once its kind has begun",
+      async (_how, answer, sent) => {
+        const { held, made } = await tried(unanswering);
+        expect(await harness.twoWay(held)).toBe(0);
+        held.unreachable = undefined;
+        answer(held, made);
+        expect(await harness.twoWay(held)).toBe(0);
+        held.refused = undefined;
+        held.declined = undefined;
+        held.changes = [];
+        harness.server.edit(made, { note: "After" });
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(asked(held.changes)).toEqual([sent]);
+      },
+    );
   });
 });
 

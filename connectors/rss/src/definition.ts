@@ -2,30 +2,30 @@ import { defineConnector, type TypeDefinition } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
-  entryFields,
-  feedList,
-  feedName,
+  failureOf,
   fetchFeed,
   maxFeedAttributes,
+  maxFeedBytes,
   maxFeedElements,
   maxFeedEntries,
   maxFieldLength,
+  maxRedirects,
   maxResultChars,
-  privateHosts,
-  renderVersion,
+  TooLarge,
   TooManyAttributes,
   TooManyElements,
   TooManyEntries,
-  type Feed,
-  type Validators,
-} from "./feeds.js";
-import {
-  failureOf,
-  maxFeedBytes,
-  maxRedirects,
-  TooLarge,
   TooManyRedirects,
-} from "./fetch.js";
+  type Validators,
+} from "@withmarfa/feeds";
+import {
+  entryFields,
+  feedList,
+  feedName,
+  privateHosts,
+  renderVersion,
+  type Feed,
+} from "./feeds.js";
 import { readDocument, TooBig } from "./parse.js";
 import {
   attachedTo,

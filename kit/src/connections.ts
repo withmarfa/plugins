@@ -1,4 +1,8 @@
-import type { Agreement } from "./agreement.js";
+import {
+  vendorConnections,
+  withConnections,
+  type Agreement,
+} from "./agreement.js";
 import type {
   Connected,
   ConnectionDefinition,
@@ -30,6 +34,13 @@ function targetOf(key: string): Target {
   const at = key.indexOf(" ");
   return { type: key.slice(0, at), id: key.slice(at + 1) };
 }
+
+const sharedWithPeople: ReadonlySet<string> = new Set([
+  "references",
+  "excerpt-of",
+  "about",
+  "derived-from",
+]);
 
 const inboundReads = 8;
 
@@ -408,8 +419,7 @@ export class Connections {
       );
       return undefined;
     }
-    const apart = agreement.apart?.[type];
-    const agreedList = apart ?? agreement.connections?.[type];
+    const agreedList = vendorConnections(agreement, type);
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
@@ -442,7 +452,8 @@ export class Connections {
       [...agreed].some((target) => wanted.has(target) && !current.has(target));
     // Where the two sides were settled apart, each keeps its own but for what
     // the vendor changed since.
-    const settledApart = apart !== undefined && !this.mirrored(spec, type);
+    const settledApart =
+      agreement.apart?.[type] !== undefined && !this.mirrored(spec, type);
     return {
       item,
       ...(entry !== undefined && { entry }),
@@ -473,18 +484,15 @@ export class Connections {
     known: ReadonlySet<string>,
     placing = false,
   ): Promise<Map<string, string>> {
-    // References, excerpts and notes about a row are shared with links people
-    // make themselves, even between the connector's own types. Only its agreed
-    // or requested targets belong to this connector's reconciliation, and, for a
-    // create the connection places, the edges it is made under.
+    // References, excerpts, notes about a row and what a row was derived from
+    // are shared with links people make themselves, even between the
+    // connector's own types. Only its agreed or requested targets belong to
+    // this connector's reconciliation, and, for a create the connection
+    // places, the edges it is made under.
     const ofType = edges.filter(
       (edge) =>
         edge.edge_type === kind.id &&
-        (placing ||
-          (kind.id !== "references" &&
-            kind.id !== "excerpt-of" &&
-            kind.id !== "about") ||
-          known.has(edge.to_id)),
+        (placing || !sharedWithPeople.has(kind.id) || known.has(edge.to_id)),
     );
     const unknown = ofType
       .map((edge) => edge.to_id)
@@ -924,12 +932,8 @@ export class Connections {
     type: string,
     targets: ReadonlySet<string>,
     unresolved: readonly string[],
-    vendor?: ReadonlySet<string>,
+    vendor = targets,
   ): Agreement {
-    const connections = {
-      ...agreement.connections,
-      [type]: [...targets].sort(),
-    };
     const pending = { ...agreement.pending };
     if (unresolved.length > 0) pending[type] = [...unresolved].sort();
     else Reflect.deleteProperty(pending, type);
@@ -937,14 +941,9 @@ export class Connections {
     if (Object.keys(pending).length > 0) {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
-    const apart = { ...agreement.apart };
-    if (vendor === undefined) Reflect.deleteProperty(apart, type);
-    else apart[type] = [...vendor].sort();
-    const next: Agreement = { ...agreement, connections };
-    Reflect.deleteProperty(next, "apart");
+    const next = withConnections(agreement, type, targets, vendor);
     Reflect.deleteProperty(next, "pending");
     Reflect.deleteProperty(next, "waiting");
-    if (Object.keys(apart).length > 0) next.apart = apart;
     if (Object.keys(pending).length > 0) next.pending = pending;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     return next;
