@@ -10,6 +10,7 @@ export interface ReaderFixtureDocument {
   location?: string;
   tags?: Record<string, { name: string }>;
   html_content?: string;
+  created_at?: string;
   updated_at?: string;
   url?: string;
   source_url?: string;
@@ -31,6 +32,7 @@ export interface ReaderFixtureHighlight {
   location?: number;
   location_type?: string;
   highlighted_at?: string;
+  created_at?: string;
   tags?: FixtureTag[];
   is_favorite?: boolean;
   is_deleted?: boolean;
@@ -143,7 +145,15 @@ export async function readwiseVendor({
       };
       const current = held.find((one) => one.is_deleted !== true);
       if (current !== undefined) Object.assign(current, values);
-      else source.highlights.push({ id: mint(), external_id: id, ...values });
+      else
+        source.highlights.push({
+          id: mint(),
+          external_id: id,
+          ...values,
+          ...(document.created_at !== undefined && {
+            created_at: document.created_at,
+          }),
+        });
     }
   };
   const highlightsApi = (
@@ -201,7 +211,14 @@ export async function readwiseVendor({
       );
       if (same !== undefined && note !== null) same.note = note;
       const made: ReaderFixtureHighlight | undefined =
-        same === undefined ? { id: mint(), text, note: note ?? "" } : undefined;
+        same === undefined
+          ? {
+              id: mint(),
+              text,
+              note: note ?? "",
+              created_at: new Date().toISOString(),
+            }
+          : undefined;
       if (made !== undefined) {
         for (const name of ["location", "location_type", "highlighted_at"])
           if (given[name] !== undefined)
@@ -383,6 +400,7 @@ export async function readwiseVendor({
         category: "highlight",
         parent_id: parent.id,
         content,
+        created_at: new Date().toISOString(),
         ...(typeof body["notes"] === "string" && { notes: body["notes"] }),
         ...tagRecord(body["tags"]),
       };
@@ -457,10 +475,13 @@ export async function readwiseVendor({
       }
       if (request.method === "GET" && url.pathname === "/v3/list/") {
         const id = url.searchParams.get("id");
+        const category = url.searchParams.get("category");
         const results = [...documents.values()]
           .filter(
             (document) =>
-              changed(document) && (id === null || document.id === id),
+              changed(document) &&
+              (id === null || document.id === id) &&
+              (category === null || document.category === category),
           )
           .map((document) => {
             const value = { ...document };

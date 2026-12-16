@@ -103,6 +103,43 @@ describe("a highlight made in Marfa", () => {
 });
 
 it.each([
+  ["a source of Marfa's own", false, false],
+  ["a document, Reader off", true, false],
+  ["a document, Reader on", true, true],
+])(
+  "never brings back a highlight binned after its create in %s lost its answer",
+  async (_, onDocument, reader) => {
+    const run = await fixture({ readwise_reader: reader });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const before = run.rows("readwise.highlight").length;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one" },
+      "readwise.highlight",
+    );
+    const source = onDocument
+      ? run.marfa.row("primary:source:1").id
+      : run.marfa.insert(undefined, { title: "Letters" }, "readwise.source").id;
+    run.marfa.drawEdge(id, source, excerpt);
+    run.vendor.fail("lost", /^POST/);
+    await run.once();
+    expect(posted(run)).toBe(1);
+    run.marfa.trash(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+    expect(run.marfa.byId(id).state).toBe("trashed");
+    expect(
+      run.vendor.sources
+        .flatMap(({ highlights }) => highlights)
+        .filter((one) => one.text === "a new one" && one.is_deleted !== true),
+    ).toEqual([]);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it.each([
   ["on", true, true],
   ["off", false, true],
   ["off and the edit never read over", false, false],

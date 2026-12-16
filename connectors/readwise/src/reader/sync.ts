@@ -237,6 +237,7 @@ export async function sync(
     now?: () => number;
     maxPages?: number;
     pictures?: Pick<Parameters<typeof drainPictures>[3], "fetch" | "budget">;
+    deleted?: readonly string[];
   } = {},
 ): Promise<void> {
   const config = parseConfig(context.env);
@@ -697,6 +698,9 @@ export async function sync(
       return;
     }
     await reconcile();
+    saved.pending = saved.pending.filter(
+      (id) => options.deleted?.includes(id) !== true,
+    );
     for (const pending of [...saved.pending]) {
       let document: ReaderDocument | undefined;
       try {

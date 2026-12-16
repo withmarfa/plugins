@@ -5,6 +5,7 @@ import {
   type Change,
   type Item,
 } from "@withmarfa/connector";
+import type { Fault } from "../../../scripts/proof/readwise-vendor.js";
 import {
   carrying,
   changeOf,
@@ -691,14 +692,95 @@ describe("the bin", () => {
     },
   );
 
-  it("over a create with no answer deletes nothing, since what Readwise has may be the person's", async () => {
-    run.vendor.uncertain();
-    const change = made(book);
-    await expect(run.change(change)).rejects.toBeInstanceOf(Unreachable);
-    await run.change(bin(change.item));
-    expect(added()).toHaveLength(1);
-    expect(run.sent()).toHaveLength(1);
-    expect(run.intents.size).toBe(0);
+  describe("over a create with no answer", () => {
+    const lose = async (source: Item, how: Fault = "lost") => {
+      run.vendor.fail(how, /^POST/);
+      const change = made(source);
+      await expect(run.change(change)).rejects.toBeInstanceOf(Unreachable);
+      return change.item;
+    };
+    const left = () => [
+      ...added().filter((one) => one.is_deleted !== true),
+      ...[...run.vendor.documents.values()].filter(
+        ({ content }) => content === "a new passage",
+      ),
+    ];
+
+    it.each([
+      ["trashed", book],
+      ["purged", book],
+      ["trashed", article],
+      ["purged", article],
+    ] as const)("%s deletes what it made", async (kind, source) => {
+      const item = await lose(source);
+      expect(left()).toHaveLength(1);
+      await run.change(bin(item, kind));
+      expect(left()).toEqual([]);
+      expect(run.intents.size).toBe(0);
+    });
+
+    it.each([book, article])(
+      "that made nothing deletes nothing",
+      async (at) => {
+        const item = await lose(at, "down");
+        await run.change(bin(item));
+        expect(run.sent().filter((one) => one.startsWith("DELETE"))).toEqual(
+          [],
+        );
+        expect(run.intents.size).toBe(0);
+      },
+    );
+
+    it.each([book, article])(
+      "leaves what another row has taken since",
+      async (source) => {
+        const item = await lose(source);
+        await run.change(made(source, {}, {}, "second"));
+        await run.change(bin(item));
+        expect(left()).toHaveLength(1);
+        expect(run.intents.size).toBe(0);
+      },
+    );
+
+    it("leaves the person's own older highlight of the passage in Reader", async () => {
+      run.vendor.documents.set("theirs", {
+        id: "theirs",
+        category: "highlight",
+        parent_id: "doc-1",
+        content: "a new passage",
+        created_at: "2026-01-01T00:00:00Z",
+      });
+      await run.change(bin(await lose(article)));
+      expect(left()).toHaveLength(1);
+      expect(run.intents.size).toBe(0);
+    });
+
+    it("waits where the highlight in Reader may be the person's", async () => {
+      const item = await lose(article);
+      const [held] = left();
+      Object.assign(held ?? {}, {
+        created_at: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await expect(run.change(bin(item))).rejects.toThrow("may be yours");
+      expect(left()).toHaveLength(1);
+      expect(run.intents.size).toBe(1);
+
+      run.vendor.documents.delete(String(held?.id));
+      await run.change(bin(item));
+      expect(run.intents.size).toBe(0);
+    });
+
+    it.each([
+      [book, /GET .v2.export/],
+      [article, /GET .v3.list/],
+    ])("waits where what it made cannot be read", async (source, on) => {
+      const item = await lose(source);
+      run.vendor.fail("down", on);
+      await expect(run.change(bin(item))).rejects.toBeInstanceOf(Unreachable);
+      expect(run.intents.size).toBe(1);
+      await run.change(bin(item));
+      expect(left()).toEqual([]);
+    });
   });
 
   it("offers its deletes to be held, each once and against the whole library", async () => {

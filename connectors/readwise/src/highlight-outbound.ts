@@ -306,6 +306,7 @@ type Try =
   | { api: "Readwise"; body: NewHighlight };
 interface Create {
   op: "create";
+  since: string;
   tries: Try[];
 }
 // Saved only once the row is linked, so a trash that finds it deletes what this row made or took and nothing else.
@@ -320,6 +321,9 @@ function stepOf(request: JsonValue): Step | undefined {
     ? (saved as Step)
     : undefined;
 }
+
+const passageOf = ({ api, body }: Try): string =>
+  plainPassage(api === "Reader" ? body.content : body.text);
 
 /** What a saved create says of its highlight: the passage sent while nothing is known of the answer, then the link it was given. */
 export function sentHighlight(
@@ -336,12 +340,7 @@ export function sentHighlight(
           : identity(account, "highlight", step.id),
     };
   const [sent] = step.tries;
-  if (sent === undefined) return undefined;
-  return {
-    passage: plainPassage(
-      sent.api === "Reader" ? sent.body.content : sent.body.text,
-    ),
-  };
+  return sent && { passage: passageOf(sent) };
 }
 
 const locationTypes = [
@@ -421,25 +420,36 @@ const alreadyHeld = () =>
     "Readwise already has a highlight of this text in this source, and a source keeps one of each, so this one stays in Marfa",
   );
 
+async function everyPage<Asked, Result>(
+  from: {
+    page(
+      query: Asked,
+    ): Promise<{ results: Result[]; nextPageCursor: string | null }>;
+  },
+  query: Asked,
+): Promise<Result[]> {
+  const seen = new Set<string>();
+  const results: Result[] = [];
+  for (let next = query; ;) {
+    const got = await from.page(next);
+    results.push(...got.results);
+    const cursor = got.nextPageCursor;
+    if (cursor === null) return results;
+    if (seen.has(cursor)) throw new ReadFailed("Readwise repeated a cursor");
+    seen.add(cursor);
+    next = { ...query, cursor };
+  }
+}
+
 async function findHighlight(
   { highlights }: Vendor,
   query: Query,
   matches: (highlight: Highlight) => boolean,
 ): Promise<Highlight | undefined> {
-  const seen = new Set<string>();
-  for (let next = query; ;) {
-    const page = await highlights.page(next);
-    for (const source of page.results)
-      for (const highlight of source.highlights)
-        if (highlight.is_deleted !== true && matches(highlight))
-          return highlight;
-    const cursor = page.nextPageCursor;
-    if (cursor === null) return undefined;
-    if (seen.has(cursor))
-      throw new ReadFailed("Readwise repeated an export cursor");
-    seen.add(cursor);
-    next = { ...query, cursor };
-  }
+  const sources = await everyPage(highlights, query);
+  return sources
+    .flatMap((source) => source.highlights)
+    .find((one) => one.is_deleted !== true && matches(one));
 }
 
 /** Takes what the create made, or what already stood there, unless it is another row's or holds another note. */
@@ -664,6 +674,7 @@ export async function createHighlight(
   const saved = found && stepOf(found.request);
   let step: Step = saved ?? {
     op: "create",
+    since: new Date().toISOString(),
     tries: triesFor(change, passagesIn(context).get(id)),
   };
   let held =
@@ -681,9 +692,10 @@ export async function createHighlight(
       next = await send(attempt, change, context, vendor);
     } catch (error) {
       if (!(error instanceof WriteRefused) || rest.length === 0) throw error;
-      next = { op: "create", tries: rest };
+      next = { ...step, tries: rest };
     }
     held = await journal(held, next);
+    if (next.op === "fill") remember(takenKey, String(next.id), context);
     step = next;
   }
   const answer =
@@ -727,7 +739,7 @@ function passagesIn(context: OutboundContext): Map<string, string> {
   );
 }
 
-/** Keeps the passage of a highlight about to go from Reader where the row's own words are others, since only it marks the document again. */
+// Reader marks a document only by a passage it holds, which a row edited in Marfa may not have.
 async function keepPassage(
   { item }: Change,
   { reader, highlights }: Identities,
@@ -755,25 +767,80 @@ function dropPassage(id: string, context: OutboundContext): void {
 }
 
 const deletedKey = "deleted";
-const deletedLimit = 1_000;
-function deletedIds(context: OutboundContext): string[] {
-  const saved: unknown = context.state.get(deletedKey);
-  return Array.isArray(saved)
-    ? saved.filter((one): one is string => typeof one === "string")
-    : [];
+const takenKey = "taken";
+const rememberedLimit = 1_000;
+function remembered(
+  key: string,
+  { state }: Pick<OutboundContext, "state">,
+): string[] {
+  return (state.get(key) ?? []) as string[];
+}
+export const deletedIds = (context: Pick<OutboundContext, "state">): string[] =>
+  remembered(deletedKey, context);
+function remember(key: string, id: string, context: OutboundContext): void {
+  context.state.set(
+    key,
+    [...remembered(key, context), id].slice(-rememberedLimit),
+  );
+}
+
+function pendingStep(
+  change: Change,
+  context: OutboundContext,
+): Step | undefined {
+  const pending = context.outbound.get(change.item.id);
+  return pending?.acknowledged === false ? stepOf(pending.request) : undefined;
 }
 
 function doomed(change: Change, context: OutboundContext): Identities {
-  const pending = context.outbound.get(change.item.id);
-  const step =
-    pending === undefined || pending.acknowledged
-      ? undefined
-      : stepOf(pending.request);
+  const step = pendingStep(change, context);
   if (step?.op !== "fill") return identitiesOf(change);
   return step.api === "Reader"
     ? { reader: step.id, highlights: undefined }
     : { reader: undefined, highlights: step.id };
 }
+
+// Only the first try can have made anything, since the API refused any before it.
+async function unanswered(
+  { tries: [sent], since }: Create,
+  context: OutboundContext,
+  { highlights, reader }: Vendor,
+): Promise<Identities> {
+  const none = { reader: undefined, highlights: undefined };
+  if (sent === undefined) return none;
+  const start = Date.parse(since);
+  const passage = passageOf(sent);
+  const known = [...deletedIds(context), ...remembered(takenKey, context)];
+  const query = { updatedAfter: new Date(start - overlapMs).toISOString() };
+  const inReader = sent.api === "Reader";
+  const standing = inReader
+    ? (await everyPage(reader, { ...query, category: "highlight" }))
+        .filter(({ parent_id }) => parent_id === sent.body.parent_id)
+        .map((one) => ({ ...one, text: one.content }))
+    : (await everyPage(highlights, query))
+        .filter(({ source }) => source === ownSourceType)
+        .flatMap((source) => source.highlights)
+        .filter((one) => one.is_deleted !== true);
+  const madeAt = (one: { created_at?: string | null }) =>
+    Date.parse(one.created_at ?? "");
+  const found = standing.filter(
+    (one) =>
+      plainPassage(one.text ?? "") === passage &&
+      !known.includes(String(one.id)) &&
+      !(madeAt(one) < start - overlapMs),
+  );
+  const [one] = found;
+  if (one === undefined) return none;
+  // Only Marfa writes to its own sources, but the person can mark the same passage in Reader.
+  if (found.length > 1 || (inReader && !(madeAt(one) >= start)))
+    throw new Unreachable(
+      `${sent.api} has a highlight of this text that this one may have made or that may be yours, so it is not deleted. Delete it there, or restore this one to keep it`,
+    );
+  return inReader
+    ? { ...none, reader: String(one.id) }
+    : { ...none, highlights: Number(one.id) };
+}
+
 const doomedId = ({ reader, highlights }: Identities) =>
   reader ?? (highlights === undefined ? undefined : String(highlights));
 
@@ -783,17 +850,20 @@ export async function deleteHighlight(
   context: OutboundContext,
   vendor: Vendor,
 ): Promise<void> {
-  const { reader, highlights } = doomed(change, context);
+  const step = pendingStep(change, context);
+  const { reader, highlights } =
+    step?.op === "create"
+      ? await unanswered(step, context, vendor)
+      : doomed(change, context);
   const id = doomedId({ reader, highlights });
   const pending = context.outbound.get(change.item.id);
-  const deleted = deletedIds(context);
-  if (id !== undefined && !deleted.includes(id)) {
+  if (id !== undefined && !deletedIds(context).includes(id)) {
     if (change.kind === "trashed")
       await keepPassage(change, { reader, highlights }, context, vendor);
     if (reader !== undefined) await vendor.reader.delete(reader);
     else if (highlights !== undefined)
       await vendor.highlights.remove(highlights);
-    context.state.set(deletedKey, [...deleted, id].slice(-deletedLimit));
+    remember(deletedKey, id, context);
   }
   if (change.kind === "purged") dropPassage(change.item.id, context);
   if (pending?.acknowledged === false)
