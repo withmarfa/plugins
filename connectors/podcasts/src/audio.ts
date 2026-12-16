@@ -42,7 +42,7 @@ export const audioFields = [
 // Said of the shows visited: when the sweep was not whole, the count is a floor.
 export const waitingText = (waiting: number, partial: boolean): string =>
   partial
-    ? `at least ${String(waiting)} episodes in the library wait for their audio, with more shows still to visit; up to ${String(maxAudioFilesPerRun)} are saved a run`
+    ? `at least ${String(waiting)} ${waiting === 1 ? "episode in the library waits" : "episodes in the library wait"} for their audio, with more shows still to visit; up to ${String(maxAudioFilesPerRun)} are saved a run`
     : waiting === 1
       ? `an episode in the library waits for its audio; up to ${String(maxAudioFilesPerRun)} are saved a run`
       : `${String(waiting)} episodes in the library wait for their audio; up to ${String(maxAudioFilesPerRun)} are saved a run`;
