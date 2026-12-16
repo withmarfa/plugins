@@ -52,7 +52,7 @@ export const GROUPS = [
   {
     name: "readwise-with-reader",
     instance: "own",
-    statements: 14,
+    statements: 15,
     seconds: 120,
   },
   { name: "sandbox", instance: "own", statements: 4 },

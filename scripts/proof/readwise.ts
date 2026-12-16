@@ -61,8 +61,8 @@ export async function proveReadwise(
       readwise_access_token: "readwise-proof-token",
       readwise_api_url: base,
     });
-    const once = async (): Promise<void> => {
-      const result = await runner.once();
+    const once = async (more: Record<string, unknown> = {}): Promise<void> => {
+      const result = await runner.run(["--once"], more);
       if (result.code !== 0)
         throw new Error(`Readwise run failed: ${result.output}`);
     };
@@ -213,7 +213,8 @@ export async function proveReadwise(
           tags: ["reading", "quoted"],
           is_favorite: true,
         });
-        await once();
+        // Otherwise the tags cleared above are a person's to take off at Readwise.
+        await once({ readwise_reader_inbound_only: true });
         const after = await row("proof:highlight:42");
         const tags = (await tagsOf(marfa, after.id)).join();
         if (tags !== "favorite,quoted,reading")
@@ -228,6 +229,7 @@ export async function proveReadwise(
     await check(
       "readwise: invalid credentials fail without changing imported content",
       async () => {
+        await once();
         const before = await all();
         const failed = await runner.run(["--once"], {
           readwise_access_token: "readwise-wrong-token",

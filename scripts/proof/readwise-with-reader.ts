@@ -203,8 +203,10 @@ export async function proveReadwiseWithReader(
           ),
           false,
         );
-        assert.equal(vendor.writes.length, 0, JSON.stringify(vendor.writes));
-        return "same row IDs, preserved archived/trash states, no resurrection or vendor writes";
+        assert.deepEqual(vendor.writes, [
+          { method: "DELETE", path: "/v3/delete/hi-4/", body: {} },
+        ]);
+        return "same row IDs, preserved archived/trash states, no resurrection; only the highlight binned in Marfa deleted in Reader";
       },
     );
     await verify(
@@ -627,7 +629,8 @@ export async function proveReadwiseWithReader(
         await once(runner);
         assert.ok(vendor.documents.has("created"));
         assert.equal(
-          vendor.writes.filter((write) => write.method === "DELETE").length,
+          vendor.writes.filter((write) => write.path === "/v3/delete/created/")
+            .length,
           0,
         );
         assert.deepEqual(await imported(), []);
@@ -665,11 +668,96 @@ export async function proveReadwiseWithReader(
         await once(runner);
         assert.ok(vendor.documents.has("created"));
         assert.equal(
-          vendor.writes.filter((write) => write.method === "DELETE").length,
+          vendor.writes.filter((write) => write.path === "/v3/delete/created/")
+            .length,
           0,
         );
         assert.deepEqual(await imported(), []);
         return "purge propagation on, no Reader delete, the document stays out of the import";
+      },
+    );
+    await verify(
+      "reader fixture: a highlight made in Marfa goes to Readwise and stays under its source, and one restored from the bin is made again as the same row",
+      async () => {
+        vendor.sources.length = 0;
+        vendor.documents.clear();
+        vendor.sources.push({
+          user_book_id: 70,
+          source: "kindle",
+          title: "Book",
+          author: "A. Writer",
+          highlights: [{ id: 71, text: "Kindle passage", note: "Kept" }],
+        });
+        const runner = new ConnectorUnderProof(
+          "readwise",
+          url,
+          (await key()).key,
+          options("both", false),
+        );
+        await once(runner);
+        const book = await row("both:source:70");
+        const kindle = await row("both:highlight:71");
+        const made = await admin.POST("/items", {
+          body: {
+            type: "readwise.highlight",
+            properties: {
+              account: "both",
+              text: "Made in Marfa",
+              note: "Mine",
+            },
+          },
+        });
+        assert.ok(made.data, JSON.stringify(made.error));
+        const edge = await admin.POST("/edges", {
+          body: {
+            from_id: made.data.item.id,
+            to_id: book.id,
+            edge_type: "excerpt-of",
+          },
+        });
+        assert.ok(edge.response.ok, JSON.stringify(edge.error));
+        await once(runner);
+        await transition(kindle, "trashed");
+        await once(runner);
+        assert.equal(vendor.sources[0]?.highlights[0]?.is_deleted, true);
+        await transition(await row("both:highlight:71"), "active");
+        await once(runner);
+        await once(runner);
+        const own = vendor.sources.filter(({ source }) => source === "marfa");
+        assert.deepEqual(
+          own.map((source) =>
+            source.highlights.map(({ text, note }) => [text, note]),
+          ),
+          [
+            [
+              ["Made in Marfa", "Mine"],
+              ["Kindle passage", "Kept"],
+            ],
+          ],
+        );
+        const again = await row("both:highlight:71");
+        assert.equal(again.id, kindle.id);
+        assert.equal(
+          again.properties["readwise_id"],
+          String(own[0]?.highlights[1]?.id),
+        );
+        for (const { id } of [made.data.item, kindle]) {
+          const edges = await admin.GET("/items/{id}/edges", {
+            params: { path: { id } },
+          });
+          assert.deepEqual(
+            edges.data?.data
+              .filter((one) => one.edge_type === "excerpt-of")
+              .map((one) => one.to_id),
+            [book.id],
+          );
+        }
+        const rows = [...(await all()).values()].filter(
+          (item) => item.properties["account"] === "both",
+        );
+        // The book and the Kindle highlight: Readwise's copy of the one made in Marfa is no row of its own.
+        assert.equal(rows.length, 2);
+        return "one copy at Readwise of each, the same two rows under their own source, no second source in Marfa";
       },
     );
     await verify(
