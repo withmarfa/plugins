@@ -780,6 +780,24 @@ describe("what Readwise deletes", () => {
     });
   });
 
+  it("archives nothing until it has read every copy", async () => {
+    const run = await few({ each: 60, pageSize: 1 });
+    const { held } = run;
+    const [one] = run.source().highlights;
+    if (one === undefined) throw new Error("no highlight");
+    run.source().highlights.push({ ...one, id: 5_001 });
+    one.is_deleted = true;
+    run.nextDay();
+    await run.once();
+    expect(run.progress()?.["walk"]).toBeDefined();
+    expect(held(1_000)).toMatchObject({ state: "active" });
+    await run.walk();
+    expect(held(1_000)).toMatchObject({
+      state: "active",
+      properties: { canonical_key: "primary:highlight:5001" },
+    });
+  });
+
   it("holds a mass deletion until it is confirmed", async () => {
     const run = await few({ each: 30 });
     run.vendor.deleteSent(true);
@@ -793,36 +811,38 @@ describe("what Readwise deletes", () => {
   });
 });
 
-it("sends nothing from before the update, and keeps it through a return", async () => {
-  const run = await few({ each: 8 });
-  const { marfa, vendor, id } = run;
-  const state = marfa.connectorState;
-  if (state === undefined) throw new Error("no state");
-  // As the version that only read left it.
-  state["carried"] = {
-    [highlightType]: { on: false },
-    "readwise.source": { on: false },
-  };
-  Reflect.deleteProperty(run.progress() ?? {}, "finished");
-  marfa.edit(id(1_000), { text: "Cleaned", note: "Mine" });
-  marfa.setTags(id(1_001), ["kept"]);
-  marfa.transition(id(1_002), "archived");
-  marfa.trash(id(1_003));
-  marfa.trash(id(1_004));
-  marfa.edit(marfa.row("primary:source:100").id, { title: "My title" });
-  const before = seen(run);
-  await run.walk();
-  expect(vendor.writes).toEqual([]);
-  expect(seen(run)).toEqual(before);
-  marfa.purgeById(id(1_004));
-  await run.walk();
-  const live = await run.returns();
-  expect(vendor.writes).toEqual([]);
-  expect(seen(run)).toEqual(before.filter((row) => row.id !== id(1_004)));
-  marfa.edit(id(1_000), { text: "Cleaned again" });
-  await run.once();
-  expect(run.live(live[0] ?? 0)?.text).toBe("Cleaned again");
-});
+it.each([
+  ["that only read", { on: false }],
+  ["that sent Reader's", { on: true }],
+])(
+  "sends nothing from before the update of a version %s, and keeps it through a return",
+  async (_, carried) => {
+    const run = await few({ each: 8 });
+    const { marfa, vendor, id } = run;
+    const state = marfa.connectorState;
+    if (state === undefined) throw new Error("no state");
+    state["carried"] = { [highlightType]: carried, "readwise.source": carried };
+    Reflect.deleteProperty(run.progress() ?? {}, "finished");
+    marfa.edit(id(1_000), { text: "Cleaned", note: "Mine" });
+    marfa.setTags(id(1_001), ["kept"]);
+    marfa.transition(id(1_002), "archived");
+    marfa.trash(id(1_003));
+    marfa.trash(id(1_004));
+    marfa.edit(marfa.row("primary:source:100").id, { title: "My title" });
+    const before = seen(run);
+    await run.walk();
+    expect(vendor.writes).toEqual([]);
+    expect(seen(run)).toEqual(before);
+    marfa.purgeById(id(1_004));
+    await run.walk();
+    const live = await run.returns();
+    expect(vendor.writes).toEqual([]);
+    expect(seen(run)).toEqual(before.filter((row) => row.id !== id(1_004)));
+    marfa.edit(id(1_000), { text: "Cleaned again" });
+    await run.once();
+    expect(run.live(live[0] ?? 0)?.text).toBe("Cleaned again");
+  },
+);
 
 it("reads Readwise no more on a quiet day than its pages", async () => {
   const run = await library({ sources: 2, each: 20, pageSize: 10 });

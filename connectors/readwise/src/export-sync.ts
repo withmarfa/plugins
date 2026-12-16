@@ -213,9 +213,7 @@ async function write(
   const scheduled = context.hints === undefined;
   const refused = refusedIn(scope);
   if (scheduled) await gather(page, saved, shared, refused);
-  // Saved before any row moves, so a run that stops between the two knows the row again.
-  if ((await returns.prepare(page.results, saved, scheduled)) && scheduled)
-    await checkpoint(scope, saved);
+  await returns.prepare(page.results, saved, scheduled);
   const pending = new Set(saved.pendingSources ?? []);
   const own = new Set(saved.ownSources ?? []);
   for (const source of page.results) {

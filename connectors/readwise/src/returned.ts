@@ -149,12 +149,12 @@ export class Returns {
     private readonly now: () => number,
   ) {}
 
-  /** Reads what a page's highlights are to Marfa, and answers whether it found any sent again. */
+  /** Reads what a page's highlights are to Marfa, and finds those sent again. */
   async prepare(
     sources: readonly Source[],
     saved: ReturnedState & { completed?: string; finished?: string },
     look: boolean,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const all = sources.flatMap((source) =>
       source.highlights.map((highlight) => ({ source, highlight })),
     );
@@ -205,7 +205,6 @@ export class Returns {
     }
     if (changed) saved.returned = [...pairs].slice(-pairsLimit);
     await this.settle(all, pairs);
-    return changed;
   }
 
   private async settle(
