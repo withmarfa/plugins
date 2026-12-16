@@ -13,7 +13,7 @@ import {
   remakeHighlight,
   updateHighlight,
 } from "./highlight-outbound.js";
-import { RateLimited, ReadwiseAuthorizationError } from "./http.js";
+import { RateLimited, ReadFailed, ReadwiseAuthorizationError } from "./http.js";
 import { vendorOf, type OutboundContext } from "./outbound-vendor.js";
 import { isReaderManaged } from "./reader.js";
 import {
@@ -38,6 +38,10 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
       throw new Unreachable(
         `${error.api} does not let this access token read (HTTP ${String(error.status)})`,
         { scope: error.api },
+      );
+    if (error instanceof ReadFailed)
+      throw new Unreachable(
+        `Readwise could not be read, so this is tried again next run: ${error.message}`,
       );
     throw error;
   }

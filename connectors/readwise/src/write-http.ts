@@ -15,7 +15,11 @@ export class WriteRefused extends Refused {
     readonly status: number,
     readonly answer: unknown,
   ) {
-    super(`${vendor} write refused (HTTP ${String(status)})`);
+    super(
+      status === 404
+        ? `${vendor} no longer has this, so the change stays in Marfa`
+        : `${vendor} write refused (HTTP ${String(status)})`,
+    );
   }
 }
 

@@ -1,4 +1,4 @@
-import { ReadwiseHttp, type ReadwiseHttpOptions } from "./http.js";
+import { ReadFailed, ReadwiseHttp, type ReadwiseHttpOptions } from "./http.js";
 import {
   parseReaderPage,
   type ReaderDocument,
@@ -34,7 +34,9 @@ export class ReaderClient extends ReadwiseHttp implements ReaderReader {
           key === "cursor" ? "pageCursor" : key,
           String(value),
         );
-    return parseReaderPage(await this.get(url, query.cursor !== undefined));
+    return this.get(url, parseReaderPage, {
+      hasCursor: query.cursor !== undefined,
+    });
   }
   async document(id: string): Promise<ReaderDocument | undefined> {
     const page = await this.page({ id });
@@ -44,7 +46,7 @@ export class ReaderClient extends ReadwiseHttp implements ReaderReader {
       ![0, 1].includes(page.count) ||
       page.results.some((row) => row.id !== id)
     )
-      throw new Error(
+      throw new ReadFailed(
         "Reader direct lookup returned unrelated documents or an incomplete page",
       );
     return page.results[0];

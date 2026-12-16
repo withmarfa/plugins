@@ -1,4 +1,5 @@
 import { Client } from "./export-client.js";
+import { ReadFailed } from "./http.js";
 import {
   sendWrite,
   unreadable,
@@ -70,8 +71,11 @@ export class HighlightsClient extends Client {
   }
 
   async highlight(id: number): Promise<HighlightDetail | undefined> {
-    const value = await this.get(this.at("highlights", id), false, true);
-    return value === undefined ? undefined : detail(value, id);
+    return this.get(
+      new URL(path("highlights", id), this.base),
+      (value) => (value === undefined ? undefined : detail(value, id)),
+      { allowMissing: true },
+    );
   }
 
   async update(
@@ -110,10 +114,11 @@ export class HighlightsClient extends Client {
   async count(): Promise<number> {
     const url = new URL("highlights/", this.base);
     url.searchParams.set("page_size", "1");
-    const value = await this.get(url, false);
-    if (!record(value) || !Number.isSafeInteger(value["count"]))
-      throw new Error("Readwise returned an invalid highlight count");
-    return value["count"] as number;
+    return this.get(url, (value) => {
+      if (!record(value) || !Number.isSafeInteger(value["count"]))
+        throw new Error("Readwise returned an invalid highlight count");
+      return value["count"] as number;
+    });
   }
 
   async tags(of: Tagged, id: number): Promise<NamedTag[]> {
@@ -121,15 +126,17 @@ export class HighlightsClient extends Client {
     for (let page = 1; page <= highlightPages; page++) {
       const url = new URL(`${path(of, id)}tags`, this.base);
       url.searchParams.set("page", String(page));
-      const value = await this.get(url, false);
-      // A source's tags come as one bare list, a highlight's in pages.
-      const listed: unknown = record(value) ? value["results"] : value;
-      if (!Array.isArray(listed) || !listed.every(namedTag))
-        throw new Error("Readwise returned an invalid tag list");
-      tags.push(...listed);
-      if (!record(value) || value["next"] == null) return tags;
+      const last = await this.get(url, (value) => {
+        // A source's tags come as one bare list, a highlight's in pages.
+        const listed: unknown = record(value) ? value["results"] : value;
+        if (!Array.isArray(listed) || !listed.every(namedTag))
+          throw new Error("Readwise returned an invalid tag list");
+        tags.push(...listed);
+        return !record(value) || value["next"] == null;
+      });
+      if (last) return tags;
     }
-    throw new Error("Readwise returned an endless tag list");
+    throw new ReadFailed("Readwise returned an endless tag list");
   }
 
   async addTag(of: Tagged, id: number, name: string): Promise<void> {
@@ -164,10 +171,6 @@ export class HighlightsClient extends Client {
     const now =
       going.length + missing.length > 0 ? await this.tags(of, id) : held;
     return now.map(({ name }) => name);
-  }
-
-  private at(of: Tagged, id: number): URL {
-    return new URL(path(of, id), this.base);
   }
 
   private write(

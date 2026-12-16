@@ -51,7 +51,8 @@ export interface ReaderFixtureSource {
   updated_at?: string;
   highlights: ReaderFixtureHighlight[];
 }
-export type Fault = "lost" | "throttled" | "forbidden" | "down";
+const failures = { down: 503, forbidden: 403, missing: 404 };
+export type Fault = "lost" | "throttled" | "garbled" | keyof typeof failures;
 interface Answer {
   status: number;
   body?: unknown;
@@ -421,8 +422,16 @@ export async function readwiseVendor({
         response.writeHead(429, { "Retry-After": "60" }).end();
         return;
       }
-      if (fault === "forbidden" || fault === "down") {
-        response.writeHead(fault === "down" ? 503 : 403).end();
+      if (fault === "garbled") {
+        response.end("{}}");
+        return;
+      }
+      if (fault !== undefined && fault !== "lost") {
+        response.writeHead(failures[fault]).end();
+        return;
+      }
+      if (fault === "lost" && request.method === "GET") {
+        request.socket.destroy();
         return;
       }
       const after = incremental ? url.searchParams.get("updatedAfter") : null;
