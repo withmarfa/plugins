@@ -2,7 +2,7 @@ import { thumbnailFrom } from "../../../../kit/test/picture-fixtures.js";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Unreachable } from "@withmarfa/connector";
+import { Declined, Unreachable } from "@withmarfa/connector";
 import type {
   Change,
   Entry,
@@ -431,15 +431,16 @@ it("leaves the thumbnail out of the answer once Reader's picture is another one"
   expect(given?.properties["thumbnail"]).toBeUndefined();
 });
 
-it.each([{ readwise_reader: false }, { readwise_reader_inbound_only: true }])(
+it.each([
+  [{ readwise_reader: false }, Declined],
+  [{ readwise_reader_inbound_only: true }, Unreachable],
+])(
   "keeps a write unsent and unacknowledged while Reader may not be written (%o)",
-  async (paused) => {
+  async (paused, error) => {
     const c = context();
     await preflight({ purges: [], trashes: [] }, c.value);
     Object.assign(c.value.env, paused);
-    await expect(onChange(change(), c.value)).rejects.toBeInstanceOf(
-      Unreachable,
-    );
+    await expect(onChange(change(), c.value)).rejects.toBeInstanceOf(error);
     expect(writes).toHaveLength(0);
     expect(c.intent()).toBeUndefined();
   },

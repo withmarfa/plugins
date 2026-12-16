@@ -1,4 +1,5 @@
 import {
+  Declined,
   holdLimit,
   Unreachable,
   type Change,
@@ -70,10 +71,18 @@ export function onChange(
       await deleteHighlight(change, context, vendor);
       return undefined;
     }
+    const managed = isReaderManaged(item.type, item.properties);
     if (
-      isReaderManaged(item.type, item.properties) ||
-      item.properties["reader_create"] === true
-    )
+      !vendor.config.reader &&
+      (managed || item.properties["readwise_source"] === "reader") &&
+      context.outbound.get(item.id) === undefined
+    ) {
+      if (gone) return undefined;
+      throw new Declined("Reader is off, so a document's change stays here", {
+        leave: true,
+      });
+    }
+    if (managed || item.properties["reader_create"] === true)
       return documentChange(change, context);
     if (kind === "created") return createSource(change, context, vendor);
     return gone ? undefined : updateSource(change, vendor);

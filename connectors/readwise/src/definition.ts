@@ -69,7 +69,12 @@ export function connector() {
           rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,
         holdArchives: true,
-        carriesFrom,
+        // A Reader document is carried only with Reader on, so turning it on settles the sources first.
+        get carriesFrom() {
+          return config?.reader === true
+            ? `${carriesFrom}-with-reader`
+            : carriesFrom;
+        },
       },
       {
         name: "highlight",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fixture } from "./support.js";
+import { fixture, readerOn } from "./support.js";
 
 type Run = Awaited<ReturnType<typeof fixture>>;
 
@@ -501,3 +501,49 @@ it("says so where Readwise keeps one source for two made in Marfa, until a highl
     [second, "Late essays"],
   ]);
 });
+
+it.each([
+  ["Reader already managed", readerOn],
+  ["only the export had brought", {}],
+])(
+  "keeps what was done to a document %s while Reader was off, and never sends it",
+  async (_, before) => {
+    const { vendor, marfa, once } = await fixture();
+    const document = vendor.documents.get("doc-1");
+    if (document === undefined) throw new Error("no document");
+    vendor.documents.set("doc-2", { ...document, id: "doc-2" });
+    vendor.sources.push({
+      user_book_id: 3,
+      source: "reader",
+      external_id: "doc-2",
+      title: "Another",
+      highlights: [],
+    });
+    await once(before);
+    const row = marfa.row("primary:source:1", "readwise.source").id;
+    const another = marfa.row("primary:source:3", "readwise.source").id;
+    await once();
+    marfa.edit(row, { title: "Mine" });
+    marfa.setTags(row, ["mine"]);
+    marfa.trash(another);
+    marfa.purgeById(another);
+    await once();
+    document.title = "Reader title, changed";
+    for (const source of vendor.sources)
+      if (source.external_id === "doc-1") source.title = document.title;
+    await once();
+    expect(marfa.byId(row).properties["title"]).toBe("Mine");
+    expect(marfa.problems.get("readwise") ?? {}).toEqual({});
+    const on = { ...readerOn, readwise_reader_propagate_purge: true };
+    await once(on);
+    await once(on);
+    expect(vendor.writes).toEqual([]);
+    expect(marfa.byId(row).properties["title"]).toBe("Mine");
+    expect(marfa.tags.get(row)).toEqual(["mine"]);
+    marfa.edit(row, { author: "Mine too" });
+    await once(on);
+    expect(vendor.writes.map(({ body }) => body)).toEqual([
+      { author: "Mine too" },
+    ]);
+  },
+);

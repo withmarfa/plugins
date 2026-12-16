@@ -181,10 +181,7 @@ function sourcePolicy(
     if (entry === undefined && archiving === undefined) return { owned: false };
     return {
       fields: {
-        ...each(
-          readerMutableSourceFields,
-          config.reader ? "observe" : "mirror",
-        ),
+        ...each(readerMutableSourceFields, "observe"),
         progress: "observe",
       },
     };

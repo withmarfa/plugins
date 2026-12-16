@@ -29,13 +29,9 @@ describe("with Reader off", () => {
       { method: "DELETE", path: "/v2/highlights/21/", body: {} },
     ]);
     expect(marfa.row("primary:source:1").properties["title"]).toBe(
-      "Export title",
+      "Marfa title",
     );
-    expect(
-      Object.keys(marfa.problems.get("readwise") ?? {}).filter(
-        (key) => !key.startsWith("put-back:"),
-      ),
-    ).toEqual([]);
+    expect(Object.keys(marfa.problems.get("readwise") ?? {})).toEqual([]);
     expect(
       vendor.requests.filter((line) => line.includes("/v3/list/")),
     ).toEqual(["GET /v3/list/?id=hi-1", "GET /v3/list/?id=hi-1"]);
@@ -338,7 +334,7 @@ describe("with Reader on", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("keeps what was changed in Marfa before it takes a row over, and sends what Readwise takes", async () => {
+  it("keeps what was changed in Marfa before it takes a row over, and sends the highlights' changes", async () => {
     const { marfa, vendor, once } = await fixture();
     const [book] = vendor.sources;
     if (book === undefined) throw new Error("fixture source missing");
@@ -366,11 +362,6 @@ describe("with Reader on", () => {
         method: "PATCH",
         path: "/v3/update/hi-1/",
         body: { notes: "Marfa note" },
-      },
-      {
-        method: "PATCH",
-        path: "/v2/books/2/",
-        body: { title_override: "Marfa book" },
       },
       { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: ["marfa"] } },
     ]);
