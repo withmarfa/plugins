@@ -89,7 +89,7 @@ import {
 type Context = RunContext<typeof settings>;
 
 // Raise it when a parsed episode would be written differently, including by a change to the Markdown conversion in the kit or `@withmarfa/feeds`: an episode is written again only when its hash, which holds this, changes.
-const renderVersion = 1;
+export const renderVersion = 1;
 
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -125,6 +125,8 @@ interface FeedState extends Counted {
   floor?: Floor;
   complete?: true;
   pending?: string[];
+  // New episodes were cut for want of room to keep them waiting, so the feed is read again to find them.
+  cut?: true;
   // Runs left in which a newcomer is paired on its own with a row the feed no longer lists, since a run found the show's keys changed.
   rekeyed?: number;
   // Hashes of what the feed lists, and of the episodes written before by bucket; `rewrite` while a bucket waits.
@@ -450,6 +452,20 @@ export async function readFeeds(context: Context): Promise<void> {
   const written = new Set<string>();
   let room = maxBackCataloguePerRun;
   let rewriteRoom = maxRewritesPerRun;
+  // Each feed with rewrites waiting has an equal share of the room, so one that changes on every read cannot starve the rest.
+  const rewriteShare = Math.min(
+    maxRewritesPerFeed,
+    Math.max(
+      1,
+      Math.floor(
+        maxRewritesPerRun /
+          Math.max(
+            1,
+            feeds.filter((feed) => saved[feed.key]?.rewrite === true).length,
+          ),
+      ),
+    ),
+  );
   let pendingTotal = Object.entries(saved)
     .filter(([key]) => configured.has(key))
     .reduce((sum, [, held]) => sum + (held.pending?.length ?? 0), 0);
@@ -494,6 +510,7 @@ export async function readFeeds(context: Context): Promise<void> {
     const pending =
       (back && held.complete !== true) ||
       waiting.length > 0 ||
+      held.cut === true ||
       held.rewrite === true;
     const usable = !pending && held.ctx === ctx;
     // The address a first permanent redirect named, kept unless the owner's address carries credentials or a move was given up lately.
@@ -800,7 +817,7 @@ export async function readFeeds(context: Context): Promise<void> {
     const rewriting = rewrites(
       buckets,
       knownMarks,
-      Math.min(maxRewritesPerFeed, rewriteRoom),
+      Math.min(rewriteShare, rewriteRoom),
     );
     const order = [
       ...unwritten.filter((position) => waitingKeys.has(keys[position] ?? "")),
@@ -947,6 +964,7 @@ export async function readFeeds(context: Context): Promise<void> {
       ...(nextPending.length > 0 && {
         pending: nextPending.map((position) => keys[position] ?? ""),
       }),
+      ...(cut.length > 0 && { cut: true as const }),
       ...(rekeyed > 0 &&
         (deferredNew.length > 0 || (back && !after.complete)) && { rekeyed }),
       ...(dropped > 0 && { dropped }),

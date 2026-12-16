@@ -411,6 +411,40 @@ describe("the connector, run as a process", () => {
     expect(summary()).toMatch(/^created 0, updated 0, archived 0, unchanged 0/);
   }, 90_000);
 
+  it("keeps writing the late new episodes of a feed that was cut for want of room to wait, though its bytes stay the same", async () => {
+    const others = Array.from(
+      { length: 4 },
+      (_, at) => `${feeds.base}/other-${String(at)}.xml`,
+    );
+    const list = [`${feeds.base}/show.xml`, ...others].join("\n");
+    serve("/show.xml", episodesOf(10));
+    expect((await once(list)).code).toBe(0);
+    // Four other feeds each hold the 2,000 episodes a feed may keep waiting, which is all the state keeps.
+    const state = marfa.connectorState?.["state"] as {
+      feeds: Record<string, unknown>;
+    };
+    for (const address of others)
+      state.feeds[feedKey(address)] = {
+        pending: Array.from({ length: 2_000 }, (_, at) => `k${String(at)}`),
+      };
+    const notes = `<p>${"*".repeat(49_000)}</p>`;
+    const newer = Array.from({ length: 300 }, (_, at) => ({
+      guid: `new-${String(at)}`,
+      title: `New ${String(at)}`,
+      date: new Date(
+        Date.parse("2026-12-02T09:00:00Z") + at * 60_000,
+      ).toISOString(),
+      notes,
+    }));
+    serve("/show.xml", [...newer, ...episodesOf(10)]);
+    expect((await once(list)).code).toBe(0);
+    const first = episodeRows().length;
+    expect(first).toBeGreaterThan(20);
+    expect(first).toBeLessThan(310);
+    await once(list);
+    expect(episodeRows().length).toBeGreaterThan(first);
+  }, 90_000);
+
   it("reads one show listed twice once, and says so", async () => {
     serve("/show.xml", episodesOf(3), {
       guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
