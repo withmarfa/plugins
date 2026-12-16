@@ -49,7 +49,7 @@ export const trackingPrefixes: readonly RegExp[] = [
 
 export function enclosureKey(address: string, keepQuery = false): string {
   let rest = address.trim().replace(scheme, "");
-  for (let stripped = true; stripped; ) {
+  for (let stripped = true; stripped;) {
     stripped = false;
     for (const prefix of trackingPrefixes) {
       const found = prefix.exec(rest);
@@ -85,9 +85,7 @@ function collisions(keys: readonly (string | undefined)[]): number[][] {
 
 // `undefined` marks an item that is the same episode as another and is left
 // out; which one is kept depends on the items alone, not their order.
-export function episodeKeys(
-  items: readonly Keyed[],
-): (string | undefined)[] {
+export function episodeKeys(items: readonly Keyed[]): (string | undefined)[] {
   const guids = items.map((item) => {
     const guid = item.guid?.trim();
     return guid === undefined || guid === "" ? undefined : guid;
@@ -116,7 +114,8 @@ export function episodeKeys(
   }
   for (const group of collisions(keys)) {
     for (const index of group) {
-      keys[index] = `${String(keys[index])}~${titleAndDate(items[index] ?? {})}`;
+      keys[index] =
+        `${String(keys[index])}~${titleAndDate(items[index] ?? {})}`;
     }
   }
   for (const group of collisions(keys)) {

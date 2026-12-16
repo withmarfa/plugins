@@ -1,10 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  TooManyEntries,
-  type Converting,
-  type Counts,
-} from "@withmarfa/feeds";
+import { TooManyEntries, type Converting, type Counts } from "@withmarfa/feeds";
 import { describe, expect, it } from "vitest";
 import {
   episodeProperties,
@@ -35,37 +31,80 @@ function feed(items: string, channel = ""): string {
 
 describe("reading a podcast feed", () => {
   it.each([
-    ["acast.xml", "Off Menu with Ed Gamble and James Acaster", "6b1685028bb2c8f3b02a2ec1"],
-    ["anchor.xml", "Daily Guidance | Meditation podcast | Transform Your Life | Spiritual Enlightenment", "9838a688-061f-4978-9cd9-ff237a46ab6d"],
-    ["art19.xml", "Armchair Expert with Dax Shepard", "gid://art19-episode-locator/V0/eSRg3Sc_nweniyKiF3m635vMR6KCWdr-nmnuGr--BGI"],
+    [
+      "acast.xml",
+      "Off Menu with Ed Gamble and James Acaster",
+      "6b1685028bb2c8f3b02a2ec1",
+    ],
+    [
+      "anchor.xml",
+      "Daily Guidance | Meditation podcast | Transform Your Life | Spiritual Enlightenment",
+      "9838a688-061f-4978-9cd9-ff237a46ab6d",
+    ],
+    [
+      "art19.xml",
+      "Armchair Expert with Dax Shepard",
+      "gid://art19-episode-locator/V0/eSRg3Sc_nweniyKiF3m635vMR6KCWdr-nmnuGr--BGI",
+    ],
     ["bbc.xml", "In Our Time", "urn:bbc:podcast:p0pmwqt8"],
     ["buzzsprout.xml", "Tech Won't Save Us", "Buzzsprout-20244999"],
-    ["captivate.xml", "My Therapist Ghosted Me", "7f54238f-b85e-43fd-a20c-447d624314f5"],
-    ["flightcast.xml", "The Diary Of A CEO with Steven Bartlett", "flightcast:01M9GMS9TZ6928C9C3XN7QC1S4"],
-    ["libsyn.xml", "The Skeptics' Guide to the Universe", "https://www.theskepticsguide.org/podcast/sgu/1118"],
-    ["megaphone.xml", "The Rest Is History", "a64c880a-f55a-11f1-ad9f-7f3cdb3d2784"],
+    [
+      "captivate.xml",
+      "My Therapist Ghosted Me",
+      "7f54238f-b85e-43fd-a20c-447d624314f5",
+    ],
+    [
+      "flightcast.xml",
+      "The Diary Of A CEO with Steven Bartlett",
+      "flightcast:01M9GMS9TZ6928C9C3XN7QC1S4",
+    ],
+    [
+      "libsyn.xml",
+      "The Skeptics' Guide to the Universe",
+      "https://www.theskepticsguide.org/podcast/sgu/1118",
+    ],
+    [
+      "megaphone.xml",
+      "The Rest Is History",
+      "a64c880a-f55a-11f1-ad9f-7f3cdb3d2784",
+    ],
     ["nbc.xml", "Dateline NBC", "27b73338-977a-49b1-85d1-c3135e5e9b94"],
     ["noagenda.xml", "No Agenda Show", "http://1916.noagendanotes.com"],
-    ["omny.xml", "Stuff You Should Know", "62edabca-cee4-4182-80b0-b513013f4ace"],
+    [
+      "omny.xml",
+      "Stuff You Should Know",
+      "62edabca-cee4-4182-80b0-b513013f4ace",
+    ],
     ["pc20.xml", "Podcasting 2.0", "PC20-280"],
-    ["podbean.xml", "The Daily Grace Podcast", "DailyGracePodcast.podbean.com/74dd353e-36e0-3433-a53c-f60bff9e6665"],
+    [
+      "podbean.xml",
+      "The Daily Grace Podcast",
+      "DailyGracePodcast.podbean.com/74dd353e-36e0-3433-a53c-f60bff9e6665",
+    ],
     ["simplecast.xml", "The Daily", "4e856635-d259-4c93-8416-2a337d9918cc"],
-    ["transistor.xml", "80,000 Hours Podcast", "f59eeafe-67aa-4d59-940b-33f3d82ce4fd"],
-  ])("reads %s: its show, and each episode with its audio", (name, title, key) => {
-    const { show, episodes } = read(name);
-    expect(show.properties["title"]).toBe(title);
-    expect(show.properties["medium"]).toBe("podcast");
-    expect(show.properties["status"]).toBe("ongoing");
-    expect(episodes).toHaveLength(3);
-    expect(episodes[0]?.key).toBe(key);
-    for (const episode of episodes) {
-      expect(episode.fields["media_url"]).toMatch(/^https?:\/\//);
-      expect(episode.fields["mime_type"]).toBe("audio/mpeg");
-      expect(episode.fields["published_at"]).toMatch(/^2026-/);
-      expect(episode.fields["title"]).toEqual(expect.any(String));
-      expect(written(episode)).not.toBe("late");
-    }
-  });
+    [
+      "transistor.xml",
+      "80,000 Hours Podcast",
+      "f59eeafe-67aa-4d59-940b-33f3d82ce4fd",
+    ],
+  ])(
+    "reads %s: its show, and each episode with its audio",
+    (name, title, key) => {
+      const { show, episodes } = read(name);
+      expect(show.properties["title"]).toBe(title);
+      expect(show.properties["medium"]).toBe("podcast");
+      expect(show.properties["status"]).toBe("ongoing");
+      expect(episodes).toHaveLength(3);
+      expect(episodes[0]?.key).toBe(key);
+      for (const episode of episodes) {
+        expect(episode.fields["media_url"]).toMatch(/^https?:\/\//);
+        expect(episode.fields["mime_type"]).toBe("audio/mpeg");
+        expect(episode.fields["published_at"]).toMatch(/^2026-/);
+        expect(episode.fields["title"]).toEqual(expect.any(String));
+        expect(written(episode)).not.toBe("late");
+      }
+    },
+  );
 
   it("reads a show's own fields: its guid, categories with their subcategories, type and the address it moved to", () => {
     const { show } = read("buzzsprout.xml");
@@ -74,7 +113,13 @@ describe("reading a podcast feed", () => {
       url: "https://techwontsave.us/",
       language: "en-us",
       show_guid: "978a8a9e-0d84-5102-a875-099ea8890207",
-      categories: ["Technology", "News", "News > Tech News", "Arts", "Arts > Books"],
+      categories: [
+        "Technology",
+        "News",
+        "News > Tech News",
+        "Arts",
+        "Arts > Books",
+      ],
       explicit: false,
       show_type: "episodic",
     });
@@ -138,7 +183,15 @@ describe("reading a podcast feed", () => {
   });
 
   it("reads durations, and leaves out one that is zero, over 48 hours or unreadable", () => {
-    const durations = ["1:02:03", "62:03", "3723", "12.5", "0", "48:00:01", "soon"];
+    const durations = [
+      "1:02:03",
+      "62:03",
+      "3723",
+      "12.5",
+      "0",
+      "48:00:01",
+      "soon",
+    ];
     const { episodes } = readPodcast(
       feed(
         durations
@@ -269,19 +322,21 @@ describe("reading a podcast feed", () => {
   });
 
   it("writes the episode's notes as Markdown in its body and its subtitle as its description, else the notes' plain text", () => {
-    const { episodes } = readPodcast(
+    const [first, second] = readPodcast(
       feed(
         `<item><guid>a</guid><title>A</title><itunes:subtitle>Short &lt;i&gt;one&lt;/i&gt;</itunes:subtitle><description>&lt;p&gt;Plain &lt;b&gt;notes&lt;/b&gt;&lt;/p&gt;</description><content:encoded><![CDATA[<p>The <b>full</b> notes.</p>]]></content:encoded></item>
          <item><guid>b</guid><title>B</title><description>Only text.</description></item>`,
       ),
       "https://feeds.example/f",
       now,
-    );
-    expect(written(episodes[0]!)).toMatchObject({
+    ).episodes;
+    if (first === undefined || second === undefined)
+      throw new Error("two episodes");
+    expect(written(first)).toMatchObject({
       description: "Short one",
       body: "The **full** notes.",
     });
-    expect(written(episodes[1]!)).toMatchObject({
+    expect(written(second)).toMatchObject({
       description: "Only text.",
       body: "Only text.",
     });
@@ -317,10 +372,9 @@ describe("reading a podcast feed", () => {
 
   it("writes no credentials of the address it was given into a link it resolves", () => {
     const { show, episodes } = readPodcast(
-      feed(`<item><guid>a</guid><title>A</title><link>/episodes/a</link></item>`).replace(
-        "<link>https://show.example/</link>",
-        "<link>/</link>",
-      ),
+      feed(
+        `<item><guid>a</guid><title>A</title><link>/episodes/a</link></item>`,
+      ).replace("<link>https://show.example/</link>", "<link>/</link>"),
       "https://reader:pass@feeds.example/private/feed.xml",
       now,
     );

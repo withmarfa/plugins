@@ -2,7 +2,11 @@ import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { quietRun } from "../../../kit/test/quiet-run.js";
-import { episodesOf, feedOf, FeedStub } from "../../../scripts/proof/podcasts-stub.js";
+import {
+  episodesOf,
+  feedOf,
+  FeedStub,
+} from "../../../scripts/proof/podcasts-stub.js";
 import { scriptedMarfa } from "./marfa.js";
 
 const run = promisify(execFile);

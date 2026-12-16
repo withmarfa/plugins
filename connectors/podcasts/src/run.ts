@@ -9,6 +9,7 @@ import {
   hashed,
   maxFieldLength,
   maxRedirects,
+  maxResultChars,
   TooLarge,
   TooManyAttributes,
   TooManyElements,
@@ -18,7 +19,12 @@ import {
   type Validators,
 } from "@withmarfa/feeds";
 import { createHash } from "node:crypto";
-import { adoptions, carryFollowers, ownerOf, type Follower } from "./adoption.js";
+import {
+  adoptions,
+  carryFollowers,
+  ownerOf,
+  type Follower,
+} from "./adoption.js";
 import { resolveApple, type AppleCache } from "./apple.js";
 import type { settings } from "./definition.js";
 import {
@@ -36,7 +42,6 @@ import {
   maxPodcastBytes,
   maxPodcastElements,
   maxPodcastEntries,
-  maxPodcastResultChars,
   NotRss,
   podcastConversionMs,
   podcastsAgent,
@@ -177,14 +182,17 @@ const bytesHash = (bytes: Uint8Array): string =>
 function keptValidators(validators: Validators): Validators | undefined {
   const kept = Object.fromEntries(
     Object.entries(validators).filter(
-      ([, value]) => typeof value === "string" && value.length <= maxValidatorLength,
+      ([, value]) =>
+        typeof value === "string" && value.length <= maxValidatorLength,
     ),
   );
   return Object.keys(kept).length === 0 ? undefined : kept;
 }
 
 // Twenty newest episodes, enough to tell one show's feed from another's.
-function newestOf(podcast: Podcast): { key: string; title: string | undefined }[] {
+function newestOf(
+  podcast: Podcast,
+): { key: string; title: string | undefined }[] {
   return [...podcast.episodes]
     .sort((a, b) => (b.date ?? 0) - (a.date ?? 0))
     .slice(0, newest)
@@ -218,9 +226,11 @@ export async function readFeeds(context: Context): Promise<void> {
     departed.push({
       show: held.show,
       left: now,
-      h: [key, held.final, held.moved === undefined ? undefined : feedKey(held.moved)].filter(
-        (mark): mark is string => mark !== undefined,
-      ),
+      h: [
+        key,
+        held.final,
+        held.moved === undefined ? undefined : feedKey(held.moved),
+      ].filter((mark): mark is string => mark !== undefined),
       ...(held.guid !== undefined && { g: held.guid }),
     });
   }
@@ -252,7 +262,10 @@ export async function readFeeds(context: Context): Promise<void> {
 
   const kept: Record<string, FeedState> = {};
   const claims = new Map<string, Feed>();
-  const claim = (feed: Feed, ...marks: (string | undefined)[]): Feed | undefined => {
+  const claim = (
+    feed: Feed,
+    ...marks: (string | undefined)[]
+  ): Feed | undefined => {
     for (const mark of marks) {
       const first = mark === undefined ? undefined : claims.get(mark);
       if (first !== undefined && first !== feed) return first;
@@ -321,7 +334,10 @@ export async function readFeeds(context: Context): Promise<void> {
       (held.late ?? 0) > 0 ||
       shows.get(`show:${held.show ?? ""}`)?.state !== "active";
     const usable = !pending && held.ctx === ctx;
-    const fetchFrom = async (from: string, validators?: Validators): Promise<Fetched> =>
+    const fetchFrom = async (
+      from: string,
+      validators?: Validators,
+    ): Promise<Fetched> =>
       fetchFeed({ url: from }, validators, allowed, signal, {
         maxBytes: maxPodcastBytes,
         userAgent: podcastsAgent,
@@ -329,19 +345,25 @@ export async function readFeeds(context: Context): Promise<void> {
     let fetched: Fetched | undefined;
     let failure: unknown;
     try {
-      fetched = await fetchFrom(held.moved ?? address, usable ? held.validators : undefined);
+      fetched = await fetchFrom(
+        held.moved ?? address,
+        usable ? held.validators : undefined,
+      );
     } catch (error) {
       if (signal.aborted) throw error;
       failure = error;
     }
     if (
       held.moved !== undefined &&
-      (fetched === undefined || (fetched.status !== 200 && fetched.status !== 304))
+      (fetched === undefined ||
+        (fetched.status !== 200 && fetched.status !== 304))
     ) {
       try {
         const original = await fetchFrom(address);
         if (original.status === 200) {
-          log.info(`${name} could not be read at the address it moved to, so it is read at its own again`);
+          log.info(
+            `${name} could not be read at the address it moved to, so it is read at its own again`,
+          );
           held = { ...held, noMoveUntil: now + noMoveMs };
           Reflect.deleteProperty(held, "moved");
           kept[feed.key] = held;
@@ -361,7 +383,8 @@ export async function readFeeds(context: Context): Promise<void> {
       raise(context, feed, held);
       continue;
     }
-    if (fetched.status === 404 || fetched.status === 410) marked(apple.cache, feed);
+    if (fetched.status === 404 || fetched.status === 410)
+      marked(apple.cache, feed);
     if (fetched.status === 410) {
       held = { ...held, gone: now };
       Reflect.deleteProperty(held, "validators");
@@ -381,7 +404,10 @@ export async function readFeeds(context: Context): Promise<void> {
       continue;
     }
     if (!("bytes" in fetched)) {
-      log.condition(`status:${feed.key}`, `${name} answered ${String(fetched.status)}`);
+      log.condition(
+        `status:${feed.key}`,
+        `${name} answered ${String(fetched.status)}`,
+      );
       raise(context, feed, held);
       continue;
     }
@@ -395,7 +421,11 @@ export async function readFeeds(context: Context): Promise<void> {
     }
     let podcast: Podcast;
     try {
-      podcast = readPodcast(decodeFeed(fetched.bytes, fetched.contentType), fetched.url, now);
+      podcast = readPodcast(
+        decodeFeed(fetched.bytes, fetched.contentType),
+        fetched.url,
+        now,
+      );
     } catch (error) {
       if (signal.aborted) throw error;
       const why = refusal(error);
@@ -406,8 +436,16 @@ export async function readFeeds(context: Context): Promise<void> {
       raise(context, feed, held);
       continue;
     }
-    const final = feedKey(fetched.url);
-    const guid = podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
+    // The feed's bytes are let go before its episodes are converted.
+    const answer = {
+      url: fetched.url,
+      moved: fetched.moved,
+      validators: fetched.validators,
+    };
+    fetched = undefined;
+    const final = feedKey(answer.url);
+    const guid =
+      podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
     const other = claim(feed, final, guid);
     if (other !== undefined) {
       sameShow(feed, other);
@@ -427,7 +465,7 @@ export async function readFeeds(context: Context): Promise<void> {
         address,
       }));
     const showKey = `show:${showId}`;
-    const origin = new URL(fetched.url).origin;
+    const origin = new URL(answer.url).origin;
     const chosen = selection(
       podcast.episodes.map((episode) => episode.date),
       held.floor,
@@ -438,10 +476,14 @@ export async function readFeeds(context: Context): Promise<void> {
       `${showId}:${podcast.episodes[position]?.key ?? ""}`;
     const fresh = taken.filter((position) => !rows.has(idOf(position)));
     const known = taken.filter((position) => rows.has(idOf(position)));
-    const resume = known.findIndex((position) => hashed(idOf(position)) === held.lateFrom);
+    const resume = known.findIndex(
+      (position) => hashed(idOf(position)) === held.lateFrom,
+    );
     const order = [
       ...fresh,
-      ...(resume > 0 ? [...known.slice(resume), ...known.slice(0, resume)] : known),
+      ...(resume > 0
+        ? [...known.slice(resume), ...known.slice(0, resume)]
+        : known),
     ];
     const converting = { spent: 0, budget: podcastConversionMs };
     const counts = { unconverted: 0, substituted: 0, late: 0 };
@@ -450,45 +492,60 @@ export async function readFeeds(context: Context): Promise<void> {
       feed_hash: feed.key,
       feed_origin: origin,
     });
+    let dropped = shown.dropped;
+    let chars = JSON.stringify(shown.properties).length;
     const built = new Map<number, Record<string, unknown>>();
     const late = new Set<number>();
     let lateFrom: string | undefined;
+    // Past the characters a read takes, the rest wait for the next run as if late, so the floor stays above them.
+    let full = false;
+    const defer = (position: number): void => {
+      late.add(position);
+      lateFrom ??= hashed(idOf(position));
+    };
     for (const position of order) {
       const episode = podcast.episodes[position];
       if (episode === undefined) continue;
-      const properties = episodeProperties(episode, converting, counts);
+      const properties = full
+        ? "late"
+        : episodeProperties(episode, converting, counts);
       if (properties === "late") {
-        late.add(position);
-        lateFrom ??= hashed(idOf(position));
-      } else built.set(position, properties);
-    }
-    let dropped = shown.dropped;
-    let chars = JSON.stringify(shown.properties).length;
-    const target = [{ type: showType.id, id: showKey }];
-    const entries: Entry[] = [];
-    for (const position of taken) {
-      const properties = built.get(position);
-      if (properties === undefined) continue;
-      const within = withinFieldLength({ ...properties, feed_hash: feed.key, feed_origin: origin });
-      dropped += within.dropped;
-      chars += JSON.stringify(within.properties).length;
-      entries.push({
-        source_id: idOf(position),
-        properties: within.properties,
-        connections: { "in-collection": target },
+        defer(position);
+        continue;
+      }
+      const within = withinFieldLength({
+        ...properties,
+        feed_hash: feed.key,
+        feed_origin: origin,
       });
+      const size = JSON.stringify(within.properties).length;
+      if (chars + size > maxResultChars) {
+        full = true;
+        defer(position);
+        continue;
+      }
+      dropped += within.dropped;
+      chars += size;
+      built.set(position, within.properties);
     }
+    const target = [{ type: showType.id, id: showKey }];
+    const entries: Entry[] = taken.flatMap((position) => {
+      const properties = built.get(position);
+      return properties === undefined
+        ? []
+        : [
+            {
+              source_id: idOf(position),
+              properties,
+              connections: { "in-collection": target },
+            },
+          ];
+    });
     built.clear();
-    if (chars > maxPodcastResultChars) {
-      log.condition(
-        `refused:${feed.key}`,
-        `${name} reads to more than ${String(maxPodcastResultChars / 1024 / 1024)} Mi characters of episodes, so it is skipped`,
-      );
-      raise(context, feed, held);
-      continue;
-    }
 
-    const inFeed = new Set(podcast.episodes.map((episode) => `${showId}:${episode.key}`));
+    const inFeed = new Set(
+      podcast.episodes.map((episode) => `${showId}:${episode.key}`),
+    );
     const newcomers = entries.filter((entry) => !rows.has(entry.source_id));
     const showIds = [...shows.keys()].map(showIdOfRow).concat(showId);
     const adopted =
@@ -498,11 +555,18 @@ export async function readFeeds(context: Context): Promise<void> {
             newcomers.map((entry) => ({
               source_id: entry.source_id,
               title: entry.properties["title"] as string | undefined,
-              published_at: entry.properties["published_at"] as string | undefined,
+              published_at: entry.properties["published_at"] as
+                string | undefined,
             })),
             [...rows]
-              .filter(([id]) => !inFeed.has(id) && ownerOf(id, showIds) === showId)
-              .map(([id, row]) => ({ source_id: id, title: row.title, published_at: row.published })),
+              .filter(
+                ([id]) => !inFeed.has(id) && ownerOf(id, showIds) === showId,
+              )
+              .map(([id, row]) => ({
+                source_id: id,
+                title: row.title,
+                published_at: row.published,
+              })),
           );
     await carryFollowers(context, adopted, followers);
     const showEntry = carried(
@@ -527,7 +591,8 @@ export async function readFeeds(context: Context): Promise<void> {
     await scope.upsert(episodeType.id, written);
     shows.set(showKey, showNow);
     for (const entry of written) {
-      const was = typeof entry.movedFrom === "string" ? entry.movedFrom : undefined;
+      const was =
+        typeof entry.movedFrom === "string" ? entry.movedFrom : undefined;
       const state = rows.get(was ?? entry.source_id)?.state ?? "active";
       if (was !== undefined) rows.delete(was);
       rows.set(entry.source_id, rowOf(entry.properties, state));
@@ -535,10 +600,11 @@ export async function readFeeds(context: Context): Promise<void> {
     const after = floorAfter(chosen, held.floor, late);
     room -= Math.max(0, chosen.take - chosen.window);
     const settled = late.size === 0 && (!back || after.complete);
-    const moved = fetched.moved && feed.apple === undefined ? fetched.url : held.moved;
-    if (fetched.moved) {
+    const moved =
+      answer.moved && feed.apple === undefined ? answer.url : held.moved;
+    if (answer.moved) {
       if (feed.apple === undefined) {
-        secret(fetched.url);
+        secret(answer.url);
         log.info(`${name} has moved, and is read from its new address`);
       } else marked(apple.cache, feed);
     }
@@ -547,9 +613,10 @@ export async function readFeeds(context: Context): Promise<void> {
       final,
       ...(guid !== undefined && { guid }),
       ...(moved !== undefined && { moved }),
-      ...(held.noMoveUntil !== undefined && held.noMoveUntil > now && { noMoveUntil: held.noMoveUntil }),
+      ...(held.noMoveUntil !== undefined &&
+        held.noMoveUntil > now && { noMoveUntil: held.noMoveUntil }),
       ...(held.refusedMove !== undefined && { refusedMove: held.refusedMove }),
-      ...(late.size === 0 && withValidators(fetched.validators)),
+      ...(late.size === 0 && withValidators(answer.validators)),
       ...(settled && { body }),
       ctx,
       ...(after.floor !== undefined && { floor: after.floor }),
@@ -576,7 +643,8 @@ export async function readFeeds(context: Context): Promise<void> {
     }
   }
 
-  for (const move of moves) await follow(context, move, kept, apple.cache, allowed);
+  for (const move of moves)
+    await follow(context, move, kept, apple.cache, allowed);
 
   if (tried > 0 && read === 0) {
     throw new Error(
@@ -587,7 +655,9 @@ export async function readFeeds(context: Context): Promise<void> {
   }
 
   const following = new Set(
-    Object.values(kept).flatMap((held) => (held.show === undefined ? [] : [held.show])),
+    Object.values(kept).flatMap((held) =>
+      held.show === undefined ? [] : [held.show],
+    ),
   );
   departed = departed
     .filter(
@@ -600,7 +670,8 @@ export async function readFeeds(context: Context): Promise<void> {
   const archiving: string[] = [];
   for (const record of departed) {
     if (record.archived === 1) continue;
-    if (shows.get(`show:${record.show}`)?.state === "active") archiving.push(`show:${record.show}`);
+    if (shows.get(`show:${record.show}`)?.state === "active")
+      archiving.push(`show:${record.show}`);
     else record.archived = 1;
   }
   if (archiving.length > 0) await context.archive(showType.id, archiving);
@@ -612,7 +683,9 @@ export async function readFeeds(context: Context): Promise<void> {
   // Every episode is read from Marfa only when a feed was read or the extras left work.
   const extras = (state.get("extras") ?? {}) as { left?: true; at?: number };
   const due =
-    episodeRows !== undefined || extras.left === true || now - (extras.at ?? 0) >= day;
+    episodeRows !== undefined ||
+    extras.left === true ||
+    now - (extras.at ?? 0) >= day;
   const rows = due ? await episodes() : new Map<string, Row>();
   let left = false;
   if (thumbnails && due) {
@@ -623,7 +696,8 @@ export async function readFeeds(context: Context): Promise<void> {
         { shows, episodes: rows },
         {
           privateHosts: allowed,
-          refusals: (state.get("thumbnail_refusals") ?? {}) as ThumbnailRefusals,
+          refusals: (state.get("thumbnail_refusals") ??
+            {}) as ThumbnailRefusals,
           cursor: state.get("thumbnail_cursor"),
         },
       );
@@ -691,7 +765,8 @@ async function identify(
     address: string;
   },
 ): Promise<string> {
-  for (const [id, row] of shows) if (row.hash === feed.key) return showIdOfRow(id);
+  for (const [id, row] of shows)
+    if (row.hash === feed.key) return showIdOfRow(id);
   for (const record of departed) {
     if (record.h.some((mark) => marks.includes(mark))) return record.show;
     if (guid !== undefined && record.g === guid) return record.show;
@@ -733,29 +808,44 @@ async function follow(
   let podcast: Podcast | undefined;
   let final: string | undefined;
   try {
-    const fetched = await fetchFeed({ url: candidate }, undefined, allowed, context.signal, {
-      maxBytes: maxPodcastBytes,
-      userAgent: podcastsAgent,
-    });
+    const fetched = await fetchFeed(
+      { url: candidate },
+      undefined,
+      allowed,
+      context.signal,
+      {
+        maxBytes: maxPodcastBytes,
+        userAgent: podcastsAgent,
+      },
+    );
     if ("bytes" in fetched) {
       final = fetched.url;
-      podcast = readPodcast(decodeFeed(fetched.bytes, fetched.contentType), fetched.url, Date.now());
+      podcast = readPodcast(
+        decodeFeed(fetched.bytes, fetched.contentType),
+        fetched.url,
+        Date.now(),
+      );
     }
   } catch (error) {
     if (context.signal.aborted) throw error;
   }
   if (podcast === undefined || final === undefined) return;
   if (feedKey(final) === move.final) return;
-  const theirs = new Map(podcast.episodes.map((episode) => [episode.key, episode.title]));
+  const theirs = new Map(
+    podcast.episodes.map((episode) => [episode.key, episode.title]),
+  );
   const agreeing = move.episodes.filter(
     ({ key, title }) => theirs.has(key) && sameTitle(theirs.get(key), title),
   ).length;
-  const guid = podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
+  const guid =
+    podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
   const same =
     (guid !== undefined && guid === move.guid) ||
     (move.episodes.length > 0 && agreeing >= Math.min(3, move.episodes.length));
   if (!same) {
-    context.log.info(`${name} names a new address for a feed that is not the same show, so it is not followed`);
+    context.log.info(
+      `${name} names a new address for a feed that is not the same show, so it is not followed`,
+    );
     kept[feed.key] = { ...held, refusedMove: hashed(candidate) };
     return;
   }
@@ -764,7 +854,9 @@ async function follow(
     return;
   }
   if (final.length >= 8) context.secret(final);
-  context.log.info(`${name} has moved, and is read from its new address from the next run`);
+  context.log.info(
+    `${name} has moved, and is read from its new address from the next run`,
+  );
   const next: FeedState = { ...held, moved: final };
   Reflect.deleteProperty(next, "validators");
   Reflect.deleteProperty(next, "body");

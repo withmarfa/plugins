@@ -89,12 +89,15 @@ export async function makeThumbnails(
     cursor: boolean,
   ): Promise<void> => {
     const image = row.image;
-    if (image === undefined || heldThumbnail(image, row.thumbnail) !== undefined)
+    if (
+      image === undefined ||
+      heldThumbnail(image, row.thumbnail) !== undefined
+    )
       return;
     const show = rows.shows.get(
       showIds.get(ownerOf(id, showIds.keys()) ?? "") ?? "",
     );
-    if (show !== undefined && show.image === image) {
+    if (show?.image === image) {
       const shared = heldThumbnail(image, show.thumbnail);
       if (shared === undefined || row.state !== "active") return;
       const ids = sharing.get(image)?.ids ?? [];
@@ -129,20 +132,31 @@ export async function makeThumbnails(
     if (got.state === "refused") result.refused += 1;
     if (got.state !== "made") return;
     // A person may have changed the image while the picture was fetched.
-    await context.derive(type, [id], { thumbnail: got.uri }, { when: { image_url: image } });
+    await context.derive(
+      type,
+      [id],
+      { thumbnail: got.uri },
+      { when: { image_url: image } },
+    );
     (type === showType.id ? rows.shows : rows.episodes).set(id, {
       ...row,
       thumbnail: got.uri,
     });
     result.made += 1;
   };
-  for (const [id, row] of [...rows.shows]) await visit(showType.id, id, row, false);
+  for (const [id, row] of [...rows.shows])
+    await visit(showType.id, id, row, false);
   for (const id of thumbnailTurns(rows.episodes.keys(), options.cursor)) {
     const row = rows.episodes.get(id);
     if (row !== undefined) await visit(episodeType.id, id, row, true);
   }
   for (const [image, { thumbnail, ids }] of sharing) {
-    await context.derive(episodeType.id, ids, { thumbnail }, { when: { image_url: image } });
+    await context.derive(
+      episodeType.id,
+      ids,
+      { thumbnail },
+      { when: { image_url: image } },
+    );
     result.made += ids.length;
   }
   forgetRefusals(refusals, seen);
@@ -152,7 +166,7 @@ export async function makeThumbnails(
 /** By a hash of the episode's key: until when, and a hash of the address refused. */
 export type ChapterRefusals = Record<string, { h: string; u: number }>;
 
-export type ChaptersAnswer = unknown | "later" | "soon";
+export type ChaptersAnswer = { json: unknown } | "later" | "soon";
 
 export type GetChapters = (
   address: string,
@@ -181,7 +195,9 @@ const gettingChapters: GetChapters = async (address, privateHosts, outer) => {
     const chunks: Buffer[] = [];
     for await (const chunk of answer.body) chunks.push(chunk as Buffer);
     try {
-      return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+      return {
+        json: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown,
+      };
     } catch {
       return "later";
     }
@@ -191,7 +207,9 @@ const gettingChapters: GetChapters = async (address, privateHosts, outer) => {
   }
 };
 
-export function chaptersIn(answer: unknown): ReturnType<typeof chaptersOf> | undefined {
+export function chaptersIn(
+  answer: unknown,
+): ReturnType<typeof chaptersOf> | undefined {
   const list = (answer as { chapters?: unknown } | null)?.chapters;
   if (!Array.isArray(list)) return undefined;
   return chaptersOf(
@@ -241,11 +259,15 @@ export async function fetchChapters(
   for (const id of thumbnailTurns(episodes.keys(), options.cursor)) {
     const row = episodes.get(id);
     const address = row?.chaptersUrl;
-    if (row === undefined || address === undefined || row.chapters !== undefined)
+    if (
+      row === undefined ||
+      address === undefined ||
+      row.chapters !== undefined
+    )
       continue;
     const key = hashed(id);
     const refused = options.refusals[key];
-    if (refused !== undefined && refused.h === hashed(address) && refused.u > now()) {
+    if (refused?.h === hashed(address) && refused.u > now()) {
       kept[key] = refused;
       result.refused += 1;
       continue;
@@ -264,7 +286,9 @@ export async function fetchChapters(
       context.signal,
     );
     const chapters =
-      answer === "later" || answer === "soon" ? undefined : chaptersIn(answer);
+      answer === "later" || answer === "soon"
+        ? undefined
+        : chaptersIn(answer.json);
     if (chapters === undefined || chapters.length === 0) {
       kept[key] = {
         h: hashed(address),

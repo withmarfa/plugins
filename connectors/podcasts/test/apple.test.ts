@@ -58,7 +58,9 @@ describe("resolving Apple Podcasts links", () => {
       "?id=101%2C303&entity=podcast&country=us",
       "?id=202&entity=podcast&country=gb",
     ]);
-    expect(asked.every((a) => a.startsWith("https://itunes.apple.com/lookup?"))).toBe(true);
+    expect(
+      asked.every((a) => a.startsWith("https://itunes.apple.com/lookup?")),
+    ).toBe(true);
     expect([...done.resolved.values()].sort()).toEqual([
       "https://feeds.example.com/101.xml",
       "https://feeds.example.com/202.xml",
@@ -80,7 +82,10 @@ describe("resolving Apple Podcasts links", () => {
       ].join("\n"),
     );
     const cache: AppleCache = {
-      "101": { u: "https://kept.example.com/101", t: now - appleLookupMs + day },
+      "101": {
+        u: "https://kept.example.com/101",
+        t: now - appleLookupMs + day,
+      },
       "202": { u: "https://kept.example.com/202", t: now - appleLookupMs - 1 },
       "303": { u: "https://kept.example.com/303", t: now, r: 1 },
     };
@@ -128,7 +133,11 @@ describe("resolving Apple Podcasts links", () => {
       resultCount: 2,
       results: [
         { collectionId: 202, kind: "podcast" },
-        { collectionId: 303, kind: "podcast", feedUrl: "ftp://files.example.com/x" },
+        {
+          collectionId: 303,
+          kind: "podcast",
+          feedUrl: "ftp://files.example.com/x",
+        },
       ],
     }));
     const done = await resolveApple(feeds, {}, { now, lookup, signal });
@@ -143,7 +152,8 @@ describe("resolving Apple Podcasts links", () => {
   it("asks at most 50 ids a call and a bounded number of calls a run", async () => {
     const lines = Array.from(
       { length: appleIdsPerCall * (maxAppleCalls + 1) },
-      (_, at) => `https://podcasts.apple.com/us/podcast/x/id${String(1000 + at)}`,
+      (_, at) =>
+        `https://podcasts.apple.com/us/podcast/x/id${String(1000 + at)}`,
     );
     const feeds = feedList(lines.join("\n"));
     const { asked, lookup } = lookingUp(listing);
@@ -164,16 +174,22 @@ describe("resolving Apple Podcasts links", () => {
     const long = `https://feeds.example.com/${"x".repeat(2_000)}`;
     const lines = Array.from(
       { length: 40 },
-      (_, at) => `https://podcasts.apple.com/us/podcast/x/id${String(1000 + at)}`,
+      (_, at) =>
+        `https://podcasts.apple.com/us/podcast/x/id${String(1000 + at)}`,
     );
     const feeds = feedList(lines.join("\n"));
     const cache: AppleCache = { "999": { u: long, t: now } };
     const { lookup } = lookingUp((ids) => ({
-      results: ids.map((id) => ({ collectionId: Number(id), feedUrl: `${long}/${id}` })),
+      results: ids.map((id) => ({
+        collectionId: Number(id),
+        feedUrl: `${long}/${id}`,
+      })),
     }));
     const done = await resolveApple(feeds, cache, { now, lookup, signal });
     expect(done.cache["999"]).toBeUndefined();
-    expect(JSON.stringify(done.cache).length).toBeLessThanOrEqual(appleCacheBytes);
+    expect(JSON.stringify(done.cache).length).toBeLessThanOrEqual(
+      appleCacheBytes,
+    );
     expect(done.resolved.size).toBe(40);
   });
 });

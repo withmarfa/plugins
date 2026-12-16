@@ -12,8 +12,16 @@ describe("adopting an episode whose key changed", () => {
   it("names the one row of the same show with the same title and a date within a day, whose key the feed no longer holds", () => {
     const adopted = adoptions(
       [
-        { source_id: "s:new-1", title: "The <b>Pilot</b>", published_at: "2026-03-02T05:00:00.000Z" },
-        { source_id: "s:new-2", title: "Fresh", published_at: "2026-03-09T05:00:00.000Z" },
+        {
+          source_id: "s:new-1",
+          title: "The <b>Pilot</b>",
+          published_at: "2026-03-02T05:00:00.000Z",
+        },
+        {
+          source_id: "s:new-2",
+          title: "Fresh",
+          published_at: "2026-03-09T05:00:00.000Z",
+        },
       ],
       [
         row("s:old-1", "the  pilot", "2026-03-01T09:00:00.000Z"),
@@ -25,7 +33,13 @@ describe("adopting an episode whose key changed", () => {
 
   it("adopts nothing when two rows could be the one, or two entries claim one row, or a date is missing or two days off", () => {
     const twoRows = adoptions(
-      [{ source_id: "s:new", title: "Pilot", published_at: "2026-03-02T00:00:00.000Z" }],
+      [
+        {
+          source_id: "s:new",
+          title: "Pilot",
+          published_at: "2026-03-02T00:00:00.000Z",
+        },
+      ],
       [
         row("s:a", "Pilot", "2026-03-02T00:00:00.000Z"),
         row("s:b", "Pilot", "2026-03-01T12:00:00.000Z"),
@@ -34,8 +48,16 @@ describe("adopting an episode whose key changed", () => {
     expect(twoRows.size).toBe(0);
     const twoEntries = adoptions(
       [
-        { source_id: "s:x", title: "Pilot", published_at: "2026-03-02T00:00:00.000Z" },
-        { source_id: "s:y", title: "Pilot", published_at: "2026-03-02T01:00:00.000Z" },
+        {
+          source_id: "s:x",
+          title: "Pilot",
+          published_at: "2026-03-02T00:00:00.000Z",
+        },
+        {
+          source_id: "s:y",
+          title: "Pilot",
+          published_at: "2026-03-02T01:00:00.000Z",
+        },
       ],
       [row("s:a", "Pilot", "2026-03-02T00:00:00.000Z")],
     );
@@ -48,7 +70,13 @@ describe("adopting an episode whose key changed", () => {
     ).toBe(0);
     expect(
       adoptions(
-        [{ source_id: "s:x", title: "Pilot", published_at: "2026-03-04T00:00:01.000Z" }],
+        [
+          {
+            source_id: "s:x",
+            title: "Pilot",
+            published_at: "2026-03-04T00:00:01.000Z",
+          },
+        ],
         [row("s:a", "Pilot", "2026-03-02T00:00:00.000Z")],
       ).size,
     ).toBe(0);
@@ -84,13 +112,18 @@ describe("carrying an adopted episode's followers", () => {
       } as unknown as Item,
     };
     const context = {
-      inspect: (_type: string, by: { source_ids: readonly string[] }) =>
-        Promise.resolve({
-          items: by.source_ids.flatMap((id) => items[id] ?? []),
-          tombstones: by.source_ids
+      inspect: (
+        _type: string,
+        by: { links: readonly string[] } | { source_ids: readonly string[] },
+      ) => {
+        const ids = "source_ids" in by ? by.source_ids : [];
+        return Promise.resolve({
+          items: ids.flatMap((id) => items[id] ?? []),
+          tombstones: ids
             .filter((id) => id === "s:old-3#stub")
             .map((key) => ({ key }) as never),
-        }),
+        });
+      },
       upsert: (type: string, entries: readonly Entry[]) => {
         upserts.push({ type, entries });
         return Promise.resolve();
@@ -140,7 +173,11 @@ describe("carrying an adopted episode's followers", () => {
       upsert: () => Promise.resolve(),
     };
     await carryFollowers(context, new Map(), [
-      { type: "podcast.stub", suffix: "#stub", entry: () => ({ source_id: "x", properties: {} }) },
+      {
+        type: "podcast.stub",
+        suffix: "#stub",
+        entry: () => ({ source_id: "x", properties: {} }),
+      },
     ]);
     await carryFollowers(context, new Map([["a", "b"]]), []);
     expect(asked).toBe(0);

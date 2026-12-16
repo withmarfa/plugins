@@ -17,9 +17,8 @@ import { episodeKeys } from "./identity.js";
 
 export const maxPodcastBytes = 64 * 1024 * 1024;
 export const maxPodcastEntries = 12_000;
-export const maxPodcastElements = 1_000_000;
-export const maxPodcastAttributes = 3_000_000;
-export const maxPodcastResultChars = 96 * 1024 * 1024;
+export const maxPodcastElements = 600_000;
+export const maxPodcastAttributes = 2_000_000;
 export const podcastConversionMs = 30_000;
 export const podcastsAgent =
   "MarfaPodcasts (+https://github.com/withmarfa/plugins)";
@@ -261,6 +260,7 @@ export function readPodcast(
     },
     guid,
     newFeedUrl: httpOnly(rss.itunes?.newFeedUrl),
+    // eslint-disable-next-line @typescript-eslint/no-deprecated -- Apple no longer reads it, but feeds still carry it.
     summary: textOf(rss.description) ?? textOf(rss.itunes?.summary),
     base: channelBase,
   };
@@ -304,14 +304,17 @@ export function readPodcast(
               image: chapter.image,
             })),
           );
-    const date = ids.published === undefined ? undefined : Date.parse(ids.published);
+    const date =
+      ids.published === undefined ? undefined : Date.parse(ids.published);
     episodes.push({
       key,
       guid: ids.guid,
       title,
       date,
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Apple no longer reads it, but feeds still carry it.
       summary: textOf(item.description) ?? textOf(item.itunes?.summary),
       content: textOf(item.content?.encoded),
+      // eslint-disable-next-line @typescript-eslint/no-deprecated -- Apple no longer reads it, but feeds still carry it.
       subtitle: textOf(item.itunes?.subtitle),
       base,
       fields: {
@@ -336,16 +339,14 @@ export function readPodcast(
         media_url: mediaUrl,
         mime_type: mimeTypeOf(enclosure?.type, mediaUrl),
         episode_guid: ids.guid,
-        episode_type:
-          type === "trailer" || type === "bonus" ? type : "full",
+        episode_type: type === "trailer" || type === "bonus" ? type : "full",
         explicit: item.itunes?.explicit,
         audio_size:
-          length !== undefined &&
-          Number.isSafeInteger(length) &&
-          length > 0
+          length !== undefined && Number.isSafeInteger(length) && length > 0
             ? length
             : undefined,
-        chapters: chapters !== undefined && chapters.length > 0 ? chapters : undefined,
+        chapters:
+          chapters !== undefined && chapters.length > 0 ? chapters : undefined,
         chapters_url: httpOnly(item.podcast?.chapters?.url),
         transcript_url: transcriptOf(item.podcast?.transcripts),
       },
@@ -360,9 +361,7 @@ export interface Kept {
 }
 
 // Marfa refuses a string over its cap, and the whole entry with it.
-export function withinFieldLength(
-  properties: Record<string, unknown>,
-): Kept {
+export function withinFieldLength(properties: Record<string, unknown>): Kept {
   let dropped = 0;
   const kept = Object.fromEntries(
     Object.entries(properties).filter(([, value]) => {

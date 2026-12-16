@@ -53,12 +53,17 @@ export interface Served {
 export class FeedStub {
   served: Record<string, Served> = {};
   /** Each request, with the status it was answered with, or 0 while it hangs. */
-  asked: { path: string; headers: IncomingHttpHeaders; answered: number }[] = [];
+  asked: { path: string; headers: IncomingHttpHeaders; answered: number }[] =
+    [];
   base = "";
   private readonly server: Server = createServer((req, res) => {
     const path = new URL(req.url ?? "/", "http://feeds.test").pathname;
     const feed = this.served[path];
-    const answer = (status: number, headers: Record<string, string> = {}, body: string | Buffer = ""): void => {
+    const answer = (
+      status: number,
+      headers: Record<string, string> = {},
+      body: string | Buffer = "",
+    ): void => {
       this.asked.push({ path, headers: req.headers, answered: status });
       res.writeHead(status, headers).end(body);
     };
@@ -66,15 +71,24 @@ export class FeedStub {
       this.asked.push({ path, headers: req.headers, answered: 0 });
       return;
     }
-    if (feed === undefined) return answer(404);
-    if (feed.status !== undefined) return answer(feed.status);
+    if (feed === undefined) {
+      answer(404);
+      return;
+    }
+    if (feed.status !== undefined) {
+      answer(feed.status);
+      return;
+    }
     if (feed.redirect !== undefined) {
-      return answer(feed.redirectStatus ?? 301, { Location: feed.redirect });
+      answer(feed.redirectStatus ?? 301, { Location: feed.redirect });
+      return;
     }
     if (feed.etag !== undefined && req.headers["if-none-match"] === feed.etag) {
-      return answer(304);
+      answer(304);
+      return;
     }
-    const body = feed.gzip === true ? gzipSync(feed.body ?? "") : (feed.body ?? "");
+    const body =
+      feed.gzip === true ? gzipSync(feed.body ?? "") : (feed.body ?? "");
     answer(
       200,
       {

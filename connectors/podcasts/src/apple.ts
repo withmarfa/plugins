@@ -2,9 +2,7 @@ import { getFeed } from "@withmarfa/feeds";
 import type { Feed } from "./settings.js";
 import { podcastsAgent } from "./read.js";
 
-export interface AppleCache {
-  [id: string]: { u: string; t: number; r?: 1 };
-}
+export type AppleCache = Record<string, { u: string; t: number; r?: 1 }>;
 
 export const appleCacheBytes = 32 * 1024;
 export const appleLookupMs = 30 * 86_400_000;
@@ -117,7 +115,10 @@ export async function resolveApple(
           resolved.set(feed.key, stale.u);
           continue;
         }
-        unresolved.set(feed.key, found === undefined ? "unanswered" : "unknown");
+        unresolved.set(
+          feed.key,
+          found === undefined ? "unanswered" : "unknown",
+        );
       }
     }
   }

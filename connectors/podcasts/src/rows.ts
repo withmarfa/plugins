@@ -72,7 +72,9 @@ export function carried(
   if (thumbnails && image !== undefined) {
     const thumbnail =
       heldThumbnail(image, row?.thumbnail) ??
-      (image === show?.image ? heldThumbnail(image, show.thumbnail) : undefined);
+      (image === show?.image
+        ? heldThumbnail(image, show.thumbnail)
+        : undefined);
     if (thumbnail !== undefined) properties["thumbnail"] = thumbnail;
   }
   const address = text(properties["chapters_url"]);

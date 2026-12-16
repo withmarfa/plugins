@@ -61,10 +61,7 @@ export function ownerOf(
 ): string | undefined {
   let owner: string | undefined;
   for (const show of shows)
-    if (
-      sourceId.startsWith(`${show}:`) &&
-      show.length > (owner?.length ?? -1)
-    )
+    if (sourceId.startsWith(`${show}:`) && show.length > (owner?.length ?? -1))
       owner = show;
   return owner;
 }

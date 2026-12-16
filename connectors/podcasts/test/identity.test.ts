@@ -13,14 +13,17 @@ describe("a show's id", () => {
     expect(uuidV5("mp3s.nashownotes.com/pc20rss.xml")).toBe(
       "917393e3-1b1e-5cef-ace4-edaa54e1f810",
     );
-    expect(showIdOf(undefined, "https://mp3s.nashownotes.com/pc20rss.xml/")).toBe(
-      "917393e3-1b1e-5cef-ace4-edaa54e1f810",
-    );
+    expect(
+      showIdOf(undefined, "https://mp3s.nashownotes.com/pc20rss.xml/"),
+    ).toBe("917393e3-1b1e-5cef-ace4-edaa54e1f810");
     expect(showIdOf(undefined, "http://mp3s.nashownotes.com/pc20rss.xml")).toBe(
       "917393e3-1b1e-5cef-ace4-edaa54e1f810",
     );
     expect(
-      showIdOf(" 917393e3-1b1e-5cef-ace4-edaa54e1f810 ", "https://elsewhere.example/feed"),
+      showIdOf(
+        " 917393e3-1b1e-5cef-ace4-edaa54e1f810 ",
+        "https://elsewhere.example/feed",
+      ),
     ).toBe("917393e3-1b1e-5cef-ace4-edaa54e1f810");
   });
 });
@@ -50,9 +53,12 @@ describe("an enclosure's key", () => {
     "https://op3.dev/e/https://media.example.com/show/ep1.mp3",
     "http://media.example.com/show/ep1.mp3?updated=1765000000#t=10",
     "https://pdst.fm/e/chtbl.com/track/ABC12/dts.podtrac.com/redirect.mp3/media.example.com/show/ep1.mp3?source=rss",
-  ])("strips every tracking prefix, the scheme, the query and the fragment of %s", (address) => {
-    expect(enclosureKey(address)).toBe(plain);
-  });
+  ])(
+    "strips every tracking prefix, the scheme, the query and the fragment of %s",
+    (address) => {
+      expect(enclosureKey(address)).toBe(plain);
+    },
+  );
 
   it("keeps a path segment that only looks like a prefix, and a host not on the list", () => {
     expect(enclosureKey("https://media.example.com/e/show/ep1.mp3")).not.toBe(
@@ -98,7 +104,10 @@ describe("an episode's key", () => {
 
   it("keys an episode with no guid by its enclosure, with no tracking prefix and no query, so a changing query changes nothing", () => {
     const first = episodeKeys([
-      episode(undefined, "https://dts.podtrac.com/redirect.mp3/m.example/1.mp3?t=1"),
+      episode(
+        undefined,
+        "https://dts.podtrac.com/redirect.mp3/m.example/1.mp3?t=1",
+      ),
     ]);
     const later = episodeKeys([
       episode(undefined, "https://m.example/1.mp3?t=2"),
@@ -121,7 +130,9 @@ describe("an episode's key", () => {
       episode(undefined, "https://m.example/play?id=2"),
     ]);
     expect(new Set(keys).size).toBe(2);
-    expect(keys[0]).toBe(`enc:${enclosureKey("https://m.example/play?id=1", true)}`);
+    expect(keys[0]).toBe(
+      `enc:${enclosureKey("https://m.example/play?id=1", true)}`,
+    );
   });
 
   it("separates keys still equal by their title and date, and keeps one of two that are the same episode, the same one in any order", () => {
@@ -137,7 +148,9 @@ describe("an episode's key", () => {
     expect(reversed.filter((key) => key !== undefined)).toEqual(
       kept.filter((key) => key !== undefined),
     );
-    expect(kept.indexOf(undefined) === 0).toBe(reversed.indexOf(undefined) === 1);
+    expect(kept.indexOf(undefined) === 0).toBe(
+      reversed.indexOf(undefined) === 1,
+    );
   });
 });
 

@@ -19,7 +19,12 @@ const making = async (address: string) => {
 };
 
 function recording() {
-  const derived: { type: string; keys: string[]; values: Record<string, unknown>; when: unknown }[] = [];
+  const derived: {
+    type: string;
+    keys: string[];
+    values: Record<string, unknown>;
+    when: unknown;
+  }[] = [];
   return {
     derived,
     context: {
@@ -30,7 +35,12 @@ function recording() {
         values: Readonly<Record<string, unknown>>,
         options?: { when?: unknown },
       ) => {
-        derived.push({ type, keys: [...keys], values: { ...values }, when: options?.when });
+        derived.push({
+          type,
+          keys: [...keys],
+          values: { ...values },
+          when: options?.when,
+        });
         return Promise.resolve();
       },
     },
@@ -41,7 +51,10 @@ describe("making thumbnails", () => {
   it("gives an episode showing its show's artwork the show's thumbnail with no fetch, and fetches its own otherwise", async () => {
     const art = "https://cdn.example/art.jpg";
     const shows = new Map<string, Row>([
-      ["show:abc", { state: "active", image: art, origin: "https://feeds.example" }],
+      [
+        "show:abc",
+        { state: "active", image: art, origin: "https://feeds.example" },
+      ],
     ]);
     const episodes = new Map<string, Row>([
       ["abc:1", { state: "active", image: art }],
@@ -51,14 +64,18 @@ describe("making thumbnails", () => {
     ]);
     const asked: string[] = [];
     const { context, derived } = recording();
-    const done = await makeThumbnails(context, { shows, episodes }, {
-      privateHosts: new Set(),
-      refusals: {},
-      make: (address) => {
-        asked.push(address);
-        return making(address);
+    const done = await makeThumbnails(
+      context,
+      { shows, episodes },
+      {
+        privateHosts: new Set(),
+        refusals: {},
+        make: (address) => {
+          asked.push(address);
+          return making(address);
+        },
       },
-    });
+    );
     expect(asked).toEqual([art, "https://cdn.example/3.jpg"]);
     expect(derived.map(({ type, keys }) => [type, keys])).toEqual([
       ["podcast.show", ["show:abc"]],
@@ -78,17 +95,23 @@ describe("making thumbnails", () => {
       ]),
     );
     let fetched = 0;
-    const done = await makeThumbnails(recording().context, { shows: new Map(), episodes }, {
-      privateHosts: new Set(),
-      refusals: {},
-      make: (address) => {
-        fetched += 1;
-        return making(address);
+    const done = await makeThumbnails(
+      recording().context,
+      { shows: new Map(), episodes },
+      {
+        privateHosts: new Set(),
+        refusals: {},
+        make: (address) => {
+          fetched += 1;
+          return making(address);
+        },
       },
-    });
+    );
     expect(fetched).toBe(maxThumbnailsPerRun);
     expect(done.left).toBe(3);
-    expect(done.cursor).toBe(`abc:${String(maxThumbnailsPerRun - 1).padStart(3, "0")}`);
+    expect(done.cursor).toBe(
+      `abc:${String(maxThumbnailsPerRun - 1).padStart(3, "0")}`,
+    );
   });
 });
 
@@ -97,7 +120,12 @@ describe("fetching chapters", () => {
     version: "1.2.0",
     chapters: [
       { startTime: 0, title: "Intro" },
-      { startTime: 61.5, title: "<b>Main</b>", url: "https://link.example/", img: "https://img.example/1.jpg" },
+      {
+        startTime: 61.5,
+        title: "<b>Main</b>",
+        url: "https://link.example/",
+        img: "https://img.example/1.jpg",
+      },
       { title: "No start" },
     ],
   };
@@ -105,7 +133,14 @@ describe("fetching chapters", () => {
   it("reads a chapters file and writes it only while the episode still names that address", async () => {
     const episodes = new Map<string, Row>([
       ["abc:1", { state: "active", chaptersUrl: "https://c.example/1.json" }],
-      ["abc:2", { state: "active", chaptersUrl: "https://c.example/2.json", chapters: [] }],
+      [
+        "abc:2",
+        {
+          state: "active",
+          chaptersUrl: "https://c.example/2.json",
+          chapters: [],
+        },
+      ],
       ["abc:3", { state: "active" }],
     ]);
     const asked: string[] = [];
@@ -115,7 +150,7 @@ describe("fetching chapters", () => {
       refusals: {},
       get: (address) => {
         asked.push(address);
-        return Promise.resolve(answer);
+        return Promise.resolve({ json: answer });
       },
     });
     expect(asked).toEqual(["https://c.example/1.json"]);
@@ -126,7 +161,12 @@ describe("fetching chapters", () => {
         values: {
           chapters: [
             { start_time: 0, title: "Intro" },
-            { start_time: 61.5, title: "Main", url: "https://link.example/", image_url: "https://img.example/1.jpg" },
+            {
+              start_time: 61.5,
+              title: "Main",
+              url: "https://link.example/",
+              image_url: "https://img.example/1.jpg",
+            },
           ],
         },
         when: { chapters_url: "https://c.example/1.json" },
@@ -162,7 +202,10 @@ describe("fetching chapters", () => {
     });
     expect(asked).toBe(1);
     expect(second.refused).toBe(1);
-    episodes.set("abc:1", { state: "active", chaptersUrl: "https://c.example/new.json" });
+    episodes.set("abc:1", {
+      state: "active",
+      chaptersUrl: "https://c.example/new.json",
+    });
     await fetchChapters(recording().context, episodes, {
       privateHosts: new Set(),
       refusals: second.refusals,
@@ -177,7 +220,10 @@ describe("fetching chapters", () => {
     const episodes = new Map<string, Row>(
       Array.from({ length: maxChaptersPerRun + 2 }, (_, at) => [
         `abc:${String(at)}`,
-        { state: "active", chaptersUrl: `https://c.example/${String(at)}.json` },
+        {
+          state: "active",
+          chaptersUrl: `https://c.example/${String(at)}.json`,
+        },
       ]),
     );
     let asked = 0;
@@ -186,7 +232,7 @@ describe("fetching chapters", () => {
       refusals: {},
       get: () => {
         asked += 1;
-        return Promise.resolve(answer);
+        return Promise.resolve({ json: answer });
       },
     });
     expect(asked).toBe(maxChaptersPerRun);
@@ -203,7 +249,16 @@ describe("fetching chapters", () => {
 describe("the private hosts a picture may use", () => {
   it("allows only the listed host the feed itself is on", () => {
     const listed = new Set(["nas.local"]);
-    expect([...privateHostsFor(listed, "http://nas.local:8080", "http://nas.local/a.jpg")]).toEqual(["nas.local"]);
-    expect(privateHostsFor(listed, "https://feeds.example", "http://nas.local/a.jpg").size).toBe(0);
+    expect([
+      ...privateHostsFor(
+        listed,
+        "http://nas.local:8080",
+        "http://nas.local/a.jpg",
+      ),
+    ]).toEqual(["nas.local"]);
+    expect(
+      privateHostsFor(listed, "https://feeds.example", "http://nas.local/a.jpg")
+        .size,
+    ).toBe(0);
   });
 });

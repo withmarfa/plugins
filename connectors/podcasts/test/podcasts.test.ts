@@ -54,32 +54,51 @@ describe("the connector, run as a process", () => {
     }
   }
 
-  const episodeRows = () => marfa.rows.filter((row) => row.type === "podcast.episode");
-  const showRows = () => marfa.rows.filter((row) => row.type === "podcast.show");
+  const episodeRows = () =>
+    marfa.rows.filter((row) => row.type === "podcast.episode");
+  const showRows = () =>
+    marfa.rows.filter((row) => row.type === "podcast.show");
   const summary = () => marfa.runs.at(-1)?.summary ?? "";
-  const serve = (path: string, episodes: readonly Episode[], show = {}, more = {}) => {
+  const serve = (
+    path: string,
+    episodes: readonly Episode[],
+    show = {},
+    more = {},
+  ) => {
     feeds.served[path] = { body: feedOf(show, episodes), ...more };
   };
 
   it("writes the show and its newest 10 episodes, each in the show's collection", async () => {
-    serve("/show.xml", episodesOf(25), { title: "The Show", guid: "5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11" });
+    serve("/show.xml", episodesOf(25), {
+      title: "The Show",
+      guid: "5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11",
+    });
     const first = await once();
     expect(first.code, first.output).toBe(0);
     expect(showRows()).toHaveLength(1);
     const show = showRows()[0];
     expect(show?.source_id).toBe("show:5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11");
     expect(show?.properties["title"]).toBe("The Show");
-    expect(show?.properties["feed_hash"]).toBe(feedKey(`${feeds.base}/show.xml`));
+    expect(show?.properties["feed_hash"]).toBe(
+      feedKey(`${feeds.base}/show.xml`),
+    );
     expect(episodeRows().map((row) => row.properties["title"])).toEqual(
       Array.from({ length: 10 }, (_, at) => `Episode ${String(25 - at)}`),
     );
     const episode = episodeRows()[0];
-    expect(episode?.source_id).toBe("5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11:ep-25");
+    expect(episode?.source_id).toBe(
+      "5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11:ep-25",
+    );
     expect(episode?.properties["duration"]).toBe(1800);
     expect(episode?.properties["body"]).toBe("Notes for Episode 25");
     for (const row of episodeRows()) {
       expect(
-        marfa.edges.filter((one) => one.from_id === row.id && one.edge_type === "in-collection").map((one) => one.to_id),
+        marfa.edges
+          .filter(
+            (one) =>
+              one.from_id === row.id && one.edge_type === "in-collection",
+          )
+          .map((one) => one.to_id),
       ).toEqual([show?.id]);
     }
   });
@@ -99,17 +118,29 @@ describe("the connector, run as a process", () => {
     expect(
       marfa.requests
         .slice(asked)
-        .filter((one) => one.path.startsWith("/items") && one.path !== "/items/lookup")
-        .map((one) => `${one.method} ${one.path} ${one.query.get("type") ?? ""}`),
+        .filter(
+          (one) =>
+            one.path.startsWith("/items") && one.path !== "/items/lookup",
+        )
+        .map(
+          (one) => `${one.method} ${one.path} ${one.query.get("type") ?? ""}`,
+        ),
     ).toEqual(["GET /items podcast.show"]);
     // Episode 4, dated 22 November, is the oldest written; an insert below it is back catalogue.
-    const inserted = (title: string, date: string) => [...episodesOf(13), { guid: title, title, date }];
+    const inserted = (title: string, date: string) => [
+      ...episodesOf(13),
+      { guid: title, title, date },
+    ];
     serve("/show.xml", inserted("Below the floor", "2026-11-21T21:00:00Z"));
     await once();
-    expect(episodeRows().map((row) => row.properties["title"])).not.toContain("Below the floor");
+    expect(episodeRows().map((row) => row.properties["title"])).not.toContain(
+      "Below the floor",
+    );
     serve("/show.xml", inserted("Above the floor", "2026-11-25T21:00:00Z"));
     await once();
-    expect(episodeRows().map((row) => row.properties["title"])).toContain("Above the floor");
+    expect(episodeRows().map((row) => row.properties["title"])).toContain(
+      "Above the floor",
+    );
   });
 
   it("brings the back catalogue 500 at a time, and goes on from where a stopped run left it", async () => {
@@ -138,7 +169,9 @@ describe("the connector, run as a process", () => {
     serve("/new.xml", episodesOf(3));
     feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
     const first = await once();
-    expect(first.output).toMatch(/feed 1 in podcasts_feeds \(http:\/\/127\.0\.0\.1:\d+\) has moved/);
+    expect(first.output).toMatch(
+      /feed 1 in podcasts_feeds \(http:\/\/127\.0\.0\.1:\d+\) has moved/,
+    );
     feeds.asked = [];
     await once();
     expect(feeds.asked.map((one) => one.path)).toEqual(["/new.xml"]);
@@ -161,7 +194,9 @@ describe("the connector, run as a process", () => {
     expect(feeds.asked[0]?.path).toBe("/self.xml");
 
     serve("/other.xml", episodesOf(5, "other"), { title: "Another" });
-    serve("/mine.xml", episodesOf(5), { newFeedUrl: `${feeds.base}/other.xml` });
+    serve("/mine.xml", episodesOf(5), {
+      newFeedUrl: `${feeds.base}/other.xml`,
+    });
     const refused = await once(`${feeds.base}/mine.xml`);
     expect(refused.output).toMatch(/not the same show/);
     feeds.asked = [];
@@ -188,7 +223,9 @@ describe("the connector, run as a process", () => {
     feeds.served["/gone.xml"] = { status: 410 };
     const list = `${feeds.base}/show.xml\n${feeds.base}/gone.xml`;
     await once(list);
-    expect(summary()).toMatch(/feed 2 in podcasts_feeds \(http:\/\/127\.0\.0\.1:\d+\) answered 410/);
+    expect(summary()).toMatch(
+      /feed 2 in podcasts_feeds \(http:\/\/127\.0\.0\.1:\d+\) answered 410/,
+    );
     feeds.asked = [];
     await once(list);
     expect(feeds.asked.map((one) => one.path)).toEqual(["/show.xml"]);
@@ -196,28 +233,45 @@ describe("the connector, run as a process", () => {
   });
 
   it("archives an unfollowed show alone, holds a large unfollow, and brings a show back when followed again", async () => {
-    const paths = Array.from({ length: 23 }, (_, at) => `/show-${String(at)}.xml`);
+    const paths = Array.from(
+      { length: 23 },
+      (_, at) => `/show-${String(at)}.xml`,
+    );
     for (const [at, path] of paths.entries()) {
-      serve(path, episodesOf(1, `s${String(at)}`), { title: `Show ${String(at)}` });
+      serve(path, episodesOf(1, `s${String(at)}`), {
+        title: `Show ${String(at)}`,
+      });
     }
-    const listOf = (chosen: readonly string[]) => chosen.map((path) => `${feeds.base}${path}`).join("\n");
-    const state = (title: string) => showRows().find((row) => row.properties["title"] === title)?.state;
+    const listOf = (chosen: readonly string[]) =>
+      chosen.map((path) => `${feeds.base}${path}`).join("\n");
+    const state = (title: string) =>
+      showRows().find((row) => row.properties["title"] === title)?.state;
     await once(listOf(paths));
     expect(showRows()).toHaveLength(23);
 
     await once(listOf(paths.slice(1)));
     expect(state("Show 0")).toBe("archived");
-    expect(episodeRows().map((row) => row.state)).toEqual(Array(23).fill("active"));
+    expect(episodeRows().map((row) => row.state)).toEqual(
+      Array(23).fill("active"),
+    );
 
     // Unfollowing 21 of 22 is over 20 rows and a quarter of them, so the kit holds it.
     const held = await once(listOf(paths.slice(22)));
     expect(held.code, held.output).toBe(0);
     expect(showRows().filter((row) => row.state === "active")).toHaveLength(22);
-    const value = /podcasts_confirm_archives=(\S+) for one run/.exec(held.output)?.[1];
+    const value = /podcasts_confirm_archives=(\S+) for one run/.exec(
+      held.output,
+    )?.[1];
     expect(value, held.output).toBeDefined();
     await once(listOf(paths.slice(22)), { podcasts_confirm_archives: value });
-    expect(showRows().filter((row) => row.state === "active").map((row) => row.properties["title"])).toEqual(["Show 22"]);
-    expect(episodeRows().map((row) => row.state)).toEqual(Array(23).fill("active"));
+    expect(
+      showRows()
+        .filter((row) => row.state === "active")
+        .map((row) => row.properties["title"]),
+    ).toEqual(["Show 22"]);
+    expect(episodeRows().map((row) => row.state)).toEqual(
+      Array(23).fill("active"),
+    );
 
     await once(listOf([paths[0] ?? "", paths[22] ?? ""]));
     expect(state("Show 0")).toBe("active");
@@ -227,20 +281,37 @@ describe("the connector, run as a process", () => {
   it("keeps an episode's row when its feed gives it a new guid with the same title and date", async () => {
     serve("/show.xml", episodesOf(3));
     await once();
-    const before = episodeRows().map((row) => row.id).sort();
+    const before = episodeRows()
+      .map((row) => row.id)
+      .sort();
     serve(
       "/show.xml",
-      episodesOf(3).map((episode) => ({ ...episode, guid: `moved-${episode.guid ?? ""}` })),
+      episodesOf(3).map((episode) => ({
+        ...episode,
+        guid: `moved-${episode.guid ?? ""}`,
+      })),
     );
     await once();
-    expect(episodeRows().map((row) => row.id).sort()).toEqual(before);
-    expect(episodeRows().every((row) => row.source_id?.includes(":moved-ep-") ?? false)).toBe(true);
+    expect(
+      episodeRows()
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(before);
+    expect(
+      episodeRows().every(
+        (row) => row.source_id?.includes(":moved-ep-") ?? false,
+      ),
+    ).toBe(true);
   });
 
   it("keeps a show whose address changes in the settings, by its guid", async () => {
-    serve("/show.xml", episodesOf(3), { guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d" });
+    serve("/show.xml", episodesOf(3), {
+      guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
+    });
     await once();
-    serve("/moved.xml", episodesOf(4), { guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d" });
+    serve("/moved.xml", episodesOf(4), {
+      guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
+    });
     await once(`${feeds.base}/moved.xml`);
     expect(showRows()).toHaveLength(1);
     expect(showRows()[0]?.state).toBe("active");
@@ -261,18 +332,49 @@ describe("the connector, run as a process", () => {
     await once();
     serve("/other.xml", episodesOf(3, "other"), { title: "Other" });
     await once(`${feeds.base}/other.xml`);
-    expect(showRows().map((row) => [row.properties["title"], row.state])).toEqual([
+    expect(
+      showRows().map((row) => [row.properties["title"], row.state]),
+    ).toEqual([
       ["A Show", "archived"],
       ["Other", "active"],
     ]);
   });
 
+  it("writes episodes past 32 Mi characters of notes in a later run, and moves its floor only past those written", async () => {
+    // Markdown escapes each asterisk, so the notes read to more characters than the feed holds.
+    const notes = `<p>${"*".repeat(49_000)}</p>`;
+    serve(
+      "/show.xml",
+      episodesOf(300).map((episode) => ({ ...episode, notes })),
+    );
+    const first = await once(`${feeds.base}/show.xml`, {
+      podcasts_back_catalogue: true,
+    });
+    expect(first.code, first.output).toBe(0);
+    const written = episodeRows().length;
+    expect(summary()).toBe(
+      `created ${String(written + 1)}, updated 0, archived 0, unchanged 0, skipped 0`,
+    );
+    expect(written).toBeGreaterThan(100);
+    expect(written).toBeLessThan(300);
+    await once(`${feeds.base}/show.xml`, { podcasts_back_catalogue: true });
+    expect(episodeRows()).toHaveLength(Math.min(300, written * 2));
+    await once(`${feeds.base}/show.xml`, { podcasts_back_catalogue: true });
+    expect(episodeRows()).toHaveLength(300);
+  }, 60_000);
+
   it("reads one show listed twice once, and says so", async () => {
-    serve("/show.xml", episodesOf(3), { guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d" });
-    serve("/mirror.xml", episodesOf(3), { guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d" });
+    serve("/show.xml", episodesOf(3), {
+      guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
+    });
+    serve("/mirror.xml", episodesOf(3), {
+      guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
+    });
     await once(`${feeds.base}/show.xml\n${feeds.base}/mirror.xml`);
     expect(showRows()).toHaveLength(1);
-    expect(summary()).toMatch(/feed 2 in podcasts_feeds \([^)]*\) is the same show as feed 1 in podcasts_feeds/);
+    expect(summary()).toMatch(
+      /feed 2 in podcasts_feeds \([^)]*\) is the same show as feed 1 in podcasts_feeds/,
+    );
   });
 
   it("reads a gzipped feed, and never writes a private feed's address where it shows", async () => {
@@ -287,10 +389,22 @@ describe("the connector, run as a process", () => {
     const done = await once(list);
     expect(done.code, done.output).toBe(0);
     expect(episodeRows()).toHaveLength(3);
-    feeds.served[`/private/${token}/feed.xml`] = { redirect: `/private/${token}/next.xml`, redirectStatus: 301 };
+    feeds.served[`/private/${token}/feed.xml`] = {
+      redirect: `/private/${token}/next.xml`,
+      redirectStatus: 301,
+    };
     const failed = await once(list);
-    expect(feeds.asked.filter((one) => one.path.includes(token)).map((one) => one.answered)).toEqual([200, 301, 404]);
-    for (const text of [done.output, failed.output, JSON.stringify(marfa.rows), JSON.stringify(marfa.runs)]) {
+    expect(
+      feeds.asked
+        .filter((one) => one.path.includes(token))
+        .map((one) => one.answered),
+    ).toEqual([200, 301, 404]);
+    for (const text of [
+      done.output,
+      failed.output,
+      JSON.stringify(marfa.rows),
+      JSON.stringify(marfa.runs),
+    ]) {
       expect(text).not.toContain(token);
     }
   });

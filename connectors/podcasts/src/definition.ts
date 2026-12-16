@@ -84,7 +84,8 @@ export function connector() {
     title: "Podcasts",
     mark: "lucide:podcast",
     maker: "WithMarfa",
-    description: "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
+    description:
+      "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
     source: "podcasts",
     sourceName: "Podcasts",
     sourceMark: "lucide:podcast",

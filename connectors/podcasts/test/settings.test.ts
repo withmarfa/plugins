@@ -19,7 +19,9 @@ describe("podcasts_feeds", () => {
         key: feedKey("http://other.example.org/two?token=abcdefgh"),
       },
     ]);
-    expect(feedName(feeds[1] ?? feeds[0]!)).toBe(
+    const second = feeds[1];
+    if (second === undefined) throw new Error("two feeds");
+    expect(feedName(second)).toBe(
       "feed 4 in podcasts_feeds (http://other.example.org)",
     );
   });
@@ -86,7 +88,9 @@ describe("podcasts_feeds", () => {
         apple: { id: "1500000003", country: "de" },
       },
     ]);
-    expect(feedName(feeds[0]!)).toBe(
+    const [first] = feeds;
+    if (first === undefined) throw new Error("one feed");
+    expect(feedName(first)).toBe(
       "feed 1 in podcasts_feeds (https://podcasts.apple.com)",
     );
   });

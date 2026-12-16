@@ -72,10 +72,7 @@ export function floorAfter(
   late: ReadonlySet<number>,
 ): { floor: Floor | undefined; complete: boolean } {
   let written = 0;
-  while (
-    written < chosen.take &&
-    !late.has(chosen.order[written] ?? 0)
-  ) {
+  while (written < chosen.take && !late.has(chosen.order[written] ?? 0)) {
     written += 1;
   }
   let next = floor;
