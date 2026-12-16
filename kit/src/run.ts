@@ -4368,15 +4368,18 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return next;
   };
-  // Settling marks the fields of a row as agreed while its create is still
-  // unanswered, so a create the vendor never took has to unsay them.
+  // Settling marks Marfa's side of a row whose create is still unanswered, so a
+  // create the vendor never took has to unsay it. A field with the vendor's own
+  // mark was agreed, and stays.
   const withoutFields = (
     { link }: Pick<Spec, "link">,
     agreement: Agreement,
   ): Agreement => ({
     ...agreement,
     marfa: Object.fromEntries(
-      Object.entries(agreement.marfa).filter(([field]) => field === link),
+      Object.entries(agreement.marfa).filter(
+        ([field]) => field === link || agreement.vendor[field] !== undefined,
+      ),
     ),
   });
   const planOf = (

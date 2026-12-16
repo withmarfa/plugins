@@ -789,11 +789,7 @@ describe("a row with a write under way", () => {
     );
 
     it.each([
-      [
-        "refused",
-        (held: Vendor, made: string) => refusing(held, made),
-        "created note title favorite:false",
-      ],
+      ["refused", refusing, "created note title favorite:false"],
       [
         "declined",
         (held: Vendor, made: string) => {
