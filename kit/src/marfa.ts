@@ -1811,7 +1811,7 @@ export class Marfa {
     process: string,
     state: Record<string, unknown>,
     problems: Record<string, string>,
-  ): Promise<void> {
+  ): Promise<string> {
     const intended = JSON.parse(JSON.stringify({ state, problems })) as {
       state: Record<string, unknown>;
       problems: Record<string, string>;
@@ -1829,6 +1829,7 @@ export class Marfa {
         "invalid state acknowledgment; restart before writing again",
       );
     }
+    return data.updated_at;
   }
 
   async lookupAgreements(

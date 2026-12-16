@@ -4,6 +4,7 @@ import {
   laterThan,
   mark,
   held,
+  type AgreedTags,
   type Agreement,
 } from "./agreement.js";
 import type { TaggedRow } from "./marfa.js";
@@ -36,13 +37,6 @@ export function fromBefore(
   record: CarriedKind | undefined,
 ): boolean {
   return record?.since !== undefined && !laterThan(at, record.since);
-}
-
-export function latestOf(rows: Iterable<TaggedRow>): string | undefined {
-  let latest: string | undefined;
-  for (const { item } of rows)
-    if (laterThan(item.updated_at, latest)) latest = item.updated_at;
-  return latest;
 }
 
 // Agrees a row as it stands: Marfa's side becomes the row's and the vendor's
@@ -118,5 +112,20 @@ export function settleRow(
   });
   differs ||= (tags.untaken ?? []).length > 0;
   Reflect.deleteProperty(next, "tags");
-  return { next: fitTags(item.id, next, tags, condition) ?? next, differs };
+  const fitted = fitTags(item.id, next, tags, condition);
+  if (fitted !== undefined) return { next: fitted, differs };
+  condition(
+    `tags-unkept:${item.id}`,
+    `the agreement of ${item.id} has no room for its tags, so a change made to them in Marfa is not sent until it does`,
+  );
+  // Both sides stand as they are whenever the tags are next settled.
+  const standing = {
+    epoch: tags.epoch,
+    adopt: { parts: ["tags", "favorite"] },
+    due: true,
+  } satisfies AgreedTags;
+  return {
+    next: fitTags(item.id, next, standing, condition) ?? next,
+    differs,
+  };
 }

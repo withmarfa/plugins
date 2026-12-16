@@ -62,9 +62,9 @@ export interface Relinked {
 export interface CarriedKind {
   on: boolean;
   key?: string;
-  // When the rows the kind held as it last began were last changed: the purge of
-  // one in the bin by then is never carried, nor is one made by hand by then
-  // created before it changes again.
+  // When the kind last began, by the instance's clock: the purge of a row in
+  // the bin by then is never carried, nor is one made by hand by then created
+  // before it changes again. With `on` false, its rows are still being settled.
   since?: string;
 }
 
@@ -411,7 +411,8 @@ export class Store {
     return keptOf(snapshot["state"], snapshot["problems"]);
   }
 
-  save(kept: Kept): Promise<void> {
+  // When the instance kept it, by its own clock.
+  save(kept: Kept): Promise<string> {
     if (kept.inbound !== undefined) readJournal(kept.inbound);
     if (kept.outbound !== undefined) readOutbound(kept.outbound);
     const state = stateOf(kept);
@@ -545,14 +546,14 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
-    // An agreement rebuilt for its fields keeps the row's agreed tags.
-    const tags = this.get(id)?.tags;
-    this.pending.set(
-      id,
-      tags === undefined || Object.hasOwn(agreement, "tags")
-        ? agreement
-        : { ...agreement, tags },
-    );
+    // An agreement rebuilt for its fields keeps the row's agreed tags, and when
+    // it was settled.
+    const { tags, settled } = this.get(id) ?? {};
+    this.pending.set(id, {
+      ...(tags !== undefined && { tags }),
+      ...(settled !== undefined && { settled }),
+      ...agreement,
+    });
   }
 
   // A purged row's agreement goes with it on the instance.

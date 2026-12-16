@@ -520,3 +520,319 @@ describe("connections", () => {
     ]);
   });
 });
+
+const kept = (): Record<string, unknown> =>
+  harness.kept()["carried"] as Record<string, unknown>;
+
+it("leaves a kind as it was through a run its type cannot be read", async () => {
+  harness.server.types.set(linkedType.id, { ...linkedType });
+  harness.server.installType({
+    id: "common.ticket",
+    label: "Ticket",
+    fields: { title: { type: "string" }, note: { type: "string" } },
+  });
+  harness.server.mapping.version += 1;
+  harness.server.mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: "common.ticket",
+    tier: "feed",
+  };
+  const held = things();
+  held.tagKind = {};
+  expect(await harness.twoWay(held)).toBe(0);
+  const [one, two] = [id("one"), id("two")];
+  held.unreachable = new Set([one, two]);
+  harness.server.purge("one");
+  held.entries = [entry("two")];
+  harness.server.edit(two, { title: "Mine" });
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes).sort()).toEqual(["purged", "updated title"]);
+  held.changes = [];
+  held.unreachable = undefined;
+
+  const was = structuredClone(kept());
+  const type = harness.server.types.get("common.ticket") ?? {};
+  harness.server.types.delete("common.ticket");
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(kept()).toEqual(was);
+  expect(harness.kept()["purges"]).toHaveLength(1);
+  harness.server.types.set("common.ticket", type);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes).sort()).toEqual(["purged", "updated title"]);
+});
+
+it("still sends a purge the last version queued once a new one begins a kind", async () => {
+  const held = things();
+  expect(await harness.twoWay(held)).toBe(0);
+  held.unreachable = new Set([id("one")]);
+  harness.server.trash(id("one"));
+  harness.server.purge("one");
+  held.entries = [entry("two")];
+  expect(await harness.twoWay(held)).toBe(0);
+  held.changes = [];
+  held.unreachable = undefined;
+  held.carriesFrom = "second";
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual(["purged"]);
+});
+
+describe("a row with a write under way", () => {
+  // The vendor was asked for `first` and did not answer; then the kind was
+  // read only while the person did `act`.
+  async function underWay(
+    first: (name: string) => void,
+    act: (name: string) => void,
+  ): Promise<Vendor> {
+    const held = things();
+    held.journaled = true;
+    expect(await harness.twoWay(held)).toBe(0);
+    held.unreachable = new Set([id("one")]);
+    first("one");
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.kept()["outbound"]).toHaveLength(1);
+    held.changes = [];
+    held.unreachable = undefined;
+    held.carries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    act("one");
+    expect(await harness.twoWay(held)).toBe(0);
+    held.carries = undefined;
+    return held;
+  }
+  const sent = (name: string) =>
+    harness.server.edit(id(name), { title: "Sent" });
+
+  it.each(deeds.filter(([name]) => name !== "a purge"))(
+    "finishes it, and sends nothing of %s made before",
+    async (_name, act) => {
+      const held = await underWay(sent, act);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(asked(held.changes)).toEqual(["updated title"]);
+      expect(held.changes[0]?.item.properties["title"]).toBe("Sent");
+      expect(harness.kept()["outbound"]).toBeUndefined();
+
+      const row = harness.server.row("one");
+      if (row.state === "trashed") return;
+      harness.server.edit(row.id, { note: "After" });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(asked(held.changes)).toEqual(["updated title", "updated note"]);
+    },
+  );
+
+  it("still sends what came after while it stays unanswered", async () => {
+    const held = await underWay(sent, (name) =>
+      harness.server.edit(id(name), { note: "Before" }),
+    );
+    held.unreachable = new Set([id("one")]);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.setTags(id("one"), ["a", "b", "after"]);
+    held.unreachable = undefined;
+    held.changes = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(asked(held.changes)).toEqual(["updated title", "updated +after"]);
+  });
+
+  it("settles one the vendor refused", async () => {
+    const held = things();
+    held.journaled = true;
+    expect(await harness.twoWay(held)).toBe(0);
+    held.refused = new Map([[id("one"), "not today"]]);
+    harness.server.edit(id("one"), { title: "Refused" });
+    expect(await harness.twoWay(held)).toBe(0);
+    held.changes = [];
+    held.refused = undefined;
+    held.carries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.edit(id("one"), { note: "Before" });
+    held.carries = undefined;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(asked(held.changes)).toEqual([]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  });
+
+  const createUnderWay = async (act: (made: string) => void) => {
+    const held = things();
+    held.journaled = true;
+    expect(await harness.twoWay(held)).toBe(0);
+    const made = handMade("By hand").id;
+    held.unreachable = new Set([made]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(asked(held.changes)).toEqual(["created title favorite:false"]);
+    held.changes = [];
+    held.unreachable = undefined;
+    held.carries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    act(made);
+    held.carries = undefined;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    return { held, made };
+  };
+
+  it("finishes a create, and sends nothing of an edit before", async () => {
+    const { held } = await createUnderWay((made) =>
+      harness.server.edit(made, { note: "Before" }),
+    );
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  });
+
+  it("holds a create whose row went to the bin before, until it is restored", async () => {
+    const { held, made } = await createUnderWay((id) =>
+      harness.server.trash(id),
+    );
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()[`outbound-pending:${made}`]).toContain(
+      "put in the bin before",
+    );
+    harness.server.restore(made);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(harness.kept()["outbound"]).toBeUndefined();
+  });
+});
+
+it("creates a hand-made row changed while the rows were being listed", async () => {
+  const held = things();
+  held.carries = [];
+  const hand = handMade("By hand");
+  held.entries = Array.from({ length: 510 }, (_, at) =>
+    entry(`n${String(at)}`),
+  );
+  expect(await harness.twoWay(held)).toBe(0);
+  held.carries = undefined;
+  let pages = 0;
+  harness.server.afterRead = (request) => {
+    if (!listing(request)) return;
+    pages += 1;
+    if (pages > 1) return;
+    harness.server.edit(hand.id, { title: "Finished by hand" });
+    harness.server.edit(id("n509"), { note: "Later" });
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(pages).toBe(2);
+  expect(
+    held.changes
+      .filter((change) => change.kind === "created")
+      .map((change) => change.item.id),
+  ).toEqual([hand.id]);
+});
+
+it("sends an edit, a purge and a new row made after a run stopped with its rows settled", async () => {
+  const held = things();
+  held.entries.push(entry("three"));
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.edit(id("one"), { title: "Before" });
+  harness.server.trash(id("three"));
+
+  held.carries = undefined;
+  harness.server.refuseWhere(
+    "PUT /connectors/connector-1/state",
+    () => harness.agreement(id("three"))?.["state"] === "trashed",
+    503,
+    "unavailable",
+  );
+  expect(await harness.twoWay(held)).not.toBe(0);
+  expect(harness.agreement(id("three"))?.["state"]).toBe("trashed");
+  harness.server.stopRefusing();
+  harness.server.edit(id("one"), { note: "After" });
+  harness.server.trash(id("two"));
+  harness.server.purge("two");
+  harness.server.purge("three");
+  handMade("After");
+  held.entries = [entry("one")];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes).sort()).toEqual([
+    "created title favorite:false",
+    "purged",
+    "updated note",
+  ]);
+});
+
+it("records that a kind is off though the run then fails", async () => {
+  const held = things();
+  expect(await harness.twoWay(held)).toBe(0);
+  held.carries = [];
+  harness.server.refuseWhere("GET /events", () => true, 503, "unavailable");
+  expect(await harness.twoWay(held)).not.toBe(0);
+  harness.server.stopRefusing();
+  harness.server.edit(id("one"), { title: "While off" });
+  held.carries = undefined;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual([]);
+});
+
+it("sends no tag from before where the agreement has no room to say which", async () => {
+  const held = things();
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  const many = Array.from({ length: 20 }, (_, at) => `mine-${String(at)}`);
+  harness.server.setTags(id("one"), ["a", "b", ...many]);
+  const agreement = harness.agreement(id("one")) ?? {};
+  const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const full = {
+    ...agreement,
+    file: { key: "", ref: "r", mime: "text/plain" },
+  };
+  Reflect.deleteProperty(full, "tags");
+  full.file.key = "k".repeat(16 * 1024 - 250 - bytes(full));
+  harness.server.agreements.set(id("one"), {
+    record: full,
+    waiting: false,
+    updated_at: "",
+  });
+
+  held.carries = undefined;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.problems()[`tags-unkept:${id("one")}`]).toContain("not sent");
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual([]);
+  expect(tags("one")).toHaveLength(many.length + 2);
+});
+
+it("sends no tag or favorite from before of a row with nothing agreed", async () => {
+  const held = things();
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.setTags(id("one"), ["a", "b", "mine", "favorite"]);
+  harness.server.agreements.delete(id("one"));
+  held.carries = undefined;
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual([]);
+  expect(tags("one")).toEqual(["a", "b", "favorite", "mine"]);
+
+  harness.server.setTags(id("one"), ["a", "b", "mine", "favorite", "after"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual(["updated +after"]);
+});
+
+it("sends another kind's purge made just before a kind was turned on", async () => {
+  const held = things();
+  harness.server.types.set(noteType.id, { ...noteType });
+  harness.server.grants.type_permissions = {
+    [linkedType.id]: "write",
+    [noteType.id]: "write",
+  };
+  held.notes = [entry("note", { tags: undefined, favorite: undefined })];
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.mapping.version += 1;
+  harness.server.mapping.kinds["note"] = { enabled: false };
+  expect(await harness.twoWay(held)).toBe(0);
+  harness.server.edit(id("note"), { title: "While off" });
+  harness.server.trash(id("one"));
+  harness.server.purge("one");
+  held.entries = [entry("two")];
+  harness.server.mapping.version += 1;
+  harness.server.mapping.kinds["note"] = { enabled: true };
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(asked(held.changes)).toEqual(["purged"]);
+  expect(harness.server.row("note").properties["title"]).toBe("While off");
+});
