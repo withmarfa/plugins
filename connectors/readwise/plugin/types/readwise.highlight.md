@@ -1,4 +1,4 @@
-**Use for:** a Readwise highlight with its complete passage and annotation. Edits to `note`, `color`, `text` and tags go back to Readwise, and one put in the bin is deleted there. For a highlight from Reader, an edit to `text` stays in Marfa. When an app deletes its highlights and sends them again, each stays the same row with your edits, unless the owner chose the source's copy.
+**Use for:** a Readwise highlight with its complete passage and annotation. Edits to `note`, `color`, `text` and tags go back to Readwise, and one put in the bin is deleted there. For a highlight from Reader, an edit to `text` stays in Marfa. When an app deletes its highlights and sends them again, each one recognized stays the same row with your edits, unless the owner chose the source's copy.
 
 **Making one:** set `text` and connect it to its source by `excerpt-of`; without a source it is not sent. Leave `account` out: the connector fills it in.
 

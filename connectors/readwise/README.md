@@ -38,7 +38,7 @@ To make a highlight, add a `readwise.highlight` with its `text`, and connect it 
 
 ### A highlight its source sends again
 
-An app can delete its highlights in Readwise and send them again, with new IDs, its own original words, and none of your notes or tags. The connector recognizes such a highlight by its address, or by its words, place and time, and the setting `readwise_returned_highlights` ("When a source sends a highlight again") says what happens:
+An app can delete its highlights in Readwise and send them again, with new IDs, its own original words, and none of your notes or tags. The connector recognizes such a highlight by its address, or by its words, place and time. It can do this however often the app sends it, and also where Marfa already holds two of it from an earlier time. The setting `readwise_returned_highlights` ("When a source sends a highlight again") says what happens:
 
 | In Marfa, the highlight is | Keep mine (default)                                                  | Take the source's copy                                                                    |
 | -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
@@ -49,8 +49,15 @@ An app can delete its highlights in Readwise and send them again, with new IDs, 
 - **Later changes reach the new copy.** What you edit, put in the bin or restore in Marfa goes to the copy that is in Readwise now. With "Keep mine", Readwise itself keeps the app's words until you next edit that text, note or color.
 - **Your version is kept.** With "Take the source's copy", any text, note or color of yours that the source's copy replaces is kept first, as another highlight of the same source with the tag `my-version`. It stays in Marfa and is never sent.
 - **The same highlight with its old words.** If Readwise gives a highlight back a text, note or color that you replaced in Marfa, the same choice applies. Any other change in Readwise is a new edit, and comes into Marfa as usual.
-- **What you see.** For a week, the condition `readwise:returned` says how many highlights came back.
-- **When it isn't sure.** If two highlights in Marfa, or two copies in Readwise, fit equally well, the connector doesn't guess: the copy comes in as a new highlight, unless the highlight it matches was deleted in Marfa. If the original is still in Readwise beside its copy, the copy waits up to two days for the app to delete the original, and then comes in as a new highlight. A copy with a different address, with both new words and a new time, or with a time after the connector's last finished read comes in as a new highlight.
+- **What you see.** For a week, the condition `readwise:returned` says how many highlights came back. While a highlight like one you deleted isn't brought in because the first one is still in Readwise, the condition `readwise:returned-waiting` says so. Delete the first one in Readwise to settle it.
+- **A highlight you mark again.** A passage you mark after you deleted an earlier highlight of it is new, and comes in. For one deleted for good, the time that counts is when it left the bin.
+
+"Keep mine" depends on recognizing the copy. In these cases, it can't keep a highlight as it was. Your words aren't lost: a highlight that the connector archives keeps them.
+
+- **The copy has too little in common with the original.** It has a different address, or both its words and its time are new and it has no address of its own. It then comes in as a new highlight, and the original is archived.
+- **The app leaves the original in Readwise.** The copy waits up to two days for the app to delete the original, and then comes in beside it. If the app deletes the original later, the original is archived.
+- **Marfa holds two active highlights of the same passage, and one copy comes.** One of the two takes the copy and stays active. The other is archived.
+- **You marked the highlight since the last full read of Readwise, and no older highlight returns with it.** The copy comes in as a new highlight, and the original is archived.
 
 ### Sources and documents
 
