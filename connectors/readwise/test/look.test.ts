@@ -71,20 +71,26 @@ const settings = () => ({
   readwise_reader: true,
 });
 
-async function adopted(): Promise<void> {
+async function adopted(extra: Record<string, unknown> = {}): Promise<void> {
   const built = connector();
   server.install(built);
   for (let at = 0; at < 2; at++)
     expect(
-      await start(built, harness.runtime(["--once"], settings())),
+      await start(
+        built,
+        harness.runtime(["--once"], { ...settings(), ...extra }),
+      ),
       harness.lines.join("\n"),
     ).toBe(0);
 }
 
-async function looked(change: () => void): Promise<void> {
+async function looked(
+  change: () => void,
+  extra: Record<string, unknown> = {},
+): Promise<void> {
   const exit = start(
     connector(),
-    harness.runtime(["--every", "1h"], settings()),
+    harness.runtime(["--every", "1h"], { ...settings(), ...extra }),
   );
   await harness.clock.sleeping(look);
   const runs = server.runs.length;
@@ -178,3 +184,47 @@ it("sends a Reader highlight's note and tags within a look", async () => {
   ]);
   expect(progress()).toBe(before);
 });
+
+it.each([true, false])(
+  "sends what changed on rows from the export within a look, Reader on: %s",
+  async (reader) => {
+    const extra = { readwise_reader: reader };
+    vendor.sources.push({
+      user_book_id: 2,
+      source: "kindle",
+      title: "Book",
+      highlights: [
+        { id: 21, text: "Kindle passage" },
+        { id: 22, text: "Another" },
+      ],
+    });
+    await adopted(extra);
+    const progress = (): string =>
+      JSON.stringify(server.states.get("readwise")?.["state"]);
+    let before = "";
+    let requests = 0;
+
+    await looked(() => {
+      before = progress();
+      requests = vendor.requests.length;
+      server.edit(server.row("primary:source:2").id, { title: "Renamed" });
+      server.edit(server.row("primary:highlight:21").id, { note: "Mine" });
+      server.edit(server.row("primary:highlight:11").id, { note: "Also mine" });
+    }, extra);
+
+    expect(vendor.writes.map(({ path, body }) => [path, body]).sort()).toEqual([
+      ["/v2/books/2/", { title_override: "Renamed" }],
+      ["/v2/highlights/21/", { note: "Mine" }],
+      ["/v3/update/hi-1/", { notes: "Also mine" }],
+    ]);
+    expect(progress()).toBe(before);
+    expect(
+      vendor.requests
+        .slice(requests)
+        .filter(
+          (line) =>
+            line.startsWith("GET /v2/export/") && !line.includes("ids="),
+        ),
+    ).toEqual([]);
+  },
+);

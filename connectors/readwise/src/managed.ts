@@ -9,6 +9,8 @@ import {
   readerIdentity,
   sourceFields,
   highlightFields,
+  sourceType,
+  highlightType,
   type Source,
   type Highlight,
   type ReaderReader,
@@ -21,6 +23,7 @@ import {
   parseReaderPage,
 } from "./readwise.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
+import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
 
 export interface IdentityInspection {
   items: readonly Item[];
@@ -354,6 +357,42 @@ export class SharedRows {
     this.refreshed.add(held.id);
     return result;
   }
+  private sources: Promise<Item[]> | undefined;
+  /**
+   * Where the highlights of a source of Marfa's own go that Marfa does not
+   * know. Undefined while other sources are still to be read.
+   */
+  async placement(
+    source: Source,
+    allRead: boolean,
+  ): Promise<{ under?: string; bring: boolean } | undefined> {
+    const own = mapSource(this.account, source);
+    if ((await this.locate(sourceType.id, own)) !== undefined)
+      return { under: own.source_id, bring: true };
+    const unknown: Highlight[] = [];
+    for (const highlight of source.highlights)
+      if (
+        highlight.is_deleted !== true &&
+        !this.held.passage(highlight.text) &&
+        (await this.locate(
+          highlightType.id,
+          mapHighlight(this.account, source.user_book_id, highlight),
+        )) === undefined
+      )
+        unknown.push(highlight);
+    if (unknown.length === 0) return { bring: false };
+    if (!allRead) return undefined;
+    this.sources ??= this.context.held(sourceType.id);
+    const [from, another] = (await this.sources).filter(
+      (row) =>
+        row.properties["account"] === this.account &&
+        row.properties["readwise_source"] !== ownSourceType &&
+        madeFrom(source, row),
+    );
+    return from !== undefined && another === undefined
+      ? { under: String(from.properties["canonical_key"]), bring: false }
+      : { under: own.source_id, bring: true };
+  }
   async source(source: Source): Promise<Entry | undefined> {
     const entry = mapSource(this.account, source);
     const held = await this.locate(
@@ -363,14 +402,18 @@ export class SharedRows {
     );
     if (held === "purged") return undefined;
     if (held !== undefined) this.check(held);
+    if (held !== undefined && source.source === ownSourceType)
+      entry.properties = ownSourceValues(source, held, entry.properties);
     return held !== undefined &&
       isReaderManaged("readwise.source", held.properties, this.account)
       ? this.managed("readwise.source", held, entry)
       : entry;
   }
+  /** `under` is the link of the source a highlight of Marfa's own source goes to where Marfa does not know it; a known one stays where it is. */
   async highlight(
     source: Source,
     highlight: Highlight,
+    under?: string,
   ): Promise<Entry | undefined> {
     const entry = mapHighlight(
       this.account,
@@ -409,6 +452,14 @@ export class SharedRows {
         held !== undefined &&
         kept["text"] !== text && { readwise_text: text }),
     });
+    if (source.source === ownSourceType) {
+      if (held !== undefined) delete entry.connections;
+      else if (under !== undefined)
+        entry.connections = {
+          ...entry.connections,
+          "excerpt-of": [{ type: sourceType.id, id: under }],
+        };
+    }
     // A non-adopted highlight can reference an already adopted parent.
     if (source.source === "reader" && source.external_id) {
       const parent = await this.context.inspect("readwise.source", {
@@ -444,9 +495,9 @@ export class SharedRows {
   async retry(
     scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
     type: string,
-    sourceId: string,
+    named: { links: string[] } | { source_ids: string[] },
   ): Promise<void> {
-    const found = await this.context.inspect(type, { source_ids: [sourceId] });
+    const found = await this.context.inspect(type, named);
     const row = found.items[0];
     if (
       row === undefined ||

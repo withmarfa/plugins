@@ -53,3 +53,47 @@ export function madeFrom(own: Source, row: Item): boolean {
     (own.source_url ?? "").trim() === (sent.source_url ?? "")
   );
 }
+
+/** What Readwise has no place for on a source, so Marfa alone holds it. */
+export const marfaSourceFields = [
+  "description",
+  "notes",
+  "language",
+  "published_at",
+  "image_url",
+  "url",
+  "source_url",
+];
+
+/** Whether a source was made in Marfa, so Readwise holds no more of it than was sent. */
+export function madeInMarfa({ properties: row }: Item): boolean {
+  return (
+    row["readwise_source"] === ownSourceType ||
+    (row["readwise_source"] === undefined && row["readwise_id"] === undefined)
+  );
+}
+
+/** A source of Marfa's own as its row holds it, except where Readwise holds other than what was sent. */
+export function ownSourceValues(
+  own: Source,
+  row: Item,
+  read: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const held = row.properties;
+  const category = readwiseCategory(held["category"]);
+  const kept = [
+    ...marfaSourceFields,
+    ...(madeFrom(own, row) ? ["title", "author"] : []),
+    ...(category === undefined || category === read["category"]
+      ? ["category"]
+      : []),
+  ];
+  return {
+    ...read,
+    ...Object.fromEntries(
+      kept
+        .filter((field) => held[field] !== undefined)
+        .map((field) => [field, held[field]]),
+    ),
+  };
+}

@@ -1,4 +1,10 @@
-import { Refused, type Change, type Entry } from "@withmarfa/connector";
+import {
+  LinkTaken,
+  Refused,
+  type Change,
+  type Entry,
+  type Item,
+} from "@withmarfa/connector";
 import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import {
   linkOf,
@@ -9,7 +15,7 @@ import {
   type Vendor,
 } from "./outbound-vendor.js";
 import { readwiseCategory } from "./own-source.js";
-import { properties } from "./mapping.js";
+import { identity, properties } from "./mapping.js";
 import { writableSourceFields } from "./types.js";
 
 /** The link of a source made in Marfa until a highlight of it gives it one of Readwise's: unlinked, it would keep its highlights waiting. */
@@ -26,13 +32,32 @@ export async function createSource(
   await context.setLink(item, unsentSource(config.account, item.id));
 }
 
+/** Gives a source made in Marfa its ID at Readwise, where a highlight of it now is. One another row holds leaves it as it was. */
+export async function linkSource(
+  source: Item,
+  id: number,
+  context: OutboundContext,
+  { config }: Vendor,
+): Promise<void> {
+  if (text(source, "canonical_key") !== unsentSource(config.account, source.id))
+    return;
+  try {
+    await context.setLink(source, identity(config.account, "source", id));
+  } catch (error) {
+    if (!(error instanceof LinkTaken)) throw error;
+  }
+}
+
 /** Carries a source outside Reader; one Readwise has nothing of yet sends nothing, since its first highlight carries its details. */
 export async function updateSource(
   change: Change,
   { highlights }: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
-  const id = readwiseId(item);
+  // Until the source is read back, only its link names it.
+  const linked = /:source:(\d+)$/.exec(text(item, "canonical_key"))?.[1];
+  const id =
+    readwiseId(item) ?? (linked === undefined ? undefined : Number(linked));
   const changed = writableSourceFields.filter((field) =>
     change.changed.has(field),
   );

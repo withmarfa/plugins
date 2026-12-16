@@ -31,6 +31,7 @@ import {
   type ReaderDocument,
 } from "./reader.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
+import { linkSource } from "./source-outbound.js";
 import { WriteRefused } from "./write-http.js";
 
 const excerptOf = "excerpt-of";
@@ -520,11 +521,15 @@ function wantedColor(item: Item): string | undefined {
 async function fillInReadwise(
   id: number,
   change: Change,
+  context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry> {
   const { item } = change;
   const before = await vendor.highlights.highlight(id);
   if (before === undefined) throw gone("Readwise");
+  const source = sourceOf(change);
+  if (source !== undefined)
+    await linkSource(source, before.book_id, context, vendor);
   const wanted = {
     note: text(item, "note").trim(),
     color: wantedColor(item) ?? "",
@@ -674,7 +679,7 @@ export async function createHighlight(
   const answer =
     step.api === "Reader"
       ? await fillInReader(step, change, context, vendor)
-      : await fillInReadwise(step.id, change, vendor);
+      : await fillInReadwise(step.id, change, context, vendor);
   await context.outbound.acknowledge(id, held.token, answer);
   return answer;
 }

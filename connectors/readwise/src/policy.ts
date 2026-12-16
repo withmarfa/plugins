@@ -6,6 +6,7 @@ import type {
   RowPolicy,
 } from "@withmarfa/connector";
 import { exportPolicy } from "./managed.js";
+import { madeInMarfa, marfaSourceFields } from "./own-source.js";
 import { readerPolicy } from "./reader/policy.js";
 import {
   isReaderManaged,
@@ -111,6 +112,9 @@ function sourcePolicy(
   return {
     fields: {
       ...each(readerMutableSourceFields, "mirror"),
+      ...(item !== undefined &&
+        madeInMarfa(item) &&
+        each(marfaSourceFields, "observe")),
       ...each(writableSourceFields, config.inboundOnly ? "observe" : "sync"),
       progress: "observe",
     },

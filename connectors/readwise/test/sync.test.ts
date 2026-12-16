@@ -359,6 +359,59 @@ describe("Readwise export checkpoints", () => {
       true,
     );
   });
+  it("places a highlight from a source of Marfa's own only once every other source is read, over more than one run", async () => {
+    const f = fixture();
+    const source = (id: number, service: string) => {
+      const { results } = page(id, id === 1 ? "next" : null);
+      return {
+        count: 1,
+        nextPageCursor: id === 1 ? "next" : null,
+        results: results.map((one) => ({ ...one, source: service })),
+      };
+    };
+    f.setAnswer(({ cursor, sourceId }) =>
+      Promise.resolve(
+        cursor === undefined || sourceId === 1
+          ? { ...source(1, "marfa"), ...(sourceId && { nextPageCursor: null }) }
+          : source(2, "kindle"),
+      ),
+    );
+    await f.run(1);
+    expect(f.written).toEqual([]);
+    expect(f.kept()).toMatchObject({ ownSources: [1] });
+    f.context.held = () =>
+      Promise.resolve([
+        {
+          properties: {
+            account: "primary",
+            title: "Source",
+            readwise_source: "kindle",
+            canonical_key: "primary:source:2",
+          },
+        } as unknown as Item,
+      ]);
+    await f.run(1);
+    expect(
+      f.written.flatMap(({ entries }) =>
+        entries.map(({ source_id, connections }) => [
+          source_id,
+          connections?.["excerpt-of"],
+        ]),
+      ),
+    ).toEqual([
+      ["primary:source:2", undefined],
+      [
+        "primary:highlight:2",
+        [{ type: "readwise.source", id: "primary:source:2" }],
+      ],
+      [
+        "primary:highlight:1",
+        [{ type: "readwise.source", id: "primary:source:2" }],
+      ],
+    ]);
+    expect(f.kept()).not.toHaveProperty("ownSources");
+    expect(f.kept().completed).toBeDefined();
+  });
   it("does not call the vendor or alter checkpoints during watch-only runs", async () => {
     const f = fixture();
     f.context.hints = new Map();

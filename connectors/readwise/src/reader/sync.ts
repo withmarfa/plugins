@@ -871,6 +871,7 @@ export async function sync(
     for (const [type, keys] of context.hints ?? []) {
       if (!["readwise.source", "readwise.highlight"].includes(type)) continue;
       for (const key of keys) {
+        if (!key.startsWith(`${config.account}:reader-`)) continue;
         let document: ReaderDocument | undefined;
         try {
           document = await get(idFromKey(config.account, key));
