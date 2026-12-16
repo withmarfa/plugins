@@ -75,7 +75,6 @@ The `audio` kind ships off. Turn it on with `marfa plugins mapping`, and the con
 - Mapping the `episode` kind to the library tier saves the audio of every episode written there from then on. Changing the mapping later moves no episode already written.
 - Moving an episode back to the feed stops its audio from being saved and keeps any file already saved.
 - While episodes in your library wait for their audio, a condition (`audio:waiting`) says how many.
-
 - A file is not saved when it is over `podcasts_audio_max_mb`, judged on the size the host reports and on the bytes received, never on the length the feed claims. A condition (`audio:too-large`) says how many episodes' audio is too large. It is tried again when the setting rises.
 - A file far shorter than its episode, under 1,000 bytes for each second the feed gives as its duration, is not saved and is tried again as a failed download is.
 - A run starts at most 3 files, 2 GiB or 30 minutes of downloads. A download that has begun is not cut by that budget, only when the host goes quiet for 60 seconds, the file passes the cap or the run is stopped.
