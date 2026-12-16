@@ -14,6 +14,7 @@ import { plainPassage, readwisePassageLimit } from "./display.js";
 import type { Query } from "./export-client.js";
 import type { Highlight } from "./export.js";
 import type { HighlightDetail, NewHighlight } from "./highlights-client.js";
+import { ReadFailed } from "./http.js";
 import { colorFields, identity, properties, webUrl } from "./mapping.js";
 import {
   linkOf,
@@ -57,15 +58,19 @@ function identitiesOf(change: Change): Identities {
   const named = readwiseId(item);
   if (api !== undefined) return { reader: id, highlights: named };
   const highlights = id === "" ? named : Number(id);
+  const external = text(item, "external_id");
   const origin =
     item.properties["readwise_source"] ??
-    sourceOf(change)?.properties["readwise_source"];
+    sourceOf(change)?.properties["readwise_source"] ??
+    // A purge can come without the source, which leaves only the address to tell.
+    (text(item, "url") === `https://read.readwise.io/read/${external}`
+      ? "reader"
+      : undefined);
   return {
     // Until a highlight made again is next read, only its link names it: the other IDs are the deleted one's.
     reader:
-      (origin === "reader" && highlights === named
-        ? text(item, "external_id")
-        : "") || undefined,
+      (origin === "reader" && highlights === named ? external : "") ||
+      undefined,
     highlights,
   };
 }
@@ -117,7 +122,14 @@ function replacedWith(
   return digests.length === 0 ? undefined : digests;
 }
 
-/** The row as Readwise now holds the highlight. `favorite` names the one to set, which no API sets, so the answer says Readwise holds the other. */
+/** No API sets a favorite, so a highlight just made is none, and one an edit would change stays as it was. */
+function favoriteOf({ kind, favorite }: Change): Pick<Entry, "favorite"> {
+  return favorite === undefined
+    ? {}
+    : { favorite: kind === "updated" && !favorite };
+}
+
+/** The row as Readwise now holds the highlight. */
 function readwiseAnswer(
   change: Change,
   detail: HighlightDetail,
@@ -135,7 +147,7 @@ function readwiseAnswer(
       ...more,
     }),
     ...(tags !== undefined && { tags }),
-    ...(change.favorite !== undefined && { favorite: !change.favorite }),
+    ...favoriteOf(change),
   };
 }
 
@@ -268,8 +280,7 @@ function readerAnswer(
     properties: held,
   });
   if (textFiles.length > 0) return undefined;
-  if (change.favorite !== undefined) entry.favorite = !change.favorite;
-  return entry;
+  return { ...entry, ...favoriteOf(change) };
 }
 
 export async function updateHighlight(
@@ -424,7 +435,8 @@ async function findHighlight(
           return highlight;
     const cursor = page.nextPageCursor;
     if (cursor === null) return undefined;
-    if (seen.has(cursor)) throw new Error("Readwise repeated an export cursor");
+    if (seen.has(cursor))
+      throw new ReadFailed("Readwise repeated an export cursor");
     seen.add(cursor);
     next = { ...query, cursor };
   }

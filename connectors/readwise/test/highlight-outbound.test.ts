@@ -334,6 +334,30 @@ describe("an edit in Marfa", () => {
     ).rejects.toMatchObject({ name: "Unreachable", scope: "Reader" });
   });
 
+  it.each<[string, Partial<Change>, RegExp]>([
+    ["kindle", {}, /GET .v2.highlights.21.$/],
+    ["kindle", { tags }, /GET .v2.highlights.21.tags/],
+    ["reader", {}, /GET .v3.list/],
+  ])(
+    "to a %s highlight with %o waits where the read before it fails at %s",
+    async (of, more, on) => {
+      const change = edit(of, { note: "Mine" }, more);
+      for (const how of ["down", "lost", "garbled", "missing"] as const) {
+        if (how === "missing" && more.tags === undefined) continue;
+        run.vendor.fail(how, on);
+        await expect(run.change(change)).rejects.toBeInstanceOf(Unreachable);
+      }
+      await run.change(change);
+    },
+  );
+
+  it("says so where Readwise loses the highlight between the read and the write", async () => {
+    run.vendor.fail("missing", /PATCH/);
+    const sent = run.change(edit("kindle", { note: "Mine" }));
+    await expect(sent).rejects.toBeInstanceOf(Refused);
+    await expect(sent).rejects.toThrow("no longer has this");
+  });
+
   it("to a color waits until Readwise has the highlight", async () => {
     await expect(
       run.change(edit("reader", { color: "blue", readwise_id: undefined })),
@@ -364,6 +388,24 @@ function made(
 }
 
 describe("a highlight made in Marfa", () => {
+  it.each([book, article])(
+    "is no favorite, whatever Marfa holds",
+    async (source) => {
+      for (const favorite of [false, true]) {
+        const answer = await run.change(
+          made(
+            source,
+            { text: "a new" },
+            { favorite },
+            `is-${String(favorite)}`,
+          ),
+        );
+        expect(answer?.favorite).toBe(false);
+        run.links.clear();
+      }
+    },
+  );
+
   it("goes to a source of Marfa's own, the note after it so it never replaces another's", async () => {
     const answer = await run.change(
       made(book, { color: "blue", location: 12, location_type: "page" }),
@@ -616,6 +658,15 @@ describe("the bin", () => {
     expect(highlight(21)?.is_deleted).toBe(true);
   });
 
+  it("deletes a highlight only its address says came from Reader there", async () => {
+    const item = row("exported", {
+      readwise_source: undefined,
+      url: "https://read.readwise.io/read/hi-1",
+    });
+    await run.change(bin(item, "purged"));
+    expect(run.sent()).toEqual(["DELETE /v3/delete/hi-1/"]);
+  });
+
   it("deletes nothing for an archived highlight", async () => {
     await run.change(changeOf("archived", row("kindle")));
     await run.change(changeOf("restored", row("kindle"), { was: "archived" }));
@@ -738,6 +789,21 @@ describe("a restore from the bin", () => {
     for (const of of ["kindle", "reader", "exported"])
       expect(await run.remake(back(row(of), book))).toBe(false);
     expect(run.sent()).toEqual([]);
+  });
+
+  it.each([
+    ["kindle", book],
+    ["reader", article],
+  ])("leaves a %s highlight made again as no favorite", async (of, source) => {
+    await run.change(bin(row(of)));
+    const answers: unknown[] = [];
+    const { acknowledge } = run.context.outbound;
+    run.context.outbound.acknowledge = (id, token, answer) => {
+      answers.push(answer);
+      return acknowledge(id, token, answer);
+    };
+    await run.remake({ ...back(row(of), source), favorite: false });
+    expect(answers).toMatchObject([{ favorite: false }]);
   });
 
   it("is made once where its answer is lost", async () => {
