@@ -4642,8 +4642,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       return undefined;
     if (cascaded(live)) return "its row is in the bin with another row's trash";
-    if (settledMeanwhile(record)?.state === "trashed")
-      return "its row was put in the bin before its kind's changes were sent";
     return trashOver(record, live);
   };
   // A row restored before the overtaking trash or purge was answered gets its

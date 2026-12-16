@@ -681,19 +681,22 @@ describe("a row with a write under way", () => {
     expect(harness.kept()["outbound"]).toBeUndefined();
   });
 
-  it("holds a create whose row went to the bin before, until it is restored", async () => {
+  it("sends the trash in place of a create whose row went to the bin before", async () => {
     const { held, made } = await createUnderWay((id) =>
       harness.server.trash(id),
     );
-    expect(held.changes).toEqual([]);
-    expect(harness.problems()[`outbound-pending:${made}`]).toContain(
-      "put in the bin before",
-    );
-    harness.server.restore(made);
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(await harness.twoWay(held)).toBe(0);
-    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(held.changes).toHaveLength(1);
+    expect(held.changes[0]).toMatchObject({
+      kind: "trashed",
+      item: { id: made },
+      attempted: expect.any(String) as unknown,
+    });
     expect(harness.kept()["outbound"]).toBeUndefined();
+
+    held.entries.push(entry("three"));
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(shown("three")).toBeDefined();
+    expect(held.changes).toHaveLength(1);
   });
 });
 
