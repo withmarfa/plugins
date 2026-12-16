@@ -106,7 +106,6 @@ export interface Transcribed {
   repaired: number;
   refusals: Refusals;
   cursor?: string;
-  /** Hashes of the keys a person removed, to keep out of the next run's reading. */
   removed: string[];
 }
 
@@ -118,11 +117,6 @@ interface Candidate {
   fresh: boolean;
 }
 
-/**
- * Keeps each active episode's transcript as WebVTT. Fetched only when the
- * episode has none or the feed names another address; a transcript a person
- * removed is never made again for that episode.
- */
 export async function saveTranscripts(
   context: Scope,
   episodes: Map<string, Row>,

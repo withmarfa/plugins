@@ -13,10 +13,8 @@ export type Scope = Pick<
   "held" | "inspect" | "upsert" | "signal" | "log"
 >;
 
-/** Why a fetch gave nothing: worth another try soon, not for a week, or too large for the setting. */
 export type Why = "soon" | "later" | "large";
 
-/** By a hash of the row's key: a hash of what was refused, until when, how many times, and for a file too large the setting it was judged against. */
 export interface Refusal {
   h: string;
   u: number;
@@ -44,7 +42,6 @@ export function stillRefused(
     : held;
 }
 
-/** A transient failure waits 30 minutes and doubles to a day; a permanent one a week, and a file too large until the setting rises. */
 export function refuse(
   kept: Refusals,
   earlier: Readonly<Refusals>,
@@ -88,7 +85,6 @@ export function whyNot(error: unknown): Why {
 export const whyStatus = (status: number): Why =>
   status === 404 || status === 410 ? "later" : "soon";
 
-/** The ids of the rows a type holds, by the connector's own key. */
 export async function heldBy(
   context: Pick<Scope, "held">,
   type: string,
@@ -102,7 +98,6 @@ export async function heldBy(
 
 const inspected = 100;
 
-/** The keys among these that Marfa holds a purge tombstone for. */
 export async function purged(
   context: Pick<Scope, "inspect">,
   type: string,
@@ -118,7 +113,6 @@ export async function purged(
   return gone;
 }
 
-/** Whether a write of the row made its file: the row holds the bytes' reference. */
 export async function stored(
   context: Pick<Scope, "inspect">,
   type: string,
@@ -132,10 +126,7 @@ export async function stored(
 const reaches = (item: Item, edge: string): string[] =>
   item.edges?.[edge]?.data.map((one) => one.to_id) ?? [];
 
-/**
- * Rewrites each active row that lacks a connection it should hold, with the
- * properties it already has, since a write names every target of a type.
- */
+// A write names every target of a type, so a repair repeats the properties the row holds.
 export async function repairEdges(
   context: Pick<Scope, "upsert">,
   type: string,

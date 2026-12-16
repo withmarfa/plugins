@@ -64,7 +64,6 @@ export type GetAudio = (
   },
 ) => Promise<Audio>;
 
-/** The type of audio or video the first bytes show. */
 export function sniffed(head: Uint8Array): string | undefined {
   const at = (offset: number, text: string): boolean =>
     text
@@ -186,11 +185,7 @@ export interface Audioed {
   removed: string[];
 }
 
-/**
- * Keeps the audio of each library episode, once the owner turns the kind on.
- * A file that has begun is never cut by the run's budget: only by going quiet,
- * passing the cap or the run's own stop. A person's removal of the file holds.
- */
+// A file that has begun is cut only by going quiet, passing the cap or the run's stop, never by the run's budget.
 export async function saveAudio(
   context: Scope,
   episodes: ReadonlyMap<string, Row>,

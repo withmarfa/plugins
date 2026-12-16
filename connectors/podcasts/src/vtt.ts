@@ -137,11 +137,6 @@ function cuesFromJson(value: unknown): Cue[] {
   return cues;
 }
 
-/**
- * Reads a transcript as it arrived, whatever type it was served as, and
- * writes it as WebVTT. The format is told from the bytes: JSON with segments,
- * else cues with `-->` lines, which WebVTT and SRT share.
- */
 export function toWebVtt(bytes: Uint8Array): string | undefined {
   const text = Buffer.from(bytes)
     .toString("utf8")
