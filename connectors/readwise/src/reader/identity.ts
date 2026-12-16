@@ -841,9 +841,13 @@ export class ReaderIdentities {
         "Reader identity conflict across existing states or tombstones",
       );
     const row = candidates.values().next().value;
+    // A row made in Marfa has no natural key, and its link alone names it.
+    const natural =
+      row?.source_id ||
+      (row?.properties["canonical_key"] === canonical ? canonical : undefined);
     if (
       row !== undefined &&
-      (row.properties["account"] !== this.account || !row.source_id)
+      (row.properties["account"] !== this.account || natural === undefined)
     )
       throw new Error(
         "Reader identity conflict: existing identity has a different account or no natural key",
@@ -851,7 +855,7 @@ export class ReaderIdentities {
     if (
       multiple &&
       row !== undefined &&
-      ((row.source_id !== alias?.natural && row.source_id !== canonical) ||
+      ((natural !== alias?.natural && natural !== canonical) ||
         (row.properties["readwise_id"] !== undefined &&
           row.properties["readwise_id"] !== alias?.readwiseId))
     )
@@ -876,7 +880,7 @@ export class ReaderIdentities {
       type,
       purged,
       ...(row ? { previousProperties: row.properties } : {}),
-      enrichment: { sourceId: row?.source_id ?? canonical, properties },
+      enrichment: { sourceId: natural ?? canonical, properties },
     };
   }
 }

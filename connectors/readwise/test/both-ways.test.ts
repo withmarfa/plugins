@@ -153,6 +153,34 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "keeps a highlight made on a document under it, Reader on: %s",
+  async (reader) => {
+    const run = await fixture({ readwise_reader: reader });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const source = run.marfa.row("primary:source:1").id;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one", account: "primary" },
+      "readwise.highlight",
+    );
+    run.marfa.drawEdge(id, source, excerpt);
+    for (let runs = 0; runs < 3; runs++) {
+      await run.once();
+      expect(under(run, id)).toEqual([source]);
+    }
+    expect(run.marfa.byId(id).properties).toMatchObject({
+      reader_managed: true,
+      readwise_id: expect.any(String) as unknown,
+    });
+    expect(run.rows("readwise.highlight")).toHaveLength(3);
+    expect(posted(run)).toBe(1);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
 it("gives a source made in Marfa its Readwise ID with its first highlight, and keeps all the person wrote on it", async () => {
   const run = await library();
   const written = {
