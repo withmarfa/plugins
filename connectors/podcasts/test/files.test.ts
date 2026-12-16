@@ -269,6 +269,42 @@ describe("the connector's transcripts and audio, run as a process", () => {
     ).toBe("active");
   });
 
+  it("saves the audio of an episode moved to the library in a show whose feed stays quiet, once the hour is due", async () => {
+    audioKind(true);
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 10, 0, minute));
+    // Only the channel's build date and the validators change: the feed is read and judged quiet.
+    const churn = (minute: number): void => {
+      feeds.served["/show.xml"] = {
+        body: feedOf(
+          {
+            guid: "5f9c6b06-9f8e-5a2b-8d2a-6a1e2f9c0b11",
+            built: at(minute).toUTCString(),
+          },
+          withFiles(3),
+        ),
+        etag: `"v${String(minute)}"`,
+      };
+    };
+    serveFiles(3);
+    churn(1);
+    await once();
+    expect(rowsOf("podcast.episode")).toHaveLength(3);
+    expect(audio()).toHaveLength(0);
+
+    toLibrary();
+    churn(2);
+    await once();
+    expect(marfa.runs.at(-1)?.summary).toMatch(/^created 0, updated 0,/);
+    expect(audio()).toHaveLength(0);
+
+    due();
+    churn(3);
+    await once();
+    expect(rowsOf("podcast.episode")).toHaveLength(3);
+    expect(audio()).toHaveLength(3);
+    expect(asked("/audio-0.mp3")).toBe(1);
+  });
+
   it("does not save audio again that its owner put in the bin", async () => {
     await savedAudio(1);
     const [row] = audio();
