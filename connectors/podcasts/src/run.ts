@@ -106,7 +106,7 @@ interface FeedState extends Counted {
   floor?: Floor;
   complete?: true;
   pending?: string[];
-  // Runs left in which every newcomer is paired with a row the feed no longer lists, once a run found the show's keys changed.
+  // Runs left in which a newcomer is paired on its own with a row the feed no longer lists, since a run found the show's keys changed.
   rekeyed?: number;
   // Where the rewrite of episodes written before stands, newest first, and how many it has left.
   refresh?: { at: number; left: number };
@@ -745,7 +745,7 @@ export async function readFeeds(context: Context): Promise<void> {
       .map((position) => rankOf.get(position) ?? 0);
 
     const newcomers = entries.filter((entry) => !rows.has(entry.source_id));
-    // Newcomers the floor admits are the sign a show's keys changed, so back catalogue alone reads no show's episodes.
+    // Until a show is known to be rekeyed, only newcomers the floor admits can show its keys changed: back catalogue is new by nature.
     const admitted = new Set(chosen.order.slice(0, chosen.window).map(idOf));
     const standing = (held.rekeyed ?? 0) > 0;
     let adopted = new Map<string, string>();
@@ -889,7 +889,7 @@ export async function readFeeds(context: Context): Promise<void> {
     )
     .sort((a, b) => b.left - a.left)
     .slice(0, maxDeparted);
-  // A feed that has not yet read may be a departed show at a new address.
+  // A feed not read yet may be a departed show at a new address.
   const unsettled = feeds.filter(
     (feed) => !aside.has(feed.key) && kept[feed.key]?.show === undefined,
   );
