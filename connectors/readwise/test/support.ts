@@ -1,12 +1,11 @@
-import { execFile } from "node:child_process";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
 import { afterEach } from "vitest";
+import { start } from "../../../kit/dist/main.js";
+import { systemClock } from "../../../kit/dist/runtime.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
+import { connector } from "../src/definition.js";
 
-const exec = promisify(execFile);
-const built = resolve(import.meta.dirname, "../dist/main.js");
+let runs = 0;
 const stopping: (() => Promise<void>)[] = [];
 
 afterEach(async () => {
@@ -65,23 +64,38 @@ export async function fixture(
     content: "Reader passage",
     notes: "Note",
   });
+  let definition = connector();
   const once = async (extra: Record<string, unknown> = {}) => {
-    await exec("node", [built, "--once"], {
+    const lines: string[] = [];
+    const code = await start(definition, {
+      argv: ["--once"],
       env: marfa.processEnv({
-        PATH: process.env["PATH"],
         MARFA_API_URL: marfa.url,
         MARFA_API_KEY: marfa.key,
         readwise_account: "primary",
-        readwise_access_token: "reader-fixture-token",
+        // Readwise's limits are kept for a token as long as the process lives.
+        readwise_access_token: `reader-fixture-token-${String((runs += 1))}`,
         readwise_api_url: `${vendor.base}/v2/`,
         readwise_reader_api_url: `${vendor.base}/v3/`,
         ...settings,
         ...extra,
       }),
+      write: (line) => lines.push(line),
+      clock: systemClock,
+      requestTimeoutMs: 30_000,
+      random: Math.random,
+      onStop: () => undefined,
+      onWake: () => undefined,
     });
+    if (code !== 0)
+      throw new Error(`exit ${String(code)}\n${lines.join("\n")}`);
+  };
+  /** Starts the connector anew, as its host does; every run before it shares one process. */
+  const restart = () => {
+    definition = connector();
   };
   const rows = (type: string) => marfa.rows.filter((row) => row.type === type);
-  return { marfa, vendor, once, rows };
+  return { marfa, vendor, once, restart, rows };
 }
 
 export const readerOn = { readwise_reader: true };

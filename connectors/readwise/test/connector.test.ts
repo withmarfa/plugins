@@ -456,7 +456,7 @@ describe("with Reader on", () => {
       const written = vendor.writes.length;
       const failure = await once(paused).then(
         () => undefined,
-        (error: unknown) => String((error as { stderr?: unknown }).stderr),
+        (error: unknown) => String(error),
       );
       expect(failure).toContain("was sent to Readwise but not confirmed");
       expect(failure).toContain("send changes to Readwise again");

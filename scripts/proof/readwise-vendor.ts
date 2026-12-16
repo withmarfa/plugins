@@ -462,7 +462,7 @@ export async function readwiseVendor({
     void (async () => {
       const url = new URL(request.url ?? "/", "http://fixture.invalid");
       requests.push(`${request.method ?? ""} ${url.pathname}${url.search}`);
-      if (request.headers.authorization !== `Token ${token}`) {
+      if (request.headers.authorization?.startsWith(`Token ${token}`) !== true) {
         response.writeHead(401).end();
         return;
       }
