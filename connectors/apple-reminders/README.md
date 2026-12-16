@@ -70,7 +70,7 @@ A change you make in Marfa reaches Reminders at the next run, which starts withi
 - **Lost access to Reminders.** Reads carry on, and changes wait under one condition until the bridge has access again.
 - **Large batches.** A run that would archive every reminder or list, more than 20 and more than a quarter of them, or more than 100 of them, holds the batch until you set `apple_reminders_confirm_archives` to the value its condition names. A run whose trashes and purges would delete more than 20 reminders and more than a quarter of a list or of the library, or more than 100 whatever their share, sends nothing until you set `apple_reminders_confirm_deletes` the same way.
 - **Another Apple Account.** When an account the connector read from is gone or inactive, it reads nothing and stops with exit code `4` until you set `apple_reminders_confirm_accounts` to the value its message names.
-- **Read only.** Turn on `apple_reminders_read_only` to send Reminders nothing.
+- **Read only.** Turn on `apple_reminders_read_only` to send Reminders nothing. When you turn it off again, nothing you did in Marfa before that is sent to Reminders.
 
 ### Your own tasks and collections
 

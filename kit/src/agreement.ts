@@ -72,6 +72,10 @@ export interface Agreement {
   // tag does not have it created.
   copy?: true;
   connections?: Record<string, string[]>;
+  // Where the vendor's connections of a type are agreed to differ: each target
+  // it alone names, and the place in `connections` of each it does not name.
+  // Naming a target on both sides would pass the cap at half the connections.
+  apart?: Record<string, (string | number)[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
@@ -93,7 +97,45 @@ export interface Agreement {
     localMark: string;
   };
   tags?: AgreedTags;
+  // The `since` of the beginning of its kind the row was settled for.
+  settled?: string;
 }
+
+export function vendorConnections(
+  agreement: Agreement,
+  type: string,
+): string[] | undefined {
+  const apart = agreement.apart?.[type] ?? [];
+  return agreement.connections?.[type]
+    ?.filter((_, at) => !apart.includes(at))
+    .concat(apart.filter((one) => typeof one === "string"));
+}
+
+export function withConnections(
+  agreement: Agreement,
+  type: string,
+  targets: Iterable<string>,
+  vendor: Iterable<string>,
+): Agreement {
+  const own = [...targets].sort();
+  const named = new Set(vendor);
+  const differ = [
+    ...own.flatMap((target, at) => (named.has(target) ? [] : [at])),
+    ...[...named].filter((target) => !own.includes(target)).sort(),
+  ];
+  const apart = { ...agreement.apart };
+  if (differ.length > 0) apart[type] = differ;
+  else Reflect.deleteProperty(apart, type);
+  const next: Agreement = {
+    ...agreement,
+    connections: { ...agreement.connections, [type]: own },
+    apart,
+  };
+  if (Object.keys(apart).length === 0) Reflect.deleteProperty(next, "apart");
+  return next;
+}
+
+export type TagPart = "tags" | "favorite";
 
 export interface AgreedTags {
   epoch: string;
@@ -109,6 +151,9 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
+  // Marfa's side of these stands against what the vendor last stated: all of
+  // it, or only what changed since it was agreed.
+  adopt?: { parts: TagPart[]; changed?: true };
 }
 
 export function mark(value: unknown): string {
@@ -201,6 +246,9 @@ export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
 }
 
+// What an entry's policy has the row keep: whole, or by name.
+export type Adopt = true | ReadonlySet<string>;
+
 export interface MergeInput {
   readonly fields: readonly string[];
   readonly readOnly: (field: string) => boolean;
@@ -209,7 +257,7 @@ export interface MergeInput {
   readonly retired?: readonly string[];
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
-  readonly adopt?: boolean;
+  readonly adopt?: Adopt | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -272,6 +320,18 @@ export function merge(input: MergeInput): Merged {
       agreement !== undefined &&
       (observing || !readOnly(field)) &&
       marfaNow !== at(agreement.marfa, field)
+    ) {
+      if (marfaNow !== "") marfa[field] = marfaNow;
+      continue;
+    }
+    // Where the vendor says what was agreed, the merge carries the person's
+    // edit, so a policy that names the field every run swallows none.
+    if (
+      input.adopt instanceof Set &&
+      input.adopt.has(field) &&
+      (agreement === undefined ||
+        readOnly(field) ||
+        vendorNow !== at(agreement.vendor, field))
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;

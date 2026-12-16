@@ -115,6 +115,8 @@ export function settleInbound(input: {
   readonly ownType: string;
   readonly targetType: string;
   readonly preserveLocal?: boolean;
+  // The row's literal is agreed as it stands, whatever the vendor's word.
+  readonly adopted?: boolean;
 }): StatusSettlement {
   const field = input.map.statusField();
   const untouched = {
@@ -166,7 +168,9 @@ export function settleInbound(input: {
     localEdit &&
     (input.preserveLocal === true ||
       (exact && input.merged.kept.includes(field)));
+  const adopted = input.adopted === true && !pending;
   const take =
+    !adopted &&
     landing !== undefined &&
     (previous === undefined
       ? !keepFirst
@@ -175,7 +179,7 @@ export function settleInbound(input: {
   const literal = take ? landing : physical;
   const baseline = take
     ? literal
-    : previous !== undefined
+    : previous !== undefined && !adopted
       ? previous.base
       : exact &&
           pending &&

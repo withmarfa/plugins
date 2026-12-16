@@ -35,7 +35,7 @@ The wait ends after 14 days from the first run that waited, since Todoist then f
 1. Install the plugin: `marfa plugins install todoist`.
 2. Assign it to a connector host: `marfa plugins assign todoist --host <host>`. The host mints the connector's key.
 3. Store your Todoist API token: `marfa plugins secret todoist todoist_api_token`.
-4. To try it against a real account without writing back, set `marfa plugins settings todoist --set todoist_read_only=true`.
+4. To try it against a real account without writing back, set `marfa plugins settings todoist --set todoist_read_only=true`. When you turn it off again, nothing you did in Marfa before that is sent to Todoist.
 5. Optionally map the kind to your own type and tier: `marfa plugins mapping show todoist`, then `marfa plugins mapping set todoist <file>`.
 
 ## Read more

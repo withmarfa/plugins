@@ -216,7 +216,7 @@ describe("a kind turned off", () => {
     expect(harness.server.row("a:1").properties["title"]).toBe("1");
   });
 
-  it("keeps a change made in Marfa while it is off, and carries it once it is on again", async () => {
+  it("keeps a change made in Marfa while it is off, and sends only one made once it is on again", async () => {
     const held = vendor([one]);
     expect(await harness.twoWay(held)).toBe(0);
     expect(await quiet(held)).toBe(0);
@@ -229,8 +229,15 @@ describe("a kind turned off", () => {
     harness.server.mapping.version = 3;
     delete harness.server.mapping.kinds["entry"];
     expect(await quiet(held), harness.lines.join("\n")).toBe(0);
-    expect(held.changes.map((change) => change.kind)).toEqual(["updated"]);
-    expect(held.changes[0]?.item.properties["title"]).toBe("One, by a person");
+    expect(held.changes).toEqual([]);
+    expect(harness.server.row("a:1").properties["title"]).toBe(
+      "One, by a person",
+    );
+    harness.server.edit(row.id, { note: "Once on" });
+    expect(await quiet(held)).toBe(0);
+    expect(held.changes.map((change) => [...change.changed])).toEqual([
+      ["note"],
+    ]);
   });
 });
 

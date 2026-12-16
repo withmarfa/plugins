@@ -365,6 +365,31 @@ describe("an exact status", () => {
     expect(harness.server.row("a:1").properties["status"]).toBe("done");
   });
 
+  it.each([false, true])(
+    "keeps the row's word where the policy adopts status by name, edited=%s, and sends a later one",
+    async (edited) => {
+      mapFields(plain);
+      const given = held(identityOwn, [entry("open")]);
+      expect(await harness.twoWay(given)).toBe(0);
+      const { id } = harness.server.row("a:1");
+      if (edited) harness.server.edit(id, { status: "done" });
+      const { status } = harness.server.row("a:1").properties;
+      given.entries = [entry("doing")];
+      given.policy = (_item, one) =>
+        one === undefined ? {} : { adopt: ["status"] };
+      expect(await quiet(given)).toBe(0);
+      expect(await quiet(given)).toBe(0);
+      expect(harness.server.row("a:1").properties["status"]).toBe(status);
+      expect(given.changes).toEqual([]);
+
+      const later = edited ? "open" : "done";
+      harness.server.edit(id, { status: later });
+      expect(await quiet(given)).toBe(0);
+      expect(sent(given)).toEqual([["status"]]);
+      expect(given.changes[0]?.item.properties["status"]).toBe(later);
+    },
+  );
+
   it("does not send an unreadable exact word, and still sends one it can read", async () => {
     mapFields(plain);
     const given = held(identityOwn, [entry("open")]);

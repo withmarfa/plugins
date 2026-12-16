@@ -215,7 +215,12 @@ export interface Vendor {
     owned?: boolean;
     fields?: Readonly<Record<string, "mirror" | "sync" | "observe">>;
     firstAgreement?: "preserve" | "hold";
+    adopt?: true | readonly string[];
   };
+  // The types the two-way connector carries back; every one where unset.
+  carries?: string[] | undefined;
+  carriesFrom?: string | undefined;
+  preflight?: ((inventory: { purges: readonly Change[] }) => void) | undefined;
 }
 
 export function vendor(entries: Entry[] = []): Vendor {
@@ -284,6 +289,9 @@ export function twoWayConnector(held: Vendor) {
         }),
         ...(held.agreedBase === true && { agreedBase: true }),
         ...(held.direction !== undefined && { direction: held.direction }),
+        ...(held.carriesFrom !== undefined && {
+          carriesFrom: held.carriesFrom,
+        }),
         ...held.tagKind,
       },
       ...(held.notes === undefined
@@ -292,6 +300,13 @@ export function twoWayConnector(held: Vendor) {
     ],
     ...(held.connections !== undefined && { connections: held.connections }),
     ...(held.retired !== undefined && { retired: held.retired }),
+    carries: () => held.carries ?? [testType.id, noteType.id],
+    ...(held.preflight !== undefined && {
+      preflight: (inventory) => {
+        held.preflight?.(inventory);
+        return Promise.resolve();
+      },
+    }),
     settings: testSettings,
     async run(context) {
       held.runs += 1;

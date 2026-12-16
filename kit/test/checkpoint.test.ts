@@ -390,11 +390,12 @@ it("accepts the complete 512 KiB checkpoint envelope and blocks one byte over", 
   const held = vendor();
   held.read = async (context) => {
     const a = context.forScope("A");
-    // The envelope also keeps the mapping the run read.
+    // The envelope also keeps the mapping the run read and which kinds are off.
     const overhead = Buffer.byteLength(
       JSON.stringify({
         ownKeys: ["key-1"],
         state: { A: "" },
+        carried: { [testType.id]: { on: false } },
         mapping: harness.server.mapping,
       }),
     );

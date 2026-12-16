@@ -1,4 +1,8 @@
-import type { Agreement } from "./agreement.js";
+import {
+  vendorConnections,
+  withConnections,
+  type Agreement,
+} from "./agreement.js";
 import type {
   Connected,
   ConnectionDefinition,
@@ -349,6 +353,7 @@ export class Connections {
           ))
         ) {
           plan.kept.add(target);
+          plan.vendor?.add(target);
         }
       }
     }
@@ -363,11 +368,11 @@ export class Connections {
         ...(plan.entry !== undefined && { entry: plan.entry }),
       })),
     )) {
-      plans
-        .find(
-          (plan) => plan.item.id === refused.id && plan.type === refused.type,
-        )
-        ?.kept.delete(refused.target);
+      const plan = plans.find(
+        ({ item, type }) => item.id === refused.id && type === refused.type,
+      );
+      plan?.kept.delete(refused.target);
+      plan?.vendor?.delete(refused.target);
     }
     for (const plan of plans) {
       if ((await this.freshOwned(plan.item.id, plan.entry)) === undefined)
@@ -379,6 +384,7 @@ export class Connections {
         plan.type,
         plan.kept,
         plan.unresolved,
+        plan.vendor,
       );
       if (JSON.stringify(next) !== JSON.stringify(agreement)) {
         this.store.set(plan.item.id, next);
@@ -413,7 +419,7 @@ export class Connections {
       );
       return undefined;
     }
-    const agreedList = agreement.connections?.[type];
+    const agreedList = vendorConnections(agreement, type);
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
@@ -444,13 +450,27 @@ export class Connections {
         (target) => !agreed.has(target) && !wanted.has(target),
       ) ||
       [...agreed].some((target) => wanted.has(target) && !current.has(target));
+    // Where the two sides were settled apart, each keeps its own but for what
+    // the vendor changed since.
+    const settledApart =
+      agreement.apart?.[type] !== undefined && !this.mirrored(spec, type);
     return {
       item,
       ...(entry !== undefined && { entry }),
       type,
       add,
       remove,
-      kept: new Set(wanted),
+      kept: new Set(
+        settledApart
+          ? [
+              ...(agreement.connections?.[type] ?? []).filter(
+                (target) => wanted.has(target) || !agreed.has(target),
+              ),
+              ...[...wanted].filter((target) => !agreed.has(target)),
+            ]
+          : wanted,
+      ),
+      ...(settledApart && { vendor: new Set(wanted) }),
       unresolved,
       putBack: this.mirrored(spec, type) && !seeding && diverged,
       seeded: seeding && remove.length > 0,
@@ -490,6 +510,28 @@ export class Connections {
         })
         .map((edge) => [edge.to_id, edge.id]),
     );
+  }
+
+  async standing(
+    item: Item,
+    spec: Spec,
+    agreement: Agreement,
+    edges: readonly Edge[],
+  ): Promise<Record<string, string[]>> {
+    const standing: Record<string, string[]> = {};
+    for (const type of this.typesFrom(item.type)) {
+      const kind = this.kinds.get(type);
+      const agreed = agreement.connections?.[type];
+      if (
+        kind === undefined ||
+        agreed === undefined ||
+        this.mirrored(spec, type)
+      )
+        continue;
+      const own = await this.own(edges, kind, new Set(agreed));
+      standing[type] = [...own.keys()].sort();
+    }
+    return standing;
   }
 
   async differ(
@@ -890,11 +932,8 @@ export class Connections {
     type: string,
     targets: ReadonlySet<string>,
     unresolved: readonly string[],
+    vendor = targets,
   ): Agreement {
-    const connections = {
-      ...agreement.connections,
-      [type]: [...targets].sort(),
-    };
     const pending = { ...agreement.pending };
     if (unresolved.length > 0) pending[type] = [...unresolved].sort();
     else Reflect.deleteProperty(pending, type);
@@ -902,7 +941,7 @@ export class Connections {
     if (Object.keys(pending).length > 0) {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
-    const next: Agreement = { ...agreement, connections };
+    const next = withConnections(agreement, type, targets, vendor);
     Reflect.deleteProperty(next, "pending");
     Reflect.deleteProperty(next, "waiting");
     if (Object.keys(pending).length > 0) next.pending = pending;
@@ -1146,6 +1185,8 @@ interface Plan {
   readonly add: readonly string[];
   readonly remove: readonly [string, string][];
   readonly kept: Set<string>;
+  // What the vendor holds, where it is agreed to differ from `kept`.
+  readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
   readonly putBack: boolean;
   readonly seeded: boolean;
