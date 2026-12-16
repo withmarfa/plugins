@@ -31,6 +31,13 @@ function targetOf(key: string): Target {
   return { type: key.slice(0, at), id: key.slice(at + 1) };
 }
 
+const sharedWithPeople: ReadonlySet<string> = new Set([
+  "references",
+  "excerpt-of",
+  "about",
+  "derived-from",
+]);
+
 const inboundReads = 8;
 
 const listedFrom = 8;
@@ -457,18 +464,15 @@ export class Connections {
     known: ReadonlySet<string>,
     placing = false,
   ): Promise<Map<string, string>> {
-    // References, excerpts and notes about a row are shared with links people
-    // make themselves, even between the connector's own types. Only its agreed
-    // or requested targets belong to this connector's reconciliation, and, for a
-    // create the connection places, the edges it is made under.
+    // References, excerpts, notes about a row and what a row was derived from
+    // are shared with links people make themselves, even between the
+    // connector's own types. Only its agreed or requested targets belong to
+    // this connector's reconciliation, and, for a create the connection
+    // places, the edges it is made under.
     const ofType = edges.filter(
       (edge) =>
         edge.edge_type === kind.id &&
-        (placing ||
-          (kind.id !== "references" &&
-            kind.id !== "excerpt-of" &&
-            kind.id !== "about") ||
-          known.has(edge.to_id)),
+        (placing || !sharedWithPeople.has(kind.id) || known.has(edge.to_id)),
     );
     const unknown = ofType
       .map((edge) => edge.to_id)
