@@ -1,4 +1,4 @@
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import type { Entry, RunContext } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
@@ -20,9 +20,9 @@ import {
 } from "@withmarfa/feeds";
 import { createHash } from "node:crypto";
 import { adoptions, carryFollowers, type Follower } from "./adoption.js";
-import { maxRemovals, type Refusals } from "./files.js";
+import { byKey, fieldsOf, maxRemovals, refusalsIn } from "./files.js";
 import { resolveApple, type AppleCache } from "./apple.js";
-import { audioFields, audioPass } from "./audio.js";
+import { audioEntry, audioPass, maxAudioFilesPerRun } from "./audio.js";
 import type { settings } from "./definition.js";
 import {
   chaptersPass,
@@ -142,37 +142,62 @@ interface Departed {
   archived?: 1;
 }
 
-const fieldsOf = (
-  held: Item,
-  fields: readonly string[],
-): Record<string, unknown> =>
-  Object.fromEntries(
-    fields
-      .filter((field) => held.properties[field] !== undefined)
-      .map((field) => [field, held.properties[field]]),
-  );
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
 
-// Kinds keyed by their episode's key and a suffix, carried when an episode is adopted.
-export const followers: readonly Follower[] = [
+// Kinds keyed by their episode's key and a suffix, carried when an episode is
+// adopted, and the episodes whose row may hold one.
+const followers: readonly (Follower & {
+  readonly of: (row: Row) => boolean;
+})[] = [
   {
     type: transcriptType.id,
     suffix: transcriptSuffix,
-    entry: (episode, held) => ({
-      source_id: `${episode}${transcriptSuffix}`,
-      properties: fieldsOf(held, transcriptFields),
-      connections: { "derived-from": [{ type: episodeType.id, id: episode }] },
-    }),
+    of: (row) => row.transcript !== undefined,
+    entry: (episode, held, properties) => {
+      const address = text(properties?.["transcript_url"]);
+      return {
+        source_id: `${episode}${transcriptSuffix}`,
+        properties: {
+          ...fieldsOf(held, transcriptFields),
+          ...(address !== undefined && { source_url: address }),
+        },
+        connections: {
+          "derived-from": [{ type: episodeType.id, id: episode }],
+        },
+      };
+    },
   },
   {
     type: audioType.id,
     suffix: audioSuffix,
-    entry: (episode, held) => ({
-      source_id: `${episode}${audioSuffix}`,
-      properties: fieldsOf(held, audioFields),
-      connections: { "attached-to": [{ type: episodeType.id, id: episode }] },
-    }),
+    of: (row) => row.tier === "library",
+    entry: (episode, held, properties) =>
+      audioEntry(episode, held, text(properties?.["media_url"])),
   },
 ];
+
+// Per follower type, episodes adopted while the kind was off, new key to old,
+// so their files move once it is on. The oldest go first past the cap.
+type FollowerMoves = Record<string, Record<string, string>>;
+const maxMovesPerType = 1_000;
+
+function awaitMoves(
+  moves: FollowerMoves,
+  type: string,
+  adopted: ReadonlyMap<string, string>,
+): void {
+  if (adopted.size === 0) return;
+  const held = { ...moves[type] };
+  for (const [now, old] of adopted) {
+    const first = held[old] ?? old;
+    Reflect.deleteProperty(held, old);
+    held[now] = first;
+  }
+  moves[type] = Object.fromEntries(
+    Object.entries(held).slice(-maxMovesPerType),
+  );
+}
 
 function refusal(error: unknown): string | undefined {
   if (error instanceof TooLarge) {
@@ -291,9 +316,6 @@ const readable = (outcome: Outcome): boolean =>
   outcome.kind === "unchanged" ||
   (outcome.kind === "answered" && outcome.status === 304);
 
-const refusalsOf = (kept: unknown): Refusals =>
-  (kept as { refusals?: Refusals } | undefined)?.refusals ?? {};
-
 interface Move {
   feed: Feed;
   candidate: string;
@@ -383,6 +405,21 @@ export async function readFeeds(context: Context): Promise<void> {
   let departed = (state.get("departed") ?? []) as Departed[];
   // Hashes of the keys of files a person purged, or removed under an episode's old key before it was adopted.
   const ledger = new Set((state.get("removed") ?? []) as string[]);
+  const followerMoves = (state.get("follower_moves") ?? {}) as FollowerMoves;
+  for (const follower of followers) {
+    const waiting = new Map(Object.entries(followerMoves[follower.type] ?? {}));
+    if (waiting.size === 0 || context.written(follower.type).length === 0)
+      continue;
+    const { items } = await byKey(context, episodeType.id, [...waiting.keys()]);
+    const episodes = new Map(
+      items.map((item) => [item.source_id ?? "", item.properties]),
+    );
+    for (const id of await carryFollowers(context, waiting, [follower], (id) =>
+      episodes.get(id),
+    ))
+      ledger.add(hashed(id));
+    Reflect.deleteProperty(followerMoves, follower.type);
+  }
   const configured = new Set(feeds.map((feed) => feed.key));
   for (const [key, held] of Object.entries(saved)) {
     if (configured.has(key) || held.show === undefined) continue;
@@ -892,12 +929,32 @@ export async function readFeeds(context: Context): Promise<void> {
     podcast = undefined;
     const writing = new Set(entries.map((entry) => entry.source_id));
     const moved = new Map([...adopted].filter(([id]) => writing.has(id)));
+    const adoptedEpisodes = new Map(
+      entries.flatMap((entry) =>
+        adopted.has(entry.source_id)
+          ? [[entry.source_id, entry.properties] as const]
+          : [],
+      ),
+    );
     for (const id of await carryFollowers(
       context,
       moved,
       followers.filter(({ type }) => context.written(type).length > 0),
+      (id) => adoptedEpisodes.get(id),
     ))
       ledger.add(hashed(id));
+    for (const { type, of } of followers)
+      if (context.written(type).length === 0)
+        awaitMoves(
+          followerMoves,
+          type,
+          new Map(
+            [...moved].filter(([, old]) => {
+              const row = rows.get(old);
+              return row !== undefined && of(row);
+            }),
+          ),
+        );
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),
@@ -1034,6 +1091,7 @@ export async function readFeeds(context: Context): Promise<void> {
     },
   });
   state.set("removed", [...ledger].slice(-maxRemovals));
+  state.set("follower_moves", followerMoves);
 }
 
 // Thumbnails, chapters, transcripts and audio are made after the feeds are read, a show's episodes at a time.
@@ -1068,16 +1126,40 @@ async function extras(
     left?: true;
     cursor?: string;
     kinds?: string;
+    large?: number;
+    waiting?: number;
+  };
+  const report = ({ large = 0, waiting = 0 }: typeof held): void => {
+    if (large > 0)
+      log.condition(
+        "audio:too-large",
+        plural(
+          large,
+          `an episode's audio is larger than podcasts_audio_max_mb (${String(files.capMb)} MB), so it is not saved; raise the setting to save it`,
+          `# episodes' audio is larger than podcasts_audio_max_mb (${String(files.capMb)} MB), so it is not saved; raise the setting to save it`,
+        ),
+      );
+    if (waiting > 0)
+      log.condition(
+        "audio:waiting",
+        plural(
+          waiting,
+          `an episode in the library waits for its audio; up to ${String(maxAudioFilesPerRun)} are saved a run`,
+          `# episodes in the library wait for their audio; up to ${String(maxAudioFilesPerRun)} are saved a run`,
+        ),
+      );
   };
   // A person moves an episode to the library at any time, so while audio is saved the sweep comes round every hour, else every day.
-  const fileKinds = `${files.audio ? "a" : ""}${files.transcripts ? "t" : ""}`;
+  const fileKinds = `${files.audio ? `a${String(files.capMb)}` : ""}${files.transcripts ? "t" : ""}`;
   if (
     written.size === 0 &&
     held.left !== true &&
     (held.kinds ?? "") === fileKinds &&
     now - (held.at ?? 0) < (files.audio ? hour : day)
-  )
+  ) {
+    report(held);
     return;
+  }
   const thumbnailRefusals = (state.get("thumbnail_refusals") ??
     {}) as ThumbnailRefusals;
   const thumbnails =
@@ -1099,29 +1181,30 @@ async function extras(
           )?.refusals ?? {},
       })
     : undefined;
-  const transcriptScope = forScope("transcripts");
-  const transcriptPass = files.transcripts
-    ? transcriptsPass(transcriptScope, {
-        privateHosts: allowed,
-        refusals: refusalsOf(transcriptScope.state.get("transcripts")),
-        removed: files.removed,
-        audio: files.audio,
-      })
-    : undefined;
-  const audioScope = forScope("audio");
+  // Files are written through the run itself, not a scope, so a file that
+  // cannot be fetched holds back no refusal.
   const audio = files.audio
-    ? audioPass(audioScope, {
+    ? audioPass(context, {
         privateHosts: allowed,
-        refusals: refusalsOf(audioScope.state.get("audio")),
+        refusals: refusalsIn(state.get("audio_refusals")),
         removed: files.removed,
         capMb: files.capMb,
       })
     : undefined;
+  const transcriptPass = files.transcripts
+    ? transcriptsPass(context, {
+        privateHosts: allowed,
+        refusals: refusalsIn(state.get("transcript_refusals")),
+        removed: files.removed,
+        audio: files.audio,
+      })
+    : undefined;
+  // Audio first, so a transcript saved with it derives from it.
   const passes: Pass[] = [
     thumbnails,
     chapterPass,
-    transcriptPass,
     audio,
+    transcriptPass,
   ].filter((pass): pass is NonNullable<typeof pass> => pass !== undefined);
   if (passes.length === 0) return;
   // A thumbnail or chapters that cannot be made leave the row as it was and are no condition.
@@ -1147,36 +1230,44 @@ async function extras(
     );
   }
   if (chapterPass !== undefined) {
-    await chapterScope.state.checkpoint("chapters", {
+    const saved = await chapterScope.state.checkpoint("chapters", {
       refusals: chapterPass.refusals(),
     });
+    if (!saved.committed)
+      log.condition(
+        "progress:chapters",
+        `chapters files that could not be read are asked for again next run, since when to ask was not saved (${saved.reason})`,
+      );
     const { made, refused, left } = chapterPass.done;
     log.info(
       `chapters: ${String(made)} read, ${String(refused)} refused, ${String(left)} left for the next run`,
     );
   }
-  for (const [pass, scope, name] of [
-    [transcriptPass, transcriptScope, "transcripts"],
-    [audio, audioScope, "audio"],
+  for (const [pass, name, refusals] of [
+    [transcriptPass, "transcripts", "transcript_refusals"],
+    [audio, "audio", "audio_refusals"],
   ] as const) {
     if (pass === undefined) continue;
-    await scope.state.checkpoint(name, { refusals: pass.refusals() });
+    state.set(refusals, pass.refusals());
     const { made, refused, left } = pass.done;
     log.info(
       `${name}: ${String(made)} saved, ${String(refused)} refused, ${String(left)} left for the next run`,
     );
   }
-  const left =
-    !swept.whole ||
-    (thumbnails?.done.left ?? 0) > 0 ||
-    (chapterPass?.done.left ?? 0) > 0 ||
-    (transcriptPass?.done.left ?? 0) > 0 ||
-    (audio?.done.left ?? 0) > 0;
+  const counts = {
+    ...(audio !== undefined &&
+      audio.done.large > 0 && { large: audio.done.large }),
+    ...(audio !== undefined &&
+      audio.done.left > 0 && { waiting: audio.done.left }),
+  };
+  report(counts);
+  const left = !swept.whole || passes.some((pass) => pass.done.left > 0);
   state.set("extras", {
     at: now,
     kinds: fileKinds,
     ...(left && { left: true }),
     ...(swept.cursor !== undefined && { cursor: swept.cursor }),
+    ...counts,
   });
 }
 

@@ -64,23 +64,29 @@ A show's and an episode's `thumbnail` is made from its `image_url` as the RSS co
 
 ## Transcripts
 
-Each episode's feed may name several transcripts. The connector picks one, WebVTT first, then SRT, then JSON, and never an HTML or plain-text one. It decides the format from the bytes, not from what the feed or host says, and saves it as WebVTT (`text/vtt`, timestamps as `HH:MM:SS.mmm`, speaker names as `<v Name>` voice spans) in a `podcast.transcript` item with a `derived-from` edge to its episode, and to its audio too once the audio is saved. Marfa reads the file's text, so search finds it. A transcript over 10 MiB is skipped.
+Each episode's feed may name several transcripts. The connector picks one, WebVTT first, then SRT, then JSON, then plain text, and never an HTML one. It decides the format from the bytes, not from what the feed or host says: WebVTT, SRT and JSON transcripts are saved as WebVTT, and HTML and plain text are skipped. Hosts label SRT as plain text too, so a transcript labeled plain text is saved only when its text is timed. It saves it as WebVTT (`text/vtt`, timestamps as `HH:MM:SS.mmm`, speaker names as `<v Name>` voice spans) in a `podcast.transcript` item with a `derived-from` edge to its episode, and to its audio too once the audio is saved. The audio is saved before the transcripts in a run, so a transcript and its audio saved in the same run are connected at once. Marfa reads the file's text, so search finds it. A transcript over 10 MiB is skipped.
 
-It fetches at most 50 transcripts a run, and only when the episode has none or the feed names a different address. A transcript you put in the bin or delete is not made again for that episode, even if the feed's address changes. The transcript stays when its episode or audio is deleted.
+It fetches at most 50 transcripts a run, and only when the episode has none or the feed names a different address. A transcript that could not be fetched is asked for again as audio is (below). A transcript you put in the bin or delete is not made again for that episode, even if the feed's address changes. The transcript stays when its episode or audio is deleted.
 
 ## Audio
 
 The `audio` kind ships off. Turn it on with `marfa plugins mapping`, and the connector saves the audio of each active episode that is in your library, as a `podcast.audio` item attached to the episode. An episode still in the feed is never downloaded.
 
-- A file is not saved when it is over `podcasts_audio_max_mb`, judged on the size the host reports and on the bytes received, never on the length the feed claims. It is tried again when the setting rises.
+- Mapping the `episode` kind to the library tier saves the audio of every episode written there from then on. Changing the mapping later moves no episode already written.
+- Moving an episode back to the feed stops its audio from being saved and keeps any file already saved.
+- While episodes in your library wait for their audio, a condition (`audio:waiting`) says how many.
+
+- A file is not saved when it is over `podcasts_audio_max_mb`, judged on the size the host reports and on the bytes received, never on the length the feed claims. A condition (`audio:too-large`) says how many episodes' audio is too large. It is tried again when the setting rises.
+- A file far shorter than its episode, under 1,000 bytes for each second the feed gives as its duration, is not saved and is tried again as a failed download is.
 - A run starts at most 3 files, 2 GiB or 30 minutes of downloads. A download that has begun is not cut by that budget, only when the host goes quiet for 60 seconds, the file passes the cap or the run is stopped.
 - It follows up to 10 redirects, and only to public hosts. The one private host `podcasts_private_hosts` lists for the feed is the exception.
-- A failed download is tried again after 30 minutes, then after twice as long, up to a day. A file that is missing (404 or 410) is tried again after a week.
-- Moving an episode back to the feed keeps the file. Putting the episode in the bin puts its audio in the bin. An audio item you put in the bin or delete is not saved again for that episode.
+- A failed download is tried again after 30 minutes, then after twice as long, up to a day. A file that is missing (404 or 410) is tried again after a week, then after twice as long, up to 8 weeks. A file that fails waits its turn and never holds back another show's files.
+- When an episode's guid and its enclosure's address change together, its saved file moves with it and is not downloaded again, also when the change came while the audio kind was off.
+- Putting the episode in the bin puts its audio in the bin. An audio item you put in the bin or delete is not saved again for that episode.
 
 ## How the connector goes through your shows
 
-Thumbnails, chapters, transcripts and audio are made after the feeds are read. The connector looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run, and goes on from where it stopped next run. It never reads every episode you hold at once, and it asks Marfa for the transcripts and audio it holds by key, 500 at a time. A person moves an episode to the library at any time, so while the audio kind is on the connector comes round every hour, and otherwise every day.
+Thumbnails, chapters, transcripts and audio are made after the feeds are read. The connector looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run, and goes on next run from the show where it ran out of its budget. It never reads every episode you hold at once, and it asks Marfa for the transcripts and audio it holds by key, 500 at a time. A person moves an episode to the library at any time, so while the audio kind is on the connector comes round every hour, and otherwise every day.
 
 ## Limits
 

@@ -4,6 +4,7 @@ import type {
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
+import { byKey } from "./files.js";
 import { folded } from "./identity.js";
 
 export interface Dated {
@@ -13,7 +14,6 @@ export interface Dated {
 }
 
 const day = 86_400_000;
-const inspectBatch = 500;
 
 const timeOf = (iso: string | undefined): number | undefined => {
   const time = iso === undefined ? Number.NaN : Date.parse(iso);
@@ -86,10 +86,15 @@ export function adoptions(
 }
 
 // A kind keyed by its episode's key and a suffix, which moves with the episode.
+// `episode` is what the episode holds under its new key, when known.
 export interface Follower {
   readonly type: string;
   readonly suffix: string;
-  readonly entry: (episodeId: string, held: Item) => Entry;
+  readonly entry: (
+    episodeId: string,
+    held: Item,
+    episode: Readonly<Record<string, unknown>> | undefined,
+  ) => Entry;
 }
 
 // Moves each follower of an adopted episode onto its new key, and returns the
@@ -98,6 +103,7 @@ export async function carryFollowers(
   context: Pick<RunContext<SettingsDeclaration>, "inspect" | "upsert">,
   adopted: ReadonlyMap<string, string>,
   followers: readonly Follower[],
+  episodeOf: (id: string) => Readonly<Record<string, unknown>> | undefined,
 ): Promise<Set<string>> {
   const removed = new Set<string>();
   if (adopted.size === 0) return removed;
@@ -105,16 +111,9 @@ export async function carryFollowers(
     const fromOld = new Map(
       [...adopted].map(([now, old]) => [`${old}${follower.suffix}`, now]),
     );
-    const items: Item[] = [];
-    const tombstones: { key: string }[] = [];
-    const keys = [...fromOld.keys()];
-    for (let at = 0; at < keys.length; at += inspectBatch) {
-      const found = await context.inspect(follower.type, {
-        source_ids: keys.slice(at, at + inspectBatch),
-      });
-      items.push(...found.items);
-      tombstones.push(...found.tombstones);
-    }
+    const { items, tombstones } = await byKey(context, follower.type, [
+      ...fromOld.keys(),
+    ]);
     const entries: Entry[] = [];
     for (const item of items) {
       const now = fromOld.get(item.source_id ?? "");
@@ -124,7 +123,7 @@ export async function carryFollowers(
         continue;
       }
       entries.push({
-        ...follower.entry(now, item),
+        ...follower.entry(now, item, episodeOf(now)),
         movedFrom: item.source_id ?? "",
       });
     }

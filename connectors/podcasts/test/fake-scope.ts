@@ -56,7 +56,13 @@ export class FakeScope {
     },
     upsert: async (type: string, entries: readonly Entry[]) => {
       for (const entry of entries) {
-        const was = this.rows.get(`${type} ${entry.source_id}`);
+        const from =
+          typeof entry.movedFrom === "string" ? entry.movedFrom : undefined;
+        const movedKey = from === undefined ? undefined : `${type} ${from}`;
+        const moved =
+          movedKey === undefined ? undefined : this.rows.get(movedKey);
+        if (movedKey !== undefined) this.rows.delete(movedKey);
+        const was = this.rows.get(`${type} ${entry.source_id}`) ?? moved;
         if (was?.state === "trashed") continue;
         const properties: Record<string, unknown> = {
           ...was?.properties,

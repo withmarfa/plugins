@@ -57,7 +57,7 @@ export function refuse(
       ? Math.min(30 * minute * 2 ** (tries - 1), day)
       : why === "large"
         ? 365 * day
-        : 7 * day;
+        : Math.min(7 * day * 2 ** (tries - 1), 56 * day);
   kept[key] = {
     h: hash,
     u: now + wait,
@@ -66,14 +66,20 @@ export function refuse(
   };
 }
 
-// Those still waiting, or the longest waiting at the cap.
-export function cappedRefusals(kept: Refusals, now: number): Refusals {
+// A refusal that has run out is kept, so the next failure waits longer; at
+// the cap, those that run out last are kept.
+export function cappedRefusals(kept: Refusals): Refusals {
   return Object.fromEntries(
     Object.entries(kept)
-      .filter(([, refusal]) => refusal.u > now)
       .sort(([, a], [, b]) => b.u - a.u)
       .slice(0, maxRefusals),
   );
+}
+
+export function refusalsIn(value: unknown): Refusals {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Refusals)
+    : {};
 }
 
 export function whyNot(error: unknown): Why {
@@ -96,10 +102,30 @@ export interface Wanted {
   row: Row;
 }
 
+export async function byKey(
+  context: Pick<Scope, "inspect">,
+  type: string,
+  keys: readonly string[],
+): Promise<{ items: Item[]; tombstones: { key: string }[] }> {
+  const items: Item[] = [];
+  const tombstones: { key: string }[] = [];
+  for (let at = 0; at < keys.length; at += batch) {
+    const found = await context.inspect(type, {
+      source_ids: keys.slice(at, at + batch),
+    });
+    items.push(...found.items);
+    tombstones.push(...found.tombstones);
+  }
+  return { items, tombstones };
+}
+
+export type Current = (item: Item, address: string) => boolean;
+
 // Of the files wanted, those still to make, read by key a batch at a time and
 // never by listing the type. A row a person trashed or archived is left; one
 // they purged, or one in the ledger, is never made again, and `gone` names
-// the purged for the ledger. `saved` holds each active row that is up to date.
+// the purged for the ledger. `saved` holds each active row that is up to date,
+// and `todo` names the row each holds that is not.
 export async function planned(
   context: Pick<Scope, "inspect">,
   type: string,
@@ -109,24 +135,23 @@ export async function planned(
     current,
   }: {
     removed: ReadonlySet<string>;
-    current: (item: Item, address: string) => boolean;
+    current: Current;
   },
 ): Promise<{
-  todo: Wanted[];
+  todo: (Wanted & { item?: Item })[];
   gone: string[];
   saved: { wanted: Wanted; item: Item }[];
 }> {
+  const { items, tombstones } = await byKey(
+    context,
+    type,
+    wanted.map(({ id }) => id),
+  );
   const held = new Map<string, Item>();
-  const purged = new Set<string>();
-  for (let at = 0; at < wanted.length; at += batch) {
-    const { items, tombstones } = await context.inspect(type, {
-      source_ids: wanted.slice(at, at + batch).map(({ id }) => id),
-    });
-    for (const item of items)
-      if (item.source_id !== undefined) held.set(item.source_id, item);
-    for (const tombstone of tombstones) purged.add(tombstone.key);
-  }
-  const todo: Wanted[] = [];
+  for (const item of items)
+    if (item.source_id !== undefined) held.set(item.source_id, item);
+  const purged = new Set(tombstones.map(({ key }) => key));
+  const todo: (Wanted & { item?: Item })[] = [];
   const gone: string[] = [];
   const saved: { wanted: Wanted; item: Item }[] = [];
   for (const one of wanted) {
@@ -134,23 +159,38 @@ export async function planned(
     if (item !== undefined) {
       if (item.state !== "active") continue;
       if (current(item, one.address)) saved.push({ wanted: one, item });
-      else todo.push(one);
+      else todo.push({ ...one, item });
     } else if (purged.has(one.id)) gone.push(one.id);
     else if (!removed.has(hashed(one.id))) todo.push(one);
   }
   return { todo, gone, saved };
 }
 
-// Whether a write of the row made its file: the row holds the bytes' reference.
+// Whether a write of the row left it up to date with the address.
 export async function stored(
   context: Pick<Scope, "inspect">,
   type: string,
-  sourceId: string,
+  { id, address }: Pick<Wanted, "id" | "address">,
+  current: Current,
 ): Promise<boolean> {
-  const { items } = await context.inspect(type, { source_ids: [sourceId] });
-  const made = items.find((item) => item.source_id === sourceId);
-  return typeof made?.properties["blob_ref"] === "string";
+  const { items } = await context.inspect(type, { source_ids: [id] });
+  const made = items.find((item) => item.source_id === id);
+  return made !== undefined && current(made, address);
 }
+
+export const fieldsOf = (
+  held: Item,
+  fields: readonly string[],
+): Record<string, unknown> =>
+  Object.fromEntries(
+    fields
+      .filter((field) => held.properties[field] !== undefined)
+      .map((field) => [field, held.properties[field]]),
+  );
+
+// Code points, so a character is never split.
+export const cut = (text: string, length: number): string =>
+  Array.from(text).slice(0, length).join("");
 
 export async function connectedTo(
   context: Pick<Scope, "linkedEach">,

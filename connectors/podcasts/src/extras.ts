@@ -52,11 +52,13 @@ export interface Pass {
   ): Promise<void>;
   // True once the pass can fetch nothing more this run.
   readonly spent: boolean;
+  readonly done: Tally;
 }
 
 export interface Tally {
   made: number;
   refused: number;
+  // Those the pass had no budget left for.
   left: number;
 }
 
@@ -326,7 +328,8 @@ export const maxSweptEpisodes = 5_000;
 // Visits shows with each pass, one show's episodes at a time: the show after
 // `cursor` first, so every show has its turn, then those named in `first`, then
 // the rest in turn. Stops once every pass is spent or `maxSweptEpisodes` are
-// read, and says where the next run goes on.
+// read, and says where the next run goes on: at the first show a pass left
+// work in, so what fails first never keeps the rest waiting.
 export async function sweep(
   context: Swept,
   shows: ReadonlyMap<string, Row>,
@@ -342,13 +345,27 @@ export async function sweep(
     ...[...first].filter((id) => shows.has(id)),
     ...rest,
   ];
+  const left = (): number =>
+    passes.reduce((sum, pass) => sum + pass.done.left, 0);
+  let starved: string | undefined;
+  const resume = (whole: boolean, last: string | undefined) => {
+    const from = starved;
+    const at =
+      from === undefined
+        ? last
+        : thumbnailTurns(shows.keys())
+            .filter((id) => id < from)
+            .at(-1);
+    return { whole, ...(at !== undefined && { cursor: at }) };
+  };
   let read = 0;
   for (const [at, id] of turns.entries()) {
     if (passes.every((pass) => pass.spent) || read >= maxSweptEpisodes) {
-      const last =
+      return resume(
+        false,
         turns.slice(0, at).findLast((one) => !first.has(one)) ??
-        (typeof cursor === "string" ? cursor : undefined);
-      return { whole: false, ...(last !== undefined && { cursor: last }) };
+          (typeof cursor === "string" ? cursor : undefined),
+      );
     }
     const prefix = `${showIdOfRow(id)}:`;
     const episodes = rowsOf(
@@ -362,8 +379,10 @@ export async function sweep(
       ).filter((item) => item.source_id?.startsWith(prefix) === true),
     );
     read += episodes.size;
+    const before = left();
     for (const pass of passes)
       await pass.visit({ id, row: shows.get(id) }, episodes);
+    if (starved === undefined && left() > before) starved = id;
   }
-  return { whole: true };
+  return resume(true, undefined);
 }

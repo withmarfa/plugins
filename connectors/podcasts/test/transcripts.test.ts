@@ -250,7 +250,11 @@ describe("saving transcripts", () => {
     await scope.scope.upsert("podcast.audio", [
       {
         source_id: "s:1#audio",
-        properties: { title: "A", source_url: "https://a.example/a.mp3" },
+        properties: {
+          title: "A",
+          source_url: "https://a.example/a.mp3",
+          blob_ref: "sha256:aa",
+        },
         connections: {
           "attached-to": [{ type: "podcast.episode", id: "s:1" }],
         },
@@ -266,6 +270,23 @@ describe("saving transcripts", () => {
       scope.rows.get("podcast.audio s:1#audio")?.id,
     ]);
     expect((await pass(scope, episodes, files.get)).repaired).toBe(0);
+  });
+  it("titles a transcript within 200 characters without splitting one", async () => {
+    const scope = new FakeScope();
+    const episodes = new Map([
+      episode("s:1", "https://t.example/a.vtt", {
+        title: `a${"\u{1F600}".repeat(250)}`,
+      }),
+    ]);
+    await pass(
+      scope,
+      episodes,
+      serving({ "https://t.example/a.vtt": fixture("buzzsprout.vtt") }).get,
+    );
+    const title = String(
+      scope.rows.get(`${type} s:1#transcript`)?.properties["title"],
+    );
+    expect(title).toBe(`a${"\u{1F600}".repeat(195)}.vtt`);
   });
 });
 

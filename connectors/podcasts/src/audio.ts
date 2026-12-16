@@ -1,14 +1,17 @@
-import { Readable } from "node:stream";
-import type { Entry } from "@withmarfa/connector";
+import type { Entry, Item } from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   cappedRefusals,
+  connectedTo,
+  cut,
+  fieldsOf,
   planned,
   refuse,
   stillRefused,
   stored,
   whyNot,
   whyStatus,
+  type Current,
   type Refusals,
   type Scope,
   type Wanted,
@@ -56,6 +59,7 @@ export type GetAudio = (
     signal: AbortSignal;
     counted: (bytes: number) => void;
     failed: (error: unknown) => void;
+    minBytes?: number;
     quietMs?: number;
   },
 ) => Promise<Audio>;
@@ -85,6 +89,17 @@ const mediaType = (value: string | undefined): string | undefined => {
 
 class Unrecognized extends Error {}
 
+class Short extends Error {
+  constructor() {
+    super("the file is far shorter than its episode");
+  }
+}
+
+// Played at 8 kbit/s, below any bitrate a podcast host serves, so a body under
+// this is a preview, an advert or an error page, never the episode.
+const minBytesOf = (seconds: number | undefined): number =>
+  (seconds ?? 0) * 1000;
+
 export const gettingAudio: GetAudio = async (address, options) => {
   const answer = await streamFrom(
     address,
@@ -102,29 +117,32 @@ export const gettingAudio: GetAudio = async (address, options) => {
   if (body === undefined) {
     throw new WhyStatus(whyStatus(answer.status));
   }
+  const minBytes = options.minBytes ?? 0;
+  if (Number(answer.headers["content-length"] ?? minBytes) < minBytes) {
+    body.destroy();
+    throw new Short();
+  }
   const iterator = body[Symbol.asyncIterator]();
-  let quiet: NodeJS.Timeout | undefined;
-  const watch = (): void => {
-    clearTimeout(quiet);
-    quiet = setTimeout(
+  let total = 0;
+  // Timed only while waiting on the host: a reader that stops taking bytes
+  // holds the host back too, and is no sign the host went quiet.
+  const next = async (): Promise<IteratorResult<Buffer>> => {
+    const quiet = setTimeout(
       () => body.destroy(new Quiet()),
       options.quietMs ?? audioQuietMs,
     );
-  };
-  watch();
-  const next = async (): Promise<IteratorResult<Buffer>> => {
     try {
       const got = (await iterator.next()) as IteratorResult<Buffer>;
-      if (got.done === true) clearTimeout(quiet);
-      else {
-        watch();
+      if (got.done !== true) {
+        total += got.value.length;
         options.counted(got.value.length);
-      }
+      } else if (total < minBytes) throw new Short();
       return got;
     } catch (error) {
-      clearTimeout(quiet);
       options.failed(error);
       throw error;
+    } finally {
+      clearTimeout(quiet);
     }
   };
   const first = await next();
@@ -137,24 +155,25 @@ export const gettingAudio: GetAudio = async (address, options) => {
         (first.done === true ? undefined : sniffed(first.value))));
   if (mime === undefined) {
     body.destroy();
-    clearTimeout(quiet);
     throw new Unrecognized();
   }
+  let held: IteratorResult<Buffer> | undefined = first;
   return {
     mime,
-    stream: Readable.toWeb(
-      Readable.from(
-        (async function* () {
-          if (first.done === true) return;
-          yield first.value;
-          for (;;) {
-            const got = await next();
-            if (got.done === true) return;
-            yield got.value;
-          }
-        })(),
-      ),
-    ) as ReadableStream<Uint8Array>,
+    stream: new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const got = held ?? (await next());
+          held = undefined;
+          if (got.done === true) controller.close();
+          else controller.enqueue(got.value);
+        },
+        cancel() {
+          body.destroy();
+        },
+      },
+      { highWaterMark: 0 },
+    ),
   };
 };
 
@@ -171,6 +190,15 @@ const whyAudio = (error: unknown): Why =>
       ? "later"
       : whyNot(error);
 
+const audioCurrent: Current = (item, address) => {
+  const was = item.properties["source_url"];
+  return (
+    typeof was === "string" &&
+    enclosureKey(was) === enclosureKey(address) &&
+    typeof item.properties["blob_ref"] === "string"
+  );
+};
+
 // A file that has begun is never cut by the run's budget: only by going quiet,
 // passing the cap or the run's own stop.
 export function audioPass(
@@ -185,12 +213,15 @@ export function audioPass(
     get?: GetAudio;
     quietMs?: number;
   },
-): Pass & { readonly done: Tally; refusals(): Refusals } {
+): Pass & {
+  readonly done: Tally & { large: number };
+  refusals(): Refusals;
+} {
   const now = options.now ?? Date.now;
   const get = options.get ?? gettingAudio;
   const started = now();
   const kept: Refusals = { ...options.refusals };
-  const done: Tally = { made: 0, refused: 0, left: 0 };
+  const done = { made: 0, refused: 0, left: 0, large: 0 };
   const capBytes = options.capMb * 1024 * 1024;
   let bytes = 0;
   let begun = 0;
@@ -198,12 +229,46 @@ export function audioPass(
     begun >= maxAudioFilesPerRun ||
     bytes >= maxAudioBytesPerRun ||
     now() - started >= maxAudioMs;
+  const refusing = (key: string, address: string, why: Why): void => {
+    refuse(kept, kept, key, hashed(address), why, now(), options.capMb);
+    done.refused += 1;
+    if (why === "large") done.large += 1;
+  };
+
+  // An episode whose key changed while the kind was off keeps its file
+  // attached under the old key: move it rather than fetch it again.
+  const carried = async (
+    todo: readonly (Wanted & { item?: Item })[],
+  ): Promise<Set<string>> => {
+    const fresh = todo.filter(({ item }) => item === undefined);
+    if (fresh.length === 0) return new Set();
+    const found = await connectedTo(
+      context,
+      audioType.id,
+      "attached-to",
+      episodeType.id,
+      fresh.map(({ episode }) => episode),
+    );
+    const entries: Entry[] = fresh.flatMap(({ episode, address }) => {
+      const held = found.get(episode)?.[0];
+      if (held?.source_id === undefined) return [];
+      return [
+        {
+          ...audioEntry(episode, held, address),
+          movedFrom: held.source_id,
+        },
+      ];
+    });
+    if (entries.length > 0) await context.upsert(audioType.id, entries);
+    return new Set(entries.map(({ source_id }) => source_id));
+  };
+
   return {
     done,
     get spent() {
       return spent();
     },
-    refusals: () => cappedRefusals(kept, now()),
+    refusals: () => cappedRefusals(kept),
     async visit(_show, episodes) {
       const wanted: Wanted[] = [];
       for (const [episode, row] of episodes)
@@ -216,90 +281,111 @@ export function audioPass(
           });
       const { todo, gone } = await planned(context, audioType.id, wanted, {
         removed: options.removed,
-        current: (item, address) => {
-          const was = item.properties["source_url"];
-          return (
-            typeof was === "string" &&
-            enclosureKey(was) === enclosureKey(address) &&
-            typeof item.properties["blob_ref"] === "string"
-          );
-        },
+        current: audioCurrent,
       });
       for (const id of gone) options.removed.add(hashed(id));
-      for (const { id, episode, address, row } of todo) {
-        const key = hashed(id);
-        if (
-          stillRefused(kept, key, hashed(address), now(), options.capMb) !==
-          undefined
-        ) {
-          done.refused += 1;
-          continue;
-        }
+      const waiting = todo.filter(({ id, address }) => {
+        const refused = stillRefused(
+          kept,
+          hashed(id),
+          hashed(address),
+          now(),
+          options.capMb,
+        );
+        if (refused === undefined) return true;
+        done.refused += 1;
+        if (refused.m !== undefined) done.large += 1;
+        return false;
+      });
+      const moved = await carried(waiting);
+      for (const { id, episode, address, row } of waiting) {
+        if (moved.has(id)) continue;
         if (spent()) {
           done.left += 1;
           continue;
         }
+        const key = hashed(id);
         begun += 1;
         context.signal.throwIfAborted();
         let failure: Why | undefined;
-        const entry: Entry = {
-          source_id: id,
-          properties: {
-            title: (row.title ?? "Episode audio").slice(0, 200),
-            source_url: address,
-            ...(row.language !== undefined && { language: row.language }),
-          },
-          connections: {
-            "attached-to": [{ type: episodeType.id, id: episode }],
-          },
-          file: {
-            key: `audio1:${enclosureKey(address)}`,
-            load: async (signal) => {
-              try {
-                const got = await get(address, {
-                  privateHosts: privateHostsFor(
-                    options.privateHosts,
-                    row.origin,
-                    address,
-                  ),
-                  capBytes,
-                  ...(options.quietMs !== undefined && {
-                    quietMs: options.quietMs,
-                  }),
-                  enclosureType: row.mime,
-                  signal,
-                  counted: (count) => {
-                    bytes += count;
-                  },
-                  failed: (error) => {
-                    failure = whyAudio(error);
-                  },
-                });
-                return { bytes: got.stream, mime_type: got.mime };
-              } catch (error) {
-                failure = whyAudio(error);
-                throw error;
-              }
+        let got: Audio;
+        try {
+          got = await get(address, {
+            privateHosts: privateHostsFor(
+              options.privateHosts,
+              row.origin,
+              address,
+            ),
+            capBytes,
+            minBytes: minBytesOf(row.duration),
+            ...(options.quietMs !== undefined && {
+              quietMs: options.quietMs,
+            }),
+            enclosureType: row.mime,
+            signal: context.signal,
+            counted: (count) => {
+              bytes += count;
             },
-          },
-        };
-        await context.upsert(audioType.id, [entry]);
-        if (await stored(context, audioType.id, id)) {
+            failed: (error) => {
+              failure = whyAudio(error);
+            },
+          });
+        } catch (error) {
+          if (context.signal.aborted) throw error;
+          refusing(key, address, whyAudio(error));
+          continue;
+        }
+        const load = { taken: false };
+        try {
+          await context.upsert(audioType.id, [
+            {
+              source_id: id,
+              properties: {
+                title: cut(row.title ?? "Episode audio", 200),
+                source_url: address,
+                ...(row.language !== undefined && { language: row.language }),
+              },
+              connections: {
+                "attached-to": [{ type: episodeType.id, id: episode }],
+              },
+              file: {
+                key: `audio1:${enclosureKey(address)}`,
+                load: () => {
+                  load.taken = true;
+                  return Promise.resolve({
+                    bytes: got.stream,
+                    mime_type: got.mime,
+                  });
+                },
+              },
+            },
+          ]);
+        } finally {
+          if (!load.taken) await got.stream.cancel();
+        }
+        if (
+          await stored(context, audioType.id, { id, address }, audioCurrent)
+        ) {
           Reflect.deleteProperty(kept, key);
           done.made += 1;
-        } else {
-          refuse(
-            kept,
-            kept,
-            key,
-            hashed(address),
-            failure ?? "soon",
-            now(),
-            options.capMb,
-          );
-          done.refused += 1;
-        }
+        } else refusing(key, address, failure ?? "soon");
       }
     },
+  };
+}
+
+// The file a row holds, under the episode's key and the address it names now.
+export function audioEntry(
+  episode: string,
+  held: Item,
+  address: string | undefined,
+): Entry {
+  return {
+    source_id: `${episode}${audioSuffix}`,
+    properties: {
+      ...fieldsOf(held, audioFields),
+      ...(address !== undefined && { source_url: address }),
+    },
+    connections: { "attached-to": [{ type: episodeType.id, id: episode }] },
   };
 }

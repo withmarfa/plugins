@@ -8,6 +8,7 @@ export interface Episode {
   date?: string;
   audio?: string;
   notes?: string;
+  duration?: string;
   transcripts?: readonly { url: string; type: string }[];
 }
 
@@ -28,7 +29,7 @@ export function feedOf(show: Show, episodes: readonly Episode[]): string {
   const items = episodes
     .map(
       (episode) =>
-        `<item>${episode.guid === undefined ? "" : `<guid isPermaLink="false">${escape(episode.guid)}</guid>`}<title>${escape(episode.title)}</title>${episode.date === undefined ? "" : `<pubDate>${new Date(episode.date).toUTCString()}</pubDate>`}<description>${escape(episode.notes ?? `<p>Notes for ${episode.title}</p>`)}</description><enclosure url="${escape(episode.audio ?? `https://cdn.example/${encodeURIComponent(episode.title)}.mp3`)}" type="audio/mpeg" length="1000"/><itunes:duration>30:00</itunes:duration>${(episode.transcripts ?? []).map((one) => `<podcast:transcript url="${escape(one.url)}" type="${escape(one.type)}"/>`).join("")}</item>`,
+        `<item>${episode.guid === undefined ? "" : `<guid isPermaLink="false">${escape(episode.guid)}</guid>`}<title>${escape(episode.title)}</title>${episode.date === undefined ? "" : `<pubDate>${new Date(episode.date).toUTCString()}</pubDate>`}<description>${escape(episode.notes ?? `<p>Notes for ${episode.title}</p>`)}</description><enclosure url="${escape(episode.audio ?? `https://cdn.example/${encodeURIComponent(episode.title)}.mp3`)}" type="audio/mpeg" length="1000"/><itunes:duration>${episode.duration ?? "30:00"}</itunes:duration>${(episode.transcripts ?? []).map((one) => `<podcast:transcript url="${escape(one.url)}" type="${escape(one.type)}"/>`).join("")}</item>`,
     )
     .join("");
   return `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>${escape(show.title ?? "A Show")}</title><link>https://show.example/</link><description>About the show</description>${show.guid === undefined ? "" : `<podcast:guid>${show.guid}</podcast:guid>`}${show.newFeedUrl === undefined ? "" : `<itunes:new-feed-url>${escape(show.newFeedUrl)}</itunes:new-feed-url>`}${show.image === undefined ? "" : `<itunes:image href="${escape(show.image)}"/>`}${show.author === undefined ? "" : `<itunes:author>${escape(show.author)}</itunes:author>`}${show.built === undefined ? "" : `<lastBuildDate>${escape(show.built)}</lastBuildDate>`}${items}</channel></rss>`;

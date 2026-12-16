@@ -34,7 +34,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
     await feeds.stop();
   });
 
-  async function once(more: Record<string, unknown> = {}): Promise<void> {
+  async function once(more: Record<string, unknown> = {}): Promise<string> {
     const { stderr } = await run("node", [built, "--once"], {
       env: marfa.processEnv({
         PATH: process.env["PATH"],
@@ -48,6 +48,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
     });
     expect(stderr).not.toMatch(/failed/);
     if (process.env["SHOW_RUN"] !== undefined) console.log(stderr);
+    return stderr;
   }
 
   const rowsOf = (type: string) =>
@@ -65,6 +66,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
     episodesOf(count, prefix).map((episode, at) => ({
       ...episode,
       audio: `${feeds.base}/audio-${String(at)}.mp3`,
+      duration: "0:03",
       transcripts: [
         { url: `${feeds.base}/t-${String(at)}.vtt`, type: "text/vtt" },
         { url: `${feeds.base}/t-${String(at)}.html`, type: "text/html" },
@@ -83,6 +85,22 @@ describe("the connector's transcripts and audio, run as a process", () => {
     marfa.edges
       .filter((edge) => edge.from_id === id && edge.edge_type === type)
       .map((edge) => edge.to_id);
+  const vendor = () =>
+    (marfa.connectorState?.["state"] ?? {}) as Record<string, unknown>;
+  const raised = (): Record<string, string> =>
+    Object.assign({}, ...marfa.problems.values()) as Record<string, string>;
+  const toLibrary = (): void => {
+    for (const episode of rowsOf("podcast.episode")) episode.tier = "library";
+  };
+  const audioKind = (enabled: boolean): void => {
+    marfa.mapping.kinds["audio"] = { enabled };
+    marfa.saveMapping();
+  };
+  // With nothing new in the feed, the sweep runs once an hour; this makes it due.
+  const due = (): void => {
+    const extras = vendor()["extras"] as { at?: number } | undefined;
+    if (extras !== undefined) extras.at = 0;
+  };
 
   it("keeps a transcript of each episode, derived from it, and fetches it again only when the feed names another address", async () => {
     serve(withFiles(2));
@@ -327,6 +345,267 @@ describe("the connector's transcripts and audio, run as a process", () => {
     ]);
     await once({ podcasts_audio_max_mb: 2 });
     expect(audio()).toHaveLength(1);
+  });
+
+  it("keeps a file it could not fetch waiting across runs, longer each time", async () => {
+    serve(withFiles(1));
+    feeds.served["/audio-0.mp3"] = { status: 503 };
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once();
+    due();
+    await once();
+    expect(asked("/audio-0.mp3")).toBe(1);
+    const waits: number[] = [];
+    for (let round = 0; round < 3; round += 1) {
+      const refusals = vendor()["audio_refusals"] as Record<
+        string,
+        { u: number; n: number }
+      >;
+      const [held] = Object.values(refusals);
+      expect(held?.n).toBe(round + 1);
+      waits.push((held?.u ?? 0) - Date.now());
+      if (held !== undefined) held.u = 0;
+      due();
+      await once();
+    }
+    expect(asked("/audio-0.mp3")).toBe(4);
+    expect(waits[1]).toBeGreaterThan(waits[0] ?? 0);
+    expect(waits[2]).toBeGreaterThan(waits[1] ?? 0);
+  });
+
+  it("saves another show's audio while every file of the show swept before it fails", async () => {
+    const first = "00000000-0000-5000-8000-000000000000";
+    const second = "ffffffff-ffff-5fff-8fff-ffffffffffff";
+    const episodes = (prefix: string): Episode[] =>
+      episodesOf(3, prefix).map((episode, at) => ({
+        ...episode,
+        audio: `${feeds.base}/${prefix}-${String(at)}.mp3`,
+        duration: "0:03",
+      }));
+    feeds.served["/a.xml"] = { body: feedOf({ guid: first }, episodes("a")) };
+    feeds.served["/b.xml"] = {
+      body: feedOf({ guid: second }, episodes("b").slice(0, 1)),
+    };
+    for (let at = 0; at < 3; at += 1)
+      feeds.served[`/a-${String(at)}.mp3`] = { status: 503 };
+    feeds.served["/b-0.mp3"] = { bytes: mp3, type: "audio/mpeg" };
+    const both = {
+      podcasts_feeds: `${feeds.base}/a.xml\n${feeds.base}/b.xml`,
+    };
+    await once(both);
+    toLibrary();
+    audioKind(true);
+    await once(both);
+    expect(asked("/b-0.mp3")).toBe(0);
+    due();
+    await once(both);
+    expect(audio()).toHaveLength(1);
+    expect(asked("/b-0.mp3")).toBe(1);
+    expect([0, 1, 2].map((at) => asked(`/a-${String(at)}.mp3`))).toEqual([
+      1, 1, 1,
+    ]);
+  });
+
+  it("does not call a file saved when the new address its feed names cannot be fetched", async () => {
+    await savedAudio(1);
+    const [row] = audio();
+    const moved = withFiles(1).map((episode) => ({
+      ...episode,
+      audio: `${feeds.base}/gone-0.mp3`,
+    }));
+    serve(moved);
+    const said = await once();
+    expect(said).toContain("audio: 0 saved, 1 refused");
+    expect(row?.properties["source_url"]).toBe(`${feeds.base}/audio-0.mp3`);
+    for (let run = 0; run < 2; run += 1) {
+      due();
+      expect(await once()).toContain("audio: 0 saved, 1 refused");
+    }
+    expect(asked("/gone-0.mp3")).toBe(1);
+  });
+
+  it("carries audio, binned audio included, across a key change made while the audio kind is off, and fetches none of it again", async () => {
+    await savedAudio(3);
+    const [, binned] = audio();
+    marfa.trash(binned?.id ?? "");
+    audioKind(false);
+    serve(
+      withFiles(3).map((episode) => ({
+        ...episode,
+        guid: `moved-${episode.guid ?? ""}`,
+      })),
+    );
+    await once();
+    audioKind(true);
+    await once();
+    due();
+    await once();
+    expect(audio()).toHaveLength(3);
+    expect(
+      audio()
+        .map((row) => `${row.state} ${String(row.source_id?.split(":")[1])}`)
+        .sort(),
+    ).toEqual([
+      "active moved-ep-1#audio",
+      "active moved-ep-3#audio",
+      "trashed ep-2#audio",
+    ]);
+    expect([0, 1, 2].map((at) => asked(`/audio-${String(at)}.mp3`))).toEqual([
+      1, 1, 1,
+    ]);
+  });
+
+  it("treats a carried file as current when the episode's key and its enclosure's address both change", async () => {
+    await savedAudio(2);
+    const ids = audio()
+      .map((row) => row.id)
+      .sort();
+    for (let at = 0; at < 2; at += 1)
+      feeds.served[`/moved/audio-${String(at)}.mp3`] = {
+        bytes: mp3,
+        type: "audio/mpeg",
+      };
+    serve(
+      withFiles(2).map((episode, at) => ({
+        ...episode,
+        guid: `moved-${episode.guid ?? ""}`,
+        audio: `${feeds.base}/moved/audio-${String(at)}.mp3`,
+      })),
+    );
+    await once();
+    due();
+    await once();
+    expect(
+      audio()
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual(ids);
+    expect(asked("/moved/audio-0.mp3") + asked("/moved/audio-1.mp3")).toBe(0);
+    expect(
+      audio()
+        .map((row) => row.properties["source_url"])
+        .sort(),
+    ).toEqual([
+      `${feeds.base}/moved/audio-0.mp3`,
+      `${feeds.base}/moved/audio-1.mp3`,
+    ]);
+  });
+
+  it("says how many episodes' audio is over the size the owner allows, and nothing else about it", async () => {
+    serve(withFiles(2));
+    serveFiles(2);
+    const big = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(1_200_000)]);
+    for (let at = 0; at < 2; at += 1)
+      feeds.served[`/audio-${String(at)}.mp3`] = {
+        bytes: big,
+        type: "audio/mpeg",
+        headers: { "Content-Length": String(big.length) },
+      };
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once({ podcasts_audio_max_mb: 1 });
+    const conditions = raised();
+    expect(conditions["audio:too-large"]).toBe(
+      "2 episodes' audio is larger than podcasts_audio_max_mb (1 MB), so it is not saved; raise the setting to save it",
+    );
+    expect(
+      Object.keys(conditions).filter((key) => key.startsWith("file-unloaded")),
+    ).toEqual([]);
+    await once({ podcasts_audio_max_mb: 1 });
+    expect(raised()["audio:too-large"]).toBeDefined();
+    await once({ podcasts_audio_max_mb: 2 });
+    expect(audio()).toHaveLength(2);
+    expect(raised()["audio:too-large"]).toBeUndefined();
+  });
+
+  it("keeps no file far shorter than its episode, and asks again later", async () => {
+    serve(withFiles(1).map((episode) => ({ ...episode, duration: "1:00:00" })));
+    // Thirty seconds at 128 kbit/s, sent with no length declared.
+    feeds.served["/audio-0.mp3"] = {
+      bytes: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(479_997, 1)]),
+      type: "audio/mpeg",
+    };
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once();
+    expect(audio()).toHaveLength(0);
+    due();
+    await once();
+    expect(asked("/audio-0.mp3")).toBe(1);
+    const [held] = Object.values(
+      vendor()["audio_refusals"] as Record<string, { u: number }>,
+    );
+    expect((held?.u ?? 0) - Date.now()).toBeLessThanOrEqual(30 * 60_000);
+  });
+
+  it("derives a transcript from its recording when both are saved in one run", async () => {
+    serve(withFiles(1).map((episode) => ({ ...episode, transcripts: [] })));
+    serveFiles(1);
+    await once();
+    toLibrary();
+    audioKind(true);
+    serve(withFiles(1));
+    await once();
+    const [recording] = audio();
+    const [transcript] = transcripts();
+    expect(recording).toBeDefined();
+    expect(edgesOf(transcript?.id ?? "", "derived-from")).toContain(
+      recording?.id,
+    );
+  });
+
+  it("saves a transcript the feed labels text/plain only when its text is timed", async () => {
+    const plain = (at: number) => ({
+      url: `${feeds.base}/p-${String(at)}.txt`,
+      type: "text/plain",
+    });
+    serve(
+      withFiles(3).map((episode, at) => ({
+        ...episode,
+        transcripts:
+          at === 2
+            ? [plain(at), { url: `${feeds.base}/t-2.vtt`, type: "text/vtt" }]
+            : [plain(at)],
+      })),
+    );
+    serveFiles(3);
+    const fixture = (name: string): Buffer =>
+      readFileSync(resolve(import.meta.dirname, "fixtures/transcripts", name));
+    feeds.served["/p-0.txt"] = {
+      bytes: fixture("omny.srt"),
+      type: "text/plain",
+    };
+    feeds.served["/p-1.txt"] = {
+      bytes: fixture("omny.txt"),
+      type: "text/plain",
+    };
+    await once();
+    expect(
+      transcripts()
+        .map((row) => row.properties["source_url"])
+        .sort(),
+    ).toEqual([`${feeds.base}/p-0.txt`, `${feeds.base}/t-2.vtt`]);
+    expect(asked("/p-1.txt")).toBe(1);
+    expect(asked("/p-2.txt")).toBe(0);
+  });
+
+  it("says how many episodes in the library wait for their audio", async () => {
+    serve(withFiles(5));
+    serveFiles(5);
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once();
+    expect(raised()["audio:waiting"]).toBe(
+      "2 episodes in the library wait for their audio; up to 3 are saved a run",
+    );
+    await once();
+    expect(audio()).toHaveLength(5);
+    expect(raised()["audio:waiting"]).toBeUndefined();
   });
 
   it("refuses a setting below 1 or above 4,096 megabytes", async () => {

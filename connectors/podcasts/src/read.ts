@@ -119,10 +119,12 @@ function mimeTypeOf(
   return extension === undefined ? undefined : extensions[extension];
 }
 
+// Hosts label SRT as text/plain too; the transcripts pass keeps only timed text.
 const transcriptTypes: readonly (readonly string[])[] = [
   ["text/vtt"],
   ["application/x-subrip", "application/srt", "text/srt"],
   ["application/json"],
+  ["text/plain"],
 ];
 
 function transcriptOf(

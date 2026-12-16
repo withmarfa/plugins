@@ -255,6 +255,48 @@ describe("saving audio", () => {
     expect(done.made).toBe(1);
     expect(scope.of(type)).toHaveLength(1);
   });
+  it("carries an audio file attached to the episode under another key, and fetches nothing", async () => {
+    const scope = new FakeScope();
+    await scope.scope.upsert(type, [
+      {
+        source_id: "old:1#audio",
+        properties: {
+          title: "A",
+          source_url: "https://a.example/old.mp3",
+          blob_ref: "sha256:aa",
+          mime_type: "audio/mpeg",
+        },
+        connections: {
+          "attached-to": [{ type: "podcast.episode", id: "s:1" }],
+        },
+      },
+    ]);
+    const files = serving({ "https://a.example/1.mp3": mp3 });
+    await pass(
+      scope,
+      new Map([library("s:1", "https://a.example/1.mp3")]),
+      files.get,
+    );
+    expect(files.asked).toEqual([]);
+    expect(scope.of(type).map((row) => row.source_id)).toEqual(["s:1#audio"]);
+    expect(scope.rows.get(`${type} s:1#audio`)?.properties["source_url"]).toBe(
+      "https://a.example/1.mp3",
+    );
+  });
+
+  it("titles a file within 200 characters without splitting one", async () => {
+    const scope = new FakeScope();
+    const title = `a${"\u{1F600}".repeat(250)}`;
+    await pass(
+      scope,
+      new Map([library("s:1", "https://a.example/1.mp3", { title })]),
+      serving({ "https://a.example/1.mp3": mp3 }).get,
+    );
+    const saved = String(
+      scope.rows.get(`${type} s:1#audio`)?.properties["title"],
+    );
+    expect(saved).toBe(`a${"\u{1F600}".repeat(199)}`);
+  });
 });
 
 describe("fetching audio over HTTP", () => {
@@ -419,6 +461,79 @@ describe("fetching audio over HTTP", () => {
       );
       await expect(read(got.stream)).rejects.toThrow();
       expect((failure as Error).message).toContain("quiet");
+    } finally {
+      await server.stop();
+    }
+  });
+  it("refuses a file far shorter than its episode, by its declared length or its bytes", async () => {
+    const short = Buffer.concat([Buffer.from("ID3"), Buffer.alloc(997, 1)]);
+    const server = await stub({
+      "/declared": (_req, res) =>
+        res
+          .writeHead(200, {
+            "Content-Type": "audio/mpeg",
+            "Content-Length": String(short.length),
+          })
+          .end(short),
+      "/streamed": (_req, res) => {
+        res.writeHead(200, { "Content-Type": "audio/mpeg" });
+        res.write(short.subarray(0, 500));
+        setTimeout(() => res.end(short.subarray(500)), 20);
+      },
+    });
+    try {
+      await expect(
+        gettingAudio(
+          `${server.base}/declared`,
+          options(server.hosts, { minBytes: 5_000 }),
+        ),
+      ).rejects.toThrow();
+      let failure: unknown;
+      const streamed = await gettingAudio(
+        `${server.base}/streamed`,
+        options(server.hosts, {
+          minBytes: 5_000,
+          failed: (error: unknown) => {
+            failure = error;
+          },
+        }),
+      );
+      await expect(read(streamed.stream)).rejects.toThrow();
+      expect(failure).toBeDefined();
+      const enough = await gettingAudio(
+        `${server.base}/streamed`,
+        options(server.hosts, { minBytes: 1_000 }),
+      );
+      expect(await read(enough.stream)).toBe(1_000);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it("waits on a reader that stops taking bytes while the host keeps sending", async () => {
+    const chunk = Buffer.alloc(64 * 1024, 1);
+    const server = await stub({
+      "/steady": (_req, res) => {
+        res.writeHead(200, { "Content-Type": "audio/mpeg" });
+        for (let at = 0; at < 40; at += 1) res.write(chunk);
+        res.end();
+      },
+    });
+    try {
+      const got = await gettingAudio(
+        `${server.base}/steady`,
+        options(server.hosts, { quietMs: 100, capBytes: 10 * 1024 * 1024 }),
+      );
+      const reader = got.stream.getReader();
+      let total = (await reader.read()).value?.length ?? 0;
+      // An upload to Marfa that stalls stops taking bytes for longer than the host may go quiet.
+      await new Promise((done) => setTimeout(done, 400));
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+      }
+      expect(total).toBe(40 * chunk.length);
     } finally {
       await server.stop();
     }

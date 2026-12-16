@@ -3,14 +3,18 @@ import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type { Entry, Item } from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
+  byKey,
   cappedRefusals,
   connectedTo,
+  cut,
+  fieldsOf,
   planned,
   refuse,
   stillRefused,
   stored,
   whyNot,
   whyStatus,
+  type Current,
   type Refusals,
   type Scope,
   type Wanted,
@@ -38,6 +42,10 @@ export const transcriptFields = [
   "blob_ref",
   "mime_type",
 ];
+
+const transcriptCurrent: Current = (item, address) =>
+  item.properties["source_url"] === address &&
+  typeof item.properties["blob_ref"] === "string";
 
 export type GetTranscript = (
   address: string,
@@ -120,23 +128,26 @@ export function transcriptsPass(
   const spent = (): boolean =>
     fetched >= maxTranscriptsPerRun || now() - started >= maxTranscriptsMs;
 
+  // By key, so audio saved earlier in this run counts: the connections a run
+  // names are written only when it ends.
   const audioOf = async (
     episodes: readonly string[],
   ): Promise<Map<string, string>> => {
-    if (!options.audio || episodes.length === 0) return new Map();
-    const found = await connectedTo(
+    const found = new Map<string, string>();
+    if (!options.audio) return found;
+    const { items } = await byKey(
       context,
       audioType.id,
-      "attached-to",
-      episodeType.id,
-      episodes,
+      episodes.map((episode) => `${episode}${audioSuffix}`),
     );
-    return new Map(
-      [...found].flatMap(([episode, rows]) => {
-        const audio = rows[0]?.source_id;
-        return audio === undefined ? [] : [[episode, audio] as const];
-      }),
-    );
+    for (const item of items)
+      if (
+        item.state === "active" &&
+        typeof item.properties["blob_ref"] === "string" &&
+        item.source_id !== undefined
+      )
+        found.set(item.source_id.slice(0, -audioSuffix.length), item.source_id);
+    return found;
   };
   const targets = (episode: string, audio: string | undefined) => [
     { type: episodeType.id, id: episode },
@@ -165,11 +176,7 @@ export function transcriptsPass(
       return [
         {
           source_id: wanted.id,
-          properties: Object.fromEntries(
-            transcriptFields
-              .filter((field) => item.properties[field] !== undefined)
-              .map((field) => [field, item.properties[field]]),
-          ),
+          properties: fieldsOf(item, transcriptFields),
           connections: { "derived-from": targets(wanted.episode, audioId) },
         },
       ];
@@ -183,7 +190,7 @@ export function transcriptsPass(
     get spent() {
       return spent();
     },
-    refusals: () => cappedRefusals(kept, now()),
+    refusals: () => cappedRefusals(kept),
     async visit(_show, episodes) {
       const wanted: Wanted[] = [];
       for (const [episode, row] of episodes) {
@@ -199,12 +206,7 @@ export function transcriptsPass(
         context,
         transcriptType.id,
         wanted,
-        {
-          removed: options.removed,
-          current: (item, address) =>
-            item.properties["source_url"] === address &&
-            typeof item.properties["blob_ref"] === "string",
-        },
+        { removed: options.removed, current: transcriptCurrent },
       );
       for (const id of gone) options.removed.add(hashed(id));
       const audio = await audioOf(wanted.map(({ episode }) => episode));
@@ -244,7 +246,7 @@ export function transcriptsPass(
         const entry: Entry = {
           source_id: id,
           properties: {
-            title: `${(row.title ?? "Transcript").slice(0, 196)}.vtt`,
+            title: `${cut(row.title ?? "Transcript", 196)}.vtt`,
             source_url: address,
             ...(row.language !== undefined && { language: row.language }),
           },
@@ -255,7 +257,14 @@ export function transcriptsPass(
           },
         };
         await context.upsert(transcriptType.id, [entry]);
-        if (await stored(context, transcriptType.id, id)) {
+        if (
+          await stored(
+            context,
+            transcriptType.id,
+            { id, address },
+            transcriptCurrent,
+          )
+        ) {
           Reflect.deleteProperty(kept, key);
           done.made += 1;
         } else refusing("soon");

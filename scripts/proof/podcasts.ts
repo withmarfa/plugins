@@ -316,6 +316,7 @@ export async function provePodcasts(
               Date.parse("2026-12-01T09:00:00Z") + at * 86_400_000,
             ).toISOString(),
             audio: `${feeds.base}/f-${String(at + 1)}.mp3`,
+            duration: "0:03",
             transcripts:
               at === 0
                 ? [

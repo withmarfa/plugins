@@ -327,6 +327,7 @@ describe("sweeping the shows", () => {
     return {
       seen,
       spent: false,
+      done: { made: 0, refused: 0, left: 0 },
       visit: (_show, episodes) => {
         seen.push(...episodes.keys());
         return Promise.resolve();
@@ -407,12 +408,42 @@ describe("sweeping the shows", () => {
     expect(asked).toContain("show:quiet-2");
   });
 
+  it("starts the next run at the first show a pass had work left in", async () => {
+    const { context } = holding(1);
+    const done = { made: 0, refused: 0, left: 0 };
+    const leaving: Pass = {
+      done,
+      spent: false,
+      visit: (show) => {
+        if (show.id === "show:c") done.left += 1;
+        return Promise.resolve();
+      },
+    };
+    const swept = await sweep(context, shows, [leaving], {
+      first: new Set(),
+      cursor: undefined,
+    });
+    expect(swept).toEqual({ whole: true, cursor: "show:b" });
+    const next = holding(1);
+    await sweep(next.context, shows, [counting()], {
+      first: new Set(),
+      cursor: swept.cursor,
+    });
+    expect(next.asked).toEqual(["show:c", "show:d", "show:a", "show:b"]);
+  });
+
   it("stops once every pass is spent", async () => {
     const { context, asked } = holding(1);
     const done = await sweep(
       context,
       shows,
-      [{ spent: true, visit: () => Promise.resolve() }],
+      [
+        {
+          spent: true,
+          done: { made: 0, refused: 0, left: 0 },
+          visit: () => Promise.resolve(),
+        },
+      ],
       { first: new Set(), cursor: "show:b" },
     );
     expect(asked).toEqual([]);
