@@ -78,7 +78,7 @@ import {
 
 type Context = RunContext<typeof settings>;
 
-// Raised when what an episode is written from changes, so a feed whose bytes stayed the same is read again.
+// Raise it when a parsed episode would be written differently, including by a change to the Markdown conversion in the kit or `@withmarfa/feeds`: an episode is written again only when its hash, which holds this, changes.
 const renderVersion = 1;
 
 const day = 86_400_000;
