@@ -752,14 +752,21 @@ describe("the connector, run as a process", () => {
     expect(episodeRows()).toHaveLength(5);
   });
 
-  it("archives a show removed from the settings while the entry that replaced it answers 404", async () => {
-    serve("/show.xml", episodesOf(3));
-    serve("/other.xml", otherShow(1), { title: "Another" });
-    await once(`${feeds.base}/show.xml\n${feeds.base}/other.xml`);
-    await once(`${feeds.base}/typo.xml\n${feeds.base}/other.xml`);
-    expect(showRows().map((row) => row.state)).toEqual(["archived", "active"]);
-    expect(summary()).not.toMatch(/is not archived/);
-  });
+  it.each([404, 410])(
+    "archives a show removed from the settings while the entry that replaced it answers %i",
+    async (status) => {
+      serve("/show.xml", episodesOf(3));
+      serve("/other.xml", otherShow(1), { title: "Another" });
+      await once(`${feeds.base}/show.xml\n${feeds.base}/other.xml`);
+      feeds.served["/typo.xml"] = { status };
+      await once(`${feeds.base}/typo.xml\n${feeds.base}/other.xml`);
+      expect(showRows().map((row) => row.state)).toEqual([
+        "archived",
+        "active",
+      ]);
+      expect(summary()).not.toMatch(/is not archived/);
+    },
+  );
 
   it("counts a feed waiting out a 410 as neither tried nor failed", async () => {
     feeds.served["/show.xml"] = { status: 410 };
