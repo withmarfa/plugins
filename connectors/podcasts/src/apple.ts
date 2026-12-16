@@ -11,7 +11,7 @@ export const maxAppleCalls = 20;
 export const appleIdsPerCall = 50;
 const maxAnswerBytes = 1024 * 1024;
 
-export type Lookup = (
+type Lookup = (
   address: string,
   signal: AbortSignal,
 ) => Promise<{ status: number; bytes?: Uint8Array }>;
@@ -22,7 +22,7 @@ const lookingUp: Lookup = (address, signal) =>
     userAgent: podcastsAgent,
   });
 
-export interface Resolved {
+interface Resolved {
   /** The feed address for each Apple entry, by feed key. */
   resolved: Map<string, string>;
   unresolved: Map<string, "unanswered" | "unknown">;

@@ -62,25 +62,25 @@ import {
 type Context = RunContext<typeof settings>;
 
 // Raised when what an episode is written from changes, so a feed whose bytes stayed the same is read again.
-export const renderVersion = 1;
+const renderVersion = 1;
 
 const day = 86_400_000;
 const goneRetryMs = day;
 const noMoveMs = 7 * day;
 const departedMs = 30 * day;
-export const maxDeparted = 100;
-export const maxValidatorLength = 256;
+const maxDeparted = 100;
+const maxValidatorLength = 256;
 // Episodes compared to tell whether two feeds are one show.
 const newest = 20;
 
-export interface Counted {
+interface Counted {
   dropped?: number;
   unconverted?: number;
   substituted?: number;
   late?: number;
 }
 
-export interface FeedState extends Counted {
+interface FeedState extends Counted {
   show?: string;
   // Hashes of the address last read and the guid it declared, to tell feeds of one show apart.
   final?: string;
@@ -97,7 +97,7 @@ export interface FeedState extends Counted {
   gone?: number;
 }
 
-export interface Departed {
+interface Departed {
   show: string;
   left: number;
   h: string[];

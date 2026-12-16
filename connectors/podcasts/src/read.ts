@@ -60,7 +60,7 @@ export interface Podcast {
   readonly episodes: readonly Episode[];
 }
 
-export interface Chapter {
+interface Chapter {
   start_time: number;
   title?: string;
   url?: string;

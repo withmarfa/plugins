@@ -65,7 +65,7 @@ export function enclosureKey(address: string, keepQuery = false): string {
   return hashed(host.toLowerCase() + kept.slice(host.length));
 }
 
-export interface Keyed {
+interface Keyed {
   readonly guid?: string | undefined;
   readonly enclosure?: string | undefined;
   readonly title?: string | undefined;

@@ -8,7 +8,7 @@ import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
 import { readFeeds } from "./run.js";
 
-export const showFields = [
+const showFields = [
   "title",
   "description",
   "body",
@@ -27,7 +27,7 @@ export const showFields = [
   "thumbnail",
 ];
 
-export const episodeFields = [
+const episodeFields = [
   "title",
   "description",
   "body",

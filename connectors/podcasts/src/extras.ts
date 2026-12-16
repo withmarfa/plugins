@@ -21,10 +21,10 @@ type Context = Pick<RunContext<SettingsDeclaration>, "derive" | "signal">;
 export const maxThumbnailsPerRun = 50;
 export const maxChaptersPerRun = 50;
 // A fetch that has begun may take up to 30 seconds more.
-export const maxExtrasMs = 5 * 60 * 1000;
-export const maxChaptersBytes = 2 * 1024 * 1024;
-export const chaptersMs = 30_000;
-export const maxChapterRefusals = 1024;
+const maxExtrasMs = 5 * 60 * 1000;
+const maxChaptersBytes = 2 * 1024 * 1024;
+const chaptersMs = 30_000;
+const maxChapterRefusals = 1024;
 const soonMs = 30 * 60 * 1000;
 const laterMs = 7 * 24 * 60 * 60 * 1000;
 
@@ -46,12 +46,12 @@ export function privateHostsFor(
 export const showIdOfRow = (sourceId: string): string =>
   sourceId.slice("show:".length);
 
-export interface Rows {
+interface Rows {
   readonly shows: Map<string, Row>;
   readonly episodes: Map<string, Row>;
 }
 
-export interface Thumbnailed {
+interface Thumbnailed {
   made: number;
   refused: number;
   left: number;
@@ -166,7 +166,7 @@ export async function makeThumbnails(
 /** By a hash of the episode's key: until when, and a hash of the address refused. */
 export type ChapterRefusals = Record<string, { h: string; u: number }>;
 
-export type ChaptersAnswer = { json: unknown } | "later" | "soon";
+type ChaptersAnswer = { json: unknown } | "later" | "soon";
 
 export type GetChapters = (
   address: string,
@@ -230,7 +230,7 @@ export function chaptersIn(
   );
 }
 
-export interface Chaptered {
+interface Chaptered {
   made: number;
   refused: number;
   left: number;

@@ -6,7 +6,7 @@ import type {
 } from "@withmarfa/connector";
 import { sameTitle } from "./identity.js";
 
-export interface Dated {
+interface Dated {
   readonly source_id: string;
   readonly title: string | undefined;
   readonly published_at: string | undefined;

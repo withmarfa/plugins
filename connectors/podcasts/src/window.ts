@@ -4,7 +4,7 @@ export const firstRead = 10;
 export const maxBackCataloguePerFeed = 500;
 export const maxBackCataloguePerRun = 2_000;
 
-export interface Selection {
+interface Selection {
   /** Feed positions, newest first. */
   readonly order: readonly number[];
   readonly effective: readonly number[];
