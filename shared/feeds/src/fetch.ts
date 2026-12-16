@@ -188,6 +188,7 @@ async function reach(
   agent: string,
   encodings: string,
   ownerTyped: boolean,
+  redirectLimit: number,
 ): Promise<Reached> {
   const start = new URL(configured);
   const credentials =
@@ -231,7 +232,7 @@ async function reach(
     const location = response.headers.location;
     if (redirects.has(status) && location !== undefined) {
       response.destroy();
-      if (hop >= maxRedirects) throw new TooManyRedirects();
+      if (hop >= redirectLimit) throw new TooManyRedirects();
       const next = new URL(location, url);
       if (next.protocol !== "http:" && next.protocol !== "https:") {
         throw new Error("a redirect to an address that is not http or https");
@@ -271,6 +272,7 @@ export async function getFeed(
     agent,
     compressed,
     true,
+    maxRedirects,
   );
   const status = response.statusCode ?? 0;
   if (status !== 200) {
@@ -293,6 +295,8 @@ export interface StreamOptions {
   userAgent?: string;
   /** Decompress the body, within `maxBytes` on the wire and again decompressed. Off, the request asks for no compression and the bytes come as sent. */
   decode?: boolean;
+  /** Redirects followed before `TooManyRedirects`; the RSS limit by default. */
+  maxRedirects?: number;
 }
 
 export interface Streamed {
@@ -314,6 +318,7 @@ export async function streamFrom(
     firstByteMs,
     userAgent: agent = userAgent,
     decode = false,
+    maxRedirects: redirectLimit = maxRedirects,
   }: StreamOptions,
 ): Promise<Streamed> {
   const late = new AbortController();
@@ -330,6 +335,7 @@ export async function streamFrom(
       agent,
       decode ? compressed : "identity",
       false,
+      redirectLimit,
     );
   } finally {
     clearTimeout(timer);
