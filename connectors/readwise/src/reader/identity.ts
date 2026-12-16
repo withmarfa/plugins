@@ -844,7 +844,7 @@ export class ReaderIdentities {
     const row = candidates.values().next().value;
     // A row made in Marfa has no natural key, and its link alone names it.
     const natural =
-      row?.source_id ||
+      row?.source_id ??
       (row?.properties["canonical_key"] === canonical ? canonical : undefined);
     if (
       row !== undefined &&

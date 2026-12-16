@@ -670,7 +670,7 @@ it("refuses a malformed saved create baseline before making another request", as
   await expect(onChange(made, c.value)).rejects.toThrow();
   expect(writes).toHaveLength(1);
 });
-it("retains an uncertain update without overwriting a later vendor edit", async () => {
+it("settles an uncertain update without overwriting a later vendor edit", async () => {
   const c = context();
   await preflight({ purges: [], trashes: [] }, c.value);
   const original = c.value.outbound.acknowledge.bind(c.value.outbound);
@@ -684,7 +684,10 @@ it("retains an uncertain update without overwriting a later vendor edit", async 
   if (!row) throw new Error("no row");
   row.title = "Changed at vendor";
   Object.assign(c.value.outbound, { acknowledge: original });
-  await expect(onChange(change(), c.value)).rejects.toThrow("baseline");
+  expect((await onChange(change(), c.value))?.properties["title"]).toBe(
+    "Changed at vendor",
+  );
+  expect(c.intent()?.acknowledged).toBe(true);
   expect(writes).toHaveLength(1);
   expect(row.title).toBe("Changed at vendor");
 });
@@ -834,7 +837,7 @@ it.each([
     "https://example.com/newer.png",
   ],
 ])(
-  "retains the original existing URL %s baseline after a lost save response",
+  "keeps the %s Reader changed on an existing URL after a lost save response, and carries the rest",
   async (field, vendorField, intended, newer) => {
     const c = context();
     await preflight({ purges: [], trashes: [] }, c.value);
@@ -852,11 +855,15 @@ it.each([
     if (!row) throw new Error("no row");
     Object.assign(row, { [vendorField]: newer });
     loseCreate = false;
-    await expect(onChange(made, c.value)).rejects.toThrow("baseline");
-    expect(writes.map((write) => write.method)).toEqual(["POST"]);
+    await onChange(made, c.value);
+    expect(
+      writes.some(
+        ({ method, body }) => method === "PATCH" && vendorField in body,
+      ),
+    ).toBe(false);
     expect(row[vendorField as keyof ReaderDocument]).toEqual(newer);
-    expect(c.intent()?.acknowledged).toBe(false);
-    expect(c.link()).toBeUndefined();
+    expect(c.intent()?.acknowledged).toBe(true);
+    expect(c.link()).toBe(readerIdentity("primary", "document", "doc"));
   },
 );
 

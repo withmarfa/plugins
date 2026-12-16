@@ -797,8 +797,9 @@ describe("a restore from the bin", () => {
   ])("leaves a %s highlight made again as no favorite", async (of, source) => {
     await run.change(bin(row(of)));
     const answers: unknown[] = [];
-    const { acknowledge } = run.context.outbound;
-    run.context.outbound.acknowledge = (id, token, answer) => {
+    const { outbound } = run.context;
+    const acknowledge = outbound.acknowledge.bind(outbound);
+    outbound.acknowledge = (id, token, answer) => {
       answers.push(answer);
       return acknowledge(id, token, answer);
     };

@@ -329,3 +329,43 @@ describe("a highlight another Marfa made", () => {
     expect(problems(run)).toEqual([]);
   });
 });
+
+it("lets Reader's newer reading win over a change that was interrupted, and lets the rest of it go on", async () => {
+  const run = await fixture({ readwise_reader: true }, true);
+  const doc = run.vendor.documents.get("doc-1");
+  if (doc === undefined) throw new Error("no document");
+  doc.reading_progress = 0.1;
+  doc.updated_at = "2026-09-01T00:00:00.000Z";
+  await run.once();
+  const { id } = run.marfa.row("primary:source:1");
+  run.vendor.fail("down", /PATCH/);
+  run.marfa.edit(id, {
+    reader_reading_progress: 0.4,
+    title: "Mine",
+    author: "Mine too",
+  });
+  await run.once();
+  Object.assign(doc, {
+    reading_progress: 0.97,
+    title: "Theirs",
+    updated_at: new Date().toISOString(),
+  });
+  await run.once();
+  expect(problems(run)).toEqual([`readwise:reader-kept:${id}`]);
+  await run.once();
+  expect(problems(run)).toEqual([]);
+  expect(doc).toMatchObject({
+    reading_progress: 0.97,
+    title: "Theirs",
+    author: "Mine too",
+  });
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    reader_reading_progress: 0.97,
+    progress: "finished",
+    title: "Mine",
+    author: "Mine too",
+  });
+  run.marfa.edit(id, { title: "Mine again" });
+  await run.once();
+  expect(doc.title).toBe("Mine again");
+});

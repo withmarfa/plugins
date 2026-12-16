@@ -400,6 +400,27 @@ function tagsAfter(
     ? undefined
     : [...next];
 }
+/** What a saved write still has to send, and the fields Reader changed after the write was saved, which stay as Reader has them. */
+function leftToSend(
+  row: ReaderDocument,
+  change: Change,
+  wanted: ReaderBody,
+  baseline: ReaderBody,
+): { send: ReaderBody; overtaken: string[] } {
+  const send: ReaderBody = {};
+  const overtaken: string[] = [];
+  for (const [field, value] of Object.entries(wanted)) {
+    const now = values(row, [field]);
+    if (equal(now, { [field]: value })) continue;
+    if (field === "tags") {
+      const tags = tagsAfter(row, change);
+      if (tags !== undefined) send["tags"] = [...tags];
+    } else if (equal(now, { [field]: baseline[field] ?? "" }))
+      send[field] = value;
+    else overtaken.push(field);
+  }
+  return { send, overtaken };
+}
 function fractionFor(change: Change, held: number): number | undefined {
   const { properties: row } = change.item;
   if (
@@ -742,15 +763,8 @@ async function performChange(
     const baseline = object(previous)
       ? previous["fields"]
       : values(row, Object.keys(operation.updates));
-    validateBody(baseline, "source");
-    if (
-      (object(previous) && previous["id"] !== readerId) ||
-      (!equal(values(row, Object.keys(operation.updates)), baseline) &&
-        !equal(values(row, Object.keys(operation.updates)), operation.updates))
-    )
-      throw new Refused(
-        "Reader fields changed after the saved baseline; pending intent retained",
-      );
+    if (object(previous) && previous["id"] !== readerId)
+      throw new Refused("Reader URL now names another document");
     const ids = object(held.baseline) ? held.baseline["ids"] : undefined;
     held = await context.outbound.advance(change.item.id, held.token, {
       request: json({
@@ -776,20 +790,15 @@ async function performChange(
       );
     assertDocument(row);
   }
-  const updates =
-    operation.kind === "update" || operation.kind === "source-create-update"
-      ? operation.body
-      : operation.updates;
-  if (
-    Object.keys(updates).length > 0 &&
-    !equal(values(row, Object.keys(updates)), updates)
-  ) {
-    validateBody(held.baseline, "source");
-    if (!equal(values(row, Object.keys(updates)), held.baseline))
-      throw new Refused(
-        "Reader fields changed after the saved baseline; pending intent retained",
-      );
-    await client.update(readerId, updates);
+  validateBody(held.baseline, "source");
+  const { send, overtaken } = leftToSend(
+    row,
+    held.change,
+    operation.body,
+    held.baseline,
+  );
+  if (Object.keys(send).length > 0) {
+    await client.update(readerId, send);
     row = await client.document(readerId);
     if (row === undefined)
       throw new Unreachable("Reader update readback is missing");
@@ -800,6 +809,18 @@ async function performChange(
       held.change.item,
       readerIdentity(config.account, "document", readerId),
     );
+  const kept = overtaken.filter((field) => field !== "reading_progress");
+  if (kept.length > 0)
+    context.log.condition(
+      `readwise:reader-kept:${change.item.id}`,
+      `The ${kept.join(", ").replaceAll("_", " ")} changed in Reader before a change made in Marfa was confirmed, so each keeps its own: edit it again in Marfa to send it`,
+    );
+  // Answered as if Reader took the reading, so the next read sees Reader's newer one as a change and brings it in.
+  if (kept.length < overtaken.length)
+    row = {
+      ...row,
+      reading_progress: Number(operation.body["reading_progress"]),
+    };
   const result = answer(held.change, row, config);
   await context.outbound.acknowledge(change.item.id, held.token, result);
   return result;
