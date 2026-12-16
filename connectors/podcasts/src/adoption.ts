@@ -19,11 +19,9 @@ const timeOf = (iso: string | undefined): number | undefined => {
   return Number.isFinite(time) ? time : undefined;
 };
 
-/**
- * Pairs each entry no row holds with the one row of the same show that it
- * replaces: the same title, both dates within a day, and a key the feed no
- * longer gives. An entry or row with a second candidate is left alone.
- */
+// Pairs each entry no row holds with the one row of the same show that it
+// replaces: the same title, both dates within a day, and a key the feed no
+// longer gives. An entry or row with a second candidate is left alone.
 export function adoptions(
   entries: readonly Dated[],
   orphans: readonly Dated[],
@@ -66,17 +64,15 @@ export function ownerOf(
   return owner;
 }
 
-/** A kind keyed by its episode's key and a suffix, which moves with the episode. */
+// A kind keyed by its episode's key and a suffix, which moves with the episode.
 export interface Follower {
   readonly type: string;
   readonly suffix: string;
   readonly entry: (episodeId: string, held: Item) => Entry;
 }
 
-/**
- * Moves each follower of an adopted episode onto its new key, and returns the
- * new keys of followers a person trashed or purged, which stay removed.
- */
+// Moves each follower of an adopted episode onto its new key, and returns the
+// new keys of followers a person trashed or purged, which stay removed.
 export async function carryFollowers(
   context: Pick<RunContext<SettingsDeclaration>, "inspect" | "upsert">,
   adopted: ReadonlyMap<string, string>,

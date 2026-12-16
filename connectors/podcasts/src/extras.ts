@@ -163,7 +163,7 @@ export async function makeThumbnails(
   return result;
 }
 
-/** By a hash of the episode's key: until when, and a hash of the address refused. */
+// By a hash of the episode's key: until when, and a hash of the address refused.
 export type ChapterRefusals = Record<string, { h: string; u: number }>;
 
 type ChaptersAnswer = { json: unknown } | "later" | "soon";

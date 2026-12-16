@@ -680,7 +680,6 @@ export async function readFeeds(context: Context): Promise<void> {
   state.set("departed", departed);
   state.setFromRead("apple", apple.cache);
 
-  // Every episode is read from Marfa only when a feed was read or the extras left work.
   const extras = (state.get("extras") ?? {}) as { left?: true; at?: number };
   const due =
     episodeRows !== undefined ||

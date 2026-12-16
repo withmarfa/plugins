@@ -5,12 +5,12 @@ export const maxBackCataloguePerFeed = 500;
 export const maxBackCataloguePerRun = 2_000;
 
 interface Selection {
-  /** Feed positions, newest first. */
+  // Feed positions, newest first.
   readonly order: readonly number[];
   readonly effective: readonly number[];
-  /** How many of `order` this read writes. */
+  // How many of `order` this read writes.
   readonly take: number;
-  /** How many of those are at or above the floor. */
+  // How many of those are at or above the floor.
   readonly window: number;
 }
 

@@ -1,7 +1,7 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 
-/** What a run needs of a held show or episode, so the rest of the row is not kept. */
+// What a run needs of a held show or episode, so the rest of the row is not kept.
 export interface Row {
   readonly state: string;
   readonly title?: string;
@@ -60,7 +60,7 @@ export function rowsOf(items: readonly Item[]): Map<string, Row> {
   return rows;
 }
 
-/** The thumbnail and chapters a row holds, carried while the addresses they came from stay. */
+// The thumbnail and chapters a row holds, carried while the addresses they came from stay.
 export function carried(
   entry: Entry,
   row: Row | undefined,

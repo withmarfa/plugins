@@ -23,7 +23,7 @@ const lookingUp: Lookup = (address, signal) =>
   });
 
 interface Resolved {
-  /** The feed address for each Apple entry, by feed key. */
+  // The feed address for each Apple entry, by feed key.
   resolved: Map<string, string>;
   unresolved: Map<string, "unanswered" | "unknown">;
   cache: AppleCache;
