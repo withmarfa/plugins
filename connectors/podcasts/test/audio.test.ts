@@ -5,6 +5,7 @@ import {
   gettingAudio,
   audioPass,
   sniffed,
+  waitingText,
   type GetAudio,
 } from "../src/audio.js";
 import type { Refusals } from "../src/files.js";
@@ -548,5 +549,19 @@ describe("telling audio from its first bytes", () => {
     expect(sniffed(Buffer.from("OggS"))).toBe("audio/ogg");
     expect(sniffed(Buffer.from("RIFF\0\0\0\0WAVE"))).toBe("audio/wav");
     expect(sniffed(Buffer.from("<html>"))).toBeUndefined();
+  });
+});
+
+describe("saying how many episodes wait for their audio", () => {
+  it("gives the exact count when every show was visited, and a floor when some were not", () => {
+    expect(waitingText(1, false)).toBe(
+      "an episode in the library waits for its audio; up to 3 are saved a run",
+    );
+    expect(waitingText(2, false)).toBe(
+      "2 episodes in the library wait for their audio; up to 3 are saved a run",
+    );
+    expect(waitingText(2, true)).toBe(
+      "at least 2 episodes in the library wait for their audio, with more shows still to visit; up to 3 are saved a run",
+    );
   });
 });

@@ -430,6 +430,9 @@ describe("the connector's transcripts and audio, run as a process", () => {
     await savedAudio(3);
     const [, binned] = audio();
     marfa.trash(binned?.id ?? "");
+    // A run sees the bin while the kind is on; it cannot see it once the kind is off.
+    due();
+    await once();
     audioKind(false);
     serve(
       withFiles(3).map((episode) => ({
@@ -558,39 +561,185 @@ describe("the connector's transcripts and audio, run as a process", () => {
     );
   });
 
-  it("saves a transcript the feed labels text/plain only when its text is timed", async () => {
+  it("never chooses a transcript the feed labels text/plain, whatever its text", async () => {
     const plain = (at: number) => ({
       url: `${feeds.base}/p-${String(at)}.txt`,
       type: "text/plain",
     });
     serve(
-      withFiles(3).map((episode, at) => ({
+      withFiles(2).map((episode, at) => ({
         ...episode,
         transcripts:
-          at === 2
-            ? [plain(at), { url: `${feeds.base}/t-2.vtt`, type: "text/vtt" }]
+          at === 1
+            ? [plain(at), { url: `${feeds.base}/t-1.vtt`, type: "text/vtt" }]
             : [plain(at)],
       })),
     );
-    serveFiles(3);
-    const fixture = (name: string): Buffer =>
-      readFileSync(resolve(import.meta.dirname, "fixtures/transcripts", name));
+    serveFiles(2);
     feeds.served["/p-0.txt"] = {
-      bytes: fixture("omny.srt"),
-      type: "text/plain",
-    };
-    feeds.served["/p-1.txt"] = {
-      bytes: fixture("omny.txt"),
+      bytes: readFileSync(
+        resolve(import.meta.dirname, "fixtures/transcripts/omny.txt"),
+      ),
       type: "text/plain",
     };
     await once();
+    await once();
+    expect(transcripts().map((row) => row.properties["source_url"])).toEqual([
+      `${feeds.base}/t-1.vtt`,
+    ]);
+    expect(asked("/p-0.txt") + asked("/p-1.txt")).toBe(0);
+  });
+
+  it("keeps what it learned about files when another row of the run is refused, run after run", async () => {
+    serve(withFiles(2));
+    serveFiles(2);
+    feeds.served["/audio-0.mp3"] = { status: 503 };
+    feeds.served["/t-0.vtt"] = { status: 503 };
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    await once();
+    toLibrary();
+    audioKind(true);
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    const other = rowsOf("podcast.episode").find((row) =>
+      row.source_id?.endsWith(must(withFiles(2)[1]).guid ?? ""),
+    );
+    serve(
+      withFiles(2).map((episode, at) =>
+        at === 1 ? { ...episode, title: "Retitled" } : episode,
+      ),
+    );
+    marfa.refuseWhere(
+      `PATCH /items/${other?.id ?? ""}`,
+      () => true,
+      400,
+      "invalid_properties",
+    );
+    for (let run = 0; run < 4; run += 1) {
+      due();
+      await once();
+    }
+    expect([asked("/audio-0.mp3"), asked("/t-0.vtt")]).toEqual([1, 1]);
+  });
+
+  it("carries audio and a transcript across a key change made while their kinds are off, in a run another row holds back, and fetches none of it again", async () => {
+    serve(withFiles(4));
+    serveFiles(4);
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once();
+    due();
+    await once();
+    expect(audio()).toHaveLength(4);
+    expect(transcripts()).toHaveLength(4);
+    const held = rowsOf("podcast.episode").find((row) =>
+      row.source_id?.endsWith(must(withFiles(4)[3]).guid ?? ""),
+    );
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    audioKind(false);
+    serve(
+      withFiles(4).map((episode, at) =>
+        at < 3
+          ? { ...episode, guid: `moved-${episode.guid ?? ""}` }
+          : { ...episode, title: "Retitled" },
+      ),
+    );
+    marfa.refuseWhere(
+      `PATCH /items/${held?.id ?? ""}`,
+      () => true,
+      400,
+      "invalid_properties",
+    );
+    await once();
+    marfa.stopRefusing();
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    audioKind(true);
+    for (let run = 0; run < 2; run += 1) {
+      due();
+      await once();
+    }
+    const moved = (rows: typeof marfa.rows): number =>
+      rows.filter(
+        (row) =>
+          row.state === "active" && row.source_id?.includes(":moved-ep-"),
+      ).length;
+    expect(audio()).toHaveLength(4);
+    expect(transcripts()).toHaveLength(4);
+    expect([moved(audio()), moved(transcripts())]).toEqual([3, 3]);
+    expect([0, 1, 2, 3].map((at) => asked(`/audio-${String(at)}.mp3`))).toEqual(
+      [1, 1, 1, 1],
+    );
+    expect([0, 1, 2, 3].map((at) => asked(`/t-${String(at)}.vtt`))).toEqual([
+      1, 1, 1, 1,
+    ]);
+    expect(vendor()).not.toHaveProperty("follower_moves");
+  });
+
+  it("never makes a transcript again that its owner binned, across a key change made while the kind is off", async () => {
+    serve(withFiles(3));
+    serveFiles(3);
+    await once();
+    const [, binned] = transcripts();
+    marfa.trash(binned?.id ?? "");
+    due();
+    await once();
+    marfa.mapping.kinds["transcript"] = { enabled: false };
+    serve(
+      withFiles(3).map((episode) => ({
+        ...episode,
+        guid: `moved-${episode.guid ?? ""}`,
+      })),
+    );
+    await once();
+    marfa.mapping.kinds["transcript"] = { enabled: true };
+    await once();
+    due();
+    await once();
     expect(
       transcripts()
-        .map((row) => row.properties["source_url"])
+        .map((row) => `${row.state} ${String(row.source_id?.split(":")[1])}`)
         .sort(),
-    ).toEqual([`${feeds.base}/p-0.txt`, `${feeds.base}/t-2.vtt`]);
-    expect(asked("/p-1.txt")).toBe(1);
-    expect(asked("/p-2.txt")).toBe(0);
+    ).toEqual([
+      "active moved-ep-1#transcript",
+      "active moved-ep-3#transcript",
+      "trashed ep-2#transcript",
+    ]);
+    expect([0, 1, 2].map((at) => asked(`/t-${String(at)}.vtt`))).toEqual([
+      1, 1, 1,
+    ]);
+  });
+
+  it("waits a week for a file that is far shorter than its feed says, and says so", async () => {
+    serve(withFiles(1).map((episode) => ({ ...episode, duration: "1:00:00" })));
+    feeds.served["/audio-0.mp3"] = {
+      bytes: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(479_997, 1)]),
+      type: "audio/mpeg",
+    };
+    await once();
+    toLibrary();
+    audioKind(true);
+    await once();
+    expect(raised()["audio:too-short"]).toBeUndefined();
+    const refusals = vendor()["audio_refusals"] as Record<
+      string,
+      { u: number }
+    >;
+    const [first] = Object.values(refusals);
+    if (first !== undefined) first.u = 0;
+    due();
+    await once();
+    expect(asked("/audio-0.mp3")).toBe(2);
+    expect(raised()["audio:too-short"]).toBe(
+      "an episode's audio is far shorter than its feed says, so it is not saved; the feed may overstate the duration",
+    );
+    const [held] = Object.values(
+      vendor()["audio_refusals"] as Record<string, { u: number }>,
+    );
+    expect((held?.u ?? 0) - Date.now()).toBeGreaterThan(6 * 24 * 60 * 60_000);
+    due();
+    await once();
+    expect(asked("/audio-0.mp3")).toBe(2);
+    expect(raised()["audio:too-short"]).toBeDefined();
   });
 
   it("says how many episodes in the library wait for their audio", async () => {

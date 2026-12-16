@@ -6,6 +6,7 @@ import {
   byKey,
   cappedRefusals,
   connectedTo,
+  movedByEdge,
   cut,
   fieldsOf,
   planned,
@@ -46,6 +47,22 @@ export const transcriptFields = [
 const transcriptCurrent: Current = (item, address) =>
   item.properties["source_url"] === address &&
   typeof item.properties["blob_ref"] === "string";
+
+// The file a row holds, under the episode's key and the address it names now.
+export function transcriptEntry(
+  episode: string,
+  held: Item,
+  address: string | undefined,
+): Entry {
+  return {
+    source_id: `${episode}${transcriptSuffix}`,
+    properties: {
+      ...fieldsOf(held, transcriptFields),
+      ...(address !== undefined && { source_url: address }),
+    },
+    connections: { "derived-from": [{ type: episodeType.id, id: episode }] },
+  };
+}
 
 export type GetTranscript = (
   address: string,
@@ -211,8 +228,17 @@ export function transcriptsPass(
       for (const id of gone) options.removed.add(hashed(id));
       const audio = await audioOf(wanted.map(({ episode }) => episode));
       if (audio.size > 0) await repair(saved, audio);
+      // An episode whose key changed while the kind was off keeps its file under the old key: move it rather than fetch it again.
+      const moved = await movedByEdge(
+        context,
+        transcriptType.id,
+        "derived-from",
+        todo.filter(({ item }) => item === undefined),
+        transcriptEntry,
+      );
       for (const one of todo) {
         const { id, episode, address, row } = one;
+        if (moved.has(id)) continue;
         const key = hashed(id);
         if (stillRefused(kept, key, hashed(address), now()) !== undefined) {
           done.refused += 1;

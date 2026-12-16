@@ -132,7 +132,7 @@ describe("reading a podcast feed", () => {
     expect(properties["body"]).toEqual(expect.any(String));
   });
 
-  it("chooses a transcript as WebVTT, else SRT, else JSON, else plain text, and never HTML", () => {
+  it("chooses a transcript as WebVTT, else SRT, else JSON, and never HTML or plain text", () => {
     const buzzsprout = read("buzzsprout.xml").episodes[0]?.fields;
     expect(buzzsprout?.["transcript_url"]).toBe(
       "https://www.buzzsprout.com/1004689/20244999/transcript.vtt",
@@ -140,9 +140,9 @@ describe("reading a podcast feed", () => {
     expect(read("pc20.xml").episodes[0]?.fields["transcript_url"]).toBe(
       "https://files.curry.com/PC20-280-Captions.srt",
     );
-    expect(read("transistor.xml").episodes[0]?.fields["transcript_url"]).toBe(
-      "https://share.transistor.fm/s/d7ca11b9/transcript.txt",
-    );
+    expect(
+      read("transistor.xml").episodes[0]?.fields["transcript_url"],
+    ).toBeUndefined();
     const json = readPodcast(
       feed(
         `<item><guid>a</guid><title>A</title><podcast:transcript url="https://t.example/a.txt" type="text/plain"/><podcast:transcript url="https://t.example/a.html" type="text/html"/><podcast:transcript url="https://t.example/a.json" type="application/json"/></item>`,

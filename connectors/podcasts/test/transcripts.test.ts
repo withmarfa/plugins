@@ -170,7 +170,9 @@ describe("saving transcripts", () => {
     ]);
     expect(scope.rows.get(`${type} s:1#transcript`)?.state).toBe("trashed");
     expect(scope.rows.has(`${type} s:2#transcript`)).toBe(false);
-    expect(done.removed).toEqual([hashed("s:2#transcript")]);
+    expect(done.removed.sort()).toEqual(
+      [hashed("s:1#transcript"), hashed("s:2#transcript")].sort(),
+    );
   });
 
   it("does not make a transcript again for an episode whose key changed after a person removed it", async () => {

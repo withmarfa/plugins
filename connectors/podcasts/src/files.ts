@@ -1,10 +1,12 @@
 import type {
+  Entry,
   Item,
   ScopedRunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import { hashed, TooLarge, TooManyRedirects } from "@withmarfa/feeds";
+import episodeType from "./podcast.episode.json" with { type: "json" };
 import type { Row } from "./rows.js";
 
 export type Scope = Pick<
@@ -12,13 +14,15 @@ export type Scope = Pick<
   "inspect" | "linkedEach" | "upsert" | "signal" | "log"
 >;
 
-export type Why = "soon" | "later" | "large";
+export type Why = "soon" | "later" | "large" | "short";
 
 export interface Refusal {
   h: string;
   u: number;
   n: number;
   m?: number;
+  // How many times in a row the file was refused as far shorter than its episode.
+  s?: number;
 }
 export type Refusals = Record<string, Refusal>;
 
@@ -52,16 +56,23 @@ export function refuse(
 ): void {
   const before = earlier[key];
   const tries = before?.h === hash ? before.n + 1 : 1;
+  const short =
+    why === "short" ? (before?.h === hash ? (before.s ?? 0) : 0) + 1 : 0;
+  // A file refused as too short twice is not a fetch that failed: the feed overstates its duration, so it waits as a missing file does.
   const wait =
-    why === "soon"
+    why === "soon" || (why === "short" && short < 2)
       ? Math.min(30 * minute * 2 ** (tries - 1), day)
       : why === "large"
         ? 365 * day
-        : Math.min(7 * day * 2 ** (tries - 1), 56 * day);
+        : Math.min(
+            7 * day * 2 ** Math.max(0, why === "short" ? short - 2 : tries - 1),
+            56 * day,
+          );
   kept[key] = {
     h: hash,
     u: now + wait,
     n: tries,
+    ...(short > 0 && { s: short }),
     ...(why === "large" && capMb !== undefined && { m: capMb }),
   };
 }
@@ -122,9 +133,10 @@ export async function byKey(
 export type Current = (item: Item, address: string) => boolean;
 
 // Of the files wanted, those still to make, read by key a batch at a time and
-// never by listing the type. A row a person trashed or archived is left; one
-// they purged, or one in the ledger, is never made again, and `gone` names
-// the purged for the ledger. `saved` holds each active row that is up to date,
+// never by listing the type. A row a person trashed or archived is left, and
+// so is one they purged or one in the ledger: none is made again, and `gone`
+// names the trashed, archived and purged for the ledger, which carries the
+// removal across a change of the episode's key. `saved` holds each active row that is up to date,
 // and `todo` names the row each holds that is not.
 export async function planned(
   context: Pick<Scope, "inspect">,
@@ -157,7 +169,10 @@ export async function planned(
   for (const one of wanted) {
     const item = held.get(one.id);
     if (item !== undefined) {
-      if (item.state !== "active") continue;
+      if (item.state !== "active") {
+        gone.push(one.id);
+        continue;
+      }
       if (current(item, one.address)) saved.push({ wanted: one, item });
       else todo.push({ ...one, item });
     } else if (purged.has(one.id)) gone.push(one.id);
@@ -210,4 +225,33 @@ export async function connectedTo(
     for (const [id, items] of rows) if (items.length > 0) found.set(id, items);
   }
   return found;
+}
+
+// Moves, under each episode's key, the active file an episode holds under
+// another key (found through its connection to the episode), and names the
+// keys it made. A purged or binned one is not found here: its key is in the
+// ledger.
+export async function movedByEdge(
+  context: Pick<Scope, "linkedEach" | "upsert">,
+  type: string,
+  edge: string,
+  wanted: readonly Pick<Wanted, "episode" | "address">[],
+  entry: (episode: string, held: Item, address: string) => Entry,
+): Promise<Set<string>> {
+  if (wanted.length === 0) return new Set();
+  const found = await connectedTo(
+    context,
+    type,
+    edge,
+    episodeType.id,
+    wanted.map(({ episode }) => episode),
+  );
+  const entries = wanted.flatMap(({ episode, address }) => {
+    const held = found.get(episode)?.[0];
+    return held?.source_id === undefined
+      ? []
+      : [{ ...entry(episode, held, address), movedFrom: held.source_id }];
+  });
+  if (entries.length > 0) await context.upsert(type, entries);
+  return new Set(entries.map(({ source_id }) => source_id));
 }

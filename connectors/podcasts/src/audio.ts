@@ -2,7 +2,7 @@ import type { Entry, Item } from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   cappedRefusals,
-  connectedTo,
+  movedByEdge,
   cut,
   fieldsOf,
   planned,
@@ -38,6 +38,14 @@ export const audioFields = [
   "blob_ref",
   "mime_type",
 ];
+
+// Said of the shows visited: when the sweep was not whole, the count is a floor.
+export const waitingText = (waiting: number, partial: boolean): string =>
+  partial
+    ? `at least ${String(waiting)} episodes in the library wait for their audio, with more shows still to visit; up to ${String(maxAudioFilesPerRun)} are saved a run`
+    : waiting === 1
+      ? `an episode in the library waits for its audio; up to ${String(maxAudioFilesPerRun)} are saved a run`
+      : `${String(waiting)} episodes in the library wait for their audio; up to ${String(maxAudioFilesPerRun)} are saved a run`;
 
 export class Quiet extends Error {
   constructor() {
@@ -188,7 +196,9 @@ const whyAudio = (error: unknown): Why =>
     ? error.why
     : error instanceof Unrecognized
       ? "later"
-      : whyNot(error);
+      : error instanceof Short
+        ? "short"
+        : whyNot(error);
 
 const audioCurrent: Current = (item, address) => {
   const was = item.properties["source_url"];
@@ -214,14 +224,14 @@ export function audioPass(
     quietMs?: number;
   },
 ): Pass & {
-  readonly done: Tally & { large: number };
+  readonly done: Tally & { large: number; short: number };
   refusals(): Refusals;
 } {
   const now = options.now ?? Date.now;
   const get = options.get ?? gettingAudio;
   const started = now();
   const kept: Refusals = { ...options.refusals };
-  const done = { made: 0, refused: 0, left: 0, large: 0 };
+  const done = { made: 0, refused: 0, left: 0, large: 0, short: 0 };
   const capBytes = options.capMb * 1024 * 1024;
   let bytes = 0;
   let begun = 0;
@@ -233,34 +243,7 @@ export function audioPass(
     refuse(kept, kept, key, hashed(address), why, now(), options.capMb);
     done.refused += 1;
     if (why === "large") done.large += 1;
-  };
-
-  // An episode whose key changed while the kind was off keeps its file
-  // attached under the old key: move it rather than fetch it again.
-  const carried = async (
-    todo: readonly (Wanted & { item?: Item })[],
-  ): Promise<Set<string>> => {
-    const fresh = todo.filter(({ item }) => item === undefined);
-    if (fresh.length === 0) return new Set();
-    const found = await connectedTo(
-      context,
-      audioType.id,
-      "attached-to",
-      episodeType.id,
-      fresh.map(({ episode }) => episode),
-    );
-    const entries: Entry[] = fresh.flatMap(({ episode, address }) => {
-      const held = found.get(episode)?.[0];
-      if (held?.source_id === undefined) return [];
-      return [
-        {
-          ...audioEntry(episode, held, address),
-          movedFrom: held.source_id,
-        },
-      ];
-    });
-    if (entries.length > 0) await context.upsert(audioType.id, entries);
-    return new Set(entries.map(({ source_id }) => source_id));
+    if ((kept[key]?.s ?? 0) >= 2) done.short += 1;
   };
 
   return {
@@ -295,9 +278,16 @@ export function audioPass(
         if (refused === undefined) return true;
         done.refused += 1;
         if (refused.m !== undefined) done.large += 1;
+        if ((refused.s ?? 0) >= 2) done.short += 1;
         return false;
       });
-      const moved = await carried(waiting);
+      const moved = await movedByEdge(
+        context,
+        audioType.id,
+        "attached-to",
+        waiting.filter(({ item }) => item === undefined),
+        audioEntry,
+      );
       for (const { id, episode, address, row } of waiting) {
         if (moved.has(id)) continue;
         if (spent()) {
