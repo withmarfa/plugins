@@ -37,7 +37,8 @@ export async function proveReadwise(
     source: "reader",
     external_id: "reader-document-42",
     book_tags: [{ name: "to-read" }],
-    highlights: [highlight],
+    // The archive hold keeps the last highlight of a library, so a second stays.
+    highlights: [highlight, { id: 43, text: "Another passage" }],
   };
   const vendor = createServer((request, response) => {
     if (
@@ -115,7 +116,7 @@ export async function proveReadwise(
           throw new Error(
             "Readwise highlight has no canonical source reference",
           );
-        return "two feed rows with distinct identities, full text and canonical reference";
+        return "feed rows with distinct identities, full text and canonical reference";
       },
     );
     await check(

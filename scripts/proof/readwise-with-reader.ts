@@ -131,6 +131,14 @@ export async function proveReadwiseWithReader(
       });
       assert.ok(result.data, JSON.stringify(result.error));
     };
+    const sourcesOf = async (id: string) => {
+      const edges = await admin.GET("/items/{id}/edges", {
+        params: { path: { id } },
+      });
+      return edges.data?.data
+        .filter((one) => one.edge_type === "excerpt-of")
+        .map((one) => one.to_id);
+    };
     const stamp = new Date().toISOString();
     for (let index = 1; index <= 4; index++) {
       vendor.sources.push({
@@ -741,23 +749,104 @@ export async function proveReadwiseWithReader(
           again.properties["readwise_id"],
           String(own[0]?.highlights[1]?.id),
         );
-        for (const { id } of [made.data.item, kindle]) {
-          const edges = await admin.GET("/items/{id}/edges", {
-            params: { path: { id } },
-          });
-          assert.deepEqual(
-            edges.data?.data
-              .filter((one) => one.edge_type === "excerpt-of")
-              .map((one) => one.to_id),
-            [book.id],
-          );
-        }
+        for (const { id } of [made.data.item, kindle])
+          assert.deepEqual(await sourcesOf(id), [book.id]);
         const rows = [...(await all()).values()].filter(
           (item) => item.properties["account"] === "both",
         );
         // The book and the Kindle highlight: Readwise's copy of the one made in Marfa is no row of its own.
         assert.equal(rows.length, 2);
         return "one copy at Readwise of each, the same two rows under their own source, no second source in Marfa";
+      },
+    );
+    await verify(
+      "reader fixture: highlights an app deletes and sends again keep their rows, tags and edits, and none deleted in Marfa comes back",
+      async () => {
+        vendor.sources.length = 0;
+        vendor.documents.clear();
+        const app = {
+          user_book_id: 80,
+          source: "podcasts",
+          title: "Episode",
+          highlights: Array.from({ length: 6 }, (_, at) => ({
+            id: 81 + at,
+            text: `What the app first sent, ${String(at)}`,
+            url: `https://app.example/snip/${String(at)}`,
+            highlighted_at: "2026-01-01T09:00:00Z",
+          })),
+        };
+        vendor.sources.push(app);
+        const runner = new ConnectorUnderProof(
+          "readwise",
+          url,
+          (await key()).key,
+          options("returned", false),
+        );
+        await once(runner);
+        const at = (id: number) => row(`returned:highlight:${String(id)}`);
+        const edited = await at(81);
+        await patch(edited, { text: "Cleaned", note: "Mine" });
+        await setTags(admin, edited.id, ["kept"]);
+        const binned = await at(82);
+        await transition(binned, "trashed");
+        await transition(await at(83), "archived");
+        const purged = await at(84);
+        await transition(purged, "trashed");
+        await once(runner);
+        const gone = await admin.POST("/items/{id}/purge", {
+          params: { path: { id: purged.id } },
+        });
+        assert.ok(gone.response.ok, JSON.stringify(gone.error));
+        await once(runner);
+        const held = async () =>
+          Promise.all(
+            [...(await all()).values()]
+              .filter((item) => item.properties["account"] === "returned")
+              .sort((a, b) => a.id.localeCompare(b.id))
+              .map(async ({ id, state, properties: { text, note } }) => ({
+                id,
+                state,
+                text,
+                note,
+                // The server reads neither for an item in the bin.
+                ...(state !== "trashed" && {
+                  tags: await tagsOf(admin, id),
+                  under: await sourcesOf(id),
+                }),
+              })),
+          );
+        const before = await held();
+        assert.equal(before.length, 6);
+        const writes = vendor.writes.length;
+        for (let times = 0; times < 2; times++) {
+          vendor.deleteSent(true);
+          vendor.sendAgain();
+          await once(runner);
+          assert.deepEqual(await held(), before);
+        }
+        assert.equal(vendor.writes.length, writes);
+        const live = (url: string) =>
+          app.highlights.filter(
+            (one: { url: string; is_deleted?: boolean }) =>
+              one.url === url && one.is_deleted !== true,
+          );
+        await patch(await at(81), { text: "Cleaned again" });
+        await transition(await at(82), "active");
+        await once(runner);
+        assert.deepEqual(
+          live("https://app.example/snip/0").map(({ text }) => text),
+          ["Cleaned again"],
+        );
+        const [back] = live("https://app.example/snip/1");
+        assert.equal(
+          (await at(82)).properties["canonical_key"],
+          `returned:highlight:${String(back?.id)}`,
+        );
+        assert.equal(
+          vendor.sources.some(({ source }) => source === "marfa"),
+          false,
+        );
+        return "two returns changed no row, tag or edge and sent nothing; an edit and a restore then reached the live copies";
       },
     );
     await verify(
