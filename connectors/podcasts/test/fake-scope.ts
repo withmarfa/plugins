@@ -46,7 +46,9 @@ export class FakeScope {
             const bytes =
               loaded.bytes instanceof Uint8Array
                 ? loaded.bytes
-                : await new Response(loaded.bytes).bytes();
+                : new Uint8Array(
+                    await new Response(loaded.bytes).arrayBuffer(),
+                  );
             properties["blob_ref"] =
               `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
             properties["mime_type"] = loaded.mime_type;

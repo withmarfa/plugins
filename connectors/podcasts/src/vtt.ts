@@ -143,7 +143,9 @@ function cuesFromJson(value: unknown): Cue[] {
  * else cues with `-->` lines, which WebVTT and SRT share.
  */
 export function toWebVtt(bytes: Uint8Array): string | undefined {
-  const text = Buffer.from(bytes).toString("utf8").replace(/^﻿/, "");
+  const text = Buffer.from(bytes)
+    .toString("utf8")
+    .replace(/^\uFEFF/, "");
   let cues: Cue[];
   if (/^\s*[{[]/.test(text)) {
     try {

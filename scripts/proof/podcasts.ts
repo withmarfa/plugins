@@ -1,4 +1,4 @@
-import type { MarfaClient } from "@withmarfa/client";
+import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
@@ -9,6 +9,7 @@ import {
   type Given,
   type Item,
 } from "./connector.js";
+import { installerKeyAt } from "./install.js";
 import { episodesOf, feedOf, FeedStub, type Episode } from "./podcasts-stub.js";
 
 const showType = "podcast.show";
@@ -287,6 +288,174 @@ export async function provePodcasts(
             `Small 0 was ${before.state} as ${before.id}, is ${after.state} as ${after.id}; ${String(active)} shows active`,
           );
         return `Small 0 active again as ${after.id}, with 3 shows active`;
+      },
+    );
+
+    const filesFeed = "/files.xml";
+    const withLoopback = { podcasts_private_hosts: "127.0.0.1" };
+    const word = "zephyrine";
+    feeds.served["/f-1.vtt"] = {
+      bytes: Buffer.from(
+        `WEBVTT\n\n00:00:00.000 --> 00:00:04.000\n<v Host>A ${word} wind carries the show.\n`,
+      ),
+      type: "text/vtt",
+    };
+    feeds.served["/f-1.mp3"] = {
+      bytes: Buffer.concat([Buffer.from("ID3"), Buffer.alloc(3_000, 5)]),
+      type: "audio/mpeg",
+    };
+    // A feed of its own, with an episode more each time it is wanted read again.
+    const filesAt = (count: number): void => {
+      feeds.served[filesFeed] = {
+        body: feedOf(
+          { title: "The Files" },
+          Array.from({ length: count }, (_, at) => ({
+            guid: `f-${String(at + 1)}`,
+            title: `File ${String(at + 1)}`,
+            date: new Date(
+              Date.parse("2026-12-01T09:00:00Z") + at * 86_400_000,
+            ).toISOString(),
+            audio: `${feeds.base}/f-${String(at + 1)}.mp3`,
+            transcripts:
+              at === 0
+                ? [
+                    { url: `${feeds.base}/f-1.html`, type: "text/html" },
+                    { url: `${feeds.base}/f-1.vtt`, type: "text/vtt" },
+                  ]
+                : [{ url: `${feeds.base}/f-2.html`, type: "text/html" }],
+          })),
+        ),
+      };
+    };
+    const fileRows = (type: string): Promise<Map<string, Item>> =>
+      rowsOf(marfa, type, key.source);
+    const fileEpisode = async (title: string): Promise<Item> => {
+      const found = titled(await episodes(), title).find(
+        (row) => row.properties["title"] === title,
+      );
+      if (found === undefined) throw new Error(`no episode "${title}"`);
+      return found;
+    };
+    const targetsOf = async (row: Item, edge: string): Promise<string[]> => {
+      const { data, error } = await marfa.GET("/items/{id}/edges", {
+        params: { path: { id: row.id }, query: { edge_type: edge } },
+      });
+      if (data === undefined)
+        throw new Error(`the edges were refused: ${JSON.stringify(error)}`);
+      return data.data
+        .filter((edge) => edge.from_id === row.id)
+        .map((edge) => edge.to_id);
+    };
+
+    await check(
+      "podcasts: an episode's transcript is saved as WebVTT, derived from it, and found by search once Marfa has read it",
+      async () => {
+        filesAt(2);
+        await ran([filesFeed], withLoopback);
+        const saved = [...(await fileRows("podcast.transcript")).values()];
+        const first = await fileEpisode("File 1");
+        const [only] = saved;
+        if (
+          saved.length !== 1 ||
+          only?.properties["mime_type"] !== "text/vtt" ||
+          JSON.stringify(await targetsOf(only, "derived-from")) !==
+            JSON.stringify([first.id])
+        )
+          throw new Error(
+            `${String(saved.length)} transcripts, saved as ${String(only?.properties["mime_type"])}`,
+          );
+        // Marfa reads the file in its own sweep, so the proof waits for it to find the text.
+        const deadline = Date.now() + 120_000;
+        for (;;) {
+          const { data } = await marfa.GET("/search", {
+            params: { query: { q: word } },
+          });
+          const found = data?.data.some((hit) => hit.item.id === only.id);
+          if (found === true)
+            return `one transcript for the episode with a VTT, derived from it, found by searching for "${word}"; the HTML-only episode has none`;
+          if (Date.now() > deadline)
+            throw new Error(`search never found "${word}" in the transcript`);
+          await new Promise((done) => setTimeout(done, 1_000));
+        }
+      },
+    );
+
+    await check(
+      "podcasts: an episode moved to the library has its audio saved once the owner turns the kind on, and the file stays when it is moved back",
+      async () => {
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const { data: mapping, error } = await owner.GET(
+          "/plugins/{name}/connector/mapping",
+          { params: { path: { name: "podcasts" } } },
+        );
+        if (mapping === undefined)
+          throw new Error(`the mapping was refused: ${JSON.stringify(error)}`);
+        const first = await fileEpisode("File 1");
+        const tier = async (row: Item, to: "library" | "feed") => {
+          const { error: refused } = await marfa.PATCH("/items/{id}", {
+            params: { path: { id: row.id } },
+            body: { version: row.version, tier: to },
+          });
+          if (refused !== undefined)
+            throw new Error(`the move was refused: ${JSON.stringify(refused)}`);
+        };
+        await tier(first, "library");
+        filesAt(3);
+        await ran([filesFeed], withLoopback);
+        const before = (await fileRows("podcast.audio")).size;
+        const { error: enabled } = await owner.PUT(
+          "/plugins/{name}/connector/mapping",
+          {
+            params: { path: { name: "podcasts" } },
+            body: {
+              version: mapping.version,
+              kinds: {
+                ...mapping.kinds,
+                audio: { ...mapping.kinds["audio"], enabled: true },
+              },
+            },
+          },
+        );
+        if (enabled !== undefined)
+          throw new Error(
+            `the mapping was refused: ${JSON.stringify(enabled)}`,
+          );
+        filesAt(4);
+        await ran([filesFeed], withLoopback);
+        const saved = [...(await fileRows("podcast.audio")).values()];
+        const [only] = saved;
+        if (
+          before !== 0 ||
+          saved.length !== 1 ||
+          only?.properties["mime_type"] !== "audio/mpeg" ||
+          typeof only.properties["blob_ref"] !== "string" ||
+          JSON.stringify(await targetsOf(only, "attached-to")) !==
+            JSON.stringify([first.id])
+        )
+          throw new Error(
+            `${String(before)} audio files before the kind was on, ${String(saved.length)} after`,
+          );
+        const library = await fileEpisode("File 1");
+        await tier(library, "feed");
+        filesAt(5);
+        await ran([filesFeed], withLoopback);
+        const after = [...(await fileRows("podcast.audio")).values()];
+        const fetched = feeds.asked.filter(
+          (one) => one.path === "/f-1.mp3",
+        ).length;
+        if (
+          after.length !== 1 ||
+          after[0]?.state !== "active" ||
+          after[0].id !== only.id ||
+          fetched !== 1
+        )
+          throw new Error(
+            `${String(after.length)} audio files, ${String(after[0]?.state)}; the file was fetched ${String(fetched)} times`,
+          );
+        return `none saved while the kind was off; one saved for the library episode once on, attached to it; still active, and fetched once, after the episode moved back to the feed`;
       },
     );
   } finally {

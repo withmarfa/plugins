@@ -91,7 +91,8 @@ type Context = RunContext<typeof settings>;
 // Raise it when a parsed episode would be written differently, including by a change to the Markdown conversion in the kit or `@withmarfa/feeds`: an episode is written again only when its hash, which holds this, changes.
 const renderVersion = 1;
 
-const day = 86_400_000;
+const hour = 3_600_000;
+const day = 24 * hour;
 const goneRetryMs = day;
 const noMoveMs = 7 * day;
 const departedMs = 30 * day;

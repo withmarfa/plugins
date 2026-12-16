@@ -38,7 +38,7 @@ export function stillRefused(
   capMb?: number,
 ): Refusal | undefined {
   const held = refusals[key];
-  if (held === undefined || held.h !== hash || held.u <= now) return undefined;
+  if (held?.h !== hash || held.u <= now) return undefined;
   return held.m !== undefined && capMb !== undefined && capMb > held.m
     ? undefined
     : held;

@@ -154,7 +154,8 @@ describe("streaming a download", () => {
   it("follows as many redirects as the caller allows", async () => {
     answer = ({ url }, res) => {
       const hop = Number(url.slice(1) || "0");
-      if (hop < 8) res.writeHead(302, { Location: `/${String(hop + 1)}` }).end();
+      if (hop < 8)
+        res.writeHead(302, { Location: `/${String(hop + 1)}` }).end();
       else res.writeHead(200).end("ok");
     };
     await expect(
@@ -166,7 +167,10 @@ describe("streaming a download", () => {
     });
     expect((await drain(got.body)).toString()).toBe("ok");
     await expect(
-      streamFrom(`${base}/0`, {}, listed, signal(), { ...limits, maxRedirects: 7 }),
+      streamFrom(`${base}/0`, {}, listed, signal(), {
+        ...limits,
+        maxRedirects: 7,
+      }),
     ).rejects.toMatchObject({ name: "TooManyRedirects" });
   });
 

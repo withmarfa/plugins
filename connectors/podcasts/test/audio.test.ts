@@ -9,6 +9,7 @@ import {
   type Audioed,
 } from "../src/audio.js";
 import type { Row } from "../src/rows.js";
+import { must } from "./must.js";
 import { FakeScope } from "./fake-scope.js";
 import { stub, type Handler } from "./http-stub.js";
 
@@ -36,7 +37,7 @@ const streamOf = (bytes: Buffer): ReadableStream<Uint8Array> =>
 
 function serving(answers: Record<string, Buffer | "soon" | "later" | "large">) {
   const asked: string[] = [];
-  const get: GetAudio = (address, options) => {
+  const get: GetAudio = (address) => {
     asked.push(address);
     const answer = answers[address] ?? "later";
     if (typeof answer === "string") {
@@ -141,13 +142,13 @@ describe("saving audio", () => {
     });
     await pass(scope, episodes, files.get);
     episodes.set("s:1", {
-      ...(episodes.get("s:1") as Row),
+      ...must(episodes.get("s:1")),
       media: "https://a.example/1.mp3?x=2",
     });
     await pass(scope, episodes, files.get);
     expect(files.asked).toEqual(["https://a.example/1.mp3?x=1"]);
     episodes.set("s:1", {
-      ...(episodes.get("s:1") as Row),
+      ...must(episodes.get("s:1")),
       media: "https://a.example/new.mp3",
     });
     await pass(scope, episodes, files.get);
@@ -401,7 +402,7 @@ describe("fetching audio over HTTP", () => {
         }),
       );
       await expect(read(got.stream)).rejects.toThrow();
-      expect(String((failure as Error).message)).toContain("quiet");
+      expect((failure as Error).message).toContain("quiet");
     } finally {
       await server.stop();
     }

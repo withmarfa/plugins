@@ -11,6 +11,7 @@ import {
 } from "../src/transcripts.js";
 import { toWebVtt } from "../src/vtt.js";
 import type { Row } from "../src/rows.js";
+import { must } from "./must.js";
 import { FakeScope } from "./fake-scope.js";
 import { stub } from "./http-stub.js";
 
@@ -110,7 +111,7 @@ describe("saving transcripts", () => {
     await pass(scope, episodes, files.get);
     expect(files.asked).toEqual(["https://t.example/a.vtt"]);
     episodes.set("s:1", {
-      ...(episodes.get("s:1") as Row),
+      ...must(episodes.get("s:1")),
       transcript: "https://t.example/b.vtt",
     });
     await pass(scope, episodes, files.get);
@@ -141,7 +142,7 @@ describe("saving transcripts", () => {
     scope.purge(type, "s:2#transcript");
     for (const key of ["s:1", "s:2"])
       episodes.set(key, {
-        ...(episodes.get(key) as Row),
+        ...must(episodes.get(key)),
         transcript: "https://t.example/b.vtt",
       });
     const done = await pass(scope, episodes, files.get);
