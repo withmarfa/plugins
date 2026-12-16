@@ -24,6 +24,8 @@ describe("streaming a download", () => {
   let seen: IncomingHttpHeaders[];
   let answer: (req: { url: string }, res: ServerResponse) => void;
   const limits = { maxBytes: 1024, firstByteMs: 5000 };
+  // The test server is on this machine, so the owner's leave names it.
+  const listed: ReadonlySet<string> = new Set(["127.0.0.1"]);
   const signal = (): AbortSignal => AbortSignal.timeout(30_000);
 
   beforeEach(async () => {
@@ -51,13 +53,7 @@ describe("streaming a download", () => {
         res.writeHead(200, { "Content-Type": "audio/mpeg" }).end("sound");
       }
     };
-    const got = await streamFrom(
-      `${base}/start`,
-      {},
-      new Set(),
-      signal(),
-      limits,
-    );
+    const got = await streamFrom(`${base}/start`, {}, listed, signal(), limits);
     expect(got.status).toBe(200);
     expect(got.url).toBe(`${base}/final.mp3`);
     expect(got.moved).toBe(false);
@@ -70,9 +66,22 @@ describe("streaming a download", () => {
     answer = (_, res) => {
       res.writeHead(404).end("missing");
     };
-    const got = await streamFrom(`${base}/x`, {}, new Set(), signal(), limits);
+    const got = await streamFrom(`${base}/x`, {}, listed, signal(), limits);
     expect(got.status).toBe(404);
     expect(got.body).toBeUndefined();
+  });
+
+  it("refuses an address on this machine at the first hop unless the owner listed its host, though it is written as an address and not a name", async () => {
+    answer = (_, res) => {
+      res.writeHead(200).end("secret");
+    };
+    await expect(
+      streamFrom(`${base}/x`, {}, new Set(), signal(), limits),
+    ).rejects.toMatchObject({ name: "RefusedAddress", hop: 0 });
+    // Witness: the same address with its host listed is fetched.
+    const got = await streamFrom(`${base}/x`, {}, listed, signal(), limits);
+    expect((await drain(got.body)).toString()).toBe("secret");
+    expect(seen).toHaveLength(1);
   });
 
   it("refuses a redirect to a host the owner did not list, at that hop", async () => {
@@ -80,11 +89,11 @@ describe("streaming a download", () => {
       res.writeHead(302, { Location: `${other}/secret` }).end();
     };
     await expect(
-      streamFrom(`${base}/start`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/start`, {}, listed, signal(), limits),
     ).rejects.toMatchObject({ name: "RefusedAddress", hop: 1 });
     expect(seen).toHaveLength(1);
     await expect(
-      streamFrom(`${base}/start`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/start`, {}, listed, signal(), limits),
     ).rejects.toBeInstanceOf(RefusedAddress);
   });
 
@@ -94,13 +103,7 @@ describe("streaming a download", () => {
       else if (url === "/new") res.writeHead(302, { Location: "/last" }).end();
       else res.writeHead(200).end("ok");
     };
-    const got = await streamFrom(
-      `${base}/old`,
-      {},
-      new Set(),
-      signal(),
-      limits,
-    );
+    const got = await streamFrom(`${base}/old`, {}, listed, signal(), limits);
     expect(got.moved).toBe(true);
     expect(got.url).toBe(`${base}/last`);
     answer = ({ url }, res) => {
@@ -108,13 +111,7 @@ describe("streaming a download", () => {
       else if (url === "/new") res.writeHead(301, { Location: "/last" }).end();
       else res.writeHead(200).end("ok");
     };
-    const later = await streamFrom(
-      `${base}/old`,
-      {},
-      new Set(),
-      signal(),
-      limits,
-    );
+    const later = await streamFrom(`${base}/old`, {}, listed, signal(), limits);
     expect(later.moved).toBe(false);
   });
 
@@ -123,7 +120,7 @@ describe("streaming a download", () => {
       res.writeHead(302, { Location: "/again" }).end();
     };
     await expect(
-      streamFrom(`${base}/again`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/again`, {}, listed, signal(), limits),
     ).rejects.toMatchObject({ name: "TooManyRedirects" });
   });
 
@@ -133,7 +130,7 @@ describe("streaming a download", () => {
       res.write("x");
     };
     await expect(
-      streamFrom(`${base}/big`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/big`, {}, listed, signal(), limits),
     ).rejects.toBeInstanceOf(TooLarge);
   });
 
@@ -142,13 +139,7 @@ describe("streaming a download", () => {
       res.writeHead(200, { "Transfer-Encoding": "chunked" });
       res.end(Buffer.alloc(2048, 0x61));
     };
-    const got = await streamFrom(
-      `${base}/big`,
-      {},
-      new Set(),
-      signal(),
-      limits,
-    );
+    const got = await streamFrom(`${base}/big`, {}, listed, signal(), limits);
     await expect(drain(got.body)).rejects.toBeInstanceOf(TooLarge);
   });
 
@@ -156,7 +147,7 @@ describe("streaming a download", () => {
     answer = (_, res) => {
       res.writeHead(200, { "Content-Length": "1024" }).end(Buffer.alloc(1024));
     };
-    const got = await streamFrom(`${base}/ok`, {}, new Set(), signal(), limits);
+    const got = await streamFrom(`${base}/ok`, {}, listed, signal(), limits);
     expect((await drain(got.body)).byteLength).toBe(1024);
   });
 
@@ -165,12 +156,12 @@ describe("streaming a download", () => {
     answer = (_, res) => {
       res.writeHead(200, { "Content-Encoding": "gzip" }).end(packed);
     };
-    const raw = await streamFrom(`${base}/z`, {}, new Set(), signal(), {
+    const raw = await streamFrom(`${base}/z`, {}, listed, signal(), {
       maxBytes: 4096,
       firstByteMs: 5000,
     });
     expect(await drain(raw.body)).toEqual(packed);
-    const unpacked = await streamFrom(`${base}/z`, {}, new Set(), signal(), {
+    const unpacked = await streamFrom(`${base}/z`, {}, listed, signal(), {
       maxBytes: 4096,
       firstByteMs: 5000,
       decode: true,
@@ -191,7 +182,7 @@ describe("streaming a download", () => {
         res.writeHead(302, { Location: `${next}/next` }).end();
       };
       const address = base.replace("http://", "http://reader:pass@");
-      await streamFrom(`${address}/start`, {}, new Set(), signal(), limits);
+      await streamFrom(`${address}/start`, {}, listed, signal(), limits);
       expect(seen[0]?.authorization).toBe(
         `Basic ${Buffer.from("reader:pass").toString("base64")}`,
       );
@@ -209,7 +200,7 @@ describe("streaming a download", () => {
       }, 400);
     };
     await expect(
-      streamFrom(`${base}/slow`, {}, new Set(), signal(), {
+      streamFrom(`${base}/slow`, {}, listed, signal(), {
         maxBytes: 1024,
         firstByteMs: 100,
       }),
@@ -221,7 +212,7 @@ describe("streaming a download", () => {
         res.end("b");
       }, 300);
     };
-    const got = await streamFrom(`${base}/trickle`, {}, new Set(), signal(), {
+    const got = await streamFrom(`${base}/trickle`, {}, listed, signal(), {
       maxBytes: 1024,
       firstByteMs: 100,
     });
@@ -237,7 +228,7 @@ describe("streaming a download", () => {
     const got = await streamFrom(
       `${base}/hang`,
       {},
-      new Set(),
+      listed,
       stop.signal,
       limits,
     );
@@ -251,7 +242,7 @@ describe("streaming a download", () => {
     answer = (_, res) => {
       res.writeHead(200).end("ok");
     };
-    await streamFrom(`${base}/x`, { Range: "bytes=0-" }, new Set(), signal(), {
+    await streamFrom(`${base}/x`, { Range: "bytes=0-" }, listed, signal(), {
       ...limits,
       userAgent: "Test/1",
     });

@@ -184,6 +184,7 @@ async function reach(
   signal: AbortSignal,
   agent: string,
   encodings: string,
+  ownerTyped: boolean,
 ): Promise<Reached> {
   const start = new URL(configured);
   const credentials =
@@ -195,8 +196,10 @@ async function reach(
   start.hash = "";
   const listed = hostOf(start);
   // The owner's leave covers the host they listed and no other, so a public
-  // feed cannot redirect onto a host named for another feed.
-  const ownerAllows = isPrivate(listed) || privateHosts.has(listed);
+  // feed cannot redirect onto a host named for another feed. A private address
+  // the owner typed is leave too; one a feed's author wrote never is.
+  const ownerAllows =
+    (ownerTyped && isPrivate(listed)) || privateHosts.has(listed);
   let url = start;
   let moved = false;
   for (let hop = 0; ; hop += 1) {
@@ -255,6 +258,7 @@ export async function getFeed(
     signal,
     agent,
     compressed,
+    true,
   );
   const status = response.statusCode ?? 0;
   if (status !== 200) {
@@ -314,6 +318,7 @@ export async function streamFrom(
       AbortSignal.any([outer, late.signal]),
       agent,
       decode ? compressed : "identity",
+      false,
     );
   } finally {
     clearTimeout(timer);
