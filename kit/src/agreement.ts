@@ -72,6 +72,9 @@ export interface Agreement {
   // tag does not have it created.
   copy?: true;
   connections?: Record<string, string[]>;
+  // What the vendor last named of a type whose connections in Marfa are agreed
+  // to differ from it.
+  apart?: Record<string, string[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
@@ -93,7 +96,11 @@ export interface Agreement {
     localMark: string;
   };
   tags?: AgreedTags;
+  // The `since` of the beginning of its kind the row was settled for.
+  settled?: string;
 }
+
+export type TagPart = "tags" | "favorite";
 
 export interface AgreedTags {
   epoch: string;
@@ -109,6 +116,9 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
+  // Marfa's side of these stands against what the vendor last stated: all of
+  // it, or only what changed since it was agreed.
+  adopt?: { parts: TagPart[]; changed?: true };
 }
 
 export function mark(value: unknown): string {
@@ -201,6 +211,9 @@ export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
 }
 
+// What an entry's policy has the row keep: whole, or by name.
+export type Adopt = true | ReadonlySet<string>;
+
 export interface MergeInput {
   readonly fields: readonly string[];
   readonly readOnly: (field: string) => boolean;
@@ -209,7 +222,7 @@ export interface MergeInput {
   readonly retired?: readonly string[];
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
-  readonly adopt?: boolean;
+  readonly adopt?: Adopt | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -272,6 +285,18 @@ export function merge(input: MergeInput): Merged {
       agreement !== undefined &&
       (observing || !readOnly(field)) &&
       marfaNow !== at(agreement.marfa, field)
+    ) {
+      if (marfaNow !== "") marfa[field] = marfaNow;
+      continue;
+    }
+    // Where the vendor says what was agreed, the merge carries the person's
+    // edit, so a policy that names the field every run swallows none.
+    if (
+      input.adopt instanceof Set &&
+      input.adopt.has(field) &&
+      (agreement === undefined ||
+        readOnly(field) ||
+        vendorNow !== at(agreement.vendor, field))
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;

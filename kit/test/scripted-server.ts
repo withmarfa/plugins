@@ -23,6 +23,7 @@ export interface Row {
   occurred_at: string;
   created_at: string;
   updated_at: string;
+  trashed_at?: string;
   trashed_with?: string;
   trashed_by_cascade?: true;
   read_only_reason?: string | null;
@@ -998,8 +999,9 @@ export class ScriptedServer {
     const row = this.byId(id);
     if (row.state !== state) this.moved(row.id, by);
     row.state = state;
-    if (state !== "trashed") this.leaveBin(row);
     row.updated_at = this.now();
+    if (state === "trashed") row.trashed_at = row.updated_at;
+    else this.leaveBin(row);
     this.announce("item.state_changed", row);
     return row;
   }
@@ -1030,6 +1032,7 @@ export class ScriptedServer {
     if (row.state !== "trashed") this.moved(id, by);
     row.state = "trashed";
     row.updated_at = this.now();
+    row.trashed_at = row.updated_at;
     this.announce("item.trashed", before);
     this.cascadeFrom(id, id, by);
     return row;
@@ -1081,6 +1084,7 @@ export class ScriptedServer {
     row.trashed_with = root;
     row.trashed_by_cascade = true;
     row.updated_at = this.now();
+    row.trashed_at = row.updated_at;
     this.announce("item.trashed", before);
     return row;
   }
@@ -1105,6 +1109,7 @@ export class ScriptedServer {
   }
 
   private leaveBin(row: Row): void {
+    Reflect.deleteProperty(row, "trashed_at");
     Reflect.deleteProperty(row, "trashed_with");
     Reflect.deleteProperty(row, "trashed_by_cascade");
   }
@@ -3016,11 +3021,15 @@ export class ScriptedServer {
     const next = start + limit < matches.length ? String(start + limit) : null;
     const include = (query.get("include") ?? "").split(",");
     send(200, {
-      data: page.map((row) =>
-        include.includes("edges")
-          ? { ...this.wire(row), edges: this.hydrated(row.id) }
-          : this.wire(row),
-      ),
+      data: page.map((row) => {
+        const item = {
+          ...this.wire(row),
+          ...(include.includes("edges") && { edges: this.hydrated(row.id) }),
+        };
+        return include.includes("metadata")
+          ? { item, metadata: this.metadata(row) }
+          : item;
+      }),
       next_cursor: next,
     });
   }

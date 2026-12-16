@@ -342,6 +342,7 @@ export class Connections {
           ))
         ) {
           plan.kept.add(target);
+          plan.vendor?.add(target);
         }
       }
     }
@@ -356,11 +357,11 @@ export class Connections {
         ...(plan.entry !== undefined && { entry: plan.entry }),
       })),
     )) {
-      plans
-        .find(
-          (plan) => plan.item.id === refused.id && plan.type === refused.type,
-        )
-        ?.kept.delete(refused.target);
+      const plan = plans.find(
+        ({ item, type }) => item.id === refused.id && type === refused.type,
+      );
+      plan?.kept.delete(refused.target);
+      plan?.vendor?.delete(refused.target);
     }
     for (const plan of plans) {
       if ((await this.freshOwned(plan.item.id, plan.entry)) === undefined)
@@ -372,6 +373,7 @@ export class Connections {
         plan.type,
         plan.kept,
         plan.unresolved,
+        plan.vendor,
       );
       if (JSON.stringify(next) !== JSON.stringify(agreement)) {
         this.store.set(plan.item.id, next);
@@ -406,7 +408,8 @@ export class Connections {
       );
       return undefined;
     }
-    const agreedList = agreement.connections?.[type];
+    const apart = agreement.apart?.[type];
+    const agreedList = apart ?? agreement.connections?.[type];
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
@@ -437,13 +440,26 @@ export class Connections {
         (target) => !agreed.has(target) && !wanted.has(target),
       ) ||
       [...agreed].some((target) => wanted.has(target) && !current.has(target));
+    // Where the two sides were settled apart, each keeps its own but for what
+    // the vendor changed since.
+    const settledApart = apart !== undefined && !this.mirrored(spec, type);
     return {
       item,
       ...(entry !== undefined && { entry }),
       type,
       add,
       remove,
-      kept: new Set(wanted),
+      kept: new Set(
+        settledApart
+          ? [
+              ...(agreement.connections?.[type] ?? []).filter(
+                (target) => wanted.has(target) || !agreed.has(target),
+              ),
+              ...[...wanted].filter((target) => !agreed.has(target)),
+            ]
+          : wanted,
+      ),
+      ...(settledApart && { vendor: new Set(wanted) }),
       unresolved,
       putBack: this.mirrored(spec, type) && !seeding && diverged,
       seeded: seeding && remove.length > 0,
@@ -486,6 +502,28 @@ export class Connections {
         })
         .map((edge) => [edge.to_id, edge.id]),
     );
+  }
+
+  async standing(
+    item: Item,
+    spec: Spec,
+    agreement: Agreement,
+    edges: readonly Edge[],
+  ): Promise<Record<string, string[]>> {
+    const standing: Record<string, string[]> = {};
+    for (const type of this.typesFrom(item.type)) {
+      const kind = this.kinds.get(type);
+      const agreed = agreement.connections?.[type];
+      if (
+        kind === undefined ||
+        agreed === undefined ||
+        this.mirrored(spec, type)
+      )
+        continue;
+      const own = await this.own(edges, kind, new Set(agreed));
+      standing[type] = [...own.keys()].sort();
+    }
+    return standing;
   }
 
   async differ(
@@ -886,6 +924,7 @@ export class Connections {
     type: string,
     targets: ReadonlySet<string>,
     unresolved: readonly string[],
+    vendor?: ReadonlySet<string>,
   ): Agreement {
     const connections = {
       ...agreement.connections,
@@ -898,9 +937,14 @@ export class Connections {
     if (Object.keys(pending).length > 0) {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
+    const apart = { ...agreement.apart };
+    if (vendor === undefined) Reflect.deleteProperty(apart, type);
+    else apart[type] = [...vendor].sort();
     const next: Agreement = { ...agreement, connections };
+    Reflect.deleteProperty(next, "apart");
     Reflect.deleteProperty(next, "pending");
     Reflect.deleteProperty(next, "waiting");
+    if (Object.keys(apart).length > 0) next.apart = apart;
     if (Object.keys(pending).length > 0) next.pending = pending;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     return next;
@@ -1142,6 +1186,8 @@ interface Plan {
   readonly add: readonly string[];
   readonly remove: readonly [string, string][];
   readonly kept: Set<string>;
+  // What the vendor holds, where it is agreed to differ from `kept`.
+  readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
   readonly putBack: boolean;
   readonly seeded: boolean;

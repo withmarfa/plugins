@@ -138,28 +138,24 @@ function fixture(journal?: "change" | "remake", ownership = false) {
   };
 }
 
-it("retains a queued purge while its kind is read only, then retries when enabled", async () => {
+it("lets a queued purge go once its kind is read only, and never sends it", async () => {
   const f = fixture();
   expect(await f.once()).toBe(0);
   harness.server.purge("one");
   expect(await f.once()).toBe(0);
   expect(f.attempts).toEqual(["purged"]);
-  const queued = structuredClone(harness.kept()["purges"]);
+  expect(harness.kept()["purges"]).toHaveLength(1);
   f.recover();
   f.allow([]);
   expect(await f.once()).toBe(0);
-  expect(f.attempts).toHaveLength(1);
-  expect(harness.kept()["purges"]).toEqual(queued);
-  f.allow([otherType.id]);
-  harness.server.edit(harness.server.row("two").id, { title: "Healthy edit" });
-  expect(await f.once()).toBe(0);
-  expect(f.attempts).toHaveLength(1);
-  expect(f.healthy).toEqual(["Healthy edit"]);
-  expect(harness.kept()["purges"]).toEqual(queued);
+  expect(harness.kept()["purges"]).toBeUndefined();
+  expect(harness.problems()["purges-let-go"]).toContain("still holds that row");
   f.allow([linkedType.id, otherType.id]);
   expect(await f.once()).toBe(0);
-  expect(f.attempts).toEqual(["purged", "purged"]);
-  expect(harness.kept()["purges"]).toBeUndefined();
+  expect(f.attempts).toEqual(["purged"]);
+  harness.server.purge("two");
+  expect(await f.once()).toBe(0);
+  expect(f.healthy).toHaveLength(1);
 });
 
 it.each(["change", "remake"] as const)(

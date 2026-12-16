@@ -10,6 +10,7 @@ import {
   stateKey,
   unchangedAtVendor,
   unwrittenKey,
+  type Adopt,
   type Agreement,
   type AgreedTags,
   type Merged,
@@ -131,7 +132,7 @@ export interface Spec {
   readonly owned?: boolean;
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
-  readonly adopt?: boolean;
+  readonly adopt?: Adopt;
   readonly type: string;
   readonly source: string;
   readonly link: string | undefined;
@@ -245,9 +246,23 @@ function forRowOf(
     ...(policy.firstAgreement !== undefined && {
       firstAgreement: policy.firstAgreement,
     }),
-    ...(policy.adopt === true && entry !== undefined && { adopt: true }),
+    ...(policy.adopt !== undefined &&
+      entry !== undefined && { adopt: adoptOf(kind, policy.adopt) }),
     twoWay: kind.twoWay && policy.owned !== false,
   };
+}
+
+function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
+  if (adopt === true) return true;
+  for (const name of adopt)
+    if (
+      name !== "tags" &&
+      name !== "favorite" &&
+      !kind.fields.includes(name) &&
+      !kind.omitted.has(name)
+    )
+      throw new Error(`undeclared policy field ${name}`);
+  return new Set(adopt.filter((name) => name !== kind.link));
 }
 
 export function unreadableIn(
@@ -987,7 +1002,8 @@ export class Rows {
       };
     }
     for (let attempt = 0; ; attempt += 1) {
-      if (forRow(this.kind, row, entry).owned === false) {
+      const kind = forRow(this.kind, row, entry);
+      if (kind.owned === false) {
         this.hooks.omitted?.();
         return;
       }
@@ -1004,7 +1020,7 @@ export class Rows {
           : undefined;
       if (!merged.write && rekey === undefined && mark === undefined) {
         this.hooks.withdrawn?.drop(row.id);
-        this.agree(row.id, merged.agreement, entry);
+        this.agree(row.id, merged.agreement, entry, kind.adopt);
         this.report(row.id, merged);
         if (moved) this.count(row.id, "updated");
         else this.count(row.id, "unchanged");
@@ -1070,7 +1086,7 @@ export class Rows {
         );
         this.index(written.item);
         this.hooks.withdrawn?.drop(row.id);
-        this.agree(row.id, merged.agreement, entry);
+        this.agree(row.id, merged.agreement, entry, kind.adopt);
         if (keeping.copy !== undefined || keeping.lasting !== undefined)
           this.dropCopying(row.id);
         this.report(row.id, merged, keeping);
@@ -1161,7 +1177,7 @@ export class Rows {
       retired: kind.retired,
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
-      adopt: kind.adopt === true,
+      adopt: kind.adopt,
       agreement,
       row: {
         properties: row.properties,
@@ -1219,6 +1235,10 @@ export class Rows {
         field !== undefined &&
         (kind.observed?.has(field) === true ||
           (kind.adopt === true && !mirrors(kind, field, rowProperties))),
+      adopted:
+        field !== undefined &&
+        kind.adopt instanceof Set &&
+        kind.adopt.has(field),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
@@ -1257,7 +1277,12 @@ export class Rows {
     }
   }
 
-  private agree(id: string, agreement: Agreement, entry: Entry): void {
+  private agree(
+    id: string,
+    agreement: Agreement,
+    entry: Entry,
+    adopt?: Adopt,
+  ): void {
     this.hooks.upserted?.(this.kind.type, entry);
     const value = this.linkOf(cleaned(entry.properties));
     const was = this.store.get(id);
@@ -1267,7 +1292,7 @@ export class Rows {
     let tags: AgreedTags | undefined;
     if (this.kind.tags !== undefined) {
       this.tagged.set(id, entry);
-      tags = notedTags(this.kind.tags, was?.tags, entry);
+      tags = notedTags(this.kind.tags, was?.tags, entry, adopt);
       if (tags !== undefined && !fits({ ...agreement, tags })) {
         tags = { ...tags };
         delete tags.seen;
@@ -1281,6 +1306,7 @@ export class Rows {
       ...(tags !== undefined && { tags }),
       ...(value !== undefined && { link: value }),
       ...(was?.connections !== undefined && { connections: was.connections }),
+      ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&

@@ -1,0 +1,131 @@
+import {
+  agreedState,
+  changedInMarfa,
+  laterThan,
+  mark,
+  held,
+  type AgreedTags,
+  type Agreement,
+} from "./agreement.js";
+import type { TaggedRow } from "./marfa.js";
+import {
+  cascaded,
+  connectKey,
+  mirrors,
+  watchedFields,
+  type Spec,
+} from "./rows.js";
+import { literalOf } from "./status.js";
+import type { CarriedKind } from "./store.js";
+import { apartTags, carriedTags, favoriteTag, fitTags } from "./tags.js";
+
+// With no record and no key, the kind is taken as carried all along.
+export function begins(
+  twoWay: boolean,
+  record: CarriedKind | undefined,
+  key: string | undefined,
+): boolean {
+  if (!twoWay) return false;
+  if (record === undefined) return key !== undefined;
+  return !record.on || record.key !== key;
+}
+
+// Whether nothing happened to a row since its kind was last settled, as far as
+// its times say: all there is to go by where nothing was agreed for it.
+export function fromBefore(
+  at: string | undefined,
+  record: CarriedKind | undefined,
+): boolean {
+  return record?.since !== undefined && !laterThan(at, record.since);
+}
+
+// Agrees a row as it stands: Marfa's side becomes the row's and the vendor's
+// stays, so nothing is sent for what differs, and the vendor's next change to
+// it lands. A field the vendor alone says keeps its mark, to be put back.
+export function settleRow(
+  kind: Spec,
+  row: TaggedRow,
+  agreement: Agreement,
+  connections: Readonly<Record<string, string[]>>,
+  condition: (key: string, message: string) => void,
+): { next: Agreement; differs: boolean } {
+  const { item } = row;
+  const own = (field: string) => !mirrors(kind, field, item.properties);
+  const changed = changedInMarfa(
+    agreement,
+    watchedFields(kind).filter(own),
+    item.properties,
+  );
+  const marfa = { ...agreement.marfa };
+  for (const field of changed) {
+    const value = mark(held(item.properties, field));
+    if (value === "") Reflect.deleteProperty(marfa, field);
+    else marfa[field] = value;
+  }
+  const state = agreedState(item.state);
+  const next: Agreement = { ...agreement, marfa, state };
+  for (const key of [
+    "waiting",
+    "refused",
+    "declined",
+    "made",
+    "theirs",
+    "copying",
+    "statusWrite",
+  ] as const)
+    Reflect.deleteProperty(next, key);
+  const waiting = Object.entries(agreement.waiting ?? {}).filter(
+    ([key]) => key === connectKey || (!key.startsWith("@") && !own(key)),
+  );
+  if (waiting.length > 0) next.waiting = Object.fromEntries(waiting);
+  if (state !== agreement.state) {
+    Reflect.deleteProperty(next, "stateBy");
+    Reflect.deleteProperty(next, "stateAt");
+    if (state === "trashed" && cascaded(item)) {
+      next.stateBy = "cascade";
+      next.stateAt = item.updated_at;
+    }
+  }
+  const status = kind.fieldMap?.statusField() ?? kind.statusField;
+  if (agreement.paired !== undefined && status !== undefined) {
+    const { vendor, type } = agreement.paired;
+    const word = literalOf(item.properties, status);
+    next.paired = {
+      ...(vendor !== undefined && { vendor }),
+      type,
+      row: word,
+      base: word,
+    };
+  }
+  let differs = changed.length > 0 || state !== agreement.state;
+  for (const [type, now] of Object.entries(connections)) {
+    const was = agreement.connections?.[type] ?? [];
+    if (mark([...was].sort()) === mark(now)) continue;
+    differs = true;
+    next.apart = { [type]: was, ...next.apart };
+    next.connections = { ...next.connections, [type]: now };
+  }
+  if (kind.tags?.sends !== true) return { next, differs };
+  const tags = apartTags(kind.tags, agreement.tags, {
+    tags: new Set(carriedTags(row, kind.tags)),
+    favorite: row.tags.includes(favoriteTag),
+  });
+  differs ||= (tags.untaken ?? []).length > 0;
+  Reflect.deleteProperty(next, "tags");
+  const fitted = fitTags(item.id, next, tags, condition);
+  if (fitted !== undefined) return { next: fitted, differs };
+  condition(
+    `tags-unkept:${item.id}`,
+    `the agreement of ${item.id} has no room for its tags, so a change made to them in Marfa is not sent until it does`,
+  );
+  // Both sides stand as they are whenever the tags are next settled.
+  const standing = {
+    epoch: tags.epoch,
+    adopt: { parts: ["tags", "favorite"] },
+    due: true,
+  } satisfies AgreedTags;
+  return {
+    next: fitTags(item.id, next, standing, condition) ?? next,
+    differs,
+  };
+}

@@ -27,10 +27,15 @@ export interface RowPolicy {
   /** Preserve schedules divergent mutable values; hold seeds missing fields, no outbound edit. */
   readonly firstAgreement?: "preserve" | "hold";
   /**
-   * Takes over a row another rule held: its state becomes the agreed one, so
-   * an earlier change in Marfa, such as an archive, is not carried. Entry only.
+   * Keeps what the row holds against the entry, agreed and never sent. `true`
+   * takes over a row another rule held: its state, and the fields, tags and
+   * favorite changed since agreed. Entry only.
+   *
+   * A list names fields, `tags` and `favorite`, each kept where nothing is
+   * agreed or the vendor says something new. Over an unchanged entry an edit is
+   * sent as usual.
    */
-  readonly adopt?: boolean;
+  readonly adopt?: true | readonly string[];
 }
 
 /**
@@ -692,6 +697,12 @@ export interface Kind<K extends string = string> {
   readonly type: TypeDefinition;
   /** The properties the vendor holds; the rest are Marfa's and never touched. */
   readonly fields: readonly string[];
+  /**
+   * Names what the kind carries back. Change it when a new version carries rows
+   * the last one did not: that run settles every row of the kind as it stands,
+   * so nothing done before it is sent.
+   */
+  readonly carriesFrom?: string;
   /**
    * Fields never carried back: Marfa mirrors them by putting back a local
    * change. Every field of a kind not carried back is read-only, and so is the

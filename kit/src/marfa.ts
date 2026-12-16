@@ -395,6 +395,13 @@ export interface NewRow {
 
 const reportMs = 15_000;
 
+export interface TaggedRow {
+  readonly item: Item;
+  // As Marfa holds it, before the mapping.
+  readonly raw: Item;
+  readonly tags: readonly string[];
+}
+
 export class Marfa {
   private readonly client: MarfaClient;
   private readonly uploads: MarfaClient;
@@ -1132,36 +1139,60 @@ export class Marfa {
   ): Promise<Item[]> {
     const rows: Item[] = [];
     let counted = 0;
-    for (const read of this.types?.reads(type) ?? [type]) {
-      const walk = (this.types === undefined ? this : this.raw).walkOwnRows(
-        read,
-        state,
-        edges,
-        bound?.most,
-      );
-      for await (const found of walk) {
-        const row = this.seen(found);
-        rows.push(row);
-        if (bound?.counts(row) === true && (counted += 1) >= bound.most)
-          return rows;
-      }
+    const walk = this.walkReads(
+      type,
+      state,
+      edges ? "edges" : undefined,
+      bound?.most,
+    );
+    for await (const { item } of walk) {
+      const row = this.seen(item);
+      rows.push(row);
+      if (bound?.counts(row) === true && (counted += 1) >= bound.most)
+        return rows;
     }
     return rows;
+  }
+
+  async taggedRows(type: string): Promise<TaggedRow[]> {
+    const rows: TaggedRow[] = [];
+    for await (const { item: raw, tags } of this.walkReads(
+      type,
+      "any",
+      "metadata",
+    ))
+      rows.push({ item: this.seen(raw), raw, tags });
+    return rows;
+  }
+
+  private async *walkReads(
+    type: string,
+    state: "any" | "active",
+    include: "edges" | "metadata" | undefined,
+    first?: number,
+  ): AsyncGenerator<{ item: Item; tags: string[] }> {
+    for (const read of this.types?.reads(type) ?? [type])
+      yield* (this.types === undefined ? this : this.raw).walkOwnRows(
+        read,
+        state,
+        include,
+        first,
+      );
   }
 
   private async *walkOwnRows(
     type: string,
     state: "any" | "active",
-    edges: boolean,
+    include: "edges" | "metadata" | undefined,
     first = listingPage,
-  ): AsyncGenerator<Item> {
+  ): AsyncGenerator<{ item: Item; tags: string[] }> {
     const walk = pages(async (cursor) => {
       const { data, error, response } = await this.client.GET("/items", {
         params: {
           query: {
             type,
             state,
-            ...(edges && { include: "edges" }),
+            ...(include !== undefined && { include }),
             limit:
               cursor === undefined ? Math.min(first, listingPage) : listingPage,
             ...(cursor !== undefined && { cursor }),
@@ -1172,7 +1203,10 @@ export class Marfa {
       return data;
     });
     // A page asked for without `include` carries bare items.
-    for await (const row of walk) yield "item" in row ? row.item : row;
+    for await (const row of walk)
+      yield "item" in row
+        ? { item: row.item, tags: row.metadata.tags }
+        : { item: row, tags: [] };
   }
 
   // A filter names at most ten targets joined by `OR`, so many targets are
@@ -1397,9 +1431,7 @@ export class Marfa {
     return data.metadata.tags;
   }
 
-  async tagged(
-    id: string,
-  ): Promise<{ item: Item; raw: Item; tags: string[] } | undefined> {
+  async tagged(id: string): Promise<TaggedRow | undefined> {
     const { data, error, response } = await this.client.GET("/items/{id}", {
       params: { path: { id } },
     });
@@ -1412,10 +1444,8 @@ export class Marfa {
     };
   }
 
-  async taggedMany(
-    ids: readonly string[],
-  ): Promise<Map<string, { item: Item; raw: Item; tags: string[] }>> {
-    const found = new Map<string, { item: Item; raw: Item; tags: string[] }>();
+  async taggedMany(ids: readonly string[]): Promise<Map<string, TaggedRow>> {
+    const found = new Map<string, TaggedRow>();
     for (let at = 0; at < ids.length; at += bulkGetIds) {
       const { data, error, response } = await this.client.POST(
         "/items/bulk-get",
@@ -1781,7 +1811,7 @@ export class Marfa {
     process: string,
     state: Record<string, unknown>,
     problems: Record<string, string>,
-  ): Promise<void> {
+  ): Promise<string> {
     const intended = JSON.parse(JSON.stringify({ state, problems })) as {
       state: Record<string, unknown>;
       problems: Record<string, string>;
@@ -1799,6 +1829,7 @@ export class Marfa {
         "invalid state acknowledgment; restart before writing again",
       );
     }
+    return data.updated_at;
   }
 
   async lookupAgreements(
