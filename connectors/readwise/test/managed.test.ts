@@ -338,7 +338,7 @@ describe("export rows Reader manages", () => {
           return held.properties;
         },
         async highlights() {
-          const entry = await f.shared.highlight(
+          const [entry] = await f.shared.highlight(
             {
               user_book_id: 7,
               ...(exportTitle !== undefined && { title: exportTitle }),
@@ -377,7 +377,7 @@ describe("export rows Reader manages", () => {
       const f = setup([held]);
       f.reader.document = (id) =>
         Promise.resolve(id === "hi" ? document : undefined);
-      const entry = await f.shared.highlight(
+      const [entry] = await f.shared.highlight(
         {
           user_book_id: 7,
           external_id: "doc",

@@ -20,7 +20,13 @@ import {
 } from "../src/types.js";
 import type { Source } from "../src/export.js";
 
-const production = { account: "sample", reader: true, inboundOnly: true };
+const production = {
+  account: "sample",
+  reader: true,
+  inboundOnly: true,
+  keepMine: true,
+  adopting: new Set<string>(),
+};
 
 it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
   "adopts only a safe active highlight identity with production policy; lone holder=%s",

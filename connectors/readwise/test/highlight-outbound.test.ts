@@ -237,7 +237,7 @@ describe("an edit in Marfa", () => {
     },
   );
 
-  it("records the last three values it replaced, lost answers and repeats included", async () => {
+  it("records the first value it replaced and the last two, lost answers and repeats included", async () => {
     let replaced: string[] | undefined;
     const set = async (value: string, agreed: string) => {
       const answer = await run.change(
@@ -258,10 +258,11 @@ describe("an edit in Marfa", () => {
     const [first] = replaced ?? [];
     await set("Two", "One");
     await set("Three", "Two");
-    expect(replaced).toHaveLength(3);
+    const [, second, third] = replaced ?? [];
     await set("Four", "Three");
     expect(replaced).toHaveLength(3);
-    expect(replaced).not.toContain(first);
+    expect(replaced?.slice(0, 2)).toEqual([first, third]);
+    expect(replaced).not.toContain(second);
   });
 
   it("says Readwise holds the other favorite, since no API sets one", async () => {

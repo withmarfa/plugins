@@ -275,6 +275,7 @@ it("gives a source made in Marfa its Readwise ID with its first highlight, and k
     image_url: "https://example.com/cover.png",
     account: "primary",
   };
+  await run.once();
   const { id } = run.marfa.insert(undefined, { ...written }, "readwise.source");
   await run.once();
   expect(run.vendor.writes).toEqual([]);
@@ -347,6 +348,7 @@ it.each([false, true])(
 
 it("makes a source and a highlight whose rows name no account its own, and says so of one that names another", async () => {
   const run = await library();
+  await run.once();
   const source = run.marfa.insert(
     undefined,
     { title: "Letters" },
@@ -455,6 +457,7 @@ it("lets Reader's newer reading win over a change that was interrupted, and lets
 
 it("says so where Readwise keeps one source for two made in Marfa, until a highlight gives the second its own", async () => {
   const run = await library();
+  await run.once();
   const [first = "", second = ""] = ["First", "Second"].map((notes) => {
     const { id } = run.marfa.insert(
       undefined,

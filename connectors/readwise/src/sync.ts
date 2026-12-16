@@ -24,7 +24,10 @@ import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
 type Context = RunContext<typeof settings> & ReadContext & ReaderContext;
 
 // Reader reads even when the export fails, since the two answer from separate APIs; the first failure is the run's.
-export async function sync(context: Context): Promise<void> {
+export async function sync(
+  context: Context,
+  adopting: Set<string>,
+): Promise<void> {
   const config = parseConfig(context.env);
   const held = heldRows(context.pendingOutbound(), config.account);
   // A write of a source clears a property it leaves out, so each carries the
@@ -33,7 +36,7 @@ export async function sync(context: Context): Promise<void> {
   const rows = thumbnails ? await heldSources(context) : undefined;
   const reading = rows === undefined ? context : carrying(context, rows);
   try {
-    await read(reading, held, config);
+    await read(reading, held, config, adopting);
   } catch (error) {
     throw explained(context, held, error);
   }
@@ -81,9 +84,11 @@ async function read(
   context: Context,
   held: Held,
   config: ReturnType<typeof parseConfig>,
+  adopting: Set<string>,
 ): Promise<void> {
+  const options = { held, adopting, keepMine: config.keepMine };
   if (!config.reader) {
-    await exportSync(context, { held });
+    await exportSync(context, options);
     return;
   }
   const pictures =
@@ -93,8 +98,8 @@ async function read(
   let failure: { error: unknown } | undefined;
   try {
     await exportSync(context, {
+      ...options,
       readerListing: true,
-      held,
       ...(pictures !== undefined && { pictures }),
     });
   } catch (error) {

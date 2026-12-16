@@ -507,6 +507,7 @@ describe("a run with thumbnails", () => {
     const { marfa, vendor, once } = await fixture();
     const [book] = vendor.sources;
     if (book === undefined) throw new Error("fixture source missing");
+    await once();
     book.cover_image_url = cover;
     marfa.requests.length = 0;
     await once();
@@ -517,8 +518,7 @@ describe("a run with thumbnails", () => {
           request.query.get("type") === "readwise.source" &&
           request.query.get("state") === "any",
       );
-    // The kit reads the type once to watch it; the thumbnails read it once.
-    expect(reads).toHaveLength(2);
+    expect(reads).toHaveLength(1);
   });
 
   it("keeps the thumbnail through a rewrite of the source while the image stays", async () => {

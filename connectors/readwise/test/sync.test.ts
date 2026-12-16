@@ -91,7 +91,21 @@ function fixture() {
     signal: new AbortController().signal,
     waitUntil: () => Promise.resolve(),
     hints: undefined,
-    inspect: () => Promise.resolve({ items: [], tombstones: [] }),
+    inspect: (type, { links = [] }) =>
+      Promise.resolve({
+        items: written
+          .filter((write) => write.type === type)
+          .flatMap(({ entries }) => entries)
+          .filter(({ source_id }) => links.includes(source_id))
+          .map(({ source_id, properties }) => ({
+            id: source_id,
+            type,
+            source_id,
+            state: "active",
+            properties,
+          })) as unknown as Item[],
+        tombstones: [],
+      }),
     held: () => Promise.resolve([]),
     forScope: (name) =>
       name === "reader-refresh"
@@ -276,6 +290,23 @@ describe("Readwise export checkpoints", () => {
   });
   it("archives only explicit tombstones, not a source's unmarked highlights", async () => {
     const f = fixture();
+    f.setAnswer(() =>
+      Promise.resolve({
+        count: 2,
+        nextPageCursor: null,
+        results: [
+          {
+            user_book_id: 1,
+            highlights: [
+              { id: 1, text: "Kept" },
+              { id: 2, text: "Deleted" },
+            ],
+          },
+        ],
+      }),
+    );
+    await f.run();
+    f.setNow(start + 60_000);
     f.setAnswer(() =>
       Promise.resolve({
         count: 2,

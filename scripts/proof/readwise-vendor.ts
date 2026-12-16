@@ -33,6 +33,7 @@ export interface ReaderFixtureHighlight {
   location_type?: string;
   highlighted_at?: string;
   created_at?: string;
+  updated_at?: string;
   tags?: FixtureTag[];
   is_favorite?: boolean;
   is_deleted?: boolean;
@@ -75,6 +76,7 @@ const plain = (text: string): string =>
 export async function readwiseVendor({
   incremental = false,
   token = "reader-fixture-token",
+  pageSize = Infinity,
 } = {}) {
   const documents = new Map<string, ReaderFixtureDocument>();
   const sources: ReaderFixtureSource[] = [];
@@ -84,7 +86,7 @@ export async function readwiseVendor({
     body: Record<string, unknown>;
   }[] = [];
   const requests: string[] = [];
-  const faults: { how: Fault; on: RegExp }[] = [];
+  const faults: { how: Fault; on: RegExp; after: number }[] = [];
   let denied: RegExp | undefined;
   let readerReaches = true;
   let nextId = 9_000;
@@ -92,6 +94,37 @@ export async function readwiseVendor({
   const passages = new Map<string, string>();
   const original = new Map<number, Pick<ReaderFixtureSource, "title">>();
   const mint = (): number => (nextId += 1);
+  // Each highlight as its app first sent it, and the ID it was last sent under.
+  const sent: {
+    source: ReaderFixtureSource;
+    first: ReaderFixtureHighlight;
+    last: number;
+  }[] = [];
+  const everSent = new Set<number>();
+  const apps = () =>
+    sources.filter(({ source }) => source !== "marfa" && source !== "reader");
+  const noteSent = (): void => {
+    for (const source of apps())
+      for (const one of source.highlights) {
+        if (everSent.has(one.id)) continue;
+        everSent.add(one.id);
+        const first = structuredClone(one);
+        Object.assign(first, firsts.get(one.id));
+        for (const field of [
+          "note",
+          "tags",
+          "is_favorite",
+          "is_deleted",
+        ] as const)
+          Reflect.deleteProperty(first, field);
+        sent.push({ source, first, last: one.id });
+      }
+  };
+  // What a highlight held before any PATCH.
+  const firsts = new Map<
+    number,
+    Pick<ReaderFixtureHighlight, "text" | "color">
+  >();
   const live = (id: number) => {
     for (const source of sources)
       for (const highlight of source.highlights)
@@ -320,6 +353,11 @@ export async function readwiseVendor({
     }
     if (method === "PATCH") {
       const { text, note, color, url } = body;
+      if (!firsts.has(id))
+        firsts.set(id, {
+          text: highlight.text,
+          ...(highlight.color !== undefined && { color: highlight.color }),
+        });
       if (typeof text === "string") {
         if (text.length > 8_191)
           return { status: 400, body: { text: ["refused"] } };
@@ -434,7 +472,9 @@ export async function readwiseVendor({
         response.writeHead(403).end();
         return;
       }
-      const at = faults.findIndex(({ on }) => on.test(line));
+      const at = faults.findIndex(
+        (one) => one.on.test(line) && (one.after -= 1) < 0,
+      );
       const fault = at < 0 ? undefined : faults.splice(at, 1)[0]?.how;
       if (fault === "throttled") {
         response.writeHead(429, { "Retry-After": "60" }).end();
@@ -458,16 +498,32 @@ export async function readwiseVendor({
         one.updated_at === undefined ||
         one.updated_at > after;
       if (request.method === "GET" && url.pathname === "/v2/export/") {
-        const results = sources.filter(
-          (source) =>
-            changed(source) &&
-            (!url.searchParams.has("ids") ||
-              String(source.user_book_id) === url.searchParams.get("ids")),
-        );
+        const start = Number(url.searchParams.get("pageCursor") ?? 0);
+        let at = 0;
+        const results = sources
+          .filter(
+            (source) =>
+              changed(source) &&
+              (!url.searchParams.has("ids") ||
+                String(source.user_book_id) === url.searchParams.get("ids")),
+          )
+          .flatMap((source) => {
+            const from = at;
+            const highlights = source.highlights
+              .filter(changed)
+              .filter(() => (at += 1) > start && at <= start + pageSize);
+            if (at === from) at += 1;
+            return highlights.length > 0 ||
+              (source.highlights.length === 0 &&
+                from >= start &&
+                from < start + pageSize)
+              ? [{ ...source, highlights }]
+              : [];
+          });
         response.end(
           JSON.stringify({
             count: results.length,
-            nextPageCursor: null,
+            nextPageCursor: at > start + pageSize ? start + pageSize : null,
             results,
           }),
         );
@@ -537,11 +593,54 @@ export async function readwiseVendor({
     base,
     /** The next write lands and its answer is lost. */
     uncertain: () => {
-      faults.push({ how: "lost", on: /^(?:POST|PATCH|DELETE) / });
+      faults.push({ how: "lost", on: /^(?:POST|PATCH|DELETE) /, after: 0 });
     },
-    /** The next request that matches fails as named; only a lost one lands. */
-    fail: (how: Fault, on: RegExp) => {
-      faults.push({ how, on });
+    /** The next request that matches, once `after` have passed, fails as named; only a lost one lands. */
+    fail: (how: Fault, on: RegExp, after = 0) => {
+      faults.push({ how, on, after });
+    },
+    /**
+     * Each app makes every highlight it ever sent again, under a new ID, in
+     * its first words and color and with no note or tags. The `retitled` go to
+     * a new source of another title.
+     */
+    sendAgain: (
+      retitled: (index: number) => boolean = () => false,
+    ): number[] => {
+      noteSent();
+      const now = new Date().toISOString();
+      const renamed = new Map<ReaderFixtureSource, ReaderFixtureSource>();
+      return sent.map((one, index) => {
+        let into = one.source;
+        if (retitled(index)) {
+          into = renamed.get(one.source) ?? {
+            ...one.source,
+            user_book_id: mint(),
+            title: `${one.source.title} (updated)`,
+            highlights: [],
+          };
+          if (!renamed.has(one.source)) sources.push(into);
+          renamed.set(one.source, into);
+        }
+        into.updated_at = now;
+        one.last = mint();
+        everSent.add(one.last);
+        into.highlights.push({
+          ...one.first,
+          id: one.last,
+          created_at: now,
+          updated_at: now,
+        });
+        return one.last;
+      });
+    },
+    /** Each app deletes every highlight but the one it last sent, or that one too. A deletion leaves `updated_at` as it was. */
+    deleteSent: (last = false): void => {
+      noteSent();
+      const kept = new Set(last ? [] : sent.map((one) => one.last));
+      for (const source of apps())
+        for (const one of source.highlights)
+          if (!kept.has(one.id)) one.is_deleted = true;
     },
     /** Every request that matches is refused with 403 until it is called again. */
     deny: (on: RegExp | undefined) => {

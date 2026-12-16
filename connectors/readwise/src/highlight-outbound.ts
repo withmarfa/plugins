@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   LinkTaken,
   Refused,
@@ -32,12 +31,12 @@ import {
   type ReaderDocument,
 } from "./reader.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
+import { replacedWith, written, type Written } from "./replaced.js";
+import type { ReturnedState } from "./returned.js";
 import { linkSource } from "./source-outbound.js";
 import { WriteRefused } from "./write-http.js";
 
 const excerptOf = "excerpt-of";
-const written = ["text", "note", "color"] as const;
-type Written = (typeof written)[number];
 
 /** The source the highlight sits under: a create is told of it, anything else names it as the agreed placement. */
 function sourceOf(change: Change): Item | undefined {
@@ -98,28 +97,6 @@ function wantedOf({ item, changed }: Change): Partial<Record<Written, string>> {
   }
   if (wanted.note !== undefined) refuseLong(item, "note");
   return wanted;
-}
-
-const replacedLimit = 3;
-
-/** The digests of the values Marfa replaced at Readwise, with these added: the last few of each field. */
-function replacedWith(
-  item: Item,
-  values: Partial<Record<Written, string>>,
-): string[] | undefined {
-  const held: unknown = item.properties["readwise_replaced"];
-  let digests = Array.isArray(held)
-    ? held.filter((one): one is string => typeof one === "string")
-    : [];
-  for (const [field, value] of Object.entries(values)) {
-    const digest = `${field}:${createHash("sha256").update(value.trim()).digest("hex").slice(0, 12)}`;
-    digests = [...digests.filter((one) => one !== digest), digest];
-    const own = digests.filter((one) => one.startsWith(`${field}:`));
-    digests = digests.filter(
-      (one) => !own.slice(0, -replacedLimit).includes(one),
-    );
-  }
-  return digests.length === 0 ? undefined : digests;
 }
 
 /** No API sets a favorite, so a highlight just made is none, and one an edit would change stays as it was. */
@@ -710,7 +687,20 @@ export async function createHighlight(
   return answer;
 }
 
-/** False where the highlight still stands, so the restore has nothing to make. */
+/** The live highlight the source sent in place of the one a row names, where it has. */
+async function sentAgain(
+  id: number | undefined,
+  { state }: OutboundContext,
+  { highlights }: Vendor,
+): Promise<number | undefined> {
+  const { returned = [] } = (state.get("export") ?? {}) as ReturnedState;
+  for (const [sent, held] of [...returned].reverse())
+    if (held === id && (await highlights.highlight(sent)) !== undefined)
+      return sent;
+  return undefined;
+}
+
+/** False where the highlight still stands, or its source sent it again, so the restore has nothing to make. */
 export async function remakeHighlight(
   change: Change,
   context: OutboundContext,
@@ -725,6 +715,12 @@ export async function remakeHighlight(
           ? await vendor.highlights.highlight(highlights)
           : undefined;
     if (standing !== undefined) return false;
+    const sent = await sentAgain(highlights, context, vendor);
+    if (sent !== undefined) {
+      const link = identity(vendor.config.account, "highlight", sent);
+      await take(change.item, [link], undefined, context);
+      return false;
+    }
   }
   await createHighlight(change, context, vendor, true);
   dropPassage(change.item.id, context);

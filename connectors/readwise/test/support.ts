@@ -16,6 +16,7 @@ afterEach(async () => {
 export async function fixture(
   settings: Record<string, unknown> = {},
   incremental = false,
+  pageSize = Infinity,
 ) {
   const marfa = await new ScriptedServer("readwise", {
     types: [
@@ -26,7 +27,7 @@ export async function fixture(
     ],
     edges: ["excerpt-of", "references", "attached-to"],
   }).start();
-  const vendor = await readwiseVendor({ incremental });
+  const vendor = await readwiseVendor({ incremental, pageSize });
   stopping.push(async () => {
     await marfa.stop();
     await vendor.close();

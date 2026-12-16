@@ -22,7 +22,11 @@ import { rowPolicy, type PolicyConfig } from "./policy.js";
 import { sync } from "./sync.js";
 import { thumbnailField } from "./thumbnails.js";
 
+// Changing this settles every row again as it stands, with nothing done before then sent.
+const carriesFrom = "highlights-both-ways";
+
 export function connector() {
+  const adopting = new Set<string>();
   let config: PolicyConfig | undefined;
   return defineConnector({
     name: "readwise",
@@ -41,6 +45,8 @@ export function connector() {
         account: parsed.account,
         reader: parsed.reader,
         inboundOnly: parsed.inboundOnly,
+        keepMine: parsed.keepMine,
+        adopting,
       };
     },
     types: [
@@ -62,6 +68,8 @@ export function connector() {
         policy: (item, entry, archiving) =>
           rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,
+        holdArchives: true,
+        carriesFrom,
       },
       {
         name: "highlight",
@@ -72,6 +80,8 @@ export function connector() {
         tags: true,
         favorite: true,
         agreedBase: true,
+        holdArchives: true,
+        carriesFrom,
         readOnly: [
           ...highlightFields.filter(
             (field) =>
@@ -125,7 +135,7 @@ export function connector() {
     ],
     carries: (values) =>
       parseConfig(values).inboundOnly ? [] : [sourceType.id, highlightType.id],
-    run: sync,
+    run: (context) => sync(context, adopting),
     preflight,
     onChange,
     remake,
