@@ -2,13 +2,13 @@
   "name": "podcasts",
   "title": "Podcasts",
   "description": "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
-  "mark": "lucide:podcast",
+  "mark": "lucide:mic",
   "maker": "WithMarfa",
   "marfa": "0.0.133",
   "connector": {
     "source": "podcasts",
     "source_name": "Podcasts",
-    "source_mark": "lucide:podcast",
+    "source_mark": "lucide:mic",
     "kinds": [
       { "name": "show", "type": "podcast.show", "direction": "in" },
       { "name": "episode", "type": "podcast.episode", "direction": "in" }

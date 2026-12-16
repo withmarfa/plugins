@@ -82,13 +82,13 @@ export function connector() {
   return defineConnector({
     name: "podcasts",
     title: "Podcasts",
-    mark: "lucide:podcast",
+    mark: "lucide:mic",
     maker: "WithMarfa",
     description:
       "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
     source: "podcasts",
     sourceName: "Podcasts",
-    sourceMark: "lucide:podcast",
+    sourceMark: "lucide:mic",
     readme: "connectors/podcasts/README.md",
     types: [
       {
