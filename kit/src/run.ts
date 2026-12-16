@@ -4366,6 +4366,17 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     return next;
   };
+  // Settling marks the fields of a row as agreed while its create is still
+  // unanswered, so a create the vendor never took has to unsay them.
+  const withoutFields = (
+    { link }: Pick<Spec, "link">,
+    agreement: Agreement,
+  ): Agreement => ({
+    ...agreement,
+    marfa: Object.fromEntries(
+      Object.entries(agreement.marfa).filter(([field]) => field === link),
+    ),
+  });
   const planOf = (
     spec: Spec,
     item: Item,
@@ -4921,6 +4932,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       else store.clear(item.id);
     if (plan.skip !== undefined) return;
     const { current, changeKind, unlinked } = plan;
+    if (changeKind === "created") agreement = withoutFields(kind, agreement);
     if (
       changeKind === "created" &&
       agreement.attempted === undefined &&
@@ -6142,6 +6154,15 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (error instanceof Unreachable) {
           unreached(id, error);
           continue;
+        }
+        if (
+          over === undefined &&
+          change.kind === "created" &&
+          agreement !== undefined &&
+          (error instanceof Refused || error instanceof Declined)
+        ) {
+          const { spec } = lane(change.item.type);
+          store.set(id, withoutFields(spec, store.get(id) ?? agreement));
         }
         if (error instanceof Refused && change.kind !== "purged")
           refuse(id, change, error);
