@@ -1,7 +1,7 @@
 {
   "name": "readwise",
   "title": "Readwise",
-  "description": "Sources and complete highlights from one Readwise account, and, when turned on, Reader documents with supported two-way edits.",
+  "description": "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
   "mark": "lucide:highlighter",
   "maker": "WithMarfa",
   "marfa": "0.0.123",

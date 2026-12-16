@@ -32,7 +32,7 @@ export function connector() {
     source: "readwise",
     sourceName: "Readwise",
     description:
-      "Sources and complete highlights from one Readwise account, and, when turned on, Reader documents with supported two-way edits.",
+      "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
     readme: "connectors/readwise/README.md",
     settings,
     checkEnv(values) {

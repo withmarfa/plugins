@@ -1,15 +1,53 @@
 # Readwise
 
-Brings the sources and complete highlights of one Readwise account into Marfa, with their annotations, tags and favorites. With Reader turned on, it also brings Reader documents, highlights and available content, and carries supported edits back to Reader. By default, Reader is off and the connector writes nothing to Readwise.
+Brings the sources and complete highlights of one Readwise account into Marfa, with their annotations, tags and favorites, and carries the changes you make to them in Marfa back to Readwise. With Readwise Reader turned on, it also brings Reader's documents and their content, and carries changes to those back too.
+
+**The connector changes and deletes highlights in your Readwise account.** A highlight you put in the bin in Marfa is deleted in Readwise. To bring everything in and send nothing, turn on `readwise_reader_inbound_only` before you add the connector to a host.
 
 ## What it brings
 
 | Kind        | Type                 | Carries changes back | Ships                 |
 | ----------- | -------------------- | -------------------- | --------------------- |
-| `source`    | `readwise.source`    | Yes, with Reader on  | On                    |
-| `highlight` | `readwise.highlight` | Yes, with Reader on  | On                    |
+| `source`    | `readwise.source`    | Yes                  | On                    |
+| `highlight` | `readwise.highlight` | Yes                  | On                    |
 | `file`      | `readwise.file`      | No                   | On                    |
 | `picture`   | `readwise.picture`   | No                   | Off, until you enable |
+
+## What it carries back
+
+Readwise has two parts with their own APIs: Readwise Highlights, which holds every highlight, and Readwise Reader, which holds documents and passes the highlights made in them on to Readwise Highlights. The connector sends each change to the part the highlight came from, with Reader on or off, since Reader puts its own note and text back over a change made only in Readwise Highlights.
+
+| In Marfa                                          | A highlight from Reader                                                       | Any other highlight                                           |
+| ------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| You edit the note, or add or remove a tag         | Changed in Reader                                                             | Changed in Readwise Highlights                                |
+| You change the color                              | Changed in Readwise Highlights, once Reader has passed the highlight on to it | Changed in Readwise Highlights                                |
+| You edit the text                                 | Stays in Marfa, and the connector never puts Reader's text back over it       | Changed in Readwise Highlights                                |
+| You put it in the bin                             | Deleted in Reader, which deletes it in Readwise Highlights                    | Deleted in Readwise Highlights                                |
+| You restore it from the bin                       | Highlighted again in Reader, from the original passage                        | Made again in Readwise Highlights, in a source of Marfa's own |
+| You archive it                                    | Nothing is sent                                                               | Nothing is sent                                               |
+| You make a highlight and connect it to its source | Highlighted in the Reader document, if Reader finds the text there            | Made in Readwise Highlights, in a source of Marfa's own       |
+
+### A highlight you make in Marfa
+
+To make a highlight, add a `readwise.highlight` with its `text` and the `account` name you gave the connector, and connect it to its source by `excerpt-of`.
+
+- **A source of Marfa's own.** Readwise picks the source of a new highlight by its title, author and address, and rewrites the details of the source it picks. So the connector never adds to a source it did not make: in Readwise, the highlight goes to a separate source with the same title and author, marked as `marfa`. In Marfa, the highlight stays under the source you chose, and the separate source does not appear.
+- **A source you make in Marfa.** Readwise has no source without a highlight, so a source you make goes to Readwise with its first highlight. Its description, notes, language, date, image and address stay in Marfa.
+- **One copy of a text in each source.** Readwise keeps one highlight of the same text in each source. If it already has one that another row holds, or one with a different note, the connector doesn't change it: your highlight stays in Marfa, with a condition that says why.
+- **An answer that was lost.** If the connection fails before Readwise answers, the connector finds what the first try made and continues from there, so nothing is made twice.
+
+### Sources and documents
+
+- **A source outside Reader.** The title, author, category and tags go back to Readwise. Clear the title or author to bring back the one the source came with. The category takes `books`, `articles`, `tweets` or `podcasts`. Readwise has no way to delete a source, so one you put in the bin stays there.
+- **A Reader document.** With Reader on, edits to its title, author, summary (`description`), notes, tags, location, category, language, publication date, image and reading progress go back to Reader. With Reader off, nothing about a document is sent. A document you put in the bin stays in Reader. It's deleted there only when you delete it for good in Marfa and `readwise_reader_propagate_purge` is on.
+- **Reading progress.** `reader_reading_progress` is the fraction of the document read, from 0 to 1. `progress` follows it as `started` or, from 0.95, `finished`. Setting `progress` to `finished` marks the document as read to the end in Reader, and `planned` as not started. Other values, such as `abandoned`, stay in Marfa until you read on. Reader doesn't take reading progress for a PDF.
+
+### Limits and safeguards
+
+- **Deletes in large batches.** If the deletes of one run come to more than 20 and more than a quarter of the library, or to more than 100, the connector sends none of them. The condition `deletes-held` gives the value to store in `readwise_confirm_deletes` to let that batch through.
+- **Lengths.** Readwise takes a text or note of up to 8,191 characters and a tag of up to 127. The connector refuses a longer one, or an empty text, rather than cutting it. The change stays in Marfa, with a condition that says so.
+- **Colors.** Readwise adds a tag with the name of the color to a highlight whose color is set to anything but yellow, and that tag then comes into Marfa.
+- **Send nothing.** With `readwise_reader_inbound_only` on, nothing goes to Readwise Highlights or to Reader. A change you make in Marfa stays there.
 
 ## Add it
 
@@ -17,7 +55,7 @@ Brings the sources and complete highlights of one Readwise account into Marfa, w
 2. Assign it to a connector host: `marfa plugins assign readwise --host <host>`. The host mints the connector's key.
 3. Set the account label, a stable name of your choice such as `primary`: `marfa plugins settings readwise --set readwise_account=primary`.
 4. Store your Readwise access token: `marfa plugins secret readwise readwise_access_token`.
-5. To bring Reader documents too, turn Reader on: `marfa plugins settings readwise --set readwise_reader=true`. Default: `false`, which writes nothing to Readwise.
+5. To bring Reader documents too, turn Reader on: `marfa plugins settings readwise --set readwise_reader=true`. Default: `false`, which brings highlights and their sources only.
 6. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show readwise`, then `marfa plugins mapping set readwise <file>`.
 7. Optionally save the pictures that Reader documents draw from other websites: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
 
@@ -27,7 +65,7 @@ The tags of a source and of a highlight arrive as Marfa tags, and a favorite hig
 
 Marfa follows Readwise tag by tag. A tag added in Readwise is added in Marfa, a tag removed in Readwise is removed in Marfa, and a tag you added in Marfa stays.
 
-A tag you add or remove in Marfa goes back to Reader only for an item Reader manages, and only with Reader on and not inbound only. The connector sends the one tag that changed and leaves tags that only Reader holds. Readwise has no way to set a favorite, so a `favorite` tag you add or remove in Marfa stays in Marfa. Where the export gave the highlight's favorite, the connector also raises a condition that says so. A tag on an item that only the export holds cannot reach Readwise: it stays in Marfa, with a condition that says so.
+A tag you add or remove in Marfa goes back to Readwise, except for a Reader document while Reader is off. The connector changes only that tag and leaves the others. Readwise has no way to set a favorite, so a `favorite` tag you add or remove in Marfa stays in Marfa. Where the export gave the highlight's favorite, the connector also raises a condition that says so.
 
 ## Thumbnails
 
