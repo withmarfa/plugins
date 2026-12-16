@@ -237,7 +237,6 @@ export async function sync(
     now?: () => number;
     maxPages?: number;
     pictures?: Pick<Parameters<typeof drainPictures>[3], "fetch" | "budget">;
-    deleted?: readonly string[];
   } = {},
 ): Promise<void> {
   const config = parseConfig(context.env);
@@ -698,9 +697,6 @@ export async function sync(
       return;
     }
     await reconcile();
-    saved.pending = saved.pending.filter(
-      (id) => options.deleted?.includes(id) !== true,
-    );
     for (const pending of [...saved.pending]) {
       let document: ReaderDocument | undefined;
       try {
@@ -710,10 +706,8 @@ export async function sync(
         continue;
       }
       if (document === undefined) {
-        context.log.condition(
-          `readwise:reader-retry:${pending}`,
-          "Reader retry did not return a document; identity is retained",
-        );
+        // The full listing archives its row, if it has one.
+        saved.pending = saved.pending.filter((id) => id !== pending);
         continue;
       }
       if (!(await importDocuments([document]))) return;

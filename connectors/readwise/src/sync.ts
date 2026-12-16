@@ -8,7 +8,6 @@ import {
   unconfirmedSave,
   type Held,
 } from "./held.js";
-import { deletedIds } from "./highlight-outbound.js";
 import { settings } from "./settings.js";
 import { sourceType } from "./types.js";
 import {
@@ -103,7 +102,7 @@ async function read(
     failure = { error };
   }
   try {
-    await readerSync(context, { deleted: deletedIds(context) });
+    await readerSync(context);
   } catch (error) {
     throw failure === undefined ? error : failure.error;
   }

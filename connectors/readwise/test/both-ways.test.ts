@@ -139,6 +139,48 @@ it.each([
   },
 );
 
+it.each(["restored", "deleted in Reader"])(
+  "leaves a highlight in Reader that may be the person's until theirs is %s",
+  async (settled) => {
+    const run = await fixture({ readwise_reader: true });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const before = run.rows("readwise.highlight").length;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one" },
+      "readwise.highlight",
+    );
+    run.marfa.drawEdge(id, run.marfa.row("primary:source:1").id, excerpt);
+    run.vendor.fail("lost", /^POST/);
+    await run.once();
+    const [held] = [...run.vendor.documents.values()].filter(
+      ({ content }) => content === "a new one",
+    );
+    if (held === undefined) throw new Error("nothing was made");
+    held.created_at = new Date(Date.now() - 60_000).toISOString();
+    run.marfa.trash(id);
+    for (let runs = 0; runs < 2; runs++) await run.once();
+    expect(problems(run)).toContain(`unreachable:${id}`);
+    expect(run.vendor.documents.has(held.id)).toBe(true);
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+
+    if (settled === "restored") run.marfa.restore(id);
+    else {
+      run.vendor.documents.delete(held.id);
+      for (const one of run.vendor.sources[0]?.highlights ?? [])
+        if (one.external_id === held.id) one.is_deleted = true;
+    }
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(problems(run)).toEqual([]);
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+    expect(run.vendor.documents.has(held.id)).toBe(settled === "restored");
+    if (settled === "restored")
+      expect(run.marfa.byId(id).properties["reader_id"]).toBe(held.id);
+  },
+);
+
 it.each([
   ["on", true, true],
   ["off", false, true],
