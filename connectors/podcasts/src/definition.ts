@@ -1,11 +1,16 @@
 import {
   defineConnector,
+  SettingsRefused,
   type SettingsDeclaration,
   type TypeDefinition,
 } from "@withmarfa/connector";
 import { feedList, privateHosts } from "./settings.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
+import audioType from "./podcast.audio.json" with { type: "json" };
+import transcriptType from "./podcast.transcript.json" with { type: "json" };
+import { audioFields } from "./audio.js";
+import { transcriptFields } from "./transcripts.js";
 import { readFeeds } from "./run.js";
 
 const showFields = [
@@ -54,6 +59,8 @@ const episodeFields = [
   "thumbnail",
 ];
 
+export const maxAudioMb = 4096;
+
 export const settings = [
   {
     name: "podcasts_feeds",
@@ -71,6 +78,12 @@ export const settings = [
     default: false,
   },
   { name: "podcasts_private_hosts", label: "Private hosts", kind: "text" },
+  {
+    name: "podcasts_audio_max_mb",
+    label: "Largest audio file to save, in megabytes",
+    kind: "number",
+    default: 500,
+  },
   {
     name: "podcasts_confirm_archives",
     label: "Confirm a large batch of archives",
@@ -109,6 +122,19 @@ export function connector() {
         readOnly: ["thumbnail", "chapters"],
         derived: ["thumbnail", "chapters"],
       },
+      {
+        name: "transcript",
+        direction: "in",
+        type: transcriptType as TypeDefinition,
+        fields: transcriptFields,
+      },
+      {
+        name: "audio",
+        direction: "in",
+        enabled: false,
+        type: audioType as TypeDefinition,
+        fields: audioFields,
+      },
     ],
     connections: [
       {
@@ -118,11 +144,37 @@ export function connector() {
         from_type_constraints: [episodeType.id],
         to_type_constraints: [showType.id],
       },
+      {
+        id: "derived-from",
+        label: "Derived from",
+        cardinality: "many-to-many",
+        cascade_on_delete: "orphan",
+        from_type_constraints: [transcriptType.id],
+        to_type_constraints: [episodeType.id, audioType.id],
+      },
+      {
+        id: "attached-to",
+        label: "Attached to",
+        cardinality: "many-to-many",
+        cascade_on_delete: "with-hosts",
+        from_type_constraints: [audioType.id],
+        to_type_constraints: [episodeType.id],
+      },
     ],
     settings,
     checkEnv(env) {
       feedList(env.podcasts_feeds);
       privateHosts(env.podcasts_private_hosts);
+      const megabytes = env.podcasts_audio_max_mb;
+      if (
+        !Number.isFinite(megabytes) ||
+        megabytes < 1 ||
+        megabytes > maxAudioMb
+      ) {
+        throw new SettingsRefused(
+          `podcasts_audio_max_mb is ${String(megabytes)}, and must be from 1 to ${String(maxAudioMb)}`,
+        );
+      }
     },
     run: readFeeds,
   });

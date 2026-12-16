@@ -1,0 +1,13 @@
+{
+  "id": "podcast.audio",
+  "label": "Podcast Audio",
+  "description": "An episode's audio file, saved by the Podcasts connector from the episode's enclosure once the owner turns the audio kind on, attached to the episode.",
+  "parent": "core.file.audio",
+  "fields": {
+    "source_url": {
+      "type": "url",
+      "required": true,
+      "description": "The enclosure address the file was saved from, as the feed gave it."
+    }
+  }
+}

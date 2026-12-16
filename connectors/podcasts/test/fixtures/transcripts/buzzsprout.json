@@ -1,0 +1,245 @@
+{
+  "version": "1.0.0",
+  "segments": [
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 0.08,
+      "endTime": 0.24,
+      "body": "I"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 0.32,
+      "endTime": 0.48,
+      "body": "saw"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 0.48,
+      "endTime": 0.64,
+      "body": "a"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 0.64,
+      "endTime": 0.96,
+      "body": "brilliant"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 0.96,
+      "endTime": 1.36,
+      "body": "exchange"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 1.36,
+      "endTime": 1.52,
+      "body": "on"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 1.52,
+      "endTime": 1.84,
+      "body": "Blue"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 1.84,
+      "endTime": 2.08,
+      "body": "Sky."
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 2.32,
+      "endTime": 2.64,
+      "body": "People"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 2.64,
+      "endTime": 2.88,
+      "body": "sort"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 2.88,
+      "endTime": 3.04,
+      "body": "of"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 3.04,
+      "endTime": 3.2,
+      "body": "shit"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 3.28,
+      "endTime": 3.76,
+      "body": "posting"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 3.76,
+      "endTime": 3.84,
+      "body": "a"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 3.84,
+      "endTime": 3.92,
+      "body": "bit."
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 4.0,
+      "endTime": 4.16,
+      "body": "And"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 4.16,
+      "endTime": 4.32,
+      "body": "it"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 4.32,
+      "endTime": 4.48,
+      "body": "was"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 4.48,
+      "endTime": 4.64,
+      "body": "like"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 4.8,
+      "endTime": 5.12,
+      "body": "someone"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 5.12,
+      "endTime": 5.28,
+      "body": "was"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 5.28,
+      "endTime": 5.36,
+      "body": "like,"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 5.52,
+      "endTime": 5.76,
+      "body": "email"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 5.92,
+      "endTime": 6.08,
+      "body": "doesn't"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 6.08,
+      "endTime": 6.24,
+      "body": "work,"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 6.32,
+      "endTime": 6.4,
+      "body": "but"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 6.56,
+      "endTime": 6.96,
+      "body": "email's"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 6.96,
+      "endTime": 7.2,
+      "body": "inside"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 7.28,
+      "endTime": 7.76,
+      "body": "computer."
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 7.92,
+      "endTime": 8.08,
+      "body": "And"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 8.08,
+      "endTime": 8.4,
+      "body": "someone"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 8.4,
+      "endTime": 8.8,
+      "body": "responded"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 8.96,
+      "endTime": 9.28,
+      "body": "saying,"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 9.52,
+      "endTime": 9.6,
+      "body": "these"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 9.76,
+      "endTime": 10.0,
+      "body": "days,"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 10.16,
+      "endTime": 10.4,
+      "body": "all"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 10.4,
+      "endTime": 10.72,
+      "body": "computer,"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 11.04,
+      "endTime": 11.2,
+      "body": "not"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 11.2,
+      "endTime": 11.6,
+      "body": "inside"
+    },
+    {
+      "speaker": "SPEAKER_00",
+      "startTime": 11.6,
+      "endTime": 12.0,
+      "body": "computer."
+    }
+  ]
+}

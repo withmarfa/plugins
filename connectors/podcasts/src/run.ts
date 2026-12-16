@@ -1,4 +1,4 @@
-import type { Entry, RunContext } from "@withmarfa/connector";
+import type { Entry, Item, RunContext } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
@@ -20,7 +20,9 @@ import {
 } from "@withmarfa/feeds";
 import { createHash } from "node:crypto";
 import { adoptions, carryFollowers, type Follower } from "./adoption.js";
+import { maxRemovals, type Refusals } from "./files.js";
 import { resolveApple, type AppleCache } from "./apple.js";
+import { audioFields, saveAudio } from "./audio.js";
 import type { settings } from "./definition.js";
 import {
   chaptersPass,
@@ -33,6 +35,14 @@ import {
 import { showIdOf } from "./identity.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
+import audioType from "./podcast.audio.json" with { type: "json" };
+import transcriptType from "./podcast.transcript.json" with { type: "json" };
+import {
+  audioSuffix,
+  saveTranscripts,
+  transcriptFields,
+  transcriptSuffix,
+} from "./transcripts.js";
 import {
   episodeProperties,
   maxPodcastAttributes,
@@ -131,8 +141,37 @@ interface Departed {
   archived?: 1;
 }
 
+const fieldsOf = (
+  held: Item,
+  fields: readonly string[],
+): Record<string, unknown> =>
+  Object.fromEntries(
+    fields
+      .filter((field) => held.properties[field] !== undefined)
+      .map((field) => [field, held.properties[field]]),
+  );
+
 // Kinds keyed by their episode's key and a suffix, carried when an episode is adopted.
-export const followers: readonly Follower[] = [];
+export const followers: readonly Follower[] = [
+  {
+    type: transcriptType.id,
+    suffix: transcriptSuffix,
+    entry: (episode, held) => ({
+      source_id: `${episode}${transcriptSuffix}`,
+      properties: fieldsOf(held, transcriptFields),
+      connections: { "derived-from": [{ type: episodeType.id, id: episode }] },
+    }),
+  },
+  {
+    type: audioType.id,
+    suffix: audioSuffix,
+    entry: (episode, held) => ({
+      source_id: `${episode}${audioSuffix}`,
+      properties: fieldsOf(held, audioFields),
+      connections: { "attached-to": [{ type: episodeType.id, id: episode }] },
+    }),
+  },
+];
 
 function refusal(error: unknown): string | undefined {
   if (error instanceof TooLarge) {
@@ -251,6 +290,16 @@ const readable = (outcome: Outcome): boolean =>
   outcome.kind === "unchanged" ||
   (outcome.kind === "answered" && outcome.status === 304);
 
+interface PassState {
+  refusals?: Refusals;
+  cursor?: string;
+}
+
+const passState = (done: PassState): PassState => ({
+  refusals: done.refusals ?? {},
+  ...(done.cursor !== undefined && { cursor: done.cursor }),
+});
+
 interface Move {
   feed: Feed;
   candidate: string;
@@ -338,6 +387,8 @@ export async function readFeeds(context: Context): Promise<void> {
 
   const saved = (state.get("feeds") ?? {}) as Record<string, FeedState>;
   let departed = (state.get("departed") ?? []) as Departed[];
+  // Hashes of the keys of files a person removed after their episode was adopted under a new key.
+  const ledger = new Set((state.get("removed") ?? []) as string[]);
   const configured = new Set(feeds.map((feed) => feed.key));
   for (const [key, held] of Object.entries(saved)) {
     if (configured.has(key) || held.show === undefined) continue;
@@ -847,7 +898,12 @@ export async function readFeeds(context: Context): Promise<void> {
     podcast = undefined;
     const writing = new Set(entries.map((entry) => entry.source_id));
     const moved = new Map([...adopted].filter(([id]) => writing.has(id)));
-    await carryFollowers(context, moved, followers);
+    for (const id of await carryFollowers(
+      context,
+      moved,
+      followers.filter(({ type }) => context.written(type).length > 0),
+    ))
+      ledger.add(hashed(id));
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),

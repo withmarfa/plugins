@@ -4,4 +4,4 @@
 
 An episode that leaves the feed stays as it is.
 
-**Edges:** `in-collection` to its show.
+**Edges:** `in-collection` to its show. Its transcript, and its audio when saved, point back to it.
