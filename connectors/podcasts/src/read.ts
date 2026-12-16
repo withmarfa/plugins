@@ -243,7 +243,10 @@ export function readPodcast(
   const guid = guidOf(rss.podcast?.guid);
   const show: Show = {
     properties: {
-      title: plainOf(rss.title) ?? plainOf(rss.itunes?.title),
+      title:
+        plainOf(rss.title) ??
+        plainOf(rss.itunes?.title) ??
+        new URL(documentUrl).hostname,
       author: showAuthor,
       url: linkOf(rss.link, channelBase),
       image_url: showImage,
@@ -277,7 +280,12 @@ export function readPodcast(
   items.forEach((item, index) => {
     const key = keys[index];
     const ids = keyed[index];
-    if (key === undefined || ids === undefined) return;
+    const title =
+      plainOf(item.title) ??
+      plainOf(item.itunes?.title) ??
+      fileNameOf(ids?.enclosure);
+    // Marfa requires a title, and one with neither title nor audio is no episode.
+    if (key === undefined || ids === undefined || title === undefined) return;
     const base = baseOf(channelBase, item.xml?.base);
     const enclosure = item.enclosures?.[0];
     const mediaUrl = ids.enclosure;
@@ -296,10 +304,6 @@ export function readPodcast(
               image: chapter.image,
             })),
           );
-    const title =
-      plainOf(item.title) ??
-      plainOf(item.itunes?.title) ??
-      fileNameOf(mediaUrl);
     const date = ids.published === undefined ? undefined : Date.parse(ids.published);
     episodes.push({
       key,

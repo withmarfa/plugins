@@ -192,6 +192,18 @@ describe("reading a podcast feed", () => {
     expect(episodes[1]?.fields["title"]).toBe("Episode Two.mp3");
   });
 
+  it("names an untitled show by its host, and leaves out an episode with neither title nor audio", () => {
+    const { show, episodes } = readPodcast(
+      `<?xml version="1.0"?><rss version="2.0"><channel><link>https://show.example/</link>
+         <item><guid>a</guid><description>Only notes</description></item>
+         <item><guid>b</guid><title>B</title></item></channel></rss>`,
+      "https://user:secret@feeds.example/private/f",
+      now,
+    );
+    expect(show.properties["title"]).toBe("feeds.example");
+    expect(episodes.map((episode) => episode.guid)).toEqual(["b"]);
+  });
+
   it("drops a date more than two days ahead or before 1995, so the episode is undated", () => {
     const { episodes } = readPodcast(
       feed(
