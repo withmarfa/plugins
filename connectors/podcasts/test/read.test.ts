@@ -250,10 +250,10 @@ describe("reading a podcast feed", () => {
       `<?xml version="1.0"?><rss version="2.0"><channel><link>https://show.example/</link>
          <item><guid>a</guid><description>Only notes</description></item>
          <item><guid>b</guid><title>B</title></item></channel></rss>`,
-      "https://user:secret@feeds.example/private/f",
+      "https://user:secret@feeds.example.com/private/f",
       now,
     );
-    expect(show.properties["title"]).toBe("feeds.example");
+    expect(show.properties["title"]).toBe("feeds.example.com");
     expect(episodes.map((episode) => episode.guid)).toEqual(["b"]);
   });
 
@@ -375,10 +375,10 @@ describe("reading a podcast feed", () => {
       feed(
         `<item><guid>a</guid><title>A</title><link>/episodes/a</link></item>`,
       ).replace("<link>https://show.example/</link>", "<link>/</link>"),
-      "https://reader:pass@feeds.example/private/feed.xml",
+      "https://reader:pass@feeds.example.com/private/feed.xml",
       now,
     );
-    expect(show.properties["url"]).toBe("https://feeds.example/");
-    expect(episodes[0]?.fields["url"]).toBe("https://feeds.example/episodes/a");
+    expect(show.properties["url"]).toBe("https://feeds.example.com/");
+    expect(episodes[0]?.fields["url"]).toBe("https://feeds.example.com/episodes/a");
   });
 });

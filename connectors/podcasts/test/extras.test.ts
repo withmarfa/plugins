@@ -248,17 +248,20 @@ describe("fetching chapters", () => {
 
 describe("the private hosts a picture may use", () => {
   it("allows only the listed host the feed itself is on", () => {
-    const listed = new Set(["nas.local"]);
+    const listed = new Set(["media.home.arpa"]);
     expect([
       ...privateHostsFor(
         listed,
-        "http://nas.local:8080",
-        "http://nas.local/a.jpg",
+        "http://media.home.arpa:8080",
+        "http://media.home.arpa/a.jpg",
       ),
-    ]).toEqual(["nas.local"]);
+    ]).toEqual(["media.home.arpa"]);
     expect(
-      privateHostsFor(listed, "https://feeds.example", "http://nas.local/a.jpg")
-        .size,
+      privateHostsFor(
+        listed,
+        "https://feeds.example",
+        "http://media.home.arpa/a.jpg",
+      ).size,
     ).toBe(0);
   });
 });

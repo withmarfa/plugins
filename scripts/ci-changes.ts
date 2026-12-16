@@ -30,6 +30,7 @@ export const proofFilesTestsReach = [
   "host",
   "inbound-wait",
   "install",
+  "podcasts-stub",
   "program",
   "raindrop-pictures",
   "raindrop-stub",

@@ -1,0 +1,69 @@
+# Podcasts
+
+Reads the podcasts you follow into Marfa: one item for each show and one for each episode, every episode `in-collection` of its show. It reads each show's RSS feed and only reads: nothing goes back to a feed. It gives each show and episode a small thumbnail of its artwork, and keeps an episode's chapters.
+
+## What it brings
+
+| Kind      | Type              | Carries changes back | Ships |
+| --------- | ----------------- | -------------------- | ----- |
+| `show`    | `podcast.show`    | No                   | On    |
+| `episode` | `podcast.episode` | No                   | On    |
+
+## Add it
+
+1. Install the plugin: `marfa plugins install podcasts`.
+2. Assign it to a connector host: `marfa plugins assign podcasts --host <host>`. The host mints the connector's key.
+3. Store the podcasts to follow with `marfa plugins secret podcasts podcasts_feeds`. It reads the value from standard input, because a private feed's address holds a token. Give one feed address or Apple Podcasts link per line, or paste an OPML export from your podcast app.
+4. Optionally bring each show's back catalogue: `marfa plugins settings podcasts --set podcasts_back_catalogue=true`.
+5. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show podcasts`, then `marfa plugins mapping set podcasts <file>`.
+
+## Settings
+
+| Setting                     | What it holds                                                                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `podcasts_feeds`            | The podcasts to follow: feed addresses (`feed:`, `itpc:` and `pcast:` addresses too) or Apple Podcasts links, one per line, or an OPML export. |
+| `podcasts_back_catalogue`   | Whether to bring each show's older episodes as well as its newest ones. Off by default.                                                        |
+| `podcasts_private_hosts`    | Hosts on this machine or a private network that a feed, its artwork or its chapters may be read from, separated by spaces.                     |
+| `podcasts_confirm_archives` | The value a held batch of archives names, set for one run to let it through.                                                                   |
+
+A line or outline that is neither a feed address nor an Apple Podcasts link stops the run, and the error names it by its number. Errors and conditions name a feed by its number and its origin, never its path, which may hold a token.
+
+## Episodes
+
+A show read for the first time brings its newest 10 episodes. After that, each run brings every episode newer than the oldest one written. An episode that appears in the feed with an older date is back catalogue, so it comes only with `podcasts_back_catalogue` on. With it on, a run brings up to 500 older episodes of a show and 2,000 in all, and the next runs go on from where it stopped.
+
+A run converts up to 32 Mi characters of a show's episodes. Episodes past that come in the next run, and so do episodes whose notes it ran out of time to convert.
+
+A feed whose content has not changed since the last run is not read again. An episode that leaves its feed is never archived. When a show's host gives its episodes new identifiers, an episode with the same title and a date within a day keeps its item.
+
+## Following and unfollowing
+
+Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
+
+A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by the newest episodes it already holds.
+
+## Moves and failures
+
+- A feed that answers with a permanent redirect is read from its new address from then on.
+- A feed that names a new address with `itunes:new-feed-url` is read from it only when that address serves the same show. An address that leads back to the same feed is no move.
+- A feed that answers `410 Gone` is tried again once a day, with a condition, until you remove it.
+- A feed that fails raises a condition and keeps what it wrote. The run fails only when no podcast could be read.
+
+## Apple Podcasts links
+
+An Apple Podcasts link is turned into its show's feed through Apple's public lookup at `itunes.apple.com`, which receives the show's Apple ID and nothing else. The answer is kept for 30 days, so a run asks Apple only for new links and ones due again, at most 20 times. When Apple does not answer, the last feed it gave is read.
+
+## Thumbnails and chapters
+
+A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs.
+
+## Limits
+
+The connector reads a feed in one thread under the connector host's 512 MB heap. It refuses a feed over 64 MiB, on the wire and decompressed, or with more than 12,000 episodes, 600,000 elements or 2,000,000 attributes, before parsing it. The largest feed those limits admit reads in about 160 MB of the heap, and in about 220 MB when its episodes' notes reach the 32 Mi characters a run converts.
+
+It asks every feed with the `User-Agent` `MarfaPodcasts (+https://github.com/withmarfa/plugins)`.
+
+## Read more
+
+- Marfa's docs: [Give a connector its settings and secrets](https://docs.marfa.so/use/connector-settings).
+- Every setting, with its default: [`plugin/plugin.json`](./plugin/plugin.json).

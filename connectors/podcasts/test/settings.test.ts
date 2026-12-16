@@ -169,11 +169,11 @@ describe("podcasts_feeds", () => {
 
 describe("podcasts_private_hosts", () => {
   it("reads host names, as rss_private_hosts does", () => {
-    expect([...privateHosts("nas.local 10.0.0.2")]).toEqual([
-      "nas.local",
+    expect([...privateHosts("media.home.arpa 10.0.0.2")]).toEqual([
+      "media.home.arpa",
       "10.0.0.2",
     ]);
-    expect(() => privateHosts("https://nas.local/")).toThrow(
+    expect(() => privateHosts("https://media.home.arpa/")).toThrow(
       "podcasts_private_hosts holds an entry that is not a host name",
     );
   });
