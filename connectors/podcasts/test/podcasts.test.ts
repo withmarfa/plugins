@@ -630,67 +630,40 @@ describe("the connector, run as a process", () => {
     );
   });
 
-  it("writes again at most 2,000 episodes it wrote before in a run, and the rest in later runs", async () => {
+  it("writes again at most 2,000 episodes it wrote before in a run, and the rest in the next", async () => {
     const shows = Array.from({ length: 40 }, (_, show) => `s${String(show)}`);
     const list = shows.map((show) => `${feeds.base}/${show}.xml`).join("\n");
-    const serveAll = (latest: Episode[]) => {
+    const serveAll = (tracked: boolean) => {
       for (const show of shows)
-        serve(`/${show}.xml`, [...latest, ...episodesOf(60, show)], {
-          title: show,
-        });
+        serve(
+          `/${show}.xml`,
+          episodesOf(60, show).map((episode) => ({
+            ...episode,
+            ...(tracked && {
+              audio: `https://track.example/${show}/${episode.title}.mp3`,
+            }),
+          })),
+          { title: show },
+        );
     };
     const more = { podcasts_back_catalogue: true };
-    serveAll([]);
+    const updated = () =>
+      Number(/^created 0, updated (\d+),/.exec(summary())?.[1] ?? -1);
+    serveAll(false);
     await once(list, more);
     expect(episodeRows()).toHaveLength(2_400);
-    serveAll([{ guid: "new", title: "New", date: "2026-12-02T09:00:00Z" }]);
+    serveAll(true);
     await once(list, more);
-    expect(summary()).toMatch(
-      /^created 40, updated 0, archived 0, unchanged 2040,/,
-    );
+    const first = updated();
+    expect(first).toBeGreaterThan(1_900);
+    expect(first).toBeLessThanOrEqual(2_000);
     await once(list, more);
-    expect(summary()).toMatch(
-      /^created 0, updated 0, archived 0, unchanged 440,/,
-    );
+    expect(updated()).toBe(2_400 - first);
     await once(list, more);
     expect(summary()).toMatch(
       /^created 0, updated 0, archived 0, unchanged 0,/,
     );
   }, 120_000);
-
-  it("starts the rewrite again at the newest episode when the feed changes during it", async () => {
-    // Entries that answer 404 shrink each feed's share of the rewrite to 50.
-    const list = [
-      `${feeds.base}/show.xml`,
-      ...Array.from(
-        { length: 39 },
-        (_, at) => `${feeds.base}/missing-${String(at)}.xml`,
-      ),
-    ].join("\n");
-    const more = { podcasts_back_catalogue: true };
-    const noted = (changed: Record<string, string>) =>
-      episodesOf(120).map((episode) => ({
-        ...episode,
-        notes: `<p>${changed[episode.title] ?? `Notes for ${episode.title}`}</p>`,
-      }));
-    serve("/show.xml", noted({}));
-    await once(list, more);
-    expect(episodeRows()).toHaveLength(120);
-    serve("/show.xml", noted({ "Episode 1": "Fixed oldest" }));
-    await once(list, more);
-    expect(summary()).toMatch(
-      /^created 0, updated 0, archived 0, unchanged 51,/,
-    );
-    serve(
-      "/show.xml",
-      noted({ "Episode 1": "Fixed oldest", "Episode 120": "Fixed newest" }),
-    );
-    await once(list, more);
-    expect(
-      episodeRows().find((row) => row.properties["title"] === "Episode 120")
-        ?.properties["body"],
-    ).toBe("Fixed newest");
-  }, 60_000);
 
   it("writes 10 of a season that shares one date, then only episodes after it", async () => {
     const season = Array.from({ length: 24 }, (_, at) => ({

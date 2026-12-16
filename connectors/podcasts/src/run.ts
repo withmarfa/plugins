@@ -58,6 +58,16 @@ import {
 } from "./same.js";
 import { feedList, feedName, privateHosts, type Feed } from "./settings.js";
 import {
+  digestOf,
+  hash48,
+  judged,
+  maxRewritesPerFeed,
+  maxRewritesPerRun,
+  rewrites,
+  settled,
+  type Mark,
+} from "./rewrite.js";
+import {
   floorAfter,
   maxBackCataloguePerFeed,
   maxBackCataloguePerRun,
@@ -81,8 +91,6 @@ const maxValidatorLength = 256;
 const maxPendingPerFeed = 2_000;
 const maxPending = 8_000;
 const inspectBatch = 500;
-// The kit keeps every row a run writes until the run ends, so episodes written before are written again a share at a time.
-const maxRefreshedPerRun = 2_000;
 const maxRekeyedRuns = Math.ceil(maxPodcastEntries / maxBackCataloguePerFeed);
 
 interface Counted {
@@ -108,8 +116,10 @@ interface FeedState extends Counted {
   pending?: string[];
   // Runs left in which a newcomer is paired on its own with a row the feed no longer lists, since a run found the show's keys changed.
   rekeyed?: number;
-  // Where the rewrite of episodes written before stands, newest first, and how many it has left.
-  refresh?: { at: number; left: number };
+  // Hashes of what the feed lists, and of the episodes written before by bucket; `rewrite` while a bucket waits.
+  digest?: string;
+  buckets?: string;
+  rewrite?: true;
   gone?: number;
 }
 
@@ -362,7 +372,6 @@ export async function readFeeds(context: Context): Promise<void> {
       context.written(showType.id),
       context.written(episodeType.id),
       renderVersion,
-      back,
     ]),
   );
   const heldShow = (id: string, guid: string | undefined): HeldShow => ({
@@ -410,10 +419,7 @@ export async function readFeeds(context: Context): Promise<void> {
   const moves: Move[] = [];
   const written = new Set<string>();
   let room = maxBackCataloguePerRun;
-  const refreshShare = Math.max(
-    1,
-    Math.floor(maxRefreshedPerRun / Math.max(1, feeds.length)),
-  );
+  let rewriteRoom = maxRewritesPerRun;
   let pendingTotal = Object.entries(saved)
     .filter(([key]) => configured.has(key))
     .reduce((sum, [, held]) => sum + (held.pending?.length ?? 0), 0);
@@ -458,7 +464,7 @@ export async function readFeeds(context: Context): Promise<void> {
     const pending =
       (back && held.complete !== true) ||
       waiting.length > 0 ||
-      held.refresh !== undefined;
+      held.rewrite === true;
     const usable = !pending && held.ctx === ctx;
     // The address a first permanent redirect named, kept unless the owner's address carries credentials or a move was given up lately.
     const movedOf = (answer: Answer): { moved?: string } => {
@@ -641,7 +647,40 @@ export async function readFeeds(context: Context): Promise<void> {
     }
     const showKey = `show:${showId}`;
     const origin = new URL(answer.url).origin;
+    const considerMove = (next: FeedState): void => {
+      if (
+        candidate !== undefined &&
+        !credentialed(address) &&
+        feedKey(candidate) !== final &&
+        (next.noMoveUntil ?? 0) <= now &&
+        hashed(candidate) !== held.refusedMove
+      ) {
+        moves.push({ feed, candidate, final, listing });
+      }
+    };
     const keys = podcast.episodes.map((episode) => short(episode.key));
+    const marks: Mark[] = podcast.episodes.map((episode, at) => ({
+      key: keys[at] ?? "",
+      hash: hash48(JSON.stringify([ctx, feed.key, origin, episode])),
+    }));
+    const digest = digestOf(
+      hash48(JSON.stringify([ctx, feed.key, origin, podcast.show])),
+      marks,
+    );
+    if (usable && held.digest === digest) {
+      held = {
+        ...without(held, "rekeyed"),
+        ...withValidators(answer.validators),
+        ...movedOf(answer),
+        body,
+      };
+      kept[feed.key] = held;
+      read += 1;
+      raise(context, feed, held);
+      considerMove(held);
+      continue;
+    }
+
     const listed = podcast.episodes.map((episode, at) => ({
       date: episode.date,
       key: keys[at] ?? "",
@@ -667,32 +706,76 @@ export async function readFeeds(context: Context): Promise<void> {
       admit,
     });
     const taken = chosen.order.slice(0, chosen.take);
-    const { rows } = await rowsByKey(
+    const { rows, gone } = await rowsByKey(
       context,
       taken.map(idOf).filter((id) => !tied.rows.has(id)),
     );
     for (const [id, row] of tied.rows) rows.set(id, row);
-    const fresh = taken.filter((position) => !rows.has(idOf(position)));
+    for (const id of tied.gone) gone.add(id);
+    const isWritten = (position: number): boolean => rows.has(idOf(position));
+    const unwritten = taken.filter((position) => !isWritten(position));
     const known = taken.filter(
-      (position) =>
-        rows.has(idOf(position)) && !waitingKeys.has(keys[position] ?? ""),
+      (position) => isWritten(position) && !gone.has(idOf(position)),
     );
-    const sameBody = held.body === body && held.ctx === ctx;
-    const left =
-      known.length === 0
-        ? 0
-        : sameBody
-          ? (held.refresh?.left ?? 0)
-          : known.length;
-    const at = sameBody ? (held.refresh?.at ?? 0) : 0;
-    const refreshing = Math.min(left, refreshShare);
+    const markAt = (position: number): Mark & { position: number } => ({
+      key: keys[position] ?? "",
+      hash: marks[position]?.hash ?? "",
+      position,
+    });
+
+    // Until a show is known to be rekeyed, only newcomers the floor admits can show its keys changed: back catalogue is new by nature.
+    const admitted = new Set(chosen.order.slice(0, chosen.window));
+    const standing = (held.rekeyed ?? 0) > 0;
+    let adopted = new Map<string, string>();
+    if (
+      standing
+        ? unwritten.length > 0
+        : unwritten.filter((position) => admitted.has(position)).length >=
+          Math.min(3, podcast.episodes.length)
+    ) {
+      const datedOf = (position: number) => {
+        const episode = podcast?.episodes[position];
+        return {
+          source_id: idOf(position),
+          title: episode?.title,
+          published_at:
+            episode?.date === undefined
+              ? undefined
+              : new Date(episode.date).toISOString(),
+        };
+      };
+      const inFeed = new Set(podcast.episodes.map((_, at) => idOf(at)));
+      adopted = adoptions(
+        unwritten.map(datedOf),
+        {
+          listed: podcast.episodes.map((_, at) => datedOf(at)),
+          held: (await episodesOf(context, showId)).filter(
+            (one) => !inFeed.has(one.source_id),
+          ),
+        },
+        standing,
+      );
+      for (const [id, row] of (await rowsByKey(context, [...adopted.values()]))
+        .rows)
+        rows.set(id, row);
+    }
+    const rekeyed = standing
+      ? (held.rekeyed ?? 0) - 1
+      : adopted.size > 0
+        ? maxRekeyedRuns
+        : 0;
+
+    const knownMarks = known.map(markAt);
+    const buckets = judged(held.buckets, knownMarks);
+    const rewriting = rewrites(
+      buckets,
+      knownMarks,
+      Math.min(maxRewritesPerFeed, rewriteRoom),
+    );
     const order = [
-      ...taken.filter((position) => waitingKeys.has(keys[position] ?? "")),
-      ...fresh.filter((position) => !waitingKeys.has(keys[position] ?? "")),
-      ...Array.from(
-        { length: refreshing },
-        (_, step) => known[(at + step) % known.length] ?? 0,
-      ),
+      ...unwritten.filter((position) => waitingKeys.has(keys[position] ?? "")),
+      ...unwritten.filter((position) => !waitingKeys.has(keys[position] ?? "")),
+      ...rewriting.map(({ position }) => position),
     ];
 
     const converting = { spent: 0, budget: podcastConversionMs };
@@ -719,7 +802,8 @@ export async function readFeeds(context: Context): Promise<void> {
       },
       {
         room: maxResultChars - JSON.stringify(shown.properties).length,
-        written: (position) => rows.has(idOf(position)),
+        written: (position) =>
+          isWritten(position) || adopted.has(idOf(position)),
       },
     );
     const { deferred, late } = turn;
@@ -729,65 +813,41 @@ export async function readFeeds(context: Context): Promise<void> {
       properties,
       connections: { "in-collection": target },
     }));
-    const freshSet = new Set(fresh);
+    const converted = new Set(
+      turn.converted.map(({ position }) => keys[position] ?? ""),
+    );
+    rewriteRoom -= known.filter((position) =>
+      converted.has(keys[position] ?? ""),
+    ).length;
+    const stored = settled(
+      buckets,
+      knownMarks,
+      converted,
+      unwritten
+        .filter(
+          (position) =>
+            converted.has(keys[position] ?? "") && !gone.has(idOf(position)),
+        )
+        .map(markAt),
+    );
+    const deferredNew = deferred.filter((position) => !isWritten(position));
     const pendingRoom = Math.max(
       0,
       Math.min(maxPendingPerFeed, maxPending - (pendingTotal - waiting.length)),
     );
-    const nextPending = deferred.slice(0, pendingRoom);
+    const nextPending = deferredNew.slice(0, pendingRoom);
     pendingTotal += nextPending.length - waiting.length;
     const rankOf = new Map(
       chosen.order.map((position, rank) => [position, rank]),
     );
-    const cut = deferred
+    const cut = deferredNew
       .slice(pendingRoom)
-      .filter((position) => freshSet.has(position))
       .map((position) => rankOf.get(position) ?? 0);
 
-    const newcomers = entries.filter((entry) => !rows.has(entry.source_id));
-    // Until a show is known to be rekeyed, only newcomers the floor admits can show its keys changed: back catalogue is new by nature.
-    const admitted = new Set(chosen.order.slice(0, chosen.window).map(idOf));
-    const standing = (held.rekeyed ?? 0) > 0;
-    let adopted = new Map<string, string>();
-    if (
-      standing
-        ? newcomers.length > 0
-        : newcomers.filter((entry) => admitted.has(entry.source_id)).length >=
-          Math.min(3, podcast.episodes.length)
-    ) {
-      const inFeed = new Set(podcast.episodes.map((_, at) => idOf(at)));
-      adopted = adoptions(
-        newcomers.map((entry) => ({
-          source_id: entry.source_id,
-          title: entry.properties["title"] as string | undefined,
-          published_at: entry.properties["published_at"] as string | undefined,
-        })),
-        {
-          listed: podcast.episodes.map((episode, at) => ({
-            source_id: idOf(at),
-            title: episode.title,
-            published_at:
-              episode.date === undefined
-                ? undefined
-                : new Date(episode.date).toISOString(),
-          })),
-          held: (await episodesOf(context, showId)).filter(
-            (one) => !inFeed.has(one.source_id),
-          ),
-        },
-        standing,
-      );
-      for (const [id, row] of (await rowsByKey(context, [...adopted.values()]))
-        .rows)
-        rows.set(id, row);
-    }
-    const rekeyed = standing
-      ? (held.rekeyed ?? 0) - 1
-      : adopted.size > 0
-        ? maxRekeyedRuns
-        : 0;
     podcast = undefined;
-    await carryFollowers(context, adopted, followers);
+    const writing = new Set(entries.map((entry) => entry.source_id));
+    const moved = new Map([...adopted].filter(([id]) => writing.has(id)));
+    await carryFollowers(context, moved, followers);
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),
@@ -796,7 +856,7 @@ export async function readFeeds(context: Context): Promise<void> {
     );
     const showNow = rowOf(showEntry.properties, "active");
     const episodeEntries = entries.map((entry) => {
-      const was = adopted.get(entry.source_id);
+      const was = moved.get(entry.source_id);
       return carried(
         was === undefined ? entry : { ...entry, movedFrom: was },
         rows.get(was ?? entry.source_id),
@@ -831,19 +891,16 @@ export async function readFeeds(context: Context): Promise<void> {
       ...movedOf(answer),
       body,
       ctx,
+      digest,
+      buckets: stored.buckets,
+      ...(stored.dirty && { rewrite: true as const }),
       ...(after.floor !== undefined && { floor: after.floor }),
       ...(after.complete && { complete: true as const }),
       ...(nextPending.length > 0 && {
         pending: nextPending.map((position) => keys[position] ?? ""),
       }),
       ...(rekeyed > 0 &&
-        (deferred.length > 0 || (back && !after.complete)) && { rekeyed }),
-      ...(left > refreshing && {
-        refresh: {
-          at: (at + refreshing) % known.length,
-          left: left - refreshing,
-        },
-      }),
+        (deferredNew.length > 0 || (back && !after.complete)) && { rekeyed }),
       ...(dropped > 0 && { dropped }),
       ...(counts.unconverted > 0 && { unconverted: counts.unconverted }),
       ...(counts.substituted > 0 && { substituted: counts.substituted }),
@@ -853,16 +910,7 @@ export async function readFeeds(context: Context): Promise<void> {
     read += 1;
     raise(context, feed, next);
     await checkpointed(feed, next);
-
-    if (
-      candidate !== undefined &&
-      !credentialed(address) &&
-      feedKey(candidate) !== final &&
-      (next.noMoveUntil ?? 0) <= now &&
-      hashed(candidate) !== held.refusedMove
-    ) {
-      moves.push({ feed, candidate, final, listing });
-    }
+    considerMove(next);
   }
 
   for (const move of moves)
