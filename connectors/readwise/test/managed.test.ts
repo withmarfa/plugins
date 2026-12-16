@@ -7,11 +7,8 @@ import {
   type ReaderReader,
   type ContentJob,
 } from "../src/readwise.js";
-import {
-  PreservationQueueFull,
-  SharedRows,
-  exportPolicy,
-} from "../src/managed.js";
+import { PreservationQueueFull, SharedRows } from "../src/managed.js";
+import { exportPolicy } from "../src/policy.js";
 const row = (sourceId = "one:source:7"): Item => ({
   id: "held",
   source_id: sourceId,

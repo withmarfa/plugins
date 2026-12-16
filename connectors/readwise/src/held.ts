@@ -1,6 +1,6 @@
 import type { Entry, OutboundIntent } from "@withmarfa/connector";
 import { plainPassage } from "./display.js";
-import { sentHighlight } from "./highlight-outbound.js";
+import { sentHighlight } from "./highlight-create.js";
 
 export interface Held {
   key(key: string): boolean;

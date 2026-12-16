@@ -6,13 +6,9 @@ import {
   type Entry,
   type PreflightContext,
 } from "@withmarfa/connector";
-import {
-  createHighlight,
-  deleteHighlight,
-  highlightDeletes,
-  remakeHighlight,
-  updateHighlight,
-} from "./highlight-outbound.js";
+import { createHighlight, remakeHighlight } from "./highlight-create.js";
+import { deleteHighlight, highlightDeletes } from "./highlight-delete.js";
+import { updateHighlight } from "./highlight-outbound.js";
 import { RateLimited, ReadFailed, ReadwiseAuthorizationError } from "./http.js";
 import { text, vendorOf, type OutboundContext } from "./outbound-vendor.js";
 import { ofAnotherAccount } from "./mapping.js";

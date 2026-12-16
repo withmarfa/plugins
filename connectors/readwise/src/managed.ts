@@ -9,8 +9,6 @@ import {
   ofAnotherAccount,
   properties,
   readerIdentity,
-  sourceFields,
-  highlightFields,
   sourceType,
   highlightType,
   type Source,
@@ -42,57 +40,10 @@ export interface SharedContext {
   held(type: string, options?: { state: "any" | "active" }): Promise<Item[]>;
   log: { condition(key: string, message: string): void };
 }
+export const kinds = { source: sourceType.id, highlight: highlightType.id };
+export type Kind = keyof typeof kinds;
 export class PreservationQueueFull extends Error {}
 export class HeldRow extends Error {}
-export function exportPolicy(
-  type: string,
-  item: Item | undefined,
-  entry?: Entry,
-): {
-  owned?: boolean;
-  fields?: Readonly<Record<string, "observe" | "mirror">>;
-  firstAgreement?: "preserve";
-} {
-  const managed = item !== undefined && isReaderManaged(type, item.properties);
-  const incoming =
-    entry !== undefined && isReaderManaged(type, entry.properties);
-  if (managed && (entry === undefined || !incoming)) return { owned: false };
-  if (!managed && !incoming) return {};
-  const fields = type === "readwise.source" ? sourceFields : highlightFields;
-  const exportFields = new Set([
-    "readwise_id",
-    "readwise_source_id",
-    "readwise_text",
-    "readwise_color",
-    "location",
-    "location_type",
-    "highlighted_at",
-    "readwise_created_at",
-    "readwise_updated_at",
-    "is_discard",
-    "external_id",
-    "asin",
-    "readwise_url",
-    "unique_url",
-    "readable_title",
-    "readwise_source",
-    "cover_image_url",
-  ]);
-  return {
-    firstAgreement: "preserve",
-    fields: Object.fromEntries(
-      fields.map((field) => [
-        field,
-        exportFields.has(field) ||
-        ["canonical_key", "account", "reader_id", "reader_managed"].includes(
-          field,
-        )
-          ? "mirror"
-          : "observe",
-      ]),
-    ),
-  };
-}
 export class SharedRows {
   private readonly fetched = new Map<
     string,
@@ -525,26 +476,28 @@ export class SharedRows {
         : undefined;
     return copy === undefined ? [entry] : [copy, entry];
   }
-  /** Of the IDs Readwise deleted, those an active row or a refused write still names, with the rows an unsettled write keeps apart. */
+  /** Of the IDs Readwise deleted, those an active row or a refused write still names, with those an unsettled write keeps apart. */
   async deleted(
-    type: string,
-    links: readonly string[],
+    kind: Kind,
+    ids: readonly number[],
     refused: ReadonlySet<string>,
-  ): Promise<{ archive: string[]; waiting: string[] }> {
-    const { items } =
-      links.length === 0
-        ? { items: [] }
-        : await this.context.inspect(type, { links });
-    const active = items.filter(({ state }) => state === "active");
-    const linkOf = (row: Item) => String(row.properties["canonical_key"]);
+  ): Promise<{ archive: number[]; waiting: number[] }> {
+    if (ids.length === 0) return { archive: [], waiting: [] };
+    const linkOf = (id: number) => identity(this.account, kind, id);
+    const { items } = await this.context.inspect(kinds[kind], {
+      links: ids.map(linkOf),
+    });
+    const rows = new Map(
+      items
+        .filter(({ state }) => state === "active")
+        .map((row) => [row.properties["canonical_key"], row.id]),
+    );
+    const waits = (id: number) => this.held.key(rows.get(linkOf(id)) ?? "");
     return {
-      archive: [
-        ...new Set([
-          ...active.filter(({ id }) => !this.held.key(id)).map(linkOf),
-          ...links.filter((link) => refused.has(link)),
-        ]),
-      ],
-      waiting: active.filter(({ id }) => this.held.key(id)).map(linkOf),
+      archive: ids.filter(
+        (id) => !waits(id) && (rows.has(linkOf(id)) || refused.has(linkOf(id))),
+      ),
+      waiting: ids.filter(waits),
     };
   }
   async retry(

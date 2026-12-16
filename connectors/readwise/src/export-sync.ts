@@ -24,6 +24,8 @@ import type { ExportPage } from "./readwise.js";
 import { identity, ReaderClient, type ReaderReader } from "./readwise.js";
 import {
   HeldRow,
+  kinds,
+  type Kind,
   PreservationQueueFull,
   SharedRows,
   type SharedContext,
@@ -59,8 +61,6 @@ interface Walk {
   seen: string[];
   full: boolean;
 }
-const kinds = { source: sourceType.id, highlight: highlightType.id };
-type Kind = keyof typeof kinds;
 interface Progress extends ReturnedState {
   account: string;
   endpoint: string;
@@ -75,7 +75,7 @@ interface Progress extends ReturnedState {
   // Sources of Marfa's own with highlights to place once every other source is read.
   ownSources?: number[];
   // What Readwise deleted while a row held it, archived at the end of the walk.
-  gone?: Partial<Record<Kind, string[]>>;
+  gone?: Partial<Record<Kind, number[]>>;
 }
 const stateKey = "export";
 const fullEvery = 24 * 60 * 60 * 1000;
@@ -168,17 +168,17 @@ async function gather(
   };
   for (const kind of ["source", "highlight"] as const) {
     const { archive, waiting } = await shared.deleted(
-      kinds[kind],
-      deleted[kind].map((id) => identity(saved.account, kind, id)),
+      kind,
+      deleted[kind],
       refused,
     );
     if (archive.length + waiting.length === 0) continue;
-    const links = new Set([
+    const gone = new Set([
       ...(saved.gone?.[kind] ?? []),
       ...archive,
       ...waiting,
     ]);
-    saved.gone = { ...saved.gone, [kind]: [...links].slice(0, goneLimit) };
+    saved.gone = { ...saved.gone, [kind]: [...gone].slice(0, goneLimit) };
   }
 }
 /** Archives what Readwise deleted, once every highlight sent again has its row. */
@@ -189,11 +189,15 @@ async function archiveGone(
 ): Promise<void> {
   for (const kind of ["source", "highlight"] as const) {
     const { archive, waiting } = await shared.deleted(
-      kinds[kind],
+      kind,
       saved.gone?.[kind] ?? [],
       refusedIn(scope),
     );
-    if (archive.length > 0) await scope.archive(kinds[kind], archive);
+    if (archive.length > 0)
+      await scope.archive(
+        kinds[kind],
+        archive.map((id) => identity(saved.account, kind, id)),
+      );
     saved.gone = { ...saved.gone, [kind]: waiting };
   }
 }

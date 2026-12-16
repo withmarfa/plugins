@@ -5,7 +5,6 @@ import type {
   Item,
   RowPolicy,
 } from "@withmarfa/connector";
-import { exportPolicy } from "./managed.js";
 import { ofAnotherAccount } from "./mapping.js";
 import { madeInMarfa, marfaSourceFields } from "./own-source.js";
 import { readerPolicy } from "./reader/policy.js";
@@ -14,10 +13,62 @@ import { isKeptCopy } from "./returned.js";
 import {
   isReaderManaged,
   readerMutableSourceFields,
+  highlightFields,
+  sourceFields,
   sourceType,
   writableHighlightFields,
   writableSourceFields,
 } from "./readwise.js";
+
+export function exportPolicy(
+  type: string,
+  item: Item | undefined,
+  entry?: Entry,
+): {
+  owned?: boolean;
+  fields?: Readonly<Record<string, "observe" | "mirror">>;
+  firstAgreement?: "preserve";
+} {
+  const managed = item !== undefined && isReaderManaged(type, item.properties);
+  const incoming =
+    entry !== undefined && isReaderManaged(type, entry.properties);
+  if (managed && (entry === undefined || !incoming)) return { owned: false };
+  if (!managed && !incoming) return {};
+  const fields = type === "readwise.source" ? sourceFields : highlightFields;
+  const exportFields = new Set([
+    "readwise_id",
+    "readwise_source_id",
+    "readwise_text",
+    "readwise_color",
+    "location",
+    "location_type",
+    "highlighted_at",
+    "readwise_created_at",
+    "readwise_updated_at",
+    "is_discard",
+    "external_id",
+    "asin",
+    "readwise_url",
+    "unique_url",
+    "readable_title",
+    "readwise_source",
+    "cover_image_url",
+  ]);
+  return {
+    firstAgreement: "preserve",
+    fields: Object.fromEntries(
+      fields.map((field) => [
+        field,
+        exportFields.has(field) ||
+        ["canonical_key", "account", "reader_id", "reader_managed"].includes(
+          field,
+        )
+          ? "mirror"
+          : "observe",
+      ]),
+    ),
+  };
+}
 
 export interface PolicyConfig {
   account: string;
