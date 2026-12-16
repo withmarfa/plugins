@@ -36,6 +36,12 @@ export interface RowPolicy {
    * were agreed is still sent.
    */
   readonly adopt?: true | readonly string[];
+  /**
+   * Fields the row takes from the entry whatever is agreed, over an edit made
+   * in Marfa and not yet sent, which is dropped. Entry only, and stronger than
+   * `adopt`.
+   */
+  readonly take?: readonly string[];
 }
 
 /**

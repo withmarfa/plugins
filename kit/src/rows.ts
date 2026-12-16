@@ -133,6 +133,7 @@ export interface Spec {
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
   readonly adopt?: Adopt;
+  readonly take?: ReadonlySet<string>;
   readonly type: string;
   readonly source: string;
   readonly link: string | undefined;
@@ -248,21 +249,29 @@ function forRowOf(
     }),
     ...(policy.adopt !== undefined &&
       entry !== undefined && { adopt: adoptOf(kind, policy.adopt) }),
+    ...(policy.take !== undefined &&
+      entry !== undefined && { take: declared(kind, policy.take) }),
     twoWay: kind.twoWay && policy.owned !== false,
   };
 }
 
+const adoptedParts: ReadonlySet<string> = new Set(["tags", "favorite"]);
+
 function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
-  if (adopt === true) return true;
-  for (const name of adopt)
-    if (
-      name !== "tags" &&
-      name !== "favorite" &&
-      !kind.fields.includes(name) &&
-      !kind.omitted.has(name)
-    )
+  return (
+    adopt === true || declared(kind, adopt, (name) => adoptedParts.has(name))
+  );
+}
+
+function declared(
+  kind: Spec,
+  names: readonly string[],
+  also: (name: string) => boolean = () => false,
+): ReadonlySet<string> {
+  for (const name of names)
+    if (!also(name) && !kind.fields.includes(name) && !kind.omitted.has(name))
       throw new Error(`undeclared policy field ${name}`);
-  return new Set(adopt.filter((name) => name !== kind.link));
+  return new Set(names.filter((name) => name !== kind.link));
 }
 
 export function unreadableIn(
@@ -1178,6 +1187,7 @@ export class Rows {
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
+      take: kind.take,
       agreement,
       row: {
         properties: row.properties,

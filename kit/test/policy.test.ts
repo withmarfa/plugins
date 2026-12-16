@@ -472,9 +472,38 @@ it("sends an edit to a part it names to adopt while the vendor says what was agr
   ]);
 });
 
-it("refuses to adopt a field the kind does not declare", async () => {
-  const held = vendor([entry("Old")]);
-  held.policy = () => ({ adopt: ["tittle"] });
-  expect(await harness.twoWay(held)).not.toBe(0);
-  expect(harness.lines.join("\n")).toContain("undeclared policy field tittle");
+it("takes a part it names from the entry, whatever was agreed and over an edit not yet sent", async () => {
+  const held = vendor([entry("Old", "Old")]);
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  const shown = () => {
+    const { title, note } = harness.server.row("one").properties;
+    return [title, note];
+  };
+  held.entries = [entry("Theirs", "Theirs")];
+  held.policy = () => ({ adopt: ["title", "note"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  held.policy = () => ({});
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(shown()).toEqual(["Old", "Old"]);
+
+  held.policy = (_item, one) => (one === undefined ? {} : { take: ["title"] });
+  for (const edit of [{}, { title: "Unsent" }]) {
+    harness.server.edit(id, edit);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(shown()).toEqual(["Theirs", "Old"]);
+  }
+  expect(held.changes).toEqual([]);
 });
+
+it.each(["adopt", "take"])(
+  "refuses to %s a field the kind does not declare",
+  async (part) => {
+    const held = vendor([entry("Old")]);
+    held.policy = () => ({ [part]: ["tittle"] });
+    expect(await harness.twoWay(held)).not.toBe(0);
+    expect(harness.lines.join("\n")).toContain(
+      "undeclared policy field tittle",
+    );
+  },
+);
