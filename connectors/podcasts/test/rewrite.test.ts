@@ -9,6 +9,7 @@ import {
   maxRewritesPerRun,
   rewrites,
   settled,
+  shareOf,
 } from "../src/rewrite.js";
 
 const keyOf = (name: string): string => hashed(name).slice(0, 12);
@@ -71,7 +72,7 @@ describe("judging buckets when the depth changes", () => {
       .filter((_, index) => index !== firstIn(base, 2, 3))
       .map((mark, index) => (index === 10 ? changed(mark) : mark));
     const now = judged(stored, known);
-    const chosen = rewrites(now, known, maxRewritesPerFeed);
+    const chosen = rewrites(now, known, maxRewritesPerFeed, maxRewritesPerRun);
     const after = settled(
       now,
       known,
@@ -110,11 +111,18 @@ interface Feed {
 // One run over every feed as `readFeeds` makes it: new episodes, then the known episodes of dirty buckets, sharing the run's allowance in feed order.
 function runOnce(feeds: readonly Feed[]): number[] {
   let room = maxRewritesPerRun;
-  return feeds.map((feed) => {
+  return feeds.map((feed, at) => {
     const known = feed.listed.filter((mark) => feed.held.has(mark.key));
     const fresh = feed.listed.filter((mark) => !feed.held.has(mark.key));
     const now = judged(feed.stored, known);
-    const chosen = rewrites(now, known, Math.min(maxRewritesPerFeed, room));
+    const waiting = feeds.slice(at).filter(
+      (one) =>
+        !judged(
+          one.stored,
+          one.listed.filter((mark) => one.held.has(mark.key)),
+        ).clean.every(Boolean),
+    ).length;
+    const chosen = rewrites(now, known, shareOf(room, waiting), room);
     room -= chosen.length;
     for (const mark of [...fresh, ...chosen])
       feed.held.set(mark.key, mark.hash);
@@ -138,6 +146,23 @@ const current = (feed: Feed): boolean =>
   feed.listed.every((mark) => feed.held.get(mark.key) === mark.hash);
 
 describe("a bulk change at scale", () => {
+  it("settles a hundred feeds of about 200 episodes that all change at once, though a share is below one bucket, and never rewrites over 2,000 a run", () => {
+    const feeds = Array.from({ length: 100 }, (_, at) =>
+      feedOf(`s${String(at)}`, 200 + (at % 5)),
+    );
+    for (const feed of feeds)
+      feed.listed = marksOf(feed.prefix, feed.listed.length, "b");
+    const totals: number[] = [];
+    while (totals.length < 20) {
+      const total = runOnce(feeds).reduce((sum, one) => sum + one, 0);
+      totals.push(total);
+      if (total === 0) break;
+    }
+    expect(Math.max(...totals)).toBeLessThanOrEqual(maxRewritesPerRun);
+    expect(totals.at(-1)).toBe(0);
+    expect(feeds.every(current)).toBe(true);
+  });
+
   it("rewrites all 12,000 episodes of a feed that changes them at once, while a new episode arrives every run, then goes quiet", () => {
     const feed = feedOf("big", 12_000);
     let count = 12_000;

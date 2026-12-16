@@ -71,7 +71,7 @@ import {
   digestOf,
   hash48,
   judged,
-  maxRewritesPerFeed,
+  shareOf,
   maxRewritesPerRun,
   rewrites,
   settled,
@@ -452,26 +452,12 @@ export async function readFeeds(context: Context): Promise<void> {
   const written = new Set<string>();
   let room = maxBackCataloguePerRun;
   let rewriteRoom = maxRewritesPerRun;
-  // Each feed with rewrites waiting has an equal share of the room, so one that changes on every read cannot starve the rest.
-  const rewriteShare = Math.min(
-    maxRewritesPerFeed,
-    Math.max(
-      1,
-      Math.floor(
-        maxRewritesPerRun /
-          Math.max(
-            1,
-            feeds.filter((feed) => saved[feed.key]?.rewrite === true).length,
-          ),
-      ),
-    ),
-  );
   let pendingTotal = Object.entries(saved)
     .filter(([key]) => configured.has(key))
     .reduce((sum, [, held]) => sum + (held.pending?.length ?? 0), 0);
   let read = 0;
   let tried = 0;
-  for (const feed of feeds) {
+  for (const [turnOf, feed] of feeds.entries()) {
     const name = feedName(feed);
     let held: FeedState = { ...saved[feed.key] };
     kept[feed.key] = held;
@@ -817,7 +803,12 @@ export async function readFeeds(context: Context): Promise<void> {
     const rewriting = rewrites(
       buckets,
       knownMarks,
-      Math.min(rewriteShare, rewriteRoom),
+      shareOf(
+        rewriteRoom,
+        feeds.slice(turnOf).filter((one) => saved[one.key]?.rewrite === true)
+          .length,
+      ),
+      rewriteRoom,
     );
     const order = [
       ...unwritten.filter((position) => waitingKeys.has(keys[position] ?? "")),
@@ -913,6 +904,8 @@ export async function readFeeds(context: Context): Promise<void> {
       for (const [now, old] of moved)
         if (ledger.has(hashed(`${old}${suffix}`)))
           ledger.add(hashed(`${now}${suffix}`));
+    // A feed read after this one may fail the run, and its checkpoint commits the state as it stands.
+    state.setFromRead("removed", [...ledger].slice(-maxRemovals));
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),

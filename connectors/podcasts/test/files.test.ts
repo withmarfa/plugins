@@ -745,6 +745,58 @@ describe("the connector's transcripts and audio, run as a process", () => {
     ]);
   });
 
+  it("never makes a transcript again that its owner binned, though a later feed fails the run after the key change", async () => {
+    const second = `${feeds.base}/second.xml`;
+    const both = { podcasts_feeds: `${feeds.base}/show.xml\n${second}` };
+    const other = (guid: string): Episode[] =>
+      episodesOf(3, guid).map((episode) => ({
+        ...episode,
+        title: `Other ${episode.title}`,
+      }));
+    const serveOther = (guid: string): void => {
+      feeds.served["/second.xml"] = {
+        body: feedOf(
+          { title: "Other Show", guid: "b0e8c1c2-3d4f-5a6b-9c7d-1e2f3a4b5c6d" },
+          other(guid),
+        ),
+      };
+    };
+    serve(withFiles(3));
+    serveOther("o");
+    serveFiles(3);
+    await once(both);
+    const [, binned] = transcripts();
+    marfa.trash(binned?.id ?? "");
+    due();
+    await once(both);
+    serve(
+      withFiles(3).map((episode) => ({
+        ...episode,
+        guid: `moved-${episode.guid ?? ""}`,
+      })),
+    );
+    serveOther("p");
+    for (const row of rowsOf("podcast.episode"))
+      if (String(row.properties["title"]).startsWith("Other"))
+        marfa.refuseWhere(
+          `PATCH /items/${row.id}`,
+          () => true,
+          500,
+          "internal",
+        );
+    await expect(once(both)).rejects.toThrow();
+    marfa.stopRefusing();
+    await once(both);
+    due();
+    await once(both);
+    expect(
+      transcripts()
+        .filter((row) => row.source_id?.includes(":moved-ep-") ?? false)
+        .map((row) => `${row.state} ${String(row.source_id?.split(":")[1])}`)
+        .sort(),
+    ).toEqual(["active moved-ep-1#transcript", "active moved-ep-3#transcript"]);
+  });
+
   it("waits a week for a file that is far shorter than its feed says, and says so", async () => {
     serve(withFiles(1).map((episode) => ({ ...episode, duration: "1:00:00" })));
     feeds.served["/audio-0.mp3"] = {
