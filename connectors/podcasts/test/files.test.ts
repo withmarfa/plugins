@@ -244,6 +244,33 @@ describe("the connector's transcripts and audio, run as a process", () => {
     expect(asked("/audio-0.mp3") + asked("/audio-1.mp3")).toBe(2);
   });
 
+  it("finds the files it holds by key and never lists a type of them", async () => {
+    await savedAudio(3);
+    expect([audio().length, transcripts().length]).toEqual([3, 3]);
+    const before = marfa.requests.length;
+    // A new episode makes the feed be read, which makes the sweep due.
+    serve(withFiles(4));
+    serveFiles(4);
+    await once();
+    const requests = marfa.requests.slice(before);
+    expect(
+      requests.filter(
+        (one) =>
+          one.method === "GET" &&
+          one.path === "/items" &&
+          one.query.get("filter") === null &&
+          ["podcast.audio", "podcast.transcript"].includes(
+            one.query.get("type") ?? "",
+          ),
+      ),
+    ).toEqual([]);
+    const keys = requests
+      .filter((one) => one.path === "/items/lookup")
+      .flatMap((one) => JSON.stringify(one.body));
+    expect(keys.some((body) => body.includes("#transcript"))).toBe(true);
+    expect(keys.some((body) => body.includes("#audio"))).toBe(true);
+  });
+
   it("saves no file past the largest size the owner allows, and says nothing about the address", async () => {
     serve(withFiles(1));
     serveFiles(1);

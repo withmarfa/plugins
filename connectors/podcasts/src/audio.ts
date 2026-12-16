@@ -1,27 +1,24 @@
 import { Readable } from "node:stream";
 import type { Entry } from "@withmarfa/connector";
-import { thumbnailTurns } from "@withmarfa/connector/thumbnails";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   cappedRefusals,
-  heldBy,
-  purged,
+  planned,
   refuse,
-  repairEdges,
   stillRefused,
   stored,
   whyNot,
   whyStatus,
   type Refusals,
   type Scope,
+  type Wanted,
   type Why,
 } from "./files.js";
-import { privateHostsFor } from "./extras.js";
+import { privateHostsFor, type Pass, type Tally } from "./extras.js";
 import { enclosureKey } from "./identity.js";
 import audioType from "./podcast.audio.json" with { type: "json" };
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import { podcastsAgent } from "./read.js";
-import type { Row } from "./rows.js";
 import { audioSuffix } from "./transcripts.js";
 
 export const maxAudioFilesPerRun = 3;
@@ -31,7 +28,6 @@ export const maxAudioMs = 30 * 60 * 1000;
 export const audioRedirects = 10;
 export const audioQuietMs = 60_000;
 const audioFirstByteMs = 60_000;
-const window = 100;
 export const audioFields = [
   "title",
   "source_url",
@@ -175,186 +171,136 @@ const whyAudio = (error: unknown): Why =>
       ? "later"
       : whyNot(error);
 
-export interface Audioed {
-  made: number;
-  refused: number;
-  left: number;
-  repaired: number;
-  refusals: Refusals;
-  cursor?: string;
-  removed: string[];
-}
-
-// A file that has begun is cut only by going quiet, passing the cap or the run's stop, never by the run's budget.
-export async function saveAudio(
+// Keeps the audio of each library episode, once the owner turns the kind on.
+// A file that has begun is never cut by the run's budget: only by going quiet,
+// passing the cap or the run's own stop.
+export function audioPass(
   context: Scope,
-  episodes: ReadonlyMap<string, Row>,
   options: {
     privateHosts: ReadonlySet<string>;
     refusals: Readonly<Refusals>;
-    cursor?: unknown;
-    removed: ReadonlySet<string>;
+    // Hashes of the keys a person removed; the pass adds those it finds purged.
+    removed: Set<string>;
     capMb: number;
     now?: () => number;
     get?: GetAudio;
     quietMs?: number;
   },
-): Promise<Audioed> {
+): Pass & { readonly done: Tally; refusals(): Refusals } {
   const now = options.now ?? Date.now;
   const get = options.get ?? gettingAudio;
   const started = now();
-  const kept: Refusals = {};
-  const result: Audioed = {
-    made: 0,
-    refused: 0,
-    left: 0,
-    repaired: 0,
-    refusals: kept,
-    removed: [],
-  };
-  if (typeof options.cursor === "string") result.cursor = options.cursor;
-  const held = await heldBy(context, audioType.id);
-  result.repaired = await repairEdges(
-    context,
-    audioType.id,
-    held,
-    "attached-to",
-    audioFields,
-    (id) => {
-      const episode = id.slice(0, -audioSuffix.length);
-      const row = episodes.get(episode);
-      return row?.id === undefined
-        ? undefined
-        : {
-            ids: [row.id],
-            targets: [{ type: episodeType.id, id: episode }],
-          };
-    },
-  );
-
-  interface Candidate {
-    id: string;
-    episode: string;
-    address: string;
-    row: Row;
-    fresh: boolean;
-  }
-  const candidates: Candidate[] = [];
-  for (const episode of thumbnailTurns(episodes.keys(), options.cursor)) {
-    const row = episodes.get(episode);
-    const address = row?.media;
-    if (row === undefined || address === undefined || row.state !== "active")
-      continue;
-    const id = `${episode}${audioSuffix}`;
-    const existing = held.get(id);
-    if (existing !== undefined) {
-      const was = existing.properties["source_url"];
-      if (
-        existing.state !== "active" ||
-        (typeof was === "string" &&
-          enclosureKey(was) === enclosureKey(address) &&
-          typeof existing.properties["blob_ref"] === "string")
-      )
-        continue;
-    } else if (options.removed.has(hashed(id))) continue;
-    const key = hashed(id);
-    const refused = options.refusals[key];
-    if (
-      refused !== undefined &&
-      stillRefused(options.refusals, key, hashed(address), now(), options.capMb)
-    ) {
-      kept[key] = refused;
-      result.refused += 1;
-      continue;
-    }
-    if (candidates.length < window)
-      candidates.push({
-        id,
-        episode,
-        address,
-        row,
-        fresh: existing === undefined,
-      });
-  }
-  const gone = await purged(
-    context,
-    audioType.id,
-    candidates.filter(({ fresh }) => fresh).map(({ id }) => id),
-  );
-  for (const id of gone) result.removed.push(hashed(id));
-
+  const kept: Refusals = { ...options.refusals };
+  const done: Tally = { made: 0, refused: 0, left: 0 };
+  const capBytes = options.capMb * 1024 * 1024;
   let bytes = 0;
   let begun = 0;
-  const capBytes = options.capMb * 1024 * 1024;
-  for (const { id, episode, address, row } of candidates) {
-    if (gone.has(id)) continue;
-    if (
-      begun >= maxAudioFilesPerRun ||
-      bytes >= maxAudioBytesPerRun ||
-      now() - started >= maxAudioMs
-    ) {
-      result.left += 1;
-      continue;
-    }
-    begun += 1;
-    result.cursor = episode;
-    context.signal.throwIfAborted();
-    const key = hashed(id);
-    let failure: Why | undefined;
-    const entry: Entry = {
-      source_id: id,
-      properties: {
-        title: (row.title ?? "Episode audio").slice(0, 200),
-        source_url: address,
-        ...(row.language !== undefined && { language: row.language }),
-      },
-      connections: { "attached-to": [{ type: episodeType.id, id: episode }] },
-      file: {
-        key: `audio1:${enclosureKey(address)}`,
-        load: async (signal) => {
-          try {
-            const got = await get(address, {
-              privateHosts: privateHostsFor(
-                options.privateHosts,
-                row.origin,
-                address,
-              ),
-              capBytes,
-              ...(options.quietMs !== undefined && {
-                quietMs: options.quietMs,
-              }),
-              enclosureType: row.mime,
-              signal,
-              counted: (count) => {
-                bytes += count;
-              },
-              failed: (error) => {
-                failure = whyAudio(error);
-              },
-            });
-            return { bytes: got.stream, mime_type: got.mime };
-          } catch (error) {
-            failure = whyAudio(error);
-            throw error;
-          }
+  const spent = (): boolean =>
+    begun >= maxAudioFilesPerRun ||
+    bytes >= maxAudioBytesPerRun ||
+    now() - started >= maxAudioMs;
+  return {
+    done,
+    get spent() {
+      return spent();
+    },
+    refusals: () => cappedRefusals(kept, now()),
+    async visit(_show, episodes) {
+      const wanted: Wanted[] = [];
+      for (const [episode, row] of episodes)
+        if (row.media !== undefined && row.state === "active")
+          wanted.push({
+            id: `${episode}${audioSuffix}`,
+            episode,
+            address: row.media,
+            row,
+          });
+      const { todo, gone } = await planned(context, audioType.id, wanted, {
+        removed: options.removed,
+        current: (item, address) => {
+          const was = item.properties["source_url"];
+          return (
+            typeof was === "string" &&
+            enclosureKey(was) === enclosureKey(address) &&
+            typeof item.properties["blob_ref"] === "string"
+          );
         },
-      },
-    };
-    await context.upsert(audioType.id, [entry]);
-    if (await stored(context, audioType.id, id)) result.made += 1;
-    else {
-      refuse(
-        kept,
-        options.refusals,
-        key,
-        hashed(address),
-        failure ?? "soon",
-        now(),
-        options.capMb,
-      );
-      result.refused += 1;
-    }
-  }
-  result.refusals = cappedRefusals(kept);
-  return result;
+      });
+      for (const id of gone) options.removed.add(hashed(id));
+      for (const { id, episode, address, row } of todo) {
+        const key = hashed(id);
+        if (
+          stillRefused(kept, key, hashed(address), now(), options.capMb) !==
+          undefined
+        ) {
+          done.refused += 1;
+          continue;
+        }
+        if (spent()) {
+          done.left += 1;
+          continue;
+        }
+        begun += 1;
+        context.signal.throwIfAborted();
+        let failure: Why | undefined;
+        const entry: Entry = {
+          source_id: id,
+          properties: {
+            title: (row.title ?? "Episode audio").slice(0, 200),
+            source_url: address,
+            ...(row.language !== undefined && { language: row.language }),
+          },
+          connections: {
+            "attached-to": [{ type: episodeType.id, id: episode }],
+          },
+          file: {
+            key: `audio1:${enclosureKey(address)}`,
+            load: async (signal) => {
+              try {
+                const got = await get(address, {
+                  privateHosts: privateHostsFor(
+                    options.privateHosts,
+                    row.origin,
+                    address,
+                  ),
+                  capBytes,
+                  ...(options.quietMs !== undefined && {
+                    quietMs: options.quietMs,
+                  }),
+                  enclosureType: row.mime,
+                  signal,
+                  counted: (count) => {
+                    bytes += count;
+                  },
+                  failed: (error) => {
+                    failure = whyAudio(error);
+                  },
+                });
+                return { bytes: got.stream, mime_type: got.mime };
+              } catch (error) {
+                failure = whyAudio(error);
+                throw error;
+              }
+            },
+          },
+        };
+        await context.upsert(audioType.id, [entry]);
+        if (await stored(context, audioType.id, id)) {
+          Reflect.deleteProperty(kept, key);
+          done.made += 1;
+        } else {
+          refuse(
+            kept,
+            kept,
+            key,
+            hashed(address),
+            failure ?? "soon",
+            now(),
+            options.capMb,
+          );
+          done.refused += 1;
+        }
+      }
+    },
+  };
 }

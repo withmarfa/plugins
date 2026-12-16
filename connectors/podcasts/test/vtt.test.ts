@@ -148,4 +148,81 @@ describe("writing a transcript as WebVTT", () => {
       "WEBVTT\n\n100:00:00.000 --> 100:00:01.000\na&lt;b &amp; c.\n",
     );
   });
+
+  it("writes a voice span with a class as a plain one", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v.loud Ann>Hello\n",
+      ),
+    );
+    expect(vtt).toContain("\n<v Ann>Hello\n");
+  });
+
+  it("trims each line of a cue", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n   padded one   \n\t padded two \n",
+      ),
+    );
+    expect(vtt).toContain("\npadded one\npadded two\n");
+  });
+
+  it("reads cues split by CRLF and by blank lines that hold spaces", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        "1\r\n00:00:01,000 --> 00:00:02,000\r\nOne\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nTwo\r\n   \r\n3\r\n00:00:05,000 --> 00:00:06,000\r\nThree\r\n",
+      ),
+    );
+    expect(vtt).toBe(
+      "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nOne\n\n00:00:03.000 --> 00:00:04.000\nTwo\n\n00:00:05.000 --> 00:00:06.000\nThree\n",
+    );
+  });
+
+  it("drops a leading byte order mark", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        '\uFEFF{"segments":[{"startTime":1,"endTime":2,"body":"Hi."}]}',
+      ),
+    );
+    expect(vtt).toContain("00:00:01.000 --> 00:00:02.000\nHi.");
+  });
+
+  it("keeps the cue's timing, and leaves out cues with no text or no timing", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        [
+          "00:00:05.000 --> 00:00:04.000 align:start",
+          "Backwards",
+          "",
+          "00:00:06.000 --> 00:00:07.000",
+          "",
+          "",
+          "soon --> later",
+          "Nowhere",
+          "",
+          "00:00:08.000 -->",
+          "Open ended",
+        ].join("\n"),
+      ),
+    );
+    expect(cueLines(vtt)).toEqual(["00:00:05.000 --> 00:00:05.000"]);
+  });
+
+  it("cleans a JSON speaker's name, skips a word with no start, and never ends a word before it starts", () => {
+    const vtt = toWebVtt(
+      Buffer.from(
+        JSON.stringify({
+          segments: [
+            { speaker: "A<b>&\nC", startTime: 5, endTime: 3, body: "Kept." },
+            { startTime: -1, endTime: 2, body: "Negative." },
+            { startTime: "1", endTime: 2, body: "Text." },
+            { startTime: null, endTime: 2, body: "Null." },
+          ],
+        }),
+      ),
+    );
+    expect(vtt).toBe(
+      "WEBVTT\n\n00:00:05.000 --> 00:00:05.000\n<v A b   C>Kept.\n",
+    );
+  });
 });

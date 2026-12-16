@@ -3,11 +3,11 @@ import { RefusedAddress } from "@withmarfa/connector/network";
 import { TooLarge, TooManyRedirects } from "@withmarfa/feeds";
 import {
   gettingAudio,
-  saveAudio,
+  audioPass,
   sniffed,
   type GetAudio,
-  type Audioed,
 } from "../src/audio.js";
+import type { Refusals } from "../src/files.js";
 import type { Row } from "../src/rows.js";
 import { must } from "./must.js";
 import { FakeScope } from "./fake-scope.js";
@@ -54,25 +54,41 @@ function serving(answers: Record<string, Buffer | "soon" | "later" | "large">) {
   return { asked, get };
 }
 
-const pass = (
+interface Audioed {
+  made: number;
+  refused: number;
+  left: number;
+  refusals: Refusals;
+  removed: string[];
+}
+
+async function pass(
   scope: FakeScope,
   episodes: Map<string, Row>,
   get: GetAudio,
   more: {
-    refusals?: Audioed["refusals"];
+    refusals?: Refusals;
     capMb?: number;
     removed?: Set<string>;
     now?: () => number;
   } = {},
-): Promise<Audioed> =>
-  saveAudio(scope.scope, episodes, {
+): Promise<Audioed> {
+  const removed = new Set(more.removed);
+  const one = audioPass(scope.scope, {
     privateHosts: new Set(),
     refusals: more.refusals ?? {},
-    removed: more.removed ?? new Set(),
+    removed,
     capMb: more.capMb ?? 500,
     get,
     ...(more.now !== undefined && { now: more.now }),
   });
+  await one.visit({ id: "show:s", row: undefined }, episodes);
+  return {
+    ...one.done,
+    refusals: one.refusals(),
+    removed: [...removed].filter((hash) => !more.removed?.has(hash)),
+  };
+}
 
 describe("saving audio", () => {
   it("saves only active episodes in the library that name an enclosure, attached to the episode", async () => {

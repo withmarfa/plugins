@@ -22,7 +22,7 @@ import { createHash } from "node:crypto";
 import { adoptions, carryFollowers, type Follower } from "./adoption.js";
 import { maxRemovals, type Refusals } from "./files.js";
 import { resolveApple, type AppleCache } from "./apple.js";
-import { audioFields, saveAudio } from "./audio.js";
+import { audioFields, audioPass } from "./audio.js";
 import type { settings } from "./definition.js";
 import {
   chaptersPass,
@@ -39,8 +39,8 @@ import audioType from "./podcast.audio.json" with { type: "json" };
 import transcriptType from "./podcast.transcript.json" with { type: "json" };
 import {
   audioSuffix,
-  saveTranscripts,
   transcriptFields,
+  transcriptsPass,
   transcriptSuffix,
 } from "./transcripts.js";
 import {
@@ -291,15 +291,8 @@ const readable = (outcome: Outcome): boolean =>
   outcome.kind === "unchanged" ||
   (outcome.kind === "answered" && outcome.status === 304);
 
-interface PassState {
-  refusals?: Refusals;
-  cursor?: string;
-}
-
-const passState = (done: PassState): PassState => ({
-  refusals: done.refusals ?? {},
-  ...(done.cursor !== undefined && { cursor: done.cursor }),
-});
+const refusalsOf = (kept: unknown): Refusals =>
+  (kept as { refusals?: Refusals } | undefined)?.refusals ?? {};
 
 interface Move {
   feed: Feed;
@@ -1033,10 +1026,17 @@ export async function readFeeds(context: Context): Promise<void> {
     now,
     kinds: { shows: showThumbnails, episodes: episodeThumbnails },
     chapters,
+    files: {
+      transcripts: context.written(transcriptType.id).length > 0,
+      audio: context.written(audioType.id).length > 0,
+      capMb: env.podcasts_audio_max_mb,
+      removed: ledger,
+    },
   });
+  state.set("removed", [...ledger].slice(-maxRemovals));
 }
 
-// Thumbnails and chapters are made after the feeds are read, a show's episodes at a time.
+// Thumbnails, chapters, transcripts and audio are made after the feeds are read, a show's episodes at a time.
 async function extras(
   context: Context,
   {
@@ -1046,6 +1046,7 @@ async function extras(
     now,
     kinds,
     chapters,
+    files,
   }: {
     shows: ReadonlyMap<string, Row>;
     written: ReadonlySet<string>;
@@ -1053,6 +1054,12 @@ async function extras(
     now: number;
     kinds: { shows: boolean; episodes: boolean };
     chapters: boolean;
+    files: {
+      transcripts: boolean;
+      audio: boolean;
+      capMb: number;
+      removed: Set<string>;
+    };
   },
 ): Promise<void> {
   const { state, log, signal, forScope } = context;
@@ -1060,8 +1067,16 @@ async function extras(
     at?: number;
     left?: true;
     cursor?: string;
+    kinds?: string;
   };
-  if (written.size === 0 && held.left !== true && now - (held.at ?? 0) < day)
+  // A person moves an episode to the library at any time, so while audio is saved the sweep comes round every hour, else every day.
+  const fileKinds = `${files.audio ? "a" : ""}${files.transcripts ? "t" : ""}`;
+  if (
+    written.size === 0 &&
+    held.left !== true &&
+    (held.kinds ?? "") === fileKinds &&
+    now - (held.at ?? 0) < (files.audio ? hour : day)
+  )
     return;
   const thumbnailRefusals = (state.get("thumbnail_refusals") ??
     {}) as ThumbnailRefusals;
@@ -1084,9 +1099,30 @@ async function extras(
           )?.refusals ?? {},
       })
     : undefined;
-  const passes: Pass[] = [thumbnails, chapterPass].filter(
-    (pass): pass is NonNullable<typeof pass> => pass !== undefined,
-  );
+  const transcriptScope = forScope("transcripts");
+  const transcriptPass = files.transcripts
+    ? transcriptsPass(transcriptScope, {
+        privateHosts: allowed,
+        refusals: refusalsOf(transcriptScope.state.get("transcripts")),
+        removed: files.removed,
+        audio: files.audio,
+      })
+    : undefined;
+  const audioScope = forScope("audio");
+  const audio = files.audio
+    ? audioPass(audioScope, {
+        privateHosts: allowed,
+        refusals: refusalsOf(audioScope.state.get("audio")),
+        removed: files.removed,
+        capMb: files.capMb,
+      })
+    : undefined;
+  const passes: Pass[] = [
+    thumbnails,
+    chapterPass,
+    transcriptPass,
+    audio,
+  ].filter((pass): pass is NonNullable<typeof pass> => pass !== undefined);
   if (passes.length === 0) return;
   // A thumbnail or chapters that cannot be made leave the row as it was and are no condition.
   let swept: { whole: boolean; cursor?: string } = { whole: false };
@@ -1100,7 +1136,7 @@ async function extras(
   } catch (error) {
     if (signal.aborted) throw error;
     log.info(
-      `thumbnails and chapters: not all made this run: ${failureOf(error)}`,
+      `thumbnails, chapters, transcripts and audio: not all done this run: ${failureOf(error)}`,
     );
   }
   if (thumbnails !== undefined) {
@@ -1119,12 +1155,26 @@ async function extras(
       `chapters: ${String(made)} read, ${String(refused)} refused, ${String(left)} left for the next run`,
     );
   }
+  for (const [pass, scope, name] of [
+    [transcriptPass, transcriptScope, "transcripts"],
+    [audio, audioScope, "audio"],
+  ] as const) {
+    if (pass === undefined) continue;
+    await scope.state.checkpoint(name, { refusals: pass.refusals() });
+    const { made, refused, left } = pass.done;
+    log.info(
+      `${name}: ${String(made)} saved, ${String(refused)} refused, ${String(left)} left for the next run`,
+    );
+  }
   const left =
     !swept.whole ||
     (thumbnails?.done.left ?? 0) > 0 ||
-    (chapterPass?.done.left ?? 0) > 0;
+    (chapterPass?.done.left ?? 0) > 0 ||
+    (transcriptPass?.done.left ?? 0) > 0 ||
+    (audio?.done.left ?? 0) > 0;
   state.set("extras", {
     at: now,
+    kinds: fileKinds,
     ...(left && { left: true }),
     ...(swept.cursor !== undefined && { cursor: swept.cursor }),
   });

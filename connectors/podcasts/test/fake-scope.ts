@@ -9,18 +9,41 @@ export class FakeScope {
   readonly rows = new Map<string, Held>();
   readonly gone = new Set<string>();
   readonly loads: string[] = [];
+  // How many keys each `inspect` was asked for.
+  readonly inspected: number[] = [];
   readonly controller = new AbortController();
   private next = 1;
 
   readonly scope = {
     signal: this.controller.signal,
     log: { info: () => undefined, condition: () => undefined },
-    held: (type: string) =>
+    linkedEach: (
+      type: string,
+      edge: string,
+      targets: { type: string; ids: readonly string[] },
+    ) =>
       Promise.resolve(
-        [...this.rows.values()].filter((row) => row.type === type),
+        new Map(
+          targets.ids.map((id) => {
+            const target =
+              this.rows.get(`${targets.type} ${id}`)?.id ?? `id-${id}`;
+            return [
+              id,
+              [...this.rows.values()].filter(
+                (row) =>
+                  row.type === type &&
+                  row.state === "active" &&
+                  row.edges?.[edge]?.data.some(
+                    (one) => one.to_id === target,
+                  ) === true,
+              ),
+            ];
+          }),
+        ),
       ),
-    inspect: (type: string, by: { source_ids?: readonly string[] }) =>
-      Promise.resolve({
+    inspect: (type: string, by: { source_ids?: readonly string[] }) => {
+      this.inspected.push(by.source_ids?.length ?? 0);
+      return Promise.resolve({
         items: [...this.rows.values()].filter(
           (row) =>
             row.type === type &&
@@ -29,7 +52,8 @@ export class FakeScope {
         tombstones: [...this.gone]
           .filter((key) => key.startsWith(`${type} `))
           .map((key) => ({ key: key.slice(type.length + 1) })),
-      }),
+      });
+    },
     upsert: async (type: string, entries: readonly Entry[]) => {
       for (const entry of entries) {
         const was = this.rows.get(`${type} ${entry.source_id}`);

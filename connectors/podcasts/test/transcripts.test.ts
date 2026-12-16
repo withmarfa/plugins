@@ -5,10 +5,10 @@ import { hashed } from "@withmarfa/feeds";
 import {
   gettingTranscript,
   maxTranscriptBytes,
-  saveTranscripts,
+  transcriptsPass,
   type GetTranscript,
-  type Transcribed,
 } from "../src/transcripts.js";
+import type { Refusals } from "../src/files.js";
 import { toWebVtt } from "../src/vtt.js";
 import type { Row } from "../src/rows.js";
 import { must } from "./must.js";
@@ -48,23 +48,41 @@ function serving(answers: Record<string, Uint8Array | "soon" | "later">) {
   return { asked, get };
 }
 
+interface Transcribed {
+  made: number;
+  refused: number;
+  left: number;
+  repaired: number;
+  refusals: Refusals;
+  removed: string[];
+}
+
 async function pass(
   scope: FakeScope,
   episodes: Map<string, Row>,
   get: GetTranscript,
   more: {
-    refusals?: Transcribed["refusals"];
+    refusals?: Refusals;
     removed?: Set<string>;
+    audio?: boolean;
     now?: () => number;
   } = {},
 ): Promise<Transcribed> {
-  return saveTranscripts(scope.scope, episodes, {
+  const removed = new Set(more.removed);
+  const one = transcriptsPass(scope.scope, {
     privateHosts: new Set(),
     refusals: more.refusals ?? {},
-    removed: more.removed ?? new Set(),
+    removed,
+    audio: more.audio ?? true,
     get,
     ...(more.now !== undefined && { now: more.now }),
   });
+  await one.visit({ id: "show:s", row: undefined }, episodes);
+  return {
+    ...one.done,
+    refusals: one.refusals(),
+    removed: [...removed].filter((hash) => !more.removed?.has(hash)),
+  };
 }
 
 describe("saving transcripts", () => {
@@ -210,6 +228,18 @@ describe("saving transcripts", () => {
     expect(files.asked.slice(4)).toContain("https://t.example/missing");
   });
 
+  it("asks Marfa for the transcripts it holds 500 keys at a time", async () => {
+    const scope = new FakeScope();
+    const episodes = new Map(
+      Array.from({ length: 1_200 }, (_, at) =>
+        episode(`s:${String(at)}`, `https://t.example/${String(at)}.vtt`),
+      ),
+    );
+    const files = serving({});
+    await pass(scope, episodes, files.get, { audio: false });
+    expect(scope.inspected.slice(0, 3)).toEqual([500, 500, 200]);
+  });
+
   it("connects a transcript to its audio as well once the audio is saved", async () => {
     const scope = new FakeScope();
     const episodes = new Map([episode("s:1", "https://t.example/a.vtt")]);
@@ -221,6 +251,9 @@ describe("saving transcripts", () => {
       {
         source_id: "s:1#audio",
         properties: { title: "A", source_url: "https://a.example/a.mp3" },
+        connections: {
+          "attached-to": [{ type: "podcast.episode", id: "s:1" }],
+        },
       },
     ]);
     const done = await pass(scope, episodes, files.get);

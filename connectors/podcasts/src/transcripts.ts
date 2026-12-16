@@ -1,28 +1,26 @@
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type { Entry, Item } from "@withmarfa/connector";
-import { thumbnailTurns } from "@withmarfa/connector/thumbnails";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   cappedRefusals,
-  heldBy,
-  purged,
+  connectedTo,
+  planned,
   refuse,
-  repairEdges,
   stillRefused,
   stored,
   whyNot,
   whyStatus,
   type Refusals,
   type Scope,
+  type Wanted,
   type Why,
 } from "./files.js";
-import { privateHostsFor } from "./extras.js";
+import { privateHostsFor, type Pass, type Tally } from "./extras.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import audioType from "./podcast.audio.json" with { type: "json" };
 import transcriptType from "./podcast.transcript.json" with { type: "json" };
 import { podcastsAgent } from "./read.js";
-import type { Row } from "./rows.js";
 import { toWebVtt } from "./vtt.js";
 
 export const maxTranscriptsPerRun = 50;
@@ -30,7 +28,6 @@ export const maxTranscriptsPerRun = 50;
 export const maxTranscriptsMs = 5 * 60 * 1000;
 export const maxTranscriptBytes = 10 * 1024 * 1024;
 const transcriptMs = 60_000;
-const window = 100;
 
 export const transcriptSuffix = "#transcript";
 export const audioSuffix = "#audio";
@@ -99,177 +96,175 @@ export const gettingTranscript: GetTranscript = async (
   }
 };
 
-export interface Transcribed {
-  made: number;
-  refused: number;
-  left: number;
-  repaired: number;
-  refusals: Refusals;
-  cursor?: string;
-  removed: string[];
-}
-
-interface Candidate {
-  id: string;
-  episode: string;
-  address: string;
-  row: Row;
-  fresh: boolean;
-}
-
-export async function saveTranscripts(
+// Keeps each active episode's transcript as WebVTT, fetched only when the
+// episode has none or the feed names another address. With the audio on, the
+// transcript is connected to the episode's audio as well.
+export function transcriptsPass(
   context: Scope,
-  episodes: Map<string, Row>,
   options: {
     privateHosts: ReadonlySet<string>;
     refusals: Readonly<Refusals>;
-    cursor?: unknown;
-    removed: ReadonlySet<string>;
+    // Hashes of the keys a person removed; the pass adds those it finds purged.
+    removed: Set<string>;
+    audio: boolean;
     now?: () => number;
     get?: GetTranscript;
   },
-): Promise<Transcribed> {
+): Pass & {
+  readonly done: Tally & { repaired: number };
+  refusals(): Refusals;
+} {
   const now = options.now ?? Date.now;
   const get = options.get ?? gettingTranscript;
   const started = now();
-  const kept: Refusals = {};
-  const result: Transcribed = {
-    made: 0,
-    refused: 0,
-    left: 0,
-    repaired: 0,
-    refusals: kept,
-    removed: [],
-  };
-  if (typeof options.cursor === "string") result.cursor = options.cursor;
-  const held = await heldBy(context, transcriptType.id);
-  const savedAudio = await heldBy(context, audioType.id);
-  const audioOf = (episode: string): Item | undefined => {
-    const row = savedAudio.get(`${episode}${audioSuffix}`);
-    return row?.state === "active" ? row : undefined;
-  };
-  const targetsOf = (
-    episode: string,
-  ): { ids: string[]; targets: { type: string; id: string }[] } | undefined => {
-    const host = episodes.get(episode)?.id;
-    if (host === undefined) return undefined;
-    const audio = audioOf(episode);
-    return {
-      ids: [host, ...(audio === undefined ? [] : [audio.id])],
-      targets: [
-        { type: episodeType.id, id: episode },
-        ...(audio === undefined
-          ? []
-          : [{ type: audioType.id, id: `${episode}${audioSuffix}` }]),
-      ],
-    };
-  };
-  result.repaired = await repairEdges(
-    context,
-    transcriptType.id,
-    held,
-    "derived-from",
-    transcriptFields,
-    (id) => targetsOf(id.slice(0, -transcriptSuffix.length)),
-  );
-
-  const candidates: Candidate[] = [];
-  for (const episode of thumbnailTurns(episodes.keys(), options.cursor)) {
-    const row = episodes.get(episode);
-    const address = row?.transcript;
-    if (row === undefined || address === undefined || row.state !== "active")
-      continue;
-    const id = `${episode}${transcriptSuffix}`;
-    const existing = held.get(id);
-    if (existing !== undefined) {
-      // A row a person trashed or archived stays as it is, whatever the feed's address becomes.
-      if (
-        existing.state !== "active" ||
-        (existing.properties["source_url"] === address &&
-          typeof existing.properties["blob_ref"] === "string")
-      )
-        continue;
-    } else if (options.removed.has(hashed(id))) continue;
-    const key = hashed(id);
-    if (
-      stillRefused(options.refusals, key, hashed(address), now()) !== undefined
-    ) {
-      const refused = options.refusals[key];
-      if (refused !== undefined) kept[key] = refused;
-      result.refused += 1;
-      continue;
-    }
-    if (candidates.length < window)
-      candidates.push({
-        id,
-        episode,
-        address,
-        row,
-        fresh: existing === undefined,
-      });
-  }
-  const gone = await purged(
-    context,
-    transcriptType.id,
-    candidates.filter(({ fresh }) => fresh).map(({ id }) => id),
-  );
-  for (const id of gone) result.removed.push(hashed(id));
-
+  const kept: Refusals = { ...options.refusals };
+  const done = { made: 0, refused: 0, left: 0, repaired: 0 };
   let fetched = 0;
-  for (const { id, episode, address, row } of candidates) {
-    if (gone.has(id)) continue;
-    if (
-      fetched >= maxTranscriptsPerRun ||
-      now() - started >= maxTranscriptsMs
-    ) {
-      result.left += 1;
-      continue;
-    }
-    fetched += 1;
-    result.cursor = episode;
-    context.signal.throwIfAborted();
-    const key = hashed(id);
-    const refusing = (why: Why): void => {
-      refuse(kept, options.refusals, key, hashed(address), why, now());
-      result.refused += 1;
-    };
-    const answer = await get(
-      address,
-      privateHostsFor(options.privateHosts, row.origin, address),
-      context.signal,
+  const spent = (): boolean =>
+    fetched >= maxTranscriptsPerRun || now() - started >= maxTranscriptsMs;
+
+  // The episode's audio when one is saved and active, to connect the transcript to.
+  const audioOf = async (
+    episodes: readonly string[],
+  ): Promise<Map<string, string>> => {
+    if (!options.audio || episodes.length === 0) return new Map();
+    const found = await connectedTo(
+      context,
+      audioType.id,
+      "attached-to",
+      episodeType.id,
+      episodes,
     );
-    if (typeof answer === "string") {
-      refusing(answer);
-      continue;
-    }
-    const vtt = toWebVtt(answer.bytes);
-    if (vtt === undefined) {
-      refusing("later");
-      continue;
-    }
-    const bytes = Buffer.from(vtt);
-    const targets = targetsOf(episode);
-    const entry: Entry = {
-      source_id: id,
-      properties: {
-        title: `${(row.title ?? "Transcript").slice(0, 196)}.vtt`,
-        source_url: address,
-        ...(row.language !== undefined && { language: row.language }),
-      },
-      connections: {
-        "derived-from": targets?.targets ?? [
-          { type: episodeType.id, id: episode },
-        ],
-      },
-      file: {
-        key: createHash("sha256").update(bytes).digest("hex"),
-        load: () => Promise.resolve({ bytes, mime_type: "text/vtt" }),
-      },
-    };
-    await context.upsert(transcriptType.id, [entry]);
-    if (await stored(context, transcriptType.id, id)) result.made += 1;
-    else refusing("soon");
-  }
-  result.refusals = cappedRefusals(kept);
-  return result;
+    return new Map(
+      [...found].flatMap(([episode, rows]) => {
+        const audio = rows[0]?.source_id;
+        return audio === undefined ? [] : [[episode, audio] as const];
+      }),
+    );
+  };
+  const targets = (episode: string, audio: string | undefined) => [
+    { type: episodeType.id, id: episode },
+    ...(audio === undefined ? [] : [{ type: audioType.id, id: audio }]),
+  ];
+
+  // A transcript saved before its audio is connected to it once the audio is there.
+  const repair = async (
+    saved: readonly { wanted: Wanted; item: Item }[],
+    audio: ReadonlyMap<string, string>,
+  ): Promise<void> => {
+    const attached = await connectedTo(
+      context,
+      transcriptType.id,
+      "derived-from",
+      audioType.id,
+      [...audio.values()],
+    );
+    const entries: Entry[] = saved.flatMap(({ wanted, item }) => {
+      const audioId = audio.get(wanted.episode);
+      if (
+        audioId === undefined ||
+        attached.get(audioId)?.some((one) => one.source_id === wanted.id) ===
+          true
+      )
+        return [];
+      return [
+        {
+          source_id: wanted.id,
+          properties: Object.fromEntries(
+            transcriptFields
+              .filter((field) => item.properties[field] !== undefined)
+              .map((field) => [field, item.properties[field]]),
+          ),
+          connections: { "derived-from": targets(wanted.episode, audioId) },
+        },
+      ];
+    });
+    if (entries.length > 0) await context.upsert(transcriptType.id, entries);
+    done.repaired += entries.length;
+  };
+
+  return {
+    done,
+    get spent() {
+      return spent();
+    },
+    refusals: () => cappedRefusals(kept, now()),
+    async visit(_show, episodes) {
+      const wanted: Wanted[] = [];
+      for (const [episode, row] of episodes) {
+        if (row.transcript === undefined || row.state !== "active") continue;
+        wanted.push({
+          id: `${episode}${transcriptSuffix}`,
+          episode,
+          address: row.transcript,
+          row,
+        });
+      }
+      const { todo, gone, saved } = await planned(
+        context,
+        transcriptType.id,
+        wanted,
+        {
+          removed: options.removed,
+          current: (item, address) =>
+            item.properties["source_url"] === address &&
+            typeof item.properties["blob_ref"] === "string",
+        },
+      );
+      for (const id of gone) options.removed.add(hashed(id));
+      const audio = await audioOf(wanted.map(({ episode }) => episode));
+      if (audio.size > 0) await repair(saved, audio);
+      for (const one of todo) {
+        const { id, episode, address, row } = one;
+        const key = hashed(id);
+        if (stillRefused(kept, key, hashed(address), now()) !== undefined) {
+          done.refused += 1;
+          continue;
+        }
+        if (spent()) {
+          done.left += 1;
+          continue;
+        }
+        fetched += 1;
+        context.signal.throwIfAborted();
+        const refusing = (why: Why): void => {
+          refuse(kept, kept, key, hashed(address), why, now());
+          done.refused += 1;
+        };
+        const answer = await get(
+          address,
+          privateHostsFor(options.privateHosts, row.origin, address),
+          context.signal,
+        );
+        if (typeof answer === "string") {
+          refusing(answer);
+          continue;
+        }
+        const vtt = toWebVtt(answer.bytes);
+        if (vtt === undefined) {
+          refusing("later");
+          continue;
+        }
+        const bytes = Buffer.from(vtt);
+        const entry: Entry = {
+          source_id: id,
+          properties: {
+            title: `${(row.title ?? "Transcript").slice(0, 196)}.vtt`,
+            source_url: address,
+            ...(row.language !== undefined && { language: row.language }),
+          },
+          connections: { "derived-from": targets(episode, audio.get(episode)) },
+          file: {
+            key: createHash("sha256").update(bytes).digest("hex"),
+            load: () => Promise.resolve({ bytes, mime_type: "text/vtt" }),
+          },
+        };
+        await context.upsert(transcriptType.id, [entry]);
+        if (await stored(context, transcriptType.id, id)) {
+          Reflect.deleteProperty(kept, key);
+          done.made += 1;
+        } else refusing("soon");
+      }
+    },
+  };
 }

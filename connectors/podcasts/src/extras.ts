@@ -54,7 +54,7 @@ export interface Pass {
   readonly spent: boolean;
 }
 
-interface Tally {
+export interface Tally {
   made: number;
   refused: number;
   left: number;

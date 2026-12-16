@@ -66,7 +66,7 @@ A show's and an episode's `thumbnail` is made from its `image_url` as the RSS co
 
 Each episode's feed may name several transcripts. The connector picks one, WebVTT first, then SRT, then JSON, and never an HTML or plain-text one. It decides the format from the bytes, not from what the feed or host says, and saves it as WebVTT (`text/vtt`, timestamps as `HH:MM:SS.mmm`, speaker names as `<v Name>` voice spans) in a `podcast.transcript` item with a `derived-from` edge to its episode, and to its audio too once the audio is saved. Marfa reads the file's text, so search finds it. A transcript over 10 MiB is skipped.
 
-It fetches a transcript only when the episode has none or the feed names a different address. A transcript you put in the bin or delete is not made again for that episode, even if the feed's address changes. The transcript stays when its episode or audio is deleted.
+It fetches at most 50 transcripts a run, and only when the episode has none or the feed names a different address. A transcript you put in the bin or delete is not made again for that episode, even if the feed's address changes. The transcript stays when its episode or audio is deleted.
 
 ## Audio
 
@@ -78,7 +78,9 @@ The `audio` kind ships off. Turn it on with `marfa plugins mapping`, and the con
 - A failed download is tried again after 30 minutes, then after twice as long, up to a day. A file that is missing (404 or 410) is tried again after a week.
 - Moving an episode back to the feed keeps the file. Putting the episode in the bin puts its audio in the bin. An audio item you put in the bin or delete is not saved again for that episode.
 
-Episodes in the library are read from Marfa once a day, and once an hour while the audio kind is on.
+## How the connector goes through your shows
+
+Thumbnails, chapters, transcripts and audio are made after the feeds are read. The connector looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run, and goes on from where it stopped next run. It never reads every episode you hold at once, and it asks Marfa for the transcripts and audio it holds by key, 500 at a time. A person moves an episode to the library at any time, so while the audio kind is on the connector comes round every hour, and otherwise every day.
 
 ## Limits
 

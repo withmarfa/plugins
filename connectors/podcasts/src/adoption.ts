@@ -13,6 +13,7 @@ export interface Dated {
 }
 
 const day = 86_400_000;
+const inspectBatch = 500;
 
 const timeOf = (iso: string | undefined): number | undefined => {
   const time = iso === undefined ? Number.NaN : Date.parse(iso);
@@ -104,9 +105,16 @@ export async function carryFollowers(
     const fromOld = new Map(
       [...adopted].map(([now, old]) => [`${old}${follower.suffix}`, now]),
     );
-    const { items, tombstones } = await context.inspect(follower.type, {
-      source_ids: [...fromOld.keys()],
-    });
+    const items: Item[] = [];
+    const tombstones: { key: string }[] = [];
+    const keys = [...fromOld.keys()];
+    for (let at = 0; at < keys.length; at += inspectBatch) {
+      const found = await context.inspect(follower.type, {
+        source_ids: keys.slice(at, at + inspectBatch),
+      });
+      items.push(...found.items);
+      tombstones.push(...found.tombstones);
+    }
     const entries: Entry[] = [];
     for (const item of items) {
       const now = fromOld.get(item.source_id ?? "");

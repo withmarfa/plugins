@@ -1,16 +1,15 @@
 import type {
-  Entry,
   Item,
   ScopedRunContext,
   SettingsDeclaration,
-  Target,
 } from "@withmarfa/connector";
 import { RefusedAddress } from "@withmarfa/connector/network";
-import { TooLarge, TooManyRedirects } from "@withmarfa/feeds";
+import { hashed, TooLarge, TooManyRedirects } from "@withmarfa/feeds";
+import type { Row } from "./rows.js";
 
 export type Scope = Pick<
   ScopedRunContext<SettingsDeclaration>,
-  "held" | "inspect" | "upsert" | "signal" | "log"
+  "inspect" | "linkedEach" | "upsert" | "signal" | "log"
 >;
 
 export type Why = "soon" | "later" | "large";
@@ -67,9 +66,11 @@ export function refuse(
   };
 }
 
-export function cappedRefusals(kept: Refusals): Refusals {
+// Those still waiting, or the longest waiting at the cap.
+export function cappedRefusals(kept: Refusals, now: number): Refusals {
   return Object.fromEntries(
     Object.entries(kept)
+      .filter(([, refusal]) => refusal.u > now)
       .sort(([, a], [, b]) => b.u - a.u)
       .slice(0, maxRefusals),
   );
@@ -85,34 +86,62 @@ export function whyNot(error: unknown): Why {
 export const whyStatus = (status: number): Why =>
   status === 404 || status === 410 ? "later" : "soon";
 
-export async function heldBy(
-  context: Pick<Scope, "held">,
-  type: string,
-): Promise<Map<string, Item>> {
-  const rows = new Map<string, Item>();
-  for (const row of await context.held(type, { state: "any", edges: true })) {
-    if (row.source_id !== undefined) rows.set(row.source_id, row);
-  }
-  return rows;
+// What `inspect` and `linkedEach` are asked for at once.
+const batch = 500;
+
+export interface Wanted {
+  id: string;
+  episode: string;
+  address: string;
+  row: Row;
 }
 
-const inspected = 100;
-
-export async function purged(
+// Of the files wanted, those still to make, read by key a batch at a time and
+// never by listing the type. A row a person trashed or archived is left; one
+// they purged, or one in the ledger, is never made again, and `gone` names
+// the purged for the ledger. `saved` holds each active row that is up to date.
+export async function planned(
   context: Pick<Scope, "inspect">,
   type: string,
-  keys: readonly string[],
-): Promise<Set<string>> {
-  const gone = new Set<string>();
-  for (let at = 0; at < keys.length; at += inspected) {
-    const { tombstones } = await context.inspect(type, {
-      source_ids: keys.slice(at, at + inspected),
+  wanted: readonly Wanted[],
+  {
+    removed,
+    current,
+  }: {
+    removed: ReadonlySet<string>;
+    current: (item: Item, address: string) => boolean;
+  },
+): Promise<{
+  todo: Wanted[];
+  gone: string[];
+  saved: { wanted: Wanted; item: Item }[];
+}> {
+  const held = new Map<string, Item>();
+  const purged = new Set<string>();
+  for (let at = 0; at < wanted.length; at += batch) {
+    const { items, tombstones } = await context.inspect(type, {
+      source_ids: wanted.slice(at, at + batch).map(({ id }) => id),
     });
-    for (const tombstone of tombstones) gone.add(tombstone.key);
+    for (const item of items)
+      if (item.source_id !== undefined) held.set(item.source_id, item);
+    for (const tombstone of tombstones) purged.add(tombstone.key);
   }
-  return gone;
+  const todo: Wanted[] = [];
+  const gone: string[] = [];
+  const saved: { wanted: Wanted; item: Item }[] = [];
+  for (const one of wanted) {
+    const item = held.get(one.id);
+    if (item !== undefined) {
+      if (item.state !== "active") continue;
+      if (current(item, one.address)) saved.push({ wanted: one, item });
+      else todo.push(one);
+    } else if (purged.has(one.id)) gone.push(one.id);
+    else if (!removed.has(hashed(one.id))) todo.push(one);
+  }
+  return { todo, gone, saved };
 }
 
+// Whether a write of the row made its file: the row holds the bytes' reference.
 export async function stored(
   context: Pick<Scope, "inspect">,
   type: string,
@@ -123,37 +152,23 @@ export async function stored(
   return typeof made?.properties["blob_ref"] === "string";
 }
 
-const reaches = (item: Item, edge: string): string[] =>
-  item.edges?.[edge]?.data.map((one) => one.to_id) ?? [];
-
-// A write names every target of a type, so a repair repeats the properties the row holds.
-export async function repairEdges(
-  context: Pick<Scope, "upsert">,
+// The active rows of `type` connected to each of these targets, a batch at a time.
+export async function connectedTo(
+  context: Pick<Scope, "linkedEach">,
   type: string,
-  rows: ReadonlyMap<string, Item>,
   edge: string,
-  fields: readonly string[],
-  wanted: (
-    sourceId: string,
-  ) => { ids: string[]; targets: Target[] } | undefined,
-): Promise<number> {
-  const entries: Entry[] = [];
-  for (const [sourceId, row] of rows) {
-    if (row.state !== "active") continue;
-    const want = wanted(sourceId);
-    if (want === undefined) continue;
-    const have = reaches(row, edge);
-    if (want.ids.every((id) => have.includes(id))) continue;
-    entries.push({
-      source_id: sourceId,
-      properties: Object.fromEntries(
-        fields
-          .filter((field) => row.properties[field] !== undefined)
-          .map((field) => [field, row.properties[field]]),
-      ),
-      connections: { [edge]: want.targets },
-    });
+  target: string,
+  ids: readonly string[],
+): Promise<Map<string, Item[]>> {
+  const found = new Map<string, Item[]>();
+  for (let at = 0; at < ids.length; at += batch) {
+    const rows = await context.linkedEach(
+      type,
+      edge,
+      { type: target, ids: ids.slice(at, at + batch) },
+      { rows: "all" },
+    );
+    for (const [id, items] of rows) if (items.length > 0) found.set(id, items);
   }
-  if (entries.length > 0) await context.upsert(type, entries);
-  return entries.length;
+  return found;
 }
