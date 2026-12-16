@@ -305,7 +305,7 @@ it("keeps a refused exact write pending on a server without the precondition", a
   expect(harness.server.row("one").properties["title"]).toBe("After");
 });
 
-it.each([
+it.each<[true | undefined, unknown[], string]>([
   [true, [], "Local"],
   [undefined, [["archived", ["title"]]], "Vendor"],
 ])(
@@ -365,7 +365,9 @@ it.each<[string, true | string[], boolean, boolean]>([
       harness.server.edit(id, { title: "Mine" });
       harness.server.setTags(id, ["a", "mine"]);
     }
-    const [title, , tags] = shown();
+    // Whole, only what changed in Marfa stays, as the note shows for a field.
+    const [title, , before] = shown();
+    const tags = adopt === true ? ["c", "mine"] : before;
 
     held.entries = [given("Theirs", ["b", "c"], "Theirs")];
     held.policy = (_item, one) =>
@@ -392,7 +394,7 @@ it.each<[string, true | string[], boolean, boolean]>([
     expect(await harness.twoWay(held)).toBe(0);
     expect(shown()[0]).toBe("Later");
     expect(shown()[2]).toContain("later");
-    expect(shown()[2]).not.toContain("c");
+    expect((shown()[2] as string[]).includes("c")).toBe(adopt === true);
     expect(held.changes).toEqual([]);
   },
 );

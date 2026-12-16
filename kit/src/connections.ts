@@ -22,6 +22,13 @@ import type { Updated } from "./watch.js";
 
 export const connectionsKey = "@connections";
 
+function sameMembers(
+  list: readonly string[],
+  set: ReadonlySet<string>,
+): boolean {
+  return list.length === set.size && list.every((one) => set.has(one));
+}
+
 function keyOf(target: Target): string {
   return `${target.type} ${target.id}`;
 }
@@ -406,7 +413,8 @@ export class Connections {
       );
       return undefined;
     }
-    const agreedList = agreement.connections?.[type];
+    const apart = agreement.apart?.[type];
+    const agreedList = apart ?? agreement.connections?.[type];
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
@@ -418,6 +426,15 @@ export class Connections {
     const unresolved = named
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
+    // The vendor's later change takes the place of both sides; one that meets a
+    // change in Marfa not carried yet waits for the vendor to say it again.
+    if (
+      apart !== undefined &&
+      (agreement.waiting?.[connectionsKey] !== undefined ||
+        (sameMembers(apart, wanted) &&
+          sameMembers(agreement.pending?.[type] ?? [], new Set(unresolved))))
+    )
+      return undefined;
     const current = await this.own(
       edges,
       kind,
@@ -425,7 +442,7 @@ export class Connections {
     );
     const mirror =
       !this.isRetired(spec.type, type) &&
-      (this.mirrored(spec, type) || seeding);
+      (this.mirrored(spec, type) || seeding || apart !== undefined);
     const add = [...wanted].filter(
       (target) => !current.has(target) && (mirror || !agreed.has(target)),
     );
@@ -486,6 +503,30 @@ export class Connections {
         })
         .map((edge) => [edge.to_id, edge.id]),
     );
+  }
+
+  // What a row holds of each type a person may change and the two sides have
+  // agreed.
+  async standing(
+    item: Item,
+    spec: Spec,
+    agreement: Agreement,
+    edges: readonly Edge[],
+  ): Promise<Record<string, string[]>> {
+    const standing: Record<string, string[]> = {};
+    for (const type of this.typesFrom(item.type)) {
+      const kind = this.kinds.get(type);
+      const agreed = agreement.connections?.[type];
+      if (
+        kind === undefined ||
+        agreed === undefined ||
+        this.mirrored(spec, type)
+      )
+        continue;
+      const own = await this.own(edges, kind, new Set(agreed));
+      standing[type] = [...own.keys()].sort();
+    }
+    return standing;
   }
 
   async differ(
@@ -898,9 +939,13 @@ export class Connections {
     if (Object.keys(pending).length > 0) {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
+    const apart = { ...agreement.apart };
+    Reflect.deleteProperty(apart, type);
     const next: Agreement = { ...agreement, connections };
+    Reflect.deleteProperty(next, "apart");
     Reflect.deleteProperty(next, "pending");
     Reflect.deleteProperty(next, "waiting");
+    if (Object.keys(apart).length > 0) next.apart = apart;
     if (Object.keys(pending).length > 0) next.pending = pending;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
     return next;

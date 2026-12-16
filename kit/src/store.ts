@@ -59,6 +59,17 @@ export interface Relinked {
   overflowed?: true;
 }
 
+export interface CarriedKind {
+  // Whether the kind was carried back as the last run left it, and under which
+  // `carriesFrom`.
+  on: boolean;
+  key?: string;
+  // When the rows the kind held as it last began were last changed: the purge of
+  // one in the bin by then is never carried, nor is one made by hand by then
+  // created before it changes again.
+  since?: string;
+}
+
 export interface Kept extends KeptHolds {
   statusReturns?: StatusReturn[];
   statusWriters?: string[];
@@ -88,6 +99,7 @@ export interface Kept extends KeptHolds {
   // before it moves it back.
   landedUnder?: Record<string, Record<string, KindMapping>>;
   tagChoices?: Record<string, ChoiceSeen>;
+  carried?: Record<string, CarriedKind>;
   // As `OwnerLinks` packs them.
   ownerLinks?: string;
   // As `Withdrawn` keeps them: the ids of rows in the bin by the kit, and of
@@ -122,6 +134,7 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     }),
     ...(kept.gathered !== undefined && { gathered: kept.gathered }),
     ...(kept.tagChoices !== undefined && { tagChoices: kept.tagChoices }),
+    ...(kept.carried !== undefined && { carried: kept.carried }),
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
@@ -161,6 +174,19 @@ function choicesSeenOf(value: unknown): Record<string, ChoiceSeen> | undefined {
       Number.isInteger(entry[1]["since"]),
   );
   return seen.length > 0 ? Object.fromEntries(seen) : undefined;
+}
+
+function carriedOf(value: unknown): Record<string, CarriedKind> | undefined {
+  if (!isRecord(value)) return undefined;
+  const kinds = Object.entries(value).filter(
+    (entry): entry is [string, CarriedKind] =>
+      isRecord(entry[1]) &&
+      typeof entry[1]["on"] === "boolean" &&
+      [entry[1]["key"], entry[1]["since"]].every(
+        (one) => one === undefined || typeof one === "string",
+      ),
+  );
+  return kinds.length > 0 ? Object.fromEntries(kinds) : undefined;
 }
 
 function keyList(value: unknown): string[] | undefined {
@@ -217,6 +243,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
       )
     : {};
   const tagChoices = choicesSeenOf(kept["tagChoices"]);
+  const carried = carriedOf(kept["carried"]);
   const ownerLinks =
     unpacked(kept["ownerLinks"]) === undefined
       ? undefined
@@ -299,6 +326,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(Object.keys(landed).length > 0 && { landed }),
     ...(Object.keys(landedUnder).length > 0 && { landedUnder }),
     ...(tagChoices !== undefined && { tagChoices }),
+    ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
     ...((Object.keys(relinked.rows).length > 0 ||

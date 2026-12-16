@@ -191,6 +191,7 @@ describe("related and duplicate issues", () => {
     expect(a.relates_to).toEqual([b.node]);
     expect(c.relates_to ?? []).toEqual([]);
     expect(comment.body).toBe("After");
+    await once();
     const writes = github.writes().length;
     marfa.drawEdge(row(a.node).id, row(c.node).id, "github.relates-to");
     await once();

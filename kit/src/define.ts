@@ -28,8 +28,8 @@ export interface RowPolicy {
   readonly firstAgreement?: "preserve" | "hold";
   /**
    * Keeps what the row holds against the entry, agreed and never sent. `true`
-   * takes over a row another rule held: its state, tags and favorite, and the
-   * fields changed since agreed. Entry only.
+   * takes over a row another rule held: its state, and the fields, tags and
+   * favorite changed since agreed. Entry only.
    *
    * A list names fields, `tags` and `favorite`, kept whatever was agreed. Name
    * one only for an entry that brings its value: over an unchanged entry it

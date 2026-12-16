@@ -327,7 +327,7 @@ describe("with Reader on", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("keeps what was changed in Marfa before it takes a row over, and sends only its tag", async () => {
+  it("keeps what was changed in Marfa before it takes a row over, and sends none of it", async () => {
     const { marfa, vendor, once } = await fixture();
     const [book] = vendor.sources;
     if (book === undefined) throw new Error("fixture source missing");
@@ -350,9 +350,7 @@ describe("with Reader on", () => {
     expect(passage.properties["reader_id"]).toBe("hi-1");
     expect(passage.properties["note"]).toBe("Marfa note");
     expect(marfa.tags.get(passage.id)).toEqual(["marfa"]);
-    expect(vendor.writes).toEqual([
-      { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: ["marfa"] } },
-    ]);
+    expect(vendor.writes).toEqual([]);
     expect(marfa.row("primary:source:2").properties["title"]).toBe("Book");
   });
 

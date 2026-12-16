@@ -6,7 +6,12 @@ import {
   type TagPart,
 } from "./agreement.js";
 import type { Change, Entry, Item } from "./define.js";
-import { conflictedCopyTag, Refusal, type Marfa } from "./marfa.js";
+import {
+  conflictedCopyTag,
+  Refusal,
+  type Marfa,
+  type TaggedRow,
+} from "./marfa.js";
 import type { Spec } from "./rows.js";
 import { capBytes, fits, reasonBytes } from "./store.js";
 import { cleaned } from "./values.js";
@@ -348,7 +353,9 @@ export function notedTags(
   if (stated && adopting.length === 0) return undefined;
   return {
     ...(agreed ?? { epoch: epochOf(choice) }),
-    ...(adopting.length > 0 && { adopt: adopting }),
+    ...(adopting.length > 0 && {
+      adopt: { parts: adopting, ...(adopt === true && { changed: true }) },
+    }),
     seen: {
       ...agreed?.seen,
       ...seenOf(vendor.tags?.landable, vendor.favorite),
@@ -452,12 +459,6 @@ export interface DueTags {
   readonly quiet: boolean;
 }
 
-interface TagRead {
-  item: Item;
-  raw: Item;
-  tags: readonly string[];
-}
-
 interface MarfaTags {
   readonly item: Item;
   readonly raw: Item;
@@ -520,7 +521,7 @@ export class TagSync {
   }
 
   private marfaSide(
-    read: TagRead,
+    read: TaggedRow,
     choice: TagChoice,
     id: string,
   ): MarfaTags | undefined {
@@ -626,7 +627,7 @@ export class TagSync {
   private async settle(
     id: string,
     row: DueTags,
-    first: TagRead | undefined,
+    first: TaggedRow | undefined,
   ): Promise<void> {
     const before = this.host.store.get(id)?.tags;
     if (this.host.store.get(id) === undefined) return;
@@ -650,7 +651,7 @@ export class TagSync {
     });
     let test = agreed === undefined ? undefined : agreedTest(agreed);
     let kept = agreed;
-    let read: TagRead | undefined = first;
+    let read: TaggedRow | undefined = first;
     for (let attempt = 0; ; attempt += 1) {
       this.host.check();
       if (attempt > 0) read = await this.host.marfa.tagged(id);
@@ -668,17 +669,19 @@ export class TagSync {
         return;
       }
       if (before?.adopt !== undefined) {
+        const { parts, changed } = before.adopt;
+        const whole = (part: TagPart) => !changed && parts.includes(part);
         agreed = apartTags(
           choice,
           {
             ...(agreed ?? { epoch }),
-            ...(before.adopt.includes("tags") &&
+            ...(whole("tags") &&
               statedTags !== undefined && { held: [...statedTags] }),
-            ...(before.adopt.includes("favorite") &&
+            ...(whole("favorite") &&
               statedFavorite !== undefined && { favorite: statedFavorite }),
           },
           side,
-          before.adopt,
+          parts,
         );
         test = agreedTest(agreed);
         kept = agreed;

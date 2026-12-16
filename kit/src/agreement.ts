@@ -72,6 +72,9 @@ export interface Agreement {
   // tag does not have it created.
   copy?: true;
   connections?: Record<string, string[]>;
+  // What the vendor last named of a type whose connections in Marfa are agreed
+  // to differ from it.
+  apart?: Record<string, string[]>;
   pending?: Record<string, string[]>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
@@ -111,8 +114,9 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
-  // Marfa's side stands against what the vendor last stated of these.
-  adopt?: TagPart[];
+  // Marfa's side of these stands against what the vendor last stated: all of
+  // it, or only what changed since it was agreed.
+  adopt?: { parts: TagPart[]; changed?: true };
 }
 
 export function mark(value: unknown): string {
