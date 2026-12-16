@@ -12,6 +12,8 @@ import {
   sideOf,
   stateKey,
   unreadKey,
+  vendorConnections,
+  withConnections,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -5107,15 +5109,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   const settledConnections = (
     agreement: Agreement,
     moved: Carried | undefined,
+    targets = moved?.agreed,
   ): Agreement => {
     if (moved === undefined) return agreement;
-    const next: Agreement = { ...agreement, connections: moved.agreed };
-    for (const [type, held] of Object.entries(agreement.apart ?? {})) {
-      const vendor = new Set(held);
+    let next: Agreement = { ...agreement, connections: { ...targets } };
+    for (const type of Object.keys(agreement.apart ?? {})) {
+      const vendor = new Set(vendorConnections(agreement, type));
       for (const { id } of moved.connections[type]?.added ?? []) vendor.add(id);
       for (const { id } of moved.connections[type]?.removed ?? [])
         vendor.delete(id);
-      next.apart = { ...next.apart, [type]: [...vendor].sort() };
+      next = withConnections(next, type, targets?.[type] ?? [], vendor);
     }
     if (moved.deferred) {
       next.waiting = {
@@ -5289,11 +5292,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (meanwhile === undefined || agreed === undefined) return;
       const { link } = agreed;
       const next: Agreement = {
-        ...settledConnections(meanwhile, record.moved),
+        ...settledConnections(meanwhile, record.moved, meanwhile.connections),
         vendor: agreed.vendor,
-        ...(meanwhile.connections !== undefined && {
-          connections: meanwhile.connections,
-        }),
         ...(agreed.paired !== undefined &&
           meanwhile.paired !== undefined && {
             paired: {

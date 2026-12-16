@@ -434,13 +434,12 @@ describe("connections", () => {
       .map((target) => harness.server.byId(target).source_id ?? target)
       .sort();
 
-  // The vendor holds "two"; the person took it away and drew "three" before.
-  async function begun(): Promise<Vendor> {
+  async function connected(entries: Entry[]): Promise<Vendor> {
     harness.server.grants = {
       type_permissions: { [linkedType.id]: "write" },
       edge_permissions: { [blocks]: "write" },
     };
-    const held = vendor([blocking("one", "two"), ...rest]);
+    const held = vendor(entries);
     held.connections = [
       {
         id: blocks,
@@ -450,6 +449,12 @@ describe("connections", () => {
       },
     ];
     expect(await harness.twoWay(held)).toBe(0);
+    return held;
+  }
+
+  // The vendor holds "two"; the person took it away and drew "three" before.
+  async function begun(): Promise<Vendor> {
+    const held = await connected([blocking("one", "two"), ...rest]);
     harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
     harness.server.drawEdge(id("one"), id("three"), blocks);
     held.carriesFrom = "second";
@@ -503,6 +508,45 @@ describe("connections", () => {
     }
     expect(held.changes).toEqual([]);
   });
+
+  it.each([
+    ["the vendor names", (names: string[]) => names],
+    ["a person drew", () => []],
+  ] as const)(
+    "has room for the many connections %s",
+    async (_whose, vendors) => {
+      const names = Array.from(
+        { length: 300 },
+        (_, at) => `n${String(at).padStart(3, "0")}`,
+      );
+      const many = names.map((name) => blocking(name));
+      const held = await connected([
+        blocking("one", ...vendors(names)),
+        ...many,
+      ]);
+      const drawn = new Set(blocked());
+      for (const name of names)
+        if (!drawn.has(name))
+          harness.server.drawEdge(id("one"), id(name), blocks);
+      const undraw = (name: string): void => {
+        const edge = harness.server.edges.find((one) => one.to_id === id(name));
+        harness.server.removeEdge(edge?.id ?? "");
+      };
+      undraw("n000");
+      held.carriesFrom = "second";
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(blocked()).toEqual(names.slice(1));
+
+      undraw("n001");
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes.map((change) => change.connections)).toMatchObject([
+        { [blocks]: { added: [], removed: [{ id: id("n001") }] } },
+      ]);
+      expect(blocked()).toEqual(names.slice(2));
+    },
+  );
 
   it("takes a change the vendor says once while one in Marfa waits", async () => {
     const held = await begun();
