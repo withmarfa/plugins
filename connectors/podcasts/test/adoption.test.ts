@@ -51,6 +51,17 @@ describe("adopting an episode whose key changed", () => {
     ).toBe(0);
   });
 
+  it("takes one newcomer that matches one missing row once the show is known to have changed its keys", () => {
+    const held = listedAs("old", ["One", "Two", "Three"]);
+    const listed = [
+      ...held.slice(0, 2),
+      row("s:new", "Three", held[2]?.published_at),
+    ];
+    expect([
+      ...adoptions([listed[2] ?? row("", "", "")], { listed, held }, true),
+    ]).toEqual([["s:new", "s:old-2"]]);
+  });
+
   it("adopts nothing when two rows could be the one, two entries claim one row, or a date is missing or two days off", () => {
     const held = listedAs("old", ["Pilot", "Pilot", "Second", "Third"]);
     const listed = listedAs("new", ["Pilot", "Second", "Third"]);

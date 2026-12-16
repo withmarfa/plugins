@@ -34,13 +34,13 @@ A show read for the first time brings its newest 10 episodes. After that, each r
 
 A run converts up to 32 Mi characters of a show's episodes. Episodes past that come in the next run, and so do episodes whose notes it ran out of time to convert.
 
-A feed whose content has not changed since the last run is not read again. When it has changed, the episodes already written take its changes newest first, up to 2,000 a run shared among the shows, and the next runs go on from where it stopped. An episode that leaves its feed is never archived. When a show's host gives its episodes new identifiers, an episode with the same title and a date within a day keeps its item, once at least three episodes agree, or every episode of a feed that lists fewer.
+A feed whose content has not changed since the last run is not read again. When it has changed, the episodes already written take its changes newest first, up to 2,000 a run shared among the shows, and the next runs go on from where it stopped. When it changes again before they finish, they start again from the newest. An episode that leaves its feed is never archived. When a show's host gives its episodes new identifiers, an episode with the same title and a date within a day keeps its item, once at least three episodes agree, or every episode of a feed that lists fewer. Once they agree, the episodes still to come from that feed, in later runs or from its back catalogue, keep their items the same way, one at a time.
 
 An episode's `media_url` is the address the feed gives, so the episode of a private feed may hold the feed's token in it. It stays on the episode after you unfollow the show.
 
 ## Following and unfollowing
 
-Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. No show is archived in a run where a podcast newly added to `podcasts_feeds` could not be read, because it may be the same show at a new address. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
+Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. No show is archived in a run where a podcast newly added to `podcasts_feeds` could not be reached, or answered 408, 429 or a 5xx status, because it may be the same show at a new address, and a condition names that podcast and how many shows wait. A podcast that answers another status, is refused or is not a feed holds back no archive. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
 
 A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by at least three of the newest episodes it already holds, with the same identifiers and titles, or, when the show's title is unchanged, the same titles and dates within a day. A podcast listed twice is read once: the second entry takes the show the first has and raises a condition until you remove one of them.
 
@@ -57,7 +57,7 @@ An Apple Podcasts link is turned into its show's feed through Apple's public loo
 
 ## Thumbnails and chapters
 
-A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs. It looks first at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run.
+A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs. It looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run.
 
 ## Limits
 

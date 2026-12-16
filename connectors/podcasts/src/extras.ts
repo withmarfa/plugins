@@ -323,22 +323,24 @@ type Swept = Pick<RunContext<SettingsDeclaration>, "linked">;
 // Episodes a sweep reads in one run, so the rows the kit keeps of them stay within the heap.
 export const maxSweptEpisodes = 5_000;
 
-// Visits shows with each pass, those named in `first` first, then the rest in
-// turn from the one after `cursor`, one show's episodes at a time. Stops once
-// every pass is spent or `maxSweptEpisodes` are read, and says where the next
-// run goes on.
+// Visits shows with each pass, one show's episodes at a time: the show after
+// `cursor` first, so every show has its turn, then those named in `first`, then
+// the rest in turn. Stops once every pass is spent or `maxSweptEpisodes` are
+// read, and says where the next run goes on.
 export async function sweep(
   context: Swept,
   shows: ReadonlyMap<string, Row>,
   passes: readonly Pass[],
   { first, cursor }: { first: ReadonlySet<string>; cursor: unknown },
 ): Promise<{ whole: boolean; cursor?: string }> {
+  const [next, ...rest] = thumbnailTurns(
+    [...shows.keys()].filter((id) => !first.has(id)),
+    cursor,
+  );
   const turns = [
+    ...(next === undefined ? [] : [next]),
     ...[...first].filter((id) => shows.has(id)),
-    ...thumbnailTurns(
-      [...shows.keys()].filter((id) => !first.has(id)),
-      cursor,
-    ),
+    ...rest,
   ];
   let read = 0;
   for (const [at, id] of turns.entries()) {

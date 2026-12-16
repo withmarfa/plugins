@@ -59,6 +59,7 @@ import {
 import { feedList, feedName, privateHosts, type Feed } from "./settings.js";
 import {
   floorAfter,
+  maxBackCataloguePerFeed,
   maxBackCataloguePerRun,
   selection,
   tiesOf,
@@ -82,6 +83,7 @@ const maxPending = 8_000;
 const inspectBatch = 500;
 // The kit keeps every row a run writes until the run ends, so episodes written before are written again a share at a time.
 const maxRefreshedPerRun = 2_000;
+const maxRekeyedRuns = Math.ceil(maxPodcastEntries / maxBackCataloguePerFeed);
 
 interface Counted {
   dropped?: number;
@@ -104,6 +106,8 @@ interface FeedState extends Counted {
   floor?: Floor;
   complete?: true;
   pending?: string[];
+  // Runs left in which every newcomer is paired with a row the feed no longer lists, once a run found the show's keys changed.
+  rekeyed?: number;
   // Where the rewrite of episodes written before stands, newest first, and how many it has left.
   refresh?: { at: number; left: number };
   gone?: number;
@@ -143,6 +147,10 @@ function refusal(error: unknown): string | undefined {
   }
   return undefined;
 }
+
+// Statuses another try may answer differently.
+const mends = (status: number): boolean =>
+  status === 408 || status === 429 || status >= 500;
 
 const plural = (count: number, one: string, many: string): string =>
   count === 1 ? one : many.replace("#", String(count));
@@ -240,6 +248,56 @@ interface Move {
   listing: Listing;
 }
 
+interface Converted {
+  readonly position: number;
+  readonly properties: Record<string, unknown>;
+}
+
+// Converts the episodes at `order` until the time to convert runs out or they
+// fill `room` characters; the rest wait for the next run. `late` counts those
+// not written yet that waited for time.
+export function inTurn(
+  order: readonly number[],
+  convert: (
+    position: number,
+  ) =>
+    | { properties: Record<string, unknown>; dropped: number }
+    | "late"
+    | undefined,
+  { room, written }: { room: number; written: (position: number) => boolean },
+): {
+  converted: Converted[];
+  deferred: number[];
+  late: number;
+  dropped: number;
+} {
+  const converted: Converted[] = [];
+  const deferred: number[] = [];
+  let left = room;
+  let full = false;
+  let late = 0;
+  let dropped = 0;
+  for (const position of order) {
+    const result = full ? "late" : convert(position);
+    if (result === undefined) continue;
+    if (result === "late") {
+      if (!full && !written(position)) late += 1;
+      deferred.push(position);
+      continue;
+    }
+    const size = JSON.stringify(result.properties).length;
+    if (size > left) {
+      full = true;
+      deferred.push(position);
+      continue;
+    }
+    left -= size;
+    dropped += result.dropped;
+    converted.push({ position, properties: result.properties });
+  }
+  return { converted, deferred, late, dropped };
+}
+
 // Rows of these episodes, read by key a batch at a time so only what a run needs of each is kept.
 async function rowsByKey(
   context: Context,
@@ -326,7 +384,7 @@ export async function readFeeds(context: Context): Promise<void> {
     for (const mark of marks) if (mark !== undefined) claims.set(mark, feed);
     return undefined;
   };
-  // Feeds that settle nothing this run: a second entry for a show, one waiting out a 410, and an Apple link to no podcast.
+  // Feeds that cannot be a departed show at a new address this run: a second entry for a show, an Apple link to no podcast, and one whose failure another try would not mend.
   const aside = new Set<string>();
   const duplicate = (feed: Feed, first: Feed): void => {
     aside.add(feed.key);
@@ -482,6 +540,7 @@ export async function readFeeds(context: Context): Promise<void> {
       }
     }
     if (outcome.kind === "answered" && outcome.status === 410) {
+      aside.add(feed.key);
       marked(apple.cache, feed);
       held = { ...without(held, "validators"), gone: now };
       kept[feed.key] = held;
@@ -496,6 +555,7 @@ export async function readFeeds(context: Context): Promise<void> {
     switch (outcome.kind) {
       case "failed": {
         const why = refusal(outcome.error);
+        if (why !== undefined) aside.add(feed.key);
         log.condition(
           why === undefined ? `unreachable:${feed.key}` : `refused:${feed.key}`,
           `${name} ${why ?? `could not be fetched: ${failureOf(outcome.error)}`}`,
@@ -505,6 +565,7 @@ export async function readFeeds(context: Context): Promise<void> {
       case "answered":
         if (outcome.status === 304) read += 1;
         else {
+          if (!mends(outcome.status)) aside.add(feed.key);
           if (outcome.status === 404) marked(apple.cache, feed);
           log.condition(
             `status:${feed.key}`,
@@ -513,6 +574,7 @@ export async function readFeeds(context: Context): Promise<void> {
         }
         break;
       case "unreadable": {
+        aside.add(feed.key);
         const why = refusal(outcome.error);
         log.condition(
           why === undefined ? `unreadable:${feed.key}` : `refused:${feed.key}`,
@@ -622,7 +684,7 @@ export async function readFeeds(context: Context): Promise<void> {
         : sameBody
           ? (held.refresh?.left ?? 0)
           : known.length;
-    const at = held.refresh?.at ?? 0;
+    const at = sameBody ? (held.refresh?.at ?? 0) : 0;
     const refreshing = Math.min(left, refreshShare);
     const order = [
       ...taken.filter((position) => waitingKeys.has(keys[position] ?? "")),
@@ -640,44 +702,33 @@ export async function readFeeds(context: Context): Promise<void> {
       feed_hash: feed.key,
       feed_origin: origin,
     });
-    let dropped = shown.dropped;
-    let chars = JSON.stringify(shown.properties).length;
-    const entries: Entry[] = [];
-    const deferred: number[] = [];
     const target = [{ type: showType.id, id: showKey }];
-    // Past the characters a read takes, the rest wait for the next run as if late.
-    let full = false;
-    let late = 0;
-    for (const position of order) {
-      const episode = podcast.episodes[position];
-      if (episode === undefined) continue;
-      const properties = full
-        ? "late"
-        : episodeProperties(episode, converting, counts);
-      if (properties === "late") {
-        if (!full) late += 1;
-        deferred.push(position);
-        continue;
-      }
-      const within = withinFieldLength({
-        ...properties,
-        feed_hash: feed.key,
-        feed_origin: origin,
-      });
-      const size = JSON.stringify(within.properties).length;
-      if (chars + size > maxResultChars) {
-        full = true;
-        deferred.push(position);
-        continue;
-      }
-      dropped += within.dropped;
-      chars += size;
-      entries.push({
-        source_id: idOf(position),
-        properties: within.properties,
-        connections: { "in-collection": target },
-      });
-    }
+    const turn = inTurn(
+      order,
+      (position) => {
+        const episode = podcast?.episodes[position];
+        if (episode === undefined) return undefined;
+        const properties = episodeProperties(episode, converting, counts);
+        return properties === "late"
+          ? "late"
+          : withinFieldLength({
+              ...properties,
+              feed_hash: feed.key,
+              feed_origin: origin,
+            });
+      },
+      {
+        room: maxResultChars - JSON.stringify(shown.properties).length,
+        written: (position) => rows.has(idOf(position)),
+      },
+    );
+    const { deferred, late } = turn;
+    const dropped = shown.dropped + turn.dropped;
+    const entries: Entry[] = turn.converted.map(({ position, properties }) => ({
+      source_id: idOf(position),
+      properties,
+      connections: { "in-collection": target },
+    }));
     const freshSet = new Set(fresh);
     const pendingRoom = Math.max(
       0,
@@ -693,13 +744,17 @@ export async function readFeeds(context: Context): Promise<void> {
       .filter((position) => freshSet.has(position))
       .map((position) => rankOf.get(position) ?? 0);
 
-    // An episode whose key changed is one written before, so the floor admits it.
+    const newcomers = entries.filter((entry) => !rows.has(entry.source_id));
+    // Newcomers the floor admits are the sign a show's keys changed, so back catalogue alone reads no show's episodes.
     const admitted = new Set(chosen.order.slice(0, chosen.window).map(idOf));
-    const newcomers = entries.filter(
-      (entry) => admitted.has(entry.source_id) && !rows.has(entry.source_id),
-    );
+    const standing = (held.rekeyed ?? 0) > 0;
     let adopted = new Map<string, string>();
-    if (newcomers.length >= Math.min(3, podcast.episodes.length)) {
+    if (
+      standing
+        ? newcomers.length > 0
+        : newcomers.filter((entry) => admitted.has(entry.source_id)).length >=
+          Math.min(3, podcast.episodes.length)
+    ) {
       const inFeed = new Set(podcast.episodes.map((_, at) => idOf(at)));
       adopted = adoptions(
         newcomers.map((entry) => ({
@@ -720,11 +775,17 @@ export async function readFeeds(context: Context): Promise<void> {
             (one) => !inFeed.has(one.source_id),
           ),
         },
+        standing,
       );
       for (const [id, row] of (await rowsByKey(context, [...adopted.values()]))
         .rows)
         rows.set(id, row);
     }
+    const rekeyed = standing
+      ? (held.rekeyed ?? 0) - 1
+      : adopted.size > 0
+        ? maxRekeyedRuns
+        : 0;
     podcast = undefined;
     await carryFollowers(context, adopted, followers);
     const showEntry = carried(
@@ -775,6 +836,8 @@ export async function readFeeds(context: Context): Promise<void> {
       ...(nextPending.length > 0 && {
         pending: nextPending.map((position) => keys[position] ?? ""),
       }),
+      ...(rekeyed > 0 &&
+        (deferred.length > 0 || (back && !after.complete)) && { rekeyed }),
       ...(left > refreshing && {
         refresh: {
           at: (at + refreshing) % known.length,
@@ -827,17 +890,32 @@ export async function readFeeds(context: Context): Promise<void> {
     .sort((a, b) => b.left - a.left)
     .slice(0, maxDeparted);
   // A feed that has not yet read may be a departed show at a new address.
-  const unsettled = feeds.some(
+  const unsettled = feeds.filter(
     (feed) => !aside.has(feed.key) && kept[feed.key]?.show === undefined,
   );
-  const archiving: string[] = [];
-  for (const record of unsettled ? [] : departed) {
-    if (record.archived === 1) continue;
-    if (shows.get(`show:${record.show}`)?.state === "active")
-      archiving.push(`show:${record.show}`);
-    else record.archived = 1;
+  const active = (record: Departed): boolean =>
+    shows.get(`show:${record.show}`)?.state === "active";
+  const archiving = departed.filter(
+    (record) => record.archived !== 1 && active(record),
+  );
+  if (unsettled.length === 0) {
+    for (const record of departed) if (!active(record)) record.archived = 1;
+    if (archiving.length > 0)
+      await context.archive(
+        showType.id,
+        archiving.map((record) => `show:${record.show}`),
+      );
+  } else if (archiving.length > 0) {
+    for (const feed of unsettled)
+      log.condition(
+        `archives-held:${feed.key}`,
+        plural(
+          archiving.length,
+          `a show removed from podcasts_feeds is not archived while ${feedName(feed)} cannot be read, since it may be that show at a new address`,
+          `# shows removed from podcasts_feeds are not archived while ${feedName(feed)} cannot be read, since it may be one of them at a new address`,
+        ),
+      );
   }
-  if (archiving.length > 0) await context.archive(showType.id, archiving);
 
   state.set("feeds", kept);
   state.set("departed", departed);

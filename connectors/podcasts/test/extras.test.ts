@@ -334,14 +334,14 @@ describe("sweeping the shows", () => {
     };
   };
 
-  it("reads one show's own episodes at a time, the shows written this run first, then the rest in turn", async () => {
+  it("reads one show's own episodes at a time: the next show in turn, the shows written this run, then the rest in turn", async () => {
     const { context, asked } = holding(2);
     const pass = counting();
     const done = await sweep(context, shows, [pass], {
       first: new Set(["show:c"]),
       cursor: "show:a",
     });
-    expect(asked).toEqual(["show:c", "show:b", "show:d", "show:a"]);
+    expect(asked).toEqual(["show:b", "show:c", "show:d", "show:a"]);
     expect(pass.seen).not.toContain("other:1");
     expect(done).toEqual({ whole: true });
   });
@@ -360,6 +360,51 @@ describe("sweeping the shows", () => {
       cursor: done.cursor,
     });
     expect(next.asked).toEqual(["show:c", "show:d", "show:a", "show:b"]);
+  });
+
+  it("gives every show its turn while the shows written each run hold more than a run may read", async () => {
+    const all = new Map<string, Row>(
+      [
+        "show:big-1",
+        "show:big-2",
+        "show:big-3",
+        "show:quiet-1",
+        "show:quiet-2",
+      ].map((id) => [id, { state: "active" }]),
+    );
+    const written = new Set(["show:big-1", "show:big-2", "show:big-3"]);
+    const asked: string[] = [];
+    const context = {
+      linked: (
+        _type: string,
+        _connection: string,
+        target: { type: string; id: string },
+      ) => {
+        asked.push(target.id);
+        const show = target.id.slice("show:".length);
+        return Promise.resolve(
+          Array.from(
+            { length: written.has(target.id) ? 2_000 : 3 },
+            (_, at) =>
+              ({
+                id: `${show}-${String(at)}`,
+                type: "podcast.episode",
+                state: "active",
+                source_id: `${show}:${String(at)}`,
+                properties: {},
+              }) as unknown as Item,
+          ),
+        );
+      },
+    };
+    let cursor: string | undefined;
+    for (let run = 0; run < 2; run += 1) {
+      cursor = (
+        await sweep(context, all, [counting()], { first: written, cursor })
+      ).cursor;
+    }
+    expect(asked).toContain("show:quiet-1");
+    expect(asked).toContain("show:quiet-2");
   });
 
   it("stops once every pass is spent", async () => {

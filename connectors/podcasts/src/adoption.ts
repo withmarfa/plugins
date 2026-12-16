@@ -58,10 +58,12 @@ export function byTitle(
 // Pairs each newcomer with the row of the show it replaces, under a key the
 // feed no longer gives: by `byTitle` over every episode the feed lists and
 // every row the show holds, never a row older than the feed's oldest episode,
-// and only when three pairs agree, or every episode of a feed of fewer.
+// and, unless the show is known to be `rekeyed`, only when three pairs agree,
+// or every episode of a feed of fewer.
 export function adoptions(
   newcomers: readonly Dated[],
   { listed, held }: { listed: readonly Dated[]; held: readonly Dated[] },
+  rekeyed = false,
 ): Map<string, string> {
   const fresh = new Set(newcomers.map((one) => one.source_id));
   const inFeed = new Set(listed.map((one) => one.source_id));
@@ -77,7 +79,7 @@ export function adoptions(
     )
       adopted.set(mine.source_id, their.source_id);
   }
-  return adopted.size >= Math.min(3, listed.length)
+  return rekeyed || adopted.size >= Math.min(3, listed.length)
     ? adopted
     : new Map<string, string>();
 }

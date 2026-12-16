@@ -311,6 +311,44 @@ describe("the connector, run as a process", () => {
     ).toBe(true);
   });
 
+  it("keeps every row of a back catalogue whose keys all change, the oldest written included", async () => {
+    const more = { podcasts_back_catalogue: true };
+    serve("/show.xml", episodesOf(12));
+    await once(`${feeds.base}/show.xml`, more);
+    expect(episodeRows()).toHaveLength(12);
+    serve("/show.xml", episodesOf(12, "new"));
+    await once(`${feeds.base}/show.xml`, more);
+    expect(summary()).toMatch(/^created 0, updated 12,/);
+    expect(episodeRows()).toHaveLength(12);
+  });
+
+  it("keeps every row of a show whose keys change over several runs", async () => {
+    const more = { podcasts_back_catalogue: true };
+    serve("/show.xml", episodesOf(342));
+    await once(`${feeds.base}/show.xml`, more);
+    expect(episodeRows()).toHaveLength(342);
+    // Markdown escapes each asterisk, so about 170 episodes fit the characters a run converts.
+    const notes = `<p>${"*".repeat(49_000)}</p>`;
+    serve(
+      "/show.xml",
+      episodesOf(342, "new").map((episode) => ({ ...episode, notes })),
+    );
+    const summaries: string[] = [];
+    for (let run = 0; run < 3; run += 1) {
+      await once(`${feeds.base}/show.xml`, more);
+      summaries.push(summary());
+    }
+    expect(summaries.map((one) => /^created (\d+)/.exec(one)?.[1])).toEqual([
+      "0",
+      "0",
+      "0",
+    ]);
+    expect(episodeRows()).toHaveLength(342);
+    expect(
+      episodeRows().filter((row) => row.source_id?.includes(":new-")),
+    ).toHaveLength(342);
+  }, 90_000);
+
   it("keeps a show whose address changes in the settings, by its guid", async () => {
     serve("/show.xml", episodesOf(3), {
       guid: "8a0c1c1e-6c0e-5a7b-9c55-0f6b1a2b3c4d",
@@ -620,6 +658,40 @@ describe("the connector, run as a process", () => {
     );
   }, 120_000);
 
+  it("starts the rewrite again at the newest episode when the feed changes during it", async () => {
+    // Entries that answer 404 shrink each feed's share of the rewrite to 50.
+    const list = [
+      `${feeds.base}/show.xml`,
+      ...Array.from(
+        { length: 39 },
+        (_, at) => `${feeds.base}/missing-${String(at)}.xml`,
+      ),
+    ].join("\n");
+    const more = { podcasts_back_catalogue: true };
+    const noted = (changed: Record<string, string>) =>
+      episodesOf(120).map((episode) => ({
+        ...episode,
+        notes: `<p>${changed[episode.title] ?? `Notes for ${episode.title}`}</p>`,
+      }));
+    serve("/show.xml", noted({}));
+    await once(list, more);
+    expect(episodeRows()).toHaveLength(120);
+    serve("/show.xml", noted({ "Episode 1": "Fixed oldest" }));
+    await once(list, more);
+    expect(summary()).toMatch(
+      /^created 0, updated 0, archived 0, unchanged 51,/,
+    );
+    serve(
+      "/show.xml",
+      noted({ "Episode 1": "Fixed oldest", "Episode 120": "Fixed newest" }),
+    );
+    await once(list, more);
+    expect(
+      episodeRows().find((row) => row.properties["title"] === "Episode 120")
+        ?.properties["body"],
+    ).toBe("Fixed newest");
+  }, 60_000);
+
   it("writes 10 of a season that shares one date, then only episodes after it", async () => {
     const season = Array.from({ length: 24 }, (_, at) => ({
       guid: `s-${String(24 - at)}`,
@@ -671,10 +743,22 @@ describe("the connector, run as a process", () => {
     const edited = `${feeds.base}/moved.xml\n${feeds.base}/other.xml`;
     expect((await once(edited)).code).toBe(0);
     expect(showRows().map((row) => row.state)).toEqual(["active", "active"]);
+    expect(summary()).toMatch(
+      /a show removed from podcasts_feeds is not archived while feed 1 in podcasts_feeds \(http:\/\/127\.0\.0\.1:\d+\) cannot be read/,
+    );
     serve("/moved.xml", episodesOf(4));
     await once(edited);
     expect(showRows().map((row) => row.state)).toEqual(["active", "active"]);
     expect(episodeRows()).toHaveLength(5);
+  });
+
+  it("archives a show removed from the settings while the entry that replaced it answers 404", async () => {
+    serve("/show.xml", episodesOf(3));
+    serve("/other.xml", otherShow(1), { title: "Another" });
+    await once(`${feeds.base}/show.xml\n${feeds.base}/other.xml`);
+    await once(`${feeds.base}/typo.xml\n${feeds.base}/other.xml`);
+    expect(showRows().map((row) => row.state)).toEqual(["archived", "active"]);
+    expect(summary()).not.toMatch(/is not archived/);
   });
 
   it("counts a feed waiting out a 410 as neither tried nor failed", async () => {
