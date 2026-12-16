@@ -1,5 +1,6 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import {
+  identity,
   isReaderManaged,
   mapSource,
   mapHighlight,
@@ -350,12 +351,41 @@ export class SharedRows {
         ...(needsExport && { exportSourceId, exportHighlightId }),
       });
     }
+    const parent = document.parent_id;
+    if (type === "readwise.highlight" && parent) {
+      const { connections = {} } = mapped.entry;
+      const id = await this.sourceLink(parent, properties);
+      if (id === undefined) delete mapped.entry.connections;
+      else
+        mapped.entry.connections = {
+          ...connections,
+          "excerpt-of": [{ type: "readwise.source", id }],
+        };
+    }
     const result = this.result(
       mapped,
       mapped.textFiles.length ? await this.currentRow(type, current) : current,
     );
     this.refreshed.add(held.id);
     return result;
+  }
+  /** The link of a highlight's source: until Reader manages the document, its row is linked by its Highlights ID. */
+  private async sourceLink(
+    documentId: string,
+    highlight: Readonly<Record<string, unknown>>,
+  ): Promise<string | undefined> {
+    const link = readerIdentity(this.account, "document", documentId);
+    const { items } = await this.context.inspect("readwise.source", {
+      links: [link],
+    });
+    if (
+      items.some((item) =>
+        isReaderManaged("readwise.source", item.properties, this.account),
+      )
+    )
+      return link;
+    const id = Number(highlight["readwise_source_id"]);
+    return id > 0 ? identity(this.account, "source", id) : undefined;
   }
   private sources: Promise<Item[]> | undefined;
   /**
@@ -456,24 +486,12 @@ export class SharedRows {
           "excerpt-of": [{ type: sourceType.id, id: under }],
         };
     }
-    // A non-adopted highlight can reference an already adopted parent.
     if (source.source === "reader" && source.external_id) {
-      const parent = await this.context.inspect("readwise.source", {
-        links: [readerIdentity(this.account, "document", source.external_id)],
-      });
-      if (
-        parent.items.some((item) =>
-          isReaderManaged("readwise.source", item.properties, this.account),
-        )
-      )
+      const id = await this.sourceLink(source.external_id, entry.properties);
+      if (id !== undefined)
         entry.connections = {
-          "excerpt-of": [
-            {
-              type: "readwise.source",
-              id: readerIdentity(this.account, "document", source.external_id),
-            },
-          ],
-          references: [],
+          ...entry.connections,
+          "excerpt-of": [{ type: "readwise.source", id }],
         };
     }
     return entry;
