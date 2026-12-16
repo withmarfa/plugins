@@ -212,6 +212,18 @@ export async function readFeeds(context: Context): Promise<void> {
 
   const saved = (state.get("feeds") ?? {}) as Record<string, FeedState>;
   let departed = (state.get("departed") ?? []) as Departed[];
+  const configured = new Set(feeds.map((feed) => feed.key));
+  for (const [key, held] of Object.entries(saved)) {
+    if (configured.has(key) || held.show === undefined) continue;
+    departed.push({
+      show: held.show,
+      left: now,
+      h: [key, held.final, held.moved === undefined ? undefined : feedKey(held.moved)].filter(
+        (mark): mark is string => mark !== undefined,
+      ),
+      ...(held.guid !== undefined && { g: held.guid }),
+    });
+  }
   const apple = await resolveApple(
     feeds,
     (state.get("apple") ?? {}) as AppleCache,
@@ -574,21 +586,9 @@ export async function readFeeds(context: Context): Promise<void> {
     );
   }
 
-  const configured = new Set(feeds.map((feed) => feed.key));
   const following = new Set(
     Object.values(kept).flatMap((held) => (held.show === undefined ? [] : [held.show])),
   );
-  for (const [key, held] of Object.entries(saved)) {
-    if (configured.has(key) || held.show === undefined) continue;
-    departed.push({
-      show: held.show,
-      left: now,
-      h: [key, held.final, held.moved === undefined ? undefined : feedKey(held.moved)].filter(
-        (mark): mark is string => mark !== undefined,
-      ),
-      ...(held.guid !== undefined && { g: held.guid }),
-    });
-  }
   departed = departed
     .filter(
       (record) =>

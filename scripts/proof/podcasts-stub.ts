@@ -52,6 +52,7 @@ export interface Served {
 
 export class FeedStub {
   served: Record<string, Served> = {};
+  /** Each request, with the status it was answered with, or 0 while it hangs. */
   asked: { path: string; headers: IncomingHttpHeaders; answered: number }[] = [];
   base = "";
   private readonly server: Server = createServer((req, res) => {
@@ -61,7 +62,10 @@ export class FeedStub {
       this.asked.push({ path, headers: req.headers, answered: status });
       res.writeHead(status, headers).end(body);
     };
-    if (feed?.hang === true) return;
+    if (feed?.hang === true) {
+      this.asked.push({ path, headers: req.headers, answered: 0 });
+      return;
+    }
     if (feed === undefined) return answer(404);
     if (feed.status !== undefined) return answer(feed.status);
     if (feed.redirect !== undefined) {
