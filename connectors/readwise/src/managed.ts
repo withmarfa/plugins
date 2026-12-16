@@ -6,6 +6,7 @@ import {
   mapHighlight,
   mapReaderSource,
   mapReaderHighlight,
+  ofAnotherAccount,
   properties,
   readerIdentity,
   sourceFields,
@@ -221,7 +222,7 @@ export class SharedRows {
     if (natural.tombstones.length > 0 || linked.tombstones.length > 0)
       return "purged";
     const item = items.values().next().value;
-    if (item !== undefined && item.properties["account"] !== this.account)
+    if (item !== undefined && ofAnotherAccount(item, this.account))
       throw new Error("Readwise identity conflict across accounts");
     return item;
   }
@@ -415,7 +416,7 @@ export class SharedRows {
     this.sources ??= this.context.held(sourceType.id);
     const [from, another] = (await this.sources).filter(
       (row) =>
-        row.properties["account"] === this.account &&
+        !ofAnotherAccount(row, this.account) &&
         row.properties["readwise_source"] !== ownSourceType &&
         madeFrom(source, row),
     );

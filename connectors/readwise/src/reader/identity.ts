@@ -9,6 +9,7 @@ import {
   readerExportPassage,
   mapSource,
   mapHighlight,
+  ofAnotherAccount,
   parsePage,
   type ExportClient,
   type ReaderDocument,
@@ -261,7 +262,7 @@ export class ReaderIdentities {
         state: "any",
         includeUnlinked: true,
       })) {
-        if (row.properties["account"] !== account) continue;
+        if (ofAnotherAccount(row, account)) continue;
         result.addPendingCreate(row);
         const id = row.properties["reader_id"] ?? row.properties["external_id"];
         if (typeof id !== "string" || id === "") continue;
@@ -362,7 +363,7 @@ export class ReaderIdentities {
   private addPendingCreate(row: Item): void {
     if (
       row.type === "readwise.source" &&
-      row.properties["account"] === this.account &&
+      !ofAnotherAccount(row, this.account) &&
       row.properties["reader_create"] === true &&
       row.properties["reader_id"] == null &&
       row.properties["canonical_key"] == null
@@ -847,7 +848,7 @@ export class ReaderIdentities {
       (row?.properties["canonical_key"] === canonical ? canonical : undefined);
     if (
       row !== undefined &&
-      (row.properties["account"] !== this.account || natural === undefined)
+      (ofAnotherAccount(row, this.account) || natural === undefined)
     )
       throw new Error(
         "Reader identity conflict: existing identity has a different account or no natural key",

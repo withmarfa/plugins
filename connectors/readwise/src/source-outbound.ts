@@ -1,4 +1,5 @@
 import {
+  Declined,
   LinkTaken,
   Refused,
   type Change,
@@ -23,13 +24,19 @@ export function unsentSource(account: string, rowId: string): string {
   return `${account}:unsent-source:${rowId}`;
 }
 
-// Readwise has no source without a highlight, so its first highlight is what makes one there.
+/** Readwise has no source without a highlight, so its first highlight is what makes one there, and until then it holds no tags. */
 export async function createSource(
   { item }: Change,
   context: OutboundContext,
-  { config }: Vendor,
-): Promise<void> {
-  await context.setLink(item, unsentSource(config.account, item.id));
+  { config: { account } }: Vendor,
+): Promise<Entry> {
+  const link = unsentSource(account, item.id);
+  await context.setLink(item, link);
+  return {
+    source_id: item.source_id ?? link,
+    properties: { ...item.properties, account, canonical_key: link },
+    tags: [],
+  };
 }
 
 /** Gives a source made in Marfa its ID at Readwise, where a highlight of it now is. One another row holds leaves it as it was. */
@@ -48,7 +55,7 @@ export async function linkSource(
   }
 }
 
-/** Carries a source outside Reader; one Readwise has nothing of yet sends nothing, since its first highlight carries its details. */
+/** Carries a source outside Reader. An edit to one Readwise has nothing of yet waits for its first highlight. */
 export async function updateSource(
   change: Change,
   { highlights }: Vendor,
@@ -61,8 +68,11 @@ export async function updateSource(
   const changed = writableSourceFields.filter((field) =>
     change.changed.has(field),
   );
-  if (id === undefined || (changed.length === 0 && change.tags === undefined))
-    return undefined;
+  if (changed.length === 0 && change.tags === undefined) return undefined;
+  if (id === undefined)
+    throw new Declined("Readwise has no highlight of this source yet", {
+      leave: true,
+    });
   refuseLongTags(change);
   const changes: Record<string, string> = {};
   for (const field of changed)

@@ -10,8 +10,7 @@
     },
     "account": {
       "type": "string",
-      "required": true,
-      "description": "The stable, nonsecret account label used in the natural key."
+      "description": "The connector's account label. It fills this in on a row made without one, and leaves alone a row that names another."
     },
     "external_id": {
       "type": "string",

@@ -14,7 +14,8 @@ import {
   updateHighlight,
 } from "./highlight-outbound.js";
 import { RateLimited, ReadFailed, ReadwiseAuthorizationError } from "./http.js";
-import { vendorOf, type OutboundContext } from "./outbound-vendor.js";
+import { text, vendorOf, type OutboundContext } from "./outbound-vendor.js";
+import { ofAnotherAccount } from "./mapping.js";
 import { isReaderManaged } from "./reader.js";
 import {
   documentDeletes,
@@ -57,6 +58,16 @@ export function onChange(
     const vendor = vendorOf(context);
     const { item, kind } = change;
     const gone = kind === "trashed" || kind === "purged";
+    const { account } = vendor.config;
+    // Not a refusal, which the kit lifts only when a field it carries changes.
+    if (
+      kind === "created" &&
+      context.outbound.get(item.id) === undefined &&
+      ofAnotherAccount(item, account)
+    )
+      throw new Unreachable(
+        `The ${isHighlight(change) ? "highlight" : "source"} names the account ${text(item, "account")} and this connector's is ${account}, so it stays in Marfa until that is corrected or cleared`,
+      );
     if (isHighlight(change)) {
       if (kind === "created") return createHighlight(change, context, vendor);
       if (!gone) return updateHighlight(change, vendor);
@@ -68,9 +79,8 @@ export function onChange(
       item.properties["reader_create"] === true
     )
       return documentChange(change, context);
-    if (kind === "created") await createSource(change, context, vendor);
-    else if (!gone) return updateSource(change, vendor);
-    return undefined;
+    if (kind === "created") return createSource(change, context, vendor);
+    return gone ? undefined : updateSource(change, vendor);
   });
 }
 

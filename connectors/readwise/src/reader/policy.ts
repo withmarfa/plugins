@@ -1,6 +1,7 @@
 import type { Entry, Item, RowPolicy } from "@withmarfa/connector";
 import {
   isReaderManaged,
+  ofAnotherAccount,
   readerMutableSourceFields,
   sourceType,
 } from "../readwise.js";
@@ -12,7 +13,7 @@ export function readerPolicy(
 ): RowPolicy {
   if (
     account === undefined ||
-    (item !== undefined && item.properties["account"] !== account)
+    (item !== undefined && ofAnotherAccount(item, account))
   )
     return { owned: false };
   const incoming =
@@ -25,7 +26,6 @@ export function readerPolicy(
   const link = properties?.["canonical_key"];
   const explicit =
     properties?.["reader_create"] === true &&
-    properties["account"] === account &&
     properties["reader_id"] == null &&
     (link == null ||
       (typeof link === "string" &&

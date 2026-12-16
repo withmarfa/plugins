@@ -6,6 +6,7 @@ import type {
   RowPolicy,
 } from "@withmarfa/connector";
 import { exportPolicy } from "./managed.js";
+import { ofAnotherAccount } from "./mapping.js";
 import { madeInMarfa, marfaSourceFields } from "./own-source.js";
 import { readerPolicy } from "./reader/policy.js";
 import {
@@ -31,7 +32,9 @@ export function rowPolicy(
 ): RowPolicy {
   if (
     config === undefined ||
-    (item !== undefined && item.properties["account"] !== config.account)
+    // One made by hand reaches its create, which says what it names.
+    (item?.properties["canonical_key"] !== undefined &&
+      ofAnotherAccount(item, config.account))
   )
     return { owned: false };
   return type === sourceType.id

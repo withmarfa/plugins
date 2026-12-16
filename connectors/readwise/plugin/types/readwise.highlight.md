@@ -1,6 +1,6 @@
 **Use for:** a Readwise highlight with its complete passage and annotation. Edits to `note`, `color`, `text` and tags go back to Readwise, and one put in the bin is deleted there. For a highlight from Reader, an edit to `text` stays in Marfa.
 
-**Making one:** set `text`, and `account` to the connector's account name, and connect it to its source by `excerpt-of`; without a source it is not sent.
+**Making one:** set `text` and connect it to its source by `excerpt-of`; without a source it is not sent. Leave `account` out: the connector fills it in.
 
 **Text:** the whole passage as Markdown, pictures included, as the export holds it, or Reader's where the export has none or Readwise cut it. `readwise_text` and `reader_passage` hold the export's and Reader's passage where they differ from `text`. Marfa names a highlight after its source, never after its passage. `note` is the separate annotation.
 

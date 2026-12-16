@@ -595,11 +595,12 @@ it("does not recreate a missing update, and trash is local", async () => {
   await onChange(change("trashed"), c.value);
   expect(writes).toHaveLength(0);
 });
-it("reads an existing stable URL save and applies intended values", async () => {
+it("reads an existing stable URL save and applies intended values, filling in the account", async () => {
   const c = context();
   await preflight({ purges: [], trashes: [] }, c.value);
-  await onChange(
+  const answer = await onChange(
     change("created", {
+      account: undefined,
       reader_id: undefined,
       canonical_key: undefined,
       reader_managed: undefined,
@@ -613,6 +614,7 @@ it("reads an existing stable URL save and applies intended values", async () => 
   expect(writes[0]?.body).toEqual({ url: "https://example.com/story" });
   expect(rows.get("doc")?.title).toBe("Intended");
   expect(c.link()).toBe(readerIdentity("primary", "document", "doc"));
+  expect(answer?.properties["account"]).toBe("primary");
 });
 it("holds a purge with everything Reader deletes with it, and reads nothing for a partial listing", async () => {
   const held: unknown[] = [];

@@ -554,7 +554,6 @@ async function performChange(
   if (
     create
       ? props["reader_create"] !== true ||
-        props["account"] !== config.account ||
         props["reader_id"] != null ||
         props["canonical_key"] != null
       : !isReaderManaged(change.item.type, props, config.account)

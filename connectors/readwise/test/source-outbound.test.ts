@@ -135,12 +135,22 @@ describe("a source outside Reader", () => {
   });
 });
 
-it("is linked by a name of the connector's own until its first highlight, which carries its details", async () => {
+it("is linked by a name of the connector's own until its first highlight, which its tags and edits wait for", async () => {
   const made = rowOf("source", { title: "My Book" }, { id: "mine" });
-  expect(await run.change(changeOf("created", made))).toBeUndefined();
-  expect([...run.links]).toEqual([["primary:unsent-source:mine", "mine"]]);
-  await run.change(
-    changeOf("updated", made, { changed: new Set(["title"]), tags }),
-  );
+  const link = "primary:unsent-source:mine";
+  expect(
+    await run.change(
+      changeOf("created", made, { tags: { added: ["new"], removed: [] } }),
+    ),
+  ).toMatchObject({
+    properties: { title: "My Book", account: "primary", canonical_key: link },
+    tags: [],
+  });
+  expect([...run.links]).toEqual([[link, "mine"]]);
+  await expect(
+    run.change(
+      changeOf("updated", made, { changed: new Set(["title"]), tags }),
+    ),
+  ).rejects.toMatchObject({ name: "Declined", leave: true });
   expect(run.vendor.requests).toEqual([]);
 });

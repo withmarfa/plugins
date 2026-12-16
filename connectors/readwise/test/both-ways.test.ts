@@ -222,6 +222,79 @@ it("gives a source made in Marfa its Readwise ID with its first highlight, and k
   expect(problems(run)).toEqual([]);
 });
 
+it.each([false, true])(
+  "sends the tags, title and category of a source made in Marfa once Readwise has it, edited first: %s",
+  async (edited) => {
+    const run = await library();
+    const { id } = run.marfa.insert(
+      undefined,
+      { title: "Letters", category: "books", account: "primary" },
+      "readwise.source",
+    );
+    run.marfa.setTags(id, ["stoic"]);
+    await run.once();
+    if (edited) {
+      run.marfa.edit(id, { title: "Essays", category: "articles" });
+      run.marfa.setTags(id, ["stoic", "late"]);
+    }
+    await run.once();
+    expect(run.vendor.writes).toEqual([]);
+    run.highlight(id, "Life is long enough");
+    // Its create reaches Readwise and loses its answer, and the person writes on.
+    run.vendor.uncertain();
+    await run.once();
+    run.marfa.edit(id, { author: "Seneca" });
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const row = run.marfa.byId(id);
+    const held = edited
+      ? { title: "Essays", category: "articles" }
+      : { title: "Letters", category: "books" };
+    const tags = edited ? ["stoic", "late"] : ["stoic"];
+    expect(row.properties).toMatchObject({ ...held, author: "Seneca" });
+    expect(run.marfa.tags.get(id)).toEqual(tags);
+    expect(run.vendor.sources).toHaveLength(1);
+    expect(run.vendor.sources[0]).toMatchObject({
+      ...held,
+      author: "Seneca",
+      book_tags: tags.map((name) => ({ name })),
+    });
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it("makes a source and a highlight whose rows name no account its own, and says so of one that names another", async () => {
+  const run = await library();
+  const source = run.marfa.insert(
+    undefined,
+    { title: "Letters" },
+    "readwise.source",
+  ).id;
+  const { id } = run.marfa.insert(
+    undefined,
+    { text: "Life is long enough" },
+    "readwise.highlight",
+  );
+  run.marfa.drawEdge(id, source, excerpt);
+  const typed = run.marfa.insert(
+    undefined,
+    { text: "Omnia aliena sunt", account: "primry" },
+    "readwise.highlight",
+  ).id;
+  run.marfa.drawEdge(typed, source, excerpt);
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources[0]?.highlights).toHaveLength(1);
+  for (const one of [source, id])
+    expect(run.marfa.byId(one).properties["account"]).toBe("primary");
+  expect(JSON.stringify(run.marfa.problems.get("readwise"))).toContain(
+    "primry",
+  );
+  run.marfa.edit(typed, { account: "primary" });
+  await run.once();
+  expect(run.vendor.sources[0]?.highlights).toHaveLength(2);
+  expect(problems(run)).toEqual([]);
+});
+
 describe("a highlight another Marfa made", () => {
   const own = {
     ...book,

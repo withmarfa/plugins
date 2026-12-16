@@ -1,4 +1,4 @@
-import type { Entry } from "@withmarfa/connector";
+import type { Entry, Item } from "@withmarfa/connector";
 import type { Highlight, Source, Tag } from "./export.js";
 import { fitKinds, kindsOf } from "./kinds.js";
 import { highlightType, sourceType } from "./types.js";
@@ -29,6 +29,13 @@ export function identity(
   if (!Number.isSafeInteger(id) || id <= 0)
     throw new Error("Readwise ID must be a positive safe integer");
   return `${account}:${kind}:${String(id)}`;
+}
+/** Whether a row names another account; one that names none, as a row made by hand may, is this connector's own. */
+export function ofAnotherAccount(
+  { properties: { account: held } }: Pick<Item, "properties">,
+  account: string | undefined,
+): boolean {
+  return held !== undefined && held !== null && held !== "" && held !== account;
 }
 export function normalizedTags(tags: Tag[] | undefined): string[] {
   return [
