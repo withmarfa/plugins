@@ -1,7 +1,6 @@
 import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
 import { hostOf } from "@withmarfa/connector/network";
 import {
-  forgetRefusals,
   heldThumbnail,
   rowThumbnail,
   thumbnailFromAddress,
@@ -10,11 +9,10 @@ import {
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { hashed, streamFrom, TooLarge } from "@withmarfa/feeds";
-import { ownerOf } from "./adoption.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
 import { chaptersOf, podcastsAgent } from "./read.js";
-import type { Row } from "./rows.js";
+import { rowsOf, type Row } from "./rows.js";
 
 type Context = Pick<RunContext<SettingsDeclaration>, "derive" | "signal">;
 
@@ -46,78 +44,61 @@ export function privateHostsFor(
 export const showIdOfRow = (sourceId: string): string =>
   sourceId.slice("show:".length);
 
-interface Rows {
-  readonly shows: Map<string, Row>;
-  readonly episodes: Map<string, Row>;
+// One kind of work done on each show's episodes in turn, within its own budget for the run.
+export interface Pass {
+  visit(
+    show: { readonly id: string; readonly row: Row | undefined },
+    episodes: ReadonlyMap<string, Row>,
+  ): Promise<void>;
+  // True once the pass can fetch nothing more this run.
+  readonly spent: boolean;
 }
 
-interface Thumbnailed {
+interface Tally {
   made: number;
   refused: number;
   left: number;
-  refusals: ThumbnailRefusals;
-  cursor?: string;
 }
 
 // A thumbnail is kept while the image's address is the one it was made from, since each write carries it only then.
-export async function makeThumbnails(
+export function thumbnailPass(
   context: Context,
-  rows: Rows,
   options: {
+    kinds: { readonly shows: boolean; readonly episodes: boolean };
     privateHosts: ReadonlySet<string>;
-    refusals: Readonly<ThumbnailRefusals>;
-    cursor?: unknown;
+    // Changed in place.
+    refusals: ThumbnailRefusals;
     now?: () => number;
     make?: typeof thumbnailFromAddress;
   },
-): Promise<Thumbnailed> {
+): Pass & { readonly done: Tally } {
   const now = options.now ?? Date.now;
   const started = now();
-  const refusals: ThumbnailRefusals = { ...options.refusals };
-  const result: Thumbnailed = { made: 0, refused: 0, left: 0, refusals };
-  if (typeof options.cursor === "string") result.cursor = options.cursor;
-  const seen = new Set<string>();
-  const showIds = new Map(
-    [...rows.shows.keys()].map((id) => [showIdOfRow(id), id]),
-  );
-  const sharing = new Map<string, { thumbnail: string; ids: string[] }>();
+  const { kinds, refusals } = options;
+  const done: Tally = { made: 0, refused: 0, left: 0 };
   let fetched = 0;
-  const visit = async (
-    type: string,
+  const spent = (): boolean =>
+    fetched >= maxThumbnailsPerRun || now() - started >= maxExtrasMs;
+  // Kept for a row in the bin or archived too, which brings no new look when it comes back.
+  const make = async (
     id: string,
     row: Row,
-    cursor: boolean,
-  ): Promise<void> => {
+    origin: string | undefined,
+  ): Promise<string | undefined> => {
     const image = row.image;
-    if (
-      image === undefined ||
-      heldThumbnail(image, row.thumbnail) !== undefined
-    )
-      return;
-    const show = rows.shows.get(
-      showIds.get(ownerOf(id, showIds.keys()) ?? "") ?? "",
-    );
-    if (show?.image === image) {
-      const shared = heldThumbnail(image, show.thumbnail);
-      if (shared === undefined || row.state !== "active") return;
-      const ids = sharing.get(image)?.ids ?? [];
-      sharing.set(image, { thumbnail: shared, ids: [...ids, id] });
-      rows.episodes.set(id, { ...row, thumbnail: shared });
-      return;
-    }
-    seen.add(id);
-    // Kept for a row in the bin or archived too, which brings no new look when it comes back.
+    if (image === undefined) return undefined;
+    const held = heldThumbnail(image, row.thumbnail);
+    if (held !== undefined) return held;
     if (thumbnailRefused(id, image, refusals, now)) {
-      result.refused += 1;
-      return;
+      done.refused += 1;
+      return undefined;
     }
-    if (row.state !== "active") return;
-    if (fetched >= maxThumbnailsPerRun || now() - started >= maxExtrasMs) {
-      result.left += 1;
-      return;
+    if (row.state !== "active") return undefined;
+    if (spent()) {
+      done.left += 1;
+      return undefined;
     }
     fetched += 1;
-    if (cursor) result.cursor = id;
     context.signal.throwIfAborted();
     const got = await rowThumbnail(id, image, {
       thumbnail: row.thumbnail,
@@ -125,42 +106,67 @@ export async function makeThumbnails(
       now,
       ...(options.make !== undefined && { make: options.make }),
       picture: {
-        privateHosts: privateHostsFor(options.privateHosts, row.origin, image),
+        privateHosts: privateHostsFor(options.privateHosts, origin, image),
         signal: context.signal,
       },
     });
-    if (got.state === "refused") result.refused += 1;
-    if (got.state !== "made") return;
-    // A person may have changed the image while the picture was fetched.
+    if (got.state === "refused") done.refused += 1;
+    return got.state === "made" ? got.uri : undefined;
+  };
+  // A person may have changed the image while the picture was fetched.
+  const derive = async (
+    type: string,
+    ids: string[],
+    image: string,
+    thumbnail: string,
+  ): Promise<void> => {
     await context.derive(
       type,
-      [id],
-      { thumbnail: got.uri },
-      { when: { image_url: image } },
-    );
-    (type === showType.id ? rows.shows : rows.episodes).set(id, {
-      ...row,
-      thumbnail: got.uri,
-    });
-    result.made += 1;
-  };
-  for (const [id, row] of [...rows.shows])
-    await visit(showType.id, id, row, false);
-  for (const id of thumbnailTurns(rows.episodes.keys(), options.cursor)) {
-    const row = rows.episodes.get(id);
-    if (row !== undefined) await visit(episodeType.id, id, row, true);
-  }
-  for (const [image, { thumbnail, ids }] of sharing) {
-    await context.derive(
-      episodeType.id,
       ids,
       { thumbnail },
       { when: { image_url: image } },
     );
-    result.made += ids.length;
-  }
-  forgetRefusals(refusals, seen);
-  return result;
+    done.made += ids.length;
+  };
+  return {
+    done,
+    get spent() {
+      return spent();
+    },
+    async visit(show, episodes) {
+      const art = show.row?.image;
+      // Made once for the episodes that show the show's artwork, and given to the show only when its kind takes it.
+      let shared: string | undefined;
+      if (show.row !== undefined && art !== undefined) {
+        shared = await make(show.id, show.row, show.row.origin);
+        if (
+          kinds.shows &&
+          shared !== undefined &&
+          shared !== show.row.thumbnail
+        )
+          await derive(showType.id, [show.id], art, shared);
+      }
+      if (!kinds.episodes) return;
+      const sharing: string[] = [];
+      for (const [id, row] of episodes) {
+        const image = row.image;
+        if (
+          image === undefined ||
+          heldThumbnail(image, row.thumbnail) !== undefined
+        )
+          continue;
+        if (image === art) {
+          if (shared !== undefined && row.state === "active") sharing.push(id);
+          continue;
+        }
+        const thumbnail = await make(id, row, row.origin);
+        if (thumbnail !== undefined)
+          await derive(episodeType.id, [id], image, thumbnail);
+      }
+      if (art !== undefined && shared !== undefined && sharing.length > 0)
+        await derive(episodeType.id, sharing, art, shared);
+    },
+  };
 }
 
 // By a hash of the episode's key: until when, and a hash of the address refused.
@@ -230,85 +236,132 @@ export function chaptersIn(
   );
 }
 
-interface Chaptered {
-  made: number;
-  refused: number;
-  left: number;
-  refusals: ChapterRefusals;
-  cursor?: string;
-}
-
-export async function fetchChapters(
+// Refusals of rows no visit reaches end with their wait, or the newest are kept at the cap.
+export function chaptersPass(
   context: Context,
-  episodes: Map<string, Row>,
   options: {
     privateHosts: ReadonlySet<string>;
     refusals: Readonly<ChapterRefusals>;
-    cursor?: unknown;
     now?: () => number;
     get?: GetChapters;
   },
-): Promise<Chaptered> {
+): Pass & { readonly done: Tally; refusals(): ChapterRefusals } {
   const now = options.now ?? Date.now;
   const get = options.get ?? gettingChapters;
   const started = now();
-  const kept: ChapterRefusals = {};
-  const result: Chaptered = { made: 0, refused: 0, left: 0, refusals: kept };
-  if (typeof options.cursor === "string") result.cursor = options.cursor;
+  const kept: ChapterRefusals = { ...options.refusals };
+  const done: Tally = { made: 0, refused: 0, left: 0 };
   let fetched = 0;
-  for (const id of thumbnailTurns(episodes.keys(), options.cursor)) {
-    const row = episodes.get(id);
-    const address = row?.chaptersUrl;
-    if (
-      row === undefined ||
-      address === undefined ||
-      row.chapters !== undefined
-    )
-      continue;
-    const key = hashed(id);
-    const refused = options.refusals[key];
-    if (refused?.h === hashed(address) && refused.u > now()) {
-      kept[key] = refused;
-      result.refused += 1;
-      continue;
+  const spent = (): boolean =>
+    fetched >= maxChaptersPerRun || now() - started >= maxExtrasMs;
+  return {
+    done,
+    get spent() {
+      return spent();
+    },
+    refusals() {
+      const at = now();
+      return Object.fromEntries(
+        Object.entries(kept)
+          .filter(([, refusal]) => refusal.u > at)
+          .sort(([, a], [, b]) => b.u - a.u)
+          .slice(0, maxChapterRefusals),
+      );
+    },
+    async visit(_show, episodes) {
+      for (const [id, row] of episodes) {
+        const key = hashed(id);
+        const address = row.chaptersUrl;
+        if (address === undefined || row.chapters !== undefined) {
+          Reflect.deleteProperty(kept, key);
+          continue;
+        }
+        const refused = kept[key];
+        if (refused?.h === hashed(address) && refused.u > now()) {
+          done.refused += 1;
+          continue;
+        }
+        if (row.state !== "active") continue;
+        if (spent()) {
+          done.left += 1;
+          continue;
+        }
+        fetched += 1;
+        context.signal.throwIfAborted();
+        const answer = await get(
+          address,
+          privateHostsFor(options.privateHosts, row.origin, address),
+          context.signal,
+        );
+        const chapters =
+          answer === "later" || answer === "soon"
+            ? undefined
+            : chaptersIn(answer.json);
+        if (chapters === undefined || chapters.length === 0) {
+          kept[key] = {
+            h: hashed(address),
+            u: now() + (answer === "soon" ? soonMs : laterMs),
+          };
+          done.refused += 1;
+          continue;
+        }
+        Reflect.deleteProperty(kept, key);
+        await context.derive(
+          episodeType.id,
+          [id],
+          { chapters },
+          { when: { chapters_url: address } },
+        );
+        done.made += 1;
+      }
+    },
+  };
+}
+
+type Swept = Pick<RunContext<SettingsDeclaration>, "linked">;
+
+// Episodes a sweep reads in one run, so the rows the kit keeps of them stay within the heap.
+export const maxSweptEpisodes = 5_000;
+
+// Visits shows with each pass, those named in `first` first, then the rest in
+// turn from the one after `cursor`, one show's episodes at a time. Stops once
+// every pass is spent or `maxSweptEpisodes` are read, and says where the next
+// run goes on.
+export async function sweep(
+  context: Swept,
+  shows: ReadonlyMap<string, Row>,
+  passes: readonly Pass[],
+  { first, cursor }: { first: ReadonlySet<string>; cursor: unknown },
+): Promise<{ whole: boolean; cursor?: string }> {
+  const turns = [
+    ...[...first].filter((id) => shows.has(id)),
+    ...thumbnailTurns(
+      [...shows.keys()].filter((id) => !first.has(id)),
+      cursor,
+    ),
+  ];
+  let read = 0;
+  for (const [at, id] of turns.entries()) {
+    if (passes.every((pass) => pass.spent) || read >= maxSweptEpisodes) {
+      const last =
+        turns.slice(0, at).findLast((one) => !first.has(one)) ??
+        (typeof cursor === "string" ? cursor : undefined);
+      return { whole: false, ...(last !== undefined && { cursor: last }) };
     }
-    if (row.state !== "active") continue;
-    if (fetched >= maxChaptersPerRun || now() - started >= maxExtrasMs) {
-      result.left += 1;
-      continue;
-    }
-    fetched += 1;
-    result.cursor = id;
-    context.signal.throwIfAborted();
-    const answer = await get(
-      address,
-      privateHostsFor(options.privateHosts, row.origin, address),
-      context.signal,
+    const prefix = `${showIdOfRow(id)}:`;
+    const episodes = rowsOf(
+      (
+        await context.linked(
+          episodeType.id,
+          "in-collection",
+          { type: showType.id, id },
+          { rows: "all" },
+        )
+      ).filter((item) => item.source_id?.startsWith(prefix) === true),
     );
-    const chapters =
-      answer === "later" || answer === "soon"
-        ? undefined
-        : chaptersIn(answer.json);
-    if (chapters === undefined || chapters.length === 0) {
-      kept[key] = {
-        h: hashed(address),
-        u: now() + (answer === "soon" ? soonMs : laterMs),
-      };
-      result.refused += 1;
-      continue;
-    }
-    await context.derive(
-      episodeType.id,
-      [id],
-      { chapters },
-      { when: { chapters_url: address } },
-    );
-    episodes.set(id, { ...row, chapters });
-    result.made += 1;
+    read += episodes.size;
+    for (const pass of passes)
+      await pass.visit({ id, row: shows.get(id) }, episodes);
   }
-  const newest = Object.entries(kept)
-    .sort(([, a], [, b]) => b.u - a.u)
-    .slice(0, maxChapterRefusals);
-  result.refusals = Object.fromEntries(newest);
-  return result;
+  return { whole: true };
 }

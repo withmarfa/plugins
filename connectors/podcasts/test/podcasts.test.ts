@@ -68,6 +68,13 @@ describe("the connector, run as a process", () => {
     feeds.served[path] = { body: feedOf(show, episodes), ...more };
   };
 
+  // Titled apart, since episodes of one title and date are the same show's.
+  const otherShow = (count: number) =>
+    episodesOf(count, "other").map((episode) => ({
+      ...episode,
+      title: episode.title.replace("Episode", "Other"),
+    }));
+
   it("writes the show and its newest 10 episodes, each in the show's collection", async () => {
     serve("/show.xml", episodesOf(25), {
       title: "The Show",
@@ -193,7 +200,7 @@ describe("the connector, run as a process", () => {
     await once(`${feeds.base}/self.xml`);
     expect(feeds.asked[0]?.path).toBe("/self.xml");
 
-    serve("/other.xml", episodesOf(5, "other"), { title: "Another" });
+    serve("/other.xml", otherShow(5), { title: "Another" });
     serve("/mine.xml", episodesOf(5), {
       newFeedUrl: `${feeds.base}/other.xml`,
     });
@@ -361,7 +368,10 @@ describe("the connector, run as a process", () => {
     expect(episodeRows()).toHaveLength(Math.min(300, written * 2));
     await once(`${feeds.base}/show.xml`, { podcasts_back_catalogue: true });
     expect(episodeRows()).toHaveLength(300);
-  }, 60_000);
+    expect(summary()).not.toMatch(/ran out of time/);
+    await once(`${feeds.base}/show.xml`, { podcasts_back_catalogue: true });
+    expect(summary()).toMatch(/^created 0, updated 0, archived 0, unchanged 0/);
+  }, 90_000);
 
   it("reads one show listed twice once, and says so", async () => {
     serve("/show.xml", episodesOf(3), {
@@ -407,5 +417,280 @@ describe("the connector, run as a process", () => {
     ]) {
       expect(text).not.toContain(token);
     }
+  });
+
+  const paths = () => feeds.asked.map((one) => one.path);
+
+  it("writes nothing from a permanent redirect to a different podcast, and stores no move", async () => {
+    serve("/show.xml", episodesOf(5));
+    await once();
+    serve("/other.xml", otherShow(5), { title: "Another" });
+    feeds.served["/show.xml"] = { redirect: "/other.xml", redirectStatus: 301 };
+    await once();
+    expect(summary()).toMatch(
+      /feed 1 in podcasts_feeds \([^)]*\) now redirects to a different podcast, so nothing is written from it/,
+    );
+    expect(episodeRows().map((row) => row.properties["title"])).not.toContain(
+      "Other 5",
+    );
+    feeds.asked = [];
+    await once();
+    expect(paths()[0]).toBe("/show.xml");
+  });
+
+  it("follows a permanent redirect of a show it holds to the same show", async () => {
+    serve("/show.xml", episodesOf(5));
+    await once();
+    serve("/new.xml", episodesOf(6));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once();
+    expect(episodeRows()).toHaveLength(6);
+    feeds.asked = [];
+    await once();
+    expect(paths()).toEqual(["/new.xml"]);
+  });
+
+  it("knows a moved show by any episode it holds, after more than 20 came out unread", async () => {
+    serve("/new.xml", episodesOf(5));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once();
+    serve("/new.xml", episodesOf(30));
+    const later = await once();
+    expect(later.code, later.output).toBe(0);
+    expect(episodeRows().map((row) => row.properties["title"])).toContain(
+      "Episode 30",
+    );
+  });
+
+  it("stores a permanent redirect's own address, not where the redirects end", async () => {
+    serve("/b.xml", episodesOf(3));
+    feeds.served["/show.xml"] = { redirect: "/a.xml", redirectStatus: 301 };
+    feeds.served["/a.xml"] = { redirect: "/b.xml", redirectStatus: 302 };
+    await once();
+    feeds.asked = [];
+    await once();
+    expect(paths()).toEqual(["/a.xml", "/b.xml"]);
+  });
+
+  it("stores no move for an address that carries credentials, and follows the redirect each run", async () => {
+    const list = `${feeds.base.replace("http://", "http://listener:pa55word@")}/show.xml`;
+    serve("/new.xml", episodesOf(3));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once(list);
+    expect(episodeRows()).toHaveLength(3);
+    feeds.asked = [];
+    await once(list);
+    expect(paths()).toEqual(["/show.xml", "/new.xml"]);
+    expect(feeds.asked[0]?.headers.authorization).toMatch(/^Basic /);
+  });
+
+  it("stores no permanent redirect for a week after a move was given up", async () => {
+    serve("/new.xml", episodesOf(3));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once();
+    feeds.served["/new.xml"] = { status: 404 };
+    serve("/show.xml", episodesOf(3));
+    await once();
+    serve("/new.xml", episodesOf(4));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once();
+    expect(episodeRows()).toHaveLength(4);
+    feeds.asked = [];
+    await once();
+    expect(paths()[0]).toBe("/show.xml");
+  });
+
+  it("reads the configured address again when the moved one answers with something unreadable or another podcast", async () => {
+    serve("/new.xml", episodesOf(3));
+    feeds.served["/show.xml"] = { redirect: "/new.xml", redirectStatus: 301 };
+    await once();
+    feeds.served["/new.xml"] = { body: "<html>not a feed</html>" };
+    serve("/show.xml", episodesOf(4));
+    expect((await once()).code).toBe(0);
+    expect(episodeRows()).toHaveLength(4);
+
+    serve("/new2.xml", episodesOf(3, "two"));
+    feeds.served["/show2.xml"] = {
+      redirect: "/new2.xml",
+      redirectStatus: 301,
+    };
+    await once(`${feeds.base}/show2.xml`);
+    serve("/new2.xml", otherShow(3), { title: "Another" });
+    serve("/show2.xml", episodesOf(4, "two"));
+    expect((await once(`${feeds.base}/show2.xml`)).code).toBe(0);
+    const titles = episodeRows().map((row) => row.properties["title"]);
+    expect(titles).not.toContain("Other 3");
+    expect(
+      episodeRows().filter((row) => row.source_id?.includes(":two-4")),
+    ).toHaveLength(1);
+  });
+
+  it("sends the feed's validators while a person has archived its show", async () => {
+    feeds.served["/show.xml"] = {
+      body: feedOf({}, episodesOf(3)),
+      etag: '"v1"',
+    };
+    await once();
+    const show = showRows()[0];
+    if (show !== undefined) show.state = "archived";
+    feeds.asked = [];
+    await once();
+    expect(feeds.asked.map((one) => one.answered)).toEqual([304]);
+  });
+
+  it("never lists every episode it holds, on a run that writes one", async () => {
+    serve("/show.xml", episodesOf(12));
+    await once();
+    serve("/show.xml", episodesOf(13));
+    const asked = marfa.requests.length;
+    await once();
+    expect(episodeRows()).toHaveLength(11);
+    expect(
+      marfa.requests
+        .slice(asked)
+        .filter(
+          (one) =>
+            one.method === "GET" &&
+            one.path === "/items" &&
+            one.query.get("type") === "podcast.episode" &&
+            one.query.get("filter") === null,
+        ),
+    ).toEqual([]);
+  });
+
+  it("reads none of a show's episodes to adopt when only back catalogue is new", async () => {
+    serve("/show.xml", episodesOf(30));
+    await once();
+    const asked = marfa.requests.length;
+    await once(`${feeds.base}/show.xml`, { podcasts_back_catalogue: true });
+    expect(episodeRows()).toHaveLength(30);
+    const requests = marfa.requests.slice(asked);
+    const written = requests.findIndex((one) => one.path === "/items/bulk");
+    // The sweep for thumbnails and chapters lists the show's episodes after they are written.
+    expect(
+      requests
+        .slice(0, written)
+        .filter((one) => one.query.get("filter")?.includes("in-collection")),
+    ).toEqual([]);
+  });
+
+  it("gives a second entry for a show the show it already has, and reads only the first", async () => {
+    serve("/b.xml", episodesOf(3));
+    await once(`${feeds.base}/b.xml`);
+    serve("/mirror.xml", episodesOf(3));
+    const both = `${feeds.base}/mirror.xml\n${feeds.base}/b.xml`;
+    await once(both);
+    expect(showRows()).toHaveLength(1);
+    expect(episodeRows()).toHaveLength(3);
+    expect(summary()).toMatch(
+      /feed 2 in podcasts_feeds \([^)]*\) is the same show as feed 1 in podcasts_feeds/,
+    );
+    await once(both);
+    expect(showRows().map((row) => row.state)).toEqual(["active"]);
+    expect(summary()).toMatch(
+      /feed 2 in podcasts_feeds \([^)]*\) is the same show/,
+    );
+  });
+
+  it("writes again at most 2,000 episodes it wrote before in a run, and the rest in later runs", async () => {
+    const shows = Array.from({ length: 40 }, (_, show) => `s${String(show)}`);
+    const list = shows.map((show) => `${feeds.base}/${show}.xml`).join("\n");
+    const serveAll = (latest: Episode[]) => {
+      for (const show of shows)
+        serve(`/${show}.xml`, [...latest, ...episodesOf(60, show)], {
+          title: show,
+        });
+    };
+    const more = { podcasts_back_catalogue: true };
+    serveAll([]);
+    await once(list, more);
+    expect(episodeRows()).toHaveLength(2_400);
+    serveAll([{ guid: "new", title: "New", date: "2026-12-02T09:00:00Z" }]);
+    await once(list, more);
+    expect(summary()).toMatch(
+      /^created 40, updated 0, archived 0, unchanged 2040,/,
+    );
+    await once(list, more);
+    expect(summary()).toMatch(
+      /^created 0, updated 0, archived 0, unchanged 440,/,
+    );
+    await once(list, more);
+    expect(summary()).toMatch(
+      /^created 0, updated 0, archived 0, unchanged 0,/,
+    );
+  }, 120_000);
+
+  it("writes 10 of a season that shares one date, then only episodes after it", async () => {
+    const season = Array.from({ length: 24 }, (_, at) => ({
+      guid: `s-${String(24 - at)}`,
+      title: `Chapter ${String(24 - at)}`,
+      date: "2026-11-01T09:00:00Z",
+    }));
+    serve("/show.xml", season);
+    await once();
+    expect(episodeRows()).toHaveLength(10);
+    serve("/show.xml", [
+      { guid: "later", title: "Later", date: "2026-12-01T09:00:00Z" },
+      ...season,
+    ]);
+    await once();
+    expect(episodeRows()).toHaveLength(11);
+    expect(episodeRows().map((row) => row.properties["title"])).toContain(
+      "Later",
+    );
+  });
+
+  it("writes new episodes of an oldest-first feed whose early entries are undated", async () => {
+    const undated = Array.from({ length: 12 }, (_, at) => ({
+      guid: `u-${String(at)}`,
+      title: `Undated ${String(at)}`,
+    }));
+    const dated = (count: number) =>
+      Array.from({ length: count }, (_, at) => ({
+        guid: `d-${String(at)}`,
+        title: `Dated ${String(at)}`,
+        date: new Date(
+          Date.parse("2026-11-01T09:00:00Z") + at * 86_400_000,
+        ).toISOString(),
+      }));
+    serve("/show.xml", [...undated, ...dated(5)]);
+    await once();
+    serve("/show.xml", [...undated, ...dated(6)]);
+    await once();
+    expect(episodeRows().map((row) => row.properties["title"])).toContain(
+      "Dated 5",
+    );
+  });
+
+  it("archives no show for an address changed in the settings while the new address fails", async () => {
+    serve("/show.xml", episodesOf(3));
+    serve("/other.xml", otherShow(1), { title: "Another" });
+    await once(`${feeds.base}/show.xml\n${feeds.base}/other.xml`);
+    feeds.served["/moved.xml"] = { status: 500 };
+    // The other feed reads, so the run goes on to its archives.
+    const edited = `${feeds.base}/moved.xml\n${feeds.base}/other.xml`;
+    expect((await once(edited)).code).toBe(0);
+    expect(showRows().map((row) => row.state)).toEqual(["active", "active"]);
+    serve("/moved.xml", episodesOf(4));
+    await once(edited);
+    expect(showRows().map((row) => row.state)).toEqual(["active", "active"]);
+    expect(episodeRows()).toHaveLength(5);
+  });
+
+  it("counts a feed waiting out a 410 as neither tried nor failed", async () => {
+    feeds.served["/show.xml"] = { status: 410 };
+    await once();
+    const waiting = await once();
+    expect(waiting.code, waiting.output).toBe(0);
+  });
+
+  it("asks a new-feed-url that leads back to the feed only once a week", async () => {
+    serve("/self.xml", episodesOf(5), { newFeedUrl: `${feeds.base}/back.xml` });
+    feeds.served["/back.xml"] = { redirect: "/self.xml", redirectStatus: 302 };
+    await once(`${feeds.base}/self.xml`);
+    serve("/self.xml", episodesOf(6), { newFeedUrl: `${feeds.base}/back.xml` });
+    feeds.asked = [];
+    await once(`${feeds.base}/self.xml`);
+    expect(paths()).toEqual(["/self.xml"]);
   });
 });

@@ -30,21 +30,23 @@ A line or outline that is neither a feed address nor an Apple Podcasts link stop
 
 ## Episodes
 
-A show read for the first time brings its newest 10 episodes. After that, each run brings every episode newer than the oldest one written. An episode that appears in the feed with an older date is back catalogue, so it comes only with `podcasts_back_catalogue` on. With it on, a run brings up to 500 older episodes of a show and 2,000 in all, and the next runs go on from where it stopped.
+A show read for the first time brings its newest 10 episodes. After that, each run brings every episode newer than the oldest one written. An episode that appears in the feed with an older date is back catalogue, so it comes only with `podcasts_back_catalogue` on. The back catalogue is every episode the feed still lists: many feeds list only their recent episodes, and an episode a feed no longer lists cannot be brought. With it on, a run brings up to 500 older episodes of a show and 2,000 in all, and the next runs go on from where it stopped.
 
 A run converts up to 32 Mi characters of a show's episodes. Episodes past that come in the next run, and so do episodes whose notes it ran out of time to convert.
 
-A feed whose content has not changed since the last run is not read again. An episode that leaves its feed is never archived. When a show's host gives its episodes new identifiers, an episode with the same title and a date within a day keeps its item.
+A feed whose content has not changed since the last run is not read again. When it has changed, the episodes already written take its changes newest first, up to 2,000 a run shared among the shows, and the next runs go on from where it stopped. An episode that leaves its feed is never archived. When a show's host gives its episodes new identifiers, an episode with the same title and a date within a day keeps its item, once at least three episodes agree, or every episode of a feed that lists fewer.
+
+An episode's `media_url` is the address the feed gives, so the episode of a private feed may hold the feed's token in it. It stays on the episode after you unfollow the show.
 
 ## Following and unfollowing
 
-Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
+Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. No show is archived in a run where a podcast newly added to `podcasts_feeds` could not be read, because it may be the same show at a new address. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
 
-A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by the newest episodes it already holds.
+A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by at least three of the newest episodes it already holds, with the same identifiers and titles, or the same titles and dates within a day. A podcast listed twice is read once: the second entry takes the show the first has and raises a condition until you remove one of them.
 
 ## Moves and failures
 
-- A feed that answers with a permanent redirect is read from its new address from then on.
+- A feed that answers with a permanent redirect is read from its new address from then on. When the new address serves a different podcast, nothing is written from it, no move is kept, and a condition says so. When the new address later fails or serves something else, the feed's own address is read again, and a permanent redirect is not kept for a week. A feed whose address holds a user name or password is never moved, so it follows the redirect on each run.
 - A feed that names a new address with `itunes:new-feed-url` is read from it only when that address serves the same show. An address that leads back to the same feed is no move.
 - A feed that answers `410 Gone` is tried again once a day, with a condition, until you remove it.
 - A feed that fails raises a condition and keeps what it wrote. The run fails only when no podcast could be read.
@@ -55,7 +57,7 @@ An Apple Podcasts link is turned into its show's feed through Apple's public loo
 
 ## Thumbnails and chapters
 
-A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs.
+A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs. It looks first at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run.
 
 ## Limits
 

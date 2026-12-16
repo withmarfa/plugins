@@ -4,9 +4,9 @@ import type {
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
-import { sameTitle } from "./identity.js";
+import { folded } from "./identity.js";
 
-interface Dated {
+export interface Dated {
   readonly source_id: string;
   readonly title: string | undefined;
   readonly published_at: string | undefined;
@@ -19,49 +19,67 @@ const timeOf = (iso: string | undefined): number | undefined => {
   return Number.isFinite(time) ? time : undefined;
 };
 
-// Pairs each entry no row holds with the one row of the same show that it
-// replaces: the same title, both dates within a day, and a key the feed no
-// longer gives. An entry or row with a second candidate is left alone.
-export function adoptions(
-  entries: readonly Dated[],
-  orphans: readonly Dated[],
-): Map<string, string> {
-  const candidates = new Map<string, string[]>();
-  const claims = new Map<string, number>();
-  for (const entry of entries) {
-    const at = timeOf(entry.published_at);
-    if (at === undefined) continue;
-    const matches = orphans
-      .filter((row) => {
-        const then = timeOf(row.published_at);
-        return (
-          then !== undefined &&
-          Math.abs(then - at) <= day &&
-          sameTitle(entry.title, row.title)
-        );
-      })
-      .map((row) => row.source_id);
-    candidates.set(entry.source_id, matches);
-    for (const id of matches) claims.set(id, (claims.get(id) ?? 0) + 1);
+function once(list: readonly Dated[]): Map<string, Dated> {
+  const seen = new Map<string, Dated | undefined>();
+  for (const one of list) {
+    const title = folded(one.title);
+    if (title !== undefined) seen.set(title, seen.has(title) ? undefined : one);
   }
-  const adopted = new Map<string, string>();
-  for (const [id, matches] of candidates) {
-    const [only] = matches;
-    if (matches.length === 1 && only !== undefined && claims.get(only) === 1)
-      adopted.set(id, only);
-  }
-  return adopted;
+  return new Map(
+    [...seen].flatMap(([title, one]) =>
+      one === undefined ? [] : [[title, one] as const],
+    ),
+  );
 }
 
-export function ownerOf(
-  sourceId: string,
-  shows: Iterable<string>,
-): string | undefined {
-  let owner: string | undefined;
-  for (const show of shows)
-    if (sourceId.startsWith(`${show}:`) && show.length > (owner?.length ?? -1))
-      owner = show;
-  return owner;
+// Pairs each of `a` with the one of `b` of the same title, when each list holds
+// that title once and their dates are within a day.
+export function byTitle(
+  a: readonly Dated[],
+  b: readonly Dated[],
+): Map<Dated, Dated> {
+  const theirs = once(b);
+  const pairs = new Map<Dated, Dated>();
+  for (const [title, mine] of once(a)) {
+    const their = theirs.get(title);
+    const at = timeOf(mine.published_at);
+    const then = timeOf(their?.published_at);
+    if (
+      their !== undefined &&
+      at !== undefined &&
+      then !== undefined &&
+      Math.abs(then - at) <= day
+    )
+      pairs.set(mine, their);
+  }
+  return pairs;
+}
+
+// Pairs each newcomer with the row of the show it replaces, under a key the
+// feed no longer gives: by `byTitle` over every episode the feed lists and
+// every row the show holds, never a row older than the feed's oldest episode,
+// and only when three pairs agree, or every episode of a feed of fewer.
+export function adoptions(
+  newcomers: readonly Dated[],
+  { listed, held }: { listed: readonly Dated[]; held: readonly Dated[] },
+): Map<string, string> {
+  const fresh = new Set(newcomers.map((one) => one.source_id));
+  const inFeed = new Set(listed.map((one) => one.source_id));
+  const oldest = Math.min(
+    ...listed.flatMap((one) => timeOf(one.published_at) ?? []),
+  );
+  const adopted = new Map<string, string>();
+  for (const [mine, their] of byTitle(listed, held)) {
+    if (
+      fresh.has(mine.source_id) &&
+      !inFeed.has(their.source_id) &&
+      (timeOf(their.published_at) ?? 0) >= oldest
+    )
+      adopted.set(mine.source_id, their.source_id);
+  }
+  return adopted.size >= Math.min(3, listed.length)
+    ? adopted
+    : new Map<string, string>();
 }
 
 // A kind keyed by its episode's key and a suffix, which moves with the episode.

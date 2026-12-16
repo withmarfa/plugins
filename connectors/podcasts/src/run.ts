@@ -19,21 +19,18 @@ import {
   type Validators,
 } from "@withmarfa/feeds";
 import { createHash } from "node:crypto";
-import {
-  adoptions,
-  carryFollowers,
-  ownerOf,
-  type Follower,
-} from "./adoption.js";
+import { adoptions, carryFollowers, type Follower } from "./adoption.js";
 import { resolveApple, type AppleCache } from "./apple.js";
 import type { settings } from "./definition.js";
 import {
-  fetchChapters,
-  makeThumbnails,
+  chaptersPass,
   showIdOfRow,
+  sweep,
+  thumbnailPass,
   type ChapterRefusals,
+  type Pass,
 } from "./extras.js";
-import { sameTitle, showIdOf } from "./identity.js";
+import { showIdOf } from "./identity.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
 import {
@@ -51,11 +48,20 @@ import {
   type Podcast,
 } from "./read.js";
 import { carried, rowOf, rowsOf, type Row } from "./rows.js";
+import {
+  episodesOf,
+  listingOf,
+  sameShow,
+  sameShowOf,
+  type HeldShow,
+  type Listing,
+} from "./same.js";
 import { feedList, feedName, privateHosts, type Feed } from "./settings.js";
 import {
   floorAfter,
   maxBackCataloguePerRun,
   selection,
+  tiesOf,
   type Floor,
 } from "./window.js";
 
@@ -70,8 +76,12 @@ const noMoveMs = 7 * day;
 const departedMs = 30 * day;
 const maxDeparted = 100;
 const maxValidatorLength = 256;
-// Episodes compared to tell whether two feeds are one show.
-const newest = 20;
+// Episodes left to convert, kept by a short hash of their key within the state's budget.
+const maxPendingPerFeed = 2_000;
+const maxPending = 8_000;
+const inspectBatch = 500;
+// The kit keeps every row a run writes until the run ends, so episodes written before are written again a share at a time.
+const maxRefreshedPerRun = 2_000;
 
 interface Counted {
   dropped?: number;
@@ -93,7 +103,9 @@ interface FeedState extends Counted {
   ctx?: string;
   floor?: Floor;
   complete?: true;
-  lateFrom?: string;
+  pending?: string[];
+  // Where the rewrite of episodes written before stands, newest first, and how many it has left.
+  refresh?: { at: number; left: number };
   gone?: number;
 }
 
@@ -179,32 +191,70 @@ function raise(context: Context, feed: Feed, held: FeedState): void {
 const bytesHash = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex").slice(0, 32);
 
-function keptValidators(validators: Validators): Validators | undefined {
+const short = (key: string): string => hashed(key).slice(0, 12);
+
+function withValidators(validators: Validators): { validators?: Validators } {
   const kept = Object.fromEntries(
     Object.entries(validators).filter(
       ([, value]) =>
         typeof value === "string" && value.length <= maxValidatorLength,
     ),
   );
-  return Object.keys(kept).length === 0 ? undefined : kept;
+  return Object.keys(kept).length === 0 ? {} : { validators: kept };
 }
 
-// Twenty newest episodes, enough to tell one show's feed from another's.
-function newestOf(
-  podcast: Podcast,
-): { key: string; title: string | undefined }[] {
-  return [...podcast.episodes]
-    .sort((a, b) => (b.date ?? 0) - (a.date ?? 0))
-    .slice(0, newest)
-    .map(({ key, title }) => ({ key, title }));
+// A redirect away from an address that carries credentials would drop them.
+const credentialed = (address: string): boolean => {
+  const url = URL.parse(address);
+  return url !== null && (url.username !== "" || url.password !== "");
+};
+
+const without = (held: FeedState, ...fields: (keyof FeedState)[]): FeedState =>
+  Object.fromEntries(
+    Object.entries(held).filter(([field]) => !fields.includes(field as never)),
+  );
+
+interface Answer {
+  url: string;
+  movedTo: string | undefined;
+  validators: Validators;
 }
+
+type Outcome =
+  | { kind: "failed"; error: unknown }
+  | { kind: "answered"; status: number }
+  | { kind: "unchanged"; answer: Answer; body: string }
+  | { kind: "unreadable"; error: unknown }
+  | { kind: "elsewhere" }
+  | { kind: "read"; answer: Answer; body: string; podcast: Podcast };
+
+const readable = (outcome: Outcome): boolean =>
+  outcome.kind === "read" ||
+  outcome.kind === "unchanged" ||
+  (outcome.kind === "answered" && outcome.status === 304);
 
 interface Move {
   feed: Feed;
   candidate: string;
   final: string;
-  guid: string | undefined;
-  episodes: { key: string; title: string | undefined }[];
+  listing: Listing;
+}
+
+// Rows of these episodes, read by key a batch at a time so only what a run needs of each is kept.
+async function rowsByKey(
+  context: Context,
+  ids: readonly string[],
+): Promise<{ rows: Map<string, Row>; gone: Set<string> }> {
+  const rows = new Map<string, Row>();
+  const gone = new Set<string>();
+  for (let at = 0; at < ids.length; at += inspectBatch) {
+    const { items, tombstones } = await context.inspect(episodeType.id, {
+      source_ids: ids.slice(at, at + inspectBatch),
+    });
+    for (const [id, row] of rowsOf(items)) rows.set(id, row);
+    for (const tombstone of tombstones) gone.add(tombstone.key);
+  }
+  return { rows, gone };
 }
 
 export async function readFeeds(context: Context): Promise<void> {
@@ -244,12 +294,10 @@ export async function readFeeds(context: Context): Promise<void> {
     if (held.moved !== undefined) secret(held.moved);
 
   const shows = rowsOf(await context.held(showType.id, { state: "any" }));
-  let episodeRows: Map<string, Row> | undefined;
-  const episodes = async (): Promise<Map<string, Row>> =>
-    (episodeRows ??= rowsOf(
-      await context.held(episodeType.id, { state: "any" }),
-    ));
-  const thumbnails = context.written(showType.id).includes("thumbnail");
+  const showThumbnails = context.written(showType.id).includes("thumbnail");
+  const episodeThumbnails = context
+    .written(episodeType.id)
+    .includes("thumbnail");
   const chapters = context.written(episodeType.id).includes("chapters");
   const ctx = hashed(
     JSON.stringify([
@@ -259,6 +307,11 @@ export async function readFeeds(context: Context): Promise<void> {
       back,
     ]),
   );
+  const heldShow = (id: string, guid: string | undefined): HeldShow => ({
+    id,
+    guid,
+    title: shows.get(`show:${id}`)?.title,
+  });
 
   const kept: Record<string, FeedState> = {};
   const claims = new Map<string, Feed>();
@@ -273,7 +326,10 @@ export async function readFeeds(context: Context): Promise<void> {
     for (const mark of marks) if (mark !== undefined) claims.set(mark, feed);
     return undefined;
   };
-  const sameShow = (feed: Feed, first: Feed): void => {
+  // Feeds that settle nothing this run: a second entry for a show, one waiting out a 410, and an Apple link to no podcast.
+  const aside = new Set<string>();
+  const duplicate = (feed: Feed, first: Feed): void => {
+    aside.add(feed.key);
     log.condition(
       `same-show:${feed.key}`,
       `${feedName(feed)} is the same show as ${feedName(first)}, so only that one is read; remove one of them from podcasts_feeds`,
@@ -294,7 +350,15 @@ export async function readFeeds(context: Context): Promise<void> {
   };
 
   const moves: Move[] = [];
+  const written = new Set<string>();
   let room = maxBackCataloguePerRun;
+  const refreshShare = Math.max(
+    1,
+    Math.floor(maxRefreshedPerRun / Math.max(1, feeds.length)),
+  );
+  let pendingTotal = Object.entries(saved)
+    .filter(([key]) => configured.has(key))
+    .reduce((sum, [, held]) => sum + (held.pending?.length ?? 0), 0);
   let read = 0;
   let tried = 0;
   for (const feed of feeds) {
@@ -303,6 +367,7 @@ export async function readFeeds(context: Context): Promise<void> {
     kept[feed.key] = held;
     const unresolved = apple.unresolved.get(feed.key);
     if (unresolved !== undefined) {
+      if (unresolved === "unknown") aside.add(feed.key);
       tried += 1;
       log.condition(
         `apple-${unresolved === "unknown" ? "unknown" : "unresolved"}:${feed.key}`,
@@ -319,172 +384,255 @@ export async function readFeeds(context: Context): Promise<void> {
       feedKey(address),
       held.final,
       held.guid,
+      held.show === undefined ? undefined : `show:${held.show}`,
     );
     if (first !== undefined) {
-      sameShow(feed, first);
+      duplicate(feed, first);
+      continue;
+    }
+    if (held.gone !== undefined && now - held.gone < goneRetryMs) {
+      aside.add(feed.key);
+      raise(context, feed, held);
       continue;
     }
     tried += 1;
-    if (held.gone !== undefined && now - held.gone < goneRetryMs) {
-      raise(context, feed, held);
-      continue;
-    }
+    const waiting = held.pending ?? [];
     const pending =
       (back && held.complete !== true) ||
-      (held.late ?? 0) > 0 ||
-      shows.get(`show:${held.show ?? ""}`)?.state !== "active";
+      waiting.length > 0 ||
+      held.refresh !== undefined;
     const usable = !pending && held.ctx === ctx;
-    const fetchFrom = async (
+    // The address a first permanent redirect named, kept unless the owner's address carries credentials or a move was given up lately.
+    const movedOf = (answer: Answer): { moved?: string } => {
+      const to = answer.movedTo;
+      if (to === undefined) return {};
+      if (feed.apple !== undefined) {
+        marked(apple.cache, feed);
+        return {};
+      }
+      if (credentialed(address) || (held.noMoveUntil ?? 0) > now) return {};
+      secret(to);
+      log.info(`${name} has moved, and is read from its new address`);
+      return { moved: to };
+    };
+
+    const readAt = async (
       from: string,
-      validators?: Validators,
-    ): Promise<Fetched> =>
-      fetchFeed({ url: from }, validators, allowed, signal, {
-        maxBytes: maxPodcastBytes,
-        userAgent: podcastsAgent,
-      });
-    let fetched: Fetched | undefined;
-    let failure: unknown;
-    try {
-      fetched = await fetchFrom(
-        held.moved ?? address,
-        usable ? held.validators : undefined,
-      );
-    } catch (error) {
-      if (signal.aborted) throw error;
-      failure = error;
-    }
-    if (
-      held.moved !== undefined &&
-      (fetched === undefined ||
-        (fetched.status !== 200 && fetched.status !== 304))
-    ) {
+      validators: Validators | undefined,
+      moved: boolean,
+    ): Promise<Outcome> => {
+      let fetched: Fetched;
       try {
-        const original = await fetchFrom(address);
-        if (original.status === 200) {
-          log.info(
-            `${name} could not be read at the address it moved to, so it is read at its own again`,
-          );
-          held = { ...held, noMoveUntil: now + noMoveMs };
-          Reflect.deleteProperty(held, "moved");
-          kept[feed.key] = held;
-          fetched = original;
-          failure = undefined;
-        }
+        fetched = await fetchFeed({ url: from }, validators, allowed, signal, {
+          maxBytes: maxPodcastBytes,
+          userAgent: podcastsAgent,
+        });
       } catch (error) {
         if (signal.aborted) throw error;
+        return { kind: "failed", error };
+      }
+      if (!("bytes" in fetched))
+        return { kind: "answered", status: fetched.status };
+      const answer: Answer = {
+        url: fetched.url,
+        movedTo: fetched.movedTo,
+        validators: fetched.validators,
+      };
+      const body = bytesHash(fetched.bytes);
+      if (usable && held.body === body)
+        return { kind: "unchanged", answer, body };
+      let podcast: Podcast;
+      try {
+        podcast = readPodcast(
+          decodeFeed(fetched.bytes, fetched.contentType),
+          fetched.url,
+          now,
+        );
+      } catch (error) {
+        if (signal.aborted) throw error;
+        return { kind: "unreadable", error };
+      }
+      if (
+        held.show !== undefined &&
+        (moved || answer.movedTo !== undefined) &&
+        (await sameShow(
+          context,
+          heldShow(held.show, held.guid),
+          listingOf(podcast),
+        )) === "different"
+      )
+        return { kind: "elsewhere" };
+      return { kind: "read", answer, body, podcast };
+    };
+
+    let outcome: Outcome | undefined = await readAt(
+      held.moved ?? address,
+      usable ? held.validators : undefined,
+      held.moved !== undefined,
+    );
+    if (held.moved !== undefined && !readable(outcome)) {
+      const original = await readAt(address, undefined, false);
+      if (original.kind === "read" || original.kind === "unchanged") {
+        log.info(
+          `${name} could not be read at the address it moved to, so it is read at its own again`,
+        );
+        held = { ...without(held, "moved"), noMoveUntil: now + noMoveMs };
+        kept[feed.key] = held;
+        outcome = original;
       }
     }
-    if (fetched === undefined) {
-      const why = refusal(failure);
-      log.condition(
-        why === undefined ? `unreachable:${feed.key}` : `refused:${feed.key}`,
-        `${name} ${why ?? `could not be fetched: ${failureOf(failure)}`}`,
-      );
-      raise(context, feed, held);
-      continue;
-    }
-    if (fetched.status === 404 || fetched.status === 410)
+    if (outcome.kind === "answered" && outcome.status === 410) {
       marked(apple.cache, feed);
-    if (fetched.status === 410) {
-      held = { ...held, gone: now };
-      Reflect.deleteProperty(held, "validators");
+      held = { ...without(held, "validators"), gone: now };
       kept[feed.key] = held;
       raise(context, feed, held);
       await checkpointed(feed, held);
       continue;
     }
-    if (held.gone !== undefined) {
-      held = { ...held };
-      Reflect.deleteProperty(held, "gone");
+    if (held.gone !== undefined && outcome.kind !== "failed") {
+      held = without(held, "gone");
       kept[feed.key] = held;
     }
-    if (fetched.status === 304) {
-      read += 1;
-      raise(context, feed, held);
-      continue;
+    switch (outcome.kind) {
+      case "failed": {
+        const why = refusal(outcome.error);
+        log.condition(
+          why === undefined ? `unreachable:${feed.key}` : `refused:${feed.key}`,
+          `${name} ${why ?? `could not be fetched: ${failureOf(outcome.error)}`}`,
+        );
+        break;
+      }
+      case "answered":
+        if (outcome.status === 304) read += 1;
+        else {
+          if (outcome.status === 404) marked(apple.cache, feed);
+          log.condition(
+            `status:${feed.key}`,
+            `${name} answered ${String(outcome.status)}`,
+          );
+        }
+        break;
+      case "unreadable": {
+        const why = refusal(outcome.error);
+        log.condition(
+          why === undefined ? `unreadable:${feed.key}` : `refused:${feed.key}`,
+          `${name} ${why ?? (outcome.error instanceof NotRss ? "is not an RSS feed" : "could not be read as an RSS feed")}`,
+        );
+        break;
+      }
+      case "elsewhere":
+        log.condition(
+          `moved-elsewhere:${feed.key}`,
+          `${name} now redirects to a different podcast, so nothing is written from it`,
+        );
+        break;
+      case "unchanged":
+        read += 1;
+        held = {
+          ...held,
+          ...withValidators(outcome.answer.validators),
+          ...movedOf(outcome.answer),
+        };
+        kept[feed.key] = held;
+        break;
+      case "read":
+        break;
     }
-    if (!("bytes" in fetched)) {
-      log.condition(
-        `status:${feed.key}`,
-        `${name} answered ${String(fetched.status)}`,
-      );
+    if (outcome.kind !== "read") {
       raise(context, feed, held);
-      continue;
-    }
-    const body = bytesHash(fetched.bytes);
-    if (usable && held.body === body) {
-      read += 1;
-      held = { ...held, ...withValidators(fetched.validators) };
-      kept[feed.key] = held;
-      raise(context, feed, held);
-      continue;
-    }
-    let podcast: Podcast;
-    try {
-      podcast = readPodcast(
-        decodeFeed(fetched.bytes, fetched.contentType),
-        fetched.url,
-        now,
-      );
-    } catch (error) {
-      if (signal.aborted) throw error;
-      const why = refusal(error);
-      log.condition(
-        why === undefined ? `unreadable:${feed.key}` : `refused:${feed.key}`,
-        `${name} ${why ?? (error instanceof NotRss ? "is not an RSS feed" : "could not be read as an RSS feed")}`,
-      );
-      raise(context, feed, held);
-      continue;
-    }
-    // The feed's bytes are let go before its episodes are converted.
-    const answer = {
-      url: fetched.url,
-      moved: fetched.moved,
-      validators: fetched.validators,
-    };
-    fetched = undefined;
-    const final = feedKey(answer.url);
-    const guid =
-      podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
-    const other = claim(feed, final, guid);
-    if (other !== undefined) {
-      sameShow(feed, other);
       continue;
     }
 
-    const rows = await episodes();
+    const { answer, body } = outcome;
+    let podcast: Podcast | undefined = outcome.podcast;
+    const candidate = podcast.show.newFeedUrl;
+    // eslint-disable-next-line no-useless-assignment -- lets the parsed feed go before its episodes are written
+    outcome = undefined;
+    const final = feedKey(answer.url);
+    const listing = listingOf(podcast);
+    const other = claim(feed, final, listing.guid);
+    if (other !== undefined) {
+      duplicate(feed, other);
+      continue;
+    }
     const showId =
       held.show ??
       (await identify(context, {
         feed,
+        final,
         marks: [feed.key, feedKey(address), final],
-        guid,
+        listing,
         podcast,
         shows,
+        heldShow,
         departed,
         address,
+        siblings: feeds
+          .filter((one) => one !== feed)
+          .flatMap((one) => saved[one.key] ?? []),
       }));
+    const owner = claim(feed, `show:${showId}`);
+    if (owner !== undefined) {
+      kept[feed.key] = { ...held, show: showId };
+      duplicate(feed, owner);
+      continue;
+    }
     const showKey = `show:${showId}`;
     const origin = new URL(answer.url).origin;
-    const chosen = selection(
-      podcast.episodes.map((episode) => episode.date),
-      held.floor,
-      { backCatalogue: back, room },
-    );
-    const taken = chosen.order.slice(0, chosen.take);
+    const keys = podcast.episodes.map((episode) => short(episode.key));
+    const listed = podcast.episodes.map((episode, at) => ({
+      date: episode.date,
+      key: keys[at] ?? "",
+    }));
     const idOf = (position: number): string =>
-      `${showId}:${podcast.episodes[position]?.key ?? ""}`;
-    const fresh = taken.filter((position) => !rows.has(idOf(position)));
-    const known = taken.filter((position) => rows.has(idOf(position)));
-    const resume = known.findIndex(
-      (position) => hashed(idOf(position)) === held.lateFrom,
+      `${showId}:${podcast?.episodes[position]?.key ?? ""}`;
+
+    const ties = tiesOf(listed, held.floor);
+    const tied = await rowsByKey(context, ties.map(idOf));
+    const waitingKeys = new Set(waiting);
+    const admit = new Set([
+      ...keys.flatMap((key, position) =>
+        waitingKeys.has(key) ? [position] : [],
+      ),
+      ...ties.filter(
+        (position) =>
+          tied.rows.has(idOf(position)) || tied.gone.has(idOf(position)),
+      ),
+    ]);
+    const chosen = selection(listed, held.floor, {
+      backCatalogue: back,
+      room,
+      admit,
+    });
+    const taken = chosen.order.slice(0, chosen.take);
+    const { rows } = await rowsByKey(
+      context,
+      taken.map(idOf).filter((id) => !tied.rows.has(id)),
     );
+    for (const [id, row] of tied.rows) rows.set(id, row);
+    const fresh = taken.filter((position) => !rows.has(idOf(position)));
+    const known = taken.filter(
+      (position) =>
+        rows.has(idOf(position)) && !waitingKeys.has(keys[position] ?? ""),
+    );
+    const sameBody = held.body === body && held.ctx === ctx;
+    const left =
+      known.length === 0
+        ? 0
+        : sameBody
+          ? (held.refresh?.left ?? 0)
+          : known.length;
+    const at = held.refresh?.at ?? 0;
+    const refreshing = Math.min(left, refreshShare);
     const order = [
-      ...fresh,
-      ...(resume > 0
-        ? [...known.slice(resume), ...known.slice(0, resume)]
-        : known),
+      ...taken.filter((position) => waitingKeys.has(keys[position] ?? "")),
+      ...fresh.filter((position) => !waitingKeys.has(keys[position] ?? "")),
+      ...Array.from(
+        { length: refreshing },
+        (_, step) => known[(at + step) % known.length] ?? 0,
+      ),
     ];
+
     const converting = { spent: 0, budget: podcastConversionMs };
     const counts = { unconverted: 0, substituted: 0, late: 0 };
     const shown = withinFieldLength({
@@ -494,15 +642,12 @@ export async function readFeeds(context: Context): Promise<void> {
     });
     let dropped = shown.dropped;
     let chars = JSON.stringify(shown.properties).length;
-    const built = new Map<number, Record<string, unknown>>();
-    const late = new Set<number>();
-    let lateFrom: string | undefined;
-    // Past the characters a read takes, the rest wait for the next run as if late, so the floor stays above them.
+    const entries: Entry[] = [];
+    const deferred: number[] = [];
+    const target = [{ type: showType.id, id: showKey }];
+    // Past the characters a read takes, the rest wait for the next run as if late.
     let full = false;
-    const defer = (position: number): void => {
-      late.add(position);
-      lateFrom ??= hashed(idOf(position));
-    };
+    let late = 0;
     for (const position of order) {
       const episode = podcast.episodes[position];
       if (episode === undefined) continue;
@@ -510,7 +655,8 @@ export async function readFeeds(context: Context): Promise<void> {
         ? "late"
         : episodeProperties(episode, converting, counts);
       if (properties === "late") {
-        defer(position);
+        if (!full) late += 1;
+        deferred.push(position);
         continue;
       }
       const within = withinFieldLength({
@@ -521,130 +667,143 @@ export async function readFeeds(context: Context): Promise<void> {
       const size = JSON.stringify(within.properties).length;
       if (chars + size > maxResultChars) {
         full = true;
-        defer(position);
+        deferred.push(position);
         continue;
       }
       dropped += within.dropped;
       chars += size;
-      built.set(position, within.properties);
+      entries.push({
+        source_id: idOf(position),
+        properties: within.properties,
+        connections: { "in-collection": target },
+      });
     }
-    const target = [{ type: showType.id, id: showKey }];
-    const entries: Entry[] = taken.flatMap((position) => {
-      const properties = built.get(position);
-      return properties === undefined
-        ? []
-        : [
-            {
-              source_id: idOf(position),
-              properties,
-              connections: { "in-collection": target },
-            },
-          ];
-    });
-    built.clear();
-
-    const inFeed = new Set(
-      podcast.episodes.map((episode) => `${showId}:${episode.key}`),
+    const freshSet = new Set(fresh);
+    const pendingRoom = Math.max(
+      0,
+      Math.min(maxPendingPerFeed, maxPending - (pendingTotal - waiting.length)),
     );
-    const newcomers = entries.filter((entry) => !rows.has(entry.source_id));
-    const showIds = [...shows.keys()].map(showIdOfRow).concat(showId);
-    const adopted =
-      newcomers.length === 0
-        ? new Map<string, string>()
-        : adoptions(
-            newcomers.map((entry) => ({
-              source_id: entry.source_id,
-              title: entry.properties["title"] as string | undefined,
-              published_at: entry.properties["published_at"] as
-                string | undefined,
-            })),
-            [...rows]
-              .filter(
-                ([id]) => !inFeed.has(id) && ownerOf(id, showIds) === showId,
-              )
-              .map(([id, row]) => ({
-                source_id: id,
-                title: row.title,
-                published_at: row.published,
-              })),
-          );
+    const nextPending = deferred.slice(0, pendingRoom);
+    pendingTotal += nextPending.length - waiting.length;
+    const rankOf = new Map(
+      chosen.order.map((position, rank) => [position, rank]),
+    );
+    const cut = deferred
+      .slice(pendingRoom)
+      .filter((position) => freshSet.has(position))
+      .map((position) => rankOf.get(position) ?? 0);
+
+    // An episode whose key changed is one written before, so the floor admits it.
+    const admitted = new Set(chosen.order.slice(0, chosen.window).map(idOf));
+    const newcomers = entries.filter(
+      (entry) => admitted.has(entry.source_id) && !rows.has(entry.source_id),
+    );
+    let adopted = new Map<string, string>();
+    if (newcomers.length >= Math.min(3, podcast.episodes.length)) {
+      const inFeed = new Set(podcast.episodes.map((_, at) => idOf(at)));
+      adopted = adoptions(
+        newcomers.map((entry) => ({
+          source_id: entry.source_id,
+          title: entry.properties["title"] as string | undefined,
+          published_at: entry.properties["published_at"] as string | undefined,
+        })),
+        {
+          listed: podcast.episodes.map((episode, at) => ({
+            source_id: idOf(at),
+            title: episode.title,
+            published_at:
+              episode.date === undefined
+                ? undefined
+                : new Date(episode.date).toISOString(),
+          })),
+          held: (await episodesOf(context, showId)).filter(
+            (one) => !inFeed.has(one.source_id),
+          ),
+        },
+      );
+      for (const [id, row] of (await rowsByKey(context, [...adopted.values()]))
+        .rows)
+        rows.set(id, row);
+    }
+    podcast = undefined;
     await carryFollowers(context, adopted, followers);
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),
       undefined,
-      { thumbnails, chapters: false },
+      { thumbnails: showThumbnails, chapters: false },
     );
     const showNow = rowOf(showEntry.properties, "active");
-    const written = entries.map((entry) => {
+    const episodeEntries = entries.map((entry) => {
       const was = adopted.get(entry.source_id);
       return carried(
         was === undefined ? entry : { ...entry, movedFrom: was },
         rows.get(was ?? entry.source_id),
         showNow,
-        { thumbnails, chapters },
+        { thumbnails: episodeThumbnails, chapters },
       );
     });
+    entries.length = 0;
+    rows.clear();
     signal.throwIfAborted();
     const scope = forScope(feed.key);
     await scope.upsert(showType.id, [showEntry]);
-    await scope.upsert(episodeType.id, written);
+    await scope.upsert(episodeType.id, episodeEntries);
     shows.set(showKey, showNow);
-    for (const entry of written) {
-      const was =
-        typeof entry.movedFrom === "string" ? entry.movedFrom : undefined;
-      const state = rows.get(was ?? entry.source_id)?.state ?? "active";
-      if (was !== undefined) rows.delete(was);
-      rows.set(entry.source_id, rowOf(entry.properties, state));
-    }
-    const after = floorAfter(chosen, held.floor, late);
+    written.add(showKey);
+
+    const after = floorAfter(
+      chosen,
+      held.floor,
+      cut.length === 0 ? undefined : Math.min(...cut),
+    );
     room -= Math.max(0, chosen.take - chosen.window);
-    const settled = late.size === 0 && (!back || after.complete);
-    const moved =
-      answer.moved && feed.apple === undefined ? answer.url : held.moved;
-    if (answer.moved) {
-      if (feed.apple === undefined) {
-        secret(answer.url);
-        log.info(`${name} has moved, and is read from its new address`);
-      } else marked(apple.cache, feed);
-    }
     const next: FeedState = {
       show: showId,
       final,
-      ...(guid !== undefined && { guid }),
-      ...(moved !== undefined && { moved }),
+      ...(listing.guid !== undefined && { guid: listing.guid }),
+      ...(held.moved !== undefined && { moved: held.moved }),
       ...(held.noMoveUntil !== undefined &&
         held.noMoveUntil > now && { noMoveUntil: held.noMoveUntil }),
       ...(held.refusedMove !== undefined && { refusedMove: held.refusedMove }),
-      ...(late.size === 0 && withValidators(answer.validators)),
-      ...(settled && { body }),
+      ...withValidators(answer.validators),
+      ...movedOf(answer),
+      body,
       ctx,
       ...(after.floor !== undefined && { floor: after.floor }),
       ...(after.complete && { complete: true as const }),
-      ...(lateFrom !== undefined && { lateFrom }),
+      ...(nextPending.length > 0 && {
+        pending: nextPending.map((position) => keys[position] ?? ""),
+      }),
+      ...(left > refreshing && {
+        refresh: {
+          at: (at + refreshing) % known.length,
+          left: left - refreshing,
+        },
+      }),
       ...(dropped > 0 && { dropped }),
       ...(counts.unconverted > 0 && { unconverted: counts.unconverted }),
       ...(counts.substituted > 0 && { substituted: counts.substituted }),
-      ...(counts.late > 0 && { late: counts.late }),
+      ...(late > 0 && { late }),
     };
     kept[feed.key] = next;
     read += 1;
     raise(context, feed, next);
     await checkpointed(feed, next);
 
-    const candidate = podcast.show.newFeedUrl;
     if (
       candidate !== undefined &&
+      !credentialed(address) &&
       feedKey(candidate) !== final &&
-      (held.noMoveUntil ?? 0) <= now &&
+      (next.noMoveUntil ?? 0) <= now &&
       hashed(candidate) !== held.refusedMove
     ) {
-      moves.push({ feed, candidate, final, guid, episodes: newestOf(podcast) });
+      moves.push({ feed, candidate, final, listing });
     }
   }
 
   for (const move of moves)
-    await follow(context, move, kept, apple.cache, allowed);
+    await follow(context, move, kept, apple.cache, allowed, heldShow, now);
 
   if (tried > 0 && read === 0) {
     throw new Error(
@@ -667,8 +826,12 @@ export async function readFeeds(context: Context): Promise<void> {
     )
     .sort((a, b) => b.left - a.left)
     .slice(0, maxDeparted);
+  // A feed that has not yet read may be a departed show at a new address.
+  const unsettled = feeds.some(
+    (feed) => !aside.has(feed.key) && kept[feed.key]?.show === undefined,
+  );
   const archiving: string[] = [];
-  for (const record of departed) {
+  for (const record of unsettled ? [] : departed) {
     if (record.archived === 1) continue;
     if (shows.get(`show:${record.show}`)?.state === "active")
       archiving.push(`show:${record.show}`);
@@ -680,112 +843,165 @@ export async function readFeeds(context: Context): Promise<void> {
   state.set("departed", departed);
   state.setFromRead("apple", apple.cache);
 
-  const extras = (state.get("extras") ?? {}) as { left?: true; at?: number };
-  const due =
-    episodeRows !== undefined ||
-    extras.left === true ||
-    now - (extras.at ?? 0) >= day;
-  const rows = due ? await episodes() : new Map<string, Row>();
-  let left = false;
-  if (thumbnails && due) {
-    // A thumbnail that cannot be made leaves the row as it was and is no condition.
-    try {
-      const done = await makeThumbnails(
-        context,
-        { shows, episodes: rows },
-        {
-          privateHosts: allowed,
-          refusals: (state.get("thumbnail_refusals") ??
-            {}) as ThumbnailRefusals,
-          cursor: state.get("thumbnail_cursor"),
-        },
-      );
-      state.set("thumbnail_refusals", done.refusals);
-      if (done.cursor !== undefined) state.set("thumbnail_cursor", done.cursor);
-      left ||= done.left > 0;
-      log.info(
-        `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
-      );
-    } catch (error) {
-      if (signal.aborted) throw error;
-      log.info(`thumbnails: not made this run: ${failureOf(error)}`);
-    }
-  }
-  if (chapters && due) {
-    try {
-      const scope = forScope("chapters");
-      const kept = (scope.state.get("chapters") ?? {}) as {
-        refusals?: ChapterRefusals;
-        cursor?: string;
-      };
-      const done = await fetchChapters(context, rows, {
-        privateHosts: allowed,
-        refusals: kept.refusals ?? {},
-        cursor: kept.cursor,
-      });
-      await scope.state.checkpoint("chapters", {
-        refusals: done.refusals,
-        ...(done.cursor !== undefined && { cursor: done.cursor }),
-      });
-      left ||= done.left > 0;
-      log.info(
-        `chapters: ${String(done.made)} read, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
-      );
-    } catch (error) {
-      if (signal.aborted) throw error;
-      log.info(`chapters: not read this run: ${failureOf(error)}`);
-    }
-  }
-  if (due) state.set("extras", { at: now, ...(left && { left: true }) });
+  await extras(context, {
+    shows,
+    written,
+    allowed,
+    now,
+    kinds: { shows: showThumbnails, episodes: episodeThumbnails },
+    chapters,
+  });
 }
 
-function withValidators(validators: Validators): { validators?: Validators } {
-  const kept = keptValidators(validators);
-  return kept === undefined ? {} : { validators: kept };
+// Thumbnails and chapters are made after the feeds are read, a show's episodes at a time.
+async function extras(
+  context: Context,
+  {
+    shows,
+    written,
+    allowed,
+    now,
+    kinds,
+    chapters,
+  }: {
+    shows: ReadonlyMap<string, Row>;
+    written: ReadonlySet<string>;
+    allowed: ReadonlySet<string>;
+    now: number;
+    kinds: { shows: boolean; episodes: boolean };
+    chapters: boolean;
+  },
+): Promise<void> {
+  const { state, log, signal, forScope } = context;
+  const held = (state.get("extras") ?? {}) as {
+    at?: number;
+    left?: true;
+    cursor?: string;
+  };
+  if (written.size === 0 && held.left !== true && now - (held.at ?? 0) < day)
+    return;
+  const thumbnailRefusals = (state.get("thumbnail_refusals") ??
+    {}) as ThumbnailRefusals;
+  const thumbnails =
+    kinds.shows || kinds.episodes
+      ? thumbnailPass(context, {
+          kinds,
+          privateHosts: allowed,
+          refusals: thumbnailRefusals,
+        })
+      : undefined;
+  const chapterScope = forScope("chapters");
+  const chapterPass = chapters
+    ? chaptersPass(context, {
+        privateHosts: allowed,
+        refusals:
+          (
+            chapterScope.state.get("chapters") as
+              { refusals?: ChapterRefusals } | undefined
+          )?.refusals ?? {},
+      })
+    : undefined;
+  const passes: Pass[] = [thumbnails, chapterPass].filter(
+    (pass): pass is NonNullable<typeof pass> => pass !== undefined,
+  );
+  if (passes.length === 0) return;
+  // A thumbnail or chapters that cannot be made leave the row as it was and are no condition.
+  let swept: { whole: boolean; cursor?: string } = { whole: false };
+  try {
+    swept = await sweep(
+      context,
+      new Map([...shows].filter(([, row]) => row.state !== "trashed")),
+      passes,
+      { first: written, cursor: held.cursor },
+    );
+  } catch (error) {
+    if (signal.aborted) throw error;
+    log.info(
+      `thumbnails and chapters: not all made this run: ${failureOf(error)}`,
+    );
+  }
+  if (thumbnails !== undefined) {
+    state.set("thumbnail_refusals", thumbnailRefusals);
+    const { made, refused, left } = thumbnails.done;
+    log.info(
+      `thumbnails: ${String(made)} made, ${String(refused)} refused, ${String(left)} left for the next run`,
+    );
+  }
+  if (chapterPass !== undefined) {
+    await chapterScope.state.checkpoint("chapters", {
+      refusals: chapterPass.refusals(),
+    });
+    const { made, refused, left } = chapterPass.done;
+    log.info(
+      `chapters: ${String(made)} read, ${String(refused)} refused, ${String(left)} left for the next run`,
+    );
+  }
+  const left =
+    !swept.whole ||
+    (thumbnails?.done.left ?? 0) > 0 ||
+    (chapterPass?.done.left ?? 0) > 0;
+  state.set("extras", {
+    at: now,
+    ...(left && { left: true }),
+    ...(swept.cursor !== undefined && { cursor: swept.cursor }),
+  });
 }
 
 async function identify(
   context: Context,
   {
     feed,
+    final,
     marks,
-    guid,
+    listing,
     podcast,
     shows,
+    heldShow,
     departed,
     address,
+    siblings,
   }: {
     feed: Feed;
+    final: string;
     marks: string[];
-    guid: string | undefined;
+    listing: Listing;
     podcast: Podcast;
-    shows: Map<string, Row>;
+    shows: ReadonlyMap<string, Row>;
+    heldShow: (id: string, guid: string | undefined) => HeldShow;
     departed: readonly Departed[];
     address: string;
+    // Saved states of the other feeds the owner lists.
+    siblings: readonly FeedState[];
   },
 ): Promise<string> {
   for (const [id, row] of shows)
     if (row.hash === feed.key) return showIdOfRow(id);
+  const followed = siblings.flatMap((one) =>
+    one.show === undefined ? [] : [{ ...one, show: one.show }],
+  );
+  const sibling = followed.find(
+    (one) =>
+      one.final === final ||
+      (listing.guid !== undefined && one.guid === listing.guid),
+  );
+  if (sibling !== undefined) return sibling.show;
+  const listed = await sameShowOf(
+    context,
+    followed.map((one) => heldShow(one.show, one.guid)),
+    listing,
+  );
+  if (listed !== undefined) return listed;
   for (const record of departed) {
     if (record.h.some((mark) => marks.includes(mark))) return record.show;
-    if (guid !== undefined && record.g === guid) return record.show;
+    if (listing.guid !== undefined && record.g === listing.guid)
+      return record.show;
   }
-  const latest = newestOf(podcast);
-  if (latest.length > 0) {
-    for (const record of departed) {
-      const { items } = await context.inspect(episodeType.id, {
-        source_ids: latest.map(({ key }) => `${record.show}:${key}`),
-      });
-      const titles = new Map(
-        items.map((item) => [item.source_id ?? "", item.properties["title"]]),
-      );
-      const agreeing = latest.filter(({ key, title }) => {
-        const held = titles.get(`${record.show}:${key}`);
-        return typeof held === "string" && sameTitle(held, title);
-      }).length;
-      if (agreeing * 2 >= latest.length) return record.show;
-    }
-  }
+  const left = await sameShowOf(
+    context,
+    departed.map((record) => heldShow(record.show, record.g)),
+    listing,
+  );
+  if (left !== undefined) return left;
   const declared = podcast.show.guid;
   for (const [id, row] of shows)
     if (declared !== undefined && row.guid === declared) return showIdOfRow(id);
@@ -799,10 +1015,12 @@ async function follow(
   kept: Record<string, FeedState>,
   cache: AppleCache,
   allowed: ReadonlySet<string>,
+  heldShow: (id: string, guid: string | undefined) => HeldShow,
+  now: number,
 ): Promise<void> {
   const { feed, candidate } = move;
   const held = kept[feed.key];
-  if (held === undefined) return;
+  if (held?.show === undefined) return;
   const name = feedName(feed);
   let podcast: Podcast | undefined;
   let final: string | undefined;
@@ -812,36 +1030,31 @@ async function follow(
       undefined,
       allowed,
       context.signal,
-      {
-        maxBytes: maxPodcastBytes,
-        userAgent: podcastsAgent,
-      },
+      { maxBytes: maxPodcastBytes, userAgent: podcastsAgent },
     );
     if ("bytes" in fetched) {
       final = fetched.url;
       podcast = readPodcast(
         decodeFeed(fetched.bytes, fetched.contentType),
         fetched.url,
-        Date.now(),
+        now,
       );
     }
   } catch (error) {
     if (context.signal.aborted) throw error;
   }
   if (podcast === undefined || final === undefined) return;
-  if (feedKey(final) === move.final) return;
-  const theirs = new Map(
-    podcast.episodes.map((episode) => [episode.key, episode.title]),
-  );
-  const agreeing = move.episodes.filter(
-    ({ key, title }) => theirs.has(key) && sameTitle(theirs.get(key), title),
-  ).length;
-  const guid =
-    podcast.show.guid === undefined ? undefined : hashed(podcast.show.guid);
-  const same =
-    (guid !== undefined && guid === move.guid) ||
-    (move.episodes.length > 0 && agreeing >= Math.min(3, move.episodes.length));
-  if (!same) {
+  if (feedKey(final) === move.final) {
+    kept[feed.key] = { ...held, noMoveUntil: now + noMoveMs };
+    return;
+  }
+  if (
+    (await sameShow(
+      context,
+      heldShow(held.show, held.guid),
+      listingOf(podcast),
+    )) === "different"
+  ) {
     context.log.info(
       `${name} names a new address for a feed that is not the same show, so it is not followed`,
     );
@@ -852,14 +1065,11 @@ async function follow(
     marked(cache, feed);
     return;
   }
-  if (final.length >= 8) context.secret(final);
+  if (candidate.length >= 8) context.secret(candidate);
   context.log.info(
     `${name} has moved, and is read from its new address from the next run`,
   );
-  const next: FeedState = { ...held, moved: final };
-  Reflect.deleteProperty(next, "validators");
-  Reflect.deleteProperty(next, "body");
-  kept[feed.key] = next;
+  kept[feed.key] = { ...without(held, "validators", "body"), moved: candidate };
 }
 
 // An Apple link is looked up again rather than following its feed's own word.

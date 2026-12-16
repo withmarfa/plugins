@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { thumbnailFrom } from "../../../kit/test/picture-fixtures.js";
+import type { Item } from "@withmarfa/connector";
 import {
   chaptersIn,
-  fetchChapters,
-  makeThumbnails,
+  chaptersPass,
   maxChaptersPerRun,
+  maxSweptEpisodes,
   maxThumbnailsPerRun,
   privateHostsFor,
+  sweep,
+  thumbnailPass,
   type GetChapters,
+  type Pass,
 } from "../src/extras.js";
+import type { ChapterRefusals } from "../src/extras.js";
 import type { Row } from "../src/rows.js";
 
 const made = new Map<string, string>();
@@ -64,18 +69,16 @@ describe("making thumbnails", () => {
     ]);
     const asked: string[] = [];
     const { context, derived } = recording();
-    const done = await makeThumbnails(
-      context,
-      { shows, episodes },
-      {
-        privateHosts: new Set(),
-        refusals: {},
-        make: (address) => {
-          asked.push(address);
-          return making(address);
-        },
+    const pass = thumbnailPass(context, {
+      kinds: { shows: true, episodes: true },
+      privateHosts: new Set(),
+      refusals: {},
+      make: (address) => {
+        asked.push(address);
+        return making(address);
       },
-    );
+    });
+    await pass.visit({ id: "show:abc", row: shows.get("show:abc") }, episodes);
     expect(asked).toEqual([art, "https://cdn.example/3.jpg"]);
     expect(derived.map(({ type, keys }) => [type, keys])).toEqual([
       ["podcast.show", ["show:abc"]],
@@ -84,7 +87,44 @@ describe("making thumbnails", () => {
     ]);
     expect(derived[2]?.values).toEqual({ thumbnail: madeFrom(art) });
     expect(derived[2]?.when).toEqual({ image_url: art });
-    expect(done.made).toBe(4);
+    expect(pass.done.made).toBe(4);
+  });
+
+  it("makes each kind's thumbnails only while its type takes them", async () => {
+    const art = "https://cdn.example/art.jpg";
+    const show = { id: "show:abc", row: { state: "active", image: art } };
+    const episodes = new Map<string, Row>([
+      ["abc:1", { state: "active", image: art }],
+      ["abc:2", { state: "active", image: art }],
+      ["abc:3", { state: "active", image: "https://cdn.example/3.jpg" }],
+    ]);
+    const asked: string[] = [];
+    const make = (address: string) => {
+      asked.push(address);
+      return making(address);
+    };
+    const episodesOnly = recording();
+    await thumbnailPass(episodesOnly.context, {
+      kinds: { shows: false, episodes: true },
+      privateHosts: new Set(),
+      refusals: {},
+      make,
+    }).visit(show, episodes);
+    expect(asked).toEqual([art, "https://cdn.example/3.jpg"]);
+    expect(episodesOnly.derived.map(({ type, keys }) => [type, keys])).toEqual([
+      ["podcast.episode", ["abc:3"]],
+      ["podcast.episode", ["abc:1", "abc:2"]],
+    ]);
+    const showsOnly = recording();
+    await thumbnailPass(showsOnly.context, {
+      kinds: { shows: true, episodes: false },
+      privateHosts: new Set(),
+      refusals: {},
+      make,
+    }).visit(show, episodes);
+    expect(showsOnly.derived.map(({ type, keys }) => [type, keys])).toEqual([
+      ["podcast.show", ["show:abc"]],
+    ]);
   });
 
   it("fetches no more than its share a run, and leaves the rest for the next", async () => {
@@ -95,27 +135,24 @@ describe("making thumbnails", () => {
       ]),
     );
     let fetched = 0;
-    const done = await makeThumbnails(
-      recording().context,
-      { shows: new Map(), episodes },
-      {
-        privateHosts: new Set(),
-        refusals: {},
-        make: (address) => {
-          fetched += 1;
-          return making(address);
-        },
+    const pass = thumbnailPass(recording().context, {
+      kinds: { shows: true, episodes: true },
+      privateHosts: new Set(),
+      refusals: {},
+      make: (address) => {
+        fetched += 1;
+        return making(address);
       },
-    );
+    });
+    await pass.visit({ id: "show:abc", row: undefined }, episodes);
     expect(fetched).toBe(maxThumbnailsPerRun);
-    expect(done.left).toBe(3);
-    expect(done.cursor).toBe(
-      `abc:${String(maxThumbnailsPerRun - 1).padStart(3, "0")}`,
-    );
+    expect(pass.done.left).toBe(3);
+    expect(pass.spent).toBe(true);
   });
 });
 
 describe("fetching chapters", () => {
+  const show = { id: "show:abc", row: undefined };
   const answer = {
     version: "1.2.0",
     chapters: [
@@ -145,7 +182,7 @@ describe("fetching chapters", () => {
     ]);
     const asked: string[] = [];
     const { context, derived } = recording();
-    const done = await fetchChapters(context, episodes, {
+    const pass = chaptersPass(context, {
       privateHosts: new Set(),
       refusals: {},
       get: (address) => {
@@ -153,6 +190,7 @@ describe("fetching chapters", () => {
         return Promise.resolve({ json: answer });
       },
     });
+    await pass.visit(show, episodes);
     expect(asked).toEqual(["https://c.example/1.json"]);
     expect(derived).toEqual([
       {
@@ -172,7 +210,7 @@ describe("fetching chapters", () => {
         when: { chapters_url: "https://c.example/1.json" },
       },
     ]);
-    expect(done.made).toBe(1);
+    expect(pass.done.made).toBe(1);
   });
 
   it("keeps a refusal for its address alone, and asks again once the address changes", async () => {
@@ -187,31 +225,26 @@ describe("fetching chapters", () => {
       asked += 1;
       return get(...args);
     };
-    const first = await fetchChapters(recording().context, episodes, {
-      privateHosts: new Set(),
-      refusals: {},
-      now,
-      get: counting,
-    });
+    const visit = async (refusals: ChapterRefusals) => {
+      const pass = chaptersPass(recording().context, {
+        privateHosts: new Set(),
+        refusals,
+        now,
+        get: counting,
+      });
+      await pass.visit(show, episodes);
+      return { refused: pass.done.refused, refusals: pass.refusals() };
+    };
+    const first = await visit({});
     clock += 60_000;
-    const second = await fetchChapters(recording().context, episodes, {
-      privateHosts: new Set(),
-      refusals: first.refusals,
-      now,
-      get: counting,
-    });
+    const second = await visit(first.refusals);
     expect(asked).toBe(1);
     expect(second.refused).toBe(1);
     episodes.set("abc:1", {
       state: "active",
       chaptersUrl: "https://c.example/new.json",
     });
-    await fetchChapters(recording().context, episodes, {
-      privateHosts: new Set(),
-      refusals: second.refusals,
-      now,
-      get: counting,
-    });
+    await visit(second.refusals);
     expect(asked).toBe(2);
     expect(JSON.stringify(second.refusals)).not.toContain("c.example");
   });
@@ -227,7 +260,7 @@ describe("fetching chapters", () => {
       ]),
     );
     let asked = 0;
-    const done = await fetchChapters(recording().context, episodes, {
+    const pass = chaptersPass(recording().context, {
       privateHosts: new Set(),
       refusals: {},
       get: () => {
@@ -235,14 +268,110 @@ describe("fetching chapters", () => {
         return Promise.resolve({ json: answer });
       },
     });
+    await pass.visit(show, episodes);
     expect(asked).toBe(maxChaptersPerRun);
-    expect(done.left).toBe(2);
+    expect(pass.done.left).toBe(2);
   });
 
   it("reads nothing from a file that is not a chapters file", () => {
     expect(chaptersIn({ chapters: "no" })).toBeUndefined();
     expect(chaptersIn(null)).toBeUndefined();
     expect(chaptersIn({ chapters: [{ startTime: "1" }] })).toEqual([]);
+  });
+});
+
+describe("sweeping the shows", () => {
+  const shows = new Map<string, Row>(
+    ["show:a", "show:b", "show:c", "show:d"].map((id) => [
+      id,
+      { state: "active" },
+    ]),
+  );
+  const holding = (size: number) => {
+    const asked: string[] = [];
+    return {
+      asked,
+      context: {
+        linked: (
+          _type: string,
+          _connection: string,
+          target: { type: string; id: string },
+        ) => {
+          asked.push(target.id);
+          const show = target.id.slice("show:".length);
+          return Promise.resolve(
+            Array.from(
+              { length: size },
+              (_, at) =>
+                ({
+                  id: `${show}-${String(at)}`,
+                  type: "podcast.episode",
+                  state: "active",
+                  source_id: `${show}:${String(at)}`,
+                  properties: {},
+                }) as unknown as Item,
+            ).concat({
+              id: "elsewhere",
+              type: "podcast.episode",
+              state: "active",
+              source_id: "other:1",
+              properties: {},
+            } as unknown as Item),
+          );
+        },
+      },
+    };
+  };
+  const counting = (): Pass & { seen: string[] } => {
+    const seen: string[] = [];
+    return {
+      seen,
+      spent: false,
+      visit: (_show, episodes) => {
+        seen.push(...episodes.keys());
+        return Promise.resolve();
+      },
+    };
+  };
+
+  it("reads one show's own episodes at a time, the shows written this run first, then the rest in turn", async () => {
+    const { context, asked } = holding(2);
+    const pass = counting();
+    const done = await sweep(context, shows, [pass], {
+      first: new Set(["show:c"]),
+      cursor: "show:a",
+    });
+    expect(asked).toEqual(["show:c", "show:b", "show:d", "show:a"]);
+    expect(pass.seen).not.toContain("other:1");
+    expect(done).toEqual({ whole: true });
+  });
+
+  it("stops past the episodes a run may read, and goes on from there next run", async () => {
+    const { context, asked } = holding(maxSweptEpisodes / 2);
+    const done = await sweep(context, shows, [counting()], {
+      first: new Set(),
+      cursor: undefined,
+    });
+    expect(asked).toEqual(["show:a", "show:b"]);
+    expect(done).toEqual({ whole: false, cursor: "show:b" });
+    const next = holding(1);
+    await sweep(next.context, shows, [counting()], {
+      first: new Set(),
+      cursor: done.cursor,
+    });
+    expect(next.asked).toEqual(["show:c", "show:d", "show:a", "show:b"]);
+  });
+
+  it("stops once every pass is spent", async () => {
+    const { context, asked } = holding(1);
+    const done = await sweep(
+      context,
+      shows,
+      [{ spent: true, visit: () => Promise.resolve() }],
+      { first: new Set(), cursor: "show:b" },
+    );
+    expect(asked).toEqual([]);
+    expect(done).toEqual({ whole: false, cursor: "show:b" });
   });
 });
 

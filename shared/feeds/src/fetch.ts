@@ -164,6 +164,8 @@ export interface Answer {
   bytes?: Uint8Array;
   url: string;
   moved: boolean;
+  // Where the first hop's permanent redirect pointed, which may redirect again.
+  movedTo?: string;
 }
 
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -174,6 +176,7 @@ interface Reached {
   response: IncomingMessage;
   url: string;
   moved: boolean;
+  movedTo?: string;
 }
 
 // Follows redirects by hand so every hop, the first included, is checked against the private hosts; the credentials a listed address carries go to its own origin alone. Returns the first response that is not a followed redirect, unread.
@@ -202,6 +205,7 @@ async function reach(
     (ownerTyped && isPrivate(listed)) || privateHosts.has(listed);
   let url = start;
   let moved = false;
+  let movedTo: string | undefined;
   for (let hop = 0; ; hop += 1) {
     const host = hostOf(url);
     const allowed = ownerAllows && host === listed;
@@ -227,7 +231,6 @@ async function reach(
     const location = response.headers.location;
     if (redirects.has(status) && location !== undefined) {
       response.destroy();
-      if (hop === 0 && permanent.has(status)) moved = true;
       if (hop >= maxRedirects) throw new TooManyRedirects();
       const next = new URL(location, url);
       if (next.protocol !== "http:" && next.protocol !== "https:") {
@@ -236,10 +239,19 @@ async function reach(
       next.username = "";
       next.password = "";
       next.hash = "";
+      if (hop === 0 && permanent.has(status)) {
+        moved = true;
+        movedTo = next.href;
+      }
       url = next;
       continue;
     }
-    return { response, url: url.href, moved };
+    return {
+      response,
+      url: url.href,
+      moved,
+      ...(movedTo !== undefined && { movedTo }),
+    };
   }
 }
 
@@ -251,7 +263,7 @@ export async function getFeed(
   { maxBytes = maxFeedBytes, userAgent: agent = userAgent }: GetOptions = {},
 ): Promise<Answer> {
   const signal = AbortSignal.any([outer, AbortSignal.timeout(fetchTimeoutMs)]);
-  const { response, url, moved } = await reach(
+  const { response, ...reached } = await reach(
     configured,
     headers,
     privateHosts,
@@ -263,14 +275,13 @@ export async function getFeed(
   const status = response.statusCode ?? 0;
   if (status !== 200) {
     response.destroy();
-    return { status, headers: response.headers, url, moved };
+    return { status, headers: response.headers, ...reached };
   }
   return {
     status,
     headers: response.headers,
     bytes: await bodyOf(response, signal, maxBytes),
-    url,
-    moved,
+    ...reached,
   };
 }
 

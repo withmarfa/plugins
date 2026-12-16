@@ -127,7 +127,7 @@ export function episodeKeys(items: readonly Keyed[]): (string | undefined)[] {
   return keys;
 }
 
-const folded = (title: string | undefined): string | undefined =>
+export const folded = (title: string | undefined): string | undefined =>
   plainOf(title)?.replace(/\s+/g, " ").normalize("NFC").toLowerCase();
 
 export function sameTitle(

@@ -1,6 +1,6 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import { describe, expect, it } from "vitest";
-import { adoptions, carryFollowers, ownerOf } from "../src/adoption.js";
+import { adoptions, carryFollowers } from "../src/adoption.js";
 
 const row = (
   source_id: string,
@@ -9,84 +9,115 @@ const row = (
 ) => ({ source_id, title, published_at });
 
 describe("adopting an episode whose key changed", () => {
-  it("names the one row of the same show with the same title and a date within a day, whose key the feed no longer holds", () => {
-    const adopted = adoptions(
-      [
-        {
-          source_id: "s:new-1",
-          title: "The <b>Pilot</b>",
-          published_at: "2026-03-02T05:00:00.000Z",
-        },
-        {
-          source_id: "s:new-2",
-          title: "Fresh",
-          published_at: "2026-03-09T05:00:00.000Z",
-        },
-      ],
-      [
-        row("s:old-1", "the  pilot", "2026-03-01T09:00:00.000Z"),
-        row("s:old-2", "Second", "2026-03-08T05:00:00.000Z"),
-      ],
+  const listedAs = (
+    prefix: string,
+    titles: readonly string[],
+    first = Date.parse("2026-03-01T09:00:00.000Z"),
+  ) =>
+    titles.map((title, at) =>
+      row(
+        `s:${prefix}-${String(at)}`,
+        title,
+        new Date(first + at * 86_400_000).toISOString(),
+      ),
     );
-    expect([...adopted]).toEqual([["s:new-1", "s:old-1"]]);
+
+  it("adopts each row of the show whose key the feed no longer gives, by title and a date within a day, once three agree", () => {
+    const held = listedAs("old", ["The pilot", "Second", "Third", "Fourth"]);
+    const listed = listedAs("new", [
+      "The <b>Pilot</b>",
+      "second ",
+      "THIRD",
+      "Fourth",
+    ]).map((one, at) =>
+      at === 3 ? { ...one, published_at: "2026-03-04T20:00:00.000Z" } : one,
+    );
+    expect([...adoptions(listed, { listed, held })]).toEqual([
+      ["s:new-0", "s:old-0"],
+      ["s:new-1", "s:old-1"],
+      ["s:new-2", "s:old-2"],
+      ["s:new-3", "s:old-3"],
+    ]);
   });
 
-  it("adopts nothing when two rows could be the one, or two entries claim one row, or a date is missing or two days off", () => {
-    const twoRows = adoptions(
-      [
-        {
-          source_id: "s:new",
-          title: "Pilot",
-          published_at: "2026-03-02T00:00:00.000Z",
-        },
-      ],
-      [
-        row("s:a", "Pilot", "2026-03-02T00:00:00.000Z"),
-        row("s:b", "Pilot", "2026-03-01T12:00:00.000Z"),
-      ],
-    );
-    expect(twoRows.size).toBe(0);
-    const twoEntries = adoptions(
-      [
-        {
-          source_id: "s:x",
-          title: "Pilot",
-          published_at: "2026-03-02T00:00:00.000Z",
-        },
-        {
-          source_id: "s:y",
-          title: "Pilot",
-          published_at: "2026-03-02T01:00:00.000Z",
-        },
-      ],
-      [row("s:a", "Pilot", "2026-03-02T00:00:00.000Z")],
-    );
-    expect(twoEntries.size).toBe(0);
+  it("takes one newcomer that matches one missing row for a new episode", () => {
+    const held = listedAs("old", ["One", "Two", "Three"]);
+    const listed = [
+      ...held.slice(0, 2),
+      row("s:new", "Three", held[2]?.published_at),
+    ];
     expect(
-      adoptions(
-        [{ source_id: "s:x", title: "Pilot", published_at: undefined }],
-        [row("s:a", "Pilot", "2026-03-02T00:00:00.000Z")],
-      ).size,
-    ).toBe(0);
-    expect(
-      adoptions(
-        [
-          {
-            source_id: "s:x",
-            title: "Pilot",
-            published_at: "2026-03-04T00:00:01.000Z",
-          },
-        ],
-        [row("s:a", "Pilot", "2026-03-02T00:00:00.000Z")],
-      ).size,
+      adoptions([listed[2] ?? row("", "", "")], { listed, held }).size,
     ).toBe(0);
   });
 
-  it("finds the show of an episode row by the longest show id its key starts with", () => {
-    const shows = ["urn:a", "urn:a:b", "c"];
-    expect(ownerOf("urn:a:b:guid-1", shows)).toBe("urn:a:b");
-    expect(ownerOf("urn:a:guid-1", shows)).toBe("urn:a");
-    expect(ownerOf("d:guid", shows)).toBeUndefined();
+  it("adopts nothing when two rows could be the one, two entries claim one row, or a date is missing or two days off", () => {
+    const held = listedAs("old", ["Pilot", "Pilot", "Second", "Third"]);
+    const listed = listedAs("new", ["Pilot", "Second", "Third"]);
+    expect(adoptions(listed, { listed, held }).has("s:new-0")).toBe(false);
+    const twice = listedAs("new", ["Pilot", "Pilot", "Second", "Third"]);
+    expect(
+      adoptions(twice, {
+        listed: twice,
+        held: listedAs("old", ["Pilot", "Elsewhere", "Second", "Third"]),
+      }).has("s:new-0"),
+    ).toBe(false);
+    const undated = listed.map((one) => ({ ...one, published_at: undefined }));
+    expect(adoptions(undated, { listed: undated, held }).size).toBe(0);
+    const later = listedAs(
+      "new",
+      ["Pilot", "Second", "Third"],
+      Date.parse("2026-03-03T09:00:01.000Z"),
+    );
+    expect(
+      adoptions(later, {
+        listed: later,
+        held: listedAs("old", ["Pilot", "Second", "Third"]),
+      }).size,
+    ).toBe(0);
+  });
+
+  it("adopts nothing in a short window of an hourly show whose titles come back every day", () => {
+    // The shape of AP News's hourly newscast: 18 a day, each hour's title the same every day.
+    const hours = Array.from({ length: 18 }, (_, at) => 5 + at);
+    const timeline = Array.from({ length: 10 * 18 }, (_, at) => {
+      const day = Math.floor(at / 18);
+      const hour = hours[at % 18] ?? 0;
+      return {
+        key: `ep-${String(at)}`,
+        title: `AP NewsCast ${String(hour)}:00`,
+        at:
+          Date.parse("2026-12-01T00:00:00.000Z") +
+          day * 86_400_000 +
+          hour * 3_600_000 +
+          (at % 7) * 60_000,
+      };
+    });
+    const dated = (episodes: typeof timeline) =>
+      episodes.map((one) =>
+        row(`s:${one.key}`, one.title, new Date(one.at).toISOString()),
+      );
+    let adopted = 0;
+    for (let window = 3; window <= 59; window += 1) {
+      for (let shift = 1; shift <= 119; shift += 1) {
+        const end = timeline.length;
+        const before = end - shift;
+        if (before - window < 0) continue;
+        const listed = dated(timeline.slice(end - window, end));
+        for (const firstRead of [10, window]) {
+          const held = dated(
+            timeline.slice(
+              Math.max(0, before - Math.min(firstRead, window)),
+              before,
+            ),
+          );
+          const ids = new Set(held.map((one) => one.source_id));
+          const newcomers = listed.filter((one) => !ids.has(one.source_id));
+          adopted += adoptions(newcomers, { listed, held }).size;
+        }
+      }
+    }
+    expect(adopted).toBe(0);
   });
 });
 
