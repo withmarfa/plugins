@@ -159,6 +159,42 @@ describe("the connector's transcripts and audio, run as a process", () => {
     expect(asked("/t-0.vtt") + asked("/t-1.vtt")).toBe(2);
   });
 
+  it("moves the transcript and audio of exactly the episodes a changing key adopts, over several runs", async () => {
+    const more = { podcasts_back_catalogue: true };
+    const files = (prefix: string, notes?: string): Episode[] =>
+      withFiles(342, prefix).map((episode, at) => ({
+        ...episode,
+        ...(notes !== undefined && { notes }),
+        ...((at % 100 !== 0 || at > 200) && { transcripts: [] }),
+      }));
+    serve(files("ep"));
+    serveFiles(342);
+    await once(more);
+    for (const episode of rowsOf("podcast.episode")) {
+      const at = Number(/ep-(\d+)$/.exec(episode.source_id ?? "")?.[1]);
+      if (at >= 141 && at % 100 === 41) episode.tier = "library";
+    }
+    marfa.mapping.kinds["audio"] = { enabled: true };
+    marfa.saveMapping();
+    await once(more);
+    const before = [...transcripts(), ...audio()].map((row) => row.id).sort();
+    expect(before).toHaveLength(6);
+    const fetched = asked("/t-0.vtt") + asked("/audio-0.mp3");
+
+    // Markdown escapes each asterisk, so about 170 episodes fit the characters a run converts.
+    serve(files("new", `<p>${"*".repeat(49_000)}</p>`));
+    for (let run = 0; run < 3; run += 1) await once(more);
+    expect([...transcripts(), ...audio()].map((row) => row.id).sort()).toEqual(
+      before,
+    );
+    expect(
+      [...transcripts(), ...audio()].every((row) =>
+        row.source_id?.includes(":new-"),
+      ),
+    ).toBe(true);
+    expect(asked("/t-0.vtt") + asked("/audio-0.mp3")).toBe(fetched);
+  }, 120_000);
+
   it("saves no audio until the kind is turned on, and then only for episodes in the library", async () => {
     serve(withFiles(3));
     serveFiles(3);
