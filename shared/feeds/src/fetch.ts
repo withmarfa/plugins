@@ -109,7 +109,6 @@ function decoderFor(encoding: string | undefined): Transform | undefined {
   }
 }
 
-// Refuses past `max` bytes, however the source is chunked.
 function limited(max: number) {
   return async function* (source: AsyncIterable<Buffer>) {
     let size = 0;
