@@ -24,6 +24,13 @@ export function unsentSource(account: string, rowId: string): string {
   return `${account}:unsent-source:${rowId}`;
 }
 
+/** The link of one whose highlights Readwise keeps in a source another row holds, until it has one of its own. */
+function sharedSource(account: string, rowId: string): string {
+  return `${account}:shared-source:${rowId}`;
+}
+const shared =
+  "Another source in Marfa has the same title and author, and Readwise keeps one source for both, so an edit to this one stays in Marfa";
+
 /** Readwise has no source without a highlight, so its first highlight is what makes one there, and until then it holds no tags. */
 export async function createSource(
   { item }: Change,
@@ -39,26 +46,29 @@ export async function createSource(
   };
 }
 
-/** Gives a source made in Marfa its ID at Readwise, where a highlight of it now is. One another row holds leaves it as it was. */
+/** Gives a source made in Marfa its ID at Readwise, where a highlight of it now is. */
 export async function linkSource(
   source: Item,
   id: number,
   context: OutboundContext,
-  { config }: Vendor,
+  { config: { account } }: Vendor,
 ): Promise<void> {
-  if (text(source, "canonical_key") !== unsentSource(config.account, source.id))
-    return;
+  const link = text(source, "canonical_key");
+  const share = sharedSource(account, source.id);
+  if (link !== unsentSource(account, source.id) && link !== share) return;
   try {
-    await context.setLink(source, identity(config.account, "source", id));
+    await context.setLink(source, identity(account, "source", id));
   } catch (error) {
     if (!(error instanceof LinkTaken)) throw error;
+    if (link !== share) await context.setLink(source, share);
+    context.log.condition(`readwise:shared-source:${source.id}`, shared);
   }
 }
 
 /** Carries a source outside Reader. An edit to one Readwise has nothing of yet waits for its first highlight. */
 export async function updateSource(
   change: Change,
-  { highlights }: Vendor,
+  { config, highlights }: Vendor,
 ): Promise<Entry | undefined> {
   const { item } = change;
   // Until the source is read back, only its link names it.
@@ -69,6 +79,8 @@ export async function updateSource(
     change.changed.has(field),
   );
   if (changed.length === 0 && change.tags === undefined) return undefined;
+  if (text(item, "canonical_key") === sharedSource(config.account, item.id))
+    throw new Refused(shared);
   if (id === undefined)
     throw new Declined("Readwise has no highlight of this source yet", {
       leave: true,

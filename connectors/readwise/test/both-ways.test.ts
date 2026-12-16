@@ -369,3 +369,49 @@ it("lets Reader's newer reading win over a change that was interrupted, and lets
   await run.once();
   expect(doc.title).toBe("Mine again");
 });
+
+it("says so where Readwise keeps one source for two made in Marfa, until a highlight gives the second its own", async () => {
+  const run = await library();
+  const [first = "", second = ""] = ["First", "Second"].map((notes) => {
+    const { id } = run.marfa.insert(
+      undefined,
+      { title: "Letters", author: "Seneca", notes },
+      "readwise.source",
+    );
+    run.highlight(id, `${notes} passage`);
+    return id;
+  });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources).toHaveLength(1);
+  run.marfa.edit(second, { title: "Essays" });
+  for (let runs = 0; runs < 2; runs++) {
+    await run.once();
+    expect(JSON.stringify(run.marfa.problems.get("readwise"))).toContain(
+      "same title and author",
+    );
+  }
+  expect(run.vendor.sources[0]?.title).toBe("Letters");
+  run.highlight(second, "Third passage");
+  await run.once();
+  expect(run.vendor.sources.map(({ title }) => title)).toEqual([
+    "Letters",
+    "Essays",
+  ]);
+  run.marfa.edit(second, { title: "Late essays" });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources.map(({ title }) => title)).toEqual([
+    "Letters",
+    "Late essays",
+  ]);
+  expect(problems(run)).toEqual([]);
+  expect(
+    run
+      .rows("readwise.source")
+      .map(({ id, properties: { title } }) => [id, title]),
+  ).toEqual([
+    [first, "Letters"],
+    [second, "Late essays"],
+  ]);
+});
