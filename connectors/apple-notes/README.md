@@ -1,6 +1,6 @@
 # Apple Notes
 
-Keeps Apple Notes on a Mac in step with Marfa. The connector reads and writes Notes through the Apple bridge, the program on the Mac that holds Full Disk Access, and never touches Notes' files itself. Notes come in and go back out; folders and attachments only come in. To keep Notes read only, set `apple_notes_read_only` to `true`.
+Keeps Apple Notes on a Mac in step with Marfa. The connector reads and writes Notes through the Apple bridge, the program on the Mac that holds Full Disk Access, and never touches Notes' files itself. Notes come in and go back out; folders and attachments only come in. To keep Notes read only, set `apple_notes_read_only` to `true`. When you set it back to `false`, nothing you did in Marfa before that is sent to Notes.
 
 ## What it brings
 
