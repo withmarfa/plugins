@@ -60,8 +60,6 @@ export interface Relinked {
 }
 
 export interface CarriedKind {
-  // Whether the kind was carried back as the last run left it, and under which
-  // `carriesFrom`.
   on: boolean;
   key?: string;
   // When the rows the kind held as it last began were last changed: the purge of

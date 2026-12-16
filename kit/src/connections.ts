@@ -505,8 +505,6 @@ export class Connections {
     );
   }
 
-  // What a row holds of each type a person may change and the two sides have
-  // agreed.
   async standing(
     item: Item,
     spec: Spec,

@@ -2058,8 +2058,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (spec.tags !== undefined)
       specs.set(type, { ...spec, tags: { ...spec.tags, since: seen.since } });
   }
-  // Whether each kind is carried, under which key and since when. Kept only with
-  // what its rows were settled to, so a run that stops before settles again.
+  // Kept only with what the rows were settled to, so a run that stops before
+  // settles again.
   const carriedKinds: Record<string, CarriedKind> = {};
   for (const kind of connector.types) {
     const type = kind.type.id;
