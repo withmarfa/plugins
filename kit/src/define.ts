@@ -32,8 +32,8 @@ export interface RowPolicy {
    * favorite changed since agreed. Entry only.
    *
    * A list names fields, `tags` and `favorite`, each kept where nothing is
-   * agreed or the vendor says something new. Over an unchanged entry an edit is
-   * sent as usual.
+   * agreed or the vendor says something new. An edit made in Marfa since they
+   * were agreed is still sent.
    */
   readonly adopt?: true | readonly string[];
 }

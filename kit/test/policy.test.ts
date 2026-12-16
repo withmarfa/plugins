@@ -341,7 +341,6 @@ it.each<[true | undefined, unknown[], string]>([
 
 it.each<[string, true | string[], boolean, boolean]>([
   ["by name, where the row stands as agreed", ["title", "tags"], false, true],
-  ["by name, where the row differs", ["title", "tags"], true, true],
   ["whole, where the row differs", true, true, true],
   ["by name, where the kind is never sent", ["title", "tags"], false, false],
 ])(
@@ -398,6 +397,58 @@ it.each<[string, true | string[], boolean, boolean]>([
     expect(held.changes).toEqual([]);
   },
 );
+
+it("sends an edit not yet carried when the vendor puts back a part it names to adopt", async () => {
+  const given = (title: string, tags: string[], favorite: boolean): Entry => ({
+    ...entry(title),
+    tags,
+    favorite,
+  });
+  const held = vendor([given("Old", ["a", "b"], true)]);
+  held.tagKind = { tags: true, favorite: true };
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  harness.server.edit(id, { title: "Mine" });
+  harness.server.setTags(id, ["a", "mine"]);
+
+  held.entries = [given("Theirs", ["b", "c"], true)];
+  held.policy = (_item, one) =>
+    one === undefined ? {} : { adopt: ["title", "tags", "favorite"] };
+  for (let run = 0; run < 3; run += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties["title"]).toBe("Mine");
+    expect([...(harness.server.tags.get(id) ?? [])].sort()).toEqual([
+      "a",
+      "mine",
+    ]);
+  }
+  expect(
+    held.changes.flatMap(({ changed, tags, favorite }) => [
+      ...changed,
+      ...(tags === undefined ? [] : [tags]),
+      ...(favorite === undefined ? [] : [favorite]),
+    ]),
+  ).toEqual(["title", { added: ["mine"], removed: ["b"] }, false]);
+});
+
+it("keeps tags edited where the kind is never sent when adopting them by name", async () => {
+  const held = vendor([{ ...entry("Old"), tags: ["a", "b"] }]);
+  held.tagKind = { tags: true };
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  harness.server.setTags(id, ["a", "mine"]);
+  held.entries = [{ ...entry("Old"), tags: ["b", "c"] }];
+  held.policy = () => ({ adopt: ["tags"] });
+  for (let run = 0; run < 3; run += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect([...(harness.server.tags.get(id) ?? [])].sort()).toEqual([
+      "a",
+      "mine",
+    ]);
+  }
+  expect(held.changes).toEqual([]);
+});
 
 it("sends an edit to a part it names to adopt while the vendor says what was agreed", async () => {
   const held = vendor([{ ...entry("Old"), tags: ["a"], favorite: false }]);
