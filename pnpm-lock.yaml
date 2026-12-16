@@ -119,12 +119,9 @@ importers:
       '@withmarfa/connector':
         specifier: workspace:*
         version: link:../../kit
-      feedsmith:
-        specifier: ^3.1.0
-        version: 3.1.0
-      htmlparser2:
-        specifier: ^12.0.0
-        version: 12.0.0
+      '@withmarfa/feeds':
+        specifier: workspace:*
+        version: link:../../shared/feeds
 
   connectors/todoist:
     dependencies:
@@ -225,6 +222,18 @@ importers:
       '@withmarfa/connector':
         specifier: workspace:*
         version: link:../../kit
+
+  shared/feeds:
+    dependencies:
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+      feedsmith:
+        specifier: ^3.1.0
+        version: 3.1.0
+      htmlparser2:
+        specifier: ^12.0.0
+        version: 12.0.0
 
   shared/google:
     dependencies:
