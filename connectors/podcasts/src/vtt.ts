@@ -31,7 +31,7 @@ function timestamp(total: number): string {
 }
 
 // A speaker as the common vendors label a line: `SPEAKER_00: `, `Speaker 1: ` or `[Name]: `.
-const labelled = /^(?:\[([^\]\n]{1,60})\]|(speaker[ _]?\w{1,10})):\s*/i;
+const labeled = /^(?:\[([^\]\n]{1,60})\]|(speaker[ _]?\w{1,10})):\s*/i;
 
 function speakerOf(text: string): Pick<Cue, "speaker" | "text"> {
   const voice = /^<v(?:\.[^\s>]*)?\s+([^>]+)>/.exec(text);
@@ -41,7 +41,7 @@ function speakerOf(text: string): Pick<Cue, "speaker" | "text"> {
       text: text.slice(voice[0].length),
     };
   }
-  const found = labelled.exec(text);
+  const found = labeled.exec(text);
   if (found === null) return { text };
   return {
     speaker: found[1] ?? found[2] ?? "",

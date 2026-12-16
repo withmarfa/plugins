@@ -60,7 +60,7 @@ An Apple Podcasts link is turned into its show's feed through Apple's public loo
 
 ## Thumbnails and chapters
 
-A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs. It looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run.
+A show's and an episode's `thumbnail` is made from its `image_url` as the RSS connector makes one: made again only when the image's address changes, and remembered when it is refused. An episode with its show's artwork shares the show's thumbnail. `chapters` comes from the chapters file an episode names (`podcast:chapters`). A run makes at most 50 thumbnails and reads at most 50 chapters files, so a new show fills in over a few runs.
 
 ## Transcripts
 

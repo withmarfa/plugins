@@ -96,9 +96,6 @@ export const gettingTranscript: GetTranscript = async (
   }
 };
 
-// Keeps each active episode's transcript as WebVTT, fetched only when the
-// episode has none or the feed names another address. With the audio on, the
-// transcript is connected to the episode's audio as well.
 export function transcriptsPass(
   context: Scope,
   options: {
@@ -123,7 +120,6 @@ export function transcriptsPass(
   const spent = (): boolean =>
     fetched >= maxTranscriptsPerRun || now() - started >= maxTranscriptsMs;
 
-  // The episode's audio when one is saved and active, to connect the transcript to.
   const audioOf = async (
     episodes: readonly string[],
   ): Promise<Map<string, string>> => {
@@ -147,7 +143,6 @@ export function transcriptsPass(
     ...(audio === undefined ? [] : [{ type: audioType.id, id: audio }]),
   ];
 
-  // A transcript saved before its audio is connected to it once the audio is there.
   const repair = async (
     saved: readonly { wanted: Wanted; item: Item }[],
     audio: ReadonlyMap<string, string>,

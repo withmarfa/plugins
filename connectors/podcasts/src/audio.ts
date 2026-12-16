@@ -171,7 +171,6 @@ const whyAudio = (error: unknown): Why =>
       ? "later"
       : whyNot(error);
 
-// Keeps the audio of each library episode, once the owner turns the kind on.
 // A file that has begun is never cut by the run's budget: only by going quiet,
 // passing the cap or the run's own stop.
 export function audioPass(

@@ -86,7 +86,7 @@ export function whyNot(error: unknown): Why {
 export const whyStatus = (status: number): Why =>
   status === 404 || status === 410 ? "later" : "soon";
 
-// What `inspect` and `linkedEach` are asked for at once.
+// Marfa's item lookup takes at most 500 keys.
 const batch = 500;
 
 export interface Wanted {
@@ -152,7 +152,6 @@ export async function stored(
   return typeof made?.properties["blob_ref"] === "string";
 }
 
-// The active rows of `type` connected to each of these targets, a batch at a time.
 export async function connectedTo(
   context: Pick<Scope, "linkedEach">,
   type: string,

@@ -381,7 +381,7 @@ export async function readFeeds(context: Context): Promise<void> {
 
   const saved = (state.get("feeds") ?? {}) as Record<string, FeedState>;
   let departed = (state.get("departed") ?? []) as Departed[];
-  // Hashes of the keys of files a person removed after their episode was adopted under a new key.
+  // Hashes of the keys of files a person purged, or removed under an episode's old key before it was adopted.
   const ledger = new Set((state.get("removed") ?? []) as string[]);
   const configured = new Set(feeds.map((feed) => feed.key));
   for (const [key, held] of Object.entries(saved)) {
