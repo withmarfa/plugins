@@ -169,7 +169,6 @@ export class Returns {
     );
     this.linked = found.rows;
     const pairs = new Map(saved.returned);
-    const paired = pairs.size;
     const unknown: { source: Source; highlight: Highlight }[] = [];
     for (const { source, highlight } of all) {
       const { id, external_id: external, is_deleted: deleted } = highlight;
@@ -190,7 +189,6 @@ export class Returns {
       )
         unknown.push({ source, highlight });
     }
-    let changed = pairs.size !== paired;
     if (unknown.length > 0) {
       this.library ??= this.readLibrary(new Set(pairs.keys()));
       const library = await this.library;
@@ -200,10 +198,9 @@ export class Returns {
         if (typeof held !== "number") continue;
         pairs.set(highlight.id, held);
         this.count(saved);
-        changed = true;
       }
     }
-    if (changed) saved.returned = [...pairs].slice(-pairsLimit);
+    saved.returned = [...pairs].slice(-pairsLimit);
     await this.settle(all, pairs);
   }
 

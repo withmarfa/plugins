@@ -520,8 +520,8 @@ it.each([
       highlights: [],
     });
     await once(before);
-    const row = marfa.row("primary:source:1", "readwise.source").id;
-    const another = marfa.row("primary:source:3", "readwise.source").id;
+    const row = marfa.row("primary:source:1").id;
+    const another = marfa.row("primary:source:3").id;
     await once();
     marfa.edit(row, { title: "Mine" });
     marfa.setTags(row, ["mine"]);
