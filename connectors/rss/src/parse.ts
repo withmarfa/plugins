@@ -1,12 +1,11 @@
-import type { Feed, Read } from "./feeds.js";
 import {
   decodeFeed,
   maxResultChars,
-  readFeed,
   TooManyAttributes,
   TooManyElements,
   TooManyEntries,
-} from "./feeds.js";
+} from "@withmarfa/feeds";
+import { readFeed, type Feed, type Read } from "./feeds.js";
 
 export class TooBig extends Error {
   override name = "TooBig";

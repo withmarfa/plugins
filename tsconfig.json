@@ -11,6 +11,9 @@
       "path": "shared/apple-bridge"
     },
     {
+      "path": "shared/feeds"
+    },
+    {
       "path": "shared/google"
     },
     {

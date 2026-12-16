@@ -7,7 +7,7 @@ import {
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-import type { Transform } from "node:stream";
+import { PassThrough, type Readable, type Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 
@@ -19,6 +19,12 @@ export const maxFeedBytes = 24 * 1024 * 1024;
 export const maxRedirects = 5;
 
 export const userAgent = "MarfaRSS (+https://github.com/withmarfa/plugins)";
+
+export interface GetOptions {
+  /** Bytes allowed on the wire and again once decompressed. */
+  maxBytes?: number;
+  userAgent?: string;
+}
 
 export class TooLarge extends Error {
   override name = "TooLarge";
@@ -103,43 +109,51 @@ function decoderFor(encoding: string | undefined): Transform | undefined {
   }
 }
 
-async function bodyOf(
-  response: IncomingMessage,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
+function limited(max: number) {
+  return async function* (source: AsyncIterable<Buffer>) {
+    let size = 0;
+    for await (const chunk of source) {
+      size += chunk.byteLength;
+      if (size > max) throw new TooLarge();
+      yield chunk;
+    }
+  };
+}
+
+function refuseDeclared(response: IncomingMessage, max: number): void {
   const declared = Number(response.headers["content-length"]);
-  if (Number.isFinite(declared) && declared > maxFeedBytes) {
+  if (Number.isFinite(declared) && declared > max) {
     response.destroy();
     throw new TooLarge();
   }
-  let decoder;
+}
+
+function decoderOrDestroy(response: IncomingMessage): Transform | undefined {
   try {
-    decoder = decoderFor(response.headers["content-encoding"]);
+    return decoderFor(response.headers["content-encoding"]);
   } catch (error) {
     response.destroy();
     throw error;
   }
-  let wire = 0;
-  let size = 0;
+}
+
+async function bodyOf(
+  response: IncomingMessage,
+  signal: AbortSignal,
+  max: number,
+): Promise<Uint8Array> {
+  refuseDeclared(response, max);
+  const decoder = decoderOrDestroy(response);
   const chunks: Buffer[] = [];
-  async function* counted(source: AsyncIterable<Buffer>) {
-    for await (const chunk of source) {
-      wire += chunk.byteLength;
-      if (wire > maxFeedBytes) throw new TooLarge();
-      yield chunk;
-    }
-  }
   async function kept(source: AsyncIterable<Buffer>): Promise<void> {
-    for await (const chunk of source) {
-      size += chunk.byteLength;
-      if (size > maxFeedBytes) throw new TooLarge();
-      chunks.push(chunk);
-    }
+    for await (const chunk of source) chunks.push(chunk);
   }
   if (decoder === undefined) {
-    await pipeline(response, counted, kept, { signal });
+    await pipeline(response, limited(max), kept, { signal });
   } else {
-    await pipeline(response, counted, decoder, kept, { signal });
+    await pipeline(response, limited(max), decoder, limited(max), kept, {
+      signal,
+    });
   }
   return Buffer.concat(chunks);
 }
@@ -154,15 +168,24 @@ export interface Answer {
 
 const redirects = new Set([301, 302, 303, 307, 308]);
 const permanent = new Set([301, 308]);
+const compressed = "gzip, deflate, br";
 
-// Follows redirects by hand so every hop, the first included, is checked against the private hosts; the credentials a listed address carries go to its own origin alone.
-export async function getFeed(
+interface Reached {
+  response: IncomingMessage;
+  url: string;
+  moved: boolean;
+}
+
+// Follows redirects by hand so every hop, the first included, is checked against the private hosts; the credentials a listed address carries go to its own origin alone. Returns the first response that is not a followed redirect, unread.
+async function reach(
   configured: string,
   headers: Readonly<Record<string, string>>,
   privateHosts: ReadonlySet<string>,
-  outer: AbortSignal,
-): Promise<Answer> {
-  const signal = AbortSignal.any([outer, AbortSignal.timeout(fetchTimeoutMs)]);
+  signal: AbortSignal,
+  agent: string,
+  encodings: string,
+  ownerTyped: boolean,
+): Promise<Reached> {
   const start = new URL(configured);
   const credentials =
     start.username !== "" || start.password !== ""
@@ -173,8 +196,10 @@ export async function getFeed(
   start.hash = "";
   const listed = hostOf(start);
   // The owner's leave covers the host they listed and no other, so a public
-  // feed cannot redirect onto a host named for another feed.
-  const ownerAllows = isPrivate(listed) || privateHosts.has(listed);
+  // feed cannot redirect onto a host named for another feed. A private address
+  // the owner typed is leave too; one a feed's author wrote never is.
+  const ownerAllows =
+    (ownerTyped && isPrivate(listed)) || privateHosts.has(listed);
   let url = start;
   let moved = false;
   for (let hop = 0; ; hop += 1) {
@@ -187,8 +212,8 @@ export async function getFeed(
         url,
         {
           ...headers,
-          "Accept-Encoding": "gzip, deflate, br",
-          "User-Agent": userAgent,
+          "Accept-Encoding": encodings,
+          "User-Agent": agent,
           ...(credentials !== undefined &&
             url.origin === start.origin && { Authorization: credentials }),
         },
@@ -214,16 +239,112 @@ export async function getFeed(
       url = next;
       continue;
     }
-    if (status !== 200) {
-      response.destroy();
-      return { status, headers: response.headers, url: url.href, moved };
-    }
-    return {
-      status,
-      headers: response.headers,
-      bytes: await bodyOf(response, signal),
-      url: url.href,
-      moved,
-    };
+    return { response, url: url.href, moved };
   }
+}
+
+export async function getFeed(
+  configured: string,
+  headers: Readonly<Record<string, string>>,
+  privateHosts: ReadonlySet<string>,
+  outer: AbortSignal,
+  { maxBytes = maxFeedBytes, userAgent: agent = userAgent }: GetOptions = {},
+): Promise<Answer> {
+  const signal = AbortSignal.any([outer, AbortSignal.timeout(fetchTimeoutMs)]);
+  const { response, url, moved } = await reach(
+    configured,
+    headers,
+    privateHosts,
+    signal,
+    agent,
+    compressed,
+    true,
+  );
+  const status = response.statusCode ?? 0;
+  if (status !== 200) {
+    response.destroy();
+    return { status, headers: response.headers, url, moved };
+  }
+  return {
+    status,
+    headers: response.headers,
+    bytes: await bodyOf(response, signal, maxBytes),
+    url,
+    moved,
+  };
+}
+
+export interface StreamOptions {
+  /** Bytes the body may hold, checked against the declared length first. */
+  maxBytes: number;
+  /** Milliseconds allowed, redirects included, until the final response's headers arrive. */
+  firstByteMs: number;
+  userAgent?: string;
+  /** Decompress the body, within `maxBytes` on the wire and again decompressed. Off, the request asks for no compression and the bytes come as sent. */
+  decode?: boolean;
+}
+
+export interface Streamed {
+  status: number;
+  headers: IncomingMessage["headers"];
+  /** The body of a 200 answer; it fails with `TooLarge` past `maxBytes`. */
+  body?: Readable;
+  url: string;
+  moved: boolean;
+}
+
+export async function streamFrom(
+  configured: string,
+  headers: Readonly<Record<string, string>>,
+  privateHosts: ReadonlySet<string>,
+  outer: AbortSignal,
+  {
+    maxBytes,
+    firstByteMs,
+    userAgent: agent = userAgent,
+    decode = false,
+  }: StreamOptions,
+): Promise<Streamed> {
+  const late = new AbortController();
+  const timer = setTimeout(() => {
+    late.abort(new DOMException("no first byte", "TimeoutError"));
+  }, firstByteMs);
+  let reached: Reached;
+  try {
+    reached = await reach(
+      configured,
+      headers,
+      privateHosts,
+      AbortSignal.any([outer, late.signal]),
+      agent,
+      decode ? compressed : "identity",
+      false,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  const { response, url, moved } = reached;
+  const status = response.statusCode ?? 0;
+  if (status !== 200) {
+    response.destroy();
+    return { status, headers: response.headers, url, moved };
+  }
+  refuseDeclared(response, maxBytes);
+  const decoder = decode ? decoderOrDestroy(response) : undefined;
+  const body = new PassThrough();
+  const done =
+    decoder === undefined
+      ? pipeline(response, limited(maxBytes), body, { signal: outer })
+      : pipeline(
+          response,
+          limited(maxBytes),
+          decoder,
+          limited(maxBytes),
+          body,
+          { signal: outer },
+        );
+  done.catch((error: unknown) => {
+    body.destroy(error as Error);
+  });
+  return { status, headers: response.headers, body, url, moved };
 }
