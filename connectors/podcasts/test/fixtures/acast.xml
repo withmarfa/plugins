@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?xml-stylesheet type="text/xsl" href="/global/feed/rss.xslt" ?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:googleplay="http://www.google.com/schemas/play-podcasts/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:media="http://search.yahoo.com/mrss/" xmlns:podaccess="https://access.acast.com/schema/1.0/" xmlns:acast="https://schema.acast.com/1.0/">
+   <script src="https://feeds.acast.com/global/feed/xslt-polyfill.min.js" xmlns="http://www.w3.org/1999/xhtml"></script>
+    <channel>
+		<ttl>60</ttl>
+		<generator>acast.com</generator>
+		<title>Off Menu with Ed Gamble and James Acaster</title>
+		<link>https://www.offmenupodcast.co.uk</link>
+		<atom:link href="https://feeds.acast.com/public/shows/b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4" rel="self" type="application/rss+xml"/>
+		<language>en</language>
+		<copyright>© Plosive Limited</copyright>
+		<itunes:keywords/>
+		<itunes:author>Plosive</itunes:author>
+		<itunes:subtitle><![CDATA[Comedians Ed Gamble and James Acaster invite special guests into their magical restaurant to each choose their favourite starter, main course, side dish, dessert and drink. Ever wanted to eat your dream meal? It&apos;s time to order Off Menu.]]></itunes:subtitle>
+		<itunes:summary><![CDATA[Comedians Ed Gamble and James Acaster invite special guests into their magical restaurant to each choose their favourite starter, main course, side dish, dessert and drink. Ever wanted to eat your dream meal? It's time to order Off Menu.<hr><p style='color:grey; font-size:0.75em;'> Hosted on Acast. See <a style='color:grey;' target='_blank' rel='noopener noreferrer' href='https://acast.com/privacy'>acast.com/privacy</a> for more information.</p>]]></itunes:summary>
+		<description><![CDATA[Comedians Ed Gamble and James Acaster invite special guests into their magical restaurant to each choose their favourite starter, main course, side dish, dessert and drink. Ever wanted to eat your dream meal? It's time to order Off Menu.<hr><p style='color:grey; font-size:0.75em;'> Hosted on Acast. See <a style='color:grey;' target='_blank' rel='noopener noreferrer' href='https://acast.com/privacy'>acast.com/privacy</a> for more information.</p>]]></description>
+		<itunes:explicit>false</itunes:explicit>
+		<acast:showId>b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4</acast:showId>
+		<acast:showUrl>offmenu</acast:showUrl>
+        <acast:network id="d7e03491-f473-56c3-8a90-a95e322dc39a" slug="plosive-off-menu"><![CDATA[Plosive / Off Menu]]></acast:network>
+		<acast:importedFeed>https://rss.acast.com/offmenu</acast:importedFeed>
+		<itunes:type>episodic</itunes:type>
+			<itunes:image href="https://assets.pippa.io/shows/61ba04aa1a8cbee88a3cf0d8/1706014099620-22ed642c41b38c519da69bd0fe5a33e7.jpeg"/>
+			<image>
+				<url>https://assets.pippa.io/shows/61ba04aa1a8cbee88a3cf0d8/1706014099620-22ed642c41b38c519da69bd0fe5a33e7.jpeg</url>
+				<link>https://www.offmenupodcast.co.uk</link>
+				<title>Off Menu with Ed Gamble and James Acaster</title>
+			</image>
+			<itunes:new-feed-url>https://feeds.acast.com/public/shows/b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4</itunes:new-feed-url>
+		<item>
+			<title>Miranda Hart (Christmas Special)</title>
+			<itunes:title>Miranda Hart (Christmas Special)</itunes:title>
+			<pubDate>Wed, 16 Dec 2026 04:00:00 GMT</pubDate>
+			<itunes:duration>1:21:32</itunes:duration>
+			<enclosure url="https://sphinx.acast.com/p/acast/s/offmenu/e/6b1685028bb2c8f3b02a2ec1/media.mp3" length="78273724" type="audio/mpeg"/>
+			<guid isPermaLink="false">6b1685028bb2c8f3b02a2ec1</guid>
+			<itunes:explicit>true</itunes:explicit>
+			<link>https://shows.acast.com/offmenu/episodes/miranda-hart-christmas-special</link>
+			<acast:episodeId>6b1685028bb2c8f3b02a2ec1</acast:episodeId>
+			<acast:showId>b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4</acast:showId>
+			<acast:episodeUrl>miranda-hart-christmas-special</acast:episodeUrl>
+			<itunes:episodeType>full</itunes:episodeType>
+			<itunes:episode>369</itunes:episode>
+			<itunes:image href="https://assets.pippa.io/shows/61ba04aa1a8cbee88a3cf0d8/1796987307672-85e7c3b7-0518-48c1-a011-e3a003a0233e.jpeg"/>
+			<description><![CDATA[<p>We’re getting into the festive spirit with our final guest of the year. Another National Treasure. British comedy royalty once again. And someone James murdered on ‘Celebrity Traitors’. It’s Miranda Hart! Such fun.</p><br><p>We’ll be back with our Best of 2026 episodes between Christmas and New Year’s. In the meantime, Merry Christmas ya filthy animals.</p><br><p>Miranda Hart’s book ‘The Christmas Tree That Loved to Dance’ is out now, published by Penguin Books. Buy it <a href="https://www.waterstones.com/book/the-christmas-tree-that-loved-to-dance/miranda-hart/lucy-claire-dunbar/9780241796290" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Miranda Hart hosts ‘Celebrity Parlour Games’ which is on BBC One and BBC iPlayer, Christmas Eve at 9.30pm. Watch it <a href="https://www.bbc.co.uk/programmes/m0035znd" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Follow Miranda on Instagram <a href="https://www.instagram.com/realmirandahart/" rel="noopener noreferrer" targ]]></description>
+			<itunes:summary><![CDATA[<p>We’re getting into the festive spirit with our final guest of the year. Another National Treasure. British comedy royalty once again. And someone James murdered on ‘Celebrity Traitors’. It’s Miranda Hart! Such fun.</p><br><p>We’ll be back with our Best of 2026 episodes between Christmas and New Year’s. In the meantime, Merry Christmas ya filthy animals.</p><br><p>Miranda Hart’s book ‘The Christmas Tree That Loved to Dance’ is out now, published by Penguin Books. Buy it <a href="https://www.waterstones.com/book/the-christmas-tree-that-loved-to-dance/miranda-hart/lucy-claire-dunbar/9780241796290" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Miranda Hart hosts ‘Celebrity Parlour Games’ which is on BBC One and BBC iPlayer, Christmas Eve at 9.30pm. Watch it <a href="https://www.bbc.co.uk/programmes/m0035znd" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Follow Miranda on Instagram <a href="https://www.instagram.com/realmirandahart/" rel="noopener noreferrer" targ]]></itunes:summary>
+		</item>
+		<item>
+			<title>Bill Bailey (Christmas Special)</title>
+			<itunes:title>Bill Bailey (Christmas Special)</itunes:title>
+			<pubDate>Wed, 09 Dec 2026 04:00:00 GMT</pubDate>
+			<itunes:duration>1:11:24</itunes:duration>
+			<enclosure url="https://sphinx.acast.com/p/acast/s/offmenu/e/6b0436102e1921ea66cdb3ef/media.mp3" length="85688416" type="audio/mpeg"/>
+			<guid isPermaLink="false">6b0436102e1921ea66cdb3ef</guid>
+			<itunes:explicit>true</itunes:explicit>
+			<link>https://shows.acast.com/offmenu/episodes/bill-bailey-christmas-special</link>
+			<acast:episodeId>6b0436102e1921ea66cdb3ef</acast:episodeId>
+			<acast:showId>b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4</acast:showId>
+			<acast:episodeUrl>bill-bailey-christmas-special</acast:episodeUrl>
+			<itunes:episodeType>full</itunes:episodeType>
+			<itunes:episode>368</itunes:episode>
+			<itunes:image href="https://assets.pippa.io/shows/61ba04aa1a8cbee88a3cf0d8/1795437445240-c5b61bf3-4ef9-4226-9fa1-c9883a5ae015.jpeg"/>
+			<description><![CDATA[<p>Merry Christmas! We’re back for two festive specials of the Off Menu podcast, and this week we welcome British comedy royalty Bill Bailey to the Dream Restaurant. That’s right, we’re back in National Treasure territory. </p><br><p>See Bill Bailey live in London’s West End. ‘Bill Bailey: Vaudevillean’ is at the Theatre Royal Haymarket, Wed 16 Dec 2026 - Sat 6 Feb 2027. Get tickets at <a href="https://www.billbailey.co.uk/" rel="noopener noreferrer" target="_blank">billbailey.co.uk</a> </p><br><p>Follow Bill on Instagram <a href="https://www.instagram.com/billbaileyofficial" rel="noopener noreferrer" target="_blank">@billbaileyofficial</a> </p><br><p>Watch the video version of this episode on the <a href="https://www.youtube.com/@offmenupodcast" rel="noopener noreferrer" target="_blank">Off Menu YouTube</a>.</p><br><p>Off Menu is now on YouTube: <a href="https://www.youtube.com/@offmenupodcast" rel="noopener noreferrer" target="_blank">@offmenupodcast</a></p><p>Follow Off Menu on <a h]]></description>
+			<itunes:summary><![CDATA[<p>Merry Christmas! We’re back for two festive specials of the Off Menu podcast, and this week we welcome British comedy royalty Bill Bailey to the Dream Restaurant. That’s right, we’re back in National Treasure territory. </p><br><p>See Bill Bailey live in London’s West End. ‘Bill Bailey: Vaudevillean’ is at the Theatre Royal Haymarket, Wed 16 Dec 2026 - Sat 6 Feb 2027. Get tickets at <a href="https://www.billbailey.co.uk/" rel="noopener noreferrer" target="_blank">billbailey.co.uk</a> </p><br><p>Follow Bill on Instagram <a href="https://www.instagram.com/billbaileyofficial" rel="noopener noreferrer" target="_blank">@billbaileyofficial</a> </p><br><p>Watch the video version of this episode on the <a href="https://www.youtube.com/@offmenupodcast" rel="noopener noreferrer" target="_blank">Off Menu YouTube</a>.</p><br><p>Off Menu is now on YouTube: <a href="https://www.youtube.com/@offmenupodcast" rel="noopener noreferrer" target="_blank">@offmenupodcast</a></p><p>Follow Off Menu on <a h]]></itunes:summary>
+		</item>
+		<item>
+			<title>Jon Richardson</title>
+			<itunes:title>Jon Richardson</itunes:title>
+			<pubDate>Wed, 25 Nov 2026 04:00:00 GMT</pubDate>
+			<itunes:duration>1:28:05</itunes:duration>
+			<enclosure url="https://sphinx.acast.com/p/acast/s/offmenu/e/6b042743237e74f476f3b4df/media.mp3" length="105714016" type="audio/mpeg"/>
+			<guid isPermaLink="false">6b042743237e74f476f3b4df</guid>
+			<itunes:explicit>true</itunes:explicit>
+			<link>https://shows.acast.com/offmenu/episodes/jon-richardson</link>
+			<acast:episodeId>6b042743237e74f476f3b4df</acast:episodeId>
+			<acast:showId>b19ac1f5-6adf-4c8b-aa1a-2af2160f99e4</acast:showId>
+			<acast:episodeUrl>jon-richardson</acast:episodeUrl>
+			<itunes:episodeType>full</itunes:episodeType>
+			<itunes:episode>367</itunes:episode>
+			<itunes:image href="https://assets.pippa.io/shows/61ba04aa1a8cbee88a3cf0d8/1795432389805-27fe918e-2684-46ec-9b93-f244fcb09d2b.jpeg"/>
+			<description><![CDATA[<p>It’s the final episode of series 16, and we’ve been waiting a long time to host this guest in the Dream Restaurant: award-winning stand-up and ‘Cats Does Countdown’ regular Jon Richardson. And Jon has some beef to bring up about his ‘smelly’ home pub…</p><br><p>Jon Richardson’s new book ‘The Teenage Diaries of a Stand-Up Comedian’ is out now, published by Little, Brown. Buy it <a href="https://www.waterstones.com/book/the-teenage-diaries-of-a-stand-up-comedian/jon-richardson/9781408724231" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Listen to Jon’s podcast ‘Down The Dog’ <a href="https://open.spotify.com/show/4a2R1Get1oNkh0yFMyr3ei" rel="noopener noreferrer" target="_blank">wherever you get your podcasts</a>.</p><p>Follow Jon on Instagram <a href="https://www.instagram.com/jonrichardsoncomedian/" rel="noopener noreferrer" target="_blank">@jonrichardsoncomedian</a></p><br><p>Watch the video version of this episode on the <a href="https://www.youtube.com/@offmenupodcast"]]></description>
+			<itunes:summary><![CDATA[<p>It’s the final episode of series 16, and we’ve been waiting a long time to host this guest in the Dream Restaurant: award-winning stand-up and ‘Cats Does Countdown’ regular Jon Richardson. And Jon has some beef to bring up about his ‘smelly’ home pub…</p><br><p>Jon Richardson’s new book ‘The Teenage Diaries of a Stand-Up Comedian’ is out now, published by Little, Brown. Buy it <a href="https://www.waterstones.com/book/the-teenage-diaries-of-a-stand-up-comedian/jon-richardson/9781408724231" rel="noopener noreferrer" target="_blank">here</a>.</p><p>Listen to Jon’s podcast ‘Down The Dog’ <a href="https://open.spotify.com/show/4a2R1Get1oNkh0yFMyr3ei" rel="noopener noreferrer" target="_blank">wherever you get your podcasts</a>.</p><p>Follow Jon on Instagram <a href="https://www.instagram.com/jonrichardsoncomedian/" rel="noopener noreferrer" target="_blank">@jonrichardsoncomedian</a></p><br><p>Watch the video version of this episode on the <a href="https://www.youtube.com/@offmenupodcast"]]></itunes:summary>
+		</item>
+</channel>
+</rss>

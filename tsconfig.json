@@ -23,6 +23,9 @@
       "path": "connectors/rss"
     },
     {
+      "path": "connectors/podcasts"
+    },
+    {
       "path": "connectors/github"
     },
     {

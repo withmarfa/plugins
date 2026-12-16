@@ -30,6 +30,7 @@ import { proveGitHubReleases } from "./github-releases.js";
 import { proveGitHubPullRequests } from "./github-pulls.js";
 import { proveInbound } from "./inbound.js";
 import { proveParentOf } from "./parent-of.js";
+import { provePodcasts } from "./podcasts.js";
 import { proveKeys } from "./keys.js";
 import { proveOwnerItems } from "./owner-items.js";
 import { proveRaindrop } from "./raindrop.js";
@@ -97,6 +98,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "apple-notes": (c) => proveAppleNotes(c.marfa, c.url),
   "apple-reminders": (c) => proveAppleReminders(c.marfa, c.url),
   tags: (c) => proveTags(c.url, c.marfa),
+  podcasts: (c) => provePodcasts(c.marfa, c.url, c.manager),
 };
 
 function chosen(): Group[] {

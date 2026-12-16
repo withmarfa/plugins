@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<?xml-stylesheet href="https://rss.buzzsprout.com/styles.xsl" type="text/xsl"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:psc="http://podlove.org/simple-chapters" xmlns:atom="http://www.w3.org/2005/Atom">
+<script xmlns="http://www.w3.org/1999/xhtml" src="https://www.buzzsprout.com/vendor/xslt-polyfill/xslt-polyfill-1.0.33.min.js" charset="utf-8"></script>
+<channel>
+  <atom:link href="https://rss.buzzsprout.com/1004689.rss" rel="self" type="application/rss+xml" />
+  <atom:link href="https://pubsubhubbub.appspot.com/" rel="hub" xmlns="http://www.w3.org/2005/Atom" />
+  <title>Tech Won&#39;t Save Us</title>
+  <lastBuildDate>Mon, 14 Dec 2026 22:14:40 -0500</lastBuildDate>
+  <link>https://techwontsave.us/</link>
+  <language>en-us</language>
+  <copyright>© 2026 Tech Won&#39;t Save Us</copyright>
+  <podcast:locked>yes</podcast:locked>
+  <podcast:guid>978a8a9e-0d84-5102-a875-099ea8890207</podcast:guid>
+  <itunes:author>Paris Marx</itunes:author>
+  <itunes:type>episodic</itunes:type>
+  <itunes:explicit>false</itunes:explicit>
+  <description><![CDATA[Silicon Valley wants to shape our future, but why should we let it? Every Thursday, Paris Marx is joined by a new guest to critically examine the tech industry, its big promises, and the people behind them. Tech Won’t Save Us challenges the notion that tech alone can drive our world forward by showing that separating tech from politics has consequences for us all, especially the most vulnerable. It’s not your usual tech podcast.]]></description>
+  <generator>Buzzsprout (https://www.buzzsprout.com)</generator>
+  <itunes:keywords>technology, silicon valley, politics, socialism, criticism, news, books, paris marx, tech criticism, future</itunes:keywords>
+  <image>
+     <url>https://storage.buzzsprout.com/752tiahhiqgduuy62wntmzja7cfk?.jpg</url>
+     <title>Tech Won&#39;t Save Us</title>
+     <link>https://techwontsave.us/</link>
+  </image>
+  <itunes:image href="https://storage.buzzsprout.com/752tiahhiqgduuy62wntmzja7cfk?.jpg" />
+  <itunes:category text="Technology" />
+  <itunes:category text="News">
+    <itunes:category text="Tech News" />
+  </itunes:category>
+  <itunes:category text="Arts">
+    <itunes:category text="Books" />
+  </itunes:category>
+  <item>
+    <itunes:title>Why the Internet Feels Like It’s Falling Apart w/ Tim Maughan</itunes:title>
+    <title>Why the Internet Feels Like It’s Falling Apart w/ Tim Maughan</title>
+    <itunes:summary><![CDATA[Microsoft is going down, governments are getting hacked, flights across the United States are being grounded. What’s going on? Tim Maughan joins Paris Marx to discuss how these crashes are not the work of some rogue AI, but the result of decades of centralizing digital services and a more recent loss of institutional knowledge through mass layoffs that creates weak infrastructure at a time when hostile tools are easier to access than ever. Tim Maughan is the author of Infinite Detail. The pod...]]></itunes:summary>
+    <description><![CDATA[<p>Microsoft is going down, governments are getting hacked, flights across the United States are being grounded. What’s going on? Tim Maughan joins Paris Marx to discuss how these crashes are not the work of some rogue AI, but the result of decades of centralizing digital services and a more recent loss of institutional knowledge through mass layoffs that creates weak infrastructure at a time when hostile tools are easier to access than ever.</p><p>Tim Maughan is the author of <a href='https://bookshop.org/a/18331/9780374175412'><em>Infinite Detail</em></a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Also mentioned in this episode:</p><ul><li>Submit your mailbag question at mailbag [at] techwontsave [dot] us</li><li>Order your copy of Paris&apos; book at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</li><li>Find more of <a href='ht]]></description>
+    <content:encoded><![CDATA[<p>Microsoft is going down, governments are getting hacked, flights across the United States are being grounded. What’s going on? Tim Maughan joins Paris Marx to discuss how these crashes are not the work of some rogue AI, but the result of decades of centralizing digital services and a more recent loss of institutional knowledge through mass layoffs that creates weak infrastructure at a time when hostile tools are easier to access than ever.</p><p>Tim Maughan is the author of <a href='https://bookshop.org/a/18331/9780374175412'><em>Infinite Detail</em></a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Also mentioned in this episode:</p><ul><li>Submit your mailbag question at mailbag [at] techwontsave [dot] us</li><li>Order your copy of Paris&apos; book at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</li><li>Find more of <a href='ht]]></content:encoded>
+    <enclosure url="https://pscrb.fm/rss/p/www.buzzsprout.com/1004689/episodes/20244999-why-the-internet-feels-like-it-s-falling-apart-w-tim-maughan.mp3" length="52550339" type="audio/mpeg" />
+    <itunes:author>Paris Marx; Tim Maughan</itunes:author>
+    <guid isPermaLink="false">Buzzsprout-20244999</guid>
+    <pubDate>Thu, 10 Dec 2026 03:00:00 -0500</pubDate>
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20244999/transcript" type="text/html" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20244999/transcript.json" type="application/json" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20244999/transcript.srt" type="application/x-subrip" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20244999/transcript.vtt" type="text/vtt" />
+    <itunes:duration>4239</itunes:duration>
+    <itunes:keywords>microsoft, hacking, cloud, openai, ai agents, rogue ai, chatbot, system outages, vibe coding, artificial intelligence</itunes:keywords>
+    <itunes:episode>358</itunes:episode>
+    <itunes:episodeType>full</itunes:episodeType>
+    <itunes:explicit>false</itunes:explicit>
+  </item>
+  <item>
+    <itunes:title>Elon Musk’s Autopilot Put Profit Before Safety w/ Ed Niedermeyer</itunes:title>
+    <title>Elon Musk’s Autopilot Put Profit Before Safety w/ Ed Niedermeyer</title>
+    <itunes:summary><![CDATA[Elon Musk has been promising self-driving cars for over a decade, rushing rollouts to boost Tesla’s share price with fatal results. Ed Niedermeyer joins Paris Marx to discuss how Musk’s empty promises continue to shape the self-driving market, while the search for AI use cases keeps the industry afloat. Ed Niedermeyer is the author of Elon Take the Wheel and Ludicrous. He co-hosts the Autonocast. The podcast is made in partnership with The Nation. Production is by Kyla Hewson. Support the sho...]]></itunes:summary>
+    <description><![CDATA[<p>Elon Musk has been promising self-driving cars for over a decade, rushing rollouts to boost Tesla’s share price with fatal results. Ed Niedermeyer joins Paris Marx to discuss how Musk’s empty promises continue to shape the self-driving market, while the search for AI use cases keeps the industry afloat.</p><p>Ed Niedermeyer is the author of <a href='https://bookshop.org/a/18331/9798902680116'><em>Elon Take the Wheel</em></a> and <a href='https://bookshop.org/a/18331/9781948836128'><em>Ludicrous</em></a>. He co-hosts the <a href='https://www.autonocast.com/'>Autonocast</a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Also mentioned in this episode:</p><ul><li>Order your copy of Paris&apos; book at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</li><li>Join Paris at an <a href='https://parismarx.com/speaking/'>upcoming event</a>.</l]]></description>
+    <content:encoded><![CDATA[<p>Elon Musk has been promising self-driving cars for over a decade, rushing rollouts to boost Tesla’s share price with fatal results. Ed Niedermeyer joins Paris Marx to discuss how Musk’s empty promises continue to shape the self-driving market, while the search for AI use cases keeps the industry afloat.</p><p>Ed Niedermeyer is the author of <a href='https://bookshop.org/a/18331/9798902680116'><em>Elon Take the Wheel</em></a> and <a href='https://bookshop.org/a/18331/9781948836128'><em>Ludicrous</em></a>. He co-hosts the <a href='https://www.autonocast.com/'>Autonocast</a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Also mentioned in this episode:</p><ul><li>Order your copy of Paris&apos; book at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</li><li>Join Paris at an <a href='https://parismarx.com/speaking/'>upcoming event</a>.</l]]></content:encoded>
+    <enclosure url="https://pscrb.fm/rss/p/www.buzzsprout.com/1004689/episodes/20205234-elon-musk-s-autopilot-put-profit-before-safety-w-ed-niedermeyer.mp3" length="53414458" type="audio/mpeg" />
+    <itunes:author>Paris Marx, Ed Niedermeyer</itunes:author>
+    <guid isPermaLink="false">Buzzsprout-20205234</guid>
+    <pubDate>Thu, 03 Dec 2026 03:00:00 -0500</pubDate>
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205234/transcript" type="text/html" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205234/transcript.json" type="application/json" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205234/transcript.srt" type="application/x-subrip" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205234/transcript.vtt" type="text/vtt" />
+    <itunes:duration>4329</itunes:duration>
+    <itunes:keywords>elon musk, tesla, waymo, google, self driving, maga, autopilot, robotaxi, cybercab</itunes:keywords>
+    <itunes:episode>357</itunes:episode>
+    <itunes:episodeType>full</itunes:episodeType>
+    <itunes:explicit>false</itunes:explicit>
+  </item>
+  <item>
+    <itunes:title>Special Preview: The AI Boom and Backlash to Hyperscale Data Centers</itunes:title>
+    <title>Special Preview: The AI Boom and Backlash to Hyperscale Data Centers</title>
+    <itunes:summary><![CDATA[Get an exclusive preview of the introduction of Paris’ new book Hyperscale: The Ambition and Excess of Big Tech’s Data Empires. Data centers are motivating communities around the world to get politically engaged, and that was seen very clearly in the recent US midterms. Grab a copy for yourself or as a gift for someone over the holidays. Purchase links and more info at hyperscalebook.com. The podcast is made in partnership with The Nation. Production is by Kyla Hewson. Support the show on Pat...]]></itunes:summary>
+    <description><![CDATA[<p>Get an exclusive preview of the introduction of Paris’ new book <em>Hyperscale: The Ambition and Excess of Big Tech’s Data Empires</em>. Data centers are motivating communities around the world to get politically engaged, and that was seen very clearly in the recent US midterms. Grab a copy for yourself or as a gift for someone over the holidays. Purchase links and more info at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Audio excerpted courtesy of Penguin Random House Audio from HYPERSCALE by Paris Marx, read by Paris Marx. © 2026 1871 Media Inc., ℗ 2026 Penguin Random House, LLC. All rights reserved.</p><p><a rel="payment" href="https://patreon.com/techwontsaveus">Support the show</a></p>]]></description>
+    <content:encoded><![CDATA[<p>Get an exclusive preview of the introduction of Paris’ new book <em>Hyperscale: The Ambition and Excess of Big Tech’s Data Empires</em>. Data centers are motivating communities around the world to get politically engaged, and that was seen very clearly in the recent US midterms. Grab a copy for yourself or as a gift for someone over the holidays. Purchase links and more info at <a href='http://hyperscalebook.com/'>hyperscalebook.com</a>.</p><p>The podcast is made in partnership with <em>The Nation</em>. Production is by Kyla Hewson. Support the show on <a href='https://www.patreon.com/techwontsaveus'>Patreon</a>.</p><p>Audio excerpted courtesy of Penguin Random House Audio from HYPERSCALE by Paris Marx, read by Paris Marx. © 2026 1871 Media Inc., ℗ 2026 Penguin Random House, LLC. All rights reserved.</p><p><a rel="payment" href="https://patreon.com/techwontsaveus">Support the show</a></p>]]></content:encoded>
+    <enclosure url="https://pscrb.fm/rss/p/www.buzzsprout.com/1004689/episodes/20205614-special-preview-the-ai-boom-and-backlash-to-hyperscale-data-centers.mp3" length="14425660" type="audio/mpeg" />
+    <itunes:author>Paris Marx</itunes:author>
+    <guid isPermaLink="false">Buzzsprout-20205614</guid>
+    <pubDate>Tue, 01 Dec 2026 03:00:00 -0500</pubDate>
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205614/transcript" type="text/html" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205614/transcript.json" type="application/json" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205614/transcript.srt" type="application/x-subrip" />
+    <podcast:transcript url="https://www.buzzsprout.com/1004689/20205614/transcript.vtt" type="text/vtt" />
+    <itunes:duration>1198</itunes:duration>
+    <itunes:keywords>hyperscale, data center, ai, agi, artificial intelligence, book, reading</itunes:keywords>
+    <itunes:episodeType>bonus</itunes:episodeType>
+    <itunes:explicit>false</itunes:explicit>
+  </item>
+</channel>
+</rss>

@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { streamFrom, TooLarge } from "../src/index.js";
+import { fetchFeed, streamFrom, TooLarge } from "../src/index.js";
 
 async function drain(body: AsyncIterable<Buffer> | undefined): Promise<Buffer> {
   if (body === undefined) throw new Error("no body");
@@ -113,6 +113,33 @@ describe("streaming a download", () => {
     };
     const later = await streamFrom(`${base}/old`, {}, listed, signal(), limits);
     expect(later.moved).toBe(false);
+  });
+
+  it("gives a feed's first permanent redirect as its own address, not where the redirects end", async () => {
+    answer = ({ url }, res) => {
+      if (url === "/old") res.writeHead(301, { Location: "/new#top" }).end();
+      else if (url === "/new") res.writeHead(302, { Location: "/last" }).end();
+      else res.writeHead(200).end("<rss/>");
+    };
+    const got = await fetchFeed(
+      { url: `${base}/old` },
+      undefined,
+      listed,
+      signal(),
+    );
+    expect(got).toMatchObject({ url: `${base}/last`, movedTo: `${base}/new` });
+    answer = ({ url }, res) => {
+      if (url === "/old") res.writeHead(302, { Location: "/new" }).end();
+      else if (url === "/new") res.writeHead(301, { Location: "/last" }).end();
+      else res.writeHead(200).end("<rss/>");
+    };
+    const later = await fetchFeed(
+      { url: `${base}/old` },
+      undefined,
+      listed,
+      signal(),
+    );
+    expect(later).not.toHaveProperty("movedTo");
   });
 
   it("stops after five redirects", async () => {

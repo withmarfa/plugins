@@ -1,0 +1,37 @@
+{
+  "id": "podcast.show",
+  "label": "Podcast Show",
+  "description": "A podcast someone follows, as the Podcasts connector reads it from the show's RSS feed: its title, artwork, author and notes, with its episodes in the collection.",
+  "parent": "core.media.series",
+  "fields": {
+    "feed_hash": {
+      "type": "string",
+      "required": true,
+      "description": "A hash of the feed's entry in the connector's settings, the same on the show and each of its episodes, which names the feed where its address may not go."
+    },
+    "feed_origin": {
+      "type": "url",
+      "required": true,
+      "description": "The origin of the feed's address: its scheme, host and port, without the path or query where a private feed carries its token."
+    },
+    "show_guid": {
+      "type": "string",
+      "description": "The show's podcast:guid, the global id its feed declares, which stays the same when the show moves host."
+    },
+    "categories": {
+      "type": "array",
+      "items_type": "string",
+      "description": "The show's Apple Podcasts categories: each category, and a subcategory as Parent > Child."
+    },
+    "explicit": {
+      "type": "boolean",
+      "description": "Whether the feed marks the show explicit."
+    },
+    "show_type": {
+      "type": "enum",
+      "enum_values": ["episodic", "serial"],
+      "description": "Whether the show's episodes stand alone (episodic) or are heard in order (serial), as its feed says."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "body" }
+}

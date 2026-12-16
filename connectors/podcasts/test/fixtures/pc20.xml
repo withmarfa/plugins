@@ -1,0 +1,174 @@
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md" version="2.0">
+  <channel>
+    <title>Podcasting 2.0</title>
+    <description>The Podcast Index presents Podcasting 2.0 - Upgrading Podcasting</description>
+    <link>http://podcastindex.org</link>
+    <docs>http://blogs.law.harvard.edu/tech/rss</docs>
+    <language>en</language>
+    <generator>Sovereign Feeds</generator>
+    <pubDate>Fri, 11 Dec 2026 20:44:21 +0000</pubDate>
+    <lastBuildDate>Fri, 11 Dec 2026 20:44:21 +0000</lastBuildDate>
+    <podcast:locked>yes</podcast:locked>
+    <image>
+      <url>https://noagendaassets.com/enc/1684513486.722_pcifeedimage.png</url>
+      <link>http://podcastindex.org</link>
+      <title>Podcasting 2.0</title>
+      <description>The Podcast Index presents Podcasting 2.0 - Upgrading Podcasting</description>
+      <width>144</width>
+      <height>144</height>
+    </image>
+    <itunes:summary>The Podcast Index presents Podcasting 2.0 - Upgrading Podcasting</itunes:summary>
+    <itunes:author>Podcast Index LLC</itunes:author>
+    <itunes:image href="https://noagendaassets.com/enc/1684513486.722_pcifeedimage.png"/>
+    <itunes:explicit>no</itunes:explicit>
+    <itunes:keywords>podcasting,media,software</itunes:keywords>
+    <itunes:category text="News &amp; Politics"/>
+    <itunes:category text="Technology"/>
+    <podcast:guid>917393e3-1b1e-5cef-ace4-edaa54e1f810</podcast:guid>
+    <podcast:medium>podcast</podcast:medium>
+    <podcast:complete>no</podcast:complete>
+    <podcast:block>no</podcast:block>
+    <podcast:block id="apple">yes</podcast:block>
+    <podcast:block id="spotify">yes</podcast:block>
+    <podcast:block id="amazon">yes</podcast:block>
+    <category><![CDATA[News & Politics]]></category>
+    <category>Technology</category>
+    <item>
+      <title><![CDATA[Episode 280: "Cridle Tickle"]]></title>
+      <description><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 December 11th 2026 Episode 280 - "Cridle Tickle"</strong></span></p>
+<div>
+<div>
+<div>
+<div>&nbsp;</div>
+<div>Adam and Dave disucss person tags, unique identifiers, or 'presence' and Poddybot comes alive!</div>
+<div>&nbsp;</div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>--------------------------------------------------------------------------------</p>
+<p>00 - 📡 OPEN RSS: DYING, OR GOING BACK TO ITS PIRATE ROOTS?</p>
+<p><strong>Adam's prep note:&nbsp;</strong>"Totally a topic for PC 2.0"</p>
+<p><a href="https://mcdpod.substack.com/p/the-supermarket-doesnt-take-views" target="_blank" rel="noopener">The Supermarket Doesn't Take Views (mcdpod Substack)</a></p>
+<p>Thesis: "podcasting runs on ad dollars." His prediction for 2028: "Open RSS will start to die." PNWR read it on air this week and Sam Sethi said that is "roughly what I've been saying."</p>
+<p>&nbsp;</p>
+<p><strong>PNWR this week: "closed RSS"</strong></p>
+<p>Sam Se]]></description>
+      <link>https://www.podpage.com/podcasting-20/cridle-tickle/</link>
+      <guid isPermaLink="false">PC20-280</guid>
+      <pubDate>Fri, 11 Dec 2026 20:34:37 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/917393e3-1b1e-5cef-ace4-edaa54e1f810/item/PC20-280/chapters/https://files.curry.com/PC20-280-Chapters.json" type="application/json"/>
+      <podcast:transcript url="https://files.curry.com/PC20-280-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:subtitle><![CDATA[Episode 280: "Cridle Tickle"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 December 11th 2026 Episode 280 - "Cridle Tickle"</strong></span></p>
+<div>
+<div>
+<div>
+<div>&nbsp;</div>
+<div>Adam and Dave disucss person tags, unique identifiers, or 'presence' and Poddybot comes alive!</div>
+<div>&nbsp;</div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>--------------------------------------------------------------------------------</p>
+<p>00 - 📡 OPEN RSS: DYING, OR GOING BACK TO ITS PIRATE ROOTS?</p>
+<p><strong>Adam's prep note:&nbsp;</strong>"Totally a topic for PC 2.0"</p>
+<p><a href="https://mcdpod.substack.com/p/the-supermarket-doesnt-take-views" target="_blank" rel="noopener">The Supermarket Doesn't Take Views (mcdpod Substack)</a></p>
+<p>Thesis: "podcasting runs on ad dollars." His prediction for 2028: "Open RSS will start to die." PNWR read it on air this week and Sam Sethi said that is "roughly what I've been saying."</p>
+<p>&nbsp;</p>
+<p><strong>PNWR this week: "closed RSS"</strong></p>
+<p>Sam Se]]></itunes:summary>
+      <itunes:author>Podcast Index LLC</itunes:author>
+      <author>Podcast Index LLC</author>
+      <itunes:image href="https://noagendaassets.com/enc/1684513486.722_pcifeedimage.png"/>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>podcasting,curry,podfather,technology,developers</itunes:keywords>
+      <enclosure url="https://op3.dev/e/files.curry.com/PC20-280-2026-12-11-Final.mp3" type="audio/mpeg" length="65950404"/>
+      <podcast:socialInteract protocol="activitypub" uri="https://podcastindex.social/@PodcastsLive/117769071117573005" accountId="@adam" accountUrl="https://podcastindex.social/users/adam"/>
+      <itunes:duration>5494</itunes:duration>
+    </item>
+    <item>
+      <title><![CDATA[Episode 279: "Going Modal!"]]></title>
+      <description><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 December 4th 2026 Episode 279 - "Going Modal!"</strong></span></p>
+<div>
+<div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>-------------------------------------------------------------------------------------------------------------------------------------</p>
+<p>00 - 🤖 SIGNPOSTS FOR THE BOTS</p>
+<p><em>For Podcasting 2.0, Friday December 4, 2026, and the weekly board meeting. Drafted by Houston for Adam.</em></p>
+<p>&nbsp;</p>
+<p><strong>The problem</strong></p>
+<p>Vibe-coded apps and AI bots are scraping podcast hosting companies and indexes everywhere. Most of these scrapers are not clever crawlers. They are scripts that an AI wrote for somebody in five minutes. They hammer the hosts, get partial and messy data, and come back tomorrow and do it again.</p>
+<p>&nbsp;</p>
+<p><a href="https://podcastindexrobot.com/" target="_blank" rel="noopener">The irony: the clean, complete, free version of that data already exists. Podcas]]></description>
+      <link>https://www.podpage.com/podcasting-20/going-modal/</link>
+      <guid isPermaLink="false">PC20-279</guid>
+      <pubDate>Fri, 04 Dec 2026 20:45:40 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/917393e3-1b1e-5cef-ace4-edaa54e1f810/item/PC20-279/chapters/https://files.curry.com/PC20-279-Chapters.json" type="application/json"/>
+      <podcast:transcript url="https://files.curry.com/PC20-279-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:subtitle><![CDATA[Episode 279: "Going Modal!"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 December 4th 2026 Episode 279 - "Going Modal!"</strong></span></p>
+<div>
+<div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>-------------------------------------------------------------------------------------------------------------------------------------</p>
+<p>00 - 🤖 SIGNPOSTS FOR THE BOTS</p>
+<p><em>For Podcasting 2.0, Friday December 4, 2026, and the weekly board meeting. Drafted by Houston for Adam.</em></p>
+<p>&nbsp;</p>
+<p><strong>The problem</strong></p>
+<p>Vibe-coded apps and AI bots are scraping podcast hosting companies and indexes everywhere. Most of these scrapers are not clever crawlers. They are scripts that an AI wrote for somebody in five minutes. They hammer the hosts, get partial and messy data, and come back tomorrow and do it again.</p>
+<p>&nbsp;</p>
+<p><a href="https://podcastindexrobot.com/" target="_blank" rel="noopener">The irony: the clean, complete, free version of that data already exists. Podcas]]></itunes:summary>
+      <itunes:author>Podcast Index LLC</itunes:author>
+      <author>Podcast Index LLC</author>
+      <itunes:image href="https://noagendaassets.com/enc/1684513486.722_pcifeedimage.png"/>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>podcasting,curry,podfather,technology,developers</itunes:keywords>
+      <enclosure url="https://op3.dev/e/files.curry.com/PC20-279-2026-12-04-Final.mp3" type="audio/mpeg" length="68636206"/>
+      <podcast:socialInteract protocol="activitypub" uri="https://podcastindex.social/@PodcastsLive/117729479918705497" accountId="@adam" accountUrl="https://podcastindex.social/users/adam"/>
+      <itunes:duration>5718</itunes:duration>
+    </item>
+    <item>
+      <title><![CDATA[Episode 278: "1 Billion Tokens!"]]></title>
+      <description><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 November 13th 2026 Episode 278 - "1 Billion Tokens!"</strong></span></p>
+<div>
+<div>Adam and Dave show value for value boosts paid in USDC with no server in the middle, talk about how Brave's x402 search payments and Overcast's ad skipping signal the end of the free, ad-paid internet, and ask whether the Podcast Index should start charging the robots.</div>
+<div>
+<div>&nbsp;</div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>-------------------------------------------------------------------------------------------------------------------------------------</p>
+<p>00 - 💥 MICROSOFT GOES DOWN &mdash; AND THE LIFEBOAT</p>
+<p><strong>Adam's prayer:</strong>&nbsp;"Today I call on the Holy Spirit to guide the dudes named Ben and the dudettes named Bernadette who are feverishly working to solve the Outlook and Office 365 outages. Also for those who are fielding unhappy calls in companies and enterprises worldwide. Give them strength ]]></description>
+      <link>https://www.podpage.com/podcasting-20/1billion-tokens/</link>
+      <guid isPermaLink="false">PC20-278</guid>
+      <pubDate>Fri, 13 Nov 2026 20:23:41 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/917393e3-1b1e-5cef-ace4-edaa54e1f810/item/PC20-278/chapters/https://mp3s.nashownotes.com/PC20-278-Chapters.json" type="application/json"/>
+      <podcast:transcript url="https://mp3s.nashownotes.com/PC20-278-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:subtitle><![CDATA[Episode 278: "1 Billion Tokens!"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<p><span style="font-size: 18pt;"><strong>Podcasting 2.0 November 13th 2026 Episode 278 - "1 Billion Tokens!"</strong></span></p>
+<div>
+<div>Adam and Dave show value for value boosts paid in USDC with no server in the middle, talk about how Brave's x402 search payments and Overcast's ad skipping signal the end of the free, ad-paid internet, and ask whether the Podcast Index should start charging the robots.</div>
+<div>
+<div>&nbsp;</div>
+<div>
+<div>
+<p><strong>ShowNotes</strong></p>
+<p>-------------------------------------------------------------------------------------------------------------------------------------</p>
+<p>00 - 💥 MICROSOFT GOES DOWN &mdash; AND THE LIFEBOAT</p>
+<p><strong>Adam's prayer:</strong>&nbsp;"Today I call on the Holy Spirit to guide the dudes named Ben and the dudettes named Bernadette who are feverishly working to solve the Outlook and Office 365 outages. Also for those who are fielding unhappy calls in companies and enterprises worldwide. Give them strength ]]></itunes:summary>
+      <itunes:author>Podcast Index LLC</itunes:author>
+      <author>Podcast Index LLC</author>
+      <itunes:image href="https://noagendaassets.com/enc/1684513486.722_pcifeedimage.png"/>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>podcasting,curry,podfather,technology,developers</itunes:keywords>
+      <enclosure url="https://op3.dev/e/mp3s.nashownotes.com/PC20-278-2026-11-13-Final.mp3" type="audio/mpeg" length="75540068"/>
+      <podcast:socialInteract protocol="activitypub" uri="https://podcastindex.social/@PodcastsLive/117610518549106133" accountId="@adam" accountUrl="https://podcastindex.social/users/adam"/>
+      <itunes:duration>6293</itunes:duration>
+    </item>
+</channel>
+</rss>

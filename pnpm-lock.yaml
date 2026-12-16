@@ -99,6 +99,18 @@ importers:
         specifier: workspace:*
         version: link:../../shared/google
 
+  connectors/podcasts:
+    dependencies:
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+      '@withmarfa/feeds':
+        specifier: workspace:*
+        version: link:../../shared/feeds
+      htmlparser2:
+        specifier: ^12.0.0
+        version: 12.0.0
+
   connectors/raindrop:
     dependencies:
       '@withmarfa/connector':

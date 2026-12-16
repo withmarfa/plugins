@@ -1,0 +1,65 @@
+{
+  "id": "podcast.episode",
+  "label": "Podcast Episode",
+  "description": "One episode of a podcast show, as the Podcasts connector reads it from the show's RSS feed: its notes as Markdown, its audio address and details, in the collection of its show.",
+  "parent": "core.media.episode",
+  "fields": {
+    "feed_hash": {
+      "type": "string",
+      "required": true,
+      "description": "A hash of the feed's entry in the connector's settings, the same on the show and each of its episodes, which names the feed where its address may not go."
+    },
+    "feed_origin": {
+      "type": "url",
+      "required": true,
+      "description": "The origin of the feed's address: its scheme, host and port, without the path or query where a private feed carries its token."
+    },
+    "episode_guid": {
+      "type": "string",
+      "description": "The episode's guid as its feed gives it."
+    },
+    "episode_type": {
+      "type": "enum",
+      "enum_values": ["full", "trailer", "bonus"],
+      "description": "Whether the episode is a full episode, a trailer or a bonus, as its feed says; full when it says nothing else, as Apple Podcasts reads it."
+    },
+    "explicit": {
+      "type": "boolean",
+      "description": "Whether the feed marks the episode explicit."
+    },
+    "audio_size": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The size of the media file in bytes, as the feed declares it."
+    },
+    "chapters": {
+      "type": "array",
+      "items_type": "object",
+      "max_items": 500,
+      "items_fields": {
+        "start_time": {
+          "type": "number",
+          "required": true,
+          "minimum": 0,
+          "description": "Where the chapter starts, in seconds from the start of the episode."
+        },
+        "title": { "type": "string", "description": "The chapter's title." },
+        "url": {
+          "type": "url",
+          "description": "A web page the chapter links to."
+        },
+        "image_url": { "type": "url", "description": "The chapter's picture." }
+      },
+      "description": "The episode's chapters, from the feed or from the chapters file it names. The connector sets it."
+    },
+    "chapters_url": {
+      "type": "url",
+      "description": "The address of the episode's Podcasting 2.0 chapters file."
+    },
+    "transcript_url": {
+      "type": "url",
+      "description": "The address of the episode's transcript: WebVTT, else SRT, else JSON, as the feed offers it."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "body" }
+}

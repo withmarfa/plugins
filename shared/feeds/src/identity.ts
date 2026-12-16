@@ -32,8 +32,9 @@ export type Fetched =
       validators: Validators;
       url: string;
       moved: boolean;
+      movedTo?: string;
     }
-  | { status: number; moved: boolean };
+  | { status: number; moved: boolean; movedTo?: string };
 
 /** A validator is echoed back verbatim; past this a server is not using it
  *  as one, and it is not kept. */
@@ -94,7 +95,11 @@ export async function fetchFeed(
   }
   const answer = await getFeed(feed.url, headers, allowed, signal, options);
   if (answer.bytes === undefined) {
-    return { status: answer.status, moved: answer.moved };
+    return {
+      status: answer.status,
+      moved: answer.moved,
+      ...(answer.movedTo !== undefined && { movedTo: answer.movedTo }),
+    };
   }
   const header = (name: string): string | undefined => {
     const value = answer.headers[name];
@@ -118,5 +123,6 @@ export async function fetchFeed(
     },
     url: answer.url,
     moved: answer.moved,
+    ...(answer.movedTo !== undefined && { movedTo: answer.movedTo }),
   };
 }
