@@ -1,0 +1,48 @@
+{
+  "name": "podcasts",
+  "title": "Podcasts",
+  "description": "The podcasts you follow, as shows and their episodes, read from each show's RSS feed.",
+  "mark": "lucide:podcast",
+  "maker": "WithMarfa",
+  "marfa": "0.0.133",
+  "connector": {
+    "source": "podcasts",
+    "source_name": "Podcasts",
+    "source_mark": "lucide:podcast",
+    "kinds": [
+      { "name": "show", "type": "podcast.show", "direction": "in" },
+      { "name": "episode", "type": "podcast.episode", "direction": "in" }
+    ],
+    "edge_types": ["in-collection"],
+    "settings": [
+      {
+        "name": "podcasts_feeds",
+        "label": "Podcasts",
+        "kind": "text",
+        "secret": true,
+        "multiline": true,
+        "required": true
+      },
+      {
+        "name": "podcasts_back_catalogue",
+        "label": "Bring each show's back catalogue",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "podcasts_private_hosts",
+        "label": "Private hosts",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "podcasts_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
+        "required": false
+      }
+    ],
+    "runs": { "on": "host" }
+  }
+}

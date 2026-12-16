@@ -1,4 +1,9 @@
-import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import type {
+  Entry,
+  Item,
+  RunContext,
+  SettingsDeclaration,
+} from "@withmarfa/connector";
 import { sameTitle } from "./identity.js";
 
 export interface Dated {
@@ -76,7 +81,7 @@ export interface Follower {
  * new keys of followers a person trashed or purged, which stay removed.
  */
 export async function carryFollowers(
-  context: Pick<RunContext, "inspect" | "upsert">,
+  context: Pick<RunContext<SettingsDeclaration>, "inspect" | "upsert">,
   adopted: ReadonlyMap<string, string>,
   followers: readonly Follower[],
 ): Promise<Set<string>> {
