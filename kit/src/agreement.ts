@@ -96,6 +96,8 @@ export interface Agreement {
     localMark: string;
   };
   tags?: AgreedTags;
+  // The `since` of the beginning of its kind the row was settled for.
+  settled?: string;
 }
 
 export type TagPart = "tags" | "favorite";
@@ -287,15 +289,14 @@ export function merge(input: MergeInput): Merged {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
-    // Over the same entry, a field already agreed to differ is left to the
-    // merge, so a policy that names it every run swallows no later edit.
+    // Where the vendor says what was agreed, the merge carries the person's
+    // edit, so a policy that names the field every run swallows none.
     if (
       input.adopt instanceof Set &&
       input.adopt.has(field) &&
       (agreement === undefined ||
         readOnly(field) ||
-        vendorNow !== at(agreement.vendor, field) ||
-        vendorNow === at(agreement.marfa, field))
+        vendorNow !== at(agreement.vendor, field))
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;

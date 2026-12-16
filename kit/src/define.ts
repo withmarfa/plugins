@@ -31,9 +31,9 @@ export interface RowPolicy {
    * takes over a row another rule held: its state, and the fields, tags and
    * favorite changed since agreed. Entry only.
    *
-   * A list names fields, `tags` and `favorite`, kept whatever was agreed. Name
-   * one only for an entry that brings its value: over an unchanged entry it
-   * also drops an edit not yet sent.
+   * A list names fields, `tags` and `favorite`, each kept where nothing is
+   * agreed or the vendor says something new. Over an unchanged entry an edit is
+   * sent as usual.
    */
   readonly adopt?: true | readonly string[];
 }

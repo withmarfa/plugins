@@ -296,12 +296,12 @@ function agreedTest(agreed: AgreedTags): (tag: string) => boolean {
   return (tag) => marks.has(mark(tag));
 }
 
-export function statesAgreed(
+function statesAgreed(
   agreed: AgreedTags | undefined,
   choice: TagChoice,
   vendor: VendorTags,
 ): boolean {
-  if (agreed?.epoch !== epochOf(choice) || agreed.due === true) return false;
+  if (agreed?.epoch !== epochOf(choice)) return false;
   if (vendor.tags !== undefined) {
     const stated = vendor.tags.landable;
     if (agreed.held !== undefined) {
@@ -342,13 +342,16 @@ export function notedTags(
 ): AgreedTags | undefined {
   const vendor = vendorTagsOf(entry, choice);
   if (vendor === undefined) return undefined;
-  const stated = statesAgreed(agreed, choice, vendor);
-  // As for a field, what is already agreed to differ is not adopted again.
+  const stated = agreed?.due !== true && statesAgreed(agreed, choice, vendor);
+  // As for a field, what is already agreed to differ is not adopted again, nor
+  // by name a part the vendor says as agreed.
   const adopting = (["tags", "favorite"] as const).filter(
     (part) =>
       vendor[part] !== undefined &&
-      (adopt === true || adopt?.has(part) === true) &&
-      !(stated && agreed?.untaken !== undefined),
+      (adopt === true
+        ? !(stated && agreed?.untaken !== undefined)
+        : adopt?.has(part) === true &&
+          !statesAgreed(agreed, choice, { [part]: vendor[part] })),
   );
   if (stated && adopting.length === 0) return undefined;
   return {
@@ -489,6 +492,7 @@ export class TagSync {
         row.quiet &&
         choice !== undefined &&
         row.vendor !== undefined &&
+        agreed?.due !== true &&
         statesAgreed(agreed, choice, row.vendor) &&
         // The entry's write of original_values holds what landing left out.
         (row.spec === undefined ||

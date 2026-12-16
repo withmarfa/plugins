@@ -22,13 +22,6 @@ import type { Updated } from "./watch.js";
 
 export const connectionsKey = "@connections";
 
-function sameMembers(
-  list: readonly string[],
-  set: ReadonlySet<string>,
-): boolean {
-  return list.length === set.size && list.every((one) => set.has(one));
-}
-
 function keyOf(target: Target): string {
   return `${target.type} ${target.id}`;
 }
@@ -349,6 +342,7 @@ export class Connections {
           ))
         ) {
           plan.kept.add(target);
+          plan.vendor?.add(target);
         }
       }
     }
@@ -363,11 +357,11 @@ export class Connections {
         ...(plan.entry !== undefined && { entry: plan.entry }),
       })),
     )) {
-      plans
-        .find(
-          (plan) => plan.item.id === refused.id && plan.type === refused.type,
-        )
-        ?.kept.delete(refused.target);
+      const plan = plans.find(
+        ({ item, type }) => item.id === refused.id && type === refused.type,
+      );
+      plan?.kept.delete(refused.target);
+      plan?.vendor?.delete(refused.target);
     }
     for (const plan of plans) {
       if ((await this.freshOwned(plan.item.id, plan.entry)) === undefined)
@@ -379,6 +373,7 @@ export class Connections {
         plan.type,
         plan.kept,
         plan.unresolved,
+        plan.vendor,
       );
       if (JSON.stringify(next) !== JSON.stringify(agreement)) {
         this.store.set(plan.item.id, next);
@@ -426,15 +421,6 @@ export class Connections {
     const unresolved = named
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
-    // The vendor's later change takes the place of both sides; one that meets a
-    // change in Marfa not carried yet waits for the vendor to say it again.
-    if (
-      apart !== undefined &&
-      (agreement.waiting?.[connectionsKey] !== undefined ||
-        (sameMembers(apart, wanted) &&
-          sameMembers(agreement.pending?.[type] ?? [], new Set(unresolved))))
-    )
-      return undefined;
     const current = await this.own(
       edges,
       kind,
@@ -442,7 +428,7 @@ export class Connections {
     );
     const mirror =
       !this.isRetired(spec.type, type) &&
-      (this.mirrored(spec, type) || seeding || apart !== undefined);
+      (this.mirrored(spec, type) || seeding);
     const add = [...wanted].filter(
       (target) => !current.has(target) && (mirror || !agreed.has(target)),
     );
@@ -454,13 +440,26 @@ export class Connections {
         (target) => !agreed.has(target) && !wanted.has(target),
       ) ||
       [...agreed].some((target) => wanted.has(target) && !current.has(target));
+    // Where the two sides were settled apart, each keeps its own but for what
+    // the vendor changed since.
+    const settledApart = apart !== undefined && !this.mirrored(spec, type);
     return {
       item,
       ...(entry !== undefined && { entry }),
       type,
       add,
       remove,
-      kept: new Set(wanted),
+      kept: new Set(
+        settledApart
+          ? [
+              ...(agreement.connections?.[type] ?? []).filter(
+                (target) => wanted.has(target) || !agreed.has(target),
+              ),
+              ...[...wanted].filter((target) => !agreed.has(target)),
+            ]
+          : wanted,
+      ),
+      ...(settledApart && { vendor: new Set(wanted) }),
       unresolved,
       putBack: this.mirrored(spec, type) && !seeding && diverged,
       seeded: seeding && remove.length > 0,
@@ -925,6 +924,7 @@ export class Connections {
     type: string,
     targets: ReadonlySet<string>,
     unresolved: readonly string[],
+    vendor?: ReadonlySet<string>,
   ): Agreement {
     const connections = {
       ...agreement.connections,
@@ -938,7 +938,8 @@ export class Connections {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
     const apart = { ...agreement.apart };
-    Reflect.deleteProperty(apart, type);
+    if (vendor === undefined) Reflect.deleteProperty(apart, type);
+    else apart[type] = [...vendor].sort();
     const next: Agreement = { ...agreement, connections };
     Reflect.deleteProperty(next, "apart");
     Reflect.deleteProperty(next, "pending");
@@ -1185,6 +1186,8 @@ interface Plan {
   readonly add: readonly string[];
   readonly remove: readonly [string, string][];
   readonly kept: Set<string>;
+  // What the vendor holds, where it is agreed to differ from `kept`.
+  readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
   readonly putBack: boolean;
   readonly seeded: boolean;

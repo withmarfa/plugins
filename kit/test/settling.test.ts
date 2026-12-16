@@ -415,12 +415,8 @@ it("sends nothing from before when a later run reads every row again", async () 
   expect(asked(held.changes)).toEqual(["updated note"]);
 });
 
-it("sends no connection changed before, and takes the vendor's next change to it", async () => {
+describe("connections", () => {
   const blocks = "test.blocks";
-  harness.server.grants = {
-    type_permissions: { [linkedType.id]: "write" },
-    edge_permissions: { [blocks]: "write" },
-  };
   const blocking = (name: string, ...others: string[]): Entry => ({
     ...entry(name),
     connections: {
@@ -430,45 +426,97 @@ it("sends no connection changed before, and takes the vendor's next change to it
       })),
     },
   });
-  const rest = ["two", "three", "four"].map((name) => blocking(name));
-  const held = vendor([blocking("one", "two"), ...rest]);
-  held.connections = [
-    {
-      id: blocks,
-      cardinality: "many-to-many",
-      from_type_constraints: [linkedType.id],
-      to_type_constraints: [linkedType.id],
-    },
-  ];
+  const rest = ["two", "three", "four", "five"].map((name) => blocking(name));
   const blocked = (): string[] =>
     harness.server
       .targetsOf(id("one"), blocks)
       .map((target) => harness.server.byId(target).source_id ?? target)
       .sort();
-  expect(await harness.twoWay(held)).toBe(0);
-  harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
-  harness.server.drawEdge(id("one"), id("three"), blocks);
 
-  held.carriesFrom = "second";
-  expect(await harness.twoWay(held)).toBe(0);
-  harness.server.tooOld = true;
-  expect(await harness.twoWay(held)).toBe(0);
-  harness.server.tooOld = false;
-  expect(held.changes).toEqual([]);
-  expect(blocked()).toEqual(["three"]);
+  // The vendor holds "two"; the person took it away and drew "three" before.
+  async function begun(): Promise<Vendor> {
+    harness.server.grants = {
+      type_permissions: { [linkedType.id]: "write" },
+      edge_permissions: { [blocks]: "write" },
+    };
+    const held = vendor([blocking("one", "two"), ...rest]);
+    held.connections = [
+      {
+        id: blocks,
+        cardinality: "many-to-many",
+        from_type_constraints: [linkedType.id],
+        to_type_constraints: [linkedType.id],
+      },
+    ];
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.removeEdge(harness.server.edges[0]?.id ?? "");
+    harness.server.drawEdge(id("one"), id("three"), blocks);
+    held.carriesFrom = "second";
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(blocked()).toEqual(["three"]);
+    return held;
+  }
 
-  harness.server.drawEdge(id("one"), id("four"), blocks);
-  expect(await harness.twoWay(held)).toBe(0);
-  const [change] = held.changes;
-  expect(held.changes).toHaveLength(1);
-  expect(change?.connections?.[blocks]).toMatchObject({
-    added: [{ id: id("four") }],
-    removed: [],
+  it("sends none changed before, and one changed after", async () => {
+    const held = await begun();
+    harness.server.tooOld = true;
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.tooOld = false;
+    expect(held.changes).toEqual([]);
+    expect(blocked()).toEqual(["three"]);
+
+    harness.server.drawEdge(id("one"), id("four"), blocks);
+    expect(await harness.twoWay(held)).toBe(0);
+    const [change] = held.changes;
+    expect(held.changes).toHaveLength(1);
+    expect(change?.connections?.[blocks]).toMatchObject({
+      added: [{ id: id("four") }],
+      removed: [],
+    });
+    expect(blocked()).toEqual(["four", "three"]);
+
+    held.entries = [blocking("one"), ...rest];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(blocked()).toEqual(["three"]);
+    expect(held.changes).toHaveLength(1);
   });
-  expect(blocked()).toEqual(["four", "three"]);
 
-  held.entries = [blocking("one"), ...rest];
-  expect(await harness.twoWay(held)).toBe(0);
-  expect(blocked()).toEqual([]);
-  expect(held.changes).toHaveLength(1);
+  it("keeps the person's own through each change the vendor makes", async () => {
+    const held = await begun();
+    for (const [vendors, left] of [
+      [
+        ["two", "four"],
+        ["four", "three"],
+      ],
+      [
+        ["four", "five"],
+        ["five", "four", "three"],
+      ],
+      [["five"], ["five", "three"]],
+    ] as const) {
+      held.entries = [blocking("one", ...vendors), ...rest];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(blocked()).toEqual(left);
+    }
+    expect(held.changes).toEqual([]);
+  });
+
+  it("takes a change the vendor says once while one in Marfa waits", async () => {
+    const held = await begun();
+    held.unreachable = new Set([id("one")]);
+    harness.server.drawEdge(id("one"), id("four"), blocks);
+    held.entries = [blocking("one", "two", "five"), ...rest];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.unreachable = undefined;
+    held.changes = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(blocked()).toEqual(["five", "four", "three"]);
+    expect(held.changes.map((change) => change.connections)).toMatchObject([
+      { [blocks]: { added: [{ id: id("four") }], removed: [] } },
+    ]);
+  });
 });

@@ -399,6 +399,28 @@ it.each<[string, true | string[], boolean, boolean]>([
   },
 );
 
+it("sends an edit to a part it names to adopt while the vendor says what was agreed", async () => {
+  const held = vendor([{ ...entry("Old"), tags: ["a"], favorite: false }]);
+  held.tagKind = { tags: true, favorite: true };
+  held.policy = () => ({ adopt: ["title", "tags", "favorite"] });
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  harness.server.edit(id, { title: "Mine" });
+  harness.server.setTags(id, ["a", "mine", "favorite"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(
+    held.changes.map((change) => [
+      [...change.changed],
+      change.tags?.added,
+      change.favorite,
+    ]),
+  ).toEqual([
+    [["title"], undefined, undefined],
+    [[], ["mine"], true],
+  ]);
+});
+
 it("refuses to adopt a field the kind does not declare", async () => {
   const held = vendor([entry("Old")]);
   held.policy = () => ({ adopt: ["tittle"] });
