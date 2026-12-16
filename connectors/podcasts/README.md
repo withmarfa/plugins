@@ -42,7 +42,7 @@ An episode's `media_url` is the address the feed gives, so the episode of a priv
 
 Removing a podcast from `podcasts_feeds` archives its show and leaves its episodes as they are. No show is archived in a run where a podcast newly added to `podcasts_feeds` could not be read, because it may be the same show at a new address. When a run would archive every show, or more than 20 shows and a quarter of them, or more than 100, it archives none and raises a condition naming the value to set in `podcasts_confirm_archives` for one run. Adding the podcast back brings its show back.
 
-A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by at least three of the newest episodes it already holds, with the same identifiers and titles, or the same titles and dates within a day. A podcast listed twice is read once: the second entry takes the show the first has and raises a condition until you remove one of them.
+A show keeps its item when you change its address in `podcasts_feeds`: the connector knows it again by an address it was read from, by its `podcast:guid`, or by at least three of the newest episodes it already holds, with the same identifiers and titles, or, when the show's title is unchanged, the same titles and dates within a day. A podcast listed twice is read once: the second entry takes the show the first has and raises a condition until you remove one of them.
 
 ## Moves and failures
 
