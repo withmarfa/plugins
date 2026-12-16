@@ -1,9 +1,9 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
+import type { Api } from "./http.js";
 import { pacerFor, type Budget } from "./pacing.js";
 
 export interface WriteVendor {
-  /** Names the API in messages and is the scope a rate limit or a refused token waits on. */
-  readonly name: "Reader" | "Readwise";
+  readonly name: Api;
   readonly token: string;
   readonly signal: AbortSignal;
 }

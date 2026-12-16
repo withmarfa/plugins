@@ -1,9 +1,5 @@
 import type { Entry, Item, RowPolicy } from "@withmarfa/connector";
-import {
-  isReaderManaged,
-  readerMutableSourceFields,
-  readerMutableHighlightFields,
-} from "../readwise.js";
+import { isReaderManaged, readerMutableSourceFields } from "../readwise.js";
 export function readerPolicy(
   type: string,
   account: string | undefined,
@@ -36,13 +32,15 @@ export function readerPolicy(
     firstAgreement: "hold",
     // A row the export held keeps what was done to it then, such as an archive in Marfa, without carrying it to Reader.
     ...(incoming && item !== undefined && !managed && { adopt: true }),
-    ...(inboundOnly && {
-      fields: Object.fromEntries(
-        (type === "readwise.source"
-          ? readerMutableSourceFields
-          : readerMutableHighlightFields
-        ).map((field) => [field, "observe" as const]),
-      ),
-    }),
+    fields: {
+      ...(inboundOnly &&
+        Object.fromEntries(
+          readerMutableSourceFields.map((field) => [field, "observe" as const]),
+        )),
+      // Reader does not take progress for a PDF.
+      ...((entry ?? item)?.properties["category"] === "pdf" && {
+        reader_reading_progress: "mirror" as const,
+      }),
+    },
   };
 }

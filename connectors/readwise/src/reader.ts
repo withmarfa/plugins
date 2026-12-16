@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Entry } from "@withmarfa/connector";
-import { highlightPassage } from "./display.js";
+import { highlightPassage, readwisePassageLimit } from "./display.js";
 import { fitKinds } from "./kinds.js";
 import {
+  colorFields,
   date,
   highlightKinds,
   identity,
@@ -214,8 +215,9 @@ export const readerMutableSourceFields = [
   "language",
   "published_at",
   "image_url",
+  "reader_reading_progress",
+  "progress",
 ] as const;
-export const readerMutableHighlightFields = ["note"] as const;
 export function isReaderManaged(
   type: string,
   value: Readonly<Record<string, unknown>>,
@@ -272,6 +274,26 @@ export function foldReaderNotes(
       highlight.notes !== fallback,
   };
 }
+/** How far a fraction read is: none of it, some, or all but the last of it. */
+export function readingStatus(
+  fraction: unknown,
+): "started" | "finished" | undefined {
+  if (typeof fraction !== "number" || fraction <= 0) return undefined;
+  return fraction >= 0.95 ? "finished" : "started";
+}
+// A status a person set, such as `abandoned`, stands until the document is read on into another part of the way.
+function progressOf(
+  row: ReaderDocument,
+  old: Readonly<Record<string, unknown>>,
+): unknown {
+  const status = readingStatus(row.reading_progress);
+  const before = old["reader_metadata"] as
+    Readonly<Record<string, unknown>> | undefined;
+  if (before?.["progress"] === undefined) return old["progress"] ?? status;
+  return readingStatus(before["reading_progress"]) === status
+    ? before["progress"]
+    : status;
+}
 function mapped(
   account: string,
   row: ReaderDocument,
@@ -326,6 +348,17 @@ function mapped(
     ),
   };
   for (const field of metadataFields) values[`reader_${field}`] = row[field];
+  if (kind === "document") {
+    const progress = progressOf(row, old) ?? null;
+    Object.assign(values, {
+      progress,
+      reader_metadata: {
+        ...(values["reader_metadata"] as Record<string, unknown>),
+        reading_progress: row.reading_progress ?? null,
+        progress,
+      },
+    });
+  }
   const result: ReaderMapping = {
     entry: {
       source_id: enrichment.sourceId ?? canonical,
@@ -364,6 +397,8 @@ function mapped(
     Object.assign(values, {
       text: row.content,
       note: folded.note,
+      readwise_source: "reader",
+      ...colorFields(old["readwise_color"] as string | undefined),
       reader_notes: Object.keys(folded.records).length
         ? folded.records
         : old["reader_notes"],
@@ -376,6 +411,12 @@ function mapped(
     });
     if (values["readwise_text"] === row.content) delete values["readwise_text"];
     values["text"] = highlightPassage(row.content, values["readwise_text"]);
+    if (
+      row.content.trim() !== "" &&
+      row.content !== (old["text"] ?? values["text"]) &&
+      row.content.length <= readwisePassageLimit
+    )
+      values["reader_passage"] = row.content;
     if (folded.differs) result.conditions.push("note-snapshot-differs");
     if (row.highlight_offset != null)
       Object.assign(values, {

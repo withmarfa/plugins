@@ -284,7 +284,6 @@ export async function sync(
     readerListing?: boolean;
     pictures?: PictureListing;
     held?: Held;
-    fromReader?: Set<string>;
   } = {},
 ): Promise<void> {
   if (context.hints !== undefined) {
@@ -326,12 +325,7 @@ export async function sync(
               "Reader preservation queue is full; metadata waits for acknowledged content work",
             );
         },
-    {
-      ...(options.held !== undefined && { held: options.held }),
-      ...(options.fromReader !== undefined && {
-        fromReader: options.fromReader,
-      }),
-    },
+    options.held,
   );
   const shape = hash([
     readerBase,

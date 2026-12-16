@@ -19,14 +19,22 @@ export function endpoint(value = "https://readwise.io/api/v2/"): string {
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url.href;
 }
+/** The API as messages name it, and the scope a rate limit or a refused token waits on. */
+export type Api = "Reader" | "Readwise";
 export class ReadwiseThrottleError extends Error {}
 export class RateLimited extends ReadwiseThrottleError {
-  constructor(readonly until: string) {
+  constructor(
+    readonly until: string,
+    readonly api: Api = "Readwise",
+  ) {
     super(`Readwise rate limit: retry after ${until}`);
   }
 }
 export class ReadwiseAuthorizationError extends Error {
-  constructor(readonly status: 401 | 403) {
+  constructor(
+    readonly status: 401 | 403,
+    readonly api: Api = "Readwise",
+  ) {
     super(`Readwise request failed (HTTP ${String(status)})`);
   }
 }
@@ -51,7 +59,7 @@ export class ReadwiseHttp {
     base: string,
     private readonly token: string,
     private readonly signal: AbortSignal,
-    budget: Budget,
+    private readonly budget: Budget,
     options: ReadwiseHttpOptions = {},
   ) {
     this.base = endpoint(base);
@@ -59,6 +67,9 @@ export class ReadwiseHttp {
     this.maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
     this.waitUntil = options.waitUntil;
     this.pacer = options.pacer ?? pacerFor(token, budget);
+  }
+  private get api(): Api {
+    return this.budget === "export" ? "Readwise" : "Reader";
   }
   protected async get(
     url: URL,
@@ -90,7 +101,7 @@ export class ReadwiseHttp {
         error.requestNotApplied === true &&
         error.retryAt !== undefined
       )
-        throw new RateLimited(error.retryAt);
+        throw new RateLimited(error.retryAt, this.api);
       throw error;
     }
     return this.read(response, hasCursor, allowMissing);
@@ -116,7 +127,7 @@ export class ReadwiseHttp {
   ): Promise<unknown> {
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();
-      throw new ReadwiseAuthorizationError(response.status);
+      throw new ReadwiseAuthorizationError(response.status, this.api);
     }
     if (allowMissing && response.status === 404) {
       await response.body?.cancel();

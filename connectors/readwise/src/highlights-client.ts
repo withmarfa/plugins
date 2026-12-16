@@ -27,9 +27,19 @@ export interface HighlightDetail {
   color: string;
   url: string | null;
 }
+/** A source as Readwise shows it, the original title or author where none is set over it. */
+export interface SourceDetail {
+  title: string | undefined;
+  author: string | undefined;
+  category: string | undefined;
+}
 export interface NamedTag {
   id: number;
   name: string;
+}
+export interface TagChange {
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
 }
 export type Tagged = "highlights" | "books";
 
@@ -83,8 +93,18 @@ export class HighlightsClient extends Client {
   async updateSource(
     id: number,
     changes: Readonly<Record<string, string>>,
-  ): Promise<void> {
-    await this.write("PATCH", path("books", id), changes);
+  ): Promise<SourceDetail> {
+    const { body } = await this.write("PATCH", path("books", id), changes);
+    if (!record(body) || body["id"] !== id) throw unreadable("Readwise");
+    const value = (name: string): string | undefined =>
+      typeof body[name] === "string" && body[name] !== ""
+        ? body[name]
+        : undefined;
+    return {
+      title: value("title"),
+      author: value("author"),
+      category: value("category"),
+    };
   }
 
   /** How many highlights the account holds. */
@@ -124,6 +144,28 @@ export class HighlightsClient extends Client {
 
   async removeTag(of: Tagged, id: number, tag: number): Promise<void> {
     await this.write("DELETE", `${path(of, id)}tags/${String(tag)}/`);
+  }
+
+  /** Adds and removes these tags alone, and answers with what the highlight or source then holds. */
+  async retag(
+    of: Tagged,
+    id: number,
+    { added, removed }: TagChange,
+  ): Promise<string[]> {
+    const held = await this.tags(of, id);
+    const wanted = new Set(added.map((name) => name.trim()));
+    const unwanted = new Set(removed.map((name) => name.trim()));
+    const going = held.filter(
+      ({ name }) => unwanted.has(name) && !wanted.has(name),
+    );
+    for (const tag of going) await this.removeTag(of, id, tag.id);
+    const missing = [...wanted].filter(
+      (name) => !held.some((tag) => tag.name === name),
+    );
+    for (const name of missing) await this.addTag(of, id, name);
+    const now =
+      going.length + missing.length > 0 ? await this.tags(of, id) : held;
+    return now.map(({ name }) => name);
   }
 
   private at(of: Tagged, id: number): URL {

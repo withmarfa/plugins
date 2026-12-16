@@ -33,7 +33,7 @@ import {
   readerFileType,
   readerPictureType,
   readerMutableSourceFields,
-  readerMutableHighlightFields,
+  writableHighlightFields,
   type ContentJob,
 } from "../readwise.js";
 import { parseConfig } from "./config.js";
@@ -241,10 +241,7 @@ export async function sync(
 ): Promise<void> {
   const config = parseConfig(context.env);
   const hinted = context.hints !== undefined;
-  const waiting = heldRows(
-    context.pendingOutbound(),
-    config.reader && !config.inboundOnly,
-  );
+  const waiting = heldRows(context.pendingOutbound(), config.account);
   const now = options.now ?? Date.now;
   const maxPages = options.maxPages ?? 15;
   const fingerprint = hash([
@@ -254,7 +251,7 @@ export async function sync(
     readerFileType,
     readerPictureType,
     readerMutableSourceFields,
-    readerMutableHighlightFields,
+    writableHighlightFields,
     [...context.written("readwise.source")].sort(),
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
@@ -431,20 +428,22 @@ export async function sync(
           document.category === "highlight"
             ? mapReaderHighlight(config.account, document, enrichment)
             : mapReaderSource(config.account, document, enrichment);
-        if (waiting.entry(mapped.entry)) {
+        if (
+          waiting.entry(mapped.entry) ||
+          (document.category === "highlight" &&
+            resolved.previousProperties === undefined &&
+            waiting.passage(document.content))
+        ) {
           pending.add(document.id);
           for (const note of notes.get(document.id) ?? []) pending.add(note.id);
           continue;
         }
         const initial = resolved.previousProperties;
-        const mutable =
-          document.category === "highlight"
-            ? readerMutableHighlightFields
-            : readerMutableSourceFields;
         if (
+          document.category !== "highlight" &&
           initial !== undefined &&
           initial["reader_managed"] !== true &&
-          mutable.some(
+          readerMutableSourceFields.some(
             (field) =>
               JSON.stringify(initial[field] ?? null) !==
               JSON.stringify(mapped.entry.properties[field] ?? null),

@@ -164,11 +164,11 @@ export async function readwiseVendor({
       };
     if (path === "/v2/highlights/" && method === "POST") {
       const given = (body["highlights"] as Record<string, unknown>[])[0] ?? {};
-      const text = String(given["text"] ?? "").trim();
-      if (text === "" || text.length > 8_191)
-        return { status: 400, body: [{ text: ["refused"] }] };
       const value = (name: string) =>
         typeof given[name] === "string" ? given[name] : null;
+      const text = (value("text") ?? "").trim();
+      if (text === "" || text.length > 8_191)
+        return { status: 400, body: [{ text: ["refused"] }] };
       let source = sources.find(
         (one) =>
           one.is_deleted !== true &&
@@ -266,16 +266,21 @@ export async function readwiseVendor({
                 ? (Reflect.get(first, name) as unknown)
                 : body[key],
           });
-      if (body["category"] !== undefined) {
-        if (
-          !["books", "articles", "tweets", "podcasts"].includes(
-            String(body["category"]),
-          )
-        )
+      const { category } = body;
+      if (typeof category === "string") {
+        if (!["books", "articles", "tweets", "podcasts"].includes(category))
           return { status: 400, body: { category_override: ["not valid"] } };
-        source.category = String(body["category"]);
+        source.category = category;
       }
-      return { status: 200, body: { id } };
+      return {
+        status: 200,
+        body: {
+          id,
+          title: source.title,
+          author: source.author ?? null,
+          category: source.category ?? "books",
+        },
+      };
     }
     const found = live(id);
     if (found === undefined) return missing;
@@ -356,7 +361,8 @@ export async function readwiseVendor({
     if (path !== "/v3/save/") return undefined;
     const parent = documents.get(String(body["parent_id"]));
     if (body["parent_id"] !== undefined) {
-      const content = String(body["content"] ?? "");
+      const content =
+        typeof body["content"] === "string" ? body["content"] : "";
       const same = [...documents.values()].find(
         (one) => one.parent_id === parent?.id && one.content === content,
       );

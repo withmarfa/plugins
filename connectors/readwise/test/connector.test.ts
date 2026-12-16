@@ -3,7 +3,7 @@ import { connector } from "../src/definition.js";
 import { fixture, readerOn } from "./support.js";
 
 describe("with Reader off", () => {
-  it("brings in the export's sources and highlights and sends nothing to Readwise", async () => {
+  it("brings in the export's sources and highlights, and carries highlights back but no document", async () => {
     const { marfa, vendor, once, rows } = await fixture();
     await once();
     expect(
@@ -20,15 +20,25 @@ describe("with Reader off", () => {
     marfa.edit(marfa.row("primary:highlight:11").id, { note: "Marfa note" });
     marfa.purge("primary:highlight:21");
     await once();
-    expect(vendor.writes).toEqual([]);
+    expect(vendor.writes).toEqual([
+      {
+        method: "PATCH",
+        path: "/v3/update/hi-1/",
+        body: { notes: "Marfa note" },
+      },
+      { method: "DELETE", path: "/v2/highlights/21/", body: {} },
+    ]);
+    expect(marfa.row("primary:source:1").properties["title"]).toBe(
+      "Export title",
+    );
     expect(
       Object.keys(marfa.problems.get("readwise") ?? {}).filter(
         (key) => !key.startsWith("put-back:"),
       ),
     ).toEqual([]);
-    expect(vendor.requests.filter((line) => line.includes(" /v3/"))).toEqual(
-      [],
-    );
+    expect(
+      vendor.requests.filter((line) => line.includes("/v3/list/")),
+    ).toEqual(["GET /v3/list/?id=hi-1", "GET /v3/list/?id=hi-1"]);
   });
 });
 
@@ -134,7 +144,7 @@ describe("highlights written before the passage moved to text", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("still carries a person's edit to a managed highlight's note, and puts back an edit to text without sending it", async () => {
+  it("still carries a person's edit to a managed highlight's note, and keeps an edit to text without sending it", async () => {
     const { marfa, vendor, once } = await fixture(readerOn);
     await once();
     await once();
@@ -152,8 +162,10 @@ describe("highlights written before the passage moved to text", () => {
       },
     ]);
     expect(vendor.documents.get("hi-1")?.content).toBe("Reader passage");
+    await once();
     const row = marfa.row("primary:highlight:11");
-    expect(row.properties["text"]).toBe("Export passage");
+    expect(row.properties["text"]).toBe("Rewritten in Marfa");
+    expect(row.properties["readwise_text"]).toBe("Export passage");
     expect(row.properties).not.toHaveProperty("body");
   });
 });
@@ -209,7 +221,6 @@ describe("highlights as the earlier release wrote them", () => {
     const old = (sourceId: string, changes: Record<string, unknown>) =>
       Object.assign(marfa.row(sourceId).properties, changes);
     old("primary:highlight:11", {
-      text: plain,
       readwise_text: markdown,
       title: "Bold opening",
       body: markdown,
@@ -327,7 +338,7 @@ describe("with Reader on", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("keeps what was changed in Marfa before it takes a row over, and sends only its tag", async () => {
+  it("keeps what was changed in Marfa before it takes a row over, and sends what Readwise takes", async () => {
     const { marfa, vendor, once } = await fixture();
     const [book] = vendor.sources;
     if (book === undefined) throw new Error("fixture source missing");
@@ -351,9 +362,21 @@ describe("with Reader on", () => {
     expect(passage.properties["note"]).toBe("Marfa note");
     expect(marfa.tags.get(passage.id)).toEqual(["marfa"]);
     expect(vendor.writes).toEqual([
+      {
+        method: "PATCH",
+        path: "/v3/update/hi-1/",
+        body: { notes: "Marfa note" },
+      },
+      {
+        method: "PATCH",
+        path: "/v2/books/2/",
+        body: { title_override: "Marfa book" },
+      },
       { method: "PATCH", path: "/v3/update/hi-1/", body: { tags: ["marfa"] } },
     ]);
-    expect(marfa.row("primary:source:2").properties["title"]).toBe("Book");
+    expect(marfa.row("primary:source:2").properties["title"]).toBe(
+      "Marfa book",
+    );
   });
 
   it.each([
@@ -404,8 +427,14 @@ describe("with Reader on", () => {
   );
 
   it.each([
-    ["off", { readwise_reader: false }],
-    ["inbound only", { readwise_reader_inbound_only: true }],
+    [
+      "off and nothing is sent",
+      {
+        readwise_reader: false,
+        readwise_reader_inbound_only: true,
+      },
+    ],
+    ["on and nothing is sent", { readwise_reader_inbound_only: true }],
   ])(
     "says a lost save is why nothing imports while Reader is %s, and settles it once Reader is back",
     async (_, paused) => {
@@ -438,13 +467,13 @@ describe("with Reader on", () => {
         () => undefined,
         (error: unknown) => String((error as { stderr?: unknown }).stderr),
       );
-      expect(failure).toContain("A save to Reader was sent but not confirmed");
-      expect(failure).toContain("Turn Reader back on");
+      expect(failure).toContain("was sent to Readwise but not confirmed");
+      expect(failure).toContain("send changes to Readwise again");
       expect(failure).not.toContain("row-refused");
       expect(vendor.writes).toHaveLength(written);
       expect(() => marfa.row("primary:source:3")).toThrow();
       expect(Object.keys(marfa.problems.get("readwise") ?? {})).toContain(
-        "readwise:reader-save-unconfirmed",
+        "readwise:create-unconfirmed",
       );
       await once();
       await once();
@@ -499,39 +528,63 @@ describe("with Reader on", () => {
     ]);
   });
 
-  it("never carries an edit to a row only the export holds", async () => {
+  it("carries an edit to a row only the export holds, and archives nothing at Readwise", async () => {
     const { marfa, vendor, once } = await adopted();
-    marfa.edit(marfa.row("primary:highlight:21").id, { note: "Marfa note" });
-    marfa.edit(marfa.row("primary:source:2").id, { title: "Marfa title" });
+    marfa.edit(marfa.row("primary:highlight:21").id, {
+      note: "Marfa note",
+      text: "Marfa text",
+    });
+    marfa.edit(marfa.row("primary:source:2").id, {
+      title: "Marfa title",
+      description: "Marfa summary",
+    });
     marfa.transition(marfa.row("primary:source:2").id, "archived");
-    marfa.purge("primary:highlight:21");
+    marfa.transition(marfa.row("primary:highlight:21").id, "archived");
     await once();
-    expect(vendor.writes).toEqual([]);
-    // The export mirrors its own rows, so it puts the title back, and it refuses no change, since none is ever offered to Reader.
+    await once();
     expect(
-      Object.keys(marfa.problems.get("readwise") ?? {}).map(
-        (key) => key.split(":")[0],
-      ),
-    ).toEqual(["put-back"]);
-    expect(marfa.row("primary:source:2").properties["title"]).toBe("Book");
+      [...vendor.writes].sort((a, b) => a.path.localeCompare(b.path)),
+    ).toEqual([
+      {
+        method: "PATCH",
+        path: "/v2/books/2/",
+        body: { title_override: "Marfa title" },
+      },
+      {
+        method: "PATCH",
+        path: "/v2/highlights/21/",
+        body: { note: "Marfa note", text: "Marfa text" },
+      },
+    ]);
+    const highlight = marfa.row("primary:highlight:21");
+    expect(highlight.properties).toMatchObject({
+      note: "Marfa note",
+      text: "Marfa text",
+      readwise_replaced: [expect.stringMatching(/^text:/)],
+    });
+    // No API takes a summary, so the export puts its own back.
+    expect(
+      marfa.row("primary:source:2").properties["description"],
+    ).toBeUndefined();
+    expect(Object.keys(marfa.problems.get("readwise") ?? {})).toEqual([]);
   });
 
-  it("deletes a purged row from Reader only when the setting allows it", async () => {
-    const kept = await adopted();
-    kept.marfa.purge("primary:highlight:11");
-    await kept.once();
-    expect(kept.vendor.writes).toEqual([]);
-    expect(kept.vendor.documents.has("hi-1")).toBe(true);
-
-    const deleted = await adopted({
-      readwise_reader_propagate_purge: true,
-    });
-    deleted.marfa.purge("primary:highlight:11");
-    await deleted.once();
-    expect(deleted.vendor.writes.map((write) => write.method)).toEqual([
-      "DELETE",
-    ]);
-    expect(deleted.vendor.documents.has("hi-1")).toBe(false);
+  it("deletes a highlight in the bin from Reader, and a purged document only when the setting allows it", async () => {
+    for (const allowed of [false, true]) {
+      const { marfa, vendor, once } = await adopted({
+        readwise_reader_propagate_purge: allowed,
+      });
+      marfa.transition(marfa.row("primary:highlight:11").id, "trashed");
+      await once();
+      expect(vendor.writes).toMatchObject([
+        { method: "DELETE", path: "/v3/delete/hi-1/" },
+      ]);
+      marfa.purge("primary:highlight:11");
+      marfa.purge("primary:source:1");
+      await once();
+      expect(vendor.writes).toHaveLength(allowed ? 2 : 1);
+      expect(vendor.documents.has("doc-1")).toBe(!allowed);
+    }
   });
 });
 
@@ -543,21 +596,21 @@ describe("what goes back to Readwise", () => {
       ...settings,
     }) as Parameters<NonNullable<ReturnType<typeof connector>["carries"]>>[0];
 
-  it("is nothing unless Reader is on and may be written", () => {
+  it("is sources and highlights, Reader on or off, unless nothing may be sent", () => {
     const carries = connector().carries;
-    expect(carries?.(values({}))).toEqual([]);
-    expect(carries?.(values({ readwise_reader: false }))).toEqual([]);
-    expect(
-      carries?.(
-        values({
-          readwise_reader: true,
-          readwise_reader_inbound_only: true,
-        }),
-      ),
-    ).toEqual([]);
-    expect(carries?.(values({ readwise_reader: true }))).toEqual([
-      "readwise.source",
-      "readwise.highlight",
-    ]);
+    for (const reader of [true, false]) {
+      expect(carries?.(values({ readwise_reader: reader }))).toEqual([
+        "readwise.source",
+        "readwise.highlight",
+      ]);
+      expect(
+        carries?.(
+          values({
+            readwise_reader: reader,
+            readwise_reader_inbound_only: true,
+          }),
+        ),
+      ).toEqual([]);
+    }
   });
 });

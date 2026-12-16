@@ -147,7 +147,7 @@
     },
     "reader_reading_progress": {
       "type": "number",
-      "description": "The original Reader reading progress."
+      "description": "How much of the document has been read, from 0 to 1, as Reader holds it."
     },
     "reader_word_count": {
       "type": "integer",

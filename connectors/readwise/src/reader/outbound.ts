@@ -2,6 +2,7 @@ import {
   Refused,
   Unreachable,
   type Change,
+  type DeletingFrom,
   type Entry,
   type JsonValue,
   type OutboundIntent,
@@ -10,29 +11,26 @@ import {
 import {
   RateLimited,
   isReaderManaged,
-  mapReaderHighlight,
   mapReaderSource,
+  properties,
   readerIdentity,
+  readingStatus,
   type ReaderDocument,
   type ReaderPage,
   type ReaderReader,
 } from "../readwise.js";
-import { heldThumbnail } from "@withmarfa/connector/thumbnails";
-import { claimKind, claimedId, claimsKey, readClaims } from "./claims.js";
+import { claimedId, claimsKey, readClaims } from "./claims.js";
 import { parseConfig, type ReaderConfig } from "./config.js";
+import { text } from "../outbound-vendor.js";
 import type { settings } from "../settings.js";
+import { keepingThumbnail } from "../source-outbound.js";
 import { WriteRefused } from "../write-http.js";
 import { ReaderWriteClient, type ReaderBody } from "./reader-write-client.js";
 type Context = WatchContext<typeof settings>;
 interface Plan {
   account: string;
   base: string;
-  kind:
-    | "update"
-    | "delete"
-    | "source-create"
-    | "highlight-create"
-    | "source-create-update";
+  kind: "update" | "delete" | "source-create" | "source-create-update";
   id: string;
   body: ReaderBody;
   updates: ReaderBody;
@@ -61,8 +59,8 @@ const sourceFields: Record<string, string> = {
   language: "language",
   published_at: "published_date",
   image_url: "image_url",
+  reader_reading_progress: "reading_progress",
 };
-const highlightFields: Record<string, string> = { note: "notes" };
 const locations = ["new", "later", "archive", "feed"];
 const categories = ["article", "email", "rss", "pdf", "epub", "tweet", "video"];
 function object(value: unknown): value is Record<string, unknown> {
@@ -76,47 +74,46 @@ function id(value: unknown): value is string {
       return false;
   return true;
 }
-function string(value: unknown): string {
-  if (typeof value !== "string")
-    throw new Refused("Reader creation requires string values");
-  return value;
-}
 function json(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 function body(change: Change): ReaderBody {
-  const highlight = change.item.type === "readwise.highlight";
-  const mapping = highlight ? highlightFields : sourceFields;
   const values: ReaderBody = {};
   const fields =
     change.kind === "created"
       ? Object.keys(change.item.properties)
       : [...change.changed];
   for (const field of fields) {
-    const key = mapping[field];
+    const key = sourceFields[field];
     if (key === undefined) continue;
     const value = change.item.properties[field];
+    if (key === "reading_progress") {
+      if (value == null && change.kind === "created") continue;
+      values[key] = typeof value === "number" ? value : 0;
+      continue;
+    }
     if (value != null && typeof value !== "string")
       throw new Refused(`Reader ${field} must be a string`);
     values[key] = value ?? "";
   }
-  validateBody(values, highlight ? "highlight" : "source");
+  validateBody(values, "source");
   return values;
 }
 function validateBody(
   value: unknown,
-  kind: "source" | "highlight" | "source-create" | "highlight-create",
+  kind: "source" | "source-create",
 ): asserts value is ReaderBody {
   if (!object(value)) throw new Refused("invalid saved Reader request body");
   const allowed =
     kind === "source-create"
       ? ["url"]
-      : kind === "highlight-create"
-        ? ["parent_id", "content", "notes", "tags"]
-        : kind === "highlight"
-          ? [...Object.values(highlightFields), "tags"]
-          : [...Object.values(sourceFields), "tags"];
+      : [...Object.values(sourceFields), "tags"];
   for (const [key, entry] of Object.entries(value)) {
+    if (key === "reading_progress" && kind === "source") {
+      if (typeof entry !== "number" || !(entry >= 0 && entry <= 1))
+        throw new Refused("Reader takes reading progress from 0 to 1");
+      continue;
+    }
     if (
       !allowed.includes(key) ||
       (key === "tags"
@@ -145,13 +142,6 @@ function validateBody(
     )
       throw new Refused("Reader creation needs a stable HTTP URL");
   }
-  if (
-    kind === "highlight-create" &&
-    (!id(value["parent_id"]) ||
-      typeof value["content"] !== "string" ||
-      value["content"].length === 0)
-  )
-    throw new Refused("highlight creation needs a parent and passage");
 }
 function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
   if (
@@ -162,28 +152,20 @@ function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
         : "account,base,body,id,kind,updates") ||
     value["account"] !== config.account ||
     value["base"] !== config.readerBase ||
-    ![
-      "update",
-      "delete",
-      "source-create",
-      "highlight-create",
-      "source-create-update",
-    ].includes(String(value["kind"])) ||
+    !["update", "delete", "source-create", "source-create-update"].includes(
+      String(value["kind"]),
+    ) ||
     typeof value["id"] !== "string" ||
     (value["kind"] === "source-create-update" &&
       typeof value["made"] !== "boolean")
   )
     throw new Refused("invalid or changed Reader intent context");
   const result = value as unknown as Plan;
-  const highlight = change.item.type === "readwise.highlight";
   const create = change.kind === "created";
   if (create) {
     if (
-      highlight
-        ? result.kind !== "highlight-create" ||
-          (result.id !== "" && !id(result.id))
-        : !["source-create", "source-create-update"].includes(result.kind) ||
-          (result.kind === "source-create" ? result.id !== "" : !id(result.id))
+      !["source-create", "source-create-update"].includes(result.kind) ||
+      (result.kind === "source-create" ? result.id !== "" : !id(result.id))
     )
       throw new Refused("Reader intent no longer matches its captured create");
   } else if (
@@ -195,13 +177,9 @@ function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
     throw new Refused("Reader intent no longer matches its captured change");
   validateBody(
     result.body,
-    result.kind === "source-create" || result.kind === "highlight-create"
-      ? result.kind
-      : highlight
-        ? "highlight"
-        : "source",
+    result.kind === "source-create" ? result.kind : "source",
   );
-  validateBody(result.updates, highlight ? "highlight" : "source");
+  validateBody(result.updates, "source");
   if (
     result.kind === "delete" &&
     (Object.keys(result.body).length || Object.keys(result.updates).length)
@@ -209,11 +187,7 @@ function plan(value: unknown, config: ReaderConfig, change: Change): Plan {
     throw new Refused("invalid Reader delete intent");
   return result;
 }
-function validateBaseline(
-  value: unknown,
-  operation: Plan,
-  change: Change,
-): void {
+function validateBaseline(value: unknown, operation: Plan): void {
   if (operation.kind === "delete") {
     if (value !== null && (!object(value) || Object.keys(value).length !== 0))
       throw new Refused("invalid saved Reader delete baseline");
@@ -223,10 +197,7 @@ function validateBaseline(
     operation.kind === "update" ||
     operation.kind === "source-create-update"
   ) {
-    validateBody(
-      value,
-      change.item.type === "readwise.highlight" ? "highlight" : "source",
-    );
+    validateBody(value, "source");
     if (
       Object.keys(value).sort().join(",") !==
       Object.keys(operation.body).sort().join(",")
@@ -245,7 +216,6 @@ function validateBaseline(
   const existing = value["existing"];
   if (existing === null) return;
   if (
-    operation.kind === "highlight-create" ||
     !object(existing) ||
     Object.keys(existing).sort().join(",") !== "fields,id" ||
     !id(existing["id"]) ||
@@ -303,10 +273,11 @@ export async function completeInventory(
     "Reader inventory exceeds the complete traversal limit",
   );
 }
-async function inspectPurges(
-  inventory: { purges: readonly Change[] },
+// Reader deletes a document's highlights with it, so each purge counts what the complete listing shows under it.
+export async function documentDeletes(
+  changes: readonly Change[],
   context: Context,
-): Promise<void> {
+): Promise<DeletingFrom | undefined> {
   approved.delete(context);
   const config = parseConfig(context.env);
   const client = new ReaderWriteClient(
@@ -315,35 +286,32 @@ async function inspectPurges(
     context.signal,
   );
   const purges = new Set<string>();
+  let from: DeletingFrom | undefined;
   if (config.reader && !config.inboundOnly && config.propagatePurge) {
-    for (const change of inventory.purges) {
-      if (change.kind !== "purged")
-        throw new Refused("invalid purge preflight inventory");
-      if (
-        isReaderManaged(
-          change.item.type,
-          change.item.properties,
-          config.account,
-        )
-      )
-        purges.add(String(change.item.properties["reader_id"]));
-    }
+    for (const { item } of changes)
+      if (isReaderManaged(item.type, item.properties, config.account))
+        purges.add(String(item.properties["reader_id"]));
     if (purges.size > 0) {
       const rows = await completeInventory(client, context);
-      const cascade = new Set(purges);
-      for (;;) {
-        const count = cascade.size;
-        for (const row of rows)
-          if (row.parent_id && cascade.has(row.parent_id)) cascade.add(row.id);
-        if (count === cascade.size) break;
-      }
-      if (cascade.size > 20)
-        throw new Refused(
-          `Reader purge preflight blocks ${String(cascade.size)} deletions; the limit is 20`,
-        );
+      from = {
+        where: "in Reader",
+        size: rows.length,
+        deletes: [...purges].map((id) => {
+          const cascade = new Set([id]);
+          for (let size = 0; size !== cascade.size;) {
+            size = cascade.size;
+            for (const row of rows)
+              if (row.parent_id && cascade.has(row.parent_id))
+                cascade.add(row.id);
+          }
+          cascade.delete(id);
+          return { id: `document:${id}`, takes: [...cascade] };
+        }),
+      };
     }
   }
   approved.set(context, { client, purges });
+  return from;
 }
 function values(row: ReaderDocument, keys: readonly string[]): ReaderBody {
   const result: ReaderBody = {};
@@ -352,9 +320,13 @@ function values(row: ReaderDocument, keys: readonly string[]): ReaderBody {
     result[key] =
       key === "tags"
         ? Object.keys(row.tags ?? {}).sort()
-        : typeof value === "string"
-          ? value
-          : "";
+        : key === "reading_progress"
+          ? typeof value === "number"
+            ? value
+            : 0
+          : typeof value === "string"
+            ? value
+            : "";
   }
   return result;
 }
@@ -365,7 +337,11 @@ function equal(left: ReaderBody, right: ReaderBody): boolean {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, entry]) => [
           key,
-          Array.isArray(entry) ? [...entry].sort() : entry,
+          Array.isArray(entry)
+            ? [...entry].sort()
+            : typeof entry === "number"
+              ? entry.toFixed(3)
+              : entry,
         ]),
     );
   return normal(left) === normal(right);
@@ -375,11 +351,7 @@ function answer(
   row: ReaderDocument,
   config: ReaderConfig,
 ): Entry {
-  const mapping =
-    change.item.type === "readwise.highlight"
-      ? mapReaderHighlight
-      : mapReaderSource;
-  const result = mapping(config.account, row, {
+  const result = mapReaderSource(config.account, row, {
     ...(change.item.source_id != null && { sourceId: change.item.source_id }),
     properties: change.item.properties,
   });
@@ -387,25 +359,28 @@ function answer(
     throw new Refused(
       "Reader write readback requires content preservation before acknowledgment",
     );
-  // Reader has no favorite to set. The change names the favorite to set, which
-  // Reader does not hold, so the answer says Reader holds the other one and
-  // the kit does not send it again while Marfa keeps it.
-  if (change.favorite !== undefined) result.entry.favorite = !change.favorite;
-  // The answer is what the row holds, so it carries the thumbnail the row holds while the picture is the one it was made from.
-  const held = change.item.properties;
-  const picture = result.entry.properties["image_url"];
-  const thumbnail =
-    typeof picture === "string"
-      ? heldThumbnail(
-          picture,
-          typeof held["thumbnail"] === "string" ? held["thumbnail"] : undefined,
-        )
-      : undefined;
-  const rest = Object.entries(result.entry.properties).filter(
-    ([key]) => key !== "thumbnail",
-  );
-  result.entry.properties = Object.fromEntries(
-    thumbnail === undefined ? rest : [...rest, ["thumbnail", thumbnail]],
+  if (change.changed.has("progress")) {
+    const { properties: held } = change.item;
+    const said = result.entry.properties["reader_metadata"];
+    const metadata = said as Record<string, unknown>;
+    const moved =
+      change.changed.has("reader_reading_progress") &&
+      readingStatus(metadata["reading_progress"]) !==
+        readingStatus(
+          (held["reader_metadata"] as Record<string, unknown> | undefined)?.[
+            "reading_progress"
+          ],
+        );
+    if (!moved)
+      result.entry.properties = properties({
+        ...result.entry.properties,
+        progress: held["progress"],
+        reader_metadata: { ...metadata, progress: held["progress"] ?? null },
+      });
+  }
+  result.entry.properties = keepingThumbnail(
+    change.item.properties,
+    result.entry.properties,
   );
   return result.entry;
 }
@@ -425,12 +400,23 @@ function tagsAfter(
     ? undefined
     : [...next];
 }
-function assertKind(change: Change, row: ReaderDocument): void {
+/** The fraction a status set in Marfa stands for, where the document is not already in its part of the way. */
+function fractionFor(change: Change, held: number): number | undefined {
+  const { properties: row } = change.item;
   if (
-    (change.item.type === "readwise.highlight") !==
-      (row.category === "highlight") ||
-    row.category === "note"
+    !change.changed.has("progress") ||
+    change.changed.has("reader_reading_progress") ||
+    row["category"] === "pdf"
   )
+    return undefined;
+  if (row["progress"] === "finished" && readingStatus(held) !== "finished")
+    return 1;
+  if (row["progress"] === "planned" && readingStatus(held) !== undefined)
+    return 0;
+  return undefined;
+}
+function assertDocument(row: ReaderDocument): void {
+  if (["highlight", "note"].includes(row.category))
     throw new Refused("Reader identity has a different document kind");
 }
 function settlement(
@@ -468,28 +454,7 @@ function claimStep(
     baseline: null,
   };
 }
-function highlightMatches(
-  rows: readonly ReaderDocument[],
-  before: ReadonlySet<string>,
-  request: ReaderBody,
-  exact = true,
-): ReaderDocument[] {
-  const rest = Object.fromEntries(
-    Object.entries(request).filter(
-      ([key]) => !["parent_id", "content"].includes(key),
-    ),
-  );
-  return rows.filter(
-    (row) =>
-      !before.has(row.id) &&
-      row.category === "highlight" &&
-      row.parent_id === request["parent_id"] &&
-      row.content === request["content"] &&
-      (!exact || equal(values(row, Object.keys(rest)), rest)),
-  );
-}
 // A document Reader held before the create is the person's, never the create's.
-// A same-passage highlight with another note or tags may be the create's, edited in Reader, so it leaves the create uncertain.
 async function madeBy(
   held: OutboundIntent,
   operation: Plan,
@@ -498,34 +463,19 @@ async function madeBy(
 ): Promise<string | undefined> {
   if (operation.kind === "source-create-update")
     return operation.made === true ? operation.id : undefined;
-  if (operation.kind === "highlight-create" && operation.id !== "")
-    return operation.id;
   if (held.requestNotApplied === true) return undefined;
   const saved = held.baseline as { ids: string[]; existing: unknown };
-  if (operation.kind === "source-create" && saved.existing !== null)
-    return undefined;
+  if (saved.existing !== null) return undefined;
   const before = new Set(saved.ids);
-  const rows = await completeInventory(client, context);
-  const matches =
-    operation.kind === "highlight-create"
-      ? highlightMatches(rows, before, operation.body)
-      : rows.filter(
-          (row) =>
-            !before.has(row.id) &&
-            !["highlight", "note"].includes(row.category) &&
-            row.source_url === operation.body["url"],
-        );
+  const matches = (await completeInventory(client, context)).filter(
+    (row) =>
+      !before.has(row.id) &&
+      !["highlight", "note"].includes(row.category) &&
+      row.source_url === operation.body["url"],
+  );
   if (matches.length > 1)
     throw new Refused(
       "Reader creation remains uncertain; more than one new object matches it",
-    );
-  if (
-    matches.length === 0 &&
-    operation.kind === "highlight-create" &&
-    highlightMatches(rows, before, operation.body, false).length > 0
-  )
-    throw new Refused(
-      "Reader creation remains uncertain; a new highlight of the passage differs from it",
     );
   return matches[0]?.id;
 }
@@ -541,7 +491,7 @@ async function settle(
   let target = saved?.id;
   if (saved === undefined) {
     const operation = plan(held.request, config, held.change);
-    validateBaseline(held.baseline, operation, held.change);
+    validateBaseline(held.baseline, operation);
     target = await madeBy(held, operation, client, context);
   }
   if (target === undefined || (await client.document(target)) === undefined) {
@@ -554,11 +504,7 @@ async function settle(
       held.token,
       claimStep(target, config),
     );
-  const canonical = readerIdentity(
-    config.account,
-    claimKind(held.change.item.type),
-    target,
-  );
+  const canonical = readerIdentity(config.account, "document", target);
   if (readClaims(context.state.get(claimsKey)).get(itemId) === canonical)
     await context.outbound.acknowledge(itemId, held.token);
 }
@@ -575,7 +521,6 @@ async function performChange(
   const claimed = claimedId(
     readClaims(context.state.get(claimsKey)).get(change.item.id),
     config.account,
-    claimKind(change.item.type),
   );
   if (change.kind === "trashed" || change.kind === "purged") {
     const pending = context.outbound.get(change.item.id);
@@ -603,18 +548,10 @@ async function performChange(
       return;
   }
   if (change.kind === "trashed") return;
-  if (!["readwise.source", "readwise.highlight"].includes(change.item.type))
-    throw new Refused("unsupported Reader row type");
   const create = change.kind === "created";
   const props = change.item.properties;
-  // Reader's archive is Marfa's archived state; highlights have no state in
-  // Reader, and a restore from the bin is not an archive move.
-  if (
-    (change.kind === "archived" || change.kind === "restored") &&
-    (change.item.type !== "readwise.source" ||
-      (change.kind === "restored" && change.was !== "archived"))
-  )
-    return;
+  // Reader's archive is Marfa's archived state; a restore from the bin is not an archive move.
+  if (change.kind === "restored" && change.was !== "archived") return;
   if (
     create
       ? props["reader_create"] !== true ||
@@ -624,19 +561,17 @@ async function performChange(
       : !isReaderManaged(change.item.type, props, config.account)
   )
     throw new Refused(
-      !create && (change.tags !== undefined || change.favorite !== undefined)
-        ? "Reader does not manage this row, and Readwise's export has no way to change its tags or favorite"
-        : "Reader does not own this row or its explicit create request",
+      "Reader does not own this row or its explicit create request",
     );
   if (change.kind === "purged" && !config.propagatePurge) return;
-  // A change of tags or favorite alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
+  // A change of tags alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
   if (
     approved.get(context) === undefined &&
     change.kind === "updated" &&
     change.changed.size === 0 &&
-    (change.tags !== undefined || change.favorite !== undefined)
+    change.tags !== undefined
   )
-    await inspectPurges({ purges: [] }, context);
+    await documentDeletes([], context);
   const gate = approved.get(context);
   if (gate === undefined)
     throw new Refused(
@@ -656,58 +591,33 @@ async function performChange(
     let operation: Plan;
     let baseline: JsonValue;
     if (create) {
-      const highlight = change.item.type === "readwise.highlight";
-      const request: ReaderBody = highlight
-        ? {
-            parent_id: string(props["reader_parent_id"]),
-            content: string(props["text"]),
-            ...updates,
-          }
-        : { url: string(props["url"]) };
-      validateBody(request, highlight ? "highlight-create" : "source-create");
+      const fraction = fractionFor(change, 0);
+      if (fraction !== undefined) updates["reading_progress"] = fraction;
+      const request: ReaderBody = { url: text(change.item, "url") };
+      validateBody(request, "source-create");
       // A row restored after its create was overtaken takes back the object it claimed, so nothing is made twice.
       const adopted =
         claimed === undefined ? undefined : await client.document(claimed);
       if (
         adopted !== undefined &&
-        (highlight
-          ? adopted.category === "highlight" &&
-            adopted.parent_id === request["parent_id"] &&
-            adopted.content === request["content"]
-          : !["highlight", "note"].includes(adopted.category) &&
-            adopted.source_url === request["url"])
+        !["highlight", "note"].includes(adopted.category) &&
+        adopted.source_url === request["url"]
       ) {
         operation = {
           account: config.account,
           base: config.readerBase,
-          ...(highlight
-            ? { kind: "highlight-create", body: request, updates: {} }
-            : {
-                kind: "source-create-update",
-                body: updates,
-                updates: {},
-                made: true,
-              }),
+          kind: "source-create-update",
+          body: updates,
+          updates: {},
+          made: true,
           id: adopted.id,
         };
-        baseline = highlight
-          ? { ids: [], existing: null }
-          : json(values(adopted, Object.keys(updates)));
+        baseline = json(values(adopted, Object.keys(updates)));
       } else {
-        if (highlight) {
-          const parent = await client.document(String(request["parent_id"]));
-          if (
-            parent === undefined ||
-            ["highlight", "note"].includes(parent.category)
-          )
-            throw new Refused(
-              "Reader highlight parent is missing or not a document",
-            );
-        }
         const inventory = await completeInventory(client, context);
-        const existing = highlight
-          ? []
-          : inventory.filter((row) => row.source_url === request["url"]);
+        const existing = inventory.filter(
+          (row) => row.source_url === request["url"],
+        );
         if (existing.length > 1)
           throw new Refused("Reader URL matches multiple documents");
         const previous = existing[0];
@@ -724,10 +634,10 @@ async function performChange(
         operation = {
           account: config.account,
           base: config.readerBase,
-          kind: highlight ? "highlight-create" : "source-create",
+          kind: "source-create",
           id: "",
           body: request,
-          updates: highlight ? {} : updates,
+          updates,
         };
       }
     } else {
@@ -741,7 +651,7 @@ async function performChange(
         throw new Refused(
           "Reader update target is missing; it is never recreated",
         );
-      if (before !== undefined) assertKind(change, before);
+      if (before !== undefined) assertDocument(before);
       // A document already moved out of Reader's archive stays where it is.
       if (
         change.kind === "restored" &&
@@ -754,10 +664,12 @@ async function performChange(
           ? tagsAfter(before, change)
           : undefined;
       if (tags !== undefined) updates["tags"] = [...tags];
-      // Nothing to send. A tag or favorite change is answered with what Reader holds, so the kit does not take it for done.
+      const fraction = fractionFor(change, before?.reading_progress ?? 0);
+      if (fraction !== undefined) updates["reading_progress"] = fraction;
+      // Nothing to send. A change of tags or progress is answered with what Reader holds, so the kit does not take it for done.
       if (change.kind !== "purged" && Object.keys(updates).length === 0)
         return before !== undefined &&
-          (change.tags !== undefined || change.favorite !== undefined)
+          (change.tags !== undefined || change.changed.has("progress"))
           ? answer(change, before, config)
           : undefined;
       baseline =
@@ -779,7 +691,7 @@ async function performChange(
     });
   }
   let operation = plan(held.request, config, held.change);
-  validateBaseline(held.baseline, operation, held.change);
+  validateBaseline(held.baseline, operation);
   if (held.acknowledged) return;
   const retryProvenNotApplied = held.requestNotApplied === true;
   if (retryProvenNotApplied)
@@ -796,32 +708,7 @@ async function performChange(
     return;
   }
   let matched = false;
-  if (operation.kind === "highlight-create" && operation.id === "") {
-    if (
-      !object(held.baseline) ||
-      !Array.isArray(held.baseline["ids"]) ||
-      held.baseline["ids"].some((value) => !id(value))
-    )
-      throw new Refused("invalid saved Reader highlight inventory");
-    if (recovered && !retryProvenNotApplied) {
-      const matches = highlightMatches(
-        await completeInventory(client, context),
-        new Set(held.baseline["ids"] as string[]),
-        operation.body,
-      );
-      if (matches.length !== 1)
-        throw new Refused(
-          "Reader highlight creation remains uncertain; no automatic retry or ambiguous adoption",
-        );
-      readerId = matches[0]?.id ?? "";
-    } else readerId = (await client.save(operation.body)).id;
-    // The answer is journaled, so a trash that overtakes what follows knows which highlight the create made.
-    held = await context.outbound.advance(change.item.id, held.token, {
-      request: json({ ...operation, id: readerId }),
-      baseline: held.baseline,
-    });
-    operation = plan(held.request, config, held.change);
-  } else if (operation.kind === "source-create") {
+  if (operation.kind === "source-create") {
     const baseline = held.baseline;
     if (!object(baseline)) throw new Refused("invalid Reader create baseline");
     const previous = baseline["existing"];
@@ -844,15 +731,7 @@ async function performChange(
   let row = await client.document(readerId);
   if (row === undefined)
     throw new Refused("Reader write target is missing; it is never recreated");
-  assertKind(held.change, row);
-  if (
-    operation.kind === "highlight-create" &&
-    (row.parent_id !== operation.body["parent_id"] ||
-      row.content !== operation.body["content"])
-  )
-    throw new Refused(
-      "Reader creation confirmation does not match the saved highlight",
-    );
+  assertDocument(row);
   if (
     operation.kind === "source-create" &&
     row.source_url !== operation.body["url"]
@@ -897,7 +776,7 @@ async function performChange(
       throw new Refused(
         "Reader update target is missing; it is never recreated",
       );
-    assertKind(held.change, row);
+    assertDocument(row);
   }
   const updates =
     operation.kind === "update" || operation.kind === "source-create-update"
@@ -907,10 +786,7 @@ async function performChange(
     Object.keys(updates).length > 0 &&
     !equal(values(row, Object.keys(updates)), updates)
   ) {
-    validateBody(
-      held.baseline,
-      change.item.type === "readwise.highlight" ? "highlight" : "source",
-    );
+    validateBody(held.baseline, "source");
     if (!equal(values(row, Object.keys(updates)), held.baseline))
       throw new Refused(
         "Reader fields changed after the saved baseline; pending intent retained",
@@ -919,40 +795,18 @@ async function performChange(
     row = await client.document(readerId);
     if (row === undefined)
       throw new Unreachable("Reader update readback is missing");
-    assertKind(held.change, row);
+    assertDocument(row);
   }
   if (create)
     await context.setLink(
       held.change.item,
-      readerIdentity(
-        config.account,
-        change.item.type === "readwise.highlight" ? "highlight" : "document",
-        readerId,
-      ),
+      readerIdentity(config.account, "document", readerId),
     );
   const result = answer(held.change, row, config);
   await context.outbound.acknowledge(change.item.id, held.token, result);
   return result;
 }
 
-function mappedFailure(error: unknown): never {
-  if (error instanceof RateLimited)
-    throw new Unreachable(error.message, {
-      scope: "Reader",
-      retryAt: error.until,
-    });
-  throw error;
-}
-export async function preflight(
-  inventory: { purges: readonly Change[] },
-  context: Context,
-): Promise<void> {
-  try {
-    await inspectPurges(inventory, context);
-  } catch (error) {
-    mappedFailure(error);
-  }
-}
 export async function onChange(
   change: Change,
   context: Context,
@@ -967,6 +821,6 @@ export async function onChange(
       context.outbound.get(change.item.id) !== undefined
     )
       throw new Unreachable(error.message);
-    mappedFailure(error);
+    throw error;
   }
 }

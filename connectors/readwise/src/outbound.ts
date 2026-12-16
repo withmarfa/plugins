@@ -1,0 +1,127 @@
+import {
+  holdLimit,
+  Unreachable,
+  type Change,
+  type DeletingFrom,
+  type Entry,
+  type PreflightContext,
+} from "@withmarfa/connector";
+import {
+  createHighlight,
+  deleteHighlight,
+  highlightDeletes,
+  remakeHighlight,
+  updateHighlight,
+} from "./highlight-outbound.js";
+import { RateLimited, ReadwiseAuthorizationError } from "./http.js";
+import { vendorOf, type OutboundContext } from "./outbound-vendor.js";
+import { isReaderManaged } from "./reader.js";
+import {
+  documentDeletes,
+  onChange as documentChange,
+} from "./reader/outbound.js";
+import type { settings } from "./settings.js";
+import { createSource, updateSource } from "./source-outbound.js";
+import { highlightType } from "./types.js";
+
+/** A refused token and a rate limit hold back only what goes through the API that answered so. */
+async function mapped<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof RateLimited)
+      throw new Unreachable(error.message, {
+        scope: error.api,
+        retryAt: error.until,
+      });
+    if (error instanceof ReadwiseAuthorizationError)
+      throw new Unreachable(
+        `${error.api} does not let this access token read (HTTP ${String(error.status)})`,
+        { scope: error.api },
+      );
+    throw error;
+  }
+}
+
+const isHighlight = ({ item }: Change) => item.type === highlightType.id;
+
+export function onChange(
+  change: Change,
+  context: OutboundContext,
+): Promise<Entry | undefined> {
+  return mapped(async () => {
+    const vendor = vendorOf(context);
+    const { item, kind } = change;
+    const gone = kind === "trashed" || kind === "purged";
+    if (isHighlight(change)) {
+      if (kind === "created") return createHighlight(change, context, vendor);
+      if (!gone) return updateHighlight(change, vendor);
+      await deleteHighlight(change, context, vendor);
+      return undefined;
+    }
+    if (
+      isReaderManaged(item.type, item.properties) ||
+      item.properties["reader_create"] === true
+    )
+      return documentChange(change, context);
+    if (kind === "created") await createSource(change, context, vendor);
+    else if (!gone) return updateSource(change, vendor);
+    return undefined;
+  });
+}
+
+export function remake(
+  change: Change,
+  context: OutboundContext,
+): Promise<boolean> {
+  return mapped(() =>
+    isHighlight(change)
+      ? remakeHighlight(change, context, vendorOf(context))
+      : Promise.resolve(false),
+  );
+}
+
+export function preflight(
+  {
+    purges,
+    trashes,
+  }: {
+    readonly purges: readonly Change[];
+    readonly trashes: readonly Change[];
+  },
+  context: PreflightContext<typeof settings>,
+): Promise<void> {
+  return mapped(async () => {
+    const from: DeletingFrom[] = [];
+    const deletes = highlightDeletes(
+      [...purges, ...trashes].filter(isHighlight),
+      context,
+    );
+    if (deletes.length > 0)
+      from.push({
+        where: "in the library",
+        // No whole can be over the limit, so nothing is read.
+        size:
+          deletes.length <= holdLimit
+            ? deletes.length
+            : await vendorOf(context).highlights.count(),
+        deletes,
+      });
+    const documents = await documentDeletes(
+      purges.filter((change) => !isHighlight(change)),
+      context,
+    );
+    if (documents !== undefined) from.push(documents);
+    if (from.length > 0)
+      context.holdDeletes({
+        vendor: "Readwise",
+        things:
+          documents === undefined
+            ? "highlights"
+            : deletes.length === 0
+              ? "documents and highlights"
+              : "highlights and documents",
+        from,
+      });
+  });
+}

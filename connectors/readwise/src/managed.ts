@@ -5,6 +5,7 @@ import {
   mapHighlight,
   mapReaderSource,
   mapReaderHighlight,
+  properties,
   readerIdentity,
   sourceFields,
   highlightFields,
@@ -96,17 +97,11 @@ export class SharedRows {
     private readonly context: SharedContext,
     private readonly reader: ReaderReader,
     private readonly preserve?: (job: ContentJob) => Promise<void>,
-    private readonly rows: {
-      held?: Held;
-      fromReader?: Set<string>;
-    } = {},
+    private readonly held: Held = nothingHeld,
   ) {}
-  private get held(): Held {
-    return this.rows.held ?? nothingHeld;
-  }
   private check(row: Item): void {
     if (this.held.key(row.id))
-      throw new HeldRow("A Reader write for this row is not yet settled");
+      throw new HeldRow("A write of this row to Readwise is not yet settled");
   }
   private document(id: string) {
     let value = this.fetched.get(id);
@@ -183,21 +178,33 @@ export class SharedRows {
     entry: Entry,
     external?: string | null,
   ): Promise<Item | "purged" | undefined> {
+    const linked = await this.context.inspect(type, {
+      links: [
+        entry.source_id,
+        ...(external
+          ? [
+              readerIdentity(
+                this.account,
+                type === "readwise.source" ? "document" : "highlight",
+                external,
+              ),
+            ]
+          : []),
+      ],
+    });
     const natural = await this.context.inspect(type, {
       source_ids: [entry.source_id],
     });
-    const canonical = external
-      ? readerIdentity(
-          this.account,
-          type === "readwise.source" ? "document" : "highlight",
-          external,
-        )
-      : undefined;
-    const linked = canonical
-      ? await this.context.inspect(type, { links: [canonical] })
-      : { items: [], tombstones: [] };
+    // A row made again at Readwise keeps the first ID as its natural key, so only its link says what it is now.
     const items = new Map(
-      [...natural.items, ...linked.items].map((item) => [item.id, item]),
+      [
+        ...linked.items,
+        ...natural.items.filter(
+          (item) =>
+            item.properties["canonical_key"] === undefined ||
+            isReaderManaged(type, item.properties),
+        ),
+      ].map((item) => [item.id, item]),
     );
     if (
       items.size > 1 ||
@@ -288,6 +295,7 @@ export class SharedRows {
       }
     const properties = { ...current.properties };
     if (exportEntry !== undefined) {
+      delete properties["readwise_color"];
       const { original_values: refused, ...exported } = exportEntry.properties;
       Object.assign(properties, exported);
       // The export's refused values replace its earlier ones: a field it now refuses no longer holds the value it sent before.
@@ -348,7 +356,6 @@ export class SharedRows {
   }
   async source(source: Source): Promise<Entry | undefined> {
     const entry = mapSource(this.account, source);
-    if (source.source === "reader") this.rows.fromReader?.add(entry.source_id);
     const held = await this.locate(
       "readwise.source",
       entry,
@@ -365,8 +372,12 @@ export class SharedRows {
     source: Source,
     highlight: Highlight,
   ): Promise<Entry | undefined> {
-    const entry = mapHighlight(this.account, source.user_book_id, highlight);
-    if (source.source === "reader") this.rows.fromReader?.add(entry.source_id);
+    const entry = mapHighlight(
+      this.account,
+      source.user_book_id,
+      highlight,
+      source.source,
+    );
     const held = await this.locate(
       "readwise.highlight",
       entry,
@@ -379,6 +390,25 @@ export class SharedRows {
       isReaderManaged("readwise.highlight", held.properties, this.account)
     )
       return this.managed("readwise.highlight", held, entry);
+    const kept = held?.properties ?? {};
+    if (
+      held === undefined
+        ? this.held.passage(highlight.text)
+        : String(kept["canonical_key"]).startsWith(
+            `${this.account}:reader-highlight:`,
+          )
+    )
+      throw new HeldRow(
+        "A highlight made in Marfa is not yet settled at Readwise",
+      );
+    const text = entry.properties["text"];
+    entry.properties = properties({
+      ...entry.properties,
+      readwise_replaced: kept["readwise_replaced"],
+      ...(source.source === "reader" &&
+        held !== undefined &&
+        kept["text"] !== text && { readwise_text: text }),
+    });
     // A non-adopted highlight can reference an already adopted parent.
     if (source.source === "reader" && source.external_id) {
       const parent = await this.context.inspect("readwise.source", {
@@ -401,18 +431,15 @@ export class SharedRows {
     }
     return entry;
   }
-  async deletion(type: string, natural: string): Promise<string | undefined> {
-    const found = await this.context.inspect(type, { source_ids: [natural] });
-    const row = found.items[0];
-    if (row !== undefined) this.check(row);
-    if (
-      row !== undefined &&
-      isReaderManaged(type, row.properties, this.account)
-    )
-      return undefined;
-    return typeof row?.properties["canonical_key"] === "string"
-      ? row.properties["canonical_key"]
-      : natural;
+  // A tombstone speaks only for the row linked to the ID it names, not for one since made again under another.
+  async deletion(type: string, key: string): Promise<string | undefined> {
+    const [linked] = (await this.context.inspect(type, { links: [key] })).items;
+    if (linked !== undefined) {
+      this.check(linked);
+      return key;
+    }
+    const named = await this.context.inspect(type, { source_ids: [key] });
+    return named.items.length === 0 ? key : undefined;
   }
   async retry(
     scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },

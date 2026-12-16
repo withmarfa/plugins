@@ -26,6 +26,15 @@
       "type": "string",
       "description": "The source user_book_id in Readwise, distinct from the item natural key."
     },
+    "readwise_source": {
+      "type": "string",
+      "description": "The service the highlight's source was imported from, where `reader` is a highlight that comes from Reader."
+    },
+    "readwise_replaced": {
+      "type": "array",
+      "items_type": "string",
+      "description": "Short digests of the last texts, notes and colors an edit made in Marfa replaced at Readwise, each led by its field's name."
+    },
     "readwise_color": {
       "type": "string",
       "description": "The original highlight color, including values core.highlight cannot represent."
@@ -174,7 +183,11 @@
     },
     "readwise_text": {
       "type": "string",
-      "description": "The export passage as Markdown, when it differs from the passage Reader holds."
+      "description": "The export passage as Markdown, when it differs from the passage Reader holds or from `text`."
+    },
+    "reader_passage": {
+      "type": "string",
+      "description": "The passage as Reader holds it, without formatting, when it differs from `text`."
     },
     "category": {
       "type": "string",

@@ -74,6 +74,9 @@ function fixture(capacity = false, hints?: ReaderContext["hints"]) {
       readwise_reader_include_feed: false,
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
+      readwise_returned_highlights: "Keep mine",
+      readwise_confirm_deletes: undefined,
+      readwise_confirm_archives: undefined,
       readwise_content_max_bytes: 268435456,
       readwise_reader: true,
     },
@@ -748,15 +751,24 @@ describe("Reader pending create admission", () => {
     },
   );
 
-  it("blocks a highlight matching an unlinked create's parent and passage", async () => {
+  it("holds back a highlight that may be one made in Marfa whose save has no answer yet", async () => {
     const f = fixture();
-    f.rows.push(
-      pending("readwise.highlight", {
-        reader_parent_id: "doc",
-        text: "Saved passage",
-        notes: "Local note",
-      }),
-    );
+    const row = pending("readwise.highlight", { text: "Saved *passage*" });
+    f.outbound.push({
+      token: "token",
+      change: { kind: "created", item: row, changed: new Set() },
+      request: {
+        op: "create",
+        tries: [
+          {
+            api: "Reader",
+            body: { parent_id: "doc", content: "Saved passage" },
+          },
+        ],
+      },
+      baseline: null,
+      acknowledged: false,
+    });
     f.setPages([
       [
         { id: "doc", category: "article" },
@@ -765,7 +777,6 @@ describe("Reader pending create admission", () => {
           category: "highlight",
           parent_id: "doc",
           content: "Saved passage",
-          notes: "Reader note",
         },
       ],
     ]);
@@ -773,16 +784,11 @@ describe("Reader pending create admission", () => {
     expect(f.writes.map(({ entry }) => entry.source_id)).toEqual([
       "one:reader-document:doc",
     ]);
-    expect(f.conditions.get("readwise:reader-import:hi")).toMatch(
-      /pending.*create/i,
-    );
     expect(f.states.get("reader-list")?.get("listing")).toMatchObject({
       pending: ["hi"],
     });
 
-    const local = f.rows[0];
-    if (local === undefined) throw new Error("missing local create");
-    local.properties = { ...local.properties, text: "Other passage" };
+    f.outbound.length = 0;
     await f.run();
     expect(f.writes.map(({ entry }) => entry.source_id)).toContain(
       "one:reader-highlight:hi",

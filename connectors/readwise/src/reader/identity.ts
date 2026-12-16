@@ -323,19 +323,9 @@ export class ReaderIdentities {
       pending.add(claim[0]);
       claims.set(...claim);
     }
-    for (const [type, kind] of [
-      ["readwise.source", "document"],
-      ["readwise.highlight", "highlight"],
-    ] as const) {
-      const links = [
-        ...new Set(
-          [...claims.values()].filter((canonical) =>
-            canonical.startsWith(`${this.account}:reader-${kind}:`),
-          ),
-        ),
-      ];
-      if (links.length === 0) continue;
-      const found = await this.context.inspect(type, { links });
+    const links = [...new Set(claims.values())];
+    if (links.length > 0) {
+      const found = await this.context.inspect("readwise.source", { links });
       const held = new Set([
         ...found.items.map((row) => String(row.properties["canonical_key"])),
         ...found.tombstones.map((tombstone) => tombstone.key),
@@ -371,6 +361,7 @@ export class ReaderIdentities {
   }
   private addPendingCreate(row: Item): void {
     if (
+      row.type === "readwise.source" &&
       row.properties["account"] === this.account &&
       row.properties["reader_create"] === true &&
       row.properties["reader_id"] == null &&
@@ -554,8 +545,12 @@ export class ReaderIdentities {
             },
             highlight.is_deleted
               ? {}
-              : mapHighlight(this.account, source.user_book_id, highlight)
-                  .properties,
+              : mapHighlight(
+                  this.account,
+                  source.user_book_id,
+                  highlight,
+                  source.source,
+                ).properties,
           );
         }
       }
@@ -730,16 +725,10 @@ export class ReaderIdentities {
         enrichment: { sourceId: canonical, properties: {} },
       };
     if (
+      kind === "document" &&
+      typeof document.source_url === "string" &&
       this.pendingCreates.some(
-        (row) =>
-          row.type === type &&
-          (kind === "highlight"
-            ? typeof document.parent_id === "string" &&
-              typeof document.content === "string" &&
-              row.properties["reader_parent_id"] === document.parent_id &&
-              row.properties["text"] === document.content
-            : typeof document.source_url === "string" &&
-              row.properties["url"] === document.source_url),
+        (row) => row.properties["url"] === document.source_url,
       )
     )
       throw new Error(
@@ -807,6 +796,7 @@ export class ReaderIdentities {
               this.account,
               evidence.source.user_book_id,
               evidence.highlight,
+              evidence.source.source,
             ).properties,
           );
         }
