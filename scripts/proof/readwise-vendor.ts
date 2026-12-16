@@ -15,27 +15,60 @@ export interface ReaderFixtureDocument {
   source_url?: string;
   image_url?: string;
   author?: string;
+  reading_progress?: number;
+}
+export interface FixtureTag {
+  id?: number;
+  name: string;
+}
+export interface ReaderFixtureHighlight {
+  id: number;
+  external_id?: string | null;
+  text: string;
+  note?: string;
+  color?: string;
+  url?: string | null;
+  location?: number;
+  location_type?: string;
+  highlighted_at?: string;
+  tags?: FixtureTag[];
+  is_favorite?: boolean;
+  is_deleted?: boolean;
 }
 export interface ReaderFixtureSource {
   user_book_id: number;
   source: string;
-  external_id: string;
+  external_id?: string | null;
   title: string;
+  author?: string | null;
+  source_url?: string | null;
+  category?: string;
+  summary?: string | null;
   document_note?: string;
   cover_image_url?: string;
-  book_tags?: { name: string }[];
+  book_tags?: FixtureTag[];
   is_deleted?: boolean;
   updated_at?: string;
-  highlights: {
-    id: number;
-    external_id: string;
-    text: string;
-    note?: string;
-    tags?: { name: string }[];
-    is_favorite?: boolean;
-    is_deleted?: boolean;
-  }[];
+  highlights: ReaderFixtureHighlight[];
 }
+export type Fault = "lost" | "throttled" | "forbidden" | "down";
+interface Answer {
+  status: number;
+  body?: unknown;
+}
+const tagRecord = (tags: unknown): Pick<ReaderFixtureDocument, "tags"> =>
+  Array.isArray(tags)
+    ? {
+        tags: Object.fromEntries(
+          tags.map((tag) => [String(tag), { name: String(tag) }]),
+        ),
+      }
+    : {};
+const plain = (text: string): string =>
+  text
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 export async function readwiseVendor({
   incremental = false,
   token = "reader-fixture-token",
@@ -48,7 +81,320 @@ export async function readwiseVendor({
     body: Record<string, unknown>;
   }[] = [];
   const requests: string[] = [];
-  let uncertain = false;
+  const faults: { how: Fault; on: RegExp }[] = [];
+  let denied: RegExp | undefined;
+  let readerReaches = true;
+  let nextId = 9_000;
+  // What Reader first gave Highlights for one of its passages, which any later change in Reader puts back.
+  const passages = new Map<string, string>();
+  const original = new Map<number, Pick<ReaderFixtureSource, "title">>();
+  const mint = (): number => (nextId += 1);
+  const live = (id: number) => {
+    for (const source of sources)
+      for (const highlight of source.highlights)
+        if (highlight.id === id && highlight.is_deleted !== true)
+          return { source, highlight };
+    return undefined;
+  };
+  const tagged = (tags: FixtureTag[], name: string): Answer => {
+    if (name.length > 127)
+      return { status: 400, body: { name: ["no more than 127 characters"] } };
+    if (tags.some((tag) => tag.name === name))
+      return {
+        status: 400,
+        body: { name: "Tag with this name already exists" },
+      };
+    const tag = { id: mint(), name };
+    tags.push(tag);
+    return { status: 201, body: tag };
+  };
+  const numbered = (tags: FixtureTag[] | undefined) =>
+    (tags ?? []).map((tag) => Object.assign(tag, { id: tag.id ?? mint() }));
+  const untag = (tags: FixtureTag[], id: number): Answer => {
+    const at = tags.findIndex((tag) => tag.id === id);
+    if (at < 0) return { status: 404, body: { detail: "Not found." } };
+    tags.splice(at, 1);
+    return { status: 204 };
+  };
+  const toHighlights = (id: string): void => {
+    if (!readerReaches) return;
+    const document = documents.get(id);
+    for (const source of sources) {
+      const held = source.highlights.filter((one) => one.external_id === id);
+      for (const one of held) if (!passages.has(id)) passages.set(id, one.text);
+      if (document === undefined) {
+        for (const one of held) one.is_deleted = true;
+        continue;
+      }
+      if (
+        document.category !== "highlight" ||
+        source.source !== "reader" ||
+        source.external_id !== document.parent_id
+      )
+        continue;
+      const values = {
+        text: passages.get(id) ?? document.content ?? "",
+        note: document.notes ?? "",
+        tags: Object.keys(document.tags ?? {}).map((name) => ({
+          id: mint(),
+          name,
+        })),
+      };
+      const current = held.find((one) => one.is_deleted !== true);
+      if (current !== undefined) Object.assign(current, values);
+      else source.highlights.push({ id: mint(), external_id: id, ...values });
+    }
+  };
+  const highlightsApi = (
+    method: string,
+    path: string,
+    body: Record<string, unknown>,
+  ): Answer | undefined => {
+    const missing = { status: 404, body: { detail: "Not found." } };
+    if (path === "/v2/highlights/" && method === "GET")
+      return {
+        status: 200,
+        body: {
+          count: sources.flatMap((source) =>
+            source.highlights.filter((one) => one.is_deleted !== true),
+          ).length,
+          next: null,
+          results: [],
+        },
+      };
+    if (path === "/v2/highlights/" && method === "POST") {
+      const given = (body["highlights"] as Record<string, unknown>[])[0] ?? {};
+      const text = String(given["text"] ?? "").trim();
+      if (text === "" || text.length > 8_191)
+        return { status: 400, body: [{ text: ["refused"] }] };
+      const value = (name: string) =>
+        typeof given[name] === "string" ? given[name] : null;
+      let source = sources.find(
+        (one) =>
+          one.is_deleted !== true &&
+          (original.get(one.user_book_id)?.title ?? one.title) ===
+            value("title") &&
+          (one.author ?? null) === value("author") &&
+          (one.source_url ?? null) === value("source_url") &&
+          one.source === value("source_type"),
+      );
+      if (source === undefined) {
+        source = {
+          user_book_id: mint(),
+          source: value("source_type") ?? "api",
+          title: value("title") ?? "Quotes",
+          author: value("author"),
+          source_url: value("source_url"),
+          highlights: [],
+        };
+        sources.push(source);
+      }
+      source.category = value("category") ?? "books";
+      if (source.source === "reader") {
+        source.external_id = null;
+        source.summary = null;
+      }
+      const note = value("note");
+      const same = source.highlights.find(
+        (one) => one.is_deleted !== true && one.text === text,
+      );
+      if (same !== undefined && note !== null) same.note = note;
+      const made: ReaderFixtureHighlight | undefined =
+        same === undefined ? { id: mint(), text, note: note ?? "" } : undefined;
+      if (made !== undefined) {
+        for (const name of ["location", "location_type", "highlighted_at"])
+          if (given[name] !== undefined)
+            Object.assign(made, { [name]: given[name] });
+        source.highlights.push(made);
+      }
+      return {
+        status: 200,
+        body: [
+          {
+            id: source.user_book_id,
+            title: source.title,
+            modified_highlights: made === undefined ? [] : [made.id],
+          },
+        ],
+      };
+    }
+    const match =
+      /^\/v2\/(highlights|books)\/(\d+)\/(?:tags(?:\/(?:(\d+)\/)?)?)?$/.exec(
+        path,
+      );
+    if (match === null) return undefined;
+    const [, of, rawId, tagId] = match;
+    const id = Number(rawId);
+    const onTags = path.includes("/tags");
+    if (of === "books") {
+      const source = sources.find(
+        (one) => one.user_book_id === id && one.is_deleted !== true,
+      );
+      if (source === undefined) return missing;
+      if (onTags) {
+        const tags = (source.book_tags ??= []);
+        if (method === "GET") return { status: 200, body: numbered(tags) };
+        if (method === "POST") {
+          const answer = tagged(tags, String(body["name"]));
+          return answer.status === 400 && String(body["name"]).length <= 127
+            ? {
+                status: 400,
+                body: {
+                  non_field_errors: [
+                    "The fields user_book, name must make a unique set.",
+                  ],
+                },
+              }
+            : answer;
+        }
+        return untag(tags, Number(tagId));
+      }
+      if (method !== "PATCH") return undefined;
+      const first = original.get(id) ?? {
+        title: source.title,
+        ...(source.author !== undefined && { author: source.author }),
+      };
+      original.set(id, first);
+      for (const [key, name] of [
+        ["title_override", "title"],
+        ["author_override", "author"],
+      ] as const)
+        if (body[key] !== undefined)
+          Object.assign(source, {
+            [name]:
+              body[key] === ""
+                ? (Reflect.get(first, name) as unknown)
+                : body[key],
+          });
+      if (body["category"] !== undefined) {
+        if (
+          !["books", "articles", "tweets", "podcasts"].includes(
+            String(body["category"]),
+          )
+        )
+          return { status: 400, body: { category_override: ["not valid"] } };
+        source.category = String(body["category"]);
+      }
+      return { status: 200, body: { id } };
+    }
+    const found = live(id);
+    if (found === undefined) return missing;
+    const { source, highlight } = found;
+    if (onTags) {
+      const tags = (highlight.tags ??= []);
+      if (method === "GET")
+        return {
+          status: 200,
+          body: { count: tags.length, next: null, results: numbered(tags) },
+        };
+      return method === "POST"
+        ? tagged(tags, String(body["name"]))
+        : untag(tags, Number(tagId));
+    }
+    if (method === "DELETE") {
+      highlight.is_deleted = true;
+      return { status: 204 };
+    }
+    if (method === "PATCH") {
+      const { text, note, color, url } = body;
+      if (typeof text === "string") {
+        if (text.length > 8_191)
+          return { status: 400, body: { text: ["refused"] } };
+        if (typeof highlight.external_id === "string")
+          passages.set(
+            highlight.external_id,
+            passages.get(highlight.external_id) ?? highlight.text,
+          );
+        highlight.text = text.trim();
+      }
+      if (typeof note === "string")
+        highlight.note = note.slice(0, 8_191).trim();
+      if (typeof url === "string") highlight.url = url;
+      if (typeof color === "string") {
+        highlight.color = color;
+        if (color !== "" && color !== "yellow")
+          tagged((highlight.tags ??= []), color);
+      }
+    }
+    return {
+      status: 200,
+      body: {
+        id,
+        book_id: source.user_book_id,
+        text: highlight.text,
+        note: highlight.note ?? "",
+        color: highlight.color ?? "",
+        url: highlight.url ?? null,
+        location: highlight.location ?? null,
+        location_type: highlight.location_type ?? "order",
+      },
+    };
+  };
+  const readerApi = (
+    method: string,
+    path: string,
+    body: Record<string, unknown>,
+  ): Answer | undefined => {
+    const id = /^\/v3\/(?:update|delete)\/([^/]+)\/?$/.exec(path)?.[1];
+    if (id !== undefined) {
+      const document = documents.get(id);
+      if (document === undefined) return undefined;
+      if (method === "DELETE") {
+        documents.delete(id);
+        toHighlights(id);
+        return { status: 204 };
+      }
+      if (
+        document.category === "highlight" &&
+        Object.keys(body).some((key) => !["notes", "tags"].includes(key))
+      )
+        return { status: 400, body: { detail: "refused" } };
+      Object.assign(document, body, tagRecord(body["tags"]));
+      toHighlights(id);
+      return { status: 200, body: { id } };
+    }
+    if (path !== "/v3/save/") return undefined;
+    const parent = documents.get(String(body["parent_id"]));
+    if (body["parent_id"] !== undefined) {
+      const content = String(body["content"] ?? "");
+      const same = [...documents.values()].find(
+        (one) => one.parent_id === parent?.id && one.content === content,
+      );
+      if (same !== undefined) {
+        if (typeof body["notes"] === "string") same.notes = body["notes"];
+        toHighlights(same.id);
+        return { status: 200, body: { id: same.id } };
+      }
+      if (
+        parent === undefined ||
+        content === "" ||
+        !plain(parent.html_content ?? "").includes(content)
+      )
+        return { status: 400, body: { detail: "passage not found" } };
+      const made: ReaderFixtureDocument = {
+        id: `made-${String(mint())}`,
+        category: "highlight",
+        parent_id: parent.id,
+        content,
+        ...(typeof body["notes"] === "string" && { notes: body["notes"] }),
+        ...tagRecord(body["tags"]),
+      };
+      documents.set(made.id, made);
+      toHighlights(made.id);
+      return { status: 201, body: { id: made.id } };
+    }
+    const held = [...documents.values()].find(
+      (one) => one.source_url === body["url"] && one.parent_id === undefined,
+    );
+    if (held !== undefined) return { status: 200, body: { id: held.id } };
+    documents.set("created", {
+      ...body,
+      id: "created",
+      category: "article",
+      ...(typeof body["url"] === "string" && { source_url: body["url"] }),
+    });
+    return { status: 201, body: { id: "created" } };
+  };
   const server = createServer((request, response) => {
     void (async () => {
       const url = new URL(request.url ?? "/", "http://fixture.invalid");
@@ -58,6 +404,21 @@ export async function readwiseVendor({
         return;
       }
       response.setHeader("Content-Type", "application/json");
+      const line = `${request.method ?? ""} ${url.pathname}`;
+      if (denied?.test(line) === true) {
+        response.writeHead(403).end();
+        return;
+      }
+      const at = faults.findIndex(({ on }) => on.test(line));
+      const fault = at < 0 ? undefined : faults.splice(at, 1)[0]?.how;
+      if (fault === "throttled") {
+        response.writeHead(429, { "Retry-After": "60" }).end();
+        return;
+      }
+      if (fault === "forbidden" || fault === "down") {
+        response.writeHead(fault === "down" ? 503 : 403).end();
+        return;
+      }
       const after = incremental ? url.searchParams.get("updatedAfter") : null;
       const changed = (one: { updated_at?: string }) =>
         after === null ||
@@ -101,62 +462,27 @@ export async function readwiseVendor({
         );
         return;
       }
-      if (
-        request.method === "PATCH" ||
-        request.method === "POST" ||
-        request.method === "DELETE"
-      ) {
+      let body: Record<string, unknown> = {};
+      if (request.method !== "GET") {
         let text = "";
         for await (const chunk of request) text += String(chunk);
-        const body = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
-        writes.push({ method: request.method, path: url.pathname, body });
-        const match = /^\/v3\/(?:update|delete)\/([^/]+)\/?$/.exec(
-          url.pathname,
-        );
-        const id = match?.[1];
-        if (id && documents.has(id)) {
-          if (request.method === "DELETE") documents.delete(id);
-          else {
-            const changes = { ...body };
-            if (Array.isArray(changes["tags"]))
-              changes["tags"] = Object.fromEntries(
-                changes["tags"].map((tag: unknown) => [
-                  String(tag),
-                  { name: String(tag) },
-                ]),
-              );
-            Object.assign(documents.get(id) ?? {}, changes);
-          }
-          if (uncertain) {
-            uncertain = false;
-            request.socket.destroy();
-            return;
-          }
-          response.end(JSON.stringify({ id }));
+        body = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
+        writes.push({ method: request.method ?? "", path: url.pathname, body });
+      }
+      const answer =
+        highlightsApi(request.method ?? "", url.pathname, body) ??
+        readerApi(request.method ?? "", url.pathname, body);
+      if (answer !== undefined) {
+        if (fault === "lost") {
+          request.socket.destroy();
           return;
         }
-        if (url.pathname === "/v3/save/") {
-          const created = {
-            ...body,
-            id: "created",
-            category: "article",
-            source_url:
-              typeof body["url"] === "string" ? body["url"] : undefined,
-          } as ReaderFixtureDocument;
-          documents.set(created.id, created);
-          if (uncertain) {
-            uncertain = false;
-            request.socket.destroy();
-            return;
-          }
-          response.end(
-            JSON.stringify({
-              id: created.id,
-              url: "https://read.readwise.io/read/created",
-            }),
+        response
+          .writeHead(answer.status)
+          .end(
+            answer.body === undefined ? undefined : JSON.stringify(answer.body),
           );
-          return;
-        }
+        return;
       }
       response
         .writeHead(404)
@@ -173,8 +499,22 @@ export async function readwiseVendor({
     writes,
     requests,
     base,
+    /** The next write lands and its answer is lost. */
     uncertain: () => {
-      uncertain = true;
+      faults.push({ how: "lost", on: /^(?:POST|PATCH|DELETE) / });
+    },
+    /** The next request that matches fails as named; only a lost one lands. */
+    fail: (how: Fault, on: RegExp) => {
+      faults.push({ how, on });
+    },
+    /** Every request that matches is refused with 403 until it is called again. */
+    deny: (on: RegExp | undefined) => {
+      denied = on;
+    },
+    /** Holds back what Reader passes on to Highlights, then passes it on. */
+    readerReaches: (reaches: boolean) => {
+      readerReaches = reaches;
+      if (reaches) for (const id of documents.keys()) toHighlights(id);
     },
     close: async () => {
       server.closeAllConnections();

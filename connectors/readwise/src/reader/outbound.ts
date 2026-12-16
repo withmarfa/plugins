@@ -21,11 +21,8 @@ import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import { claimKind, claimedId, claimsKey, readClaims } from "./claims.js";
 import { parseConfig, type ReaderConfig } from "./config.js";
 import type { settings } from "../settings.js";
-import {
-  ReaderWriteClient,
-  ReaderWriteRefused,
-  type ReaderBody,
-} from "./reader-write-client.js";
+import { WriteRefused } from "../write-http.js";
+import { ReaderWriteClient, type ReaderBody } from "./reader-write-client.js";
 type Context = WatchContext<typeof settings>;
 interface Plan {
   account: string;
@@ -817,7 +814,7 @@ async function performChange(
           "Reader highlight creation remains uncertain; no automatic retry or ambiguous adoption",
         );
       readerId = matches[0]?.id ?? "";
-    } else readerId = await client.save(operation.body);
+    } else readerId = (await client.save(operation.body)).id;
     // The answer is journaled, so a trash that overtakes what follows knows which highlight the create made.
     held = await context.outbound.advance(change.item.id, held.token, {
       request: json({ ...operation, id: readerId }),
@@ -841,8 +838,8 @@ async function performChange(
       if (matches.length > 1)
         throw new Refused("Reader URL matches multiple documents");
       matched = matches[0] !== undefined;
-      readerId = matches[0]?.id ?? (await client.save(operation.body));
-    } else readerId = await client.save(operation.body);
+      readerId = matches[0]?.id ?? (await client.save(operation.body)).id;
+    } else readerId = (await client.save(operation.body)).id;
   }
   let row = await client.document(readerId);
   if (row === undefined)
@@ -966,7 +963,7 @@ export async function onChange(
     // A reconciliation refusal is not evidence that the saved request never applied.
     if (
       error instanceof Refused &&
-      !(error instanceof ReaderWriteRefused) &&
+      !(error instanceof WriteRefused) &&
       context.outbound.get(change.item.id) !== undefined
     )
       throw new Unreachable(error.message);
