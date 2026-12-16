@@ -103,23 +103,27 @@ describe("a highlight made in Marfa", () => {
 });
 
 it.each([
-  ["on", true],
-  ["off", false],
+  ["on", true, true],
+  ["off", false, true],
+  ["off and the edit never read over", false, false],
 ])(
   "makes a highlight from Reader again in Reader as the row it was, Reader %s",
-  async (_, reader) => {
-    const run = await fixture({ readwise_reader: reader });
+  async (_, reader, readSince) => {
+    const run = await fixture({ readwise_reader: reader }, true);
     const article = run.vendor.documents.get("doc-1");
     if (article) article.html_content = "<p>Reader passage, Export passage</p>";
     await run.once();
     await run.once();
     const source = run.marfa.row("primary:source:1").id;
     const { id } = run.marfa.row("primary:highlight:11");
+    for (const one of run.vendor.sources)
+      if (!readSince) one.updated_at = "2026-01-01T00:00:00Z";
     run.marfa.edit(id, { text: "My own words" });
     await run.once();
     await run.once();
     run.marfa.trash(id);
     await run.once();
+    for (const one of run.vendor.sources) delete one.updated_at;
     expect(run.vendor.documents.has("hi-1")).toBe(false);
     run.marfa.restore(id);
     for (let runs = 0; runs < 3; runs++) await run.once();

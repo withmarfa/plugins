@@ -354,7 +354,7 @@ const locationTypes = [
 ];
 
 /** Where the highlight can be made, in the order to try: in Reader under its document, then in a source of Marfa's own. */
-function triesFor(change: Change): Try[] {
+function triesFor(change: Change, kept: string | undefined): Try[] {
   const { item } = change;
   refuseLong(item, "note");
   refuseLongTags(change);
@@ -377,7 +377,7 @@ function triesFor(change: Change): Try[] {
       : "");
   if (parent !== "" && (row["readwise_source"] ?? "reader") === "reader") {
     const passages = new Set([
-      text(item, "reader_passage"),
+      text(item, "reader_passage") || (kept ?? ""),
       // Ahead of the text, which an edit can have cut to another passage Reader would find.
       plainPassage(text(item, "readwise_text")),
       passage,
@@ -662,7 +662,10 @@ export async function createHighlight(
   };
   const found = context.outbound.get(id);
   const saved = found && stepOf(found.request);
-  let step: Step = saved ?? { op: "create", tries: triesFor(change) };
+  let step: Step = saved ?? {
+    op: "create",
+    tries: triesFor(change, passagesIn(context).get(id)),
+  };
   let held =
     found === undefined || saved === undefined
       ? await journal(found, step)
@@ -712,7 +715,43 @@ export async function remakeHighlight(
     if (standing !== undefined) return false;
   }
   await createHighlight(change, context, vendor, true);
+  dropPassage(change.item.id, context);
   return true;
+}
+
+const passagesKey = "passages";
+const passagesLimit = 64_000;
+function passagesIn(context: OutboundContext): Map<string, string> {
+  return new Map(
+    (context.state.get(passagesKey) ?? []) as [row: string, passage: string][],
+  );
+}
+
+/** Keeps the passage of a highlight about to go from Reader where the row's own words are others, since only it marks the document again. */
+async function keepPassage(
+  { item }: Change,
+  { reader, highlights }: Identities,
+  context: OutboundContext,
+  vendor: Vendor,
+): Promise<void> {
+  if (reader === undefined || text(item, "reader_passage") !== "") return;
+  const standing =
+    highlights === undefined
+      ? (await readerHighlight(reader, vendor))?.content
+      : (await vendor.highlights.highlight(highlights))?.text;
+  const passage = plainPassage(standing ?? "");
+  const held = ["readwise_text", "text"].map((field) =>
+    plainPassage(text(item, field)),
+  );
+  if (passage === "" || held.includes(passage)) return;
+  const kept = [...passagesIn(context).set(item.id, passage)];
+  while (JSON.stringify(kept).length > passagesLimit) kept.shift();
+  context.state.set(passagesKey, kept);
+}
+
+function dropPassage(id: string, context: OutboundContext): void {
+  const kept = passagesIn(context);
+  if (kept.delete(id)) context.state.set(passagesKey, [...kept]);
 }
 
 const deletedKey = "deleted";
@@ -749,11 +788,14 @@ export async function deleteHighlight(
   const pending = context.outbound.get(change.item.id);
   const deleted = deletedIds(context);
   if (id !== undefined && !deleted.includes(id)) {
+    if (change.kind === "trashed")
+      await keepPassage(change, { reader, highlights }, context, vendor);
     if (reader !== undefined) await vendor.reader.delete(reader);
     else if (highlights !== undefined)
       await vendor.highlights.remove(highlights);
     context.state.set(deletedKey, [...deleted, id].slice(-deletedLimit));
   }
+  if (change.kind === "purged") dropPassage(change.item.id, context);
   if (pending?.acknowledged === false)
     await context.outbound.acknowledge(change.item.id, pending.token);
 }

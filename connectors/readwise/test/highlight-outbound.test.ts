@@ -785,6 +785,27 @@ describe("a restore from the bin", () => {
     ).toBe("pink");
   });
 
+  it.each(["reader", "exported"])(
+    "marks a document again from the passage a %s highlight had when it went, kept only until then",
+    async (of) => {
+      const item = row(of, { text: "My own words" });
+      await run.change(bin(item));
+      expect(await run.remake(back(item, article))).toBe(true);
+      expect([...run.vendor.documents.values()]).toContainEqual(
+        expect.objectContaining({ content: "Reader passage" }),
+      );
+      expect(run.state.get("passages")).toEqual([]);
+    },
+  );
+
+  it("keeps no passage of a highlight gone for good", async () => {
+    const item = row("reader", { text: "My own words" });
+    await run.change(bin(item));
+    expect(run.state.get("passages")).toEqual([[item.id, "Reader passage"]]);
+    await run.change(bin(item, "purged"));
+    expect(run.state.get("passages")).toEqual([]);
+  });
+
   it("makes nothing while the highlight still stands", async () => {
     for (const of of ["kindle", "reader", "exported"])
       expect(await run.remake(back(row(of), book))).toBe(false);
