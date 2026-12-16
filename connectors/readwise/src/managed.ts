@@ -434,19 +434,15 @@ export class SharedRows {
     )
       return this.managed("readwise.highlight", held, entry);
     const kept = held?.properties ?? {};
-    if (
-      held === undefined
-        ? this.held.passage(highlight.text)
-        : String(kept["canonical_key"]).startsWith(
-            `${this.account}:reader-highlight:`,
-          )
-    )
+    if (held === undefined && this.held.passage(highlight.text))
       throw new HeldRow(
         "A highlight made in Marfa is not yet settled at Readwise",
       );
     const text = entry.properties["text"];
+    if (held?.source_id != null) entry.source_id = held.source_id;
     entry.properties = properties({
       ...entry.properties,
+      canonical_key: kept["canonical_key"] ?? entry.properties["canonical_key"],
       readwise_replaced: kept["readwise_replaced"],
       ...(source.source === "reader" &&
         held !== undefined &&

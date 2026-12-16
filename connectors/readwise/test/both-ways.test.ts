@@ -79,18 +79,22 @@ describe("a highlight made in Marfa", () => {
     ]);
     run.marfa.restore(id);
     await run.once();
+    run.marfa.edit(id, { note: "Mine again" });
     await run.once();
     const [own] = run.vendor.sources.filter((one) => one.source === "marfa");
     expect(own?.highlights).toMatchObject([
-      { text: "Kindle passage", note: "Mine" },
+      { text: "Kindle passage", note: "Mine again" },
     ]);
+    const made = String(own?.highlights[0]?.id);
     const [row] = run.rows("readwise.highlight");
     expect(run.rows("readwise.highlight")).toHaveLength(1);
     expect(row).toMatchObject({
       id,
       state: "active",
       properties: {
-        canonical_key: `primary:highlight:${String(own?.highlights[0]?.id)}`,
+        canonical_key: `primary:highlight:${made}`,
+        readwise_id: made,
+        readwise_source: "marfa",
       },
     });
     expect(under(run, id)).toEqual([run.marfa.row("primary:source:2").id]);
@@ -98,6 +102,57 @@ describe("a highlight made in Marfa", () => {
     expect(problems(run)).toEqual([]);
   });
 });
+
+it.each([
+  ["on", true],
+  ["off", false],
+])(
+  "makes a highlight from Reader again in Reader as the row it was, Reader %s",
+  async (_, reader) => {
+    const run = await fixture({ readwise_reader: reader });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, Export passage</p>";
+    await run.once();
+    await run.once();
+    const source = run.marfa.row("primary:source:1").id;
+    const { id } = run.marfa.row("primary:highlight:11");
+    run.marfa.edit(id, { text: "My own words" });
+    await run.once();
+    await run.once();
+    run.marfa.trash(id);
+    await run.once();
+    expect(run.vendor.documents.has("hi-1")).toBe(false);
+    run.marfa.restore(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const [made] = [...run.vendor.documents.values()].filter(
+      (one) => one.category === "highlight",
+    );
+    expect(made).toMatchObject({
+      content: reader ? "Reader passage" : "Export passage",
+      notes: "Note",
+    });
+    const exported = run.vendor.sources[0]?.highlights.find(
+      (one) => one.is_deleted !== true,
+    );
+    expect(exported?.external_id).toBe(made?.id);
+    const rows = run
+      .rows("readwise.highlight")
+      .filter(({ source_id }) => source_id !== "primary:highlight:21");
+    expect(rows).toMatchObject([{ id, state: "active" }]);
+    expect(rows[0]?.properties).toMatchObject({
+      text: "My own words",
+      [reader ? "reader_id" : "external_id"]: made?.id,
+      readwise_id: String(exported?.id),
+    });
+    expect(under(run, id)).toEqual([source]);
+    expect(run.vendor.writes.map(({ method }) => method)).toEqual([
+      "DELETE",
+      "POST",
+      "PATCH",
+    ]);
+    expect(problems(run)).toEqual([]);
+  },
+);
 
 it("gives a source made in Marfa its Readwise ID with its first highlight, and keeps all the person wrote on it", async () => {
   const run = await library();

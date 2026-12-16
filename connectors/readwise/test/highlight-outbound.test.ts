@@ -700,14 +700,13 @@ describe("a restore from the bin", () => {
     expect(run.links.get(`primary:highlight:${String(added()[0]?.id)}`)).toBe(
       item.id,
     );
-    // The next trash deletes the new one.
+    // Before the next read, the row still holds the old IDs beside its new link.
     await run.change(
       bin({
         ...item,
         properties: {
           ...item.properties,
-          readwise_id: String(added()[0]?.id),
-          readwise_source: "marfa",
+          canonical_key: `primary:highlight:${String(added()[0]?.id)}`,
         },
       }),
     );

@@ -53,17 +53,21 @@ interface Identities {
 }
 function identitiesOf(change: Change): Identities {
   const { item } = change;
+  const link = text(item, "canonical_key") || (item.source_id ?? "");
+  const [, api, id = ""] = /:(reader-)?highlight:(.+)$/.exec(link) ?? [];
+  const named = readwiseId(item);
+  if (api !== undefined) return { reader: id, highlights: named };
+  const highlights = id === "" ? named : Number(id);
   const origin =
     item.properties["readwise_source"] ??
     sourceOf(change)?.properties["readwise_source"];
   return {
+    // Until a highlight made again is next read, only its link names it: the other IDs are the deleted one's.
     reader:
-      (isReaderManaged(item.type, item.properties)
-        ? text(item, "reader_id")
-        : origin === "reader"
-          ? text(item, "external_id")
-          : "") || undefined,
-    highlights: readwiseId(item),
+      (origin === "reader" && highlights === named
+        ? text(item, "external_id")
+        : "") || undefined,
+    highlights,
   };
 }
 
@@ -366,8 +370,9 @@ function triesFor(change: Change): Try[] {
   if (parent !== "" && (row["readwise_source"] ?? "reader") === "reader") {
     const passages = new Set([
       text(item, "reader_passage"),
-      passage,
+      // Ahead of the text, which an edit can have cut to another passage Reader would find.
       plainPassage(text(item, "readwise_text")),
+      passage,
       plainPassage(passage),
     ]);
     for (const content of passages)
@@ -493,19 +498,12 @@ async function send(
   return { op: "fill", api: "Readwise", id, since };
 }
 
-const dropped = [
-  "external_id",
-  "readwise_url",
-  "readwise_created_at",
-  "readwise_updated_at",
-];
-/** The row without what named or dated the highlight it stood for before. */
-function carriedOver(item: Item): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(item.properties).filter(
-      ([key]) => !key.startsWith("reader_") && !dropped.includes(key),
-    ),
-  );
+/** The kit writes none of a remake's answer to the row, so this says what the row still holds, and the next read corrects what names the highlight. */
+function remadeAnswer(item: Item, answer: Entry): Entry {
+  const held = { ...item.properties };
+  for (const field of [...written, "readwise_color"])
+    held[field] = answer.properties[field];
+  return { ...answer, properties: properties(held) };
 }
 
 function wantedColor(item: Item): string | undefined {
@@ -566,7 +564,6 @@ async function fillInReadwise(
   return {
     ...answer,
     source_id: item.source_id ?? link,
-    properties: carriedOver({ ...item, properties: answer.properties }),
   };
 }
 
@@ -612,7 +609,7 @@ async function fillInReader(
         "Readwise never passed this highlight on from Reader, so its color stays in Marfa",
       );
   }
-  const held = carriedOver(item);
+  const held = { ...item.properties };
   for (const field of [
     "text",
     "canonical_key",
@@ -642,6 +639,7 @@ export async function createHighlight(
   change: Change,
   context: OutboundContext,
   vendor: Vendor,
+  remake = false,
 ): Promise<Entry | undefined> {
   const { id } = change.item;
   const journal = (
@@ -680,7 +678,11 @@ export async function createHighlight(
     step.api === "Reader"
       ? await fillInReader(step, change, context, vendor)
       : await fillInReadwise(step.id, change, context, vendor);
-  await context.outbound.acknowledge(id, held.token, answer);
+  await context.outbound.acknowledge(
+    id,
+    held.token,
+    remake && answer !== undefined ? remadeAnswer(change.item, answer) : answer,
+  );
   return answer;
 }
 
@@ -700,7 +702,7 @@ export async function remakeHighlight(
           : undefined;
     if (standing !== undefined) return false;
   }
-  await createHighlight(change, context, vendor);
+  await createHighlight(change, context, vendor, true);
   return true;
 }
 
