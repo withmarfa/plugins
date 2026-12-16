@@ -21,6 +21,8 @@ export const maxPodcastElements = 1_000_000;
 export const maxPodcastAttributes = 3_000_000;
 export const maxPodcastResultChars = 96 * 1024 * 1024;
 export const podcastConversionMs = 30_000;
+export const podcastsAgent =
+  "MarfaPodcasts (+https://github.com/withmarfa/plugins)";
 
 // Longer than any real one, and it is part of every key of the show.
 const maxGuidLength = 1_000;
