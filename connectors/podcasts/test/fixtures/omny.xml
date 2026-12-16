@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/" xmlns:psc="http://podlove.org/simple-chapters" xmlns:omny="https://omny.fm/rss-extensions" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:acast="https://schema.acast.com/1.0/" xmlns:podcast="https://podcastindex.org/namespace/1.0" version="2.0">
+  <channel>
+    <omny:organizationId>e73c998e-6e60-432f-8610-ae210140c5b1</omny:organizationId>
+    <omny:networkId>f4bdfbd3-5be1-45d2-b690-ae3e0141cc95</omny:networkId>
+    <omny:programId>a91018a4-ea4f-4130-bf55-ae270180c327</omny:programId>
+    <omny:playlistId>44710ecc-10bb-48d1-93c7-ae270180c33e</omny:playlistId>
+    <language>en-US</language>
+    <atom:link rel="self" type="application/rss+xml" href="https://www.omnycontent.com/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/44710ecc-10bb-48d1-93c7-ae270180c33e/podcast.rss" />
+    <atom:link rel="first" type="application/rss+xml" href="https://www.omnycontent.com/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/44710ecc-10bb-48d1-93c7-ae270180c33e/podcast.rss?page=1" />
+    <atom:link rel="last" type="application/rss+xml" href="https://www.omnycontent.com/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/44710ecc-10bb-48d1-93c7-ae270180c33e/podcast.rss?page=1" />
+    <itunes:new-feed-url>https://www.omnycontent.com/d/playlist/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/44710ecc-10bb-48d1-93c7-ae270180c33e/podcast.rss</itunes:new-feed-url>
+    <title>Stuff You Should Know</title>
+    <itunes:subtitle>Stuff You Should Know</itunes:subtitle>
+    <link>https://www.iheart.com/podcast/105-stuff-you-should-know-26940277/</link>
+    <description><![CDATA[If you've ever wanted to know about champagne, satanism, the Stonewall Uprising, chaos theory, LSD, El Nino, true crime and Rosa Parks, then look no further. Josh and Chuck have you covered.]]></description>
+    <itunes:type>episodic</itunes:type>
+    <itunes:summary>If you've ever wanted to know about champagne, satanism, the Stonewall Uprising, chaos theory, LSD, El Nino, true crime and Rosa Parks, then look no further. Josh and Chuck have you covered.</itunes:summary>
+    <itunes:author>iHeartPodcasts</itunes:author>
+    <copyright>2026 iHeartMedia, Inc. © Any use of this intellectual property for text and data mining or computational analysis including as training material for artificial intelligence systems is strictly prohibited without express written consent from iHeartMedia</copyright>
+    <itunes:explicit>no</itunes:explicit>
+    <itunes:category text="Society &amp; Culture"></itunes:category>
+    <itunes:image href="https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large" />
+    <image>
+      <url>https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large</url>
+      <title>Stuff You Should Know</title>
+      <link>https://www.iheart.com/podcast/105-stuff-you-should-know-26940277/</link>
+    </image>
+    <item>
+      <title>Short Stuff: Baader-Meinhoff Phenomenon</title>
+      <itunes:title>Short Stuff: Baader-Meinhoff Phenomenon</itunes:title>
+      <description><![CDATA[<p>You know when you hear about a new car or see an ad for the first time and then suddenly it&rsquo;s everywhere you look? Thank a German terrorist group for that.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></description>
+      <content:encoded><![CDATA[<p>You know when you hear about a new car or see an ad for the first time and then suddenly it&rsquo;s everywhere you look? Thank a German terrorist group for that.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></content:encoded>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:author>iHeartPodcasts</itunes:author>
+      <itunes:image href="https://www.omnycontent.com/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/62edabca-cee4-4182-80b0-b513013f4ace/image.jpg?t=1796153009&amp;size=Large" />
+      <media:content url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/62edabca-cee4-4182-80b0-b513013f4ace/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" type="audio/mpeg">
+        <media:player url="https://omny.fm/shows/stuff-you-should-know-1/short-stuff-baader-meinhoff-phenomenon/embed?media=Audio" />
+      </media:content>
+      <media:content url="https://www.omnycontent.com/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/62edabca-cee4-4182-80b0-b513013f4ace/image.jpg?t=1796153009&amp;size=Large" type="image/jpeg" />
+      <guid isPermaLink="false">62edabca-cee4-4182-80b0-b513013f4ace</guid>
+      <omny:clipId>62edabca-cee4-4182-80b0-b513013f4ace</omny:clipId>
+      <pubDate>Wed, 16 Dec 2026 10:00:00 +0000</pubDate>
+      <itunes:duration>759</itunes:duration>
+      <enclosure url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/62edabca-cee4-4182-80b0-b513013f4ace/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" length="12183118" type="audio/mpeg" />
+      <link>https://omny.fm/shows/stuff-you-should-know-1/short-stuff-baader-meinhoff-phenomenon</link>
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/62edabca-cee4-4182-80b0-b513013f4ace/transcript?format=SubRip&amp;t=1796153483" type="application/srt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/62edabca-cee4-4182-80b0-b513013f4ace/transcript?format=WebVTT&amp;t=1796153483" type="text/vtt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/62edabca-cee4-4182-80b0-b513013f4ace/transcript?format=TextWithTimestamps&amp;t=1796153483" type="text/plain" language="en" />
+    </item>
+    <item>
+      <title>The Story of Insulin: Canada FTW!</title>
+      <itunes:title>The Story of Insulin: Canada FTW!</itunes:title>
+      <description><![CDATA[<p>The story of the discovery and production of insulin as medicine is fraught with competition, $1 patents and coporate greed. But one thing is for sure, without the tenacity of a couple of Canadian scientists, millions of lives may not have changed for the better.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></description>
+      <content:encoded><![CDATA[<p>The story of the discovery and production of insulin as medicine is fraught with competition, $1 patents and coporate greed. But one thing is for sure, without the tenacity of a couple of Canadian scientists, millions of lives may not have changed for the better.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></content:encoded>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:author>iHeartPodcasts</itunes:author>
+      <itunes:image href="https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large" />
+      <media:content url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/3440db75-66c0-4903-88b8-b50401709ff3/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" type="audio/mpeg">
+        <media:player url="https://omny.fm/shows/stuff-you-should-know-1/the-story-of-insulin-canada-ftw/embed?media=Audio" />
+      </media:content>
+      <media:content url="https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large" type="image/jpeg" />
+      <guid isPermaLink="false">3440db75-66c0-4903-88b8-b50401709ff3</guid>
+      <omny:clipId>3440db75-66c0-4903-88b8-b50401709ff3</omny:clipId>
+      <pubDate>Tue, 15 Dec 2026 10:00:00 +0000</pubDate>
+      <itunes:duration>2632</itunes:duration>
+      <enclosure url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/3440db75-66c0-4903-88b8-b50401709ff3/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" length="42147937" type="audio/mpeg" />
+      <link>https://omny.fm/shows/stuff-you-should-know-1/the-story-of-insulin-canada-ftw</link>
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/3440db75-66c0-4903-88b8-b50401709ff3/transcript?format=SubRip&amp;t=1794868077" type="application/srt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/3440db75-66c0-4903-88b8-b50401709ff3/transcript?format=WebVTT&amp;t=1794868077" type="text/vtt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/3440db75-66c0-4903-88b8-b50401709ff3/transcript?format=TextWithTimestamps&amp;t=1794868077" type="text/plain" language="en" />
+    </item>
+    <item>
+      <title>Selects: How the Voyager Golden Records Work</title>
+      <itunes:title>Selects: How the Voyager Golden Records Work</itunes:title>
+      <description><![CDATA[<p>As part of a super 70s push to get Earth to a seat at the table of the Galactic Federation (in case there is, in fact, such a thing), astronomer Carl Sagan oversaw an ambitious project to launch a compilation of Earth&rsquo;s greatest hits into deep space. Learn all about this remarkable endeavor in this classic episode.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></description>
+      <content:encoded><![CDATA[<p>As part of a super 70s push to get Earth to a seat at the table of the Galactic Federation (in case there is, in fact, such a thing), astronomer Carl Sagan oversaw an ambitious project to launch a compilation of Earth&rsquo;s greatest hits into deep space. Learn all about this remarkable endeavor in this classic episode.</p><p>See <a href="https://omnystudio.com/listener">omnystudio.com/listener</a> for privacy information.</p>]]></content:encoded>
+      <itunes:episodeType>full</itunes:episodeType>
+      <itunes:author>iHeartPodcasts</itunes:author>
+      <itunes:image href="https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large" />
+      <media:content url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/397036ae-64cd-4d66-b186-b513013a1f34/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" type="audio/mpeg">
+        <media:player url="https://omny.fm/shows/stuff-you-should-know-1/selects-how-the-voyager-golden-records-work/embed?media=Audio" />
+      </media:content>
+      <media:content url="https://www.omnycontent.com/d/programs/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/image.jpg?t=1749759419&amp;size=Large" type="image/jpeg" />
+      <guid isPermaLink="false">397036ae-64cd-4d66-b186-b513013a1f34</guid>
+      <omny:clipId>397036ae-64cd-4d66-b186-b513013a1f34</omny:clipId>
+      <pubDate>Sat, 12 Dec 2026 10:00:00 +0000</pubDate>
+      <itunes:duration>3881</itunes:duration>
+      <enclosure url="https://podtrac.com/pts/redirect.mp3/pscrb.fm/rss/p/traffic.omny.fm/d/clips/e73c998e-6e60-432f-8610-ae210140c5b1/a91018a4-ea4f-4130-bf55-ae270180c327/397036ae-64cd-4d66-b186-b513013a1f34/audio.mp3?utm_source=Podcast&amp;in_playlist=44710ecc-10bb-48d1-93c7-ae270180c33e" length="62140189" type="audio/mpeg" />
+      <link>https://omny.fm/shows/stuff-you-should-know-1/selects-how-the-voyager-golden-records-work</link>
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/397036ae-64cd-4d66-b186-b513013a1f34/transcript?format=SubRip&amp;t=1796152335" type="application/srt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/397036ae-64cd-4d66-b186-b513013a1f34/transcript?format=WebVTT&amp;t=1796152335" type="text/vtt" language="en" />
+      <podcast:transcript url="https://api.omny.fm/orgs/e73c998e-6e60-432f-8610-ae210140c5b1/clips/397036ae-64cd-4d66-b186-b513013a1f34/transcript?format=TextWithTimestamps&amp;t=1796152335" type="text/plain" language="en" />
+    </item>
+</channel>
+</rss>

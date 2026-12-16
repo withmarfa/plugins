@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:googleplay="http://www.google.com/schemas/play-podcasts/1.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:media="http://search.yahoo.com/mrss/" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <atom:link href="https://feeds.simplecast.com/Sl5CSM3S" rel="self" title="MP3 Audio" type="application/atom+xml"/>
+    <atom:link href="https://simplecast.superfeedr.com" rel="hub" xmlns="http://www.w3.org/2005/Atom"/>
+    <generator>https://simplecast.com</generator>
+    <title>The Daily</title>
+    <description>This is what the news should sound like. The biggest stories of our time, told by the best journalists in the world. Hosted by Michael Barbaro, Rachel Abrams and Natalie Kitroeff. Twenty minutes a day, six days a week, ready by 6 a.m. 
+Subscribe today at nytimes.com/podcasts or on Apple Podcasts, Spotify and Amazon Music. You can also subscribe via your favorite podcast app here https://www.nytimes.com/activate-access/audio?source=podcatcher.</description>
+    <copyright>© 2020-2021 THE NEW YORK TIMES COMPANY; The New York Times encourages the use of RSS feeds for personal use in a news reader or as part of a non-commercial blog, subject to your agreement to our Terms of Service.</copyright>
+    <language>en</language>
+    <pubDate>Wed, 16 Dec 2026 10:45:00 +0000</pubDate>
+    <lastBuildDate>Wed, 16 Dec 2026 12:12:26 +0000</lastBuildDate>
+    <image>
+      <link>https://www.nytimes.com/the-daily</link>
+      <title>The Daily</title>
+      <url>https://image.simplecastcdn.com/images/7f2f4c05-9c2f-4deb-82b7-b538062bc22d/73549bf1-94b3-40ff-8aeb-b4054848ec1b/3000x3000/the-daily-album-art-original.jpg?aid=rss_feed</url>
+    </image>
+    <link>https://www.nytimes.com/the-daily</link>
+    <itunes:type>episodic</itunes:type>
+    <itunes:summary>This is what the news should sound like. The biggest stories of our time, told by the best journalists in the world. Hosted by Michael Barbaro, Rachel Abrams and Natalie Kitroeff. Twenty minutes a day, six days a week, ready by 6 a.m. 
+Subscribe today at nytimes.com/podcasts or on Apple Podcasts, Spotify and Amazon Music. You can also subscribe via your favorite podcast app here https://www.nytimes.com/activate-access/audio?source=podcatcher.</itunes:summary>
+    <itunes:author>The New York Times</itunes:author>
+    <itunes:explicit>false</itunes:explicit>
+    <itunes:image href="https://image.simplecastcdn.com/images/7f2f4c05-9c2f-4deb-82b7-b538062bc22d/73549bf1-94b3-40ff-8aeb-b4054848ec1b/3000x3000/the-daily-album-art-original.jpg?aid=rss_feed"/>
+    <itunes:new-feed-url>https://feeds.simplecast.com/Sl5CSM3S</itunes:new-feed-url>
+    <itunes:category text="News">
+      <itunes:category text="Daily News"/>
+    </itunes:category>
+    <item>
+      <guid isPermaLink="false">4e856635-d259-4c93-8416-2a337d9918cc</guid>
+      <title>A New, Fragile Coalition Takes Power in Israel</title>
+      <description><![CDATA[<p>After an election that ousted Israel’s longest-serving prime minister, Benjamin Netanyahu, a big question is whether his replacement, Gadi Eisenkot, can heal a divided country.</p><p>Aaron Boxerman, a reporter covering Israel and Gaza for The New York Times, explains why Mr. Eisenkot’s government is so fragile, what challenges he faces and what Mr. Netanyahu could still do to torpedo his efforts.</p><p>Guest: <a href="https://www.nytimes.com/by/aaron-boxerman" target="_blank" rel="noopener noreferrer"><strong>Aaron Boxerman</strong></a>, a reporter covering Israel and Gaza for The New York Times.</p><p>Background reading:&nbsp;</p><ul><li>Mr. Eisenkot <a href="https://www.nytimes.com/2026/12/10/world/middleeast/israel-eisenkot-new-prime-minister-netanyahu.html" target="_blank" rel="noopener noreferrer">formed an unwieldy coalition to become prime minister</a>, ousting Netanyahu.</li><li><a href="https://www.nytimes.com/2026/12/15/world/middleeast/israel-eisenkot-prime-minister.html"]]></description>
+      <pubDate>Wed, 16 Dec 2026 10:45:00 +0000</pubDate>
+      <author>someone@example.com (The New York Times)</author>
+      <link>https://www.nytimes.com/the-daily</link>
+      <media:thumbnail height="720" url="https://image.simplecastcdn.com/images/f2d639a1-37c3-47ac-a417-dcd92c371c0d/81cf733d-59de-4113-a478-7ca991e0c956/16thedaily_youtube_2.jpg" width="1280"/>
+      <content:encoded><![CDATA[<p>After an election that ousted Israel’s longest-serving prime minister, Benjamin Netanyahu, a big question is whether his replacement, Gadi Eisenkot, can heal a divided country.</p><p>Aaron Boxerman, a reporter covering Israel and Gaza for The New York Times, explains why Mr. Eisenkot’s government is so fragile, what challenges he faces and what Mr. Netanyahu could still do to torpedo his efforts.</p><p>Guest: <a href="https://www.nytimes.com/by/aaron-boxerman" target="_blank" rel="noopener noreferrer"><strong>Aaron Boxerman</strong></a>, a reporter covering Israel and Gaza for The New York Times.</p><p>Background reading:&nbsp;</p><ul><li>Mr. Eisenkot <a href="https://www.nytimes.com/2026/12/10/world/middleeast/israel-eisenkot-new-prime-minister-netanyahu.html" target="_blank" rel="noopener noreferrer">formed an unwieldy coalition to become prime minister</a>, ousting Netanyahu.</li><li><a href="https://www.nytimes.com/2026/12/15/world/middleeast/israel-eisenkot-prime-minister.html"]]></content:encoded>
+      <enclosure length="30698849" type="audio/mpeg" url="https://dts.podtrac.com/redirect.mp3/pdst.fm/e/pfx.vpixl.com/6qj4J/pscrb.fm/rss/p/tracking.swap.fm/track/4jdbJYYRKqK96EGqOzQb/nyt.simplecastaudio.com/03d8b493-87fc-4bd1-931f-8a8e9b945d8a/episodes/13e4ad9d-997c-4b8b-b156-ca6d3e038288/audio/128/default.mp3?aid=rss_feed&amp;awCollectionId=03d8b493-87fc-4bd1-931f-8a8e9b945d8a&amp;awEpisodeId=13e4ad9d-997c-4b8b-b156-ca6d3e038288&amp;feed=Sl5CSM3S"/>
+      <itunes:title>A New, Fragile Coalition Takes Power in Israel</itunes:title>
+      <itunes:author>The New York Times</itunes:author>
+      <itunes:image href="https://image.simplecastcdn.com/images/f2d639a1-37c3-47ac-a417-dcd92c371c0d/de9e5952-d8c6-41de-96ef-742877321103/3000x3000/16thedaily_applespotify_2.jpg?aid=rss_feed"/>
+      <itunes:duration>00:31:58</itunes:duration>
+      <itunes:summary>After an election that ousted Israel’s longest-serving prime minister, Benjamin Netanyahu, a big question is whether his replacement, Gadi Eisenkot, can heal a divided country.
+Aaron Boxerman, a reporter covering Israel and Gaza for The New York Times, explains why Mr. Eisenkot’s government is so fragile, what challenges he faces and what Mr. Netanyahu could still do to torpedo his efforts.</itunes:summary>
+      <itunes:subtitle>After an election that ousted Israel’s longest-serving prime minister, Benjamin Netanyahu, a big question is whether his replacement, Gadi Eisenkot, can heal a divided country.
+Aaron Boxerman, a reporter covering Israel and Gaza for The New York Times, explains why Mr. Eisenkot’s government is so fragile, what challenges he faces and what Mr. Netanyahu could still do to torpedo his efforts.</itunes:subtitle>
+      <itunes:explicit>false</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+    </item>
+    <item>
+      <guid isPermaLink="false">b9f762bd-2284-4ea7-9927-b685e0a36e78</guid>
+      <title>The Toll of E.P.A. Rollbacks in One Texas Town</title>
+      <description><![CDATA[<p>As part of a major push to deregulate many sectors of the federal government, the Trump administration has taken aim squarely at the Environmental Protection Agency. It has gutted environmental rules and put former industry lobbyists in charge of regulating companies they used to represent.</p><p>Eric Lipton, an investigative reporter for The New York Times, teamed up with environmental researchers to show how one Texas chemical plant has evaded pollution monitoring now that the E.P.A. is looking the other way.</p><p>Guest: <a href="https://www.nytimes.com/by/eric-lipton" target="_blank" rel="noopener noreferrer"><strong>Eric Lipton</strong></a>, an investigative reporter for The New York Times.</p><p>Background reading:&nbsp;</p><ul><li><a href="https://www.nytimes.com/2026/12/06/climate/port-neches-chemical-trump-waiver-tests.html" target="_blank" rel="noopener noreferrer">President Trump waived pollution rules</a> at a Texas plant. It’s spewing carcinogens.</li><li>This is how th]]></description>
+      <pubDate>Tue, 15 Dec 2026 10:45:00 +0000</pubDate>
+      <author>someone@example.com (The New York Times)</author>
+      <link>https://www.nytimes.com/the-daily</link>
+      <media:thumbnail height="720" url="https://image.simplecastcdn.com/images/f2d639a1-37c3-47ac-a417-dcd92c371c0d/34892674-fbba-489e-b6c6-73f6f5d16d5d/15thedaily_youtube_2.jpg" width="1280"/>
+      <content:encoded><![CDATA[<p>As part of a major push to deregulate many sectors of the federal government, the Trump administration has taken aim squarely at the Environmental Protection Agency. It has gutted environmental rules and put former industry lobbyists in charge of regulating companies they used to represent.</p><p>Eric Lipton, an investigative reporter for The New York Times, teamed up with environmental researchers to show how one Texas chemical plant has evaded pollution monitoring now that the E.P.A. is looking the other way.</p><p>Guest: <a href="https://www.nytimes.com/by/eric-lipton" target="_blank" rel="noopener noreferrer"><strong>Eric Lipton</strong></a>, an investigative reporter for The New York Times.</p><p>Background reading:&nbsp;</p><ul><li><a href="https://www.nytimes.com/2026/12/06/climate/port-neches-chemical-trump-waiver-tests.html" target="_blank" rel="noopener noreferrer">President Trump waived pollution rules</a> at a Texas plant. It’s spewing carcinogens.</li><li>This is how th]]></content:encoded>
+      <enclosure length="24762574" type="audio/mpeg" url="https://dts.podtrac.com/redirect.mp3/pdst.fm/e/pfx.vpixl.com/6qj4J/pscrb.fm/rss/p/tracking.swap.fm/track/4jdbJYYRKqK96EGqOzQb/nyt.simplecastaudio.com/03d8b493-87fc-4bd1-931f-8a8e9b945d8a/episodes/1075c7c5-4ccc-4b20-b9ad-3f15a00061fb/audio/128/default.mp3?aid=rss_feed&amp;awCollectionId=03d8b493-87fc-4bd1-931f-8a8e9b945d8a&amp;awEpisodeId=1075c7c5-4ccc-4b20-b9ad-3f15a00061fb&amp;feed=Sl5CSM3S"/>
+      <itunes:title>The Toll of E.P.A. Rollbacks in One Texas Town</itunes:title>
+      <itunes:author>The New York Times</itunes:author>
+      <itunes:image href="https://image.simplecastcdn.com/images/f2d639a1-37c3-47ac-a417-dcd92c371c0d/2fd745d5-172a-4f36-9c7f-c65247a7fc9c/3000x3000/15thedaily_applespotify_2.jpg?aid=rss_feed"/>
+      <itunes:duration>00:25:47</itunes:duration>
+      <itunes:summary>As part of a major push to deregulate many sectors of the federal government, the Trump administration has taken aim squarely at the Environmental Protection Agency. It has gutted environmental rules and put former industry lobbyists in charge of regulating companies they used to represent.
+Eric Lipton, an investigative reporter for The New York Times, teamed up with environmental researchers to show how one Texas chemical plant has evaded pollution monitoring now that the E.P.A. is looking the other way.</itunes:summary>
+      <itunes:subtitle>As part of a major push to deregulate many sectors of the federal government, the Trump administration has taken aim squarely at the Environmental Protection Agency. It has gutted environmental rules and put former industry lobbyists in charge of regulating companies they used to represent.
+Eric Lipton, an investigative reporter for The New York Times, teamed up with environmental researchers to show how one Texas chemical plant has evaded pollution monitoring now that the E.P.A. is looking the other way.</itunes:subtitle>
+      <itunes:explicit>false</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+    </item>
+    <item>
+      <guid isPermaLink="false">0429e898-bd22-4659-8dc4-ab53b6e15af8</guid>
+      <title>How a Tiny Chip Became America’s Biggest Weapon</title>
+      <description><![CDATA[<p>At the heart of the scandals swirling around Jensen Huang, the chief executive of Nvidia, is a policy fight over whether China should have access to America’s most prized technology: the Nvidia chips that power the artificial intelligence boom.</p><p>Paul Mozur, who writes about global technology for The New York Times, breaks down how America got so far ahead of China on computer chips.</p><p>Guest: <a href="https://www.nytimes.com/by/paul-mozur" target="_blank" rel="noopener noreferrer"><strong>Paul Mozur</strong></a>, a global technology correspondent for The New York Times.</p><p>Background reading: This is how China exploited a loophole to <a href="https://www.nytimes.com/2026/12/07/technology/nvidia-chips-wall-street-china-southeast-asia.html" target="_blank" rel="noopener noreferrer">gain access to Nvidia chips and American money</a>.</p><p>Photo: Manuel Orbegozo for The New York Times</p><p>For more information on today’s episode, visit <a href="http://nytimes.com/thedaily?s]]></description>
+      <pubDate>Mon, 14 Dec 2026 10:45:00 +0000</pubDate>
+      <author>someone@example.com (The New York Times)</author>
+      <link>https://www.nytimes.com/the-daily</link>
+      <media:thumbnail height="720" url="https://image.simplecastcdn.com/images/47d1ad32-d8ab-4906-9066-3b0c53f2d529/174d622c-0ae9-4e6d-90eb-32400b5dc613/00thedaily_youtube_4.jpg" width="1280"/>
+      <content:encoded><![CDATA[<p>At the heart of the scandals swirling around Jensen Huang, the chief executive of Nvidia, is a policy fight over whether China should have access to America’s most prized technology: the Nvidia chips that power the artificial intelligence boom.</p><p>Paul Mozur, who writes about global technology for The New York Times, breaks down how America got so far ahead of China on computer chips.</p><p>Guest: <a href="https://www.nytimes.com/by/paul-mozur" target="_blank" rel="noopener noreferrer"><strong>Paul Mozur</strong></a>, a global technology correspondent for The New York Times.</p><p>Background reading: This is how China exploited a loophole to <a href="https://www.nytimes.com/2026/12/07/technology/nvidia-chips-wall-street-china-southeast-asia.html" target="_blank" rel="noopener noreferrer">gain access to Nvidia chips and American money</a>.</p><p>Photo: Manuel Orbegozo for The New York Times</p><p>For more information on today’s episode, visit <a href="http://nytimes.com/thedaily?s]]></content:encoded>
+      <enclosure length="32978398" type="audio/mpeg" url="https://dts.podtrac.com/redirect.mp3/pdst.fm/e/pfx.vpixl.com/6qj4J/pscrb.fm/rss/p/tracking.swap.fm/track/4jdbJYYRKqK96EGqOzQb/nyt.simplecastaudio.com/03d8b493-87fc-4bd1-931f-8a8e9b945d8a/episodes/f96ced93-4a7c-4d48-ba61-362809cc3d90/audio/128/default.mp3?aid=rss_feed&amp;awCollectionId=03d8b493-87fc-4bd1-931f-8a8e9b945d8a&amp;awEpisodeId=f96ced93-4a7c-4d48-ba61-362809cc3d90&amp;feed=Sl5CSM3S"/>
+      <itunes:title>How a Tiny Chip Became America’s Biggest Weapon</itunes:title>
+      <itunes:author>The New York Times</itunes:author>
+      <itunes:image href="https://image.simplecastcdn.com/images/47d1ad32-d8ab-4906-9066-3b0c53f2d529/604172f6-9a5e-4667-8c92-93dc4bbdf995/3000x3000/00thedaily_applespotify_3.jpg?aid=rss_feed"/>
+      <itunes:duration>00:34:21</itunes:duration>
+      <itunes:summary>At the heart of the scandals swirling around Jensen Huang, the chief executive of Nvidia, is a policy fight over whether China should have access to America’s most prized technology: the Nvidia chips that power the artificial intelligence boom.
+Paul Mozur, who writes about global technology for The New York Times, breaks down how America got so far ahead of China on computer chips.</itunes:summary>
+      <itunes:subtitle>At the heart of the scandals swirling around Jensen Huang, the chief executive of Nvidia, is a policy fight over whether China should have access to America’s most prized technology: the Nvidia chips that power the artificial intelligence boom.
+Paul Mozur, who writes about global technology for The New York Times, breaks down how America got so far ahead of China on computer chips.</itunes:subtitle>
+      <itunes:explicit>false</itunes:explicit>
+      <itunes:episodeType>full</itunes:episodeType>
+    </item>
+</channel>
+</rss>

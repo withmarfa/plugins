@@ -1,0 +1,480 @@
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:podcast="https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md" version="2.0">
+  <channel>
+    <title>No Agenda Show</title>
+    <description>Deconstructing Media with No Agenda, by Adam Curry and John C. Dvorak</description>
+    <link>http://noagendashow.net</link>
+    <docs>http://blogs.law.harvard.edu/tech/rss</docs>
+    <language>en</language>
+    <generator>Sovereign Feeds</generator>
+    <pubDate>Fri, 30 Oct 2026 01:46:47 +0000</pubDate>
+    <lastBuildDate>Fri, 30 Oct 2026 01:46:47 +0000</lastBuildDate>
+    <podcast:locked>yes</podcast:locked>
+    <image>
+      <url>https://noagendaassets.com/enc/1793324563.294_na-1916-art-feed.jpg</url>
+      <link>http://noagendashow.net</link>
+      <title>No Agenda Show</title>
+      <description>Deconstructing Media with No Agenda, by Adam Curry and John C. Dvorak</description>
+      <width>144</width>
+      <height>144</height>
+    </image>
+    <itunes:summary>A show about politics with No Agenda, by Adam Curry and John C. Dvorak</itunes:summary>
+    <itunes:author><![CDATA[Adam Curry & John C. Dvorak]]></itunes:author>
+    <itunes:image href="https://noagendaassets.com/enc/1793324563.294_na-1916-art-feed.jpg"/>
+    <itunes:explicit>Yes</itunes:explicit>
+    <itunes:keywords>government,agenda,elections,legislation,curry,dvorak,politics,news</itunes:keywords>
+    <itunes:category text="News &amp; Politics"/>
+    <itunes:category text="Comedy"/>
+    <podcast:guid>856cd618-7f34-57ea-9b84-3600f1f65e7f</podcast:guid>
+    <podcast:medium>podcast</podcast:medium>
+    <podcast:complete>no</podcast:complete>
+    <podcast:block>no</podcast:block>
+    <podcast:block id="spotify">yes</podcast:block>
+    <podcast:block id="facebook">yes</podcast:block>
+    <category><![CDATA[News & Politics]]></category>
+    <category>Comedy</category>
+    <item>
+      <title><![CDATA[1916 "The Final Episode"]]></title>
+      <description><![CDATA[<h2>No Agenda Episode 1916 - "The Final Episode"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>The Final Episode</strong></p>
+<p>Executive Producers:</p>
+<p>Sir Pursuit of Peace and Tranquility in the Lands of the Red Clay and the Cherry Trees</p>
+<p>MACKENZIE J SILLITO</p>
+<p>Dame Momacon</p>
+<p>R. S. Bagwell</p>
+<p>Sir Aaron</p>
+<p>Alisyn (switcheroo from Alex)</p>
+<p>Shepherd (switcheroo from Alex)</p>
+<p>Charlee (switcheroo from Alex)</p>
+<p>Edith (switcheroo from Alex)</p>]]></description>
+      <link>http://1916.noagendanotes.com</link>
+      <guid isPermaLink="true">http://1916.noagendanotes.com</guid>
+      <pubDate>Fri, 30 Oct 2026 01:41:04 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/856cd618-7f34-57ea-9b84-3600f1f65e7f/item/http://1916.noagendanotes.com/chapters/https://mp3s.nashownotes.com/NA-1916-Chapters.json" type="application/json"/>
+      <itunes:subtitle><![CDATA[1916 "The Final Episode"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<h2>No Agenda Episode 1916 - "The Final Episode"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>The Final Episode</strong></p>
+<p>Executive Producers:</p>
+<p>Sir Pursuit of Peace and Tranquility in the Lands of the Red Clay and the Cherry Trees</p>
+<p>MACKENZIE J SILLITO</p>
+<p>Dame Momacon</p>
+<p>R. S. Bagwell</p>
+<p>Sir Aaron</p>
+<p>Alisyn (switcheroo from Alex)</p>
+<p>Shepherd (switcheroo from Alex)</p>
+<p>Charlee (switcheroo from Alex)</p>
+<p>Edith (switcheroo from Alex)</p>]]></itunes:summary>
+      <itunes:author><![CDATA[Adam Curry & John C. Dvorak]]></itunes:author>
+      <author><![CDATA[Adam Curry & John C. Dvorak]]></author>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>curry,dvorak,noagenda,no,agenda,politics,douchebag</itunes:keywords>
+      <enclosure url="https://op3.dev/e/mp3s.nashownotes.com/NA-1916-2026-10-29-Final.mp3" type="audio/mpeg" length="251506346"/>
+      <podcast:transcript url="https://mp3s.nashownotes.com/NA-1916-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:duration>20956</itunes:duration>
+      <itunes:image href="https://noagendaassets.com/enc/1793324563.294_na-1916-art-feed.jpg"/>
+    </item>
+    <item>
+      <title><![CDATA[1915 "Off The Rails"]]></title>
+      <description><![CDATA[<h2>No Agenda Episode 1915 - "Off The Rails"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>Off The Rails</strong></p>
+<p>Executive Producers:</p>
+<p>Mahingus Silver</p>
+<p>Laura Hartman-Frizzell</p>
+<p>Dame Astrid and Sir Mark</p>
+<p>Bryan Taylor</p>
+<p>Joel Cox</p>
+<p>Brent Stricker</p>
+<p>Anonymous</p>
+<p>Ed Crow</p>
+<p>Kynerd Coleman</p>
+<p>Gary Barnick</p>
+<p>Sir James P Reid-Smith</p>
+<p>Ethan Fulk</p>
+<p>Cynthia Scholte</p>
+<p>Brandon Ellsbury</p>
+<p>Glenn DeSantos of the land of SoftBank</p>
+<p>Alexa Delgado</p>
+<p>Sir Deanonymou]]></description>
+      <link>http://1915.noagendanotes.com</link>
+      <guid isPermaLink="true">http://1915.noagendanotes.com</guid>
+      <pubDate>Sun, 25 Oct 2026 22:03:05 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/856cd618-7f34-57ea-9b84-3600f1f65e7f/item/http://1915.noagendanotes.com/chapters/https://mp3s.nashownotes.com/NA-1915-Chapters.json" type="application/json"/>
+      <itunes:subtitle><![CDATA[1915 "Off The Rails"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<h2>No Agenda Episode 1915 - "Off The Rails"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>Off The Rails</strong></p>
+<p>Executive Producers:</p>
+<p>Mahingus Silver</p>
+<p>Laura Hartman-Frizzell</p>
+<p>Dame Astrid and Sir Mark</p>
+<p>Bryan Taylor</p>
+<p>Joel Cox</p>
+<p>Brent Stricker</p>
+<p>Anonymous</p>
+<p>Ed Crow</p>
+<p>Kynerd Coleman</p>
+<p>Gary Barnick</p>
+<p>Sir James P Reid-Smith</p>
+<p>Ethan Fulk</p>
+<p>Cynthia Scholte</p>
+<p>Brandon Ellsbury</p>
+<p>Glenn DeSantos of the land of SoftBank</p>
+<p>Alexa Delgado</p>
+<p>Sir Deanonymou]]></itunes:summary>
+      <itunes:author><![CDATA[Adam Curry & John C. Dvorak]]></itunes:author>
+      <author><![CDATA[Adam Curry & John C. Dvorak]]></author>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>curry,dvorak,noagenda,no,agenda,politics,douchebag</itunes:keywords>
+      <enclosure url="https://op3.dev/e/mp3s.nashownotes.com/NA-1915-2026-10-25-Final.mp3" type="audio/mpeg" length="164675193"/>
+      <podcast:transcript url="https://mp3s.nashownotes.com/NA-1915-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:duration>13717</itunes:duration>
+      <itunes:image href="https://noagendaassets.com/enc/1792966763.533_na-1915-art-feed.jpg"/>
+    </item>
+    <item>
+      <title><![CDATA[1914 "Thrust Package"]]></title>
+      <description><![CDATA[<h2>No Agenda Episode 1914 - "Thrust Package"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>Thrust Package</strong></p>
+<p>Executive Producers:</p>
+<p>Sir Donald of the Fire bottles</p>
+<p>Sir Onymous</p>
+<p>James Mulligan</p>
+<p>Dame Tamjos of Brickey Hill</p>
+<p>Sir Bumpsy of the Tickly Beard</p>
+<p>Adrian Sailes</p>
+<p>Dame of Raccoon Valley</p>
+<p>Anonymous</p>
+<p>Sir Wolfgang</p>
+<p>Frank Ajzensztat</p>
+<p>Sir Mista Bob Dobalina</p>
+<p>Alix Myers</p>
+<p>Bob Rathmell</p>
+<p>Sean Murray</p>
+<p>Sir Hank, Duke of New York</p>
+<p>Norman Fehrle</p>
+<p>Blake Luther</p>
+<p>Sir X-nonnmous</p>
+<p>Kel]]></description>
+      <link>http://1914.noagendanotes.com</link>
+      <guid isPermaLink="true">http://1914.noagendanotes.com</guid>
+      <pubDate>Thu, 22 Oct 2026 22:40:32 +0000</pubDate>
+      <podcast:chapters url="https://reflex.livewire.io/chapters/podcast/856cd618-7f34-57ea-9b84-3600f1f65e7f/item/http://1914.noagendanotes.com/chapters/https://mp3s.nashownotes.com/NA-1914-Chapters.json" type="application/json"/>
+      <itunes:subtitle><![CDATA[1914 "Thrust Package"]]></itunes:subtitle>
+      <itunes:summary><![CDATA[<h2>No Agenda Episode 1914 - "Thrust Package"</h2>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits"></div>
+</div>
+</div>
+<div>
+<div>
+<div>
+<div id="tabcredits">
+<p><strong>Thrust Package</strong></p>
+<p>Executive Producers:</p>
+<p>Sir Donald of the Fire bottles</p>
+<p>Sir Onymous</p>
+<p>James Mulligan</p>
+<p>Dame Tamjos of Brickey Hill</p>
+<p>Sir Bumpsy of the Tickly Beard</p>
+<p>Adrian Sailes</p>
+<p>Dame of Raccoon Valley</p>
+<p>Anonymous</p>
+<p>Sir Wolfgang</p>
+<p>Frank Ajzensztat</p>
+<p>Sir Mista Bob Dobalina</p>
+<p>Alix Myers</p>
+<p>Bob Rathmell</p>
+<p>Sean Murray</p>
+<p>Sir Hank, Duke of New York</p>
+<p>Norman Fehrle</p>
+<p>Blake Luther</p>
+<p>Sir X-nonnmous</p>
+<p>Kel]]></itunes:summary>
+      <itunes:author><![CDATA[Adam Curry & John C. Dvorak]]></itunes:author>
+      <author><![CDATA[Adam Curry & John C. Dvorak]]></author>
+      <itunes:explicit>No</itunes:explicit>
+      <itunes:keywords>curry,dvorak,noagenda,no,agenda,politics,douchebag</itunes:keywords>
+      <enclosure url="https://op3.dev/e/mp3s.nashownotes.com/NA-1914-2026-10-22-Final.mp3" type="audio/mpeg" length="171759884"/>
+      <podcast:transcript url="https://mp3s.nashownotes.com/NA-1914-Captions.srt" type="application/srt" rel="captions"/>
+      <itunes:duration>14309</itunes:duration>
+      <itunes:image href="https://noagendaassets.com/enc/1792709117.49_na-1914-art-feed.jpg"/>
+    </item>
+</channel>
+</rss>
