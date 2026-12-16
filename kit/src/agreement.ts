@@ -95,6 +95,8 @@ export interface Agreement {
   tags?: AgreedTags;
 }
 
+export type TagPart = "tags" | "favorite";
+
 export interface AgreedTags {
   epoch: string;
   held?: string[];
@@ -109,6 +111,8 @@ export interface AgreedTags {
   left?: string;
   seen?: { tags?: string[]; favorite?: boolean };
   due?: true;
+  // Marfa's side stands against what the vendor last stated of these.
+  adopt?: TagPart[];
 }
 
 export function mark(value: unknown): string {
@@ -201,6 +205,9 @@ export function agreedState(state: string): AgreedState {
   return state === "active" || state === "archived" ? state : "trashed";
 }
 
+// What an entry's policy has the row keep: whole, or by name.
+export type Adopt = true | ReadonlySet<string>;
+
 export interface MergeInput {
   readonly fields: readonly string[];
   readonly readOnly: (field: string) => boolean;
@@ -209,7 +216,7 @@ export interface MergeInput {
   readonly retired?: readonly string[];
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
-  readonly adopt?: boolean;
+  readonly adopt?: Adopt | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -272,6 +279,19 @@ export function merge(input: MergeInput): Merged {
       agreement !== undefined &&
       (observing || !readOnly(field)) &&
       marfaNow !== at(agreement.marfa, field)
+    ) {
+      if (marfaNow !== "") marfa[field] = marfaNow;
+      continue;
+    }
+    // Over the same entry, a field already agreed to differ is left to the
+    // merge, so a policy that names it every run swallows no later edit.
+    if (
+      input.adopt instanceof Set &&
+      input.adopt.has(field) &&
+      (agreement === undefined ||
+        readOnly(field) ||
+        vendorNow !== at(agreement.vendor, field) ||
+        vendorNow === at(agreement.marfa, field))
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;

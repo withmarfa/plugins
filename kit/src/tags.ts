@@ -1,4 +1,10 @@
-import { mark, type Agreement, type AgreedTags } from "./agreement.js";
+import {
+  mark,
+  type Adopt,
+  type Agreement,
+  type AgreedTags,
+  type TagPart,
+} from "./agreement.js";
 import type { Change, Entry, Item } from "./define.js";
 import { conflictedCopyTag, Refusal, type Marfa } from "./marfa.js";
 import type { Spec } from "./rows.js";
@@ -327,12 +333,22 @@ export function notedTags(
   choice: TagChoice,
   agreed: AgreedTags | undefined,
   entry: Entry,
+  adopt?: Adopt,
 ): AgreedTags | undefined {
   const vendor = vendorTagsOf(entry, choice);
-  if (vendor === undefined || statesAgreed(agreed, choice, vendor))
-    return undefined;
+  if (vendor === undefined) return undefined;
+  const stated = statesAgreed(agreed, choice, vendor);
+  // As for a field, what is already agreed to differ is not adopted again.
+  const adopting = (["tags", "favorite"] as const).filter(
+    (part) =>
+      vendor[part] !== undefined &&
+      (adopt === true || adopt?.has(part) === true) &&
+      !(stated && agreed?.untaken !== undefined),
+  );
+  if (stated && adopting.length === 0) return undefined;
   return {
     ...(agreed ?? { epoch: epochOf(choice) }),
+    ...(adopting.length > 0 && { adopt: adopting }),
     seen: {
       ...agreed?.seen,
       ...seenOf(vendor.tags?.landable, vendor.favorite),
@@ -345,6 +361,50 @@ function settled(tags: AgreedTags): AgreedTags {
   const next = { ...tags };
   delete next.seen;
   delete next.due;
+  delete next.adopt;
+  return next;
+}
+
+// Each side as it stands, agreed to differ: what one side alone holds is marked
+// as a change the vendor did not take, so it is neither sent nor removed. A tag
+// agreed by mark alone that Marfa lacks has no name to mark, so it is let go.
+export function apartTags(
+  choice: TagChoice,
+  agreed: AgreedTags | undefined,
+  marfa: { readonly tags: ReadonlySet<string>; readonly favorite: boolean },
+  parts: readonly TagPart[] = ["tags", "favorite"],
+): AgreedTags {
+  const epoch = epochOf(choice);
+  const known: AgreedTags = agreed?.epoch === epoch ? agreed : { epoch };
+  const next = { ...known };
+  delete next.refused;
+  delete next.untaken;
+  const favorites = [mark("favorite:true"), mark("favorite:false")];
+  const untaken = new Set(
+    known.untaken?.filter(
+      (held) => !parts.includes(favorites.includes(held) ? "favorite" : "tags"),
+    ),
+  );
+  if (tagsOn(choice) && parts.includes("tags")) {
+    const marks = known.held === undefined ? known.marks : undefined;
+    if (marks === undefined) {
+      next.held = known.held ?? [];
+      delete next.marks;
+    } else {
+      const inMarfa = new Set([...marfa.tags].map((tag) => mark(tag)));
+      next.marks = marks.filter((held) => inMarfa.has(held));
+    }
+    const test = agreedTest(next);
+    for (const tag of marfa.tags) if (!test(tag)) untaken.add(mark(`+${tag}`));
+    for (const tag of next.held ?? [])
+      if (!marfa.tags.has(tag)) untaken.add(mark(`-${tag}`));
+  }
+  if (choice.favorite && parts.includes("favorite")) {
+    next.favorite = known.favorite ?? false;
+    if (marfa.favorite !== next.favorite)
+      untaken.add(mark(`favorite:${String(marfa.favorite)}`));
+  }
+  if (untaken.size > 0) next.untaken = [...untaken].sort();
   return next;
 }
 
@@ -580,7 +640,7 @@ export class TagSync {
     }
     this.vendorRefused(id, row.vendor);
     const epoch = epochOf(choice);
-    const agreed = before?.epoch === epoch ? before : undefined;
+    let agreed = before?.epoch === epoch ? before : undefined;
     const statedTags = row.vendor?.tags?.landable ?? before?.seen?.tags;
     const statedFavorite = row.vendor?.favorite ?? before?.seen?.favorite;
     const waiting = (): AgreedTags => ({
@@ -588,7 +648,7 @@ export class TagSync {
       seen: seenOf(statedTags, statedFavorite),
       due: true,
     });
-    const test = agreed === undefined ? undefined : agreedTest(agreed);
+    let test = agreed === undefined ? undefined : agreedTest(agreed);
     let kept = agreed;
     let read: TagRead | undefined = first;
     for (let attempt = 0; ; attempt += 1) {
@@ -606,6 +666,22 @@ export class TagSync {
       if (!this.host.owns(spec, read.item, row.entry)) {
         if (before?.due === true) this.put(id, settled(before));
         return;
+      }
+      if (before?.adopt !== undefined) {
+        agreed = apartTags(
+          choice,
+          {
+            ...(agreed ?? { epoch }),
+            ...(before.adopt.includes("tags") &&
+              statedTags !== undefined && { held: [...statedTags] }),
+            ...(before.adopt.includes("favorite") &&
+              statedFavorite !== undefined && { favorite: statedFavorite }),
+          },
+          side,
+          before.adopt,
+        );
+        test = agreedTest(agreed);
+        kept = agreed;
       }
       const carried = choice.sends
         ? this.host.carries(spec, read.item, row.entry)
@@ -632,8 +708,13 @@ export class TagSync {
         vendorTags === undefined
           ? new Set(side.tags)
           : mergeTags(vendorTags, side.tags, test, keepVendor);
+      const untaken = new Set(agreed?.untaken);
+      for (const tag of vendorTags ?? [])
+        if (!side.tags.has(tag) && untaken.has(mark(`-${tag}`)))
+          tags.delete(tag);
       const favorite =
-        vendorFavorite === undefined
+        vendorFavorite === undefined ||
+        (!side.favorite && untaken.has(mark("favorite:false")))
           ? side.favorite
           : mergeFavorite(
               vendorFavorite,
@@ -648,12 +729,14 @@ export class TagSync {
         const sending = carried === "yes";
         const losing = new Set(
           [...side.tags, ...(sending ? (vendorTags ?? []) : [])].filter(
-            (tag) => !tags.has(tag) && held(tag),
+            (tag) =>
+              !tags.has(tag) && held(tag) && !untaken.has(mark(`-${tag}`)),
           ),
         );
         const unfavoring =
           kept.favorite === true &&
           !favorite &&
+          !untaken.has(mark("favorite:false")) &&
           (side.favorite || (sending && vendorFavorite === true));
         if (losing.size > 0 || unfavoring) {
           const shrunk: AgreedTags = {
@@ -756,6 +839,24 @@ export class TagSync {
     const standing = new Set<string>(carried === "later" ? untaken : []);
     const refused = new Set(agreed?.refused?.marks ?? []);
     let reason = agreed?.refused?.reason;
+    // A change the vendor did not take, or one agreed to stay in Marfa, is kept
+    // while it still stands. What it refused is not, once nothing is sent.
+    if (carried !== "later") {
+      const standingNow = [
+        ...[...tags]
+          .filter((tag) => vendorTags?.has(tag) === false)
+          .map((tag) => mark(`+${tag}`)),
+        ...[...(vendorTags ?? [])]
+          .filter((tag) => !tags.has(tag))
+          .map((tag) => mark(`-${tag}`)),
+        ...(vendorFavorite !== undefined && vendorFavorite !== favorite
+          ? [mark(`favorite:${String(favorite)}`)]
+          : []),
+      ];
+      for (const held of standingNow)
+        if (untaken.has(held) && (carried === "yes" || !refused.has(held)))
+          standing.add(held);
+    }
     if (carried === "yes") {
       const added =
         vendorTags === undefined
@@ -775,19 +876,6 @@ export class TagSync {
         !untaken.has(mark(`favorite:${String(favorite)}`))
           ? favorite
           : undefined;
-      // A sent change the vendor did not take is kept while it still stands.
-      for (const tag of tags)
-        if (vendorTags?.has(tag) === false && untaken.has(mark(`+${tag}`)))
-          standing.add(mark(`+${tag}`));
-      for (const tag of vendorTags ?? [])
-        if (!tags.has(tag) && untaken.has(mark(`-${tag}`)))
-          standing.add(mark(`-${tag}`));
-      if (
-        vendorFavorite !== undefined &&
-        vendorFavorite !== favorite &&
-        untaken.has(mark(`favorite:${String(favorite)}`))
-      )
-        standing.add(mark(`favorite:${String(favorite)}`));
       if (added.length > 0 || removed.length > 0 || flip !== undefined) {
         const change: Change = {
           kind: "updated",

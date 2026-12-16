@@ -6,7 +6,7 @@ import {
   type Item,
 } from "../src/define.js";
 import { start } from "./installed.js";
-import { Harness, linkedType } from "./harness.js";
+import { Harness, linkedType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -26,7 +26,7 @@ function connector(options: {
     owned?: boolean;
     fields?: Readonly<Record<string, "mirror" | "sync" | "observe">>;
     firstAgreement?: "preserve";
-    adopt?: boolean;
+    adopt?: true | readonly string[];
   };
 }) {
   return defineConnector({
@@ -307,7 +307,7 @@ it("keeps a refused exact write pending on a server without the precondition", a
 
 it.each([
   [true, [], "Local"],
-  [false, [["archived", ["title"]]], "Vendor"],
+  [undefined, [["archived", ["title"]]], "Vendor"],
 ])(
   "with adopt %s, carries what was done in Marfa while another rule held the row: %j",
   async (adopt, carried, title) => {
@@ -326,7 +326,8 @@ it.each([
     const adopting = connector({
       entries: [entry("Vendor")],
       changes,
-      policy: (_item, given) => (given === undefined ? {} : { adopt }),
+      policy: (_item, given) =>
+        given === undefined || adopt === undefined ? {} : { adopt },
     });
     expect(await start(adopting, harness.runtime(["--once"]))).toBe(0);
     expect(await start(adopting, harness.runtime(["--once"]))).toBe(0);
@@ -337,3 +338,68 @@ it.each([
     expect(harness.server.row("one").properties["title"]).toBe(title);
   },
 );
+
+it.each<[string, true | string[], boolean, boolean]>([
+  ["by name, where the row stands as agreed", ["title", "tags"], false, true],
+  ["by name, where the row differs", ["title", "tags"], true, true],
+  ["whole, where the row differs", true, true, true],
+  ["by name, where the kind is never sent", ["title", "tags"], false, false],
+])(
+  "keeps the row's values and tags when adopting %s, until the vendor changes them again",
+  async (_case, adopt, edited, carried) => {
+    const given = (title: string, tags: string[], note: string): Entry => ({
+      ...entry(title, note),
+      tags,
+    });
+    const held = vendor([given("Old", ["a", "b"], "Old")]);
+    held.tagKind = { tags: true };
+    if (!carried) held.carries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    const { id } = harness.server.row("one");
+    const shown = () => [
+      harness.server.row("one").properties["title"],
+      harness.server.row("one").properties["note"],
+      [...(harness.server.tags.get(id) ?? [])].sort(),
+    ];
+    if (edited) {
+      harness.server.edit(id, { title: "Mine" });
+      harness.server.setTags(id, ["a", "mine"]);
+    }
+    const [title, , tags] = shown();
+
+    held.entries = [given("Theirs", ["b", "c"], "Theirs")];
+    held.policy = (_item, one) =>
+      one?.properties["title"] === "Theirs" ? { adopt } : {};
+    for (let run = 0; run < 3; run += 1) {
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(shown()).toEqual([title, "Theirs", tags]);
+    }
+    expect(held.changes).toEqual([]);
+
+    if (carried && adopt !== true) {
+      harness.server.edit(id, { title: "Again" });
+      harness.server.setTags(id, [...(tags as string[]), "again"]);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(
+        held.changes.map((change) => [[...change.changed], change.tags?.added]),
+      ).toEqual([
+        [["title"], undefined],
+        [[], ["again"]],
+      ]);
+    }
+    held.changes = [];
+    held.entries = [given("Later", ["b", "c", "later"], "Theirs")];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(shown()[0]).toBe("Later");
+    expect(shown()[2]).toContain("later");
+    expect(shown()[2]).not.toContain("c");
+    expect(held.changes).toEqual([]);
+  },
+);
+
+it("refuses to adopt a field the kind does not declare", async () => {
+  const held = vendor([entry("Old")]);
+  held.policy = () => ({ adopt: ["tittle"] });
+  expect(await harness.twoWay(held)).not.toBe(0);
+  expect(harness.lines.join("\n")).toContain("undeclared policy field tittle");
+});
