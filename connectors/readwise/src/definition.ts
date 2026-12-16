@@ -26,7 +26,6 @@ import { thumbnailField } from "./thumbnails.js";
 const carriesFrom = "highlights-both-ways";
 
 export function connector() {
-  const adopting = new Set<string>();
   let config: PolicyConfig | undefined;
   return defineConnector({
     name: "readwise",
@@ -46,7 +45,6 @@ export function connector() {
         reader: parsed.reader,
         inboundOnly: parsed.inboundOnly,
         keepMine: parsed.keepMine,
-        adopting,
       };
     },
     types: [
@@ -140,7 +138,7 @@ export function connector() {
     ],
     carries: (values) =>
       parseConfig(values).inboundOnly ? [] : [sourceType.id, highlightType.id],
-    run: (context) => sync(context, adopting),
+    run: sync,
     preflight,
     onChange,
     remake,

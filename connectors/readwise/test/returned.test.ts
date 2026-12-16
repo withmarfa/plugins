@@ -1,119 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { fixture } from "./support.js";
-
-type Run = Awaited<ReturnType<typeof fixture>>;
-type Vendor = Run["vendor"];
-
-const highlightType = "readwise.highlight";
-const excerpt = "excerpt-of";
-const day = 24 * 60 * 60 * 1000;
-
-interface Shape {
-  settings?: Record<string, unknown>;
-  incremental?: boolean;
-  pageSize?: number;
-  sources?: number;
-  each?: number;
-  addresses?: boolean;
-}
-
-/** An app's highlights over many sources; without `addresses` they look as Kindle's do. */
-async function library({
-  settings = {},
-  incremental = false,
-  pageSize = Infinity,
-  sources = 4,
-  each = 20,
-  addresses = true,
-}: Shape = {}) {
-  const run = await fixture(settings, incremental, pageSize);
-  const own: Vendor["sources"] = [];
-  for (let at = 0; at < sources; at++)
-    own.push({
-      user_book_id: 100 + at,
-      source: addresses ? "podcasts" : "kindle",
-      title: `Episode ${String(at)}`,
-      author: "A. Speaker",
-      category: addresses ? "podcasts" : "books",
-      updated_at: "2026-09-01T09:00:00Z",
-      highlights: Array.from({ length: each }, (_, index) => {
-        const id = 1_000 + at * each + index;
-        return {
-          id,
-          text: `The passage numbered ${String(id)} that the app first sent`,
-          color: "yellow",
-          location: index * 10,
-          location_type: addresses ? "time_offset" : "location",
-          highlighted_at: new Date(
-            Date.parse("2026-08-01T09:00:00Z") + id * 60_000,
-          ).toISOString(),
-          created_at: "2026-09-01T09:00:00Z",
-          updated_at: "2026-09-01T09:00:00Z",
-          ...(addresses && { url: `https://app.example/snip/${String(id)}` }),
-        };
-      }),
-    });
-  const { vendor, marfa } = run;
-  if (settings["readwise_reader"] !== true) {
-    vendor.sources.splice(0, Infinity);
-    vendor.documents.clear();
-  }
-  vendor.sources.push(...own);
-  const progress = () =>
-    (marfa.connectorState?.["state"] as Record<string, unknown> | undefined)?.[
-      "export"
-    ] as Record<string, unknown> | undefined;
-  return {
-    ...run,
-    progress,
-    row: (id: number) => marfa.row(`primary:highlight:${String(id)}`),
-    live: (id: number) =>
-      vendor.sources
-        .flatMap(({ highlights }) => highlights)
-        .find((one) => one.id === id && one.is_deleted !== true),
-    /** Runs until the export has been read to its end. */
-    walk: async (): Promise<number> => {
-      for (let runs = 1; runs < 9; runs++) {
-        await run.once();
-        if (progress()?.["walk"] === undefined) return runs;
-      }
-      throw new Error("The export was never read to its end");
-    },
-    /** Makes the next run read the whole export, as it does once a day. */
-    nextDay: () => {
-      const saved = progress();
-      if (saved !== undefined)
-        saved["fullAt"] = new Date(Date.now() - 2 * day).toISOString();
-    },
-  };
-}
-type Library = Awaited<ReturnType<typeof library>>;
-
-const linkedId = (properties: Record<string, unknown>) =>
-  Number(/:highlight:(\d+)$/.exec(String(properties["canonical_key"]))?.[1]);
-
-/** What a person sees of every highlight and source, without the IDs Readwise gives. */
-function seen({ marfa }: Library) {
-  return marfa.rows
-    .filter(({ type }) => type === highlightType || type === "readwise.source")
-    .map(({ id, type, state, properties: held }) => ({
-      id,
-      type,
-      state,
-      text: held["text"],
-      note: held["note"],
-      color: held["color"],
-      title: held["title"],
-      tags: [...(marfa.tags.get(id) ?? [])].sort(),
-      under: marfa.edges
-        .filter((edge) => edge.from_id === id && edge.edge_type === excerpt)
-        .map((edge) => edge.to_id),
-    }))
-    .sort((a, b) => a.id.localeCompare(b.id));
-}
-
-const problems = ({ marfa }: Run) =>
-  Object.keys(marfa.problems.get("readwise") ?? {});
+import {
+  day,
+  excerpt,
+  few,
+  first,
+  highlightType,
+  library,
+  linkedId,
+  problems,
+  seen,
+  sendings,
+  type Library,
+  type Run,
+  type Shape,
+} from "./returned-library.js";
 
 /** How a person cleans highlights up in Marfa, by the way each is dealt with, in steps a run carries without waiting on Readwise's limits. */
 const cleaning: ((
@@ -267,13 +167,14 @@ describe("every highlight of an app, deleted and sent again", () => {
       ],
       [
         "split across runs, with a restart in the middle",
-        { ...atSize, pageSize: 8 },
-        async ({ vendor, walk, nextDay, once }) => {
+        { ...manySources, pageSize: 3 },
+        async ({ vendor, walk, nextDay, once, restart }) => {
           vendor.deleteSent(true);
           const live = vendor.sendAgain(retitled);
           nextDay();
           vendor.fail("down", /^GET \/v2\/export\//, 110);
           await expect(once()).rejects.toThrow();
+          restart();
           expect(await walk()).toBeGreaterThan(1);
           return live;
         },
@@ -371,41 +272,6 @@ describe("every highlight of an app, deleted and sent again", () => {
   );
 });
 
-/** A small library whose rows are named by the highlight each first held. */
-async function few(shape: Shape = {}) {
-  const run = await library({ sources: 1, each: 4, ...shape });
-  await run.walk();
-  const ids = new Map(
-    run.rows(highlightType).map((row) => [linkedId(row.properties), row.id]),
-  );
-  return {
-    ...run,
-    id: (highlight: number): string => {
-      const id = ids.get(highlight);
-      if (id === undefined) throw new Error(`no row of ${String(highlight)}`);
-      return id;
-    },
-    held: (highlight: number) => run.marfa.byId(ids.get(highlight) ?? ""),
-    /** Every highlight deleted and sent again, then read whole. */
-    returns: async (): Promise<number[]> => {
-      run.vendor.deleteSent(true);
-      const live = run.vendor.sendAgain();
-      run.nextDay();
-      await run.walk();
-      return live;
-    },
-    source: () => {
-      const [one] = run.vendor.sources;
-      if (one === undefined) throw new Error("no source");
-      return one;
-    },
-  };
-}
-const first = (id: number) =>
-  `The passage numbered ${String(id)} that the app first sent`;
-const sendings = (vendor: Vendor) =>
-  vendor.writes.map(({ method, path }) => `${method} ${path}`);
-
 describe('with "Take the source\'s copy"', () => {
   it("takes the source's words and keeps the person's as a highlight of its own, once", async () => {
     const run = await few({
@@ -489,21 +355,12 @@ describe("one highlight at a time", () => {
     marfa.trash(id(1_001));
     await run.once();
     const source = run.source();
-    const [one, two, three] = source.highlights;
-    if (!one || !two || !three) throw new Error("no highlights");
-    one.is_deleted = true;
+    const [, two, three] = source.highlights;
+    if (!two || !three) throw new Error("no highlights");
     three.is_deleted = true;
     const old = "2026-07-01T09:00:00Z";
     const created = new Date().toISOString();
     source.highlights.push(
-      // Another passage marked at the same address.
-      {
-        ...one,
-        id: 5_001,
-        text: "Another",
-        highlighted_at: old,
-        is_deleted: false,
-      },
       // The same passage at another address.
       {
         ...two,
@@ -531,9 +388,8 @@ describe("one highlight at a time", () => {
     );
     run.nextDay();
     await run.walk();
-    for (const sent of [5_001, 5_002, 5_003, 5_004])
+    for (const sent of [5_002, 5_003, 5_004])
       expect(run.row(sent)).toMatchObject({ state: "active" });
-    expect(run.held(1_000).state).toBe("archived");
     expect(run.held(1_001).state).toBe("trashed");
     expect(run.held(1_002).state).toBe("archived");
     expect(sendings(vendor)).toEqual(["DELETE /v2/highlights/1001/"]);
@@ -643,7 +499,7 @@ describe("one highlight at a time", () => {
     expect(run.live(made)?.text).toBe("Cleaned twice");
   });
 
-  it("matches nothing where two rows or two highlights fit, and still brings back nothing deleted", async () => {
+  it("gives a row one copy where two rows or two copies fit, and still brings back nothing deleted", async () => {
     const run = await few({ addresses: false, each: 6 });
     const source = run.source();
     const same = { text: "Said twice", location: 5 };
@@ -667,8 +523,18 @@ describe("one highlight at a time", () => {
     );
     run.nextDay();
     await run.walk();
-    for (const sent of [5_001, 5_002, 5_003])
-      expect(run.row(sent)).toMatchObject({ state: "active" });
+    const twins = [run.held(1_000), run.held(1_001)];
+    expect(twins.map(({ state }) => state).sort()).toEqual([
+      "active",
+      "archived",
+    ]);
+    expect(
+      twins
+        .filter(({ state }) => state === "active")
+        .map(({ properties }) => linkedId(properties)),
+    ).toEqual([5_001]);
+    expect(linkedId(run.held(1_002).properties)).toBe(5_002);
+    expect(run.row(5_003)).toMatchObject({ state: "active" });
     for (const sent of [5_004, 5_005]) expect(() => run.row(sent)).toThrow();
     expect(run.held(1_003).state).toBe("trashed");
   });

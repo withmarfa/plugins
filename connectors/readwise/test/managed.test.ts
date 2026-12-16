@@ -335,7 +335,7 @@ describe("export rows Reader manages", () => {
           return held.properties;
         },
         async highlights() {
-          const [entry] = await f.shared.highlight(
+          const read = await f.shared.highlight(
             {
               user_book_id: 7,
               ...(exportTitle !== undefined && { title: exportTitle }),
@@ -345,8 +345,8 @@ describe("export rows Reader manages", () => {
             },
             { id: 42, text: picture, external_id: "hi" },
           );
-          if (entry === undefined) throw new Error("No entry");
-          held.properties = entry.properties;
+          if (read === undefined) throw new Error("No entry");
+          held.properties = read.entry.properties;
           return held.properties;
         },
       };
@@ -374,7 +374,7 @@ describe("export rows Reader manages", () => {
       const f = setup([held]);
       f.reader.document = (id) =>
         Promise.resolve(id === "hi" ? document : undefined);
-      const [entry] = await f.shared.highlight(
+      const read = await f.shared.highlight(
         {
           user_book_id: 7,
           external_id: "doc",
@@ -383,8 +383,8 @@ describe("export rows Reader manages", () => {
         },
         { id: 42, text: picture, external_id: "hi", highlighted_at: "soon" },
       );
-      expect(entry?.properties["highlighted_at"]).toBeUndefined();
-      expect(entry?.properties["original_values"]).toEqual({
+      expect(read?.entry.properties["highlighted_at"]).toBeUndefined();
+      expect(read?.entry.properties["original_values"]).toEqual({
         highlighted_at: "soon",
       });
     });

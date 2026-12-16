@@ -32,7 +32,8 @@ import {
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
-import { isKeptCopy, Returns, type ReturnedState } from "./returned.js";
+import { isKeptCopy } from "./kept-copy.js";
+import { Returns, type ReturnedState } from "./returned.js";
 import { settings } from "./settings.js";
 import { highlightType, sourceType } from "./readwise.js";
 
@@ -265,17 +266,23 @@ async function write(
     for (const highlight of source.highlights) {
       const fate = returns.fate(highlight.id);
       if (highlight.is_deleted === true || fate === "aside") continue;
-      const entries = await prepare(() =>
+      const read = await prepare(() =>
         shared.highlight(source, highlight, {
           ...fate,
           ...(placement.under !== undefined && { under: placement.under }),
           keepMine,
         }),
       );
-      if (entries === undefined || entries.length === 0) continue;
-      await scope.upsert(highlightType.id, entries);
+      if (read === undefined) continue;
+      const { entry, copy } = read;
+      // Writing the entry drops what the row holds, so the copy is seen in Marfa first.
+      if (copy !== undefined && !(await shared.keep(scope, copy))) {
+        failures.push(copy);
+        continue;
+      }
+      await scope.upsert(highlightType.id, [entry]);
       returns.settled(highlight.id, saved);
-      if (fate === undefined) returns.noticed(highlight, saved);
+      if (fate === undefined) returns.noticed(highlight.id, entry, saved);
     }
     if (failures.length > 0) pending.add(source.user_book_id);
     else pending.delete(source.user_book_id);
@@ -468,7 +475,6 @@ export async function sync(
     readerListing?: boolean;
     pictures?: PictureListing;
     held?: Held;
-    adopting?: Set<string>;
     keepMine?: boolean;
   } = {},
 ): Promise<void> {
@@ -534,15 +540,8 @@ export async function sync(
     new Client(base, context.env.readwise_access_token, context.signal, {
       waitUntil: (until) => context.waitUntil(until),
     });
-  const { adopting = new Set(), keepMine = true } = options;
-  const returns = new Returns(
-    account,
-    context,
-    client,
-    keepMine,
-    adopting,
-    now,
-  );
+  const { keepMine = true } = options;
+  const returns = new Returns(account, context, client, keepMine, now);
   const reading: Reading = { shared, returns, keepMine };
   if (hinted) {
     context.log.unreached({ prefixes: ["readwise:"] });

@@ -8,8 +8,8 @@ import type {
 import { ofAnotherAccount } from "./mapping.js";
 import { madeInMarfa, marfaSourceFields } from "./own-source.js";
 import { readerPolicy } from "./reader/policy.js";
-import { putBack } from "./replaced.js";
-import { isKeptCopy } from "./returned.js";
+import { isKeptCopy } from "./kept-copy.js";
+import { putBack, replacedBy } from "./replaced.js";
 import {
   isReaderManaged,
   readerMutableSourceFields,
@@ -75,8 +75,6 @@ export interface PolicyConfig {
   reader: boolean;
   inboundOnly: boolean;
   keepMine: boolean;
-  /** The links of the rows that just took a highlight its source sent again. */
-  adopting: ReadonlySet<string>;
 }
 
 export function rowPolicy(
@@ -110,23 +108,24 @@ function fromReader(item: Item | undefined, entry: Entry | undefined): boolean {
   return (entry ?? item)?.properties["readwise_source"] === "reader";
 }
 
-/** What a row keeps of its own against what its source put back at Readwise. */
-function adopted(
-  { adopting, keepMine }: PolicyConfig,
+function settling(
+  { keepMine }: PolicyConfig,
   item: Item,
-  { properties }: Entry,
-): string[] {
-  const returned = adopting.has(String(properties["canonical_key"]));
-  const fields = !keepMine
-    ? []
-    : returned
-      ? writableHighlightFields
-      : putBack(item, properties);
-  return [
-    ...fields,
-    ...(fields.some((field) => field === "color") ? ["readwise_color"] : []),
-    ...(returned ? ["tags", "favorite"] : []),
-  ];
+  entry: Entry,
+): Pick<RowPolicy, "adopt" | "take"> {
+  const returned = entry.movedFrom !== undefined;
+  const take: readonly string[] = keepMine ? [] : replacedBy(item, entry);
+  const fields = (
+    returned ? writableHighlightFields : putBack(item, entry.properties)
+  ).filter((field) => !take.includes(field));
+  return {
+    take,
+    adopt: [
+      ...fields,
+      ...(fields.some((field) => field === "color") ? ["readwise_color"] : []),
+      ...(returned ? ["tags", "favorite"] : []),
+    ],
+  };
 }
 
 // No API changes the text of a highlight from Reader, so an edit to it stays in Marfa and is never put back.
@@ -146,10 +145,8 @@ function highlightPolicy(
   );
   if (managed || incoming || fromReader(item, entry))
     fields["text"] = "observe";
-  if (!managed && !incoming) {
-    const adopt = item && entry && adopted(config, item, entry);
-    return { fields, ...(adopt !== undefined && { adopt }) };
-  }
+  if (!managed && !incoming)
+    return { fields, ...(item && entry && settling(config, item, entry)) };
   return {
     firstAgreement: "hold",
     fields: config.reader

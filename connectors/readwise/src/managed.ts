@@ -24,8 +24,7 @@ import {
 } from "./readwise.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
 import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
-import { keptCopy } from "./returned.js";
-import { putBack } from "./replaced.js";
+import { keptCopy } from "./kept-copy.js";
 
 export interface IdentityInspection {
   items: readonly Item[];
@@ -394,18 +393,16 @@ export class SharedRows {
       ? this.managed("readwise.source", held, entry)
       : entry;
   }
-  /** The rows to write for a highlight, its own one last. */
   async highlight(
     source: Source,
     highlight: Highlight,
     to: {
       /** The source a highlight of Marfa's own source goes to where Marfa does not know it. */
       under?: string;
-      /** The row that takes a highlight its source sent again. */
       row?: Item;
       keepMine?: boolean;
     } = {},
-  ): Promise<Entry[]> {
+  ): Promise<{ entry: Entry; copy?: Entry | undefined } | undefined> {
     const entry = mapHighlight(
       this.account,
       source.user_book_id,
@@ -419,13 +416,13 @@ export class SharedRows {
         entry,
         source.source === "reader" ? highlight.external_id : undefined,
       ));
-    if (held === "purged") return [];
+    if (held === "purged") return undefined;
     if (held !== undefined) this.check(held);
     if (
       held !== undefined &&
       isReaderManaged("readwise.highlight", held.properties, this.account)
     )
-      return [await this.managed("readwise.highlight", held, entry)];
+      return { entry: await this.managed("readwise.highlight", held, entry) };
     const kept = held?.properties ?? {};
     if (held === undefined && this.held.passage(highlight.text))
       throw new HeldRow(
@@ -442,7 +439,11 @@ export class SharedRows {
           kept["readwise_source_id"] !==
             entry.properties["readwise_source_id"]));
     if (held?.source_id != null) entry.source_id = held.source_id;
-    if (to.row !== undefined) entry.movedFrom = String(link);
+    if (to.row !== undefined) {
+      entry.movedFrom = String(link);
+      // A copy can be older than the last change to what it replaces, and the kit leaves out what it takes for a late read.
+      delete entry.changed_at;
+    }
     entry.properties = properties({
       ...entry.properties,
       ...(to.row === undefined &&
@@ -468,13 +469,23 @@ export class SharedRows {
             : [{ type: sourceType.id, id: under }],
       }),
     };
-    const copy =
-      held !== undefined &&
-      to.keepMine === false &&
-      (to.row !== undefined || putBack(held, entry.properties).length > 0)
-        ? keptCopy(this.account, held, entry)
-        : undefined;
-    return copy === undefined ? [entry] : [copy, entry];
+    return {
+      entry,
+      ...(held !== undefined &&
+        to.keepMine === false && {
+          copy: keptCopy(this.account, held, entry),
+        }),
+    };
+  }
+  async keep(
+    scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
+    copy: Entry,
+  ): Promise<boolean> {
+    await scope.upsert(highlightType.id, [copy]);
+    const { items, tombstones } = await this.context.inspect(highlightType.id, {
+      links: [copy.source_id],
+    });
+    return items.length + tombstones.length > 0;
   }
   /** Of the IDs Readwise deleted, those an active row or a refused write still names, with those an unsettled write keeps apart. */
   async deleted(
