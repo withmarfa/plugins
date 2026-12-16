@@ -15,6 +15,7 @@ const shipped: ReadonlyMap<string, Shipped> = new Map([
   ["references", { edge: "references", inbound: false }],
   ["excerpt-of", { edge: "excerpt-of", inbound: false }],
   ["about", { edge: "about", inbound: false }],
+  ["derived-from", { edge: "derived-from", inbound: false }],
   ["comments-on", { edge: "comments-on", inbound: false }],
   ["parent-of", { edge: "parent-of", inbound: false }],
   ["child-of", { edge: "parent-of", inbound: true }],
