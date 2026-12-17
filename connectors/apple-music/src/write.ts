@@ -1037,6 +1037,12 @@ export async function preflight(
   context: PreflightContext<Settings>,
 ): Promise<void> {
   if (context.env.apple_music_read_only) return;
+  if (
+    ![...inventory.purges, ...inventory.trashes].some(
+      ({ item }) => item.type === playlistType.id,
+    )
+  )
+    return;
   const deletes: Deleting[] = [];
   const lost: string[] = [];
   const session = sessionFor(context);

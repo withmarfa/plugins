@@ -261,6 +261,18 @@ describe("a playlist made or changed in Marfa", () => {
     expect(writes(w)).toHaveLength(sent);
   });
 
+  it("reads the library once on a run that deletes nothing", async () => {
+    const [a, x] = songs("A", "X");
+    if (!a || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Read once", [a]);
+    await ok(w);
+    join(x, playlistRow(w, list.id), 2);
+    const before = w.bridge.libraryReads;
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "X"]);
+    expect(w.bridge.libraryReads - before).toBe(1);
+  });
+
   it("makes a playlist and adds its songs in one change", async () => {
     const all = songs("A", "B", "C", "D", "E", "F");
     await ok(w);
