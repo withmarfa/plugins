@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType } from "../src/config.js";
-import type { StubGroup, StubPerson } from "./people-stub.js";
+import type {
+  StubGroup,
+  StubPerson,
+} from "../../../scripts/proof/google-contacts-stub.js";
 import { account, minute, named, World } from "./world.js";
 
 let w: World;

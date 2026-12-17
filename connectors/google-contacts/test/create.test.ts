@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType } from "../src/config.js";
 import { markerKey } from "../src/contact.js";
-import type { Fault } from "./people-stub.js";
+import type { Fault } from "../../../scripts/proof/google-contacts-stub.js";
 import { named, World } from "./world.js";
 
 let w: World;

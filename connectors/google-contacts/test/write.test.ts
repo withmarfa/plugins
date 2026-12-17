@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { TypeDefinition } from "@withmarfa/connector";
 import { personFields } from "../src/config.js";
 import personDefinition from "../src/google.contacts.person.json" with { type: "json" };
-import type { Form, StubPerson } from "./people-stub.js";
+import type {
+  Form,
+  StubPerson,
+} from "../../../scripts/proof/google-contacts-stub.js";
 import { minute, named, World } from "./world.js";
 
 let w: World;

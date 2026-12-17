@@ -7,7 +7,10 @@ import {
   showContact,
 } from "../src/contact.js";
 import type { Json } from "../src/json.js";
-import { kept, type Form } from "./people-stub.js";
+import {
+  kept,
+  type Form,
+} from "../../../scripts/proof/google-contacts-stub.js";
 import { Random } from "./random.js";
 
 const date = { year: 1990, month: 6, day: 4 };
