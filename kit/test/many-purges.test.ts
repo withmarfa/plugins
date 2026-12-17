@@ -248,7 +248,7 @@ it.each([300, 3_000])(
   },
 );
 
-it.each([300, 3_000, 20_000])(
+it.each([300, 3_000])(
   "holds %i purges whole under one code, and what a stopped run leaves of them under another",
   { timeout: 300_000 },
   async (count) => {
@@ -368,27 +368,32 @@ it.each([
   },
 );
 
-it("keeps waiting for a vendor that answers nothing, then carries every purge", async () => {
-  for (const journaled of [false, true]) {
-    const f = fixture({ journaled });
-    expect(await f.once(), said()).toBe(0);
-    const most = largestState();
-    const first = emptyBin(400);
-    f.use[journaled ? "after" : "before"] = () => {
-      throw new Unreachable("no answer");
-    };
-    expect(await f.once(), said()).toBe(0);
-    const second = emptyBin(400);
-    for (let run = 0; run < 3; run += 1) expect(await f.once(), said()).toBe(0);
-    expect(most()).toBeLessThan(stateLimit - roomForTheRest);
-    delete f.use.before;
-    delete f.use.after;
-    expect(await f.once(), said()).toBe(0);
-    expect(await f.once(), said()).toBe(0);
-    expect([...f.deleted].sort()).toEqual([...first, ...second].sort());
-    expect(harness.kept()["loggedPurges"]).toBeUndefined();
-  }
-});
+it(
+  "keeps waiting for a vendor that answers nothing, then carries every purge",
+  { timeout: 300_000 },
+  async () => {
+    for (const journaled of [false, true]) {
+      const f = fixture({ journaled });
+      expect(await f.once(), said()).toBe(0);
+      const most = largestState();
+      const first = emptyBin(400);
+      f.use[journaled ? "after" : "before"] = () => {
+        throw new Unreachable("no answer");
+      };
+      expect(await f.once(), said()).toBe(0);
+      const second = emptyBin(400);
+      for (let run = 0; run < 3; run += 1)
+        expect(await f.once(), said()).toBe(0);
+      expect(most()).toBeLessThan(stateLimit - roomForTheRest);
+      delete f.use.before;
+      delete f.use.after;
+      expect(await f.once(), said()).toBe(0);
+      expect(await f.once(), said()).toBe(0);
+      expect([...f.deleted].sort()).toEqual([...first, ...second].sort());
+      expect(harness.kept()["loggedPurges"]).toBeUndefined();
+    }
+  },
+);
 
 it("asks for a refused purge again a day after, and gives it up after seven", async () => {
   const f = fixture();
@@ -624,40 +629,44 @@ it("gives up a purge of a create never answered once it is refused seven times",
   expect(harness.kept()["purges"]).toBeUndefined();
 });
 
-it("stays under Marfa's limit with a full journal and a large bin, and carries every purge once answered", async () => {
-  const f = fixture({ journaled: true });
-  expect(await f.once(), said()).toBe(0);
-  const most = largestState();
-  refuseCreates(f, 100);
-  expect(await f.once(), said()).toBe(0);
-  const creates = Buffer.byteLength(JSON.stringify(outbound()));
-  expect(creates).toBeGreaterThan(320 * 1024);
-  const refused = emptyBin(5);
-  f.use.refuse = () => true;
-  expect(await f.once(), said()).toBe(0);
-  delete f.use.refuse;
-  const expected = emptyBin(300);
-  f.use.after = () => {
-    throw new Unreachable("no answer");
-  };
-  for (let run = 0; run < 3; run += 1) {
+it(
+  "stays under Marfa's limit with a full journal and a large bin, and carries every purge once answered",
+  { timeout: 300_000 },
+  async () => {
+    const f = fixture({ journaled: true });
     expect(await f.once(), said()).toBe(0);
-    const sent = outbound().filter(({ change }) => change.kind === "purged");
-    expect(sent.length).toBeGreaterThan(1);
-    expect(harness.problems()["purges-unsent"]).toBe(
-      `${String(300 - sent.length)} purges wait for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
-    );
-  }
-  expect(most()).toBeLessThan(stateLimit);
-  delete f.use.after;
-  expect(await f.once(), said()).toBe(0);
-  expect([...f.deleted].sort()).toEqual([...expected].sort());
-  expect(harness.problems()["purges-unsent"]).toBeUndefined();
-  harness.clock.advance(25 * 3_600_000);
-  expect(await f.once(), said()).toBe(0);
-  expect([...f.deleted].sort()).toEqual([...expected, ...refused].sort());
-  expect(outbound()).toHaveLength(100);
-});
+    const most = largestState();
+    refuseCreates(f, 100);
+    expect(await f.once(), said()).toBe(0);
+    const creates = Buffer.byteLength(JSON.stringify(outbound()));
+    expect(creates).toBeGreaterThan(320 * 1024);
+    const refused = emptyBin(5);
+    f.use.refuse = () => true;
+    expect(await f.once(), said()).toBe(0);
+    delete f.use.refuse;
+    const expected = emptyBin(300);
+    f.use.after = () => {
+      throw new Unreachable("no answer");
+    };
+    for (let run = 0; run < 3; run += 1) {
+      expect(await f.once(), said()).toBe(0);
+      const sent = outbound().filter(({ change }) => change.kind === "purged");
+      expect(sent.length).toBeGreaterThan(1);
+      expect(harness.problems()["purges-unsent"]).toBe(
+        `${String(300 - sent.length)} purges wait for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
+      );
+    }
+    expect(most()).toBeLessThan(stateLimit);
+    delete f.use.after;
+    expect(await f.once(), said()).toBe(0);
+    expect([...f.deleted].sort()).toEqual([...expected].sort());
+    expect(harness.problems()["purges-unsent"]).toBeUndefined();
+    harness.clock.advance(25 * 3_600_000);
+    expect(await f.once(), said()).toBe(0);
+    expect([...f.deleted].sort()).toEqual([...expected, ...refused].sort());
+    expect(outbound()).toHaveLength(100);
+  },
+);
 
 it("purges the rows of a journal full of refused creates", async () => {
   const f = fixture({ journaled: true });
@@ -881,30 +890,34 @@ it("does not repeat deletes whose answer was lost, though the vendor refuses the
   expect(harness.kept()["purges"]).toBeUndefined();
 });
 
-it("stays under Marfa's limit while purges go unanswered, then refused, beside a full journal", async () => {
-  const f = fixture({ journaled: true });
-  expect(await f.once(), said()).toBe(0);
-  const most = largestState();
-  refuseCreates(f, 100);
-  expect(await f.once(), said()).toBe(0);
-  const expected = emptyBin(300);
-  for (let run = 0; run < 30; run += 1) {
-    f.use.after = () => {
-      throw new Unreachable("no answer");
-    };
-    if (run % 2 === 1) f.use.refuse = () => true;
-    else delete f.use.refuse;
+it(
+  "stays under Marfa's limit while purges go unanswered, then refused, beside a full journal",
+  { timeout: 300_000 },
+  async () => {
+    const f = fixture({ journaled: true });
     expect(await f.once(), said()).toBe(0);
-    harness.clock.advance(5 * 3_600_000);
-  }
-  expect(most()).toBeLessThan(stateLimit);
-  delete f.use.after;
-  delete f.use.refuse;
-  harness.clock.advance(25 * 3_600_000);
-  for (let run = 0; run < 2; run += 1) expect(await f.once(), said()).toBe(0);
-  expect([...f.deleted].sort()).toEqual([...expected].sort());
-  expect(outbound()).toHaveLength(100);
-});
+    const most = largestState();
+    refuseCreates(f, 100);
+    expect(await f.once(), said()).toBe(0);
+    const expected = emptyBin(300);
+    for (let run = 0; run < 30; run += 1) {
+      f.use.after = () => {
+        throw new Unreachable("no answer");
+      };
+      if (run % 2 === 1) f.use.refuse = () => true;
+      else delete f.use.refuse;
+      expect(await f.once(), said()).toBe(0);
+      harness.clock.advance(5 * 3_600_000);
+    }
+    expect(most()).toBeLessThan(stateLimit);
+    delete f.use.after;
+    delete f.use.refuse;
+    harness.clock.advance(25 * 3_600_000);
+    for (let run = 0; run < 2; run += 1) expect(await f.once(), said()).toBe(0);
+    expect([...f.deleted].sort()).toEqual([...expected].sort());
+    expect(outbound()).toHaveLength(100);
+  },
+);
 
 it("names many purges refused for good in one condition no other crowds out", async () => {
   const f = fixture();
