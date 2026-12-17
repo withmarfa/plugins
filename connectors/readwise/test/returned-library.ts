@@ -159,7 +159,10 @@ export const sendings = (vendor: Vendor) =>
  * A library as v0.0.33 left it once an app had deleted and sent every
  * highlight again: the deleted ones archived, and each copy a row of its own.
  */
-export async function doubled(shape: Shape = {}) {
+export async function doubled(
+  shape: Shape = {},
+  retitled?: (index: number) => boolean,
+) {
   const run = await few(shape);
   const { marfa, vendor } = run;
   const settled = async () => {
@@ -167,7 +170,7 @@ export async function doubled(shape: Shape = {}) {
     await run.walk();
   };
   // This version would know the copies, so it first reads each as another highlight.
-  const copies = vendor.sendAgain().map((id) => {
+  const copies = vendor.sendAgain(retitled).map((id) => {
     const one = run.live(id);
     if (one === undefined) throw new Error("no copy");
     return { one, sent: { ...one } };

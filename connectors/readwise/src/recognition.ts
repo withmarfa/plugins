@@ -93,11 +93,6 @@ function sameMark(one: Looks, other: Looks): boolean {
     : moment && place && (one.url === undefined || other.url === undefined);
 }
 
-function sameSource(one: Looks, other: Looks): boolean {
-  const { source, named } = shared(one, other);
-  return source || named;
-}
-
 function alike(one: Looks, other: Looks): boolean {
   return shared(one, other).text || sameMark(one, other);
 }
@@ -231,18 +226,16 @@ export class Recognition {
   private cleanedLater(top: readonly Known[], sent: Looks): readonly Known[] {
     if (top.some(({ state }) => state === "active")) return [];
     const last = Math.max(...top.map(({ id }) => id));
-    const later = [...new Set(top.flatMap((one) => this.known.near(one)))]
-      .filter(
-        (one) =>
-          one.id > last &&
-          one.id !== sent.id &&
-          top.some((first) => sameMark(first, one) && sameSource(first, one)),
-      )
-      .filter(
-        (one) =>
-          !this.surelyOther(one, sent) &&
-          !this.rivaled(one, sent, this.score(one, sent)),
-      );
+    const later = [
+      ...new Set(top.flatMap((one) => this.known.near(one))),
+    ].filter(
+      (one) =>
+        one.id > last &&
+        one.id !== sent.id &&
+        top.some((first) => sameMark(first, one)) &&
+        !this.surelyOther(one, sent) &&
+        !this.rivaled(one, sent, this.score(one, sent)),
+    );
     // Two passages can be marked at one place and time, and one still standing can be the other of them.
     const replaced = later.filter(({ standing }) => !standing);
     return replaced.length > 0 ? replaced : later;

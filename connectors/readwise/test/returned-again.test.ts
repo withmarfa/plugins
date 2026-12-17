@@ -87,29 +87,36 @@ describe("a library an earlier sending doubled", () => {
     },
   );
 
-  it("keeps a copy cleaned up at Readwise where the next one comes under another source", async () => {
-    const run = await doubled({ addresses: false });
-    const { marfa, vendor, copyOf } = run;
-    const [cleaned, binned] = [copyOf(1_000), copyOf(1_001)];
-    for (const id of [cleaned, binned])
-      Object.assign(run.live(linkedId(marfa.byId(id).properties)) ?? {}, {
-        text: "Cleaned at Readwise",
-        updated_at: new Date().toISOString(),
-      });
-    run.nextDay();
-    await run.walk();
-    marfa.trash(binned);
-    await run.walk();
-    const before = seen(run).filter(({ type }) => type === highlightType);
-    vendor.deleteSent(true);
-    const [live] = vendor.sendAgain(() => true);
-    run.nextDay();
-    await run.walk();
-    expect(seen(run).filter(({ type }) => type === highlightType)).toEqual(
-      before,
-    );
-    expect(linkedId(marfa.byId(cleaned).properties)).toBe(live);
-  });
+  it.each([
+    ["the next one", false, true],
+    ["it", true, false],
+    ["each of them", true, true],
+  ])(
+    "keeps a copy cleaned up at Readwise where %s came under a source of its own",
+    async (_, earlier, next) => {
+      const run = await doubled({ addresses: false }, () => earlier);
+      const { marfa, vendor, copyOf } = run;
+      const [cleaned, binned] = [copyOf(1_000), copyOf(1_001)];
+      for (const id of [cleaned, binned])
+        Object.assign(run.live(linkedId(marfa.byId(id).properties)) ?? {}, {
+          text: "Cleaned at Readwise",
+          updated_at: new Date().toISOString(),
+        });
+      run.nextDay();
+      await run.walk();
+      marfa.trash(binned);
+      await run.walk();
+      const before = seen(run).filter(({ type }) => type === highlightType);
+      vendor.deleteSent(true);
+      const [live] = vendor.sendAgain(() => next);
+      run.nextDay();
+      await run.walk();
+      expect(seen(run).filter(({ type }) => type === highlightType)).toEqual(
+        before,
+      );
+      expect(linkedId(marfa.byId(cleaned).properties)).toBe(live);
+    },
+  );
 
   it.each([
     ["an earlier row with no address", false, 1],

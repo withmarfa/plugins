@@ -57,7 +57,7 @@ Neither choice writes over anything of yours. If you change the setting later, n
 
 "Keep mine" depends on recognizing the copy. In these cases, it can't keep a highlight as it was. Your words aren't lost: a highlight that the connector archives keeps them.
 
-- **The copy has too little in common with the original.** It has a different address. Or it has no address of its own, and both its words and its time are new, or you changed the words in Readwise and it comes under another source. It then comes in as a new highlight, and the original is archived.
+- **The copy has too little in common with the original.** It has a different address. Or it has no address of its own, and both its words and its time are new, or you changed the words in Readwise and it comes under another source. It then comes in as a new highlight, and the original is archived. One you deleted in Marfa comes back as a new highlight in the same cases.
 - **The app leaves the original in Readwise.** The copy waits up to two days for the app to delete the original, and then comes in beside it. If the app deletes the original later, the original is archived.
 - **Marfa holds two active highlights of the same passage, and one copy comes.** One of the two takes the copy and stays active. The other is archived.
 - **You marked the highlight since the last full read of Readwise, and no older highlight returns with it.** The copy comes in as a new highlight, and the original is archived.
