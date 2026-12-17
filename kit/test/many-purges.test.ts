@@ -109,6 +109,10 @@ function fixture(options: Options = {}) {
         use.create?.();
         return;
       }
+      if (change.kind === "updated") {
+        await context.outbound.save(change, { request: null, baseline: null });
+        throw new Refused("read only");
+      }
       if (change.kind !== "purged" && change.kind !== "trashed") return;
       const at = (calls += 1);
       // The server keeps every request it was sent.
@@ -551,6 +555,27 @@ it("sends purges past any number of purges the vendor refused, and those once it
   expect(f.deleted).toEqual([...later, ...refused]);
   expect(harness.problems()).toEqual({});
 });
+
+it.each(["edit", "trash"])(
+  "sends the purge of a row whose %s the vendor refused",
+  async (refused) => {
+    const f = fixture({ journaled: true });
+    expect(await f.once(), said()).toBe(0);
+    const { id } = harness.server.row("seed-0");
+    if (refused === "edit") harness.server.edit(id, { title: "Typed" });
+    else harness.server.trash(id);
+    f.use.refuse = () => true;
+    expect(await f.once(), said()).toBe(0);
+    expect(outbound()).toHaveLength(1);
+    delete f.use.refuse;
+    if (refused === "edit") harness.server.trash(id);
+    harness.server.purgeById(id);
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted).toEqual(["vendor-seed-0"]);
+    expect(outbound()).toEqual([]);
+    expect(harness.kept()["purges"]).toBeUndefined();
+  },
+);
 
 it("gives up a purge of a create never answered once it is refused seven times", async () => {
   const f = fixture({ journaled: true });

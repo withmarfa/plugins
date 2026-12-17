@@ -5911,7 +5911,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         // A run that went no further read it before and settled its link.
         const known = purged.get(id);
         if (known !== undefined) {
-          purged.set(id, placed(known));
+          if (known.logged === undefined) purged.set(id, placed(known));
           continue;
         }
         if (ownersItem(spec, last) && own !== undefined) {
@@ -6237,6 +6237,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           lane(live.type).rows.adopt(live);
           recovered.delete(id);
           order.add(id);
+        } else if (purged.has(id)) {
+          // The refusal answered it, so only the row's purge is left to send.
+          await finishOutbound(id);
+          refusedOutbound.delete(id);
+          recovered.delete(id);
         }
         continue;
       }
