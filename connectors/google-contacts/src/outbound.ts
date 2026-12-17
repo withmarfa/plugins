@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import {
   Refused,
+  Unreachable,
   type Change,
   type Entry,
   type Item,
   type JsonValue,
   type OutboundIntent,
 } from "@withmarfa/connector";
+import { GoogleError } from "@withmarfa/google";
 import { marked, starred, type Group } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
 import { filled, restoredContact } from "./contact.js";
@@ -14,6 +16,8 @@ import { answerOf, groupEntry } from "./entry.js";
 import { deleteGroup, isTaken, joined, taken, titleFor } from "./groups.js";
 import { isJson, items, text, type Json } from "./json.js";
 import { linkOf, named, type Session, type WriteContext } from "./session.js";
+
+const minuteMs = 60_000;
 
 /** A create is kept by the marker that what it makes carries in Google. */
 type Step =
@@ -122,20 +126,43 @@ async function send(
   const { change, token } = held;
   const { item } = change;
   const { api, memory } = session;
-  if (item.type === groupType)
-    return made(
-      held,
-      await createGroup(item, marker, session),
-      context,
-      session,
-    );
+  if (item.type === groupType) {
+    const group = await sent(createGroup(item, marker, session), session);
+    return made(held, group, context, session);
+  }
   const body = await bodyFor(change, marker, context, session);
-  const contact = session.wrote(await session.settling(() => api.create(body)));
+  const contact = session.wrote(
+    await sent(
+      session.settling(() => api.create(body)),
+      session,
+    ),
+  );
   memory.makes(contact.id, session.now());
   await context.setLink(item, contact.id);
   const answer = answerOf(session, item, contact, filled(item.properties));
   await context.outbound.acknowledge(item.id, token, answer);
   return answer;
+}
+
+// Google makes nothing of a request it turns away for coming too fast. It
+// doesn't say how long to wait, and counts by the minute (People API, live
+// check 2026-12-17).
+async function sent<T>(work: Promise<T>, session: Session): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (
+      !(error instanceof GoogleError) ||
+      error.kind !== "passing" ||
+      error.status !== 429
+    )
+      throw error;
+    throw new Unreachable(error.message, {
+      retryAt:
+        error.retryAt ?? new Date(session.now() + minuteMs).toISOString(),
+      requestNotApplied: true,
+    });
+  }
 }
 
 async function createGroup(
@@ -187,13 +214,17 @@ async function fill(
     { type: groupType, id },
     { rows: "all" },
   );
+  const group =
+    (await session.groups()).get(id) ?? (await session.api.group(id));
+  // Deleted in Google before its people were back, so the read archives it.
+  if (group === undefined && !session.memory.isNew(id, session.now()))
+    return finish(held, undefined, context, session);
   await session.settling(() =>
     session.api.join(
       id,
       people.flatMap((one) => linkOf(one) ?? []),
     ),
   );
-  const group = (await session.groups()).get(id);
   return finish(held, group, context, session);
 }
 

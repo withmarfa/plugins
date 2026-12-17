@@ -68,7 +68,19 @@ export class Pictures {
     forgetRefusals(this.refusals, ids);
   }
 
+  /** A photo with no thumbnail leaves the contact without one, and fails nothing. */
   async make(): Promise<void> {
+    try {
+      await this.pass();
+    } catch (error) {
+      if (this.context.signal.aborted) throw error;
+      this.context.log.info(
+        `thumbnails: not made this run: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  private async pass(): Promise<void> {
     const { context, refusals, session, waiting } = this;
     if (this.left)
       for (const row of await context.held(personType)) {
@@ -117,7 +129,7 @@ export class Pictures {
     context.state.setFromRead(picturesKey, {
       refusals,
       ...(this.cursor !== undefined && { cursor: this.cursor }),
-      ...(next < turns.length && { left: true }),
+      ...((next < turns.length || failures > 0) && { left: true }),
     });
   }
 }

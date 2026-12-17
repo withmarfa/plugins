@@ -60,8 +60,8 @@ export async function readContacts(
       .digest("hex")
       .slice(0, 16);
     await reader.everyone(shape);
+    await pictures.make();
   }
-  await pictures.make();
 }
 
 class Reader {
@@ -239,7 +239,10 @@ class Reader {
             favorite: contact.groups.includes(starred),
             properties: {
               ...entry.properties,
-              image_url: pictured.get(id) ?? null,
+              image_url:
+                (pictured.has(id)
+                  ? pictured.get(id)
+                  : textOf(row, "image_url")) ?? null,
             },
             connections: connectionsTo([
               ...contact.groups.filter((one) => isIn(listed.get(one))),
