@@ -114,14 +114,13 @@ export function purgeRoom(rest: number): number {
   return stateCap - rest - spareBytes;
 }
 
-// How the purges are kept in `free` bytes: first those journaled or with no
-// place in the log, whatever they take, then as many as fit, and where the log
-// holds the others.
+// How the purges are kept in `free` bytes: first those with no place in the
+// log, whatever they take, then as many as fit, and where the log holds the
+// others.
 export function keptPurges(
-  purged: ReadonlyMap<string, Purge>,
+  purged: Iterable<Purge>,
   options: {
     readonly free: number;
-    readonly journaled: (id: string) => boolean;
     readonly linkField: (type: string) => string | undefined;
   },
 ): { purges?: Purge[]; loggedPurges?: LoggedPurges[] } {
@@ -129,17 +128,13 @@ export function keptPurges(
   let taken = 0;
   let purges: Purge[] = [];
   const others: { purge: Purge; logged: LoggedAt }[] = [];
-  for (const purge of purged.values()) {
-    const journaled = options.journaled(purge.id);
-    if (purge.logged !== undefined && !journaled) {
+  for (const purge of purged) {
+    if (purge.logged !== undefined) {
       others.push({ purge, logged: purge.logged });
       continue;
     }
-    // The journal holds the row, and is replayed whether or not the log can be
-    // read, so a position left behind would send the purge again.
-    const kept = journaled ? { ...purge, properties: {} } : purge;
-    purges.push(kept);
-    taken += sizeOf(kept);
+    purges.push(purge);
+    taken += sizeOf(purge);
   }
   if (taken > free)
     purges = purges.map((purge) =>

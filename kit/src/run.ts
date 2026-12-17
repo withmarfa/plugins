@@ -3425,9 +3425,58 @@ export async function runOnce<E extends SettingsDeclaration>(
       stored.carried?.[spec.type],
       carriedKinds[spec.type]?.key,
     );
+  const keepsProperties = (kind: Spec): boolean =>
+    kind.policy !== undefined || connector.preflight !== undefined;
+  const linkOn = ({ change, agreement }: OutboundRecord): string | undefined =>
+    change.kind === "purged"
+      ? lane(change.item.type).rows.linkOf(change.item.properties)
+      : agreement?.link;
+  // The purge of a journaled row, as the journal holds the row.
+  const purgeOn = (record: OutboundRecord): Purge => {
+    const { change, purged: { link, refused } = {} } = record;
+    const item: Item = { ...change.item, state: "trashed" };
+    const spec = specs.get(item.type);
+    return {
+      ...(spec === undefined
+        ? item
+        : purgeOf(
+            item,
+            spec.link,
+            link === undefined ? linkOn(record) : (link ?? undefined),
+            change.kind === "purged" || keepsProperties(spec),
+          )),
+      ...(refused !== undefined && { refused }),
+    };
+  };
   const purged = new Map<string, Purge>(
-    (stored.purges ?? []).map((purge) => [purge.id, purge]),
+    [
+      ...(stored.outbound ?? [])
+        .filter(({ purged }) => purged !== undefined)
+        .map(purgeOn),
+      ...(stored.purges ?? []),
+    ].map((purge) => [purge.id, purge]),
   );
+  // The purge of a journaled row waits on its record, which outlives a kind
+  // mapped elsewhere and what the log drops.
+  const withPurge = (record: OutboundRecord): OutboundRecord => {
+    const { purged: mark, ...rest } = record;
+    const { id, type } = record.change.item;
+    const purge = purged.get(id);
+    if (purge === undefined) return rest;
+    let link = mark?.link;
+    if (specs.has(type)) {
+      const goesBy = lane(type).rows.linkOf(purge.properties);
+      link = goesBy === linkOn(record) ? undefined : (goesBy ?? null);
+    }
+    const { refused } = purge;
+    return {
+      ...rest,
+      purged: {
+        ...(link !== undefined && { link }),
+        ...(refused !== undefined && { refused }),
+      },
+    };
+  };
   const turnedOff = (type: string): boolean =>
     specs.get(type)?.twoWay === false && !faulted.has(type);
   let letGo = 0;
@@ -3448,13 +3497,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${String(letGo)} ${letGo === 1 ? "purge" : "purges"} made before ${letGo === 1 ? "its kind was" : "their kinds were"} turned off ${letGo === 1 ? "is" : "are"} not sent, so the vendor still holds ${letGo === 1 ? "that row" : "those rows"}`,
     );
   let roomForPurges = 0;
-  const withPurges = (rest: Kept): Kept => {
+  const withPurges = (others: Kept): Kept => {
+    const rest: Kept = {
+      ...others,
+      ...(outbound.size > 0 && {
+        outbound: [...outbound.values()].map(withPurge),
+      }),
+    };
     roomForPurges = purgeRoom(stateBytes(rest));
-    const { purges, loggedPurges = [] } = keptPurges(purged, {
-      free: roomForPurges,
-      journaled: (id) => outbound.get(id)?.change.kind === "purged",
-      linkField: (type) => specs.get(type)?.link,
-    });
+    const { purges, loggedPurges = [] } = keptPurges(
+      [...purged.values()].filter(({ id }) => !outbound.has(id)),
+      {
+        free: roomForPurges,
+        linkField: (type) => specs.get(type)?.link,
+      },
+    );
     return {
       ...rest,
       ...(purges !== undefined && { purges }),
@@ -3486,7 +3543,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(ownKeys.length > 0 && { ownKeys }),
         ...keptWithdrawn(),
         ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-        ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
         ...(inbound.length > 0 && { inbound }),
         state: vendorState,
         conditions: lossesFirst([
@@ -3883,8 +3939,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       type: kind.type,
     });
   };
-  const keepsProperties = (kind: Spec): boolean =>
-    kind.policy !== undefined || connector.preflight !== undefined;
   const readLoggedPurges = async (): Promise<void> => {
     const left: LoggedPurges[] = [];
     let lost = 0;
@@ -5944,14 +5998,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             carriedKinds[last.type],
           );
         const keep = keepsProperties(kind);
-        if (kind.twoWay && making(pending)) {
-          // Remembered beside the unanswered create or remake it overtakes,
-          // so that write can be settled, by the link its journal agreed:
-          // the row's own may be one a person typed.
-          purged.set(
-            id,
-            placed(purgeOf(last, kind.link, pending?.agreement?.link, keep)),
-          );
+        if (kind.twoWay && pending !== undefined && making(pending)) {
+          // Settles the unanswered create or remake it overtakes, by the link
+          // its journal agreed: the row's own may be one a person typed.
+          purged.set(id, purgeOn(pending));
         } else if (before) {
           purgedBefore.add(id);
         } else if (
@@ -6244,12 +6294,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           lane(live.type).rows.adopt(live);
           recovered.delete(id);
           order.add(id);
-        } else if (purged.has(id)) {
-          // The refusal answered it, so only the row's purge is left to send.
-          await finishOutbound(id);
-          refusedOutbound.delete(id);
-          recovered.delete(id);
-        }
+        } else if (purged.has(id)) recovered.delete(id);
         continue;
       }
       const refusal = purged.get(id)?.refused;
@@ -6778,6 +6823,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           unsent += 1;
           continue;
         }
+        // The refusal answered the row's edit or trash, whose record holds the
+        // purge until it is sent.
+        if (refusedOutbound.delete(item.id)) await finishOutbound(item.id);
         let answered: Entry | undefined;
         try {
           answered = await invoke(change, "change", () => callChange(change));
@@ -6911,7 +6959,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     ...(ownKeys.length > 0 && { ownKeys }),
     ...keptWithdrawn(),
     ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-    ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
     ...(acknowledged.inbound !== undefined && {
       inbound: acknowledged.inbound,
     }),
