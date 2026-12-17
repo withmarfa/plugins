@@ -1,0 +1,236 @@
+import { randomUUID } from "node:crypto";
+import {
+  Refused,
+  type Change,
+  type Entry,
+  type Item,
+  type JsonValue,
+  type OutboundIntent,
+} from "@withmarfa/connector";
+import { marked, starred, type Group } from "./api.js";
+import { groupType, inCollection, personType } from "./config.js";
+import { filled, restoredContact } from "./contact.js";
+import { answerOf, groupEntry } from "./entry.js";
+import { deleteGroup, isTaken, joined, taken, titleFor } from "./groups.js";
+import { isJson, items, text, type Json } from "./json.js";
+import { linkOf, named, type Session, type WriteContext } from "./session.js";
+
+/** A create is kept by the marker that what it makes carries in Google. */
+type Step =
+  | { readonly op: "create"; readonly marker: string }
+  /** A group made again, whose people are yet to be put back. */
+  | { readonly op: "fill"; readonly group: string };
+
+export function stepOf({ change, request }: OutboundIntent): Step {
+  const from = isJson(request) ? request : undefined;
+  const marker = text(from, "marker");
+  const group = text(from, "group");
+  if (from?.["op"] === "create" && marker !== undefined)
+    return { op: "create", marker };
+  if (from?.["op"] === "fill" && group !== undefined)
+    return { op: "fill", group };
+  throw new Refused(
+    `The write kept for ${named(change.item)} is not one this connector makes`,
+  );
+}
+
+const intent = (step: Step): { request: JsonValue; baseline: JsonValue } => ({
+  request: step,
+  baseline: null,
+});
+
+async function bodyFor(
+  change: Change,
+  marker: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Json> {
+  const body = restoredContact(change.item.properties);
+  const { groups } = await joined(change, context, session);
+  return {
+    ...body,
+    clientData: [...items(body, "clientData"), marked(marker)],
+    memberships: [
+      ...groups,
+      ...(change.favorite === true ? [starred] : []),
+    ].map((id) => ({
+      contactGroupMembership: {
+        contactGroupResourceName: `contactGroups/${id}`,
+      },
+    })),
+  };
+}
+
+export async function create(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const marker = randomUUID();
+  // What Google can't take is refused before it is kept.
+  if (change.item.type === groupType) titleFor(change.item);
+  else restoredContact(change.item.properties);
+  const held = await context.outbound.save(
+    change,
+    intent({ op: "create", marker }),
+  );
+  return send(held, marker, context, session);
+}
+
+/** Goes on with a write an earlier try sent, or may have. */
+export async function settle(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const step = stepOf(held);
+  if (step.op === "fill") return fill(held, step.group, context, session);
+  const { item } = held.change;
+  if (held.requestNotApplied === true) {
+    await context.outbound.prepareRetry(item.id, held.token);
+  } else if (item.type === groupType) {
+    const group = await markedGroup(step.marker, session);
+    if (group !== undefined) return made(held, group, context, session);
+  } else {
+    const [id] = await session.api.contactsMarked(step.marker);
+    if (id !== undefined) {
+      await context.setLink(item, id);
+      session.askAgain(id);
+      // It may have been edited since, so what Google holds otherwise reads in
+      // as a change of Google's.
+      await context.outbound.acknowledge(item.id, held.token);
+      return undefined;
+    }
+  }
+  return send(held, step.marker, context, session);
+}
+
+async function markedGroup(
+  marker: string,
+  session: Session,
+): Promise<Group | undefined> {
+  const groups = await session.relist();
+  return [...groups.values()].find((one) => one.marker === marker);
+}
+
+async function send(
+  held: OutboundIntent,
+  marker: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { change, token } = held;
+  const { item } = change;
+  const { api, memory } = session;
+  if (item.type === groupType)
+    return made(
+      held,
+      await createGroup(item, marker, session),
+      context,
+      session,
+    );
+  const body = await bodyFor(change, marker, context, session);
+  const contact = session.wrote(await session.settling(() => api.create(body)));
+  memory.makes(contact.id, session.now());
+  await context.setLink(item, contact.id);
+  const answer = answerOf(session, item, contact, filled(item.properties));
+  await context.outbound.acknowledge(item.id, token, answer);
+  return answer;
+}
+
+async function createGroup(
+  item: Item,
+  marker: string,
+  session: Session,
+): Promise<Group> {
+  try {
+    return await session.api.createGroup(titleFor(item), marker);
+  } catch (error) {
+    if (!isTaken(error)) throw error;
+    const group = await markedGroup(marker, session);
+    if (group === undefined) throw taken(item);
+    return group;
+  }
+}
+
+async function made(
+  held: OutboundIntent,
+  group: Group,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { item, kind } = held.change;
+  (await session.groups()).set(group.id, group);
+  session.memory.makes(group.id, session.now());
+  await context.setLink(item, group.id);
+  if (kind !== "restored") return finish(held, group, context, session);
+  const before = linkOf(item);
+  if (before !== undefined) session.seen.remade.set(before, group.id);
+  const next = await context.outbound.advance(
+    item.id,
+    held.token,
+    intent({ op: "fill", group: group.id }),
+  );
+  return fill(next, group.id, context, session);
+}
+
+/** Puts back in a group made again everyone whom Marfa still connects to it. */
+async function fill(
+  held: OutboundIntent,
+  id: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const people = await context.linked(
+    personType,
+    inCollection,
+    { type: groupType, id },
+    { rows: "all" },
+  );
+  await session.settling(() =>
+    session.api.join(
+      id,
+      people.flatMap((one) => linkOf(one) ?? []),
+    ),
+  );
+  const group = (await session.groups()).get(id);
+  return finish(held, group, context, session);
+}
+
+async function finish(
+  held: OutboundIntent,
+  group: Group | undefined,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const answer = group && groupEntry(session.account, group);
+  await context.outbound.acknowledge(
+    held.change.item.id,
+    held.token,
+    ...(answer === undefined ? [] : [answer]),
+  );
+  return answer;
+}
+
+/** A row binned before Google said whether it made it: what was made goes too. */
+export async function overtaken(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+): Promise<undefined> {
+  const step = stepOf(held);
+  const { item } = held.change;
+  if (step.op === "fill") await deleteGroup(step.group, session);
+  else if (held.requestNotApplied !== true) {
+    if (item.type === groupType) {
+      const group = await markedGroup(step.marker, session);
+      if (group !== undefined) await deleteGroup(group.id, session);
+    } else
+      for (const id of await session.api.contactsMarked(step.marker)) {
+        await session.api.remove(id);
+        session.memory.deleted(id);
+      }
+  }
+  await context.outbound.acknowledge(item.id, held.token);
+  return undefined;
+}

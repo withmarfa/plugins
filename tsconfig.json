@@ -38,6 +38,9 @@
       "path": "connectors/google-calendar"
     },
     {
+      "path": "connectors/google-contacts"
+    },
+    {
       "path": "connectors/google-tasks"
     },
     {

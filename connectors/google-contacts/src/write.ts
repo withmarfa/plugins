@@ -1,0 +1,173 @@
+import {
+  LinkTaken,
+  Refused,
+  type Change,
+  type Entry,
+  type Item,
+  type PreflightContext,
+} from "@withmarfa/connector";
+import { GoogleError, toChangeError } from "@withmarfa/google";
+import type { Contact } from "./api.js";
+import { groupType, type Settings } from "./config.js";
+import { editContact } from "./contact.js";
+import { answerOf } from "./entry.js";
+import { place, removeGroup, renameGroup } from "./groups.js";
+import type { Json } from "./json.js";
+import { create, overtaken, settle } from "./outbound.js";
+import { holdDeletes, removePerson } from "./remove.js";
+import {
+  changedSince,
+  linkOf,
+  named,
+  noLongerHeld,
+  sessionFor,
+  type Session,
+  type WriteContext,
+  type Writing,
+} from "./session.js";
+import { Unsendable } from "./values.js";
+
+const tooLarge: Readonly<Record<string, string>> = {
+  DATA_TOO_LARGE: "it holds more than the 128 KB or so Google keeps of one",
+  QUOTA_EXCEEDED:
+    "one of its values is longer than Google takes, about 1 KB for most",
+};
+
+function answerFor(error: unknown, item: Item): unknown {
+  if (error instanceof LinkTaken) return new Refused(error.message);
+  const why =
+    error instanceof Unsendable
+      ? error.message
+      : error instanceof GoogleError
+        ? tooLarge[error.reason ?? ""]
+        : undefined;
+  if (why !== undefined)
+    return new Refused(`Google Contacts can't take ${named(item)}: ${why}`);
+  // A 404 is for a read to find gone.
+  if (error instanceof GoogleError && error.status === 404)
+    return changedSince(item);
+  return toChangeError(error) ?? error;
+}
+
+async function guarded<T>(item: Item, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw answerFor(error, item);
+  }
+}
+
+export function carry(
+  change: Change,
+  context: WriteContext,
+  writing: Writing,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  return guarded(item, async () => {
+    const session = await sessionFor(context, writing);
+    const deleting = kind === "trashed" || kind === "purged";
+    const held = context.outbound.get(item.id);
+    if (held !== undefined) {
+      if (held.acknowledged) return undefined;
+      return deleting
+        ? overtaken(held, context, session)
+        : settle(held, context, session);
+    }
+    const link = linkOf(item);
+    if (link === undefined)
+      // Every create is kept before it is sent, so nothing was made.
+      return deleting ? undefined : create(change, context, session);
+    if (item.type === groupType)
+      return deleting
+        ? removeGroup(item, link, session)
+        : renameGroup(change, link, session);
+    return deleting
+      ? removePerson(change, link, session)
+      : changePerson(change, link, context, session);
+  });
+}
+
+async function changePerson(
+  change: Change,
+  link: string,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { agreed, changed, connections, favorite, item } = change;
+  if (changed.size === 0 && connections === undefined && favorite === undefined)
+    return undefined;
+  const contact = await session.toChange(item, link);
+  const fields = editContact(contact.google, item.properties, changed, agreed);
+  const edited =
+    Object.keys(fields).length === 0
+      ? contact
+      : await edit(item, contact, fields, session);
+  const placed = await place(change, edited, context, session);
+  return {
+    ...answerOf(session, item, placed.contact, changed),
+    ...(placed.connections !== undefined && {
+      connections: placed.connections,
+    }),
+  };
+}
+
+async function edit(
+  item: Item,
+  contact: Contact,
+  fields: Json,
+  session: Session,
+): Promise<Contact> {
+  const { api } = session;
+  try {
+    return session.wrote(await api.edit(contact, fields));
+  } catch (error) {
+    if (!(error instanceof GoogleError) || error.status !== 400) throw error;
+    // Google answers the same to a contact changed since and to a value it
+    // refuses, so only the contact tells which.
+    const now = await api.contact(contact.id);
+    if (now?.etag === contact.etag) throw error;
+    session.askAgain(contact.id);
+    throw now === undefined ? noLongerHeld(item) : changedSince(item);
+  }
+}
+
+/** Makes a restored row again where Google has none. `true` only where it did. */
+export function remake(
+  change: Change,
+  context: WriteContext,
+  writing: Writing,
+): Promise<boolean> {
+  const { item } = change;
+  return guarded(item, async () => {
+    const session = await sessionFor(context, writing);
+    const { api } = session;
+    const held = context.outbound.get(item.id);
+    if (held !== undefined) {
+      if (!held.acknowledged) await settle(held, context, session);
+      return true;
+    }
+    const link = linkOf(item);
+    if (
+      link === undefined ||
+      !(await session.isGone(() =>
+        item.type === groupType ? api.group(link) : api.contact(link),
+      ))
+    )
+      return false;
+    await create(change, context, session);
+    return true;
+  });
+}
+
+export async function preflight(
+  changes: readonly Change[],
+  context: PreflightContext<Settings>,
+  writing: Writing,
+): Promise<void> {
+  if (changes.length === 0) return;
+  try {
+    await holdDeletes(changes, context, await sessionFor(context, writing));
+  } catch (error) {
+    throw toChangeError(error) ?? error;
+  }
+}

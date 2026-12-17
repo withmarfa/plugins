@@ -1,0 +1,390 @@
+import { canonical, isJson, items, text, type Json } from "./json.js";
+import {
+  hasParts,
+  listFields,
+  organizations,
+  rowEntries,
+  showEntry,
+  type ListField,
+} from "./lists.js";
+import { mergeList } from "./merge.js";
+import { dateOf, dateText, isText, Unsendable } from "./values.js";
+
+export type Properties = Readonly<Record<string, unknown>>;
+
+const parts = {
+  given_name: "givenName",
+  middle_name: "middleName",
+  family_name: "familyName",
+  prefix: "honorificPrefix",
+  suffix: "honorificSuffix",
+} as const;
+const phonetics = {
+  phonetic_given_name: "phoneticGivenName",
+  phonetic_middle_name: "phoneticMiddleName",
+  phonetic_family_name: "phoneticFamilyName",
+} as const;
+const work = {
+  organization: "name",
+  job_title: "title",
+  department: "department",
+} as const;
+
+/** Google keeps pronouns only beside a gender, so without one they stay in Marfa. */
+export function finerFields(row: Properties, entry: Properties): string[] {
+  return text(row, "pronouns") !== undefined && !text(entry, "gender")
+    ? ["pronouns"]
+    : [];
+}
+
+/** The fields that show one member of the first entry of one of Google's. */
+const singles: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  names: { ...parts, ...phonetics },
+  nicknames: { nickname: "value" },
+  organizations: work,
+  genders: { gender: "value", pronouns: "addressMeAs" },
+  biographies: { notes: "value" },
+};
+
+const unnamed = "Unnamed contact";
+
+/** Everything of a contact's that a person or an app wrote, besides its groups. */
+export const dataFields = [
+  "addresses",
+  "biographies",
+  "birthdays",
+  "calendarUrls",
+  "clientData",
+  "emailAddresses",
+  "events",
+  "externalIds",
+  "genders",
+  "imClients",
+  "interests",
+  "locales",
+  "locations",
+  "miscKeywords",
+  "names",
+  "nicknames",
+  "occupations",
+  "organizations",
+  "phoneNumbers",
+  "relations",
+  "sipAddresses",
+  "urls",
+  "userDefined",
+] as const;
+
+/** The `clientData` by which the connector finds what it made. */
+export const markerKey = "marfa";
+
+function rawName(google: Json): string | undefined {
+  const first = items(google, "names")[0];
+  return text(first, "displayName") ?? text(first, "unstructuredName");
+}
+
+function listIn(google: Json, list: ListField): Json[] {
+  const all = items(google, list.google);
+  return list === organizations ? all.slice(1) : all;
+}
+
+/** Google's contact in the row's fields, with `null` for each it has nothing for. */
+export function showContact(google: Json): Record<string, unknown> {
+  const shown: Record<string, unknown> = {};
+  for (const [field, members] of Object.entries(singles)) {
+    const first = items(google, field)[0];
+    for (const [name, key] of Object.entries(members)) {
+      const value = text(first, key);
+      shown[name] = isText(value) ? value : null;
+    }
+  }
+  const birthday = dateText(items(google, "birthdays")[0]?.["date"]);
+  const yearless = birthday?.startsWith("--") === true;
+  shown["birthday"] = yearless ? null : (birthday ?? null);
+  shown["birthday_without_year"] = yearless ? birthday : null;
+  for (const list of listFields) {
+    const entries = listIn(google, list)
+      .map((raw) => showEntry(list, raw))
+      .filter((one) => one !== undefined);
+    shown[list.field] = entries.length === 0 ? null : entries;
+  }
+  const name = rawName(google);
+  shown["name"] = isText(name) ? name : standIn(shown);
+  return shown;
+}
+
+/** What names a contact with no name, as Google's own pages do. */
+function standIn(row: Properties): string {
+  const first = (field: string): string | undefined => {
+    return text(items(row, field)[0], "value");
+  };
+  return (
+    text(row, "nickname") ??
+    text(row, "organization") ??
+    first("emails") ??
+    first("phones") ??
+    unnamed
+  );
+}
+
+/** Whether the row and Google's contact say the same in this field. */
+export function isSame(a: unknown, b: unknown): boolean {
+  return canonical(a) === canonical(b);
+}
+
+const readable = (field: string): string => field.replaceAll("_", " ");
+
+function hidden(field: string): Unsendable {
+  return new Unsendable(
+    `Google holds a ${readable(field)} that Marfa can't show, which this would replace. Change it in Google Contacts`,
+  );
+}
+
+function setMembers(
+  first: Json,
+  members: Readonly<Record<string, string>>,
+  row: Properties,
+  wanted: ReadonlySet<string>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...first };
+  for (const [field, key] of Object.entries(members)) {
+    if (!wanted.has(field)) continue;
+    const before = text(first, key);
+    if (before !== undefined && !isText(before)) throw hidden(field);
+    const value = text(row, field);
+    if (value === undefined) Reflect.deleteProperty(next, key);
+    else next[key] = value;
+  }
+  return next;
+}
+
+const shownNames = ["displayName", "displayNameLastFirst"] as const;
+
+function editNames(
+  google: Json,
+  row: Properties,
+  wanted: ReadonlySet<string>,
+): Json[] {
+  const [first = {}, ...others] = items(google, "names");
+  const name = rawName(google);
+  const next = setMembers(first, { ...parts, ...phonetics }, row, wanted);
+  for (const key of shownNames) Reflect.deleteProperty(next, key);
+  const parted = Object.keys(parts).some((field) => wanted.has(field));
+  if (wanted.has("name")) {
+    if (name !== undefined && !isText(name)) throw hidden("name");
+    next["unstructuredName"] = text(row, "name");
+    // Google makes the parts of the new name, and keeps old ones sent with it.
+    if (!parted)
+      for (const key of Object.values(parts)) Reflect.deleteProperty(next, key);
+  } else if (parted) {
+    // Google keeps showing the old name where it is sent beside new parts.
+    Reflect.deleteProperty(next, "unstructuredName");
+    if (Object.values(parts).every((key) => next[key] === undefined))
+      next["unstructuredName"] = name;
+  }
+  return [next, ...others];
+}
+
+function editBirthdays(google: Json, row: Properties): Json[] {
+  const [first, ...others] = items(google, "birthdays");
+  if (first !== undefined && dateText(first["date"]) === undefined)
+    throw hidden("birthday");
+  const value = text(row, "birthday") ?? text(row, "birthday_without_year");
+  if (value === undefined) return others;
+  const date = dateOf(value);
+  if (date === undefined)
+    throw new Unsendable(
+      `"${value}" isn't a birthday, such as 1990-06-04, or --06-04 without a year`,
+    );
+  return [{ date }, ...others];
+}
+
+function editOrganizations(
+  google: Json,
+  row: Properties,
+  wanted: ReadonlySet<string>,
+  agreed: Properties | undefined,
+): Json[] {
+  const all = items(google, "organizations");
+  const [first = {}, ...others] = all;
+  // Another organization may have been put first in Google since, so where both
+  // changed the same member, Google's stays beside Marfa's.
+  const replaced = Object.entries(work).some(([field, key]) => {
+    const now = text(first, key);
+    return (
+      wanted.has(field) &&
+      now !== undefined &&
+      agreed?.[field] !== undefined &&
+      !isSame(agreed[field], now)
+    );
+  });
+  const next = setMembers(
+    replaced ? {} : first,
+    work,
+    row,
+    replaced ? new Set(Object.keys(work)) : wanted,
+  );
+  const rest = wanted.has("other_organizations")
+    ? mergeList(
+        organizations,
+        rowEntries(organizations, agreed?.["other_organizations"]),
+        rowEntries(organizations, row["other_organizations"]),
+        replaced ? all : others,
+      )
+    : replaced
+      ? all
+      : others;
+  const left = Object.keys(next).some(
+    (key) => !["metadata", "type", "formattedType", "current"].includes(key),
+  );
+  return left || isSame(next, first) ? [next, ...rest] : rest;
+}
+
+/**
+ * The fields of Google's to send so that the contact holds what the row does in
+ * the ones named, and everything else as it was. A list is merged with what
+ * Google holds by now. Empty where Google holds it all already.
+ */
+export function editContact(
+  google: Json,
+  row: Properties,
+  changed: Iterable<string>,
+  agreed?: Properties,
+): Record<string, Json[]> {
+  const shown = showContact(google);
+  const wanted = new Set(
+    [...changed].filter((field) => !isSame(row[field], shown[field])),
+  );
+  const edited: Record<string, Json[]> = {};
+  const any = (...fields: readonly string[]): boolean =>
+    fields.some((field) => wanted.has(field));
+  if (any("name", ...Object.keys({ ...parts, ...phonetics })))
+    edited["names"] = editNames(google, row, wanted);
+  if (any("birthday", "birthday_without_year"))
+    edited["birthdays"] = editBirthdays(google, row);
+  if (any("other_organizations", ...Object.keys(work)))
+    edited["organizations"] = editOrganizations(google, row, wanted, agreed);
+  for (const field of ["nicknames", "genders", "biographies"]) {
+    const members = singles[field] ?? {};
+    if (!any(...Object.keys(members))) continue;
+    const [first = {}, ...others] = items(google, field);
+    const next = setMembers(first, members, row, wanted);
+    edited[field] = next["value"] === undefined ? others : [next, ...others];
+  }
+  for (const list of listFields)
+    if (list !== organizations && wanted.has(list.field))
+      edited[list.google] = mergeList(
+        list,
+        rowEntries(list, agreed?.[list.field]),
+        rowEntries(list, row[list.field]),
+        items(google, list.google),
+      );
+  for (const [field, value] of Object.entries(edited))
+    if (isSame(value, google[field])) Reflect.deleteProperty(edited, field);
+  return edited;
+}
+
+// What Google works out itself, or puts there where nothing was sent.
+const workedOut = [
+  "metadata",
+  "formattedType",
+  "formattedProtocol",
+  "canonicalForm",
+] as const;
+
+function bare(field: string, raw: Json, unsaid: boolean): Json {
+  const left: Record<string, unknown> = { ...raw };
+  for (const key of workedOut) Reflect.deleteProperty(left, key);
+  if (field === "genders" || (field === "addresses" && hasParts(raw)))
+    Reflect.deleteProperty(left, "formattedValue");
+  if (unsaid && field === "biographies" && raw["contentType"] === "TEXT_PLAIN")
+    Reflect.deleteProperty(left, "contentType");
+  if (unsaid && field === "nicknames" && raw["type"] === "DEFAULT")
+    Reflect.deleteProperty(left, "type");
+  if (field === "names") {
+    if (unsaid) {
+      left["name"] = text(raw, "displayName") ?? raw["unstructuredName"];
+      if (left["unstructuredName"] === left["name"])
+        Reflect.deleteProperty(left, "unstructuredName");
+    }
+    for (const key of shownNames) Reflect.deleteProperty(left, key);
+  }
+  return left;
+}
+
+/** Two contacts with the same of these hold the same details. */
+function details(google: Json, field: string): string[] {
+  return items(google, field)
+    .filter((one) => field !== "clientData" || one["key"] !== markerKey)
+    .map((one) => canonical(bare(field, one, true)))
+    .filter((one) => one !== "null");
+}
+
+export const filled = (row: Properties): string[] =>
+  Object.keys(row).filter((field) => !isSame(row[field], null));
+
+/**
+ * What the row's own fields don't say of the contact, as Google holds it, so
+ * that the row alone is enough to make it again.
+ */
+export function originalOf(google: Json): Json | undefined {
+  const shown = showContact(google);
+  const built = editContact(
+    {},
+    shown,
+    filled(shown).filter(
+      (field) => field !== "name" || isText(rawName(google)),
+    ),
+  );
+  const kept = dataFields.flatMap((field) => {
+    if (isSame(details(google, field), details(built, field))) return [];
+    const all = items(google, field)
+      .filter((one) => field !== "clientData" || one["key"] !== markerKey)
+      .map((one) => ({
+        ...bare(field, one, false),
+        // The name a row with none of its own words for it shows.
+        ...(field === "names" && { displayName: rawName(google) }),
+      }));
+    return [[field, all] as const];
+  });
+  return kept.length === 0 ? undefined : Object.fromEntries(kept);
+}
+
+/** Everything the row knows of a contact, as a new one is made of it. */
+export function restoredContact(row: Properties): Record<string, Json[]> {
+  const original = isJson(row["original_values"]) ? row["original_values"] : {};
+  const base = Object.fromEntries(
+    dataFields.flatMap((field) => {
+      const all = items(original, field);
+      return all.length === 0 ? [] : [[field, all] as const];
+    }),
+  );
+  // A field the row has nothing in is one the owner's mapping may leave out.
+  const fields = filled(row).filter(
+    (field) =>
+      field !== "name" ||
+      rawName(base) !== undefined ||
+      Object.keys(parts).some((part) => text(row, part) !== undefined) ||
+      row["name"] !== standIn(row),
+  );
+  const body = {
+    ...base,
+    ...editContact(base, row, fields, showContact(base)),
+  };
+  return Object.fromEntries(
+    Object.entries(body)
+      .map(
+        ([field, all]) =>
+          [field, all.map((one) => bare(field, one, false))] as const,
+      )
+      .filter(([, all]) => all.length > 0),
+  );
+}
+
+/** Whether Google holds a detail that making the contact from this body would lose. */
+export function holdsMore(google: Json, body: Json): boolean {
+  return dataFields.some((field) => {
+    const held = details(body, field);
+    return details(google, field).some((one) => !held.includes(one));
+  });
+}
