@@ -550,12 +550,21 @@ export async function proveGoogleContacts(
     );
 
     await check(
-      "google-contacts: a label in Marfa's bin is deleted in Google and takes no one with it, and a restore brings it back with its people",
+      "google-contacts: a label in Marfa's bin is deleted in Google and takes no one with it, and a restore brings it back with its people, archived ones too",
       async () => {
         const row = await rowOf(club);
         const people = [alone, listed];
         const before = people.map((one) => one.groups.has(club.id));
         assert.deepEqual(before, [true, true]);
+        const put = await rowOf(listed);
+        const move = async (state: "active" | "archived"): Promise<void> => {
+          const { error, response } = await marfa.POST(
+            "/items/{id}/transition",
+            { params: { path: { id: put.id } }, body: { state } },
+          );
+          assert.ok(response.ok, JSON.stringify(error));
+        };
+        await move("archived");
         await trash(marfa, row.id);
         await settled();
         assert.equal(google.groups.has(club.id), false);
@@ -576,8 +585,10 @@ export async function proveGoogleContacts(
         );
         assert.equal(await stateOf(row), "active");
         assert.deepEqual(await labelsOf(await rowOf(alone)), ["Book club"]);
+        assert.equal(await stateOf(put), "archived");
+        await move("active");
         assert.equal(await problems(), "");
-        return "the contact in no other label stayed, and the label came back with it and the one beside it";
+        return "the contact in no other label stayed, and the label came back with it and the archived one beside it";
       },
     );
 

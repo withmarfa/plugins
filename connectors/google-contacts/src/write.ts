@@ -147,13 +147,17 @@ export function remake(
       return true;
     }
     const link = linkOf(item);
+    if (link === undefined) return false;
+    const isGroup = item.type === groupType;
     if (
-      link === undefined ||
       !(await session.isGone(() =>
-        item.type === groupType ? api.group(link) : api.contact(link),
+        isGroup ? api.group(link) : api.contact(link),
       ))
-    )
+    ) {
+      // The row took nothing that Google sent while it was in the bin.
+      if (!isGroup) session.askAgain(link);
       return false;
+    }
     await create(change, context, session);
     return true;
   });

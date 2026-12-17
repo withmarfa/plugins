@@ -1,4 +1,5 @@
 import { expect, vi } from "vitest";
+import type { TypeDefinition } from "@withmarfa/connector";
 import { thumbnailFetcher } from "@withmarfa/connector/thumbnails";
 import { Harness } from "../../../kit/test/harness.js";
 // The built kit, the same one the connector imports, so the errors it throws
@@ -10,8 +11,14 @@ import {
   clientSettings,
   GoogleStub,
 } from "../../../shared/google/test/stub.js";
-import { contactsScope, groupType, personType } from "../src/config.js";
+import {
+  contactsScope,
+  groupType,
+  personFields,
+  personType,
+} from "../src/config.js";
 import { connectorWith } from "../src/definition.js";
+import personDefinition from "../src/google.contacts.person.json" with { type: "json" };
 import { Memory } from "../src/memory.js";
 import {
   PeopleStub,
@@ -166,6 +173,30 @@ export class World {
         },
         memory,
       );
+  }
+
+  /** Maps people onto a type of the owner's own that lacks these fields. */
+  mapped(...without: string[]): string {
+    const kept = personFields.filter((one) => !without.includes(one));
+    const { fields } = personDefinition as TypeDefinition;
+    const target = "owner.person";
+    this.marfa.types.set(target, {
+      id: target,
+      parent: "core.entity.person",
+      link_field: "contact_id",
+      fields: Object.fromEntries(
+        Object.entries(fields).filter(([one]) =>
+          (kept as readonly string[]).includes(one),
+        ),
+      ),
+    });
+    this.marfa.mapping.version += 1;
+    this.marfa.mapping.kinds["person"] = {
+      enabled: true,
+      target_type: target,
+      fields: Object.fromEntries(kept.map((one) => [one, { from: one }])),
+    };
+    return target;
   }
 
   once(settings: Record<string, unknown> = {}): Promise<number> {

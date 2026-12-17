@@ -94,6 +94,7 @@ function drawn(random: Random): Record<string, Form[]> {
 }
 
 const rowOf = (google: Json): Record<string, unknown> => ({
+  contact_id: "c1",
   ...showContact(google),
   original_values: originalOf(google) ?? null,
 });
@@ -109,6 +110,19 @@ describe("a contact and its row", () => {
       expect(holdsMore(again, google), JSON.stringify(google)).toBe(false);
       expect(rowOf(again)).toEqual(rowOf(google));
     }
+  });
+
+  it("leave out only what an edit stands for", () => {
+    const row = { name: "Ada King", given_name: "Ada", family_name: "King" };
+    const names = (edit: Record<string, unknown>): unknown =>
+      restoredContact({ ...row, ...edit }, new Set(Object.keys(edit)))["names"];
+    expect(names({ name: "Grace" })).toEqual([{ unstructuredName: "Grace" }]);
+    expect(names({ family_name: "Lovelace" })).toEqual([
+      { givenName: "Ada", familyName: "Lovelace" },
+    ]);
+    expect(names({ given_name: null, family_name: null })).toEqual([
+      { unstructuredName: "Ada King" },
+    ]);
   });
 
   it("lose nothing a row doesn't show when every field changes", () => {

@@ -85,18 +85,27 @@ test("a contact that changed in Google before its trash arrived is deleted only 
     ...named("Less"),
     nicknames: [{ value: "Gone" }],
   });
+  const other = w.people.add({
+    ...named("Other"),
+    nicknames: [{ value: "Was" }],
+  });
   await w.once();
   w.soon();
-  for (const one of [more, less]) w.marfa.trash(w.row(one).id);
+  for (const one of [more, less, other]) w.marfa.trash(w.row(one).id);
   let once = true;
   w.people.onCall = (call) => {
     if (!once || !call.startsWith(`GET /v1/people/`)) return;
     once = false;
     w.people.edit(more, { phoneNumbers: [{ value: "1234" }] });
     w.people.edit(less, { nicknames: [] });
+    w.people.edit(other, { nicknames: [{ value: "Is" }] });
   };
   await w.once();
-  expect([more.gone, less.gone]).toEqual([undefined, "binned"]);
+  expect([more, less, other].map((one) => one.gone)).toEqual([
+    undefined,
+    "binned",
+    undefined,
+  ]);
   expect(w.problems).toContain("couldn't bring it back whole");
 });
 
@@ -114,6 +123,195 @@ test("a trash right after an edit that hasn't gone deletes, and the restore brin
     biographies: [{ value: "Mine" }],
     clientData: [{ key: "another-app" }, {}],
   });
+});
+
+test("a trash that a whole read runs beside purges for good, with no second row", async () => {
+  const person = w.people.add(full);
+  w.people.add(named("Witness"));
+  await w.once();
+  w.later();
+  const { id } = w.row(person);
+  w.marfa.trash(id);
+  w.marfa.purgeById(id);
+  await w.once();
+  expect(person.gone).toBe("binned");
+  expect(w.rowsOf(person.id)).toEqual([]);
+});
+
+test.each([["notes"], ["original_values"], ["phones"]])(
+  "a mapping that drops %s keeps in Google what the row can't bring back",
+  async (field) => {
+    w.mapped(field);
+    const person = w.people.add({
+      ...full,
+      biographies: [{ value: "Theirs" }],
+      phoneNumbers: [{ value: "1234" }],
+    });
+    const plain = w.people.add(named("Plain"));
+    await w.once();
+    w.soon();
+    for (const one of [person, plain]) w.marfa.trash(w.row(one).id);
+    await w.once();
+    expect([person.gone, plain.gone]).toEqual([undefined, "binned"]);
+    expect(w.problems).toContain("Your mapping leaves out");
+    expect(w.problems).toContain("Delete it in Google Contacts");
+    expect(w.problems).not.toContain("Restore");
+  },
+);
+
+test("a trash before a merged list is read back keeps the contact until it is", async () => {
+  const person = w.people.add({ ...full, phoneNumbers: [{ value: "1" }] });
+  await w.once();
+  w.soon();
+  const { id } = w.row(person);
+  w.marfa.edit(id, { phones: [{ value: "1" }, { value: "2" }] });
+  w.people.edit(person, { phoneNumbers: [{ value: "1" }, { value: "3" }] });
+  // Both changed it, so the row has Google's entry only once the result is read.
+  await w.once();
+  expect(person.fields["phoneNumbers"]).toHaveLength(3);
+  expect(w.row(person).properties["phones"]).toHaveLength(2);
+  w.marfa.trash(id);
+  w.soon();
+  await w.once();
+  expect(person.gone).toBeUndefined();
+  expect(w.problems).toContain("Restore it");
+
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(w.row(person).properties["phones"]).toHaveLength(3);
+  await trashed(person);
+});
+
+test("an unsent edit of every single value is no reason to keep the contact, and a restore brings it", async () => {
+  const person = w.people.add({
+    ...full,
+    birthdays: [{ date: { year: 1990, month: 6, day: 4 } }],
+    organizations: [{ name: "Analytical", location: "B2" }],
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, {
+    name: "Grace Hopper",
+    birthday_without_year: "--06-05",
+    job_title: "Admiral",
+    nickname: "Amazing",
+  });
+  const id = await trashed(person);
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(w.linked(w.marfa.byId(id)).fields).toMatchObject({
+    names: [
+      { displayName: "Grace Hopper", givenName: "Grace", familyName: "Hopper" },
+    ],
+    birthdays: [{ date: { month: 6, day: 5 } }],
+    organizations: [{ name: "Analytical", title: "Admiral", location: "B2" }],
+    nicknames: [{ value: "Amazing" }],
+  });
+  expect(w.marfa.byId(id).properties).toMatchObject({
+    given_name: "Grace",
+    birthday_without_year: "--06-05",
+  });
+  expect(w.marfa.byId(id).properties["birthday"]).toBeUndefined();
+  expect(w.harness.problems()).toEqual({});
+});
+
+test.each([
+  [{ notes: null }, { phoneNumbers: [{ value: "1" }, { value: "2" }] }],
+  [
+    { phones: [{ value: "1" }] },
+    { biographies: [{ value: "Theirs" }], phoneNumbers: [{ value: "1" }] },
+  ],
+])(
+  "%o just before a trash is taken out of Google before the contact goes",
+  async (change, left) => {
+    const person = w.people.add({
+      ...full,
+      biographies: [{ value: "Theirs" }],
+      phoneNumbers: [{ value: "1" }, { value: "2" }],
+    });
+    await w.once();
+    w.soon();
+    const { id } = w.row(person);
+    w.marfa.edit(id, change);
+    w.marfa.trash(id);
+    await w.once();
+    expect(person.gone).toBeUndefined();
+    expect(w.problems).toContain("Restore it");
+    w.marfa.restore(id);
+    w.soon();
+    await w.settled();
+    const { biographies, phoneNumbers } = person.fields;
+    expect({
+      ...(biographies?.length && { biographies }),
+      phoneNumbers: phoneNumbers?.map(({ value }) => ({ value })),
+    }).toEqual(left);
+    await trashed(person);
+  },
+);
+
+test("a part of a name edited just before its trash comes back in the name", async () => {
+  const person = w.people.add(full);
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { family_name: "Lovelace" });
+  const id = await trashed(person);
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(w.linked(w.marfa.byId(id)).fields["names"]).toMatchObject([
+    { displayName: "Lady Ada Lovelace", familyName: "Lovelace" },
+  ]);
+});
+
+test("an edit over a value Marfa can't show, then a trash, deletes, and a restore brings the edit", async () => {
+  const person = w.people.add({ ...full, birthdays: [{ text: "in June" }] });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { birthday: "1990-06-04" });
+  const id = await trashed(person);
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(w.linked(w.marfa.byId(id)).fields["birthdays"]).toEqual([
+    { date: { year: 1990, month: 6, day: 4 } },
+  ]);
+});
+
+test("a contact made again takes the row's value over one Marfa couldn't show", async () => {
+  const hiddenIn = {
+    emailAddresses: [{ value: "ada@example.com" }],
+    names: [{ unstructuredName: "Ada\u0000", givenName: "Ada" }],
+    birthdays: [{ text: "in June" }],
+    biographies: [{ value: "a\u0000b" }],
+  };
+  const person = w.people.add(hiddenIn);
+  const left = w.people.add(hiddenIn);
+  w.people.add(named("Witness"));
+  await w.once();
+  w.soon();
+  for (const one of [person, left]) w.people.bin(one);
+  await w.settled();
+  const mine = w.row(person);
+  const theirs = w.row(left);
+  expect(mine.state).toBe("archived");
+  w.marfa.edit(mine.id, {
+    name: "Ada King",
+    birthday: "1990-06-04",
+    notes: "Mine",
+  });
+  for (const { id } of [mine, theirs]) w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(w.linked(mine).fields).toMatchObject({
+    names: [{ displayName: "Ada King", givenName: "Ada", familyName: "King" }],
+    birthdays: [{ date: { year: 1990, month: 6, day: 4 } }],
+    biographies: [{ value: "Mine" }],
+  });
+  // What nobody changed comes back as Google had it.
+  expect(w.linked(theirs).fields).toMatchObject(hiddenIn);
+  expect(w.harness.problems()).toEqual({});
 });
 
 test.each([
@@ -182,8 +380,13 @@ test("a large batch of deletes waits to be confirmed", async () => {
   await w.once();
   w.soon();
   for (const one of people.slice(0, 25)) w.marfa.trash(w.row(one).id);
+  // One that Google's answer leaves out is still to be deleted.
+  w.people.inBatch = () => "left out";
   await w.once();
   expect(w.people.live).toHaveLength(30);
+  expect(w.problems).toContain(
+    "25 of the 30 contacts you have in Google Contacts,",
+  );
   const value = w.confirmation("google_contacts_confirm_deletes");
   await w.once({ google_contacts_confirm_deletes: value });
   expect(w.people.live).toHaveLength(5);

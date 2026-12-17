@@ -165,6 +165,12 @@ test("only what Google says itself is gone is archived", async () => {
   w.people.hidden = new Set([...people, club].map((of) => of.id));
   await w.once();
   expect(states()).toEqual(["active", "active", "active", "active"]);
+  // A contact that Google's answer says nothing of.
+  w.later();
+  w.people.inBatch = () => "left out";
+  await w.once();
+  expect(states()).toEqual(["active", "active", "active", "active"]);
+  w.people.inBatch = undefined;
   w.people.hidden = new Set();
 
   w.soon();

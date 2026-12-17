@@ -43,6 +43,7 @@ A change you make in Marfa reaches Google Contacts at the next run, which starts
 | A contact made                           | Made once, with its labels and star.                                                                          |
 | A field edit                             | Sent. Only what you changed is written, beside everything else that Google holds.                             |
 | A new `name` alone                       | Google works out the name's parts again.                                                                      |
+| A birthday with or without its year      | The one you changed replaces the other.                                                                       |
 | A list edit, such as `emails`            | Merged with Google's list: what you added, changed or took out is done, and what changed there since stays.   |
 | A label or favorite added or removed     | Added or removed. A contact taken out of its last label stays in your contacts.                               |
 | A label made or renamed                  | Made or renamed. Google takes each name once, so a second label of the same name is refused with a condition. |
@@ -56,10 +57,14 @@ A change you make in Marfa reaches Google Contacts at the next run, which starts
 
 **A contact** you move to the bin goes to Google's Trash, which keeps it for 30 days. Restore it in Marfa, and the connector makes it again from its row, with its labels and star. It's a new contact to Google, with a new ID.
 
-- Before it deletes, the connector reads the contact again. If Google holds something that the row doesn't, the contact stays there, with a condition. Restore the row, let it catch up, and delete it again.
+- Before it deletes, the connector reads the contact again, and deletes it only if the row is enough to make it again. Otherwise the contact stays in Google, and a condition says what to do:
+  - **Google holds something that the row doesn't,** such as a phone number added there since, or an entry that you took out of a list just before the delete. Restore the row, let the next run bring the two together, and delete it again.
+  - **Your mapping leaves out something that Google holds.** Marfa never deletes that contact. Delete it in Google Contacts.
+- A single value that you replace just before the delete, such as the job title, doesn't stop it. A restore brings back your value.
 - A contact you purge in Marfa is deleted only if it hasn't changed in Google since Marfa last read it.
+- A contact you make in Marfa and delete before Google has said it made it is deleted in Google too, unless it changed there meanwhile. One that did comes back to Marfa as a new row, with a condition. Delete that row if you don't want the contact. If you also restore the old row, Google has the contact twice.
 
-**A label** you move to the bin is deleted in Google, and the people who have it stay. Google deletes every contact that's left without a label or a place in your contacts, even when it's told to keep them, so the connector first makes sure that each of them is in your contacts. One gap is left, which Google gives no way to close: a contact that gets this label, and is nowhere else in Google, in the moment between the connector's last check and the delete. Restore the label, and it's made again with everyone who still has it in Marfa.
+**A label** you move to the bin is deleted in Google, and the people who have it stay. Google deletes every contact that's left without a label or a place in your contacts, even when it's told to keep them, so the connector first makes sure that each of them is in your contacts. One gap is left, which Google gives no way to close: a contact that gets this label, and is nowhere else in Google, in the moment between the connector's last check and the delete. Restore the label, and it's made again with everyone who still has it in Marfa, archived people too.
 
 ### What can't come back
 
@@ -84,7 +89,7 @@ Google's Trash has the contact whole for 30 days. Recover it there, and its row 
 - **Pronouns need a gender.** Google keeps pronouns only beside one, so without it they stay in Marfa.
 - **A birthday or date needs a day and a month.** Google's API takes none with only a year.
 - **A related person is a name.** Google doesn't say which contact it means, so it isn't a connection.
-- **A value that Marfa can't show stays as it is.** A single value, such as a birthday written in words, can be replaced only in Google Contacts, and the condition says so.
+- **A value that Marfa can't show stays as it is.** A single value, such as a birthday written in words, can be replaced only in Google Contacts, and the condition says so. Only when Marfa makes a contact again does your value take its place.
 - **No date a contact was made.** Google doesn't give one.
 
 ## Add it

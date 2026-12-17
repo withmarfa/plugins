@@ -143,7 +143,13 @@ const valueOf: Readonly<Record<string, readonly string[]>> = {
   events: ["date"],
   relations: ["person"],
   imClients: ["username"],
-  names: [...nameParts, "unstructuredName", "phoneticGivenName"],
+  names: [
+    ...nameParts,
+    "unstructuredName",
+    "phoneticGivenName",
+    "phoneticMiddleName",
+    "phoneticFamilyName",
+  ],
   addresses: [
     "formattedValue",
     "streetAddress",
@@ -231,6 +237,8 @@ export class PeopleStub {
   refuseToken: number | undefined;
   /** Contacts and groups that Google leaves out of its lists, though it has them. */
   hidden: ReadonlySet<string> = new Set();
+  /** What a read of many contacts says of one, where it isn't what Google has. */
+  inBatch: ((id: string) => "left out" | "not found" | undefined) | undefined;
   url = "";
   private readonly armed: Armed[] = [];
   private readonly waiters: (() => void)[] = [];
@@ -451,9 +459,14 @@ export class PeopleStub {
     if (path === "/me/connections") return this.connections(query);
     if (path === ":batchGet")
       return {
-        responses: query.getAll("resourceNames").map((name) => {
-          const found = this.people.get(name.slice("people/".length));
-          return found === undefined || found.gone !== undefined
+        responses: query.getAll("resourceNames").flatMap((name) => {
+          const id = name.slice("people/".length);
+          const found = this.people.get(id);
+          const said = this.inBatch?.(id);
+          if (said === "left out") return [];
+          return found === undefined ||
+            found.gone !== undefined ||
+            said === "not found"
             ? {
                 httpStatusCode: 404,
                 requestedResourceName: name,
@@ -494,7 +507,9 @@ export class PeopleStub {
       const sent = fieldsIn(body);
       this.edit(
         person,
-        Object.fromEntries(named.map((field) => [field, sent[field] ?? []])),
+        Object.fromEntries(
+          named.map((field) => [field, primaryFirst(sent[field] ?? [])]),
+        ),
       );
       return this.view(person, query);
     }
@@ -773,6 +788,13 @@ function cut(person: Form): Form {
     if (Array.isArray(all)) person[field] = all.slice(0, 100);
   }
   return person;
+}
+
+// An entry sent back with the mark of the primary one stays first.
+function primaryFirst(all: readonly Form[]): Form[] {
+  const isPrimary = (one: Form): boolean =>
+    (one["metadata"] as Form | undefined)?.["primary"] === true;
+  return [...all.filter(isPrimary), ...all.filter((one) => !isPrimary(one))];
 }
 
 function fieldsIn(body: Form): Fields {

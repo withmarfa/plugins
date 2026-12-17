@@ -39,10 +39,8 @@ class Seen {
   readonly remade = new Map<string, string>();
   /** The `updateTime` of each contact this run handed to the kit. */
   readonly handed = new Map<string, string>();
-  /** The contacts this run's trashes and purges name. */
-  readonly deleting = new Set<string>();
-  /** The owner's mapping has no place for `updated_in_google_at`. */
-  undated = false;
+  /** The fields of a person that the owner's mapping has a place for, once a read asked. */
+  written: ReadonlySet<string> | undefined;
 
   /** `again` holds the contacts to read whatever the feed says. */
   constructor(readonly again: Set<string>) {}
@@ -167,7 +165,8 @@ export class Session {
       contact !== undefined &&
       (isAsRead(item, contact) ||
         memory.wroteAt(id) === contact.updated ||
-        (seen.undated && seen.handed.get(id) === contact.updated))
+        (seen.written?.has("updated_in_google_at") === false &&
+          seen.handed.get(id) === contact.updated))
     )
       return contact;
     this.askAgain(id);

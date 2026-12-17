@@ -142,6 +142,78 @@ test("a trash that overtakes a lost create deletes only what the create made", a
   expect(w.harness.problems()).toEqual({});
 });
 
+test.each(["trash", "purge"] as const)(
+  "a %s that overtakes a lost create leaves what someone added to in Google",
+  async (act) => {
+    const ada = w.make({ name: "Ada" });
+    const grace = w.make({
+      name: "Grace",
+      emails: [{ value: "g@example.com" }],
+    });
+    const parted = w.make({ name: "Dr Lin", given_name: "Lin" });
+    w.people.arm(create, { kind: "lost" }, 3);
+    await w.once();
+    w.soon();
+    const [person] = w.called("Ada");
+    if (person === undefined) throw new Error("not made");
+    const made = () => [...w.called("Grace"), ...w.called("Dr Lin")];
+    expect(made()).toHaveLength(2);
+    w.people.edit(person, { phoneNumbers: [{ value: "1234" }] });
+    for (const { id } of [ada, grace, parted]) {
+      w.marfa.trash(id);
+      if (act === "purge") w.marfa.purgeById(id);
+    }
+    w.soon();
+    await w.once();
+    expect(w.called("Ada")).toEqual([person]);
+    expect(made()).toEqual([]);
+    expect(w.problems).toContain("it changed there after Marfa made it");
+    await w.settled();
+    // It is a contact like any other now, which a trash of its own deletes.
+    expect(w.row(person).properties["phones"]).toEqual([{ value: "1234" }]);
+    w.marfa.trash(w.row(person).id);
+    await w.settled();
+    expect(w.called("Ada")).toEqual([]);
+  },
+);
+
+test("a name typed by hand goes to Google, even where it is the same as the email", async () => {
+  const email = "ada@example.com";
+  const ada = w.make({ name: email, emails: [{ value: email }] });
+  const al = w.make({ name: "Al", nickname: "Al" });
+  await w.settled();
+  expect(w.linked(ada)).toBe(w.called(email)[0]);
+  expect(w.linked(al)).toBe(w.called("Al")[0]);
+});
+
+test("what Google doesn't know yet right after it was made is not archived", async () => {
+  // Google keeps no pronouns without a gender, so the contact is read again at once.
+  const ada = w.make({ name: "Ada", pronouns: "she/her" });
+  const club = w.make({ title: "Club" }, groupType);
+  const asked: string[] = [];
+  w.people.inBatch = (id) => {
+    asked.push(id);
+    return "not found";
+  };
+  w.people.onCall = (call) => {
+    if (w.people.hidden.size > 0 || !call.startsWith("GET /v1/contactGroups?"))
+      return;
+    const made = [...w.people.groups.values()].find(
+      (one) => one.name === "Club",
+    );
+    if (made === undefined) return;
+    w.people.hidden = new Set([made.id]);
+    w.people.arm(/^GET .*\/contactGroups\/[^/]+$/, { kind: "missing" });
+  };
+  await w.once();
+  expect(asked).toContain(w.linked(ada).id);
+  expect(w.people.hidden.size).toBe(1);
+  expect([ada, club].map((one) => w.marfa.byId(one.id).state)).toEqual([
+    "active",
+    "active",
+  ]);
+});
+
 test("two labels of one name are refused, until one is renamed", async () => {
   w.people.addGroup("Club");
   const second = w.make({ title: "Club" }, groupType);

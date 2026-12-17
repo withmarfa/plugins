@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { TypeDefinition } from "@withmarfa/connector";
-import { personFields } from "../src/config.js";
-import personDefinition from "../src/google.contacts.person.json" with { type: "json" };
 import type {
   Form,
   StubPerson,
@@ -76,6 +73,62 @@ test("an edit changes what it names and leaves everything else of the contact's"
     family_name: "Hopper",
   });
   expect(w.harness.problems()).toEqual({});
+});
+
+test("a new first email becomes the main one in Google", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a", "b", "c"),
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("b", "a", "c") });
+  await w.settled();
+  expect(emails(person)).toEqual(valuesOf(addresses("b", "a", "c")));
+  expect(rowEmails(person)).toEqual(emails(person));
+});
+
+test("a birthday's year can be left out, and given again", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    birthdays: [{ date: { year: 1990, month: 6, day: 4 } }],
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { birthday_without_year: "--06-05" });
+  await w.settled();
+  expect(person.fields["birthdays"]).toEqual([{ date: { month: 6, day: 5 } }]);
+  expect(w.row(person).properties["birthday"]).toBeUndefined();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { birthday: "1990-06-05" });
+  await w.settled();
+  expect(person.fields["birthdays"]).toEqual([
+    { date: { year: 1990, month: 6, day: 5 } },
+  ]);
+  expect(w.row(person).properties["birthday_without_year"]).toBeUndefined();
+});
+
+test("an organization that both sides changed keeps Google's beside Marfa's later one", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    organizations: [{ name: "First", title: "Analyst" }],
+  });
+  await w.once();
+  w.soon();
+  w.people.edit(person, {
+    organizations: [{ name: "Theirs", title: "Countess", location: "B2" }],
+  });
+  w.soon();
+  w.marfa.edit(w.row(person).id, { organization: "Mine" });
+  await w.settled();
+  expect(person.fields["organizations"]).toEqual([
+    { name: "Mine", title: "Countess" },
+    { name: "Theirs", title: "Countess", location: "B2" },
+  ]);
+  expect(w.row(person).properties).toMatchObject({
+    organization: "Mine",
+    other_organizations: [{ name: "Theirs", job_title: "Countess" }],
+  });
 });
 
 // Who changed it later must make no difference to a list.
@@ -279,15 +332,20 @@ test("what Google can't take is refused, and says why", async () => {
     birthdays: [{ text: "in the spring" }],
   });
   const large = w.people.add(named("Large"));
+  const control = { value: "a\u0000b" };
+  const noted = w.people.add({ ...named("Noted"), biographies: [control] });
   await w.once();
   w.soon();
   w.marfa.edit(w.row(person).id, { birthday: "1990-12-10" });
+  w.marfa.edit(w.row(noted).id, { notes: "Mine" });
   w.marfa.edit(w.row(large).id, { notes: "x".repeat(99_000), gender: "y" });
   w.marfa.edit(w.row(large).id, {
     custom_fields: [{ label: "More", value: "x".repeat(99_000) }],
   });
   await w.once();
-  expect(w.problems).toContain("that Marfa can't show");
+  expect(w.problems).toContain("a birthday that Marfa can't show");
+  expect(w.problems).toContain("a notes that Marfa can't show");
+  expect(noted.fields["biographies"]).toEqual([control]);
   expect(w.problems).toContain("128 KB");
   expect(person.fields["birthdays"]).toEqual([{ text: "in the spring" }]);
 
@@ -332,27 +390,7 @@ test("a star goes both ways", async () => {
 });
 
 test("a mapping onto another type that drops what the connector leans on still writes, and loses nothing", async () => {
-  const kept = personFields.filter(
-    (one) => !["updated_in_google_at", "original_values"].includes(one),
-  );
-  const type = personDefinition as TypeDefinition;
-  const target = "owner.person";
-  w.marfa.types.set(target, {
-    id: target,
-    parent: "core.entity.person",
-    link_field: "contact_id",
-    fields: Object.fromEntries(
-      Object.entries(type.fields).filter(([one]) =>
-        (kept as readonly string[]).includes(one),
-      ),
-    ),
-  });
-  w.marfa.mapping.version += 1;
-  w.marfa.mapping.kinds["person"] = {
-    enabled: true,
-    target_type: target,
-    fields: Object.fromEntries(kept.map((one) => [one, { from: one }])),
-  };
+  const target = w.mapped("updated_in_google_at", "original_values");
   const person = w.people.add({
     ...named("Ada"),
     emailAddresses: addresses("a"),
@@ -373,7 +411,7 @@ test("a mapping onto another type that drops what the connector leans on still w
   await w.once();
   // The row can't bring back the one, and can the other.
   expect([person.gone, plain.gone]).toEqual([undefined, "binned"]);
-  expect(w.problems).toContain("couldn't bring it back whole");
+  expect(w.problems).toContain("Your mapping leaves out");
 });
 
 test("read only changes nothing in Google", async () => {
@@ -428,4 +466,36 @@ test("a contact with no name gets none from an edit or a restore", async () => {
   w.marfa.edit(row.id, { name: "Ada" });
   await w.settled();
   expect(w.linked(row).fields["names"]?.[0]?.["displayName"]).toBe("Ada");
+});
+
+test("a contact with only a phonetic name is read, edited and made again", async () => {
+  const phonetic = {
+    phoneticGivenName: "ayda",
+    phoneticMiddleName: "ogusta",
+    phoneticFamilyName: "king",
+  };
+  const people = [
+    w.people.add({ names: [phonetic], nicknames: [{ value: "Al" }] }),
+    w.people.add({ names: [{ phoneticFamilyName: "king" }] }),
+  ];
+  await w.once();
+  const rows = people.map((one) => w.row(one));
+  expect(rows.map((one) => one.properties["name"])).toEqual([
+    "Al",
+    "Unnamed contact",
+  ]);
+  w.soon();
+  for (const row of rows) w.marfa.edit(row.id, { phonetic_given_name: "aida" });
+  await w.settled();
+  for (const row of rows) w.marfa.trash(row.id);
+  await w.settled();
+  expect(w.people.live).toEqual([]);
+  for (const row of rows) w.marfa.restore(row.id);
+  w.soon();
+  await w.settled();
+  expect(rows.map((row) => w.linked(row).fields["names"])).toEqual([
+    [{ ...phonetic, phoneticGivenName: "aida" }],
+    [{ phoneticFamilyName: "king", phoneticGivenName: "aida" }],
+  ]);
+  expect(w.harness.problems()).toEqual({});
 });

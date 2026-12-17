@@ -49,7 +49,7 @@ export async function readContacts(
 ): Promise<void> {
   await session.relist();
   const written = context.written(personType);
-  session.seen.undated = !written.includes("updated_in_google_at");
+  session.seen.written = new Set(written);
   if (unanswered(context)) return;
   const pictures = new Pictures(context, session);
   const reader = new Reader(context, session, pictures);
@@ -224,40 +224,36 @@ class Reader {
       items.map((row) => [textOf(row, "contact_id"), row]),
     );
     const held = contacts.length === 0 ? undefined : await this.heldIn(gone);
-    const entries = contacts.flatMap((contact): Entry[] => {
+    const entries = contacts.map((contact): Entry => {
       const { id } = contact;
       const row = rows.get(id);
-      // Purged in Marfa and about to go, so it is not made there again.
-      if (row === undefined && seen.deleting.has(id)) return [];
       seen.handed.set(id, contact.updated);
       const entry = personEntry(account, contact);
-      return [
-        this.pictures.add(
-          id,
-          {
-            ...entry,
-            favorite: contact.groups.includes(starred),
-            properties: {
-              ...entry.properties,
-              image_url:
-                (pictured.has(id)
-                  ? pictured.get(id)
-                  : textOf(row, "image_url")) ?? null,
-            },
-            connections: connectionsTo([
-              ...contact.groups.filter((one) => isIn(listed.get(one))),
-              ...(held?.get(id) ?? []),
-            ]),
-            ...(contact.previous.length > 0 && {
-              movedFrom: contact.previous,
-            }),
-            // Google doesn't say when a contact was made, so its last change
-            // stands in where Marfa meets it.
-            ...(row === undefined && { occurred_at: contact.updated }),
+      return this.pictures.add(
+        id,
+        {
+          ...entry,
+          favorite: contact.groups.includes(starred),
+          properties: {
+            ...entry.properties,
+            image_url:
+              (pictured.has(id)
+                ? pictured.get(id)
+                : textOf(row, "image_url")) ?? null,
           },
-          textOf(row, "thumbnail"),
-        ),
-      ];
+          connections: connectionsTo([
+            ...contact.groups.filter((one) => isIn(listed.get(one))),
+            ...(held?.get(id) ?? []),
+          ]),
+          ...(contact.previous.length > 0 && {
+            movedFrom: contact.previous,
+          }),
+          // Google doesn't say when a contact was made, so its last change
+          // stands in where Marfa meets it.
+          ...(row === undefined && { occurred_at: contact.updated }),
+        },
+        textOf(row, "thumbnail"),
+      );
     });
     if (entries.length > 0) await context.upsert(personType, entries);
     if (dead.length > 0) await context.archive(personType, dead);

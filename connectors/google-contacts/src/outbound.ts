@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  Declined,
   Refused,
   Unreachable,
   type Change,
@@ -11,7 +12,7 @@ import {
 import { GoogleError } from "@withmarfa/google";
 import { marked, starred, type Group } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
-import { filled, restoredContact } from "./contact.js";
+import { changedSinceMade, filled, restoredContact } from "./contact.js";
 import { answerOf, groupEntry } from "./entry.js";
 import { deleteGroup, isTaken, joined, taken, titleFor } from "./groups.js";
 import { isJson, items, text, type Json } from "./json.js";
@@ -49,7 +50,7 @@ async function bodyFor(
   context: WriteContext,
   session: Session,
 ): Promise<Json> {
-  const body = restoredContact(change.item.properties);
+  const body = restoredContact(change.item.properties, change.changed);
   const { groups } = await joined(change, context, session);
   return {
     ...body,
@@ -73,7 +74,7 @@ export async function create(
   const marker = randomUUID();
   // What Google can't take is refused before it is kept.
   if (change.item.type === groupType) titleFor(change.item);
-  else restoredContact(change.item.properties);
+  else restoredContact(change.item.properties, change.changed);
   const held = await context.outbound.save(
     change,
     intent({ op: "create", marker }),
@@ -206,7 +207,10 @@ async function made(
   return fill(next, group.id, context, session);
 }
 
-/** Puts back in a group made again everyone whom Marfa still connects to it. */
+/**
+ * Puts back in a group made again everyone whom Marfa still connects to it,
+ * archived people too.
+ */
 async function fill(
   held: OutboundIntent,
   id: string,
@@ -217,7 +221,7 @@ async function fill(
     personType,
     inCollection,
     { type: groupType, id },
-    { rows: "all" },
+    { rows: "all", state: "any" },
   );
   const group =
     (await session.groups()).get(id) ?? (await session.api.group(id));
@@ -255,17 +259,25 @@ export async function overtaken(
   session: Session,
 ): Promise<undefined> {
   const step = stepOf(held);
-  const { item } = held.change;
+  const { changed, item } = held.change;
   if (step.op === "fill") await deleteGroup(step.group, session);
   else if (held.requestNotApplied !== true) {
     if (item.type === groupType) {
       const group = await markedGroup(step.marker, session);
       if (group !== undefined) await deleteGroup(group.id, session);
-    } else
+    } else {
+      const sent = restoredContact(item.properties, changed);
       for (const id of await session.api.contactsMarked(step.marker)) {
+        const contact = await session.api.contact(id);
+        if (contact === undefined) continue;
+        if (changedSinceMade(contact.google, sent))
+          throw new Declined(
+            `Google Contacts keeps ${named(item)}, which was deleted in Marfa before Google said it had made it: it changed there after Marfa made it. It comes back to Marfa as a contact of its own. Delete that one if you don't want it.`,
+          );
         await session.api.remove(id);
         session.memory.deleted(id);
       }
+    }
   }
   await context.outbound.acknowledge(item.id, held.token);
   return undefined;

@@ -149,6 +149,18 @@ test("a label deleted in Google keeps its people in Marfa, and a restore puts th
   expect(w.row(w.group("Club")).id).toBe(id);
 });
 
+test("a label made again gets back the people who are archived in Marfa", async () => {
+  const { club, listed, people } = await clubbed();
+  w.marfa.transition(w.row(listed).id, "archived");
+  const id = await trashed(club);
+  w.marfa.restore(id);
+  w.soon();
+  await w.settled();
+  expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
+  expect(w.row(listed).state).toBe("archived");
+  expect(w.groupsOf(w.row(listed))).toEqual(["Club"]);
+});
+
 test("someone who joins a label while it is being deleted is not deleted with it", async () => {
   const { club, people } = await clubbed();
   const joining = w.people.add(named("Joining"));
