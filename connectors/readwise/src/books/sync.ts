@@ -25,7 +25,7 @@ import {
   type Progress,
 } from "./state.js";
 
-export type BooksContext = RunContext<typeof settings>;
+type BooksContext = RunContext<typeof settings>;
 type Scope = ReturnType<BooksContext["forScope"]>;
 
 const hourMs = 60 * 60 * 1000;

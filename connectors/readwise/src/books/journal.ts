@@ -4,11 +4,11 @@ import type { Book, List } from "./client.js";
 import { booksLike } from "./join.js";
 
 /** Saved once Books was seen to hold no such book, so one found after a lost answer is what the create made. */
-export interface BookMaking {
+interface BookMaking {
   op: "create-book";
 }
 /** Two lists may share a name, so a create whose answer was lost made only one that was not there before. */
-export interface ListMaking {
+interface ListMaking {
   op: "create-list";
   name: string;
   before: string[];

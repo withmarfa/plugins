@@ -9,7 +9,7 @@ import {
   type WriteVendor,
 } from "../write-http.js";
 
-export interface Product {
+interface Product {
   id: string;
   title: string | null;
   author: string | null;
