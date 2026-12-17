@@ -2082,3 +2082,120 @@ it("does not infer a vendor clear or an edit from missing status marks alone", a
   expect(paired(id)?.vendor).toBeUndefined();
   expect(sent(given)).toEqual([]);
 });
+
+describe("a finer status", () => {
+  const finer = (
+    row: Readonly<Record<string, unknown>>,
+    one: Readonly<Record<string, unknown>>,
+  ): string[] =>
+    row["status"] === "doing" && one["status"] === "open" ? ["status"] : [];
+
+  beforeEach(() => {
+    use(identityOwn, identityTarget);
+  });
+
+  async function clearedWith(
+    given: Vendor,
+    fields: Record<string, FieldSource> = plain,
+  ): Promise<string> {
+    mapFields(fields);
+    expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { status: "doing" });
+    harness.server.states.clear();
+    harness.server.agreements.clear();
+    return id;
+  }
+
+  it("is replaced by the vendor's word where the kind names none", async () => {
+    const given = held(identityOwn, [entry("open")]);
+    await clearedWith(given);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("open");
+  });
+
+  it("stays through a mapping onto another type, and the next read writes nothing", async () => {
+    const given = { ...held(identityOwn, [entry("open")]), finer };
+    const id = await clearedWith(given);
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+    expect(given.changes).toEqual([]);
+    expect(paired(id)).toMatchObject({
+      vendor: "open",
+      row: "doing",
+      base: "doing",
+    });
+    expect(paired(id)?.choice).toBeUndefined();
+
+    const patches = (): number =>
+      harness.server.requestsTo("PATCH", `/items/${id}`).length;
+    const before = patches();
+    expect(await quiet(given)).toBe(0);
+    expect(await quiet(given)).toBe(0);
+    expect(patches()).toBe(before);
+    expect(given.changes).toEqual([]);
+  });
+
+  it("gives way to a real change at the vendor, and sends an edit made in Marfa", async () => {
+    const given = { ...held(identityOwn, [entry("open")]), finer };
+    const id = await clearedWith(given);
+    expect(await quiet(given)).toBe(0);
+
+    given.entries = [entry("done")];
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("done");
+    expect(given.changes).toEqual([]);
+
+    given.entries = [entry("open")];
+    expect(await quiet(given)).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("open");
+
+    harness.server.edit(id, { status: "doing" });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(sent(given)).toEqual([["status"]]);
+    expect(given.changes[0]?.item.properties["status"]).toBe("doing");
+  });
+
+  it.each([
+    ["the vendor's", 60_000, "doing", []],
+    ["Marfa's", -60_000, "done", [["status"]]],
+  ])(
+    "leaves a conflict over the word to the later change, here %s",
+    async (_later, offset, word, carried) => {
+      const given = { ...held(identityOwn, [entry("open")]), finer };
+      const id = await clearedWith(given);
+      expect(await quiet(given)).toBe(0);
+      harness.server.edit(id, { status: "done" });
+      const edited = harness.server.row("a:1").updated_at;
+      given.entries = [
+        {
+          ...entry("doing"),
+          changed_at: new Date(Date.parse(edited) + offset).toISOString(),
+        },
+      ];
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.row("a:1").properties["status"]).toBe(word);
+      expect(sent(given)).toEqual(carried);
+    },
+  );
+
+  it("ignores a field the mapping drops, and fails the run for a name the kind lacks", async () => {
+    const given = {
+      ...held(identityOwn, [entry("open")]),
+      finer: (
+        row: Readonly<Record<string, unknown>>,
+        one: Readonly<Record<string, unknown>>,
+      ) => [...finer(row, one), "note"],
+    };
+    await clearedWith(given, {
+      title: { from: "title" },
+      status: { from: "status" },
+    });
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+
+    given.finer = () => ["state"];
+    expect(await quiet(given)).toBe(1);
+    expect(harness.lastRun().error).toContain("undeclared finer field state");
+  });
+});
