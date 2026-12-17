@@ -2908,31 +2908,40 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // A kind that holds its archives keeps them until the run has read the
   // vendor, and an entry the vendor sends again is not among them.
+  const sentArchived = new Map<string, Set<string>>();
   const upsertRows = (type: string, entries: readonly Entry[]) => {
     const { rows, spec } = lane(type);
-    if (holds.holdsArchives(type))
-      holds.sent(
-        type,
-        entries.flatMap((entry) => {
-          const key =
-            spec.link === undefined
-              ? entry.source_id
-              : rows.linkOf(cleaned(entry.properties));
-          return key === undefined ? [] : [key];
-        }),
-      );
+    if (holds.holdsArchives(type)) {
+      const archived = sentArchived.get(type) ?? new Set<string>();
+      sentArchived.set(type, archived);
+      const sent: string[] = [];
+      for (const entry of entries) {
+        const key =
+          spec.link === undefined
+            ? entry.source_id
+            : rows.linkOf(cleaned(entry.properties));
+        if (key === undefined) continue;
+        sent.push(key);
+        if (spec.archived?.(entry.properties) === true) archived.add(key);
+        else archived.delete(key);
+      }
+      holds.sent(type, sent);
+    }
     return rows.upsert(entries);
   };
   // A kind that holds its archives counts every one this run reports, a retry's
-  // included, among the rows a run for deliveries may archive. Only what writes
-  // no archive goes to `archive` at once: a key that run did not read, which it
-  // refuses, or a retry whose row is no longer active, which it settles in its scope.
+  // included, among the rows a run for deliveries may archive. What goes to
+  // `archive` at once is an archive the vendor keeps itself, or writes none: a
+  // key that run did not read, which it refuses, or a retry whose row is no
+  // longer active, which it settles in its scope.
   const archiveRows = async (type: string, keys: readonly string[]) => {
     const { rows, spec } = lane(type);
     if (!holds.holdsArchives(type)) return rows.archive(keys);
     const named = [...new Set(keys)];
     const covered = named.filter(
-      (key) => rows.archivable === undefined || rows.archivable.has(key),
+      (key) =>
+        (rows.archivable === undefined || rows.archivable.has(key)) &&
+        sentArchived.get(type)?.has(key) !== true,
     );
     const coveredSet = new Set(covered);
     const now = named.filter((key) => !coveredSet.has(key));
