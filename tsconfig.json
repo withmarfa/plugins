@@ -38,6 +38,9 @@
       "path": "connectors/google-calendar"
     },
     {
+      "path": "connectors/google-tasks"
+    },
+    {
       "path": "connectors/raindrop"
     },
     {
