@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  BridgeNotFound,
   BridgeRefused,
   BridgeUnreachable,
   NotTheBridge,
   type Bridge,
+  type BridgeFile,
 } from "@withmarfa/apple-bridge";
 import type { Entry, Item, RunContext } from "@withmarfa/connector";
+import { maxPictureBytes } from "@withmarfa/connector/pictures";
 import {
   forgetRefusals,
   makeThumbnail,
@@ -111,7 +112,9 @@ export async function upsertAlbums(
     memo.set(album.id, {
       digest: digestOf(entry),
       thumbnail:
-        written.properties[thumbnailField] === undefined ? null : album.artwork,
+        written.properties[thumbnailField] === undefined
+          ? null
+          : (album.artwork?.sha256 ?? null),
     });
   const present = new Set(albums.map((one) => one.id));
   for (const id of memo.keys()) if (!present.has(id)) memo.delete(id);
@@ -127,20 +130,26 @@ function refusalsIn(value: unknown): ThumbnailRefusals {
 }
 
 // An address that stands for the artwork, so the kit's refusal bookkeeping
-// holds a refusal until the album's artwork comes from another song.
-const artworkAddress = (song: string): string => `apple-music:${song}`;
+// holds a refusal until the album's artwork changes.
+const artworkAddress = (artwork: BridgeFile): string =>
+  `apple-music:${artwork.sha256}`;
 
 function maker(
   bridge: Bridge,
-  album: Album,
+  album: string,
+  artwork: BridgeFile,
   signal: AbortSignal,
 ): (address: string) => Promise<ThumbnailFromAddress> {
   return async (address) => {
-    if (album.artwork === null)
-      return { ok: false, reason: "bad_status", status: 404 };
+    if (artwork.size > maxPictureBytes)
+      return { ok: false, reason: "too_large" };
     let bytes: Uint8Array;
     try {
-      bytes = await bridge.getBytes(artworkRoute(album.id));
+      bytes = new Uint8Array(
+        await new Response(
+          bridge.readFile(artworkRoute(album), artwork, { signal }),
+        ).arrayBuffer(),
+      );
     } catch (error) {
       if (
         error instanceof BridgeRefused ||
@@ -149,8 +158,8 @@ function maker(
       )
         throw error;
       signal.throwIfAborted();
-      if (error instanceof BridgeNotFound)
-        return { ok: false, reason: "bad_status", status: 404 };
+      // The bridge answers 404 for artwork iTunesLibrary doesn't load at the
+      // moment, and other bytes for artwork changed since the read: both pass.
       return { ok: false, reason: "fetch_failed" };
     }
     const made = await makeThumbnail(bytes);
@@ -178,33 +187,34 @@ export async function makeThumbnails(
   const wanting = albums
     .filter(
       (one) =>
-        one.artwork !== null && memo.get(one.id)?.thumbnail !== one.artwork,
+        one.artwork !== null &&
+        memo.get(one.id)?.thumbnail !== one.artwork.sha256,
     )
     .map((one) => one.id);
   const refusals = refusalsIn(context.state.get(refusalsKey));
   let cursor = context.state.get(cursorKey);
   let tried = 0;
   for (const id of thumbnailTurns(wanting, cursor)) {
-    const album = byId.get(id);
-    if (album?.artwork === null || album === undefined) continue;
-    const address = artworkAddress(album.artwork);
+    const artwork = byId.get(id)?.artwork;
+    if (artwork === null || artwork === undefined) continue;
+    const address = artworkAddress(artwork);
     if (thumbnailRefused(id, address, refusals)) continue;
     if (tried >= maxThumbnailsPerRun) break;
     tried += 1;
     cursor = id;
     const got = await rowThumbnail(id, address, {
       refusals,
-      make: maker(bridge, album, context.signal),
+      make: maker(bridge, id, artwork, context.signal),
     });
     if (got.state !== "made" && got.state !== "held") continue;
     await context.derive(
       albumType.id,
       [id],
       { [thumbnailField]: got.uri },
-      { when: { artwork_key: album.artwork } },
+      { when: { artwork_key: artwork.sha256 } },
     );
     const was = memo.get(id);
-    if (was !== undefined) memo.set(id, { ...was, thumbnail: album.artwork });
+    if (was !== undefined) memo.set(id, { ...was, thumbnail: artwork.sha256 });
   }
   forgetRefusals(refusals, new Set(wanting));
   context.state.set(refusalsKey, refusals);

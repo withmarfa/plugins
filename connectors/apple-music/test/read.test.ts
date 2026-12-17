@@ -68,7 +68,7 @@ describe("reading the library", () => {
     expect(albumItem.properties).toMatchObject({
       title: "Blue Hours",
       disc_count: 2,
-      artwork_key: expect.stringMatching(/^[0-9A-F]{16}$/) as unknown,
+      artwork_key: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
     });
     expect(albumItem.properties["thumbnail"]).toMatch(/^data:image\//);
     expect(members(w, albumItem)).toEqual([

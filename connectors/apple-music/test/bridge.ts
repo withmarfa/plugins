@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -41,8 +41,6 @@ export interface StubAlbum {
   discCount: number | null;
   compilation: boolean;
   artwork: Uint8Array | null;
-  // The song whose picture the bridge serves for the album.
-  artworkSong: string;
 }
 
 export interface StubSong {
@@ -117,7 +115,7 @@ export class MusicStub {
   readonly lostAnswers: RegExp[] = [];
   artworkReads = 0;
   artworkMisses = 0;
-  // Albums whose artwork the bridge lists but can't serve, as one over 8 MiB.
+  // Albums whose artwork iTunesLibrary doesn't load at the moment.
   readonly missingArtwork = new Set<string>();
 
   private server: Server | undefined;
@@ -182,7 +180,6 @@ export class MusicStub {
       discCount: 1,
       compilation: false,
       artwork: null,
-      artworkSong: persistentId(),
       ...options,
     };
     this.albums.set(album.id, album);
@@ -281,8 +278,17 @@ export class MusicStub {
     return { ...served, etag: hash(served) };
   }
 
-  private servedAlbum({ artworkSong, ...one }: StubAlbum): Json {
-    return { ...one, artwork: one.artwork === null ? null : artworkSong };
+  private servedAlbum(one: StubAlbum): Json {
+    return {
+      ...one,
+      artwork:
+        one.artwork === null
+          ? null
+          : {
+              size: one.artwork.byteLength,
+              sha256: createHash("sha256").update(one.artwork).digest("hex"),
+            },
+    };
   }
 
   private sections(): [string, Json][] {
@@ -428,21 +434,23 @@ export class MusicStub {
     };
   }
 
-  // The bridge serves an album's artwork whole, and reads a query as part of the id.
   private artwork(target: string): Buffer | undefined {
     if (!target.startsWith("/v1/music/artwork/")) return undefined;
-    const id = /^\/v1\/music\/artwork\/([0-9A-F]{16})$/.exec(target)?.[1];
-    const art = id === undefined ? undefined : this.albums.get(id)?.artwork;
-    if (
-      art === undefined ||
-      art === null ||
-      this.missingArtwork.has(id ?? "")
-    ) {
+    const [, id, offset, length] =
+      /^\/v1\/music\/artwork\/([0-9A-F]{16})\?offset=(\d+)&length=(\d+)$/.exec(
+        target,
+      ) ?? [];
+    if (id === undefined)
+      throw rejected("invalid_request", "offset and length are required.");
+    const art = this.albums.get(id)?.artwork;
+    if (art === undefined || art === null || this.missingArtwork.has(id)) {
       this.artworkMisses += 1;
       throw new Refusal(404, { error: "not_found" });
     }
-    this.artworkReads += 1;
-    return Buffer.from(art);
+    if (Number(offset) === 0) this.artworkReads += 1;
+    return Buffer.from(
+      art.subarray(Number(offset), Number(offset) + Number(length)),
+    );
   }
 
   private read(target: string): unknown {

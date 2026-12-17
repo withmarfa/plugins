@@ -36,7 +36,7 @@ Between scheduled runs the connector asks the bridge for a cheap revision of the
 | Each thing's identifier                       | `song_id`, `album_id`, `playlist_id` and `folder_id`: Music's persistent ID, 16 hexadecimal characters.                                         |
 
 - **A song held twice in a playlist** has one connection to it, at its first place. Marfa holds one `in-collection` connection for each song and playlist.
-- **Thumbnails.** A run makes the thumbnails of at most 50 albums, so a large library's artwork fills in over several runs. An album whose artwork the bridge can't serve has no thumbnail, and is tried again only after a while, or sooner when its artwork comes from another song.
+- **Thumbnails.** A run makes the thumbnails of at most 50 albums, so a large library's artwork fills in over several runs. An album's thumbnail is made again whenever its artwork changes, and not otherwise. Artwork the bridge can't load at the moment is tried again after half an hour, or at once when it changes.
 - **Playlists Music makes for itself,** such as Purchased and Music Videos, aren't read, and neither are podcasts, audiobooks or other items that aren't songs or music videos.
 
 ## What goes back
@@ -76,7 +76,6 @@ A change you make in Marfa reaches Music at the next run, which starts within se
 
 - **Only the library.** There's no Apple Music catalog search, and a song that isn't in the library can't be added. Recently played, recommendations and each song's Apple Music link aren't read. Listening shows only as plays, skips and their last times.
 - **No artist kind.** A song's artist is its `author`.
-- **Artwork** is made again only when the album's artwork comes from another song. A new picture for the same song isn't noticed.
 - **A reorder** sends one change for each song moved, so reordering a long playlist from Marfa takes many writes.
 - **Love cleared by a dislike** shows in Marfa only at the next read.
 

@@ -28,23 +28,35 @@ it("makes a limited number of thumbnails a run, and reads no artwork twice", asy
   expect(w.bridge.artworkReads).toBe(maxThumbnailsPerRun + 10);
 });
 
-it("makes the thumbnail again when the album's artwork comes from another song", async () => {
+const sha256 = /^[0-9a-f]{64}$/;
+
+it("makes the thumbnail again when the album's artwork changes", async () => {
   const album = w.bridge.album("Changing", { artwork: png(scene(16, 16)) });
   await ok(w);
-  const first = albumRow(w, album.id).properties["thumbnail"];
+  const first = albumRow(w, album.id).properties;
+  expect(first["artwork_key"]).toMatch(sha256);
   album.artwork = png(scene(24, 24));
   await ok(w);
-  expect(albumRow(w, album.id).properties["thumbnail"]).toBe(first);
-  album.artworkSong = "00000000000000AA";
-  await ok(w);
-  expect(albumRow(w, album.id).properties).toMatchObject({
-    artwork_key: "00000000000000AA",
-  });
-  expect(albumRow(w, album.id).properties["thumbnail"]).not.toBe(first);
+  const second = albumRow(w, album.id).properties;
+  expect(second["artwork_key"]).toMatch(sha256);
+  expect(second["artwork_key"]).not.toBe(first["artwork_key"]);
+  expect(second["thumbnail"]).not.toBe(first["thumbnail"]);
   expect(w.bridge.artworkReads).toBe(2);
 });
 
-it("tries no artwork the bridge doesn't have again until it changes", async () => {
+it("reads no artwork whose thumbnail Marfa holds, after the connector restarts", async () => {
+  const album = w.bridge.album("Held", { artwork: png(scene(16, 16)) });
+  await ok(w);
+  const made = albumRow(w, album.id).properties["thumbnail"];
+  expect(made).toMatch(/^data:image\//);
+  w.memory.albums = undefined;
+  w.memory.albumsToken = undefined;
+  await ok(w);
+  expect(albumRow(w, album.id).properties["thumbnail"]).toBe(made);
+  expect(w.bridge.artworkReads).toBe(1);
+});
+
+it("tries artwork the bridge can't load now again later, or at once when it changes", async () => {
   const album = w.bridge.album("Missing", { artwork: png(scene(16, 16)) });
   w.bridge.missingArtwork.add(album.id);
   await ok(w);
@@ -53,7 +65,7 @@ it("tries no artwork the bridge doesn't have again until it changes", async () =
   expect(w.bridge.artworkMisses).toBe(1);
   expect(albumRow(w, album.id).properties["thumbnail"]).toBeUndefined();
   w.bridge.missingArtwork.clear();
-  album.artworkSong = "00000000000000BB";
+  album.artwork = png(scene(20, 20));
   await ok(w);
   expect(albumRow(w, album.id).properties["thumbnail"]).toMatch(
     /^data:image\//,
