@@ -51,6 +51,7 @@ class Session {
   uncounted = false;
   private books: Promise<Book[]> | undefined;
   private listed: Promise<List[]> | undefined;
+  private readonly connected = new Map<string, Promise<Item[]>>();
 
   constructor({ env, signal, state }: OutboundContext) {
     const config = parseConfig(env);
@@ -67,6 +68,20 @@ class Session {
     (this.books ??= this.client.library().then(({ found }) => found));
 
   readonly lists = (): Promise<List[]> => (this.listed ??= this.client.lists());
+
+  /** The book rows connected to a list in Marfa. */
+  members(list: string, { linked }: OutboundContext): Promise<Item[]> {
+    const members =
+      this.connected.get(list) ??
+      linked(
+        bookType.id,
+        "in-collection",
+        { type: listType.id, id: listLink(this.account, list) },
+        { rows: "all" },
+      );
+    this.connected.set(list, members);
+    return members;
+  }
 }
 
 // The kit hands every callback of a run one context.
@@ -256,18 +271,17 @@ async function createBook(
     throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
   const { account } = session;
   const source_id = identity(account, "book", id);
-  return settle(change, context, {
-    source_id,
-    // The kit writes nothing of a remake's answer to the row, so that says what the row still holds.
-    properties: remake
-      ? { ...row }
-      : {
-          ...held(item, own, wanted.fields),
-          canonical_key: source_id,
-          readwise_id: String(id),
-          account,
-        },
-  });
+  // The kit writes nothing of a remake's answer to the row, so that says what the row still holds.
+  const { notes: _, ...properties } = remake
+    ? row
+    : {
+        ...held(item, own, wanted.fields),
+        canonical_key: source_id,
+        readwise_id: String(id),
+        account,
+      };
+  // Books was never sent the note, and one said to be there would be cleared by the next read.
+  return settle(change, context, { source_id, properties });
 }
 
 async function updateBook(
@@ -283,6 +297,7 @@ async function updateBook(
   if (kind === "restored" && !wanted.refused.has("shelf"))
     wanted.fields.status ??= shelfBack(item.properties);
   await sendFields(id, wanted, changed, session.client);
+  if (kind === "restored") await rejoin(item, id, context, session);
   await sendMemberships(change, id, wanted.refused, session);
   if (wanted.refused.size > 0)
     throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
@@ -427,7 +442,7 @@ async function removeList(
   for (const list of made) await client.removeList(list.id);
 }
 
-/** Puts back on a list made again the books that are still connected to it. */
+/** Puts back on a list made again the books still connected to it. One on the deleted shelf joins no list, and goes back with its own restore. */
 async function refill(
   item: Item,
   id: string,
@@ -435,37 +450,42 @@ async function refill(
   session: Session,
 ): Promise<void> {
   const { account, client } = session;
-  const members = await context.linked(
-    bookType.id,
-    "in-collection",
-    { type: listType.id, id: listLink(account, id) },
-    { rows: "all" },
+  const members = new Set(
+    (await session.members(id, context)).map((row) => bookId(row, account)),
   );
-  if (members.length === 0) return;
-  const rows = new Map(members.map((row) => [bookId(row, account), row]));
-  const books: number[] = [];
-  for (const {
-    id: book,
-    status,
-    status_changed_at: at,
-  } of await session.library()) {
-    const row = rows.get(book);
-    if (row === undefined) continue;
-    // A book on the deleted shelf joins no list, and one restored with its list waits for its own change.
-    const restored =
-      Date.parse(row.restored_at ?? "") > Date.parse(at ?? "1970-01-01");
-    if (status === deletedShelf) {
-      if (!restored) continue;
-      await client.update(book, { status: shelfBack(row.properties) });
-    }
-    books.push(book);
-  }
-  const left = rows.size - books.length + (await client.join(id, books));
+  if (members.size === 0) return;
+  const there = (await session.library()).filter((book) =>
+    members.has(book.id),
+  );
+  const shelved = there.filter(({ status }) => status !== deletedShelf);
+  const left =
+    members.size -
+    there.length +
+    (await client.join(
+      id,
+      shelved.map((book) => book.id),
+    ));
   if (left > 0)
     context.log.condition(
       `readwise:books-members:${item.id}`,
-      `"${text(item, "title")}" was made again in Readwise Books without ${String(left)} of its books, which Readwise does not have on a shelf`,
+      `"${text(item, "title")}" was made again in Readwise Books without ${String(left)} of its books, which Readwise does not have`,
     );
+}
+
+/** Puts a restored book back on the lists that were made again without it. */
+async function rejoin(
+  item: Item,
+  id: number,
+  context: OutboundContext,
+  session: Session,
+): Promise<void> {
+  const on = (await session.library()).find((book) => book.id === id)?.list_ids;
+  for (const list of await session.lists()) {
+    if (on?.includes(list.id) === true) continue;
+    const members = await session.members(list.id, context);
+    if (members.some((row) => row.id === item.id))
+      await session.client.join(list.id, [id]);
+  }
 }
 
 const isGone = ({ kind }: Change) => kind === "trashed" || kind === "purged";

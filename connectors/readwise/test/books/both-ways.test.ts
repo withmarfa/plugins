@@ -1,0 +1,227 @@
+import { describe, expect, it } from "vitest";
+import { shelves } from "./shelves.js";
+
+const inCollection = "in-collection";
+
+describe("a book both ways", () => {
+  it("brings the book, its list and its sessions, and then has nothing left to say", async () => {
+    const run = await shelves();
+    const list = run.books.list("For the train", "Short ones");
+    const { id } = run.books.book({
+      title: "The Paper Lighthouse",
+      author: "Ines Varga",
+      status: "paused",
+      rating: 4.5,
+      review: "Kept me up.",
+      note: "Lent to Sam",
+      progress: 0.4,
+      list_ids: [list.id],
+    });
+    const session = run.books.session({ book_id: id });
+    await run.once();
+    expect(run.row(id)).toMatchObject({
+      state: "active",
+      properties: {
+        title: "The Paper Lighthouse",
+        shelf: "paused",
+        progress: "started",
+        readwise_rating: 4.5,
+        rating: 5,
+        review: "Kept me up.",
+        notes: "Lent to Sam",
+        reading_progress: 0.4,
+      },
+    });
+    expect(run.listRow(list.id).properties).toMatchObject({
+      title: "For the train",
+      description: "Short ones",
+    });
+    expect(run.joined(run.row(id).id, inCollection)).toEqual([
+      run.listRow(list.id).id,
+    ]);
+    expect(run.sessions(id)).toMatchObject([
+      { started_at: session["started_at"], device: "Maker Reader One" },
+    ]);
+    const { version } = run.row(id);
+    await run.once();
+    expect(run.row(id).version).toBe(version);
+    expect(run.sent()).toEqual([]);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("sends each edit once, and brings back what Books changes", async () => {
+    const run = await shelves();
+    const { id } = run.books.book({ status: "currently_reading" });
+    await run.once();
+    run.edit(id, {
+      shelf: "finished",
+      readwise_rating: 3.75,
+      review: "Better the second time.",
+      finished_reading_at: "2026-12-01",
+      manual_total_pages: 212,
+    });
+    await run.once();
+    expect(run.sent()).toEqual([
+      [
+        "PATCH books",
+        {
+          items: [
+            {
+              id,
+              status: "finished",
+              finished_reading_at: "2026-12-01T12:00:00Z",
+              rating: 3.75,
+              review: "Better the second time.",
+              manual_total_pages: 212,
+            },
+          ],
+        },
+      ],
+    ]);
+    expect(run.row(id).properties).toMatchObject({
+      progress: "finished",
+      rating: 4,
+      finished_reading_at: "2026-12-01",
+    });
+    const book = run.books.books.find((one) => one.id === id);
+    if (book) Object.assign(book, { rating: 2, review: null });
+    await run.once();
+    await run.once();
+    expect(run.row(id).properties).toMatchObject({
+      readwise_rating: 2,
+      rating: 2,
+    });
+    expect(run.row(id).properties["review"] ?? null).toBeNull();
+    expect(run.sent()).toEqual([]);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("keeps a paused book paused, and a rating of 4.5 exact, when the plainer word changes nothing", async () => {
+    const run = await shelves();
+    run.books.turnedOn.add("paused");
+    const { id } = run.books.book({ status: "paused", rating: 4.5 });
+    await run.once();
+    run.edit(id, { progress: null, rating: null });
+    run.edit(id, { progress: "started", rating: 5, review: "So far so good." });
+    await run.once();
+    expect(run.sent()).toEqual([
+      ["PATCH books", { items: [{ id, review: "So far so good." }] }],
+    ]);
+    run.edit(id, { progress: "abandoned", rating: 3 });
+    await run.once();
+    expect(run.books.books.at(-1)).toMatchObject({
+      status: "did_not_finish",
+      rating: 3,
+    });
+    expect(run.row(id).properties).toMatchObject({
+      shelf: "did_not_finish",
+      readwise_rating: 3,
+    });
+    // Both of a pair at once: the exact one is sent, and the other follows it.
+    run.edit(id, { shelf: "finished", progress: "planned" });
+    await run.once();
+    await run.once();
+    expect(run.books.books.at(-1)?.status).toBe("finished");
+    expect(run.row(id).properties).toMatchObject({
+      shelf: "finished",
+      progress: "finished",
+    });
+    expect(run.problems()).toEqual({});
+  });
+
+  it("keeps a person's note, review and rating where Books has not changed, and a later note of Books beside theirs", async () => {
+    const run = await shelves();
+    const { id } = run.books.book({ note: "From the app" });
+    await run.once();
+    run.edit(id, { notes: "Mine" });
+    await run.once();
+    run.edit(id, { notes: "Mine, again", review: "Good." });
+    await run.once();
+    const book = run.books.books.find((one) => one.id === id);
+    if (book) book.note = "From the app, later";
+    await run.once();
+    expect(run.row(id).properties).toMatchObject({
+      notes: "Mine, again",
+      readwise_note: "From the app, later",
+      review: "Good.",
+    });
+    expect(run.sent()).toEqual([
+      ["PATCH books", { items: [{ id, review: "Good." }] }],
+    ]);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("sends what Books takes, and says which field it refused and why", async () => {
+    const run = await shelves();
+    const { id } = run.books.book();
+    await run.once();
+    run.edit(id, { shelf: "paused", review: "Half of it." });
+    await run.once();
+    expect(run.books.books.at(-1)).toMatchObject({
+      status: "want_to_read",
+      review: "Half of it.",
+    });
+    expect(Object.values(run.problems()).join()).toContain(
+      "shelf (Turn on the paused shelf in the app's Settings first.)",
+    );
+    expect(run.row(id).properties["shelf"]).toBe("paused");
+    await run.once();
+    expect(run.row(id).properties["shelf"]).toBe("paused");
+    run.edit(id, { shelf: "finished" });
+    await run.once();
+    expect(run.books.books.at(-1)?.status).toBe("finished");
+    expect(run.problems()).toEqual({});
+  });
+
+  it("moves a binned book to the deleted shelf, back when it is restored, and never again once purged", async () => {
+    const run = await shelves();
+    const { id } = run.books.book({ status: "finished" });
+    await run.once();
+    const { id: row } = run.row(id);
+    run.marfa.trash(row);
+    await run.once();
+    expect(run.books.books.at(-1)?.status).toBe("deleted");
+    await run.once();
+    expect(run.row(id).state).toBe("trashed");
+    run.marfa.restore(row);
+    await run.once();
+    expect(run.books.books.at(-1)?.status).toBe("finished");
+    expect(run.row(id)).toMatchObject({
+      state: "active",
+      properties: { shelf: "finished" },
+    });
+    run.marfa.trash(row);
+    run.marfa.purgeById(row);
+    await run.once();
+    await run.once();
+    expect(run.books.books.at(-1)?.status).toBe("deleted");
+    expect(run.rows("readwise.book")).toEqual([]);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("archives a book deleted in Books with its last shelf, and brings back a binned one put on a shelf there", async () => {
+    const run = await shelves();
+    run.books.book();
+    const deleted = run.books.book({ status: "paused" });
+    const binned = run.books.book({ status: "paused" });
+    await run.once();
+    run.books.shelve(deleted, "deleted");
+    run.marfa.trash(run.row(binned.id).id);
+    await run.once();
+    expect(run.row(deleted.id)).toMatchObject({
+      state: "archived",
+      properties: { shelf: "paused" },
+    });
+    run.books.shelve(deleted, "finished");
+    run.books.shelve(binned, "finished");
+    await run.once();
+    for (const { id } of [deleted, binned])
+      expect(run.row(id)).toMatchObject({
+        state: "active",
+        properties: { shelf: "finished" },
+      });
+    expect(Object.keys(run.problems())).toEqual([
+      `revived:${run.row(binned.id).id}`,
+    ]);
+  });
+});
