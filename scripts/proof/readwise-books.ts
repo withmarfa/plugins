@@ -197,8 +197,8 @@ export async function proveReadwiseBooks(
         if (code === 0) return runs;
         assert.match(output, /rate_limited/);
         assert.ok(runs < 10, output);
-        // Marfa counts part of the window before too.
-        await setTimeout(2 * windowSeconds * 1000);
+        while ((await own.GET("/connectors")).response.status === 429)
+          await setTimeout(windowSeconds * 1000);
         await release();
       }
     };
