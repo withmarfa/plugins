@@ -484,6 +484,29 @@ describe("the generated plugin folder of each connector", () => {
       long: ["long", { extra: `description: "${"a".repeat(301)}"` }],
     });
     await expect(plan(long)).rejects.toThrow(/a description of 1 to 300/);
+    const wordy = (description: string) =>
+      `types: [{ name: "item", direction: "in", type: { id: "wordy.item", label: "Item", description: "${description}" } }]`;
+    const typed = await repository({
+      wordy: ["wordy", { extra: wordy("😀".repeat(201)) }],
+    });
+    await expect(plan(typed)).rejects.toThrow(
+      /a description of at most 200 characters on wordy\.item/,
+    );
+    const edged = await repository({
+      wordy: [
+        "wordy",
+        {
+          extra: `connections: [{ id: "wordy.in-box", cardinality: "many-to-one", from_type_constraints: ["wordy.item"], to_type_constraints: ["wordy.item"], description: "${"a".repeat(201)}" }]`,
+        },
+      ],
+    });
+    await expect(plan(edged)).rejects.toThrow(
+      /a description of at most 200 characters on wordy\.in-box/,
+    );
+    const exact = await repository({
+      wordy: ["wordy", { extra: wordy("😀".repeat(200)) }],
+    });
+    await expect(plan(exact)).resolves.toBeDefined();
     const unnamed = await repository({
       unnamed: [
         "unnamed",
