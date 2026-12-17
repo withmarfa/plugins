@@ -260,6 +260,53 @@ describe("a list in the bin", () => {
     },
   );
 
+  test.each([
+    ["lost", "made again"],
+    ["down", "still there"],
+  ] as const)(
+    "restored after Google was %s for its delete, is %s, once",
+    async (kind) => {
+      const row = w.row(work);
+      bin();
+      await w.once();
+      w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind });
+      await w.once(settings());
+      expect(there()).toBe(kind === "down");
+      w.marfa.restore(row.id);
+      await w.settled();
+      const left = [...w.tasks.lists.values()].filter(
+        (one) => one.title === "Work",
+      );
+      expect(left).toHaveLength(1);
+      expect(there()).toBe(kind === "down");
+      expect(w.row(left[0])).toMatchObject({ id: row.id, state: "active" });
+      expect(held.map(state)).toEqual(
+        held.map(() => (kind === "down" ? "active" : "archived")),
+      );
+    },
+  );
+
+  test("restored while one listing leaves it out, is not made twice", async () => {
+    bin();
+    await w.once();
+    w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind: "down" });
+    await w.once(settings());
+    w.marfa.restore(w.row(work).id);
+    let asked = 0;
+    w.tasks.onCall = (call) => {
+      asked += 1;
+      if (call.startsWith("GET /tasks/v1/users/@me/lists?") && asked === 1)
+        w.tasks.lists.delete(work.id);
+      else w.tasks.lists.set(work.id, work);
+    };
+    await w.settled();
+    w.tasks.onCall = undefined;
+    expect(w.tasks.lists.size).toBe(2);
+    expect(there()).toBe(true);
+    expect(state(work)).toBe("active");
+    expect(held.map(state)).toEqual(["active", "active"]);
+  });
+
   test("already deleted in Google, goes without a question, once Google says so", async () => {
     bin();
     w.tasks.dropList(work);

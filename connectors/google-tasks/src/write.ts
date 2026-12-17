@@ -25,6 +25,7 @@ import {
 } from "./session.js";
 import {
   bodyFor,
+  dateFields,
   listEntry,
   longestTitle,
   taskEntry,
@@ -119,8 +120,6 @@ async function renameList(
   return listEntry(session.account, list, await session.defaultList());
 }
 
-const dateFields = ["due_at", "precision", "timezone"] as const;
-
 async function changeTask(
   change: Change,
   link: string,
@@ -153,26 +152,13 @@ async function changeTask(
   }
   if (change.connections !== undefined)
     held = await place(change, held, context, session);
-  const dated = dateFields.some((field) => changed.has(field));
-  if (dated) {
+  if (dateFields.some((field) => changed.has(field))) {
     session.seen.times.agreed(link, held.task.due, item.properties);
     session.saveTimes();
   }
   if (refusal !== undefined) throw refusal;
-  const { properties, ...entry } = taskEntry(
-    session.account,
-    held.task,
-    held.list,
-  );
   return {
-    ...entry,
-    properties: dated
-      ? properties
-      : Object.fromEntries(
-          Object.entries(properties).filter(
-            ([field]) => !dateFields.some((one) => one === field),
-          ),
-        ),
+    ...taskEntry(session.account, held.task, held.list),
     ...(change.connections !== undefined && {
       connections: placeOf(held, session),
     }),
@@ -197,7 +183,7 @@ export function remake(
     const link = linkOf(item);
     if (link === undefined) return false;
     if (item.type === listType) {
-      if ((await session.lists()).has(link)) return false;
+      if ((await session.api.list(link)) !== undefined) return false;
       const { live } = await create(change, context, session);
       context.log.condition(
         `google-tasks-remade:${item.id}`,

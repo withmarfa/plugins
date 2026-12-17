@@ -44,6 +44,11 @@ describe.each([
     expect(dated(task)).toEqual(set);
     w.tasks.edit(task, { notes: "Edited" });
     await w.settled();
+    w.marfa.edit(w.row(task).id, { title: "Renamed" });
+    await w.once();
+    expect(task.title).toBe("Renamed");
+    expect(dated(task)).toEqual(set);
+    await w.settled();
     w.marfa.states.clear();
     w.marfa.agreements.clear();
     await w.settled();

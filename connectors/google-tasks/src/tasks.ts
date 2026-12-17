@@ -12,14 +12,14 @@ import {
 
 type Properties = Readonly<Record<string, unknown>>;
 
-export const untitledTask = "Untitled task";
+const untitledTask = "Untitled task";
 export const untitledList = "Untitled list";
 
 // Counted in UTF-16 units, as a string's `length` counts (Tasks API, live check 2026-12-17).
 export const longestTitle = 1_024;
-export const longestNotes = 8_192;
+const longestNotes = 8_192;
 
-export function taskSourceId(account: string, id: string): string {
+function taskSourceId(account: string, id: string): string {
   return `${account}:task:${id}`;
 }
 
@@ -75,7 +75,7 @@ export function connectionsOf(
   };
 }
 
-const dateFields = ["due_at", "precision", "timezone"] as const;
+export const dateFields = ["due_at", "precision", "timezone"] as const;
 
 /** Where Marfa holds more than Google can: a time, `in_progress` or `canceled`. */
 export function finerFields(row: Properties, entry: Properties): string[] {
@@ -111,7 +111,7 @@ function deadlineFor(date: string): Json | null {
   return { date: { year, month, day } };
 }
 
-export function isDone(row: Properties): boolean {
+function isDone(row: Properties): boolean {
   return row["status"] === "completed" || row["status"] === "canceled";
 }
 
