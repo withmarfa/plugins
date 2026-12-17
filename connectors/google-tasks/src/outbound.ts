@@ -19,13 +19,7 @@ import {
   placeOf,
 } from "./place.js";
 import { named, textOf, type Session, type WriteContext } from "./session.js";
-import {
-  bodyFor,
-  listEntry,
-  taskEntry,
-  untitledList,
-  withoutFiner,
-} from "./tasks.js";
+import { bodyFor, listEntry, taskEntry, untitledList } from "./tasks.js";
 
 type Body = Readonly<Record<string, JsonValue>>;
 
@@ -219,7 +213,7 @@ function createdEntry(
   session.seen.times.agreed(task.id, task.due, item.properties);
   session.saveTimes();
   return {
-    ...withoutFiner(item.properties, taskEntry(session.account, task, list)),
+    ...taskEntry(session.account, task, list),
     connections: placeOf({ task, list }, session),
   };
 }

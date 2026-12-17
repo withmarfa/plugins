@@ -89,17 +89,6 @@ export function finerFields(row: Properties, entry: Properties): string[] {
   ];
 }
 
-/** An answer leaves out what the row says in more detail, so it stays. */
-export function withoutFiner(row: Properties, entry: Entry): Entry {
-  const finer = new Set(finerFields(row, entry.properties));
-  return {
-    ...entry,
-    properties: Object.fromEntries(
-      Object.entries(entry.properties).filter(([field]) => !finer.has(field)),
-    ),
-  };
-}
-
 export class TooLong extends Error {
   override name = "TooLong";
 }

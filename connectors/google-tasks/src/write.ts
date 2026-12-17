@@ -28,7 +28,6 @@ import {
   longestTitle,
   taskEntry,
   TooLong,
-  withoutFiner,
 } from "./tasks.js";
 
 function answerFor(error: unknown, item: Item): unknown {
@@ -159,9 +158,10 @@ async function changeTask(
     session.saveTimes();
   }
   if (refusal !== undefined) throw refusal;
-  const { properties, ...entry } = withoutFiner(
-    item.properties,
-    taskEntry(session.account, held.task, held.list),
+  const { properties, ...entry } = taskEntry(
+    session.account,
+    held.task,
+    held.list,
   );
   return {
     ...entry,
