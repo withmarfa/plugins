@@ -156,11 +156,21 @@ function read<T>(body: unknown, as: (from: Json) => T | undefined): T {
   return found;
 }
 
-export function listsOf(body: unknown): TaskList[] {
-  return read(body, (from) =>
-    items(from, "items").flatMap((one) => listOf(one) ?? []),
-  );
+interface Page<T> {
+  readonly all: readonly T[];
+  readonly next: string | undefined;
 }
+
+function pageOf<T>(body: unknown, as: (from: Json) => T | undefined): Page<T> {
+  return read(body, (from) => ({
+    all: items(from, "items").flatMap((one) => as(one) ?? []),
+    next: text(from, "nextPageToken"),
+  }));
+}
+
+export const listsPage = (body: unknown): Page<TaskList> =>
+  pageOf(body, listOf);
+export const tasksPage = (body: unknown): Page<Task> => pageOf(body, taskOf);
 
 export function isGone(error: unknown): boolean {
   return error instanceof GoogleError && error.status === 404;
@@ -186,6 +196,17 @@ function taskPath(list: string, task?: string): string {
 
 export const listsPath = "/users/@me/lists?maxResults=1000";
 
+export function tasksPath(list: string, wanted: Wanted): string {
+  const query = new URLSearchParams({
+    maxResults: "100",
+    showAssigned: "true",
+    showCompleted: "true",
+    ...(wanted !== "visible" && { showHidden: "true", showDeleted: "true" }),
+    ...(typeof wanted === "object" && { updatedMin: wanted.since }),
+  });
+  return `${taskPath(list)}?${query.toString()}`;
+}
+
 export class TasksApi {
   constructor(
     private readonly google: Google,
@@ -208,19 +229,22 @@ export class TasksApi {
     });
   }
 
-  private async pages(path: string): Promise<Json[]> {
-    const all: Json[] = [];
+  private async pages<T>(
+    path: string,
+    pageIn: (body: unknown) => Page<T>,
+  ): Promise<T[]> {
+    const all: T[] = [];
     let token: string | undefined;
-    for (let page = 0; page < mostPages; page += 1) {
+    for (let asked = 0; asked < mostPages; asked += 1) {
       const body = await this.send(
         "GET",
         token === undefined
           ? path
           : `${path}&pageToken=${encodeURIComponent(token)}`,
       );
-      const from = read(body, (one) => one);
-      all.push(...items(from, "items"));
-      token = text(from, "nextPageToken");
+      const page = pageIn(body);
+      all.push(...page.all);
+      token = page.next;
       if (token === undefined) return all;
     }
     throw new GoogleError("Google kept answering pages", "passing");
@@ -228,9 +252,7 @@ export class TasksApi {
 
   /** Every account has a default list, so none at all is an answer gone wrong. */
   async lists(): Promise<TaskList[]> {
-    const lists = (await this.pages(listsPath)).flatMap(
-      (one) => listOf(one) ?? [],
-    );
+    const lists = await this.pages(listsPath, listsPage);
     if (lists.length === 0)
       throw new GoogleError("Google answered no task lists at all", "passing");
     return lists;
@@ -263,18 +285,7 @@ export class TasksApi {
 
   /** `undefined` where Google no longer has the list. */
   tasks(list: string, wanted: Wanted): Promise<Task[] | undefined> {
-    const query = new URLSearchParams({
-      maxResults: "100",
-      showAssigned: "true",
-      showCompleted: "true",
-      ...(wanted !== "visible" && { showHidden: "true", showDeleted: "true" }),
-      ...(typeof wanted === "object" && { updatedMin: wanted.since }),
-    });
-    return orGone(
-      this.pages(`${taskPath(list)}?${query.toString()}`).then((all) =>
-        all.flatMap((one) => taskOf(one) ?? []),
-      ),
-    );
+    return orGone(this.pages(tasksPath(list, wanted), tasksPage));
   }
 
   /** `undefined` where this list does not have it, which another one may. */

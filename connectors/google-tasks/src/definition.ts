@@ -9,7 +9,6 @@ import {
   toChangeError,
   type GoogleOptions,
 } from "@withmarfa/google";
-import { listsOf, listsPath } from "./api.js";
 import {
   childOf,
   inCollection,
@@ -26,18 +25,11 @@ import {
 } from "./config.js";
 import listDefinition from "./google.tasks.list.json" with { type: "json" };
 import taskDefinition from "./google.tasks.task.json" with { type: "json" };
-import {
-  newMemory,
-  readTasks,
-  sameUpdates,
-  updatesOf,
-  type Memory,
-} from "./read.js";
+import { Memory } from "./memory.js";
+import { readTasks } from "./read.js";
 import { named, sessionFor, type Writing } from "./session.js";
 import { finerFields } from "./tasks.js";
 import { carry, preflight, remake } from "./write.js";
-
-const lookMs = 60_000;
 
 function copyCondition(copy: Item): string {
   return `${named(copy)} holds a change to a task that Google Tasks did not take. Copy what you need into the task, then put the copy in the bin.`;
@@ -45,10 +37,10 @@ function copyCondition(copy: Item): string {
 
 export function connectorWith(
   options?: GoogleOptions,
-  memory: Memory = newMemory(),
+  memory = new Memory(),
 ): Connector<Settings> {
   const base = `${options?.endpoints?.api ?? "https://tasks.googleapis.com"}/tasks/v1`;
-  const writing: Writing = { base, options };
+  const writing: Writing = { base, options, memory };
   const now = options?.now ?? Date.now;
   return defineConnector({
     name,
@@ -106,25 +98,15 @@ export function connectorWith(
     carries: (env) => (env.google_tasks_read_only ? [] : [taskType, listType]),
     async run(context) {
       try {
-        await readTasks(
-          context,
-          await sessionFor(context, writing),
-          now,
-          memory,
-        );
+        await readTasks(context, await sessionFor(context, writing), now);
       } catch (error) {
         throw toChangeError(error) ?? error;
       }
     },
-    async changed(look) {
-      if (memory.lists === undefined || now() - memory.askedAt < lookMs)
-        return false;
-      memory.askedAt = now();
-      const lists = listsOf(
-        await readForChanged(look, name, `${base}${listsPath}`, options),
-      );
-      return !sameUpdates(updatesOf(lists), memory.lists);
-    },
+    changed: (look) =>
+      memory.changed(now(), (path) =>
+        readForChanged(look, name, `${base}${path}`, options),
+      ),
     onChange: (change, context) => carry(change, context, writing),
     remake: (change, context) => remake(change, context, writing),
     async preflight({ purges, trashes }, context) {

@@ -1,4 +1,5 @@
 import {
+  Declined,
   Unreachable,
   type Connector,
   type Item,
@@ -12,10 +13,12 @@ import {
 import { TasksApi, type Task, type TaskList, type Wanted } from "./api.js";
 import { name, needs, tasksScope, type Settings } from "./config.js";
 import { Times } from "./dates.js";
+import type { Memory, Progress } from "./memory.js";
 
 export interface Writing {
   readonly base: string;
   readonly options: GoogleOptions | undefined;
+  readonly memory: Memory;
 }
 
 export interface Held {
@@ -23,8 +26,33 @@ export interface Held {
   readonly list: string;
   /** Moved or completed with the task above it, so asked for again before use. */
   readonly stale?: true;
-  /** Asked for by itself, after the run had read what changed. */
-  readonly alone?: true;
+}
+
+/** How far each list was read, and as which fields. */
+export interface Kept {
+  readonly shape: unknown;
+  readonly read: Map<string, Progress>;
+}
+
+export function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null
+    ? { ...(value as Record<string, unknown>) }
+    : {};
+}
+
+function keptOf(value: unknown): Kept {
+  const { shape, read } = record(value);
+  return {
+    shape,
+    read: new Map(
+      Object.entries(record(read)).flatMap(([id, one]) => {
+        const [updated, cursor] = Array.isArray(one) ? (one as unknown[]) : [];
+        return typeof updated === "number" && typeof cursor === "number"
+          ? [[id, { updated, cursor }] as const]
+          : [];
+      }),
+    ),
+  };
 }
 
 // What one run knows of Google, shared by its reader and its writes.
@@ -33,16 +61,24 @@ class Seen {
   defaultList: string | undefined;
   readonly tasks = new Map<string, Held>();
   readonly whole = new Set<string>();
-  /** The tasks this run's trashes and purges name, and those that go with them. */
+  /** The `updated` of each task this run handed to the kit. */
+  readonly handed = new Map<string, string>();
+  /** The lists and tasks this run's trashes and purges name, and those that go with them. */
   readonly deleting = new Set<string>();
   /** For each list the owner is asked about, the tasks named to them. */
   readonly asked = new Map<string, ReadonlySet<string>>();
   /** On their way back from the bin, not yet known to be in their place. */
   readonly returning = new Set<string>();
   /** Moved to another list without the parent it was under. */
-  readonly left = new Map<string, { parent: string; list: string }>();
+  readonly left = new Map<
+    string,
+    { parent: string; list: string; item: Item }
+  >();
 
-  constructor(readonly times: Times) {}
+  constructor(
+    readonly times: Times,
+    readonly kept: Kept,
+  ) {}
 }
 
 const runs = new WeakMap<State, Seen>();
@@ -64,7 +100,10 @@ export async function sessionFor(
     );
   let seen = runs.get(context.state);
   if (seen === undefined) {
-    seen = new Seen(new Times(context.state.get("times")));
+    seen = new Seen(
+      new Times(context.state.get("times")),
+      keptOf(context.state.get("lists")),
+    );
     runs.set(context.state, seen);
   }
   return new Session(
@@ -72,6 +111,7 @@ export async function sessionFor(
     access.account,
     context.state,
     seen,
+    writing.memory,
   );
 }
 
@@ -95,6 +135,7 @@ export class Session {
     readonly account: string,
     private readonly state: State,
     readonly seen: Seen,
+    readonly memory: Memory,
   ) {}
 
   async relist(): Promise<Map<string, TaskList>> {
@@ -157,7 +198,15 @@ export class Session {
     const { tasks, whole } = this.seen;
     const held = tasks.get(id);
     if (held !== undefined && held.stale === undefined) return held;
-    const lists = [...(await this.lists()).keys()];
+    const listed = await this.lists();
+    // Its list is gone, so any other may hold it: one read of each answers for
+    // every such task.
+    if (held === undefined && hint !== undefined && !listed.has(hint)) {
+      await this.everything();
+      const found = tasks.get(id);
+      if (found !== undefined) return found;
+    }
+    const lists = [...listed.keys()];
     const first = held?.list ?? hint;
     for (const list of [
       ...lists.filter((one) => one === first),
@@ -167,11 +216,8 @@ export class Session {
       if (held === undefined && whole.has(list)) continue;
       const task = await this.api.task(list, id);
       if (task === undefined) continue;
-      const found: Held = {
-        task,
-        list,
-        ...(held === undefined && { alone: true }),
-      };
+      const found: Held = { task, list };
+      if (held !== undefined) this.seen.handed.set(id, task.updated);
       tasks.set(id, found);
       return found;
     }
@@ -179,30 +225,40 @@ export class Session {
     return undefined;
   }
 
+  /** Whether someone changed the task since its list was last read. */
+  isNews(task: Task, list: string): boolean {
+    const cursor = this.seen.kept.read.get(list)?.cursor ?? 0;
+    return Date.parse(task.updated) > cursor && !this.memory.isOwn(task);
+  }
+
   /**
-   * The live task to change. One whose list this run did not read can have
-   * changed in Google since the run listed the lists, which the next run reads
-   * first, so a change on both sides is settled by the kit and not written over.
+   * The live task to change. One changed in Google since the kit was handed it
+   * waits for the next run to read it, so a change on both sides is settled by
+   * the kit and not written over.
    */
   async toChange(item: Item, id: string): Promise<Held> {
     const found = await this.find(id, textOf(item, "list_id"));
-    if (found === undefined || found.task.deleted)
-      throw new Unreachable(
-        `Google Tasks no longer holds ${named(item)}, so the next read archives it`,
-      );
-    const listed = this.seen.lists?.get(found.list);
-    if (
-      found.alone === true &&
-      listed !== undefined &&
-      Date.parse(found.task.updated) > Date.parse(listed.updated) &&
-      (await this.api.list(found.list))?.updated !== listed.updated
-    )
+    if (found === undefined || found.task.deleted) throw noLongerHeld(item);
+    const { task, list } = found;
+    if (this.seen.handed.get(id) !== task.updated && this.isNews(task, list))
       throw changedSince(item);
     return found;
   }
 
+  /** What Google answered to a write. */
   took(task: Task, list: string): Held {
+    const before = this.seen.tasks.get(task.id);
     const held: Held = { task, list };
+    this.memory.wrote(task);
+    if (
+      before?.list !== list ||
+      before.task.done !== task.done ||
+      before.task.deleted !== task.deleted
+    ) {
+      this.memory.wroteList(list, task.updated);
+      if (before !== undefined)
+        this.memory.wroteList(before.list, task.updated);
+    }
     this.seen.tasks.set(task.id, held);
     return held;
   }
@@ -237,6 +293,18 @@ export class Session {
   saveTimes(): void {
     this.state.setFromRead("times", this.seen.times.value());
   }
+}
+
+/** An edit to a row a read archived waits, raising nothing, for its restore. */
+export function noLongerHeld(item: Item): Declined | Unreachable {
+  return item.state === "archived"
+    ? new Declined(
+        `Google Tasks no longer holds ${named(item)}, so what changed stays in Marfa`,
+        { leave: true },
+      )
+    : new Unreachable(
+        `Google Tasks no longer holds ${named(item)}, so the next read archives it`,
+      );
 }
 
 export function changedSince(item: Item): Unreachable {

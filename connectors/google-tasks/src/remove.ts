@@ -11,7 +11,9 @@ import {
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import {
+  changedSince,
   named,
+  record,
   textOf,
   type Held,
   type Session,
@@ -67,6 +69,16 @@ export async function deleteTask(
     }
   }
   for (const { list, task } of apart) await api.deleteTask(list, task);
+  // Read again, since a subtask added since leaves the parent's etag as it was
+  // and would be deleted with it.
+  const now = (await api.tasks(found.list, "visible")) ?? [];
+  if (
+    now.some(
+      ({ id, parent }) =>
+        parent !== undefined && going.includes(parent) && !going.includes(id),
+    )
+  )
+    throw changedSince(item);
   await api.deleteTask(found.list, found.task);
   for (const id of going) {
     const gone = seen.tasks.get(id);
@@ -101,9 +113,8 @@ export async function deleteList(
   // Set before it is sent, so a lost answer still tells this delete from one
   // made in Google. It is kept when the run ends, so a process killed before
   // then loses it and a large archive waits for the owner.
-  const deleted = context.state.get("deleted");
   context.state.setFromRead("deleted", {
-    ...(typeof deleted === "object" ? deleted : {}),
+    ...record(context.state.get("deleted")),
     [link]: true,
   });
   await api.deleteList(link);
@@ -142,7 +153,6 @@ export async function holdDeletes(
 ): Promise<void> {
   if (changes.length === 0) return;
   const { seen } = session;
-  await session.everything();
   const lists = await session.lists();
   const listed = (id: string): string => {
     const title = lists.get(id)?.title ?? "";
@@ -161,6 +171,7 @@ export async function holdDeletes(
       if (list === undefined || link === (await session.defaultList()))
         continue;
       lists.set(link, list);
+      seen.deleting.add(link);
       const tasks = live(await session.inList(link));
       if (tasks.some((one) => one.assigned !== undefined)) continue;
       const takes = tasks.map((one) => one.id);
@@ -184,6 +195,8 @@ export async function holdDeletes(
   }
   if (asking.length > 0)
     context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
+  if (trashed.size === 0) return;
+  await session.everything();
   const byList = new Map<string, Deleting[]>();
   for (const [link, inBin] of [...trashed])
     for (const id of await takenWith([link], context, session))

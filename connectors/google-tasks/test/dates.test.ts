@@ -106,6 +106,67 @@ describe.each([
   });
 });
 
+describe("a time set in Marfa for the first time", () => {
+  const set = {
+    due_at: "2026-12-23T20:30:00.000Z",
+    precision: "time",
+    timezone: "Pacific/Auckland",
+  };
+  let task: StubTask;
+  beforeEach(async () => {
+    task = w.tasks.add("Task", { due: google("2026-12-20") });
+    await w.once();
+  });
+
+  test.each<[string, Partial<StubTask>, object]>([
+    ["nothing since", {}, set],
+    [
+      "then another day set in Google",
+      { due: google("2026-12-27") },
+      { ...set, due_at: "2026-12-26T20:30:00.000Z" },
+    ],
+    [
+      "then the date cleared in Google",
+      { due: undefined },
+      { due_at: undefined, precision: undefined },
+    ],
+  ])(
+    "stays where Google took its day and the answer was lost, with %s",
+    async (_, since, ends) => {
+      w.marfa.edit(w.row(task).id, set);
+      w.tasks.arm(/^PATCH /, { kind: "lost" });
+      await w.once();
+      expect(task.due).toBe(google("2026-12-24"));
+      w.later();
+      if ("due" in since) w.tasks.edit(task, since);
+      await w.settled();
+      expect(dated(task)).toMatchObject(ends);
+      // Where Google's later change took its place, a copy holds what Marfa had.
+      if (ends !== set) return;
+      expect(w.marfa.rows).toHaveLength(2);
+      expect(w.harness.problems()).toEqual({});
+    },
+  );
+
+  test("moves to a day Google set later", async () => {
+    w.marfa.edit(w.row(task).id, set);
+    w.later();
+    w.tasks.edit(task, { due: google("2026-12-27") });
+    await w.settled();
+    expect(task.due).toBe(google("2026-12-27"));
+    expect(dated(task)).toEqual({ ...set, due_at: "2026-12-26T20:30:00.000Z" });
+  });
+
+  test("replaces a day Google set earlier, whole", async () => {
+    w.tasks.edit(task, { due: google("2026-12-27") });
+    w.later();
+    w.marfa.edit(w.row(task).id, set);
+    await w.settled();
+    expect(task.due).toBe(google("2026-12-24"));
+    expect(dated(task)).toEqual(set);
+  });
+});
+
 test("a date Google can't hold is refused and named", async () => {
   const task = w.tasks.add("Task", { due: google("2026-12-20") });
   await w.once();

@@ -8,6 +8,7 @@ import {
   type Session,
   type WriteContext,
 } from "./session.js";
+import { isGone } from "./api.js";
 import { connectionsOf } from "./tasks.js";
 
 function links(items: readonly Item[] | undefined, key: string): string[] {
@@ -70,10 +71,7 @@ export async function place(
   const added = listsAdded(change, list);
   oneList(item, added, context);
   const cannot = (why: string): void => {
-    context.log.condition(
-      `google-tasks-place:${item.id}`,
-      `${named(item)} stays where it is in Google Tasks: ${why}`,
-    );
+    stays(item, why, context);
   };
 
   let into = added[0];
@@ -93,7 +91,7 @@ export async function place(
     } else if (above?.list !== into && into !== undefined) {
       // Google keeps a task under a parent in its own list only. The parent may
       // be moved there later in the run, and then takes this one again.
-      session.seen.left.set(task.id, { parent, list: into });
+      session.seen.left.set(task.id, { parent, list: into, item });
       parent = undefined;
     }
   }
@@ -105,37 +103,84 @@ export async function place(
   }): Promise<Held> => {
     const moved = await session.api.moveTask(list, task, to);
     session.moveUnder(task.id, to.list);
-    const held = session.took(moved, to.list);
-    await takeBack(held, session);
-    return held;
+    return session.took(moved, to.list);
   };
+  let held: Held;
   try {
-    return await move({ parent, list: into ?? list });
+    held = await move({ parent, list: into ?? list });
   } catch (error) {
-    if (!nesting || !isRefusal(error)) throw error;
-    cannot(
-      `Google doesn't put it under that task, as with a task that repeats or was assigned to you (${error.message}).`,
-    );
+    if (parent === undefined) throw error;
+    const why = await whyNotUnder(error, from, parent, into ?? list, session);
+    if (why === undefined) throw error;
+    cannot(why);
     const alone = added[0];
     if (alone === undefined || !(await session.lists()).has(alone)) return from;
-    return move({ list: alone });
+    held = await move({ list: alone });
   }
+  await takeBack(held, context, session);
+  return held;
+}
+
+export function stays(item: Item, why: string, context: WriteContext): void {
+  context.log.condition(
+    `google-tasks-place:${item.id}`,
+    `${named(item)} stays where it is in Google Tasks: ${why}`,
+  );
+}
+
+/**
+ * Why Google doesn't put the task under that parent, or `undefined` where that
+ * is not what went wrong. A parent it hides is answered as one it doesn't have.
+ */
+export async function whyNotUnder(
+  error: unknown,
+  { task, list }: Held,
+  parent: string,
+  into: string,
+  { api }: Session,
+): Promise<string | undefined> {
+  if (isRefusal(error))
+    return `Google doesn't put it under that task, as with a task that repeats, was assigned to you or was completed in Google's app (${error.message}).`;
+  if (!isGone(error)) return undefined;
+  const now = await api.task(list, task.id);
+  if (now === undefined || now.deleted) return undefined;
+  const above = await api.task(into, parent);
+  return above === undefined || above.deleted
+    ? "Google Tasks no longer has the task it was put under."
+    : "Google takes nothing under a task completed in its own app.";
 }
 
 // Puts under a task that moved the ones that went to the same list before it.
-async function takeBack(moved: Held, session: Session): Promise<void> {
+async function takeBack(
+  moved: Held,
+  context: WriteContext,
+  session: Session,
+): Promise<void> {
   const { left } = session.seen;
   for (const [id, one] of left) {
     if (one.parent !== moved.task.id || one.list !== moved.list) continue;
     left.delete(id);
     const held = await session.find(id, one.list);
     if (held?.list !== moved.list || held.task.deleted) continue;
-    session.took(
-      await session.api.moveTask(held.list, held.task, {
-        parent: moved.task.id,
-      }),
-      held.list,
-    );
+    await nest(one.item, held, moved.task.id, context, session);
+  }
+}
+
+/** Puts a task under one in its own list, or says why Google doesn't. */
+export async function nest(
+  item: Item,
+  held: Held,
+  parent: string,
+  context: WriteContext,
+  session: Session,
+): Promise<void> {
+  const { task, list } = held;
+  try {
+    session.took(await session.api.moveTask(list, task, { parent }), list);
+  } catch (error) {
+    const why = await whyNotUnder(error, held, parent, list, session);
+    if (why === undefined) throw error;
+    stays(item, why, context);
   }
 }
 

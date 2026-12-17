@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import type { TypeDefinition } from "@withmarfa/connector";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
+import { taskFields } from "../src/config.js";
+import taskDefinition from "../src/google.tasks.task.json" with { type: "json" };
 import { World } from "./world.js";
 
 let w: World;
@@ -90,6 +94,87 @@ test("words for a status that Google doesn't have stay in Marfa, with the connec
   expect(words()).toEqual(["completed", "not_started"]);
 });
 
+describe.each([
+  ["in_progress", "completed", "needsAction", "completed"],
+  ["canceled", "needsAction", "completed", "not_started"],
+] as const)("%s set in Marfa, its answer lost", (word, was, is, after) => {
+  let task: StubTask;
+  beforeEach(async () => {
+    task = w.tasks.add("Task", { status: was });
+    await w.once();
+    w.marfa.edit(w.row(task).id, { status: word, completed_at: null });
+    w.tasks.arm(/^PATCH /, { kind: "lost" });
+    await w.once();
+    expect(task.status).toBe(is);
+  });
+  const status = () => w.row(task).properties["status"];
+
+  test("stays", async () => {
+    w.tasks.edit(task, { title: "Edited" });
+    await w.settled();
+    expect(status()).toBe(word);
+    expect(w.row(task).properties["title"]).toBe("Edited");
+    expect(w.marfa.rows).toHaveLength(2);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("gives way to the change a person then makes in Google", async () => {
+    await w.once();
+    w.tasks.edit(task, {
+      status: was,
+      completed: was === "completed" ? task.updated : undefined,
+    });
+    await w.settled();
+    expect(status()).toBe(after);
+    expect(task.status).toBe(was);
+  });
+});
+
+test("an owner's own word for a status stays through a change to something else", async () => {
+  const target = "common.ticket.task";
+  w.marfa.types.set(target, {
+    ...(taskDefinition as TypeDefinition),
+    id: target,
+    link_field: undefined,
+    fields: {
+      ...(taskDefinition as TypeDefinition).fields,
+      status: {
+        type: "status",
+        status_values: [
+          { value: "Open", group: "not_started" },
+          { value: "Doing", group: "in_progress" },
+          { value: "Review", group: "in_progress" },
+          { value: "Done", group: "completed" },
+        ],
+      },
+    },
+  });
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["task"] = {
+    enabled: true,
+    target_type: target,
+    tier: "feed",
+    status_overrides: {},
+    fields: Object.fromEntries(
+      taskFields.map((field) => [field, { from: field }]),
+    ),
+  };
+  const task = w.tasks.add("Task");
+  await w.once();
+  expect(w.row(task)).toMatchObject({
+    type: target,
+    properties: { status: "Open" },
+  });
+  w.marfa.edit(w.row(task).id, { status: "Review" });
+  await w.settled();
+  w.tasks.edit(task, { title: "Edited" });
+  await w.settled();
+  expect(w.row(task).properties).toMatchObject({
+    title: "Edited",
+    status: "Review",
+  });
+});
+
 test("a task moves between lists and under another task, with what is under it", async () => {
   const { tasks } = w;
   const other = tasks.addList("Other");
@@ -176,6 +261,71 @@ test("a place Google refuses is taken back with a condition, and the rest of the
   expect(w.harness.problems()).toEqual({});
 });
 
+test.each([
+  ["put under one ticked in Google's app", "One"],
+  ["ticked in Google's app and put under another", "Two"],
+])(
+  "a task %s is put back, and the rest of its edit lands",
+  async (_, hidden) => {
+    const parent = w.tasks.add("One");
+    const task = w.tasks.add("Two");
+    w.tasks.tick(hidden === "One" ? parent : task);
+    await w.once();
+    w.marfa.edit(w.row(task).id, { title: "Edited" });
+    w.under(w.row(task), w.row(parent));
+    await w.once();
+    expect([task.title, task.parent]).toEqual(["Edited", undefined]);
+    expect(w.placeOf(w.row(task)).parents).toEqual([]);
+    expect(w.problems).toContain("stays where it is in Google Tasks");
+    await w.settled();
+    expect(w.row(task).state).toBe("active");
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
+test("a hidden subtask put in the list its parent moved to goes there by itself", async () => {
+  const other = w.tasks.addList("Other");
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  w.tasks.tick(child);
+  w.tasks.move(parent, { list: other });
+  await w.once();
+  w.apart(w.row(child), w.row(w.tasks.home));
+  w.into(w.row(child), w.row(other));
+  await w.settled();
+  expect([child.list, child.deleted]).toEqual([other.id, false]);
+  expect(w.placeOf(w.row(child)).lists).toEqual(["Other"]);
+});
+
+test.each(["parent", "task"] as const)(
+  "a %s deleted in Google as the task is put under it is archived, and the other one stays",
+  async (which) => {
+    const both = { parent: w.tasks.add("Parent"), task: w.tasks.add("Task") };
+    w.tasks.add("Kept");
+    await w.once();
+    w.under(w.row(both.task), w.row(both.parent));
+    w.tasks.onCall = (call) => {
+      if (!call.includes("/move?")) return;
+      w.tasks.onCall = undefined;
+      if (which === "parent") w.tasks.remove(both.parent);
+      else w.tasks.tasks.delete(both.task.id);
+    };
+    await w.once();
+    expect(w.tasks.onCall).toBeUndefined();
+    expect(w.row(both.task).state).toBe("active");
+    w.later();
+    await w.settled();
+    const left = which === "parent" ? "task" : "parent";
+    expect(w.row(both[which]).state).toBe("archived");
+    expect(w.row(both[left]).state).toBe("active");
+    expect(both[left].deleted).toBe(false);
+    expect(w.placeOf(w.row(both.task)).parents).toEqual(
+      which === "parent" ? [] : ["Parent"],
+    );
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
 test("a deadline on a task that repeats is refused, and the rest of the edit lands", async () => {
   const daily = w.tasks.add("Daily", { repeats: true });
   await w.once();
@@ -219,6 +369,24 @@ test("a task changed in Google after the run read it is read again, not written 
   expect([task.title, task.notes]).toEqual(["Task", "Google"]);
   await w.settled();
   expect([task.title, task.notes]).toEqual(["Marfa", "Google"]);
+});
+
+test("a task edited in Google while the run is on its way to it is not written over", async () => {
+  const task = w.tasks.add("Task");
+  // Read too long ago for the run to read it again by itself.
+  w.later();
+  w.tasks.add("Newer");
+  await w.once();
+  w.marfa.edit(w.row(task).id, { title: "Marfa" });
+  w.tasks.onCall = (call) => {
+    if (call !== `GET /tasks/v1/lists/${task.list}/tasks/${task.id}`) return;
+    w.tasks.onCall = undefined;
+    w.tasks.edit(task, { title: "Google" });
+  };
+  await w.settled();
+  expect(w.tasks.onCall).toBeUndefined();
+  expect(task.title).toBe("Google");
+  expect(w.row(task).properties["title"]).toBe("Google");
 });
 
 test("an edit to a task deleted in Google is not sent, and the task is archived", async () => {

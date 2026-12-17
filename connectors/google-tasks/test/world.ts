@@ -15,7 +15,7 @@ import {
 } from "../../../shared/google/test/stub.js";
 import { listType, taskType, tasksScope } from "../src/config.js";
 import { connectorWith } from "../src/definition.js";
-import { newMemory } from "../src/read.js";
+import { Memory } from "../src/memory.js";
 
 export const account = "sub-1111111111";
 
@@ -88,7 +88,7 @@ export class World {
 
   /** What another process would start with: nothing but what Marfa holds. */
   private fresh() {
-    const memory = newMemory();
+    const memory = new Memory();
     const process = String((this.processes += 1));
     return () =>
       connectorWith(
@@ -115,19 +115,23 @@ export class World {
   /** A process that keeps running, with what `change` does between two runs. */
   async running(
     change: (wake: (ms: number) => Promise<void>) => Promise<void> | void,
+    settings: Record<string, unknown> = {},
   ): Promise<void> {
     this.connector = this.fresh();
     const { clock } = this.harness;
     const exit = start(
       this.connector,
-      this.harness.runtime(
-        ["--every", "1h", "--look-every", "5s"],
-        clientSettings,
-      ),
+      this.harness.runtime(["--every", "1h", "--look-every", "5s"], {
+        ...clientSettings,
+        ...settings,
+      }),
     );
     await clock.sleeping(5_000);
     const runs = this.marfa.runs.length;
-    await change((ms) => clock.wake(ms));
+    await change(async (ms) => {
+      await clock.wake(ms);
+      await clock.sleeping(ms);
+    });
     await vi.waitFor(() => {
       expect(this.marfa.runs.at(runs)?.outcome).toBeDefined();
     }, 10_000);
@@ -180,9 +184,9 @@ export class World {
     ]);
   }
 
-  later(): void {
-    this.marfa.advance(later);
-    this.harness.clock.advance(later);
+  later(ms = later): void {
+    this.marfa.advance(ms);
+    this.harness.clock.advance(ms);
   }
 
   get problems(): string {

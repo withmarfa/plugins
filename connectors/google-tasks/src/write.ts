@@ -1,7 +1,6 @@
 import {
   LinkTaken,
   Refused,
-  Unreachable,
   type Change,
   type Entry,
   type Item,
@@ -11,11 +10,12 @@ import { GoogleError, toChangeError } from "@withmarfa/google";
 import { listType, type Settings } from "./config.js";
 import { UnsendableDate } from "./dates.js";
 import { create, overtaken, settle } from "./outbound.js";
-import { isRefusal, parentAfter, place, placeOf } from "./place.js";
+import { isRefusal, nest, parentAfter, place, placeOf } from "./place.js";
 import { deleteList, deleteTask, holdDeletes } from "./remove.js";
 import {
   changedSince,
   named,
+  noLongerHeld,
   sessionFor,
   textOf,
   type Held,
@@ -38,7 +38,11 @@ function answerFor(error: unknown, item: Item): unknown {
     return new Refused(
       `Google Tasks can't take ${named(item)}: ${error.message}`,
     );
-  if (error instanceof GoogleError && error.status === 412)
+  // A 404 is for what another run finds gone, or finds elsewhere.
+  if (
+    error instanceof GoogleError &&
+    (error.status === 412 || error.status === 404)
+  )
     return changedSince(item);
   return toChangeError(error) ?? error;
 }
@@ -108,14 +112,12 @@ async function renameList(
   // Google ignores `If-Match` on a list (Tasks API, live check 2026-12-17), so
   // it is read again right before.
   const now = await session.api.list(link);
-  if (now === undefined)
-    throw new Unreachable(
-      `Google Tasks no longer holds the list ${named(item)}, so the next read archives it`,
-    );
+  if (now === undefined) throw noLongerHeld(item);
   if (listed !== undefined && listed.title !== now.title)
     throw changedSince(item);
   const list =
     now.title === title ? now : await session.api.renameList(link, title);
+  if (list !== now) session.memory.wroteList(link, list.updated);
   lists.set(link, list);
   return listEntry(session.account, list, await session.defaultList());
 }
@@ -194,7 +196,7 @@ export function remake(
     const found = await session.find(link, textOf(item, "list_id"));
     if (found === undefined)
       return (await create(change, context, session)).live;
-    await bringBack(change, found, session);
+    await bringBack(change, found, context, session);
     return false;
   });
 }
@@ -202,6 +204,7 @@ export function remake(
 async function bringBack(
   change: Change,
   { task, list }: Held,
+  context: WriteContext,
   session: Session,
 ): Promise<void> {
   const { api, seen } = session;
@@ -218,7 +221,7 @@ async function bringBack(
     if (parent !== undefined && held.parent === undefined) {
       const above = await session.find(parent, list);
       if (above?.task.deleted === false && above.list === list)
-        session.took(await api.moveTask(list, held, { parent }), list);
+        await nest(change.item, { task: held, list }, parent, context, session);
     }
   } catch (error) {
     if (isRefusal(error)) seen.returning.delete(task.id);

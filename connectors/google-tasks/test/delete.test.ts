@@ -48,6 +48,72 @@ test("a subtask not in the bin is taken out from under a task that is deleted", 
   expect(w.placeOf(w.row(added)).parents).toEqual([]);
 });
 
+test("a subtask added just before its parent is deleted is not deleted with it", async () => {
+  const first = w.tasks.add("First");
+  const parent = w.tasks.add("Parent");
+  await w.once();
+  w.marfa.trash(w.row(first).id);
+  w.marfa.trash(w.row(parent).id);
+  let added: StubTask | undefined;
+  w.tasks.onCall = (call) => {
+    if (call.startsWith("DELETE"))
+      added ??= w.tasks.add("Added", { parent: parent.id });
+  };
+  await w.once();
+  expect(added?.deleted).toBe(false);
+  await w.settled();
+  if (added === undefined) throw new Error("not added");
+  expect([first.deleted, parent.deleted, added.deleted]).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  expect(state(added)).toBe("active");
+  expect(w.placeOf(w.row(added)).parents).toEqual([]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("subtasks restored with their parent take an edit in the next run", async () => {
+  const parent = w.tasks.add("Parent");
+  const children = ["One", "Two"].map((title) =>
+    w.tasks.add(title, { parent: parent.id }),
+  );
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  await w.settled();
+  await w.running(async (wake) => {
+    w.marfa.restore(w.row(parent).id);
+    await wake(5_000);
+    expect(children.map((one) => one.deleted)).toEqual([false, false]);
+    for (const one of children)
+      w.marfa.edit(w.row(one).id, { title: `${one.title} edited` });
+    await wake(5_000);
+    expect(children.map((one) => one.title)).toEqual([
+      "One edited",
+      "Two edited",
+    ]);
+    expect(w.harness.problems()).toEqual({});
+  });
+});
+
+test("a subtask restored under a parent ticked in Google's app since comes back beside it", async () => {
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  await w.once();
+  w.marfa.trash(w.row(child).id);
+  await w.settled();
+  w.tasks.tick(parent);
+  await w.once();
+  w.marfa.restore(w.row(child).id);
+  await w.once();
+  expect([child.deleted, child.parent]).toEqual([false, undefined]);
+  expect(w.problems).toContain("stays where it is in Google Tasks");
+  await w.settled();
+  expect(state(child)).toBe("active");
+  expect(w.placeOf(w.row(child)).parents).toEqual([]);
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a task purged in Marfa is deleted in Google for good", async () => {
   const task = w.tasks.add("Task");
   await w.once();
@@ -181,6 +247,68 @@ describe("a list in the bin", () => {
     await w.settled(settings());
     expect(new Set(more.map(state))).toEqual(new Set(["archived"]));
     expect(w.problems).not.toContain("google_tasks_confirm_archives");
+  });
+
+  test.each(["run", "look"] as const)(
+    "its delete failed and it restored, asks before its 30 tasks go once Google deletes it, after a %s",
+    async (how) => {
+      const more = Array.from({ length: 30 }, (_, at) =>
+        w.tasks.add(`Task ${String(at)}`, { list: work.id }),
+      );
+      await w.once();
+      bin();
+      await w.once();
+      w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind: "down" });
+      const restore = (): void => {
+        expect(there()).toBe(true);
+        w.marfa.restore(w.row(work).id);
+      };
+      if (how === "run") {
+        await w.once(settings());
+        restore();
+        await w.once();
+      } else
+        await w.running((wake) => {
+          restore();
+          return wake(5_000);
+        }, settings());
+      w.tasks.dropList(work);
+      await w.once();
+      await w.once();
+      expect(new Set(more.map(state))).toEqual(new Set(["active"]));
+      expect(w.problems).toContain("google_tasks_confirm_archives");
+    },
+  );
+
+  test("waits without the other lists being read whole", async () => {
+    bin();
+    await w.once();
+    w.tasks.calls.length = 0;
+    await w.once();
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+    const whole = w.tasks.calls.filter(
+      (one) => one.includes("/tasks?") && !one.includes("updatedMin"),
+    );
+    expect(whole.length).toBeGreaterThan(0);
+    expect(whole.filter((one) => !one.includes(work.id))).toEqual([]);
+  });
+
+  test("deleted, has its tasks restored without asking every list about each", async () => {
+    for (let one = 0; one < 10; one += 1) w.tasks.addList(String(one));
+    const more = Array.from({ length: 20 }, (_, at) =>
+      w.tasks.add(`Task ${String(at)}`, { list: work.id }),
+    );
+    await w.once();
+    bin();
+    await w.once();
+    await w.settled(settings());
+    for (const one of more) w.marfa.restore(w.row(one).id);
+    w.tasks.calls.length = 0;
+    await w.once();
+    const asked = w.tasks.calls.filter((one) => one.startsWith("GET"));
+    expect(w.inGoogle("Task 19")).toHaveLength(1);
+    // Twice for each list there is: what changed in it, and all it holds.
+    expect(asked.length).toBeLessThan(40);
   });
 
   test("with a task added in Google since it was asked about, asks again", async () => {

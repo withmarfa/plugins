@@ -116,8 +116,17 @@ export class Times {
     );
   }
 
-  /** How to state Google's day for a task whose row is `row`. */
-  state(id: string, day: string | undefined, row: Properties): Dated {
+  /**
+   * How to state Google's day for a task whose row is `row`. `news` is whether
+   * Google changed the task since it was last read: if not, another day in the
+   * row is an edit that waits, and not a day moved in Google.
+   */
+  state(
+    id: string,
+    day: string | undefined,
+    row: Properties,
+    news: boolean,
+  ): Dated {
     const said = plain(day);
     const held = datedOf(row);
     const own = dayOrNone(held);
@@ -132,8 +141,8 @@ export class Times {
     }
     if (kept?.day === day) return kept.stated;
     if (held.due_at?.includes("T") !== true) return said;
-    const stated =
-      kept === undefined ? said : own === day ? held : onDay(held, day);
+    if (own !== day && kept === undefined && !news) return said;
+    const stated = own === day ? held : onDay(held, day);
     this.keep(id, day, stated);
     return stated;
   }
