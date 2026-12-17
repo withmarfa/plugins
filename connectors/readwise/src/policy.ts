@@ -8,8 +8,7 @@ import type {
 import { ofAnotherAccount } from "./mapping.js";
 import { madeInMarfa, marfaSourceFields } from "./own-source.js";
 import { readerPolicy } from "./reader/policy.js";
-import { isKeptCopy } from "./kept-copy.js";
-import { putBack, replacedBy } from "./replaced.js";
+import { putBack } from "./replaced.js";
 import {
   isReaderManaged,
   readerMutableSourceFields,
@@ -86,7 +85,6 @@ export function rowPolicy(
 ): RowPolicy {
   if (
     config === undefined ||
-    (entry === undefined && isKeptCopy(item?.properties["canonical_key"])) ||
     // One made by hand reaches its create, which says what it names.
     (item?.properties["canonical_key"] !== undefined &&
       ofAnotherAccount(item, config.account))
@@ -112,17 +110,17 @@ function settling(
   { keepMine }: PolicyConfig,
   item: Item,
   entry: Entry,
-): Pick<RowPolicy, "adopt" | "take"> {
+): Pick<RowPolicy, "adopt"> {
   const returned = entry.movedFrom !== undefined;
-  const take: readonly string[] = keepMine ? [] : replacedBy(item, entry);
-  const fields = (
-    returned ? writableHighlightFields : putBack(item, entry.properties)
-  ).filter((field) => !take.includes(field));
+  const fields: readonly string[] = returned
+    ? writableHighlightFields
+    : keepMine
+      ? putBack(item, entry.properties)
+      : [];
   return {
-    take,
     adopt: [
       ...fields,
-      ...(fields.some((field) => field === "color") ? ["readwise_color"] : []),
+      ...(fields.includes("color") ? ["readwise_color"] : []),
       ...(returned ? ["tags", "favorite"] : []),
     ],
   };

@@ -31,7 +31,6 @@ export function noteWaiting(
 
 export function reportReturned(
   saved: CountedState,
-  keepMine: boolean,
   now: number,
   condition: (key: string, message: string) => void,
 ): void {
@@ -43,9 +42,7 @@ export function reportReturned(
     const came = `${many(kept.count)} came back from ${one ? "its" : "their"} source as first sent`;
     condition(
       "readwise:returned",
-      keepMine
-        ? `${came}. Marfa kept ${one ? "yours as it was" : "yours as they were"}, and brought back none you had deleted`
-        : `${came}. Marfa took the source's copy, and kept any words of yours it replaced as another highlight, tagged my-version`,
+      `${came}. Marfa kept ${one ? "yours as it was" : "yours as they were"}, and brought back none you had deleted`,
     );
   }
   const held = saved.waiting?.length ?? 0;

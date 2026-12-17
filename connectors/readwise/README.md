@@ -40,16 +40,18 @@ To make a highlight, add a `readwise.highlight` with its `text`, and connect it 
 
 An app can delete its highlights in Readwise and send them again, with new IDs, its own original words, and none of your notes or tags. The connector recognizes such a highlight by its address, or by its words, place and time. It can do this however often the app sends it, and also where Marfa already holds two of it from an earlier time. The setting `readwise_returned_highlights` ("When a source sends a highlight again") says what happens:
 
-| In Marfa, the highlight is | Keep mine (default)                                                  | Take the source's copy                                                                    |
-| -------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Active or archived         | It stays as it is, with your text, note, color, tags and connections | It takes the source's text, note and color, and keeps its tags and whether it is archived |
-| In the bin                 | It stays there, and the new copy does not come in                    | It stays there, and the new copy comes in as a new highlight                              |
-| Deleted for good           | The new copy does not come in                                        | The new copy comes in as a new highlight                                                  |
+| In Marfa, the highlight is | Keep mine (default)                                                  | Take the source's copy                                                            |
+| -------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Active                     | It stays as it is, with your text, note, color, tags and connections | It's archived as it is, with your words, and the copy comes in as a new highlight |
+| Archived                   | It stays as it is, with your text, note, color, tags and connections | It stays as it is, and the copy comes in as a new highlight                       |
+| In the bin                 | It stays there, and the copy does not come in                        | It stays there, and the copy comes in as a new highlight                          |
+| Deleted for good           | The copy does not come in                                            | The copy comes in as a new highlight                                              |
 
-- **Later changes reach the new copy.** What you edit, put in the bin or restore in Marfa goes to the copy that is in Readwise now. With "Keep mine", Readwise itself keeps the app's words until you next edit that text, note or color.
-- **Your version is kept.** With "Take the source's copy", any text, note or color of yours that the source's copy replaces is kept first, as another highlight of the same source with the tag `my-version`. It stays in Marfa and is never sent.
-- **The same highlight with its old words.** If Readwise gives a highlight back a text, note or color that you replaced in Marfa, the same choice applies. Any other change in Readwise is a new edit, and comes into Marfa as usual.
-- **What you see.** For a week, the condition `readwise:returned` says how many highlights came back. While a highlight like one you deleted isn't brought in because the first one is still in Readwise, the condition `readwise:returned-waiting` says so. Delete the first one in Readwise to settle it.
+Neither choice writes over anything of yours. If you change the setting later, nothing that's already in Marfa changes: the new choice applies to what comes back from then on.
+
+- **Later changes reach the new copy.** With "Keep mine", what you edit, put in the bin or restore in Marfa goes to the copy that is in Readwise now. Readwise itself keeps the app's words until you next edit that text, note or color.
+- **The same highlight with its old words.** If Readwise gives a highlight back a text, note or color that you replaced in Marfa, "Keep mine" keeps yours. With "Take the source's copy", the later change wins, as for any other edit. Any other change in Readwise is a new edit, and comes into Marfa as usual.
+- **What you see.** With "Keep mine", for a week, the condition `readwise:returned` says how many highlights came back. While a highlight like one you deleted isn't brought in because the first one is still in Readwise, the condition `readwise:returned-waiting` says so. Delete the first one in Readwise to settle it.
 - **A highlight you mark again.** A passage you mark after you deleted an earlier highlight of it is new, and comes in. For one deleted for good, the time that counts is when it left the bin.
 
 "Keep mine" depends on recognizing the copy. In these cases, it can't keep a highlight as it was. Your words aren't lost: a highlight that the connector archives keeps them.

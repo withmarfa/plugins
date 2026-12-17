@@ -24,7 +24,6 @@ import {
 } from "./readwise.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
 import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
-import { keptCopy } from "./kept-copy.js";
 
 export interface IdentityInspection {
   items: readonly Item[];
@@ -400,9 +399,8 @@ export class SharedRows {
       /** The source a highlight of Marfa's own source goes to where Marfa does not know it. */
       under?: string;
       row?: Item;
-      keepMine?: boolean;
     } = {},
-  ): Promise<{ entry: Entry; copy?: Entry | undefined } | undefined> {
+  ): Promise<Entry | undefined> {
     const entry = mapHighlight(
       this.account,
       source.user_book_id,
@@ -422,7 +420,7 @@ export class SharedRows {
       held !== undefined &&
       isReaderManaged("readwise.highlight", held.properties, this.account)
     )
-      return { entry: await this.managed("readwise.highlight", held, entry) };
+      return this.managed("readwise.highlight", held, entry);
     const kept = held?.properties ?? {};
     if (held === undefined && this.held.passage(highlight.text))
       throw new HeldRow(
@@ -469,23 +467,7 @@ export class SharedRows {
             : [{ type: sourceType.id, id: under }],
       }),
     };
-    return {
-      entry,
-      ...(held !== undefined &&
-        to.keepMine === false && {
-          copy: keptCopy(this.account, held, entry),
-        }),
-    };
-  }
-  async keep(
-    scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
-    copy: Entry,
-  ): Promise<boolean> {
-    await scope.upsert(highlightType.id, [copy]);
-    const { items, tombstones } = await this.context.inspect(highlightType.id, {
-      links: [copy.source_id],
-    });
-    return items.length + tombstones.length > 0;
+    return entry;
   }
   /** Of the IDs Readwise deleted, those an active row or a refused write still names, with those an unsettled write keeps apart. */
   async deleted(

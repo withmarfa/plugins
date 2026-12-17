@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Entry, Item } from "@withmarfa/connector";
+import type { Item } from "@withmarfa/connector";
 
 /** The fields of a highlight a person can change in Marfa and Readwise takes. */
 export const written = ["text", "note", "color"] as const;
@@ -40,21 +40,6 @@ export function replacedWith(
   return digests.length === 0 ? undefined : digests;
 }
 
-export function replacedBy(item: Item, entry: Entry): Written[] {
-  const { movedFrom, properties } = entry;
-  const fields =
-    movedFrom !== undefined
-      ? written
-      : properties["readwise_updated_at"] ===
-          item.properties["readwise_updated_at"]
-        ? []
-        : putBack(item, properties);
-  // No API changes the words of a highlight from Reader, so nothing replaces them in Marfa either.
-  return fields.filter(
-    (field) => field !== "text" || properties["readwise_source"] !== "reader",
-  );
-}
-
 export function putBack(
   item: Item,
   values: Readonly<Record<string, unknown>>,
@@ -62,6 +47,8 @@ export function putBack(
   return written.filter((field) => {
     const value = values[field];
     return (
+      // No API changes the words of a highlight from Reader, so nothing replaces them in Marfa either.
+      (field !== "text" || values["readwise_source"] !== "reader") &&
       typeof value === "string" &&
       value !== item.properties[field] &&
       replacedIn(item, field).includes(digestOf(value))

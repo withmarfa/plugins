@@ -125,7 +125,6 @@ export class Recognition {
   constructor(
     private readonly exported: ReadonlyMap<number, Exported>,
     private readonly taken: Set<number>,
-    private readonly keepMine: boolean,
     private readonly now: () => number,
   ) {}
 
@@ -179,7 +178,7 @@ export class Recognition {
         return "early";
     }
     const removed = fits.filter(({ state }) => state === "removed");
-    if (!this.keepMine || removed.length === 0) return "new";
+    if (removed.length === 0) return "new";
     return removed.find(({ standing }) => standing) === undefined
       ? (removed[0]?.id ?? "new")
       : "held back";

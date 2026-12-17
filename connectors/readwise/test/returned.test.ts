@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   day,
-  excerpt,
   few,
   first,
   highlightType,
@@ -272,82 +271,6 @@ describe("every highlight of an app, deleted and sent again", () => {
   );
 });
 
-describe('with "Take the source\'s copy"', () => {
-  it("takes the source's words and keeps the person's as a highlight of its own, once", async () => {
-    const run = await few({
-      each: 6,
-      settings: { readwise_returned_highlights: "Take the source's copy" },
-    });
-    const { marfa, id, held } = run;
-    marfa.edit(id(1_000), { text: "Cleaned", note: "Mine", color: "blue" });
-    marfa.setTags(id(1_000), ["kept"]);
-    marfa.setTags(id(1_001), ["kept"]);
-    marfa.edit(id(1_002), { text: "Cleaned and archived" });
-    marfa.trash(id(1_003));
-    marfa.trash(id(1_004));
-    await run.once();
-    marfa.transition(id(1_002), "archived");
-    marfa.purgeById(id(1_004));
-    await run.walk();
-    const sent = run.vendor.writes.length;
-    const before = run.rows(highlightType).length;
-
-    const live = await run.returns();
-
-    expect(held(1_000)).toMatchObject({
-      state: "active",
-      properties: {
-        text: first(1_000),
-        color: "yellow",
-        canonical_key: `primary:highlight:${String(live[0])}`,
-      },
-    });
-    expect(held(1_000).properties["note"] ?? "").toBe("");
-    expect([...(marfa.tags.get(id(1_000)) ?? [])]).toEqual(
-      expect.arrayContaining(["kept"]),
-    );
-    expect([...(marfa.tags.get(id(1_001)) ?? [])]).toEqual(["kept"]);
-    expect(held(1_002)).toMatchObject({
-      state: "archived",
-      properties: { text: first(1_002) },
-    });
-    expect(held(1_003)).toMatchObject({ state: "trashed" });
-    // Two copies, and the deleted two come in as new.
-    expect(run.rows(highlightType)).toHaveLength(before + 4);
-    for (const at of [3, 4])
-      expect(run.row(live[at] ?? 0)).toMatchObject({ state: "active" });
-    const copies = run
-      .rows(highlightType)
-      .filter((row) => marfa.tags.get(row.id)?.includes("my-version"));
-    expect(
-      copies.map(({ properties: { text, note } }) => [text, note]),
-    ).toEqual(
-      expect.arrayContaining([
-        ["Cleaned", "Mine"],
-        ["Cleaned and archived", undefined],
-      ]),
-    );
-    expect(copies).toHaveLength(2);
-    for (const copy of copies)
-      expect(marfa.targetsOf(copy.id, excerpt)).toEqual([
-        marfa.row("primary:source:100").id,
-      ]);
-    expect(problems(run)).toEqual(["readwise:returned"]);
-
-    const settled = seen(run);
-    const [copy] = copies;
-    if (copy === undefined) throw new Error("no copy");
-    run.nextDay();
-    await run.walk();
-    expect(seen(run)).toEqual(settled);
-    marfa.edit(copy.id, { text: "Mine alone" });
-    marfa.trash(copy.id);
-    await run.walk();
-    expect(run.vendor.writes).toHaveLength(sent);
-    expect(problems(run)).toEqual(["readwise:returned"]);
-  }, 60_000);
-});
-
 describe("one highlight at a time", () => {
   it("brings in a highlight that only resembles one Marfa holds or binned", async () => {
     const run = await few();
@@ -426,48 +349,41 @@ describe("one highlight at a time", () => {
     ]);
   });
 
-  it.each(["Keep mine", "Take the source's copy"])(
-    'follows "%s" where the same highlight holds again what Marfa replaced',
-    async (setting) => {
-      const run = await few({
-        settings: { readwise_returned_highlights: setting },
+  it("keeps the person's words where the same highlight holds again what Marfa replaced", async () => {
+    const run = await few();
+    const { marfa, id, held } = run;
+    marfa.edit(id(1_000), { text: "Cleaned", color: "blue" });
+    marfa.edit(id(1_001), { text: "Cleaned" });
+    await run.once();
+    for (const [highlight, text] of [
+      [1_000, first(1_000)],
+      [1_001, "Edited at Readwise"],
+    ] as const)
+      Object.assign(run.live(highlight) ?? {}, {
+        text,
+        color: "yellow",
+        updated_at: new Date().toISOString(),
       });
-      const { marfa, id, held } = run;
-      marfa.edit(id(1_000), { text: "Cleaned", color: "blue" });
-      marfa.edit(id(1_001), { text: "Cleaned" });
-      await run.once();
-      for (const [highlight, text] of [
-        [1_000, first(1_000)],
-        [1_001, "Edited at Readwise"],
-      ] as const)
-        Object.assign(run.live(highlight) ?? {}, {
-          text,
-          color: "yellow",
-          updated_at: new Date().toISOString(),
-        });
-      const keeps = setting === "Keep mine";
-      const sent = run.vendor.writes.length;
-      for (let days = 0; days < 2; days++) {
-        run.nextDay();
-        await run.walk();
-        expect(held(1_000).properties).toMatchObject(
-          keeps
-            ? { text: "Cleaned", color: "blue" }
-            : { text: first(1_000), color: "yellow" },
-        );
-        expect(held(1_001).properties["text"]).toBe("Edited at Readwise");
-        expect(problems(run)).toEqual(["readwise:returned"]);
-        expect(marfa.problems.get("readwise")?.["readwise:returned"]).toMatch(
-          /^1 highlight /,
-        );
-        expect(run.vendor.writes).toHaveLength(sent);
-        expect(run.rows(highlightType)).toHaveLength(keeps ? 4 : 5);
-      }
-      marfa.edit(id(1_000), { text: "Cleaned again" });
-      await run.once();
-      expect(run.live(1_000)?.text).toBe("Cleaned again");
-    },
-  );
+    const sent = run.vendor.writes.length;
+    for (let days = 0; days < 2; days++) {
+      run.nextDay();
+      await run.walk();
+      expect(held(1_000).properties).toMatchObject({
+        text: "Cleaned",
+        color: "blue",
+      });
+      expect(held(1_001).properties["text"]).toBe("Edited at Readwise");
+      expect(problems(run)).toEqual(["readwise:returned"]);
+      expect(marfa.problems.get("readwise")?.["readwise:returned"]).toMatch(
+        /^1 highlight /,
+      );
+      expect(run.vendor.writes).toHaveLength(sent);
+      expect(run.rows(highlightType)).toHaveLength(4);
+    }
+    marfa.edit(id(1_000), { text: "Cleaned again" });
+    await run.once();
+    expect(run.live(1_000)?.text).toBe("Cleaned again");
+  });
 
   it("does not bring in a highlight Marfa already made again after a restore", async () => {
     const run = await few();

@@ -3,15 +3,12 @@ import {
   day,
   doubled,
   few,
-  first,
   highlightType,
   linkedId,
   problems,
   seen,
   sendings,
 } from "./returned-library.js";
-
-const take = { readwise_returned_highlights: "Take the source's copy" };
 
 describe("a library an earlier sending doubled", () => {
   it.each([
@@ -164,81 +161,6 @@ it("keeps the row of a highlight changed later than its copy", async () => {
   run.nextDay();
   await run.walk();
   expect(held(1_000).properties["note"]).toBe("Changed at Readwise");
-});
-
-describe('with "Take the source\'s copy"', () => {
-  const own = (run: Awaited<ReturnType<typeof few>>) =>
-    run
-      .rows(highlightType)
-      .filter(({ id }) => run.marfa.tags.get(id)?.includes("my-version"));
-
-  it.each([
-    ["refuses the person's version", 400],
-    ["loses the answer to it", 503],
-  ])(
-    "leaves a row as it is until its version is kept, where Marfa %s",
-    async (_, status) => {
-      const run = await few({ settings: take });
-      const { marfa, vendor, id, held } = run;
-      marfa.edit(id(1_000), { text: "Cleaned" });
-      await run.once();
-      vendor.deleteSent(true);
-      const [live] = vendor.sendAgain();
-      run.nextDay();
-      marfa.refuseWhere(
-        "POST /items/bulk",
-        ({ body }) => JSON.stringify(body).includes(":kept-highlight:"),
-        status,
-        "refused",
-      );
-      for (let runs = 0; runs < 2; runs++) {
-        await run.once().catch(() => undefined);
-        expect(held(1_000)).toMatchObject({
-          state: "active",
-          properties: { text: "Cleaned" },
-        });
-      }
-      marfa.stopRefusing();
-      for (let runs = 0; runs < 2; runs++) await run.walk();
-      expect(held(1_000)).toMatchObject({
-        state: "active",
-        properties: {
-          text: first(1_000),
-          canonical_key: `primary:highlight:${String(live)}`,
-        },
-      });
-      expect(own(run).map(({ properties }) => properties["text"])).toEqual([
-        "Cleaned",
-      ]);
-      expect(problems(run)).toEqual(["readwise:returned"]);
-    },
-  );
-
-  it("keeps no version of a row it does not change", async () => {
-    const settings: Record<string, unknown> = {};
-    const run = await few({ settings });
-    const { marfa, id, held } = run;
-    for (const at of [1_000, 1_001, 1_002])
-      marfa.edit(id(at), { text: "Cleaned" });
-    await run.walk();
-    const live = await run.returns();
-    const before = seen(run);
-    Object.assign(settings, take);
-    run.nextDay();
-    await run.walk();
-    expect(seen(run)).toEqual(before);
-
-    const later = await run.returns();
-    expect(later).not.toEqual(live);
-    for (const at of [1_000, 1_001, 1_002])
-      expect(held(at)).toMatchObject({
-        state: "active",
-        properties: { text: first(at) },
-      });
-    expect(own(run).map(({ properties }) => properties["text"])).toEqual(
-      Array(3).fill("Cleaned"),
-    );
-  });
 });
 
 it("knows a highlight marked since the last whole read, where others return with it", async () => {

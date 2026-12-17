@@ -5,7 +5,7 @@ import { identity, ofAnotherAccount } from "./mapping.js";
 import { ownSourceType } from "./own-source.js";
 import { isReaderManaged, readerIdentity } from "./reader.js";
 import { Recognition, type Exported } from "./recognition.js";
-import { replacedBy } from "./replaced.js";
+import { putBack } from "./replaced.js";
 import {
   countReturned,
   noteWaiting,
@@ -54,6 +54,7 @@ export class Returns {
     saved: ReturnedState & { completed?: string; finished?: string },
     look: boolean,
   ): Promise<void> {
+    const recognizes = look && this.keepMine;
     const all = sources.flatMap((source) =>
       source.highlights.map((highlight) => ({ source, highlight })),
     );
@@ -76,7 +77,7 @@ export class Returns {
         continue;
       }
       if (
-        look &&
+        recognizes &&
         !pairs.has(id) &&
         source.source !== ownSourceType &&
         !found.known.has(this.link(id)) &&
@@ -100,12 +101,13 @@ export class Returns {
         countReturned(saved, this.now());
       } else this.fates.set(highlight.id, "aside");
     }
-    if (look)
+    if (recognizes)
       noteWaiting(
         saved,
         new Set(all.map(({ highlight }) => highlight.id)),
         waiting,
       );
+    else if (!this.keepMine) delete saved.waiting;
     saved.returned = [...pairs].slice(-pairsLimit);
     await this.settle(all, pairs);
   }
@@ -159,12 +161,18 @@ export class Returns {
 
   noticed(id: number, entry: Entry, saved: ReturnedState): void {
     const row = this.row(id);
-    if (row !== undefined && replacedBy(row, entry).length > 0)
+    if (
+      this.keepMine &&
+      row !== undefined &&
+      row.properties["readwise_updated_at"] !==
+        entry.properties["readwise_updated_at"] &&
+      putBack(row, entry.properties).length > 0
+    )
       countReturned(saved, this.now());
   }
 
   report(saved: ReturnedState): void {
-    reportReturned(saved, this.keepMine, this.now(), (key, message) => {
+    reportReturned(saved, this.now(), (key, message) => {
       this.context.log.condition(key, message);
     });
   }
@@ -210,7 +218,6 @@ export class Returns {
     const recognition = new Recognition(
       exported,
       new Set([...pairs].flatMap(([sent, to]) => (live(sent) ? [to] : []))),
-      this.keepMine,
       this.now,
     );
     const held = new Set<number>();

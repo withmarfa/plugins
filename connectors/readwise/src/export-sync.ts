@@ -32,7 +32,6 @@ import {
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
-import { isKeptCopy } from "./kept-copy.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { settings } from "./settings.js";
 import { highlightType, sourceType } from "./readwise.js";
@@ -143,7 +142,6 @@ async function checkpoint(scope: ReadScope, value: Progress): Promise<void> {
 interface Reading {
   shared: SharedRows;
   returns: Returns;
-  keepMine: boolean;
 }
 const refusedIn = (scope: ReadScope): Set<string> =>
   new Set(
@@ -206,7 +204,7 @@ async function write(
   scope: ReadScope,
   page: ExportPage,
   account: string,
-  { shared, returns, keepMine }: Reading,
+  { shared, returns }: Reading,
   saved: Progress,
   context: ReadContext,
   allRead = false,
@@ -266,20 +264,13 @@ async function write(
     for (const highlight of source.highlights) {
       const fate = returns.fate(highlight.id);
       if (highlight.is_deleted === true || fate === "aside") continue;
-      const read = await prepare(() =>
+      const entry = await prepare(() =>
         shared.highlight(source, highlight, {
           ...fate,
           ...(placement.under !== undefined && { under: placement.under }),
-          keepMine,
         }),
       );
-      if (read === undefined) continue;
-      const { entry, copy } = read;
-      // Writing the entry drops what the row holds, so the copy is seen in Marfa first.
-      if (copy !== undefined && !(await shared.keep(scope, copy))) {
-        failures.push(copy);
-        continue;
-      }
+      if (entry === undefined) continue;
       await scope.upsert(highlightType.id, [entry]);
       returns.settled(highlight.id, saved);
       if (fate === undefined) returns.noticed(highlight.id, entry, saved);
@@ -338,8 +329,6 @@ async function refetch(
       });
       continue;
     }
-    // Its row is written from Marfa's own, so a later return of the same highlight makes it.
-    if (isKeptCopy(record.identity.sourceId)) continue;
     if (record.identity.type === sourceType.id)
       sources.add(vendorId(saved.account, "source", record.identity.sourceId));
     else if (record.identity.type === highlightType.id) {
@@ -540,9 +529,14 @@ export async function sync(
     new Client(base, context.env.readwise_access_token, context.signal, {
       waitUntil: (until) => context.waitUntil(until),
     });
-  const { keepMine = true } = options;
-  const returns = new Returns(account, context, client, keepMine, now);
-  const reading: Reading = { shared, returns, keepMine };
+  const returns = new Returns(
+    account,
+    context,
+    client,
+    options.keepMine ?? true,
+    now,
+  );
+  const reading: Reading = { shared, returns };
   if (hinted) {
     context.log.unreached({ prefixes: ["readwise:"] });
     try {
