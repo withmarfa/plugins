@@ -48,7 +48,7 @@ const edgePage = 1000;
 const bulkGetIds = 100;
 
 // The server's cap on the keys one lookup names.
-export const lookupCap = 500;
+const lookupCap = 500;
 
 // The server's cap on the rows a page of a listing holds.
 const listingPage = 500;

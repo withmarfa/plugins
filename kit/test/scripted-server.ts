@@ -2457,19 +2457,6 @@ export class ScriptedServer {
         });
         return;
       }
-      // `events/type-unreadable`, as a type no kind is mapped onto any more is.
-      const unread = url.searchParams
-        .get("type")
-        ?.split(",")
-        .find((type) => this.permission(type) === "none");
-      if (unread !== undefined) {
-        refuse(
-          403,
-          "type_not_permitted",
-          `Read access to type "${unread}" denied`,
-        );
-        return;
-      }
       this.stream(url.searchParams, headers["last-event-id"], res);
       return;
     }

@@ -34,8 +34,6 @@ interface Options {
   refuse?: ((change: Change) => boolean) | undefined;
   create?: (() => never) | undefined;
   seed?: number;
-  // What the vendor sends on the next run.
-  entries?: Entry[];
   // Bytes of the connector's own state.
   progress?: number;
   // Declares a second kind.
@@ -50,13 +48,6 @@ function fixture(options: Options = {}) {
   const seen: string[][] = [];
   let seed = options.seed ?? 1;
   let calls = 0;
-  let linksAsked = 0;
-  const countLookups = (): void => {
-    linksAsked += harness.server
-      .requestsTo("POST", "/items/lookup")
-      .filter(({ body }) => JSON.stringify(body).includes('"links"')).length;
-    harness.server.requests.length = 0;
-  };
   const use = { ...options };
   const connector = defineConnector({
     name: "test",
@@ -84,7 +75,6 @@ function fixture(options: Options = {}) {
       seed = 0;
       if (use.progress !== undefined)
         context.state.set("progress", "p".repeat(use.progress));
-      entries.push(...(use.entries?.splice(0) ?? []));
       if (entries.length > 0) await context.upsert(linkedType.id, entries);
     },
     preflight({ purges, trashes }, context) {
@@ -131,7 +121,7 @@ function fixture(options: Options = {}) {
       if (change.kind !== "purged" && change.kind !== "trashed") return;
       const at = (calls += 1);
       // The server keeps every request it was sent.
-      countLookups();
+      harness.server.requests.length = 0;
       use.before?.(change, at);
       if (use.journaled !== true) {
         deleted.push(idOf(change));
@@ -157,10 +147,6 @@ function fixture(options: Options = {}) {
     deleted,
     seen,
     use,
-    linksAsked: () => {
-      countLookups();
-      return linksAsked;
-    },
     once: (value?: string) =>
       start(connector, harness.runtime(["--once"], { [confirm]: value })),
   };
@@ -699,6 +685,68 @@ it("purges the rows of a journal full of refused creates", async () => {
   expect(harness.kept()["loggedPurges"]).toBeUndefined();
 });
 
+describe("the unanswered purges of a kind turned off", () => {
+  const both = async () => {
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
+    };
+    const f = fixture({ journaled: true, notes: true });
+    expect(await f.once(), said()).toBe(0);
+    return f;
+  };
+  const turn = (enabled: boolean): void => {
+    const { mapping } = harness.server;
+    mapping.version += 1;
+    mapping.kinds["entry"] = { enabled, tier: "feed" };
+  };
+  const lose = (): never => {
+    throw new Unreachable("no answer");
+  };
+
+  it("do not hold back another kind's", async () => {
+    const f = await both();
+    emptyBin(28);
+    f.use.after = lose;
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted).toHaveLength(28);
+    expect(outbound()).toHaveLength(28);
+    delete f.use.after;
+    turn(false);
+    const notes = emptyBin(2, [], noteType.id);
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted.slice(28)).toEqual(notes);
+    expect(harness.problems()["purges-unsent"]).toBeUndefined();
+    expect(outbound()).toHaveLength(28);
+    turn(true);
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted).toHaveLength(30);
+    expect(outbound()).toEqual([]);
+  });
+
+  it("leave the state under Marfa's limit beside a full journal", async () => {
+    const f = await both();
+    const most = largestState();
+    refuseCreates(f, 100);
+    expect(await f.once(), said()).toBe(0);
+    emptyBin(40);
+    f.use.after = lose;
+    expect(await f.once(), said()).toBe(0);
+    const entries = f.deleted.length;
+    turn(false);
+    const notes = emptyBin(100, [], noteType.id);
+    for (let run = 0; run < 3; run += 1) {
+      expect(await f.once(), said()).toBe(0);
+      expect(f.deleted.length).toBeGreaterThan(entries);
+      expect(f.deleted.length).toBeLessThan(entries + 100);
+    }
+    delete f.use.after;
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted.slice(entries).sort()).toEqual([...notes].sort());
+    expect(most()).toBeLessThan(stateLimit);
+  });
+});
+
 it("does not repeat deletes whose answer was lost, though the vendor refuses the next try", async () => {
   const f = fixture({ journaled: true });
   expect(await f.once(), said()).toBe(0);
@@ -750,94 +798,6 @@ it("stays under Marfa's limit while purges go unanswered, then refused, beside a
   expect(outbound()).toHaveLength(100);
 });
 
-describe.each([
-  ["", false],
-  [", journaled", true],
-])("a purge that waited%s", (_, journaled) => {
-  it.each([
-    ["the run that asks again", false],
-    ["an earlier run", true],
-  ])(
-    "is let go where the vendor's edit brought its row back in %s",
-    async (_run, early) => {
-      const f = fixture({ journaled, seed: 2 });
-      expect(await f.once(), said()).toBe(0);
-      for (const key of ["seed-0", "seed-1"]) {
-        harness.server.trash(harness.server.row(key).id);
-        harness.server.purge(key);
-      }
-      f.use[journaled ? "refuse" : "before"] = () => {
-        throw new Refused("not yours");
-      };
-      expect(await f.once(), said()).toBe(0);
-      delete f.use.before;
-      delete f.use.refuse;
-      f.use.entries = [
-        {
-          source_id: "seed-0",
-          changed_at: "2099-01-01T00:00:00.000Z",
-          properties: { title: "Back", note, vendor_id: "vendor-seed-0" },
-        },
-      ];
-      const letGo = (): void => {
-        const { id } = harness.server.row("seed-0");
-        expect(harness.problems()["purges-let-go:live"]).toBe(
-          `1 purge is let go, since another row now holds its link, and the vendor's item goes with that row: ${id}`,
-        );
-      };
-      if (early) {
-        expect(await f.once(), said()).toBe(0);
-        letGo();
-      }
-      harness.clock.advance(25 * 3_600_000);
-      expect(await f.once(), said()).toBe(0);
-      expect(f.deleted).toEqual(["vendor-seed-1"]);
-      if (!early) letGo();
-      expect(await f.once(), said()).toBe(0);
-      expect(f.deleted).toEqual(["vendor-seed-1"]);
-      expect(harness.problems()).toEqual({});
-      expect(outbound()).toEqual([]);
-      expect(harness.kept()["purges"]).toBeUndefined();
-    },
-  );
-
-  it("is looked up in pages, and only once it has waited", async () => {
-    const f = fixture({ journaled, seed: 0 });
-    expect(await f.once(), said()).toBe(0);
-    const expected = emptyBin(1_200);
-    f.use.before = () => {
-      throw new Unreachable("down", { scope: "vendor" });
-    };
-    expect(await f.once(), said()).toBe(0);
-    expect(f.linksAsked()).toBe(0);
-    delete f.use.before;
-    expect(await f.once(), said()).toBe(0);
-    expect(f.deleted).toEqual(expected);
-    expect(f.linksAsked()).toBe(6);
-  });
-});
-
-it("lets go of a held purge for good once another row holds its link", async () => {
-  const f = fixture({ hold: true });
-  expect(await f.once(), said()).toBe(0);
-  harness.server.trash(harness.server.row("seed-0").id);
-  harness.server.purge("seed-0");
-  const expected = emptyBin(150);
-  expect(await f.once()).toBe(1);
-  expect(f.seen.at(-1)).toContain("vendor-seed-0");
-  harness.server.insert(
-    "again",
-    { title: "Again", note, vendor_id: "vendor-seed-0" },
-    linkedType.id,
-  );
-  for (let run = 0; run < 2; run += 1) {
-    expect(await f.once()).toBe(1);
-    expect(f.seen.at(-1)).toEqual(expected);
-  }
-  expect(await f.once(value()), said()).toBe(0);
-  expect(f.deleted).toEqual(expected);
-});
-
 it("names many purges refused for good in one condition no other crowds out", async () => {
   const f = fixture();
   expect(await f.once(), said()).toBe(0);
@@ -865,6 +825,37 @@ it("names many purges refused for good in one condition no other crowds out", as
   expect(harness.kept()["purges"]).toBeUndefined();
 });
 
+it("keeps the purges of a kind no longer declared in the log, says so, and sends them once it is declared again", async () => {
+  harness.server.types.set(noteType.id, { ...noteType });
+  const grant = (...types: string[]): void => {
+    harness.server.grants = {
+      type_permissions: Object.fromEntries(types.map((id) => [id, "write"])),
+    };
+  };
+  grant(linkedType.id, noteType.id);
+  const f = fixture({ notes: true });
+  expect(await f.once(), said()).toBe(0);
+  const expected = emptyBin(100, [], noteType.id);
+  f.use.before = () => {
+    throw new Unreachable("down", { scope: "vendor" });
+  };
+  expect(await f.once(), said()).toBe(0);
+  expect(harness.kept()["loggedPurges"]).toHaveLength(1);
+  delete f.use.before;
+  grant(linkedType.id);
+  const without = fixture();
+  for (let run = 0; run < 2; run += 1) {
+    expect(await without.once(), said()).toBe(0);
+    expect(harness.problems()[`purges-pending:${noteType.id}`]).toContain(
+      "no longer declares it",
+    );
+  }
+  expect(without.deleted).toEqual([]);
+  grant(linkedType.id, noteType.id);
+  expect(await f.once(), said()).toBe(0);
+  expect([...f.deleted].sort()).toEqual([...expected].sort());
+});
+
 describe("purges that wait on a kind mapped onto another type", () => {
   const target = "common.ticket";
   const mapTo = (type: string | undefined): void => {
@@ -878,18 +869,22 @@ describe("purges that wait on a kind mapped onto another type", () => {
       },
     };
   };
-  const waiting = async (type = target, notes = false) => {
+  const mapped = async (options: Options = {}) => {
     for (const id of [target, "common.page"])
       harness.server.installType({
         id,
         label: "Ticket",
         fields: { title: { type: "string" }, note: { type: "string" } },
       });
-    const f = fixture({ notes });
+    const f = fixture(options);
     expect(await f.once(), said()).toBe(0);
     mapTo(target);
     // The cursor follows the target only from a run's end.
     expect(await f.once(), said()).toBe(0);
+    return f;
+  };
+  const waiting = async (type = target) => {
+    const f = await mapped();
     const expected = emptyBin(100, [], type);
     f.use.before = () => {
       throw new Unreachable("down", { scope: "vendor" });
@@ -897,8 +892,11 @@ describe("purges that wait on a kind mapped onto another type", () => {
     expect(await f.once(), said()).toBe(0);
     expect(harness.kept()["loggedPurges"]).toHaveLength(1);
     delete f.use.before;
-    return { f, expected };
+    const whole = (harness.kept()["purges"] as unknown[]).length;
+    return { f, expected, whole };
   };
+  const letGo = (count: number): string =>
+    `${String(count)} purges that waited are not sent, since their kind was mapped elsewhere first, so the vendor may still hold those rows`;
 
   it("are all sent where they were made on its own type", async () => {
     const { f, expected } = await waiting(linkedType.id);
@@ -911,118 +909,51 @@ describe("purges that wait on a kind mapped onto another type", () => {
     ["back to its own type", undefined],
     ["onto a third", "common.page"],
   ])(
-    "wait, and say so, once it is mapped %s, then are all sent once it is mapped there again",
+    "are sent where the state keeps them whole, and let go with a count where it does not, once it is mapped %s",
     async (_, next) => {
-      const { f, expected } = await waiting();
+      const { f, expected, whole } = await waiting();
       mapTo(next);
-      for (let run = 0; run < 2; run += 1) {
-        expect(await f.once(), said()).toBe(0);
-        const left = expected.length - f.deleted.length;
-        expect(left).toBeGreaterThan(0);
-        expect(harness.problems()[`purges-pending:${linkedType.id}`]).toBe(
-          `${String(left)} purges of ${linkedType.id} wait in Marfa's log, since they were made while the kind was mapped onto ${target}, which Marfa does not let this connector read now; mapping the kind onto it again sends them`,
-        );
-        expect(harness.problems()["purges-unread"]).toBeUndefined();
-      }
+      expect(await f.once(), said()).toBe(0);
+      expect(f.deleted).toEqual(expected.slice(0, whole));
+      expect(harness.problems()).toEqual({
+        "purges-let-go:mapped": letGo(100 - whole),
+      });
+      expect(harness.kept()["loggedPurges"]).toBeUndefined();
       mapTo(target);
       expect(await f.once(), said()).toBe(0);
-      expect([...f.deleted].sort()).toEqual([...expected].sort());
-      expect(await f.once(), said()).toBe(0);
+      expect(f.deleted).toHaveLength(whole);
       expect(harness.problems()).toEqual({});
     },
   );
 
-  it.each([
-    ["", false],
-    [" the vendor did not answer", true],
-  ])(
-    "are let go%s where rows made since hold their links on either type",
-    async (_, journaled) => {
-      harness.server.installType({
-        id: target,
-        label: "Ticket",
-        fields: { title: { type: "string" }, note: { type: "string" } },
-      });
-      const f = fixture({ journaled });
-      expect(await f.once(), said()).toBe(0);
-      mapTo(target);
-      expect(await f.once(), said()).toBe(0);
-      const expected = emptyBin(60, [], target);
-      f.use[journaled ? "refuse" : "before"] = () => {
-        throw new Unreachable("down", { scope: "vendor" });
-      };
-      expect(await f.once(), said()).toBe(0);
-      const letGo = (): number =>
-        Number.parseInt(harness.problems()["purges-let-go:live"] ?? "0");
-      mapTo(undefined);
-      const back = expected.slice(0, 40);
-      f.use.entries = back.map((id) => ({
-        source_id: `again-${id}`,
-        properties: { title: "Again", note, vendor_id: id },
-      }));
-      expect(await f.once(), said()).toBe(0);
-      const first = letGo();
-      expect(first).toBeLessThan(40);
-      harness.server.edit(harness.server.row(`again-${back[0] ?? ""}`).id, {
-        title: "Typed",
-      });
-      delete f.use.before;
-      delete f.use.refuse;
-      mapTo(target);
-      // The vendor's read comes after a journaled purge is replayed.
-      const gone = journaled ? 40 : 50;
-      f.use.entries = expected.slice(40, gone).map((id) => ({
-        source_id: `again-${id}`,
-        properties: { title: "Again", note, vendor_id: id },
-      }));
-      expect(await f.once(), said()).toBe(0);
-      expect([...f.deleted].sort()).toEqual(expected.slice(gone).sort());
-      expect(first + letGo()).toBe(gone);
-      expect(await f.once(), said()).toBe(0);
-      expect(f.deleted).toHaveLength(60 - gone);
-    },
-  );
+  it("are counted apart from those the log no longer holds", async () => {
+    const { f, whole } = await waiting();
+    harness.server.retired = harness.server.head - 10;
+    mapTo(undefined);
+    expect(await f.once(), said()).toBe(0);
+    expect(harness.problems()["purges-let-go:mapped"]).toBe(letGo(10));
+    expect(harness.problems()["purges-unread"]).toContain(
+      `${String(90 - whole)} purges`,
+    );
+  });
 
   it("are sent once where the journal replayed them while it was mapped elsewhere", async () => {
-    harness.server.installType({
-      id: target,
-      label: "Ticket",
-      fields: { title: { type: "string" }, note: { type: "string" } },
-    });
     // Little room is left, so the state keeps no purge whole.
-    const f = fixture({ journaled: true, progress: 400 * 1024 });
-    expect(await f.once(), said()).toBe(0);
-    mapTo(target);
-    expect(await f.once(), said()).toBe(0);
+    const f = await mapped({ journaled: true, progress: 400 * 1024 });
     const expected = emptyBin(60, [], target);
     f.use.after = () => {
       throw new Unreachable("no answer");
     };
     expect(await f.once(), said()).toBe(0);
-    expect(outbound().length).toBeGreaterThan(3);
+    const sent = outbound().length;
+    expect(sent).toBeGreaterThan(3);
     delete f.use.after;
     mapTo(undefined);
     expect(await f.once(), said()).toBe(0);
     expect(outbound()).toEqual([]);
+    expect(harness.problems()["purges-let-go:mapped"]).toBe(letGo(60 - sent));
     mapTo(target);
     expect(await f.once(), said()).toBe(0);
-    expect([...f.deleted].sort()).toEqual([...expected].sort());
-  });
-
-  it("are all sent while another kind is mapped onto that type", async () => {
-    harness.server.types.set(noteType.id, { ...noteType });
-    harness.server.grants = {
-      type_permissions: { [linkedType.id]: "write", [noteType.id]: "write" },
-    };
-    const { f, expected } = await waiting(target, true);
-    mapTo(undefined);
-    harness.server.mapping.kinds["note"] = {
-      enabled: true,
-      tier: "feed",
-      target_type: target,
-    };
-    expect(await f.once(), said()).toBe(0);
-    expect(f.deleted).toEqual(expected);
-    expect(harness.kept()["loggedPurges"]).toBeUndefined();
+    expect(f.deleted).toEqual(expected.slice(0, sent));
   });
 });

@@ -1,5 +1,5 @@
 import type { Item } from "./define.js";
-import { MarfaUnreachable, Refusal, type Edge, type Marfa } from "./marfa.js";
+import { MarfaUnreachable, type Edge, type Marfa } from "./marfa.js";
 import { frames } from "./sse.js";
 
 export interface Frame {
@@ -10,8 +10,8 @@ export interface Frame {
 export interface Seen {
   readonly frames: Frame[];
   readonly purged: boolean;
-  // Where the log holds the last frame, and the type it names there.
-  readonly logged?: { readonly position: number; readonly as: string };
+  // Where the log holds the last frame.
+  readonly position?: number;
 }
 
 export interface Updated {
@@ -96,7 +96,7 @@ interface Part {
   readonly resync: boolean;
   // The oldest event the log still holds, where it no longer reaches the
   // cursor.
-  readonly retained: string | undefined;
+  readonly retained: number | undefined;
   readonly incomplete: string | undefined;
 }
 
@@ -213,51 +213,37 @@ export class Watch {
     };
   }
 
-  // The rows of `type` purged at these positions of the log, which names them
-  // `as`. One the log no longer holds is left out, and nothing is answered
-  // where Marfa does not let the connector read `as`.
+  // The rows purged at these positions, in order, of the log, and the position
+  // the log holds every event after, where it still reaches any. One it holds
+  // and leaves out is of a type this watch does not read.
   async purgesAt(
-    type: string,
-    as: string,
     positions: readonly number[],
-  ): Promise<Map<number, Item> | undefined> {
+  ): Promise<{ items: Map<number, Item>; after?: number }> {
     const items = new Map<number, Item>();
     const wanted = new Set(positions);
     const bound = String(positions.at(-1) ?? 0);
-    for (
-      let from: string | undefined = String((positions[0] ?? 1) - 1);
-      from;
-    ) {
-      let part: Part;
-      try {
-        part = await this.stream([as], false, bound, from);
-      } catch (error) {
-        if (
-          error instanceof Refusal &&
-          (error.code === "type_not_permitted" || error.code === "unknown_type")
-        )
-          return undefined;
-        throw error;
-      }
+    const types = this.marfa.eventTypes([...this.types]);
+    for (let after = (positions[0] ?? 1) - 1; ;) {
+      const part = await this.stream(types, false, bound, String(after));
       if (part.incomplete !== undefined)
         throw new Error(
           `the purges that wait could not be read again from the log: ${part.incomplete}`,
         );
+      if (part.resync) {
+        if (part.retained === undefined || part.retained - 1 <= after)
+          return { items };
+        after = part.retained - 1;
+        continue;
+      }
       for (const { id, event, data } of part.frames) {
         if (event !== "item.purged" || !wanted.has(Number(id))) continue;
         const read = parse(data)["item"] as Item | undefined;
-        if (read === undefined) continue;
-        const item = this.marfa.seen(read);
-        // Another kind may be mapped onto that type now.
-        items.set(Number(id), item.type === type ? item : { ...read, type });
+        const item = read === undefined ? undefined : this.marfa.seen(read);
+        if (item !== undefined && this.types.has(item.type))
+          items.set(Number(id), item);
       }
-      const before: string | undefined =
-        part.retained === undefined
-          ? undefined
-          : String(BigInt(part.retained) - 1n);
-      from = before !== undefined && above(before, from) ? before : undefined;
+      return { items, after };
     }
-    return items;
   }
 
   private groups(): string[][] {
@@ -278,7 +264,7 @@ export class Watch {
   ): Promise<Part> {
     const taken: Read[] = [];
     let last = from ?? "0";
-    let retained: string | undefined;
+    let retained: number | undefined;
     let live: string | undefined;
     let passed = false;
     let resync = false;
@@ -303,7 +289,7 @@ export class Watch {
           resync = true;
           const oldest = parse(frame.data)["min_retained_id"];
           if (typeof oldest === "string" && /^\d+$/.test(oldest))
-            retained = oldest;
+            retained = Number(oldest);
           break;
         }
         if (frame.event === "stream_incomplete") {
@@ -390,8 +376,7 @@ export class Watch {
     const item = read === undefined ? undefined : this.marfa.seen(read);
     // The filter admits each type's subtree; a row of a subtype is not
     // this connector's.
-    if (read === undefined || item === undefined || !this.types.has(item.type))
-      return;
+    if (item === undefined || !this.types.has(item.type)) return;
     const seen = rows.get(item.id) ?? { frames: [], purged: false };
     seen.frames.push({ item, event: frame.event });
     const position = Number(frame.id);
@@ -399,9 +384,7 @@ export class Watch {
     rows.set(item.id, {
       frames: seen.frames,
       purged: frame.event === "item.purged",
-      ...(Number.isSafeInteger(position) && {
-        logged: { position, as: read.type },
-      }),
+      ...(Number.isSafeInteger(position) && { position }),
     });
   }
 

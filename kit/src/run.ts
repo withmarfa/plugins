@@ -54,7 +54,6 @@ import {
   conflictedCopyTag,
   type Cause,
   type Edge,
-  lookupCap,
   type Marfa,
   type TaggedRow,
   type Version,
@@ -3877,34 +3876,32 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const keepsProperties = (kind: Spec): boolean =>
     kind.policy !== undefined || connector.preflight !== undefined;
-  // The purges an earlier run read.
-  const waited = new Set<string>();
   const readLoggedPurges = async (): Promise<void> => {
     const left: LoggedPurges[] = [];
     let lost = 0;
+    let remapped = 0;
     for (const group of unreadPurges) {
-      const { type, as, refused, links } = group;
-      const positions = unpackPositions(group.at);
-      const items =
-        specs.get(type)?.twoWay === true
-          ? await new Watch(
-              setup.marfa,
-              [type],
-              undefined,
-              setup.signal,
-            ).purgesAt(type, as, positions)
-          : undefined;
-      if (items === undefined) {
+      const { type, refused, links } = group;
+      if (specs.get(type)?.twoWay !== true) {
         left.push(group);
         continue;
       }
+      const positions = unpackPositions(group.at);
+      const { items, after } = await new Watch(
+        setup.marfa,
+        [type],
+        undefined,
+        setup.signal,
+      ).purgesAt(positions);
       const { spec, rows } = lane(type);
       for (const position of positions) {
         const item = items.get(position);
         const named = links?.[String(position)];
         const own = item && rows.linkOf(item.properties);
         if (item === undefined || (named === undefined && own === undefined)) {
-          lost += 1;
+          // Held in the log, but not as the kind is mapped now.
+          if (after !== undefined && position > after) remapped += 1;
+          else lost += 1;
           continue;
         }
         const kind = forRow(spec, item);
@@ -3915,43 +3912,22 @@ export async function runOnce<E extends SettingsDeclaration>(
             named === undefined ? own : (named ?? undefined),
             keepsProperties(kind),
           ),
-          logged: { position, as, ...(named !== undefined && { link: named }) },
+          logged: { position, ...(named !== undefined && { link: named }) },
           ...(refused !== undefined && { refused }),
         });
       }
     }
     unreadPurges = left;
-    for (const id of purged.keys()) waited.add(id);
     if (lost > 0)
       raised.set(
         "purges-unread",
         `${String(lost)} ${lost === 1 ? "purge that waited is" : "purges that waited are"} no longer in Marfa's log, so ${lost === 1 ? "it is" : "they are"} not sent and the vendor may still hold ${lost === 1 ? "that row" : "those rows"}`,
       );
-  };
-  const pendingUnread = (): void => {
-    const counts = new Map<string, { count: number; as: Set<string> }>();
-    for (const { type, as, at } of unreadPurges) {
-      const of = counts.get(type) ?? { count: 0, as: new Set() };
-      of.count += unpackPositions(at).length;
-      of.as.add(as);
-      counts.set(type, of);
-    }
-    for (const [type, { count, as }] of counts) {
-      const spec = specs.get(type);
-      const [they, wait] =
-        count === 1 ? ["it was", "waits"] : ["they were", "wait"];
-      const onto = [...as].join(" and ");
-      const why =
-        spec === undefined
-          ? "since the connector no longer declares the type"
-          : !spec.twoWay
-            ? `while ${spec.off ?? "its kind is not carried"}`
-            : `since ${they} made while the kind was mapped onto ${onto}, which Marfa does not let this connector read now; mapping the kind onto it again sends ${count === 1 ? "it" : "them"}`;
+    if (remapped > 0)
       raised.set(
-        `purges-pending:${type}`,
-        `${String(count)} ${count === 1 ? "purge" : "purges"} of ${type} ${wait} in Marfa's log, ${why}`,
+        "purges-let-go:mapped",
+        `${String(remapped)} ${remapped === 1 ? "purge" : "purges"} that waited ${remapped === 1 ? "is" : "are"} not sent, since ${remapped === 1 ? "its" : "their"} kind was mapped elsewhere first, so the vendor may still hold ${remapped === 1 ? "that row" : "those rows"}`,
       );
-    }
   };
   const unagreedOf = (
     kind: Spec,
@@ -4763,10 +4739,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       await finishOutbound(id);
   };
   // Whether the journaled purges leave no room for one more. Those refused
-  // since they were sent count only once the whole state is short of room.
+  // since they were sent count only once the whole state is short of room, and
+  // those no run replays, as of a kind turned off, hold nothing back.
   const journaledFill = (): boolean => {
     const open = [...outbound.values()].filter(
-      ({ change, acknowledged: done }) => change.kind === "purged" && !done,
+      (record) =>
+        record.change.kind === "purged" &&
+        !record.acknowledged &&
+        replayHeld(record) === undefined,
     );
     const unanswered = open.filter(
       ({ change }) => purged.get(change.item.id)?.refused === undefined,
@@ -4775,61 +4755,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       (open.length > 0 && roomForPurges <= 0) ||
       Buffer.byteLength(JSON.stringify(unanswered)) > unansweredBytes
     );
-  };
-  // Purges from before this run whose link another row has held since, each
-  // with that row: the vendor's item is that row's now.
-  const purgesReplaced = async (
-    purges: readonly Purge[],
-  ): Promise<Map<string, string>> => {
-    const links = new Map<string, Map<string, string>>();
-    for (const purge of purges) {
-      const { id, type } = purge;
-      const record = outbound.get(id);
-      if (
-        !waited.has(id) ||
-        record?.acknowledged === true ||
-        specs.get(type)?.twoWay !== true
-      )
-        continue;
-      const { properties } =
-        record?.change.kind === "purged" ? record.change.item : purge;
-      const link = lane(type).rows.linkOf(properties);
-      if (link === undefined) continue;
-      const of = links.get(type) ?? new Map<string, string>();
-      links.set(type, of.set(id, link));
-    }
-    const replaced = new Map<string, string>();
-    for (const [type, of] of links) {
-      const holder = await lane(type).rows.holders([...new Set(of.values())]);
-      for (const [id, link] of of) {
-        const row = holder(link);
-        if (row !== undefined && row !== id) replaced.set(id, row);
-      }
-    }
-    return replaced;
-  };
-  const replacing: string[] = [];
-  const letGoReplaced = async (
-    replaced: ReadonlyMap<string, string>,
-  ): Promise<void> => {
-    if (replaced.size === 0) return;
-    for (const [id, row] of replaced) {
-      purged.delete(id);
-      outbound.delete(id);
-      refusedOutbound.delete(id);
-      replacing.push(row);
-    }
-    const count = replacing.length;
-    const more = count - givenUpNamed;
-    raised.set(
-      "purges-let-go:live",
-      `${
-        count === 1
-          ? "1 purge is let go, since another row now holds its link, and the vendor's item goes with that row"
-          : `${String(count)} purges are let go, since other rows now hold their links, and the vendor's items go with those rows`
-      }: ${replacing.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`,
-    );
-    await saveOutbound();
   };
   // A person's trash as `onChange` sees it, with when the unanswered create or
   // remake was first sent.
@@ -5963,14 +5888,14 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = relinked.get(id);
         relinked.delete(id);
         const own = rows.linkOf(last.properties);
-        const at = seen.logged;
+        const { position } = seen;
         const placed = (purge: Purge): Purge => {
           const link = rows.linkOf(purge.properties);
           return {
             ...purge,
-            ...(at !== undefined && {
+            ...(position !== undefined && {
               logged: {
-                ...at,
+                position,
                 ...((link === undefined || link !== own) && {
                   link: link ?? null,
                 }),
@@ -6148,12 +6073,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       await passLog(read.cursor);
       await saveOutbound();
     }
-    const replaced = await purgesReplaced([...purged.values()]);
-    if (replaced.size > 0) {
-      // Else the next run could read one let go from the log as a new purge.
-      await passLog(read.cursor);
-      await letGoReplaced(replaced);
-    }
     // Everything the log named is noted; the cursor passes it once the final
     // flush keeps that on the instance.
     if (connector.preflight !== undefined) {
@@ -6166,7 +6085,6 @@ export async function runOnce<E extends SettingsDeclaration>(
           seen.purged &&
           item !== undefined &&
           !purged.has(id) &&
-          !replaced.has(id) &&
           !ownPurges.has(id) &&
           !purgedBefore.has(id)
         )
@@ -6810,14 +6728,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await answeredBack();
       let unsent = 0;
-      const left = [...purged.values()].filter(({ id }) => !recovered.has(id));
-      for (const [at, purge] of left.entries()) {
-        // Asked again, since this run may have made the row.
-        if (at % lookupCap === 0)
-          await letGoReplaced(
-            await purgesReplaced(left.slice(at, at + lookupCap)),
-          );
-        if (!purged.has(purge.id)) continue;
+      for (const purge of purged.values()) {
+        if (recovered.has(purge.id)) continue;
         const change = purgeChange(purge);
         const { item } = change;
         const { refused } = purge;
@@ -6881,7 +6793,11 @@ export async function runOnce<E extends SettingsDeclaration>(
           "purges-unsent",
           `${String(unsent)} ${unsent === 1 ? "purge waits" : "purges wait"} for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
         );
-      pendingUnread();
+      for (const { type } of unreadPurges)
+        raised.set(
+          `purges-pending:${type}`,
+          `purges of ${type} wait in Marfa's log ${specs.has(type) ? `while ${specs.get(type)?.off ?? "its kind is not carried"}` : "and are not carried, since the connector no longer declares it"}`,
+        );
     }
     await settleTags();
   } catch (error) {

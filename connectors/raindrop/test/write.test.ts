@@ -728,31 +728,42 @@ describe("a large batch of deletes", () => {
   });
 });
 
-describe("a bin of 300 bookmarks emptied at once", () => {
-  it("is confirmed, then confirmed again for the large rest a stopped vendor left", async () => {
-    // One changed after its row was purged would come back as a new row.
+describe("a collection and its 300 bookmarks purged at once", () => {
+  it("reach Trash whole, though the vendor stops partway and the rest is confirmed again", async () => {
     w.raindrop.setClock("2026-09-01T00:00:00.000Z");
+    const reading = w.raindrop.collection("Reading");
     const all = Array.from({ length: 300 }, (_, at) =>
-      w.raindrop.bookmark(`B ${String(at)}`, { note: "n".repeat(3_000) }),
+      w.raindrop.bookmark(`B ${String(at)}`, {
+        note: "n".repeat(3_000),
+        collection: { $id: reading._id },
+        collectionId: reading._id,
+      }),
     );
-    await ok({ raindrop_requests_per_minute: 100_000 });
-    for (const one of all) {
-      const { id } = bookmarkRow(one._id);
+    await ok();
+    const rows = [
+      collectionRow(reading._id),
+      ...all.map((one) => bookmarkRow(one._id)),
+    ];
+    for (const { id } of rows) {
       w.marfa.trash(id);
       w.marfa.purgeById(id);
     }
+    // What Raindrop changes from here on is later than the purges.
+    w.raindrop.setClock("2026-09-25T12:00:00.000Z");
     expect(await run()).not.toBe(0);
     const value = confirmation();
-    expect(value).toMatch(/^300:/);
-    const last = all.slice(100).map((one) => String(one._id));
-    for (const id of last)
-      w.raindrop.refuse(new RegExp(`^PUT raindrop/${id}$`), 503);
+    expect(value).toMatch(/^301:/);
+    for (const one of all.slice(100))
+      w.raindrop.refuse(new RegExp(`^PUT raindrop/${String(one._id)}$`), 503);
     await ok({ raindrop_confirm_deletes: value });
     expect(w.harness.kept()["loggedPurges"]).toBeDefined();
-    expect(await run({ raindrop_confirm_deletes: value })).not.toBe(0);
+    expect(await run()).not.toBe(0);
     const rest = confirmation();
     expect(rest).toMatch(/^200:/);
     await ok({ raindrop_confirm_deletes: rest });
+    // Deleting the collection moved each to Unsorted, so each reads as changed
+    // since its purge, and its row is made again before the purge is sent.
+    expect(bookmarkRow(all[299]?._id ?? 0).id).not.toBe(rows[300]?.id);
     expect(
       all.filter(
         (one) => w.raindrop.bookmarks.get(one._id)?.collection.$id !== -99,

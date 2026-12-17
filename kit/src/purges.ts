@@ -12,18 +12,15 @@ const stateCap = 512 * 1024;
 
 const hourMs = 3_600_000;
 
-// Where the log holds a purge: the type it names the row as there, which is the
-// one the kind was mapped onto then, and the link the purge goes by where the
-// log shows another, `null` where it goes by none.
+// Where the log holds a purge, and the link the purge goes by where the log
+// shows another, `null` where it goes by none.
 export interface LoggedAt {
   readonly position: number;
-  readonly as: string;
   readonly link?: string | null;
 }
 
 export interface LoggedPurges {
   type: string;
-  as: string;
   refused?: { at: string; count: number };
   at: string;
   // By position, as `LoggedAt` has it.
@@ -76,7 +73,6 @@ export function readLoggedPurges(value: unknown): LoggedPurges[] {
     if (
       !isRecord(one) ||
       typeof one["type"] !== "string" ||
-      typeof one["as"] !== "string" ||
       typeof one["at"] !== "string" ||
       (one["links"] !== undefined && !isRecord(one["links"])) ||
       (one["refused"] !== undefined &&
@@ -173,15 +169,13 @@ export function keptPurges(
             count: refused.count ?? 1,
           };
     const { type } = purge;
-    const { as, position, link } = logged;
+    const { position, link } = logged;
     const key =
-      since === undefined
-        ? `${type} ${as}`
-        : `${type} ${as} ${since.at} ${String(since.count)}`;
+      since === undefined ? type : `${type} ${since.at} ${String(since.count)}`;
     let held = groups.get(key);
     if (held === undefined) {
       held = {
-        group: { type, as, ...(since && { refused: since }) },
+        group: { type, ...(since && { refused: since }) },
         positions: [],
       };
       groups.set(key, held);
