@@ -42,7 +42,7 @@ A connector's process exits `0` once stopped cleanly, `1` for any other failure,
 ## Writing
 
 - Public prose (README, docs, issues, pull requests) follows the Google developer documentation style guide, in American English, with docs organized by Diátaxis: tutorials, how-to guides, reference and explanation kept apart.
-- A change that a reader of Marfa's docs would notice opens an issue on withmarfa/docs saying what changed, why and for whom; it does not edit the docs.
+- A change that a reader of Marfa's docs would notice opens an issue on withmarfa/docs saying what changed, why and for whom. A new plugin is the exception: whoever builds it writes its Catalog page there, merged once the plugin is released.
 
 ## Comments
 
