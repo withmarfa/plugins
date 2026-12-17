@@ -222,6 +222,7 @@ export interface Vendor {
     adopt?: true | readonly string[];
   };
   finer?: Kind["finer"];
+  merges?: string[];
   // The types the two-way connector carries back; every one where unset.
   carries?: string[] | undefined;
   carriesFrom?: string | undefined;
@@ -290,6 +291,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
         ...(held.finer !== undefined && { finer: held.finer }),
+        ...(held.merges !== undefined && { merges: held.merges }),
         ...(held.conflictedCopy !== undefined && {
           conflictedCopy: held.conflictedCopy,
         }),
@@ -432,9 +434,14 @@ export function twoWayConnector(held: Vendor) {
         held.failAfterLink = undefined;
         throw error;
       }
+      const answer = held.answer?.(change);
       if (intent !== undefined)
-        await context.outbound.acknowledge(change.item.id, intent.token);
-      return held.answer?.(change);
+        await context.outbound.acknowledge(
+          change.item.id,
+          intent.token,
+          answer,
+        );
+      return answer;
     },
     async remake(change, context) {
       (held.remakes ??= []).push({ change, runsBefore: held.runs });

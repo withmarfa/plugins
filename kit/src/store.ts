@@ -1,4 +1,4 @@
-import type { Agreement } from "./agreement.js";
+import { at, type Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
@@ -390,6 +390,7 @@ export function withRefusal(
   };
   if (fits(full)) return full;
   const bare: Agreement = { ...agreement, [as]: { change } };
+  if (!fits(bare)) Reflect.deleteProperty(bare, "moved");
   return fits(bare) ? bare : undefined;
 }
 
@@ -567,11 +568,24 @@ export class Store {
     // An agreement rebuilt for its fields keeps the row's agreed tags, and when
     // it was settled.
     const { tags, settled } = this.get(id) ?? {};
-    this.pending.set(id, {
+    const next: Agreement = {
       ...(tags !== undefined && { tags }),
       ...(settled !== undefined && { settled }),
       ...agreement,
-    });
+    };
+    // A move ends where the field is agreed again, or the vendor moved back.
+    const moved = Object.entries(agreement.moved ?? {}).filter(
+      ([field, from]) =>
+        ![from, at(agreement.marfa, field)].includes(
+          at(agreement.vendor, field),
+        ),
+    );
+    Reflect.deleteProperty(next, "moved");
+    if (moved.length > 0) next.moved = Object.fromEntries(moved);
+    for (const key of ["theirs", "moved"] as const)
+      if (next[key] !== undefined && !fits(next))
+        Reflect.deleteProperty(next, key);
+    this.pending.set(id, next);
   }
 
   // A purged row's agreement goes with it on the instance.

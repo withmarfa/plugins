@@ -1288,4 +1288,19 @@ describe("Notes kept read only", () => {
     expect(w.bridge.writes()).toEqual([]);
     expect(noteRow(w, note.id).properties["body"]).toBe("First");
   });
+
+  it("sends text added while it was on with the next edit once it is off", async () => {
+    const { note, row } = await held("First");
+    await ok(w, { apple_notes_read_only: true });
+    w.marfa.edit(row.id, { body: "First\n\nSecond" });
+    await ok(w, { apple_notes_read_only: false });
+    expect(w.bridge.writes()).toEqual([]);
+    w.marfa.edit(row.id, { body: "First\n\nSecond\n\nThird" });
+
+    await ok(w, { apple_notes_read_only: false });
+
+    expect(w.bridge.notes.get(note.id)?.body).toBe("First\n\nSecond\n\nThird");
+    expect(problem("declined:")).toBe("");
+    expect(copies()).toEqual([]);
+  });
 });
