@@ -377,3 +377,47 @@ test("read only changes nothing in Google", async () => {
   await w.once({ google_contacts_read_only: true });
   expect(w.people.calls.filter((one) => !one.startsWith("GET"))).toEqual([]);
 });
+
+test("a contact whose row Marfa refused is not written over", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  w.soon();
+  w.people.edit(person, { biographies: [{ value: "Theirs" }] });
+  const route = `PATCH /items/${w.row(person).id}`;
+  w.marfa.refuseWhere(route, () => true, 400, "validation_error");
+  w.marfa.edit(w.row(person).id, { notes: "Mine", nickname: "A" });
+  await w.once();
+  await w.once();
+  expect(person.fields["biographies"]).toEqual([{ value: "Theirs" }]);
+  expect(person.fields["nicknames"]).toBeUndefined();
+  w.marfa.stopRefusing();
+  w.soon();
+  await w.settled();
+  expect(person.fields["nicknames"]).toEqual([{ value: "A" }]);
+});
+
+test("a contact with no name gets none from an edit or a restore", async () => {
+  const person = w.people.add({
+    emailAddresses: [{ value: "ada@test.marfa.so" }],
+  });
+  w.people.add(named("Grace"));
+  await w.once();
+  w.soon();
+  const row = w.row(person);
+  expect(row.properties["name"]).toBe("ada@test.marfa.so");
+  w.marfa.edit(row.id, { notes: "Mine" });
+  await w.settled();
+  expect(person.fields).toEqual({
+    emailAddresses: [{ value: "ada@test.marfa.so" }],
+    biographies: [{ value: "Mine" }],
+  });
+  w.marfa.trash(row.id);
+  await w.settled();
+  w.marfa.restore(row.id);
+  w.soon();
+  await w.settled();
+  expect(w.linked(row).fields["names"]).toBeUndefined();
+  w.marfa.edit(row.id, { name: "Ada" });
+  await w.settled();
+  expect(w.linked(row).fields["names"]?.[0]?.["displayName"]).toBe("Ada");
+});

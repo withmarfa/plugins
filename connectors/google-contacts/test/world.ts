@@ -214,6 +214,28 @@ export class World {
     return ended;
   }
 
+  /** A run that ends at the first request, to Google or Marfa, that `at` names. */
+  async killedWhen(at: (call: string) => boolean): Promise<void> {
+    await new Promise<void>((done) => {
+      this.people.onCall = (call) => {
+        if (!at(call)) return;
+        this.people.arm(/./, { kind: "hung" });
+        done();
+      };
+      this.marfa.beforeAnswer = async ({ method, path }) => {
+        if (!at(`${method} ${path}`)) return;
+        done();
+        await new Promise(() => undefined);
+      };
+      void this.once().then(() => {
+        done();
+      });
+    });
+    this.people.onCall = undefined;
+    this.marfa.beforeAnswer = undefined;
+    this.marfa.holder = undefined;
+  }
+
   /** Runs until a run changes nothing in Marfa or Google, and says how many ran. */
   async settled(settings: Record<string, unknown> = {}): Promise<number> {
     for (let runs = 1; runs < 10; runs += 1) {

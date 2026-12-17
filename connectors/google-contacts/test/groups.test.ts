@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType } from "../src/config.js";
 import type { StubGroup, StubPerson } from "./people-stub.js";
-import { minute, named, World } from "./world.js";
+import { account, minute, named, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -288,4 +288,14 @@ test("a label renamed on both sides takes the later name", async () => {
   await w.once();
   expect(w.problems).toContain("takes each label name once");
   expect(w.marfa.rows.filter((one) => one.type === groupType)).toHaveLength(2);
+});
+
+test("a label purged in Marfa goes from Google and leaves its people", async () => {
+  const { club, people } = await clubbed();
+  w.marfa.purge(`${account}:${club.id}`);
+  await w.settled();
+  expect(w.people.groups.has(club.id)).toBe(false);
+  expect(w.rowsOf(club.id)).toEqual([]);
+  expect(people.map((one) => one.gone)).toEqual([undefined, undefined]);
+  expect(people.map((one) => w.groupsOf(w.row(one)))).toEqual([[], []]);
 });
