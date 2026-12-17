@@ -796,6 +796,75 @@ describe("the agreed base a change carries", () => {
     ]);
   });
 
+  // The vendor's and the person's changes meet while the row's history holds
+  // "earlier", from before the two agreed on "first".
+  async function conflicted(note: string | undefined) {
+    const noted = (note?: string) => ({
+      ...one,
+      properties: { ...one.properties, note },
+    });
+    const held = vendor([noted("earlier")]);
+    held.agreedBase = true;
+    await harness.twoWay(held);
+    held.entries = [one];
+    await harness.twoWay(held);
+    const row = harness.server.row("a:1");
+    harness.server.edit(row.id, { note: "first, edited" });
+    held.entries = [noted(note)];
+    held.changes.length = 0;
+    return { held, row };
+  }
+
+  it.each([
+    ["that an older version holds", "earlier"],
+    ["that is empty", undefined],
+  ])(
+    "is never the vendor's new value of a conflict, here one %s",
+    async (_what, note) => {
+      const { held } = await conflicted(note);
+
+      expect(await harness.twoWay(held)).toBe(0);
+
+      expect(held.changes.map((change) => change.agreed)).toEqual([
+        { note: "first" },
+      ]);
+    },
+  );
+
+  it("is left out after a conflict where Marfa's history holds only the vendor's new value", async () => {
+    const { held, row } = await conflicted("earlier");
+    harness.server.snapshots.set(
+      row.id,
+      (harness.server.snapshots.get(row.id) ?? []).filter(
+        (version) => version.properties["note"] !== "first",
+      ),
+    );
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(held.changes.map((change) => change.agreed)).toEqual([{}]);
+  });
+
+  it("is none where the two agreed on none, whatever the vendor holds since", async () => {
+    const held = vendor([
+      { ...one, properties: { ...one.properties, note: "earlier" } },
+    ]);
+    held.agreedBase = true;
+    await harness.twoWay(held);
+    const without = { title: "One", vendor_id: "v1" };
+    held.entries = [{ ...one, properties: without }];
+    await harness.twoWay(held);
+    harness.server.edit(harness.server.row("a:1").id, { note: "mine" });
+    held.entries = [{ ...one, properties: { ...without, note: "earlier" } }];
+    held.changes.length = 0;
+
+    expect(await harness.twoWay(held)).toBe(0);
+
+    expect(held.changes.map((change) => change.agreed)).toEqual([
+      { note: null },
+    ]);
+  });
+
   it("is absent, and no history is read, where the kind does not ask for it", async () => {
     const { held, row } = await editedOnce(false);
 

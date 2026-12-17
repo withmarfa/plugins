@@ -123,6 +123,7 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly finer?: import("./define.js").Kind["finer"];
+  readonly merges?: import("./define.js").Kind["merges"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
   readonly suspended?: (
@@ -1218,6 +1219,7 @@ export class Rows {
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
       finer: kind.finerNow,
+      merges: kind.merges,
       agreement,
       row: {
         properties: row.properties,
@@ -1366,12 +1368,6 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
     });
-    const stored = this.store.get(id);
-    if (stored?.theirs !== undefined && !fits(stored)) {
-      const next = { ...stored };
-      Reflect.deleteProperty(next, "theirs");
-      this.store.set(id, next);
-    }
     if (carriable(agreement.waiting)) this.marked.add(id);
     if (entry.connections !== undefined) {
       const { file, ...content } = entry;
@@ -2626,6 +2622,12 @@ export class Rows {
       if (!(error instanceof Refusal) || error.code !== "link_taken") {
         return error;
       }
+      const refused = this.store.get(item.id);
+      if (refused?.linking === value) {
+        const next = { ...refused };
+        Reflect.deleteProperty(next, "linking");
+        this.store.set(item.id, next);
+      }
       const holder = error.details["existing_id"];
       return new LinkTaken(
         `the link ${value} is already carried by ${typeof holder === "string" ? holder : "another row"}, so it is not written onto ${item.id}`,
@@ -2679,8 +2681,11 @@ export class Rows {
       state: agreement?.state ?? "active",
       link: value,
     };
-    Reflect.deleteProperty(next, "attempted");
-    Reflect.deleteProperty(next, "linking");
+    // The agreed link put back answers no write that still waits for its own.
+    if (before?.link !== value) {
+      Reflect.deleteProperty(next, "attempted");
+      Reflect.deleteProperty(next, "linking");
+    }
     // A create's link says the vendor made the row, not that the fields it
     // took were agreed, which the carry settles once the connector returns.
     if (agreement?.attempted !== undefined && agreement.link === undefined) {

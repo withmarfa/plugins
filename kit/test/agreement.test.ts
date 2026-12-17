@@ -356,6 +356,110 @@ describe("carried", () => {
     expect(next.marfa["body"]).toBeUndefined();
     expect(next.vendor["title"]).toBe(mark("One"));
   });
+
+  it("ends the vendor's move of the fields carried, whatever form it answers in", () => {
+    const moved = { title: mark("Zero"), body: mark("First") };
+    const next = carried({
+      fields,
+      agreement: { ...agreed(base), moved },
+      properties: { ...base, title: "Sent " },
+      state: "active",
+      changed: ["title"],
+      answered: {
+        source_id: "a:1",
+        properties: { ...base, title: "Sent" },
+      },
+    });
+    expect(next.moved).toEqual({ body: moved.body });
+  });
+});
+
+describe("a field the vendor changed while an edit of it waited", () => {
+  // The vendor went from "First" to "Theirs", and Marfa agreed "Plain".
+  const theirs = { ...base, body: "Theirs" };
+  const waited: Agreement = {
+    ...agreed(base),
+    vendor: sideOf(fields, theirs),
+    moved: { body: mark("First") },
+  };
+  const read = (
+    input: Partial<Parameters<typeof merge>[0]> = {},
+    properties: Record<string, unknown> = theirs,
+  ) =>
+    merge({
+      fields,
+      readOnly: never,
+      agreement: waited,
+      row: row(base),
+      entry: { source_id: "a:1", properties },
+      ...input,
+    });
+
+  it("lands once the edit is undone, from the first entry that gives it", () => {
+    expect(read().properties["body"]).toBe("Theirs");
+    expect(read().agreement.moved).toBeUndefined();
+    const without = read({}, { ...theirs, "@unwritten": ["body"] });
+    expect(without.properties["body"]).toBe("Plain");
+    expect(without.agreement.moved).toEqual(waited.moved);
+  });
+
+  it("isn't noted for a create whose answer was lost, where nothing was agreed", () => {
+    const made: Agreement = {
+      vendor: {},
+      marfa: {},
+      state: "active",
+      made: "2026-09-28T10:00:00.000Z",
+      waiting: { title: "2026-09-28T10:05:00.000Z" },
+    };
+    const input = {
+      fields,
+      readOnly: never,
+      entry: {
+        source_id: "a:1",
+        properties: { title: "One" },
+        changed_at: "2026-09-28T10:01:00.000Z",
+      },
+    };
+    const edited = merge({
+      ...input,
+      agreement: made,
+      row: row({ title: "One, edited" }),
+    });
+    expect(edited.agreement.moved).toBeUndefined();
+    const cleared = merge({
+      ...input,
+      agreement: { ...edited.agreement, made: made.made ?? "" },
+      row: row({}),
+    });
+    expect(cleared.properties).not.toHaveProperty("title");
+  });
+
+  it("doesn't land where the vendor went back, or nothing says it moved", () => {
+    expect(read({}, { ...base, body: "First" }).properties["body"]).toBe(
+      "Plain",
+    );
+    const before = { ...waited, theirs: { body: "Theirs" } };
+    Reflect.deleteProperty(before, "moved");
+    expect(read({ agreement: before }).properties["body"]).toBe("Plain");
+  });
+
+  it("never replaces a row's value the view can't read back", () => {
+    const properties = { title: "One", labels: ["a"], "@unread": ["body"] };
+    const kept = read({ row: row(properties) });
+    expect(kept.write).toBe(false);
+    expect(kept.agreement.moved).toEqual(waited.moved);
+  });
+
+  it.each([
+    ["adopt", { adopt: new Set(["body"]) }, "First"],
+    ["finer", { finer: new Set(["body"]) }, "Plain"],
+  ])("is agreed as it stands where %s names it", (_how, input, from) => {
+    const agreement = { ...waited, moved: { body: mark(from) } };
+    const kept = read({ ...input, agreement });
+    expect(kept.properties["body"]).toBe("Plain");
+    expect(kept.agreement.moved).toBeUndefined();
+    expect(kept.agreement.waiting).toBeUndefined();
+  });
 });
 
 describe("a field the type no longer declares", () => {

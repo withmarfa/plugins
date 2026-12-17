@@ -76,6 +76,7 @@ export function settleRow(
     "declined",
     "made",
     "theirs",
+    "moved",
     "copying",
     "statusWrite",
   ] as const)

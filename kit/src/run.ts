@@ -8,6 +8,7 @@ import {
   held,
   laterThan,
   mark,
+  movedByAnswer,
   noteWaiting,
   occurredKey,
   sideOf,
@@ -407,6 +408,7 @@ export function specsOf<E extends SettingsDeclaration>(
         {
           policy: kind.policy,
           finer: kind.finer,
+          merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,
@@ -1961,6 +1963,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${what}: ${reason ?? "its reason was too long to keep"}`,
     );
   };
+  // A refusal of a merge stands only while the vendor holds what was merged,
+  // so its marks of the merged fields are part of what was tried.
+  const tried = (change: Change, agreement: Agreement | undefined): string => {
+    const merged = (specs.get(change.item.type)?.merges ?? []).filter((field) =>
+      change.changed.has(field),
+    );
+    return merged.length === 0
+      ? sending(change)
+      : mark([
+          sending(change),
+          merged.map((field) => agreement?.vendor[field] ?? ""),
+        ]);
+  };
   // What a refusal names is kept with the row, so it stands until settled,
   // but never at the cost of the row's agreement.
   const refuse = (id: string, change: Change, error: Refused): void => {
@@ -1969,7 +1984,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const marked =
       agreement === undefined
         ? undefined
-        : withRefusal(agreement, sending(change), said);
+        : withRefusal(agreement, tried(change, agreement), said);
     refusedOf(id, change.kind, said, marked !== undefined);
     if (marked !== undefined) store.set(id, marked);
   };
@@ -1979,7 +1994,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     change: Change,
   ): boolean => {
     const refused = agreement.refused;
-    if (refused?.change !== sending(change)) return false;
+    if (refused?.change !== tried(change, agreement)) return false;
     refusedOf(id, change.kind, refused.reason);
     return true;
   };
@@ -2255,7 +2270,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const refusedOutbound = new Map<
     string,
-    { change: Change; reason?: string }
+    { change: Change; reason?: string; agreement?: Agreement }
   >();
   let narrowed: Promise<string[]> | undefined;
   const retryOwners = new Map<string, Scope>();
@@ -3873,11 +3888,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       else vendor[field] = value;
     }
     if (moved.size === 0) return;
-    store.set(item.id, {
+    const next: Agreement = {
       ...agreement,
       vendor,
       ...(answer.changed_at !== undefined && { changedAt: answer.changed_at }),
-    });
+    };
+    const edited = changedInMarfa(agreement, [...moved], item.properties);
+    store.set(item.id, movedByAnswer(agreement, next, edited));
     await rows.adoptAnswer(
       item.id,
       answer,
@@ -3894,7 +3911,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(current, "was");
     if (refused.was !== undefined) Object.assign(current, { was: refused.was });
     // A confirmed create may now be an update; its link alone is no new edit.
-    return sending(current) === sending({ ...refused, changed });
+    return (
+      tried(current, store.get(change.item.id)) ===
+      tried({ ...refused, changed }, held.agreement)
+    );
   };
   const releaseRefused = async (change: Change): Promise<boolean> => {
     const held = refusedOutbound.get(change.item.id);
@@ -4618,27 +4638,46 @@ export async function runOnce<E extends SettingsDeclaration>(
   // connector's own, agreed as `setLink` would have, however the run that
   // wrote it ended.
   const vouch = (kind: Spec, item: Item, agreement: Agreement): Agreement => {
-    const wrote = agreement.linking;
+    const { attempted, linking } = agreement;
     if (
-      wrote === undefined ||
-      agreement.link !== undefined ||
+      linking === undefined ||
       kind.link === undefined ||
-      lane(kind.type).rows.linkOf(item.properties) !== wrote
+      lane(kind.type).rows.linkOf(item.properties) !== linking
     )
       return agreement;
-    const marked = mark(wrote);
+    const marked = mark(linking);
     const next: Agreement = {
       ...agreement,
       vendor: { ...agreement.vendor, [kind.link]: marked },
       marfa: { ...agreement.marfa, [kind.link]: marked },
-      link: wrote,
+      link: linking,
     };
     Reflect.deleteProperty(next, "linking");
-    if (agreement.attempted !== undefined) {
-      next.made = agreement.attempted;
-      Reflect.deleteProperty(next, "attempted");
-    }
-    return next;
+    Reflect.deleteProperty(next, "attempted");
+    if (attempted === undefined) return next;
+    if (agreement.link === undefined) return { ...next, made: attempted };
+    // A remake's object is live at the vendor, and which two-way connections
+    // it was made with is unknown, so each is carried again.
+    for (const key of ["stateBy", "stateAt", "doubted", "apart"] as const)
+      Reflect.deleteProperty(next, key);
+    return {
+      ...next,
+      state: "active",
+      ...(kind.connections.size > 0 && {
+        connections: Object.fromEntries(
+          [...kind.connections].map((type) => [
+            type,
+            connections.mirrored(kind, type)
+              ? (agreement.connections?.[type] ?? [])
+              : [],
+          ]),
+        ),
+        waiting: {
+          ...agreement.waiting,
+          [connectionsKey]: clock.now().toISOString(),
+        },
+      }),
+    };
   };
   // Settling marks Marfa's side of a row whose create is still unanswered, so a
   // create the vendor never took has to unsay it. A field with the vendor's own
@@ -4772,8 +4811,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Found by the agreement's marks in Marfa's history, newest first, so the
   // base survives a restart and a declined change never becomes it. The
-  // vendor's mark goes first, since Marfa's differs where the vendor reshaped
-  // what it took.
+  // vendor's mark goes first, from before it changed the field, since Marfa's
+  // differs where the vendor never held the row's value.
   const withAgreed = async (
     kind: Spec,
     agreement: Agreement,
@@ -4789,7 +4828,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreed: Record<string, JsonValue> = {};
     const wanted = new Map<string, string[]>();
     for (const field of change.changed) {
-      const vendor = agreement.vendor[field] ?? "";
+      const vendor = agreement.moved?.[field] ?? agreement.vendor[field] ?? "";
       const marfa = agreement.marfa[field] ?? "";
       if (vendor === "") agreed[field] = null;
       else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
@@ -5403,8 +5442,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(current.id, agreement);
       }
     }
+    // A connection of a row in the bin waits for its restore.
+    const binned = current.state === "trashed";
     const moved =
-      changeKind !== "trashed" &&
+      !binned &&
       kind.connections.size > 0 &&
       (changeKind === "created" ||
         agreement.waiting?.[connectionsKey] !== undefined)
@@ -5430,11 +5471,6 @@ export async function runOnce<E extends SettingsDeclaration>(
         }))
       )
         return;
-      const binned =
-        current.state === "trashed" &&
-        connections
-          .typesFrom(kind.type)
-          .some((type) => connections.mirrored(kind, type));
       const left = Object.fromEntries(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
@@ -5899,10 +5935,14 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
-        const settled: Agreement = {
-          ...agreed,
-          ...(Object.keys(waiting).length > 0 && { waiting }),
-        };
+        const settled = movedByAnswer(
+          base,
+          {
+            ...agreed,
+            ...(Object.keys(waiting).length > 0 && { waiting }),
+          },
+          Object.keys(waiting).filter((field) => !sent.has(field)),
+        );
         store.set(
           id,
           meanwhile === undefined &&
@@ -6168,6 +6208,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         refusedOutbound.set(change.item.id, {
           change,
           reason: record.rejected,
+          ...(record.agreement !== undefined && {
+            agreement: record.agreement,
+          }),
         });
     }
     await fetchRows([
@@ -6176,6 +6219,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    // What was agreed of the rows whose remake a stopped run left.
+    const remade = new Map<string, Record<string, string[]>>();
     const copying = copyingOf([
       ...read.rows.keys(),
       ...read.connected.keys(),
@@ -6212,7 +6257,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { spec, rows } = lane(last.type);
       const kind = forRow(spec, last);
       if (kind.owned === false) continue;
-      const agreement = store.get(id);
+      let agreement = store.get(id);
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
         // keys as tombstones, named as the log last showed the row.
@@ -6315,6 +6360,35 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         continue;
       }
+      let { frames } = seen;
+      // The link a stopped run wrote is looked for in every frame, since a
+      // person may have typed over it. An edit from before it went with the
+      // vendor's write, so what waits is counted from it.
+      for (const [at, { item }] of seen.frames.entries()) {
+        const agreed = vouch(kind, item, agreement);
+        if (agreed === agreement) continue;
+        // A create's is agreed only where the row still holds it, in `carry`.
+        const replaced = agreement.link !== undefined;
+        const next = replaced ? agreed : agreement;
+        if (
+          replaced &&
+          agreement.attempted !== undefined &&
+          agreement.connections !== undefined
+        ) {
+          remade.set(id, agreement.connections);
+          connected.set(id, item.updated_at);
+        }
+        agreement = {
+          ...next,
+          waiting: Object.fromEntries(
+            Object.entries(next.waiting ?? {}).filter(([key]) =>
+              key.startsWith("@"),
+            ),
+          ),
+        };
+        frames = seen.frames.slice(at);
+        break;
+      }
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
       if (kind.twoWay && rows.linkOf(last.properties) !== agreement.link) {
@@ -6324,8 +6398,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         spec,
         // Only how the row stands now can differ from what it was settled to.
         settledKinds.has(last.type)
-          ? { frames: seen.frames.slice(-1), purged: false }
-          : seen,
+          ? { frames: frames.slice(-1), purged: false }
+          : { frames, purged: false },
         agreement,
       );
       own += observed.own;
@@ -6346,9 +6420,23 @@ export async function runOnce<E extends SettingsDeclaration>(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );
     for (const [id, since] of connected) {
-      const agreement = store.get(id);
+      let agreement = store.get(id);
       if (agreement === undefined) continue;
       const found = edges.get(id);
+      const before = remade.get(id);
+      if (found !== undefined && before !== undefined) {
+        const removed = await connections.removed(
+          found.item,
+          lane(found.item.type).spec,
+          before,
+          found.edges,
+        );
+        agreement = {
+          ...agreement,
+          connections: { ...agreement.connections, ...removed },
+        };
+        store.set(id, agreement);
+      }
       if (
         found !== undefined &&
         forRow(lane(found.item.type).spec, found.item).owned === false
