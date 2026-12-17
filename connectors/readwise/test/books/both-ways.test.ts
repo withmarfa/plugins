@@ -173,6 +173,26 @@ describe("a book both ways", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("sends the rest of a change whose date is out of order", async () => {
+    const run = await shelves();
+    const book = run.books.book({
+      finished_reading_at: "2026-11-20T12:00:00Z",
+    });
+    await run.once();
+    run.edit(book.id, {
+      started_reading_at: "2026-11-25",
+      review: "Slow at first.",
+    });
+    await run.once();
+    expect(book).toMatchObject({
+      started_reading_at: null,
+      review: "Slow at first.",
+    });
+    expect(Object.values(run.problems()).join()).toContain(
+      "started_reading_at (a book can't be finished before it was started)",
+    );
+  });
+
   it("moves a binned book to the deleted shelf, back when it is restored, and never again once purged", async () => {
     const run = await shelves();
     const { id } = run.books.book({ status: "finished" });
@@ -223,6 +243,34 @@ describe("a book both ways", () => {
     expect(Object.keys(run.problems())).toEqual([
       `revived:${run.row(binned.id).id}`,
     ]);
+  });
+});
+
+it("leaves a book binned with Books off in the bin until it is moved to a shelf there", async () => {
+  const run = await shelves();
+  const book = run.books.book();
+  await run.once();
+  const { id } = run.row(book.id);
+  run.marfa.trash(id);
+  await run.once({ readwise_books: false });
+  await run.once();
+  Object.assign(book, {
+    rating: 5,
+    progress: 0.5,
+    updated: "2026-12-10T09:00:00Z",
+  });
+  run.books.session({ book_id: book.id });
+  await run.once();
+  expect(run.row(book.id).state).toBe("trashed");
+  expect(run.sessions(book.id)).toEqual([]);
+  expect(book.status).toBe("want_to_read");
+  expect(run.problems()).toEqual({});
+  run.books.shelve(book, "finished");
+  await run.once();
+  expect(run.row(book.id)).toMatchObject({
+    id,
+    state: "active",
+    properties: { shelf: "finished", rating: 5 },
   });
 });
 

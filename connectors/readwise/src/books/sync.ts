@@ -94,7 +94,9 @@ function named(
   const now = new Set<string>();
   for (const { to_id: id } of held?.data ?? []) {
     const target = targets.get(id);
-    if (target === undefined || target.state === "trashed") return undefined;
+    // The person's own, or one still to be made there. Left unnamed, the kit leaves it.
+    if (target === undefined) continue;
+    if (target.state === "trashed") return undefined;
     now.add(linkOf(target));
     if (keep(linkOf(target))) links.add(linkOf(target));
   }
@@ -121,8 +123,24 @@ const linked = (rows: readonly Item[]): Map<string, Item> =>
       .map((row) => [row.id, row]),
   );
 
+const timeOf = (at: unknown): number =>
+  typeof at === "string" ? Date.parse(at) : 0;
+
+/** Whether a book in Marfa's bin is on the shelf it was on when last read, which only a person at Readwise moves it from. */
+const restsInBin = (row: Item | undefined, book: Book): boolean =>
+  row?.state === "trashed" &&
+  timeOf(row.properties["shelved_at"]) === timeOf(book.status_changed_at);
+
+function joinsBefore(row: Item | undefined): string[] {
+  const known = row?.properties["highlights_source"];
+  return Array.isArray(known) ? known.map(String) : [];
+}
+
 class Writer {
   private readonly written = new Set<number>();
+  private sources: ReadonlyMap<string, Item> = new Map();
+  /** The books just connected to their highlights, by link. */
+  readonly joined = new Set<string>();
   constructor(
     private readonly context: BooksContext,
     private readonly scope: Scope,
@@ -156,17 +174,20 @@ class Writer {
     const listed = new Set(lists.map(({ id }) => listLink(account, id)));
     const listsOn = context.written(listType.id).length > 0;
     const sourcesOn = context.written(sourceType.id).length > 0;
-    const sources = sourcesOn
-      ? await context.held(sourceType.id, { state: "any" })
-      : [];
-    const sourceRows = linked(sources);
+    this.sources = linked(
+      sourcesOn ? await context.held(sourceType.id, { state: "any" }) : [],
+    );
     const matches = joinSources(
       (library ?? []).filter(({ status }) => status !== deletedShelf),
-      [...sourceRows.values()].filter(active),
+      [...this.sources.values()].filter(active),
     );
     const unknown = new Set<string>();
     const shelved = found
-      .filter(({ status }) => status !== deletedShelf)
+      .filter(
+        (book) =>
+          book.status !== deletedShelf &&
+          !restsInBin(this.books.get(book.id), book),
+      )
       .sort((a, b) => a.id - b.id);
     let connected = listsOn ? progress.connected : undefined;
     const { changed = 0, through = 0 } = connected ?? {};
@@ -188,29 +209,26 @@ class Writer {
           row !== undefined &&
             (book.id <= through || Date.parse(row.updated_at) <= changed),
         );
-      const known = row?.properties["highlights_source"];
-      const joined = new Set(Array.isArray(known) ? known.map(String) : []);
+      const before = joinsBefore(row);
       const isIn =
         sourcesOn &&
         named(
           row,
           highlightsIn,
           sourceType.id,
-          sourceRows,
-          (matches.get(book.id) ?? []).filter((link) => !joined.has(link)),
+          this.sources,
+          (matches.get(book.id) ?? []).filter((link) => !before.includes(link)),
           () => true,
           true,
         );
+      if (isIn) this.joined.add(entry.source_id);
       // Only a connection seen on the row: one named is written as the run ends, so a run cut off first would leave it looking removed.
-      for (const { to_id: id } of row?.edges?.[highlightsIn]?.data ?? []) {
-        const source = sourceRows.get(id);
-        if (source !== undefined) joined.add(linkOf(source));
-      }
+      const joined = row === undefined ? [] : this.joinsOf(row);
       return {
         ...entry,
         properties: {
           ...entry.properties,
-          ...(joined.size > 0 && { highlights_source: [...joined].sort() }),
+          ...(joined.length > 0 && { highlights_source: joined }),
         },
         connections: {
           ...(inCollection && { "in-collection": inCollection }),
@@ -231,7 +249,7 @@ class Writer {
       connected = { changed, through: shelved[at + part.length - 1]?.id };
       await this.scope.state.checkpoint(stateKey, { ...progress, connected });
     }
-    for (const { id } of found) this.written.add(id);
+    for (const { id } of shelved) this.written.add(id);
     if (agreeing) {
       const rows = await context.held(bookType.id, { state: "any" });
       connected = {
@@ -247,6 +265,27 @@ class Writer {
         `Readwise Books has a shelf this connector does not know (${[...unknown].sort().join(", ")}), so the books on it have none in Marfa. Update the plugin`,
       );
     return connected;
+  }
+
+  /** Every source a book was ever connected to, so a connection a person removes is not made again. */
+  private joinsOf(row: Item): string[] {
+    const links = (row.edges?.[highlightsIn]?.data ?? [])
+      .flatMap(({ to_id: id }) => this.sources.get(id) ?? [])
+      .map(linkOf);
+    return [...new Set([...joinsBefore(row), ...links])].sort();
+  }
+
+  /** Records the connections this run made, once the checkpoint has written them. */
+  async recordJoins(): Promise<void> {
+    if (this.joined.size === 0) return;
+    for (const row of await this.context.held(bookType.id, {
+      state: "active",
+      edges: true,
+    }))
+      if (this.joined.has(linkOf(row)))
+        await this.scope.derive(bookType.id, [linkOf(row)], {
+          highlights_source: this.joinsOf(row),
+        });
   }
 
   async putSessions(found: readonly Session[], whole: boolean): Promise<void> {
@@ -441,6 +480,11 @@ export async function syncBooks(
     missing,
   };
   // A run that learned nothing new writes nothing.
-  if (JSON.stringify(next) !== JSON.stringify(saved))
-    await scope.state.checkpoint(stateKey, next);
+  if (
+    writer.joined.size === 0 &&
+    JSON.stringify(next) === JSON.stringify(saved)
+  )
+    return;
+  const { committed } = await scope.state.checkpoint(stateKey, next);
+  if (committed) await writer.recordJoins();
 }

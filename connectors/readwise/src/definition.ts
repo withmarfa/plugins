@@ -122,7 +122,7 @@ export function connector() {
           ...except(bookFields, writableBookFields, ["notes"]),
           thumbnailField,
         ],
-        derived: [thumbnailField],
+        derived: [thumbnailField, "highlights_source"],
         policy: (item, entry) => rowPolicy(bookType.id, config, item, entry),
         holdArchives: true,
         carriesFrom: carriesBooksFrom,
