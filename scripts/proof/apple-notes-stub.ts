@@ -170,6 +170,8 @@ export class AppleNotesStub {
   impostor = false;
   /** The next page asked for answers `409 snapshot_expired`. */
   expireNextPage = false;
+  /** Every page after the first answers `409 snapshot_expired` while set. */
+  expireEveryPage = false;
   libraryReads = 0;
   /** Called once a read of the library has been taken, as the phone may change a file then. */
   afterLibrary: (() => void) | undefined;
@@ -557,6 +559,7 @@ export class AppleNotesStub {
     if (
       page !== null &&
       (this.expireNextPage ||
+        this.expireEveryPage ||
         snapshot === undefined ||
         page.split(".")[0] !== snapshot.token ||
         !Number.isInteger(at))
