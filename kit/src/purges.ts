@@ -12,13 +12,13 @@ const stateCap = 512 * 1024;
 
 const hourMs = 3_600_000;
 
-// Where the log holds a purge, the type it names the row as there, which is
-// another than the kind's own while the kind is mapped onto one, and the row's
-// own link there.
+// Where the log holds a purge: the type it names the row as there, which is the
+// one the kind was mapped onto then, and the link the purge goes by where the
+// log shows another, `null` where it goes by none.
 export interface LoggedAt {
   readonly position: number;
   readonly as: string;
-  readonly own?: string;
+  readonly link?: string | null;
 }
 
 export interface LoggedPurges {
@@ -26,8 +26,7 @@ export interface LoggedPurges {
   as: string;
   refused?: { at: string; count: number };
   at: string;
-  // By position, the link a purge goes by where the log shows another; `null`
-  // where it goes by none.
+  // By position, as `LoggedAt` has it.
   links?: Record<string, string | null>;
 }
 
@@ -172,8 +171,11 @@ export function keptPurges(
             count: refused.count ?? 1,
           };
     const { type } = purge;
-    const { as, position, own } = logged;
-    const key = [type, as, since?.at, since?.count].join(" ");
+    const { as, position, link } = logged;
+    const key =
+      since === undefined
+        ? `${type} ${as}`
+        : `${type} ${as} ${since.at} ${String(since.count)}`;
     let held = groups.get(key);
     if (held === undefined) {
       held = {
@@ -183,11 +185,7 @@ export function keptPurges(
       groups.set(key, held);
     }
     held.positions.push(position);
-    const field = options.linkField(type);
-    const link = field === undefined ? undefined : purge.properties[field];
-    if (link !== own)
-      (held.group.links ??= {})[String(position)] =
-        typeof link === "string" ? link : null;
+    if (link !== undefined) (held.group.links ??= {})[String(position)] = link;
   }
   return {
     ...(purges.length > 0 && { purges }),

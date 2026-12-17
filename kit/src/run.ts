@@ -3916,7 +3916,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             named === undefined ? own : (named ?? undefined),
             keepsProperties(kind),
           ),
-          logged: { position, as, ...(own !== undefined && { own }) },
+          logged: { position, as, ...(named !== undefined && { link: named }) },
           ...(refused !== undefined && { refused }),
         });
       }
@@ -5898,14 +5898,20 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = relinked.get(id);
         relinked.delete(id);
         const own = rows.linkOf(last.properties);
-        const logged = seen.logged && {
-          ...seen.logged,
-          ...(own !== undefined && { own }),
+        const at = seen.logged;
+        const placed = (purge: Purge): Purge => {
+          const link = rows.linkOf(purge.properties);
+          return {
+            ...purge,
+            ...(at !== undefined && {
+              logged: { ...at, ...(link !== own && { link: link ?? null }) },
+            }),
+          };
         };
         // A run that went no further read it before and settled its link.
         const known = purged.get(id);
         if (known !== undefined) {
-          purged.set(id, { ...known, ...(logged && { logged }) });
+          purged.set(id, placed(known));
           continue;
         }
         if (ownersItem(spec, last) && own !== undefined) {
@@ -5935,10 +5941,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           // Remembered beside the unanswered create or remake it overtakes,
           // so that write can be settled, by the link its journal agreed:
           // the row's own may be one a person typed.
-          purged.set(id, {
-            ...purgeOf(last, kind.link, pending?.agreement?.link, keep),
-            ...(logged && { logged }),
-          });
+          purged.set(
+            id,
+            placed(purgeOf(last, kind.link, pending?.agreement?.link, keep)),
+          );
         } else if (before) {
           purgedBefore.add(id);
         } else if (
@@ -5959,10 +5965,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
             );
           } else {
-            purged.set(id, {
-              ...purgeOf(last, kind.link, link, keep),
-              ...(logged && { logged }),
-            });
+            purged.set(id, placed(purgeOf(last, kind.link, link, keep)));
           }
         }
         continue;
