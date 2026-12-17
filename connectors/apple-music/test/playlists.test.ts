@@ -96,10 +96,41 @@ describe("a playlist made or changed in Marfa", () => {
       folder: to.id,
     });
     expect(writes(w, /\/change$/)).toHaveLength(1);
-    w.marfa.removeEdge(edge.id);
+  });
+
+  it("declines moving it out of a folder and still takes a rename", async () => {
+    const folder = w.bridge.folder("Box");
+    const list = w.bridge.playlist("Before", [], { folder: folder.id });
     await ok(w);
-    expect(w.bridge.playlists.get(list.id)?.folder).toBeNull();
-    expect(parentOf(w, playlistRow(w, list.id))).toBeUndefined();
+    const row = playlistRow(w, list.id);
+    const edge = w.marfa.edges.find(
+      (one) => one.to_id === row.id && one.edge_type === "parent-of",
+    );
+    if (edge === undefined) throw new Error("no folder edge");
+    w.marfa.removeEdge(edge.id);
+    w.marfa.edit(row.id, { title: "After" });
+    await ok(w);
+    expect(w.bridge.playlists.get(list.id)).toMatchObject({
+      name: "After",
+      folder: folder.id,
+    });
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+    expect(problem(w, "apple-music-declined:")).toContain("out of a folder");
+    await ok(w);
+    expect(parentOf(w, playlistRow(w, list.id))).toBe(
+      folderRow(w, folder.id).id,
+    );
+    const sent = writes(w).length;
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+    const again = w.marfa.edges.find(
+      (one) => one.to_id === row.id && one.edge_type === "parent-of",
+    );
+    if (again === undefined) throw new Error("no folder edge");
+    w.marfa.removeEdge(again.id);
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+    expect(problem(w, "declined:")).toContain("out of a folder");
   });
 
   it("adds, removes and reorders songs in one run", async () => {

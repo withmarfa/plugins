@@ -600,6 +600,11 @@ export class MusicStub {
     const folder = body["folder"];
     if (typeof folder === "string" && !this.folders.has(folder))
       throw rejected("folder_not_found", "Music has no such folder.");
+    if (folder === null && playlist.folder !== null)
+      throw rejected(
+        "cannot_leave_folder",
+        "Music can move a playlist into a folder but not out to the top of the library.",
+      );
     const kept = playlist.entries.filter((one) => !remove.has(one));
     const present = new Set(kept);
     const result = [...kept, ...add.filter((one) => !present.has(one))];

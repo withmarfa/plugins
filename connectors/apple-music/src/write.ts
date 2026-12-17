@@ -88,6 +88,7 @@ const declinedCodes = new Set([
   "song_not_in_library",
   "duplicate_songs",
   "folder_not_found",
+  "cannot_leave_folder",
 ]);
 
 // Codes that say Music holds something other than this run read.
@@ -752,9 +753,15 @@ async function carriedPlaylist(
       parts["description"] = description;
   }
   const folder = folderOf(change, session);
-  if (folder !== undefined && folder !== playlist.folder)
+  // Music 13.7 doesn't move a playlist from a folder to the top of the library.
+  const leaving = folder === null && playlist.folder !== null;
+  const leftFolder = `Music can't move ${named(item)} out of a folder to the top of the library, so Marfa put it back in its folder`;
+  if (folder !== undefined && folder !== playlist.folder && !leaving)
     parts["folder"] = folder;
-  if (Object.keys(parts).length === 0) return playlistEntry(playlist);
+  if (Object.keys(parts).length === 0) {
+    if (leaving) throw new Declined(leftFolder);
+    return playlistEntry(playlist);
+  }
   const answer = answerOf(
     await session.bridge.send(`/v1/music/playlists/${link}/change`, {
       request: uuidFor(item.id, "change", playlist.etag, JSON.stringify(parts)),
@@ -764,6 +771,8 @@ async function carriedPlaylist(
   );
   session.took(answer);
   if (!answer.applied) throw notKept(item);
+  if (leaving)
+    context.log.condition(`apple-music-declined:${item.id}`, leftFolder);
   return answer.playlist === null ? undefined : playlistEntry(answer.playlist);
 }
 
