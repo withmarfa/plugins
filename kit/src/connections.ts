@@ -489,7 +489,6 @@ export class Connections {
         ([target]) => !wanted.has(target) && (mirror || agreed.has(target)),
       )
       .map(([target, edge]): [string, string] => [target, edge.id]);
-    // The vendor's position of each target it names one for, by row.
     const told = new Map<string, number>();
     const pendingAt: Record<string, number> = {};
     for (const target of named) {
@@ -596,7 +595,6 @@ export class Connections {
     );
   }
 
-  // Each type's targets, with the position each edge holds.
   async standing(
     item: Item,
     spec: Spec,
