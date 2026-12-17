@@ -17,6 +17,7 @@ import { proveAppleReminders } from "./apple-reminders.js";
 import { proveRetryArchive } from "./retry-archive.js";
 import { proveHolds } from "./holds.js";
 import { proveGoogleSignIn } from "./google-sign-in.js";
+import { proveGoogleTasks } from "./google-tasks.js";
 import { provePlugins } from "./plugins.js";
 import { proveInboundRetry } from "./inbound-retry.js";
 import { proveWatchCheckpoint, proveOutbound } from "./watch-checkpoint.js";
@@ -87,6 +88,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   holds: (c) => proveHolds(c.marfa, c.url),
   plugins: (c) => provePlugins(c.url, c.mintKey),
   "google-sign-in": (c) => proveGoogleSignIn(c.url, c.armFault),
+  "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),
   "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
   "todoist-mapping": (c) => proveTodoistMapping(c.marfa, c.url, c.manager),

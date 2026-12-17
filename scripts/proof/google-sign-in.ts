@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,33 +7,39 @@ import { createClient } from "@withmarfa/client";
 import { bundleProof } from "./bundle-proof.js";
 import { check } from "./check.js";
 import { ConnectorUnderProof, registration } from "./connector.js";
+import {
+  clientId,
+  clientSecret,
+  GoogleProvider,
+  signInToGoogle,
+} from "./google-provider.js";
 import { connectorKey, managerKeyAt, setSettings } from "./host.js";
 import { installPlugin } from "./install.js";
 import type { ProofServer } from "./server.js";
-import { runMarfa } from "../release/plugins.ts";
 
 const plugin = "google-calendar";
 const source = resolve(
   import.meta.dirname,
   "../../proof/google-calendar-connector.ts",
 );
-const clientId = "proof-client.apps.googleusercontent.com";
-const clientSecret = "GOCSPX-proof-client-secret";
 const calendarScopes = [
   "https://www.googleapis.com/auth/calendar.events",
   "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
 ];
 
-class Google {
-  readonly tokens: URLSearchParams[] = [];
-  issued: string | undefined;
-  ended = false;
+class Google extends GoogleProvider {
   url = "";
   private server: Server | undefined;
 
   async start(): Promise<this> {
     this.server = createServer((request, response) => {
-      void this.answer(request).then(([status, body]) => {
+      const chunks: Buffer[] = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
+      request.on("end", () => {
+        const path = new URL(request.url ?? "/", "http://stand-in").pathname;
+        const { status, body } = path.endsWith("/calendarList")
+          ? { status: 200, body: { items: [] } }
+          : this.answer(path, Buffer.concat(chunks).toString("utf8"));
         response.writeHead(status, { "content-type": "application/json" });
         response.end(JSON.stringify(body));
       });
@@ -54,53 +60,15 @@ class Google {
       closing.closeAllConnections();
     });
   }
-
-  private async answer(request: IncomingMessage): Promise<[number, unknown]> {
-    const path = new URL(request.url ?? "/", "http://stand-in").pathname;
-    if (path === "/token") return this.token(await form(request));
-    if (path === "/userinfo") return [200, { sub: "proof-account" }];
-    if (path.endsWith("/calendarList")) return [200, { items: [] }];
-    return [404, {}];
-  }
-
-  private token(sent: URLSearchParams): [number, unknown] {
-    this.tokens.push(sent);
-    if (sent.get("grant_type") === "authorization_code") {
-      this.issued = `1//proof-refresh-token-${String(this.tokens.length)}`;
-      return [
-        200,
-        { access_token: "ya29.sign-in", refresh_token: this.issued },
-      ];
-    }
-    if (this.ended || sent.get("refresh_token") !== this.issued) {
-      return [400, { error: "invalid_grant" }];
-    }
-    // Marfa refuses a token with under five minutes to live and keeps one only while more than five minutes remain, so this one is asked for again within seconds.
-    return [
-      200,
-      {
-        access_token: `ya29.proof-${String(this.tokens.length)}`,
-        expires_in: 302,
-        scope: ["openid", ...calendarScopes].join(" "),
-      },
-    ];
-  }
-}
-
-async function form(request: IncomingMessage): Promise<URLSearchParams> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of request) chunks.push(Buffer.from(chunk as Buffer));
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
 export async function proveGoogleSignIn(
   url: string,
   armFault: ProofServer["armFault"],
 ): Promise<void> {
-  const google = await new Google().start();
+  const google = await new Google(calendarScopes).start();
   const directory = await mkdtemp(join(tmpdir(), "proof-google-"));
   const owner = createClient({ baseUrl: url, credential: managerKeyAt(url) });
-  const asOwner = { MARFA_API_URL: url, MARFA_API_KEY: managerKeyAt(url) };
   try {
     await armFault("sign-in-provider", google.url);
     await check(
@@ -163,22 +131,13 @@ export async function proveGoogleSignIn(
     await check(
       "google-calendar: `marfa plugins sign-in` through the stand-in provider keeps the refresh token the provider issued as the connector's secret",
       async () => {
-        const printed = await runMarfa(["plugins", "sign-in", plugin], {
-          env: asOwner,
-        });
-        const address = /https?:\/\/\S+/.exec(printed.stdout)?.[0] ?? "";
-        const state = new URL(address || "http://none").searchParams.get(
-          "state",
+        const { address, callback } = await signInToGoogle(
+          url,
+          plugin,
+          "proof-code",
         );
-        if (printed.code !== 0 || !address.startsWith(`${google.url}/`)) {
-          throw new Error(
-            `exit ${String(printed.code)}, printed ${printed.stdout}${printed.stderr}`,
-          );
-        }
-        const back = await fetch(
-          `${url}/connect/oauth/callback?${new URLSearchParams({ state: state ?? "", code: "proof-code" }).toString()}`,
-          { redirect: "manual", headers: { accept: "text/html" } },
-        );
+        if (!address.startsWith(`${google.url}/`))
+          throw new Error(`the sign-in is at ${address}`);
         const status = await owner.GET("/plugins/{name}/connector/sign-in", {
           params: { path: { name: plugin } },
         });
@@ -186,17 +145,17 @@ export async function proveGoogleSignIn(
           (sent) => sent.get("grant_type") === "authorization_code",
         );
         if (
-          back.status !== 200 ||
+          callback !== 200 ||
           status.data?.status !== "signed_in" ||
           google.issued === undefined ||
           exchange?.get("client_id") !== clientId ||
           exchange.get("client_secret") !== clientSecret
         ) {
           throw new Error(
-            `callback ${String(back.status)}, status ${JSON.stringify(status.data ?? status.error)}, issued ${String(google.issued !== undefined)}`,
+            `callback ${String(callback)}, status ${JSON.stringify(status.data ?? status.error)}, issued ${String(google.issued !== undefined)}`,
           );
         }
-        return `the callback answered ${String(back.status)}, the sign-in is signed_in, and the provider was sent the client's ID and secret`;
+        return `the callback answered ${String(callback)}, the sign-in is signed_in, and the provider was sent the client's ID and secret`;
       },
     );
     await check(
@@ -226,8 +185,7 @@ export async function proveGoogleSignIn(
     await check(
       "google-calendar: once Google ends the grant, the connector stops with exit 4 and a condition to sign in again, which a new sign-in mends",
       async () => {
-        google.ended = true;
-        await new Promise((done) => setTimeout(done, 2500));
+        await google.end();
         const ran = await connector.once();
         const said =
           (await registration(owner, key.id)).problems["google:reconnect"] ??
@@ -241,17 +199,7 @@ export async function proveGoogleSignIn(
           );
         }
         google.ended = false;
-        const again = await runMarfa(["plugins", "sign-in", plugin], {
-          env: asOwner,
-        });
-        const address = /https?:\/\/\S+/.exec(again.stdout)?.[0] ?? "";
-        const state = new URL(address || "http://none").searchParams.get(
-          "state",
-        );
-        await fetch(
-          `${url}/connect/oauth/callback?${new URLSearchParams({ state: state ?? "", code: "proof-code-2" }).toString()}`,
-          { redirect: "manual", headers: { accept: "text/html" } },
-        );
+        await signInToGoogle(url, plugin, "proof-code-2");
         const mended = await connector.once();
         if (mended.code !== 0) {
           throw new Error(
