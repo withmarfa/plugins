@@ -1534,8 +1534,8 @@ export class ScriptedServer {
     if (
       source === undefined ||
       target === undefined ||
-      source.state === "trashed" ||
-      target.state === "trashed"
+      (end !== undefined &&
+        (source.state === "trashed" || target.state === "trashed"))
     )
       throw new ScriptedRefusal(404, "item_not_found");
     if (end === undefined && change.properties === undefined)
@@ -3218,19 +3218,24 @@ export class ScriptedServer {
         },
       };
     }
-    if (source.state === "trashed" || target.state === "trashed") {
-      return {
-        index,
-        outcome: "errored",
-        error: { code: "item_not_found", message: "an end is in the bin" },
-      };
-    }
     const held = this.edges.find(
       (edge) =>
         edge.from_id === source.id &&
         edge.to_id === target.id &&
         edge.edge_type === entry["edge_type"],
     );
+    // As the server does, a held edge's properties change with its target in
+    // the bin; only a new edge needs both ends out of it.
+    if (
+      source.state === "trashed" ||
+      (held === undefined && target.state === "trashed")
+    ) {
+      return {
+        index,
+        outcome: "errored",
+        error: { code: "item_not_found", message: "an end is in the bin" },
+      };
+    }
     const properties =
       typeof entry["properties"] === "object" && entry["properties"] !== null
         ? (entry["properties"] as Record<string, unknown>)

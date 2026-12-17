@@ -163,6 +163,24 @@ describe("built-in references", () => {
     expect(targets()).toEqual(["new", "outside", "personal"]);
   });
 
+  it("keeps a reference to a target in the bin while the vendor names it", async () => {
+    const held = referencing([entry("source"), entry("highlight", ["source"])]);
+    expect(await harness.once(held)).toBe(0);
+    const edgeWrites = () =>
+      harness.server.requests.filter(
+        (request) =>
+          request.method !== "GET" && request.path.startsWith("/edges"),
+      ).length;
+    const writes = edgeWrites();
+    harness.server.trash(harness.server.row("source").id);
+    expect(await harness.once(held)).toBe(0);
+    expect(targets()).toEqual(["source"]);
+    harness.server.restore(harness.server.row("source").id);
+    expect(await harness.once(held)).toBe(0);
+    expect(targets()).toEqual(["source"]);
+    expect(edgeWrites()).toBe(writes);
+  });
+
   it("holds the page checkpoint after a refused reference and advances after a successful retry", async () => {
     const held = referencing();
     let fail = true;

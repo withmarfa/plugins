@@ -1002,7 +1002,6 @@ export class Marfa {
       to_id: string;
       edge_type: string;
       properties?: Record<string, unknown>;
-      version?: number;
     }[],
   ): Promise<BulkResult[]> {
     const results: BulkResult[] = [];
