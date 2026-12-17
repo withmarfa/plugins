@@ -10,11 +10,12 @@ export interface Asked {
   refused: Map<string, string>;
 }
 
-const given = (row: Row, field: string): unknown => {
+const given = (row: Row, field: string): string | number | undefined => {
   const value = row[field];
-  return value === undefined || value === null || value === ""
-    ? undefined
-    : value;
+  return typeof value === "number" ||
+    (typeof value === "string" && value !== "")
+    ? value
+    : undefined;
 };
 
 function shelfAsked(
@@ -94,13 +95,20 @@ function totalAsked(row: Row, field: string, most: number): number {
 }
 
 /** The Marfa field an answer about one of Books' own names, where the two differ. */
-const marfaField = { status: "shelf", rating: "readwise_rating" } as const;
+const marfaField: Readonly<Record<string, string>> = {
+  status: "shelf",
+  rating: "readwise_rating",
+};
+const plainer: Readonly<Record<string, string>> = {
+  shelf: "progress",
+  readwise_rating: "rating",
+};
 export function marfaFieldOf(
   field: string,
   changed: ReadonlySet<string>,
 ): string {
-  const name = marfaField[field as keyof typeof marfaField] ?? field;
-  const other = { shelf: "progress", readwise_rating: "rating" }[name];
+  const name = marfaField[field] ?? field;
+  const other = plainer[name];
   return other !== undefined && !changed.has(name) ? other : name;
 }
 

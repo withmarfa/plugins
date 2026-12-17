@@ -72,8 +72,8 @@ function isbnOf(value: unknown): string | undefined {
   const digits = plain(value).replace(/[\s-]/g, "");
   if (!/^\d{9}[\dx]$/.test(digits)) return digits || undefined;
   const body = `978${digits.slice(0, 9)}`;
-  const sum = [...body].reduce(
-    (total, digit, at) => total + Number(digit) * (at % 2 === 0 ? 1 : 3),
+  const sum = Array.from(body, Number).reduce(
+    (total, digit, at) => total + digit * (at % 2 === 0 ? 1 : 3),
     0,
   );
   return `${body}${String((10 - (sum % 10)) % 10)}`;

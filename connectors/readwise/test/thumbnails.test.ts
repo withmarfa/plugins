@@ -51,7 +51,7 @@ function row(
   } as unknown as Held[number];
 }
 
-async function pass(rows: Held, make: Make) {
+function pass(rows: Held, make: Make) {
   const derived: { keys: readonly string[]; values: unknown }[] = [];
   const context = {
     derive: (_type: string, keys: readonly string[], values: unknown) => {
@@ -84,7 +84,7 @@ describe("the thumbnail pass", () => {
         height: 3,
       });
     };
-    const { context, derived, sources } = await pass(
+    const { context, derived, sources } = pass(
       [
         row("1", { image_url: "https://a.test/1.jpg" }),
         row("2", {
@@ -135,7 +135,7 @@ describe("the thumbnail pass", () => {
       row("3", { image_url: "https://a.test/busy" }),
       row("4", { image_url: "https://a.test/drop" }),
     ];
-    const first = await pass(rows, make);
+    const first = pass(rows, make);
     const clock = Date.parse("2026-12-01T10:00:00Z");
     const done = await makeThumbnails(first.context, {
       type: sourceType.id,
@@ -167,7 +167,7 @@ describe("the thumbnail pass", () => {
 
     // The next run asks again for none of them.
     asked.length = 0;
-    const second = await pass(rows, make);
+    const second = pass(rows, make);
     const next = await makeThumbnails(second.context, {
       type: sourceType.id,
       rows: second.sources,
@@ -179,7 +179,7 @@ describe("the thumbnail pass", () => {
     expect(next.refused).toBe(4);
 
     // After the wait it asks again only for those that may pass.
-    const third = await pass(rows, make);
+    const third = pass(rows, make);
     await makeThumbnails(third.context, {
       type: sourceType.id,
       rows: third.sources,
@@ -193,7 +193,7 @@ describe("the thumbnail pass", () => {
     ]);
 
     asked.length = 0;
-    const other = await pass(
+    const other = pass(
       [row("1", { image_url: "https://a.test/other" }), ...rows.slice(1)],
       make,
     );
@@ -234,7 +234,7 @@ describe("the thumbnail pass", () => {
       row("good", { image_url: "https://a.test/good.jpg" }),
     ];
     const clock = Date.parse("2026-12-01T10:00:00Z");
-    const first = await pass(rows, make);
+    const first = pass(rows, make);
     const done = await makeThumbnails(first.context, {
       type: sourceType.id,
       rows: first.sources,
@@ -244,7 +244,7 @@ describe("the thumbnail pass", () => {
     });
     expect(done.made).toBe(0);
     expect(done.left).toBe(1);
-    const second = await pass(rows, make);
+    const second = pass(rows, make);
     const next = await makeThumbnails(second.context, {
       type: sourceType.id,
       rows: second.sources,
@@ -268,7 +268,7 @@ describe("the thumbnail pass", () => {
     let refusals = {};
     for (let start = 0; start < rows.length; start += maxThumbnailsPerRun) {
       clock += 1000;
-      const run = await pass(rows, make);
+      const run = pass(rows, make);
       const done = await makeThumbnails(run.context, {
         type: sourceType.id,
         rows: run.sources,
@@ -286,7 +286,7 @@ describe("the thumbnail pass", () => {
 
   it("drops the refusal of a source that has its thumbnail now, or is gone", async () => {
     const make: Make = () => Promise.reject(new Error("not asked"));
-    const run = await pass(
+    const run = pass(
       [
         row("1", {
           image_url: "https://a.test/1.jpg",
@@ -323,7 +323,7 @@ describe("the thumbnail pass", () => {
     const rows = Array.from({ length: maxThumbnailsPerRun + 4 }, (_, n) =>
       row(String(n), { image_url: `https://a.test/${String(n)}.jpg` }),
     );
-    const { context, derived, sources } = await pass(rows, make);
+    const { context, derived, sources } = pass(rows, make);
     const done = await makeThumbnails(context, {
       type: sourceType.id,
       rows: sources,
@@ -355,7 +355,7 @@ describe("carrying a thumbnail in a write of the source", () => {
     properties: Record<string, unknown>,
   ): Record<string, unknown> =>
     withThumbnail({ source_id: sourceId, properties }, kept).properties;
-  it("carries it only while the image is the address it was made from", async () => {
+  it("carries it only while the image is the address it was made from", () => {
     const kept = thumbnailRows(rows);
     expect(
       write(kept, "primary:source:1", { image_url: "https://a.test/1.jpg" })[
@@ -370,7 +370,7 @@ describe("carrying a thumbnail in a write of the source", () => {
       write(kept, "primary:source:3", { image_url: "https://a.test/3.jpg" }),
     ).not.toHaveProperty("thumbnail");
   });
-  it("finds the row by its canonical key too", async () => {
+  it("finds the row by its canonical key too", () => {
     const kept = thumbnailRows(rows);
     expect(
       write(kept, "primary:reader-document:other", {
@@ -429,7 +429,7 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
         },
       ]);
     expect(written).toHaveLength(1);
-    const run = await pass([], make);
+    const run = pass([], make);
     const done = await makeThumbnails(run.context, {
       type: sourceType.id,
       rows,
@@ -470,7 +470,7 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
         changed_at: "2026-12-01T10:00:00Z",
       },
     ]);
-    const run = await pass([], make);
+    const run = pass([], make);
     const done = await makeThumbnails(run.context, {
       type: sourceType.id,
       rows,
@@ -618,7 +618,7 @@ describe("the turns of the thumbnail pass", () => {
       ),
       row("good", { image_url: good }),
     ];
-    const { context, derived, sources } = await pass(held, make);
+    const { context, derived, sources } = pass(held, make);
     let state: { refusals: ThumbnailRefusals; cursor?: string } = {
       refusals: {},
     };
@@ -710,7 +710,7 @@ describe("a thumbnail and the picture it was made from", () => {
         height: 3,
       });
     };
-    const { context, sources } = await pass(
+    const { context, sources } = pass(
       [row("1", { image_url: now, thumbnail: stale })],
       make,
     );

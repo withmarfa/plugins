@@ -6,7 +6,10 @@ const highlightsIn = "readwise.highlights-in";
 const work = { title: "The Paper Lighthouse", author: "Ines Varga" };
 
 const posts = (run: Shelves) =>
-  run.sent().filter(([line]) => String(line).startsWith("POST")).length;
+  run
+    .sent()
+    .filter(([line]) => typeof line === "string" && line.startsWith("POST"))
+    .length;
 
 describe("a book made in Marfa", () => {
   it("is made in Books with what the person filled in, once, and keeps its row", async () => {

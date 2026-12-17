@@ -120,8 +120,9 @@ export function mapBook(
     readwise_id: String(book.id),
     account,
     title:
-      book.title?.trim() ||
-      (typeof held === "string" && held.trim() !== "" ? held : "Untitled book"),
+      [book.title?.trim(), held].find(
+        (title) => typeof title === "string" && title.trim() !== "",
+      ) ?? "Untitled book",
     author: book.author,
     description: product?.summary,
     published_at: product?.publishing_date,
@@ -183,7 +184,7 @@ export function mapList(account: string, list: List): Entry {
     readwise_id: list.id,
     account,
     title: list.name,
-    description: list.description || undefined,
+    description: list.description === "" ? undefined : list.description,
     readwise_updated_at: list.updated,
   };
   fitKinds(values, listKinds);

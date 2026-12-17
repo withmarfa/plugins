@@ -289,8 +289,8 @@ async function createBook(
   const { account } = session;
   const source_id = identity(account, "book", id);
   // The kit writes nothing of a remake's answer to the row, so that says what the row still holds.
-  const { notes: _, ...properties } = remake
-    ? row
+  const properties: Record<string, unknown> = remake
+    ? { ...row }
     : {
         ...held(item, own, wanted.fields),
         canonical_key: source_id,
@@ -298,6 +298,7 @@ async function createBook(
         account,
       };
   // Books was never sent the note, and one said to be there would be cleared by the next read.
+  Reflect.deleteProperty(properties, "notes");
   return settle(change, context, { source_id, properties });
 }
 
