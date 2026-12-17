@@ -79,7 +79,7 @@ function byId<Id>(
   );
 }
 
-/** What an entry names of one connection: the links wanted, and those the row holds that `keep` says to leave. None where the row holds one to a target in the bin, which the kit would take for gone, or where nothing is new: the kit reads a row twice for each connection named. */
+/** What an entry names of one connection: the links wanted, and those the row holds that `keep` says to leave. None where the row holds one to a target in the bin, which stays though Readwise no longer lists it, so a restore brings its books back, or where nothing is new: the kit reads a row twice for each connection named. */
 function named(
   row: Item | undefined,
   connection: string,
