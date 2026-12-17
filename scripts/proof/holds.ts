@@ -155,6 +155,99 @@ export async function proveHolds(
       },
     );
     await check(
+      "kit holds: a delete the connector names waits alone for the owner's value, then goes after every other change, and not while a row it would take has one the vendor has not answered",
+      async () => {
+        const library = { held: ["e500", "e501", "e502"], gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        const [list, inside, other] = ["e500", "e501", "e502"].map((one) =>
+          rows.get(one),
+        );
+        assert.ok(list && inside && other);
+        await trash(marfa, list.id);
+        await trash(marfa, other.id);
+        const vendor = { ...library, takes: { e500: ["e501"] } };
+        const asked = await run(vendor);
+        assert.equal(asked.code, 0, asked.output);
+        assert.deepEqual(asked.noted, ["read", "delete e502"]);
+        const message = (await problems())["deletes-waiting"];
+        assert.ok(message?.includes("the entry e500 and the 1 in it"), message);
+        const value =
+          /^Set proof_holds_confirm_deletes=(\S+) /.exec(message ?? "")?.[1] ??
+          "";
+        assert.ok(value.startsWith("2:"), message);
+
+        const edited = await marfa.PATCH("/items/{id}", {
+          params: { path: { id: inside.id } },
+          body: {
+            version: inside.version,
+            properties: { children: "1" },
+            properties_mode: "merge",
+          },
+        });
+        assert.ok(edited.data, JSON.stringify(edited.error));
+        const confirmed = { proof_holds_confirm_deletes: value };
+        const blocked = await run({ ...vendor, down: ["e501"] }, confirmed);
+        assert.equal(blocked.code, 0, blocked.output);
+        assert.deepEqual(blocked.noted, ["read"]);
+        const waiting = (await problems())["deletes-waiting"];
+        assert.ok(waiting?.includes(inside.id), waiting);
+
+        const sent = await run(vendor, confirmed);
+        assert.equal(sent.code, 0, sent.output);
+        assert.deepEqual(
+          sent.noted.filter((line) => line !== "read"),
+          ["change e501", "delete e500"],
+        );
+        assert.equal((await problems())["deletes-waiting"], undefined);
+        return `e500 waited as ${value} while e502 went; confirmed, it waited for e501 and then went last`;
+      },
+    );
+    await check(
+      "kit holds: the purge of a row whose delete the connector names is never sent, even with the value shown set, and a condition says the vendor keeps it",
+      async () => {
+        const library = { held: ["e510", "e511", "e512"], gone: [], size: 100 };
+        const seeded = await run(library);
+        assert.equal(seeded.code, 0, seeded.output);
+        const rows = await rowsOf(marfa, holdsType, name);
+        const [waits, between, other] = ["e510", "e511", "e512"].map((one) =>
+          rows.get(one),
+        );
+        assert.ok(waits && between && other);
+        await trash(marfa, waits.id);
+        const vendor = { ...library, takes: { e510: ["e900"], e511: [] } };
+        const asked = await run(vendor);
+        assert.equal(asked.code, 0, asked.output);
+        assert.deepEqual(asked.noted, ["read"]);
+        const message = (await problems())["deletes-waiting"];
+        const value =
+          /^Set proof_holds_confirm_deletes=(\S+) /.exec(message ?? "")?.[1] ??
+          "";
+        assert.ok(value.startsWith("2:"), message);
+        await purge(marfa, waits.id);
+        for (const row of [between, other]) {
+          await trash(marfa, row.id);
+          await purge(marfa, row.id);
+        }
+
+        const ran = await run(vendor, { proof_holds_confirm_deletes: value });
+        assert.equal(ran.code, 0, ran.output);
+        assert.deepEqual(ran.noted, ["read", "delete e512"]);
+        const kept = await problems();
+        assert.equal(kept["deletes-waiting"], undefined);
+        const said = kept["purges-unconfirmed"];
+        assert.ok(said?.includes("the entry e510 and the 1 in it"), said);
+        assert.ok(said?.includes("the entry e511 and the 0 in it"), said);
+        const next = await run(vendor, { proof_holds_confirm_deletes: value });
+        assert.equal(next.code, 0, next.output);
+        assert.deepEqual(next.noted, ["read"]);
+        assert.equal((await problems())["purges-unconfirmed"], undefined);
+        return `e510, purged while it waited as ${value}, and e511, binned and purged between two runs, were never sent; e512, which no one named, was`;
+      },
+    );
+
+    await check(
       "kit marks: an entry's reason marks its row read only for a person, and an entry with none clears it",
       async () => {
         const reason = "The vendor locked this entry.";

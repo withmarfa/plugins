@@ -121,6 +121,34 @@ export interface DeleteBatch {
   readonly from: readonly DeletingFrom[];
 }
 
+export interface ConfirmedDelete {
+  /** The trashed or purged row, as `change.item.id` names it. */
+  readonly item: string;
+  /** What goes, as the owner reads it after "delete", such as `the list "Work" and its 12 tasks`. */
+  readonly what: string;
+  /** The vendor's id of what is deleted. */
+  readonly id: string;
+  /** The vendor's id of everything the delete takes with it, whether or not Marfa holds it. */
+  readonly takes: readonly string[];
+  /** The type of the rows `takes` names by their link. */
+  readonly type: string;
+}
+
+export interface ConfirmedDeletes {
+  readonly vendor: string;
+  readonly deletes: readonly ConfirmedDelete[];
+}
+
+export interface DeletesWaiting {
+  readonly why?: string;
+  readonly blocked?: readonly string[];
+  readonly unread: readonly string[];
+}
+
+interface AskedDelete extends ConfirmedDelete {
+  readonly trashedAt: string | null;
+}
+
 // Each key is kept as the first 8 bytes of its SHA-256, packed in base64 by
 // type, and matched against the type's active rows.
 export interface KeptHolds {
@@ -198,6 +226,20 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
   };
 }
 
+// As many as fit in `room`, the first always in part.
+function listing(all: readonly string[], room: number): string {
+  for (let shown = all.length; shown > 0; shown -= 1) {
+    const rest = all.length - shown;
+    const text = [
+      ...all.slice(0, shown),
+      ...(rest > 0 ? [`${String(rest)} more`] : []),
+    ].join(" and ");
+    if (text.length <= room) return text;
+    if (shown === 1) return `${text.slice(0, Math.max(0, room - 3))}...`;
+  }
+  return "";
+}
+
 function stale(
   setting: string,
   given: unknown,
@@ -226,6 +268,8 @@ interface HoldOptions {
   readonly stored: KeptHolds;
   readonly info: (message: string) => void;
   readonly condition: (key: string, message: string) => void;
+  // The longest condition kept.
+  readonly conditionCap: number;
 }
 
 export interface Settling {
@@ -255,6 +299,8 @@ export class Holds {
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
   private deletesMatched = false;
+  private asking = "";
+  private readonly asked = new Map<string, AskedDelete>();
 
   constructor(private readonly options: HoldOptions) {
     const kept = options.stored.releasing;
@@ -435,9 +481,124 @@ export class Holds {
     )
       ? ` To keep the ${batch.things}, restore the trashed rows in Marfa.`
       : "";
-    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
+    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}, so nothing is carried and the connector stops.${operations}${stale(setting, given, undefined)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
+  }
+
+  confirmDeletes(
+    { vendor, deletes }: ConfirmedDeletes,
+    trashedAt: (item: string) => string | null,
+  ): void {
+    const problem = confirmSettingProblem(
+      this.options.settings,
+      confirmSetting(this.options.connector, "deletes"),
+    );
+    if (problem !== undefined)
+      throw new Error(`confirmDeletes needs ${problem}`);
+    this.asking = vendor;
+    for (const one of deletes)
+      this.asked.set(one.item, { ...one, trashedAt: trashedAt(one.item) });
+  }
+
+  asksFor(item: string): boolean {
+    return this.asked.has(item);
+  }
+
+  // The named deletes the setting confirms: all of them or none.
+  confirmedDeletes(): readonly ConfirmedDelete[] {
+    const all = [...this.asked.values()];
+    return this.confirms(all) ? all : [];
+  }
+
+  // From the deletes alone, never the value last spent: one setting serves this
+  // and holdDeletes, and a value spent there must not change the one shown here.
+  // When each row was trashed is what makes a value good for one batch, since a
+  // row restored and trashed again has another.
+  private valueOf(deletes: readonly AskedDelete[]): string {
+    const members = deletes.map(({ item, id, type, takes, trashedAt }) => {
+      const taken = [...new Set(takes)].sort();
+      return { size: 1 + taken.length, of: [item, id, type, taken, trashedAt] };
+    });
+    return confirmationOf(
+      members.reduce((sum, { size }) => sum + size, 0),
+      members.map(({ of }) => JSON.stringify(of)),
+      undefined,
+    );
+  }
+
+  private confirms(deletes: readonly AskedDelete[]): boolean {
+    const given =
+      this.options.env[confirmSetting(this.options.connector, "deletes")];
+    return deletes.length > 0 && given === this.valueOf(deletes);
+  }
+
+  // Says the named deletes still wait, and what for where they are confirmed.
+  // Ids go before the words that say what to do are cut.
+  deletesWait(
+    waiting: (item: string) => boolean,
+    { why, blocked = [], unread }: DeletesWaiting,
+  ): void {
+    const deletes = [...this.asked.values()].filter(({ item }) =>
+      waiting(item),
+    );
+    if (deletes.length === 0) return;
+    const setting = confirmSetting(this.options.connector, "deletes");
+    const value = this.valueOf(deletes);
+    const keep = "To keep one, restore it in Marfa.";
+    const meanwhile =
+      unread.length > 0
+        ? `Meanwhile nothing of ${unread.join(" or ")} is read from ${this.asking}, since what an unanswered create made there can't be told apart.`
+        : undefined;
+    const whats = deletes.map((one) => one.what);
+    const named = (ids: number): string => {
+      if (ids === 0) return "";
+      const rest = blocked.length - ids;
+      return `: ${blocked.slice(0, ids).join(", ")}${rest > 0 ? ` and ${String(rest)} more` : ""}`;
+    };
+    const said = (ids: number): { text: string; room: number } => {
+      const [start, end] = this.confirms(deletes)
+        ? [
+            `${setting}=${value} confirms deleting `,
+            [
+              ` from ${this.asking}. Leave it set until this condition clears. ${keep}`,
+              meanwhile,
+              why,
+              blocked.length > 0 &&
+                `It waits for ${String(blocked.length)} ${blocked.length === 1 ? "row" : "rows"} it would take, whose changes in Marfa have not reached the vendor${named(ids)}.`,
+            ],
+          ]
+        : [
+            `Set ${setting}=${value} until this condition clears to delete `,
+            [
+              ` from ${this.asking}. ${keep}`,
+              `${meanwhile ?? "Nothing else waits for it."}${stale(setting, this.options.env[setting], undefined)}`,
+            ],
+          ];
+      const rest = end.filter(Boolean).join(" ");
+      const room = this.options.conditionCap - start.length - rest.length;
+      return { text: `${start}${listing(whats, room)}${rest}`, room };
+    };
+    const enough = Math.min(100, whats.join(" and ").length);
+    let ids = Math.min(3, blocked.length);
+    while (ids > 0 && said(ids).room < enough) ids -= 1;
+    this.options.condition("deletes-waiting", said(ids).text);
+  }
+
+  // Says the vendor keeps what these purges would have deleted.
+  purgesUnconfirmed(purges: readonly ConfirmedDelete[]): void {
+    if (purges.length === 0) return;
+    const whats = purges.map(({ what }) => what);
+    const start = `${this.asking} keeps `;
+    const end =
+      purges.length === 1
+        ? ", since its row was purged in Marfa before the delete was confirmed and done. If it is no longer wanted, delete it there."
+        : ", since their rows were purged in Marfa before the deletes were confirmed and done. If they are no longer wanted, delete them there.";
+    this.options.info(`${start}${whats.join(" and ")}${end}`);
+    this.options.condition(
+      "purges-unconfirmed",
+      `${start}${listing(whats, this.options.conditionCap - start.length - end.length)}${end}`,
+    );
   }
 
   // Called once preflight returns, when every holdDeletes of the run has been
