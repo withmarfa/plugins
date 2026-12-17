@@ -1332,6 +1332,8 @@ export class Rows {
         carriable(agreement.waiting) && { refused: was.refused }),
       ...(was?.declined !== undefined &&
         carriable(agreement.waiting) && { declined: was.declined }),
+      ...(was?.doubted === true &&
+        agreement.waiting?.[stateKey] !== undefined && { doubted: true }),
       ...(was?.made !== undefined &&
         carriable(agreement.waiting) && { made: was.made }),
       ...(was?.copying !== undefined &&

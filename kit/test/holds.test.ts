@@ -361,3 +361,34 @@ describe("what a hold keeps", () => {
     expect(rows.written.sort()).toEqual([key(0), key(2)]);
   });
 });
+
+it("names fewer blocked rows before it cuts what a confirmed delete says", () => {
+  const ask = (env: Record<string, string>) => {
+    const made = holds(env);
+    made.holds.confirmDeletes(
+      {
+        vendor: "A vendor with a rather long name",
+        deletes: [
+          { item: "a", what: `the list "${"Long ".repeat(40)}"` },
+          { item: "b", what: "the list B" },
+        ].map((one) => ({ ...one, id: one.item, takes: [], type: "t" })),
+      },
+      () => null,
+    );
+    made.holds.deletesWait(() => true, {
+      why: "The vendor has not taken it.",
+      blocked: keys(0, 6),
+      unread: ["vendor.task-list"],
+    });
+    return made.conditions.get("deletes-waiting") ?? "";
+  };
+  const value = /=(\S+) /.exec(ask({}))?.[1] ?? "";
+  const said = ask({ test_confirm_deletes: value });
+  expect(said).toMatch(
+    /^test_confirm_deletes=2:\S+ confirms deleting the list /,
+  );
+  expect(said.length).toBeLessThanOrEqual(500);
+  expect(said).toContain("To keep one, restore it in Marfa.");
+  expect(said).toContain("nothing of vendor.task-list is read");
+  expect(said).toMatch(/have not reached the vendor\.$/);
+});

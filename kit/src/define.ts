@@ -576,7 +576,7 @@ export interface PreflightContext<
   readonly holdDeletes: (batch: DeleteBatch) => void;
   /**
    * Asks the owner before each named trash is sent, whatever its size: only
-   * those wait, and the rest of the run goes on.
+   * those wait, and the rest of the run goes on. A named purge is never sent.
    *
    * Raises `deletes-waiting` with the value `<connector>_confirm_deletes` takes
    * for exactly these deletes and what each takes. Once confirmed they go after
@@ -585,9 +585,12 @@ export interface PreflightContext<
    * Read what it takes again in `onChange`, and throw `Unreachable` where the
    * owner was not shown all of it.
    *
-   * Name each on every run it is among the trashes, and leave it out of
-   * `holdDeletes`. Throws for a row that is not, one named twice, or a `type`
-   * with no link. Only from `preflight`.
+   * Name each on every run it is among the trashes or purges, except one the
+   * vendor says is already gone: left out, it is sent again and settled. Throw
+   * where the vendor can't say.
+   *
+   * Leave each out of `holdDeletes`. Throws for a row that is in neither, one
+   * named twice, or a `type` with no link. Only from `preflight`.
    */
   readonly confirmDeletes: (batch: ConfirmedDeletes) => void;
 }
