@@ -742,10 +742,9 @@ export interface Kind<K extends string = string> {
   readonly agreedBase?: boolean;
   /**
    * Whether the properties say the vendor holds the row archived. An entry that
-   * says so leaves an archived row archived; one that does not brings it back if
-   * its stored properties said archived, else only if this connector archived
-   * it. It archives nothing: follow the upsert with `archive`, which
-   * `holdArchives` then does not count.
+   * says so leaves an archived row so; else the row returns if its stored
+   * properties said so or this connector archived it. It archives nothing:
+   * follow the upsert with `archive`, which `holdArchives` then doesn't count.
    */
   readonly archived?: (
     properties: Readonly<Record<string, unknown>>,

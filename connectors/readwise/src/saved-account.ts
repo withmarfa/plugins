@@ -3,11 +3,10 @@ const moved = {
     "Readwise account or endpoint changed against saved progress; restore the original configuration",
   listing: "Reader account or endpoint changed against saved progress",
 };
-export type SavedProgress = keyof typeof moved;
 
 /** Refuses progress saved under another account or address. */
 export function refuseMoved(
-  progress: SavedProgress,
+  progress: keyof typeof moved,
   saved: { account?: unknown; endpoint?: unknown },
   account: string,
   endpoint: string,
