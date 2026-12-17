@@ -3230,6 +3230,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     waitUntil,
     accessToken,
     linked,
+    inspect,
     outbound: {
       get: (id) => {
         const record = outbound.get(id);

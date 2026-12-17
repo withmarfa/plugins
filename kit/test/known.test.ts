@@ -123,11 +123,18 @@ it("propagates a refused identity lookup instead of reporting absence", async ()
 
 it("inspects unagreed identities in every state and tombstones by link and natural key", async () => {
   let checking = false;
+  let binned: (string | undefined)[] = [];
   const connector = defineConnector({
     name: "test",
     source: "test",
     settings: [],
     types: [{ type: linkedType, fields: ["title", "vendor_id"] }],
+    async preflight(_, context) {
+      const links = ["vendor:trashed"];
+      const { items } = await context.inspect(linkedType.id, { links });
+      binned = items.map((item) => item.state);
+    },
+    onChange: () => Promise.resolve(undefined),
     async run(context) {
       if (!checking) {
         await context.upsert(
@@ -197,6 +204,7 @@ it("inspects unagreed identities in every state and tombstones by link and natur
   );
   checking = true;
   expect(await start(connector, harness.runtime(["--once"]))).toBe(0);
+  expect(binned).toEqual(["trashed"]);
 });
 
 it("enumerates legacy same-source rows in every retained state", async () => {
