@@ -14,7 +14,7 @@ export async function provePositions(
   owner: MarfaClient,
 ): Promise<void> {
   await check(
-    "a connector writes the position its vendor gives a connection, rewrites only the edge the vendor moved, carries a position a person moved in Marfa as moved without writing the vendor's back, and keeps the position of a connection to a thread in the bin in step",
+    "a connector writes the position its vendor gives a connection, rewrites only the edge the vendor moved, carries a position a person moved in Marfa as moved without writing the vendor's back, holds the vendor's positions into that thread until the next run, and keeps the position of a connection to a thread in the bin in step",
     async () => {
       const source = "proof-positions",
         type = "proof.positions.message";
@@ -108,18 +108,24 @@ export async function provePositions(
         assert.ok(placed.data, JSON.stringify(placed.error));
         await run([
           ["a", 1],
-          ["b", 5],
+          ["b", 6],
           ["c", 3],
         ]);
         assert.deepEqual(await carried(), [
           { message: "c", added: [], removed: [], moved: [["thread", 7]] },
         ]);
         assert.deepEqual(await positions(), { a: 1, b: 5, c: 7 });
+        await run([
+          ["a", 1],
+          ["b", 6],
+          ["c", 7],
+        ]);
+        assert.deepEqual(await positions(), { a: 1, b: 6, c: 7 });
 
         const third = await versions();
         await run([["a", 1], ["b"], ["c", 7]]);
         assert.deepEqual(await versions(), third);
-        assert.deepEqual(await positions(), { a: 1, b: 5, c: 7 });
+        assert.deepEqual(await positions(), { a: 1, b: 6, c: 7 });
         assert.equal((await carried()).length, 1);
 
         const threadId = (await rowsOf(marfa, type, source)).get("thread")?.id;
@@ -127,15 +133,15 @@ export async function provePositions(
         await trash(owner, threadId);
         await run([
           ["a", 1],
-          ["b", 5],
+          ["b", 6],
           ["c", 9],
         ]);
-        assert.deepEqual(await positions(), { a: 1, b: 5, c: 9 });
+        assert.deepEqual(await positions(), { a: 1, b: 6, c: 9 });
         await restore(owner, threadId);
         const fourth = await versions();
         await run([
           ["a", 1],
-          ["b", 5],
+          ["b", 6],
           ["c", 9],
         ]);
         assert.deepEqual(await versions(), fourth);
@@ -145,7 +151,7 @@ export async function provePositions(
           ).length,
           1,
         );
-        return "positions 1, 2 and 3 written, a quiet run and a run whose entry names no position write no edge, the vendor's move of b rewrites only b's edge, a person's move of c to 7 reaches onChange as moved and stays 7, and with the thread in the bin the vendor's move of c to 9 is written to the edge it kept and agreed, so the run after the restore writes nothing";
+        return "positions 1, 2 and 3 written, a quiet run and a run whose entry names no position write no edge, the vendor's move of b rewrites only b's edge, a person's move of c to 7 reaches onChange as moved and stays 7 while the vendor's move of b to 6 in the same run waits for the next one, and with the thread in the bin the vendor's move of c to 9 is written to the edge it kept and agreed, so the run after the restore writes nothing";
       } finally {
         await rm(directory, { recursive: true, force: true });
       }
