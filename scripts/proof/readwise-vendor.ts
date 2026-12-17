@@ -29,7 +29,7 @@ export interface ReaderFixtureHighlight {
   note?: string;
   color?: string;
   url?: string | null;
-  location?: number;
+  location?: number | null;
   location_type?: string;
   highlighted_at?: string;
   created_at?: string;

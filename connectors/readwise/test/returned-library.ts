@@ -13,10 +13,10 @@ export interface Shape {
   pageSize?: number;
   sources?: number;
   each?: number;
-  addresses?: boolean;
+  addresses?: boolean | "shared";
 }
 
-/** An app's highlights over many sources; without `addresses` they look as Kindle's do. */
+/** An app's highlights over many sources; without `addresses` they look as Kindle's do, and with shared ones as those marked on a web page. */
 export async function library({
   settings = {},
   incremental = false,
@@ -41,14 +41,19 @@ export async function library({
           id,
           text: `The passage numbered ${String(id)} that the app first sent`,
           color: "yellow",
-          location: index * 10,
+          location: addresses === "shared" ? null : index * 10,
           location_type: addresses ? "time_offset" : "location",
           highlighted_at: new Date(
             Date.parse("2026-08-01T09:00:00Z") + id * 60_000,
           ).toISOString(),
           created_at: "2026-09-01T09:00:00Z",
           updated_at: "2026-09-01T09:00:00Z",
-          ...(addresses && { url: `https://app.example/snip/${String(id)}` }),
+          ...(addresses && {
+            url:
+              addresses === "shared"
+                ? `https://app.example/page/${String(at)}`
+                : `https://app.example/snip/${String(id)}`,
+          }),
         };
       }),
     });
@@ -64,6 +69,7 @@ export async function library({
     ] as Record<string, unknown> | undefined;
   return {
     ...run,
+    settings,
     progress,
     row: (id: number) => marfa.row(`primary:highlight:${String(id)}`),
     live: (id: number) =>

@@ -77,6 +77,27 @@ function alike(one: Looks, other: Looks): boolean {
   return text || (place && moment);
 }
 
+/** A page's own address is shared by every passage marked on it, however long after. */
+function anotherPassage(held: Looks, sent: Looks): boolean {
+  const { text, place } = shared(held, sent);
+  return (
+    !text &&
+    !place &&
+    held.moment !== undefined &&
+    sent.moment !== undefined &&
+    sent.moment > held.moment
+  );
+}
+
+/** One place and time say the same passage, even where its words were changed at Readwise. */
+function sameMark(one: Looks, other: Looks): boolean {
+  const { place, moment, named } = shared(one, other);
+  return (
+    moment &&
+    (place || (named && one.place === undefined && other.place === undefined))
+  );
+}
+
 function likeness(held: Looks, sent: Looks): number {
   const { text, place, moment, source, named } = shared(held, sent);
   const samePlace = held.place === sent.place;
@@ -186,18 +207,38 @@ export class Recognition {
 
   // An active row goes before a later one in the bin, so deleting one of two duplicates never costs the other.
   private fits(sent: Looks): Known[] {
-    const near = this.known
+    const fitting = this.known
       .near(sent)
       .filter((one) => one.id !== sent.id && !this.surelyOther(one, sent))
       .map((one) => ({ one, score: this.score(one, sent) }))
       .filter(({ one, score }) => score > 0 && !this.rivaled(one, sent, score));
-    const best = Math.max(...near.map(({ score }) => score));
+    const best = Math.max(...fitting.map(({ score }) => score));
+    const top = fitting
+      .filter(({ score }) => score === best)
+      .map(({ one }) => one);
     const rank = (one: Known) =>
       one.state === "active" ? (this.free(one) ? 2 : 1) : 0;
-    return near
-      .filter(({ score }) => score === best)
-      .map(({ one }) => one)
-      .sort((a, b) => rank(b) - rank(a) || b.id - a.id);
+    return [
+      ...top,
+      ...this.cleanedLater(
+        top,
+        fitting.map(({ one }) => one),
+      ),
+    ].sort((a, b) => rank(b) - rank(a) || b.id - a.id);
+  }
+
+  // A person can change the words at Readwise after an earlier sending, so the row still with the app's own can be the older one.
+  private cleanedLater(
+    top: readonly Known[],
+    fitting: readonly Known[],
+  ): readonly Known[] {
+    if (top.some(({ state }) => state === "active")) return [];
+    const others = fitting.filter(
+      (one) => !top.includes(one) && top.some((first) => sameMark(first, one)),
+    );
+    // Two passages can be marked at one place and time, and one still standing can be the other of them.
+    const replaced = others.filter(({ standing }) => !standing);
+    return replaced.length > 0 ? replaced : others;
   }
 
   private free({ id, standing, marfa }: Known): boolean {
@@ -233,7 +274,8 @@ export class Recognition {
       this.unheld.at(sent.url ?? "").length < 2 &&
       held.filter(({ state }) => state === "active").length < 2 &&
       others.every((other) => alike(one, other)) &&
-      held.every((other) => !other.standing || alike(other, sent))
+      held.every((other) => !other.standing || alike(other, sent)) &&
+      held.some((other) => !anotherPassage(other, sent))
     );
   }
 }

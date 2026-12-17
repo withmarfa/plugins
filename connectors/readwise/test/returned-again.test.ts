@@ -3,6 +3,7 @@ import {
   day,
   doubled,
   few,
+  first,
   highlightType,
   linkedId,
   problems,
@@ -51,6 +52,82 @@ describe("a library an earlier sending doubled", () => {
       }
     },
   );
+
+  it.each([true, false, "shared"] as const)(
+    "keeps a copy cleaned up at Readwise, and one then binned, addresses %s",
+    async (addresses) => {
+      const run = await doubled({ addresses });
+      const { marfa, vendor, copyOf } = run;
+      const [cleaned, binned, purged] = [1_000, 1_001, 1_002].map(copyOf) as [
+        string,
+        string,
+        string,
+      ];
+      for (const id of [cleaned, binned, purged])
+        Object.assign(run.live(linkedId(marfa.byId(id).properties)) ?? {}, {
+          text: `Cleaned at Readwise ${id}`,
+          updated_at: new Date().toISOString(),
+        });
+      run.nextDay();
+      await run.walk();
+      expect(marfa.byId(cleaned).properties["text"]).toMatch(/^Cleaned/);
+      marfa.trash(binned);
+      marfa.trash(purged);
+      await run.walk();
+      marfa.purgeById(purged);
+      await run.walk();
+      const before = seen(run);
+      const sent = sendings(vendor);
+      for (let times = 0; times < 2; times++) {
+        const live = await run.returns();
+        expect(seen(run)).toEqual(before);
+        expect(linkedId(marfa.byId(cleaned).properties)).toBe(live[0]);
+      }
+      expect(sendings(vendor)).toEqual(sent);
+    },
+  );
+
+  it("tells apart two passages marked at one place and time, where one was cleaned up at Readwise and binned", async () => {
+    const run = await few({ addresses: false });
+    const { marfa, vendor } = run;
+    const [one, other] = run.source().highlights;
+    if (!one || !other) throw new Error("no highlights");
+    Object.assign(other, {
+      location: one.location,
+      highlighted_at: one.highlighted_at,
+    });
+    run.nextDay();
+    await run.walk();
+    const settings = run.settings;
+    settings["readwise_returned_highlights"] = "Take the source's copy";
+    const [first = 0, second = 0] = await run.returns();
+    delete settings["readwise_returned_highlights"];
+    Object.assign(run.live(first) ?? {}, {
+      text: "Cleaned at Readwise",
+      updated_at: new Date().toISOString(),
+    });
+    run.nextDay();
+    await run.walk();
+    marfa.trash(run.row(first).id);
+    await run.walk();
+    const kept = run.row(second).id;
+    const before = seen(run);
+    vendor.deleteSent(true);
+    const live = vendor.sendAgain();
+    // The other passage comes back a run before the one in the bin does.
+    const [late] = run.source().highlights.splice(
+      run.source().highlights.findIndex(({ id }) => id === live[0]),
+      1,
+    );
+    if (late === undefined) throw new Error("no copy");
+    run.nextDay();
+    await run.walk();
+    run.source().highlights.push(late);
+    run.nextDay();
+    await run.walk();
+    expect(seen(run)).toEqual(before);
+    expect(linkedId(marfa.byId(kept).properties)).toBe(live[1]);
+  });
 
   it("loses no edit where this version doubled it when its wait ended", async () => {
     const run = await few();
@@ -280,6 +357,71 @@ describe("an address", () => {
         { ...one, ...changed, id: 5_001 },
         { ...two, ...changed, id: 5_002 },
       );
+    run.nextDay();
+    await run.walk();
+    expect(seen(run)).toEqual(before);
+  });
+
+  it.each([
+    ["while its row is active", false],
+    ["once its row is archived", true],
+  ])(
+    "does not hide another passage marked there after the first was deleted at Readwise, %s",
+    async (_, archived) => {
+      const run = await few();
+      run.marfa.edit(run.id(1_000), { note: "Mine" });
+      await run.walk();
+      const [one] = run.source().highlights;
+      if (one === undefined) throw new Error("no highlight");
+      one.is_deleted = true;
+      // Marked offline before the last read ended, and passed on after it.
+      const marked = new Date(Date.now() - 60_000).toISOString();
+      if (archived) {
+        run.nextDay();
+        await run.walk();
+      }
+      run.source().highlights.push({
+        ...one,
+        id: 5_001,
+        text: "Another passage of the page",
+        note: "",
+        location: 777,
+        highlighted_at: marked,
+        created_at: new Date().toISOString(),
+        is_deleted: false,
+      });
+      run.nextDay();
+      await run.walk();
+      expect(run.row(5_001)).toMatchObject({
+        state: "active",
+        properties: { text: "Another passage of the page" },
+      });
+      expect(run.held(1_000)).toMatchObject({
+        state: "archived",
+        properties: { note: "Mine", text: first(1_000) },
+      });
+    },
+  );
+
+  it.each([
+    ["its place", { location: 0 }],
+    ["its words", { location: 777, text: first(1_000) }],
+  ])("still names a copy dated later that keeps %s", async (_, kept) => {
+    const run = await few();
+    run.marfa.edit(run.id(1_000), { text: "Cleaned" });
+    await run.walk();
+    const before = seen(run);
+    const [one] = run.source().highlights;
+    if (one === undefined) throw new Error("no highlight");
+    one.is_deleted = true;
+    run.source().highlights.push({
+      ...one,
+      text: "The app's words, changed",
+      ...kept,
+      id: 5_001,
+      highlighted_at: new Date(Date.now() - 60_000).toISOString(),
+      is_deleted: false,
+    });
     run.nextDay();
     await run.walk();
     expect(seen(run)).toEqual(before);
