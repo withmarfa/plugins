@@ -1,0 +1,50 @@
+{
+  "name": "apple-voice-memos",
+  "title": "Apple Voice Memos",
+  "description": "Recordings and folders from Apple Voice Memos on a Mac, with each recording's transcript as its body, read through the Apple bridge.",
+  "mark": "simple-icons:apple",
+  "maker": "WithMarfa",
+  "marfa": "0.0.123",
+  "connector": {
+    "source": "apple-voice-memos",
+    "source_name": "Apple Voice Memos",
+    "source_mark": "simple-icons:apple",
+    "kinds": [
+      {
+        "name": "recording",
+        "type": "apple.voice_memos.recording",
+        "direction": "in",
+        "favorite": true
+      },
+      {
+        "name": "folder",
+        "type": "apple.voice_memos.folder",
+        "direction": "in"
+      }
+    ],
+    "edge_types": ["in-collection"],
+    "settings": [
+      {
+        "name": "apple_bridge_key",
+        "label": "Apple bridge key",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "apple_bridge_port",
+        "label": "Apple bridge port",
+        "kind": "number",
+        "default": 47219,
+        "required": false
+      },
+      {
+        "name": "apple_voice_memos_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
+        "required": false
+      }
+    ],
+    "runs": { "on": "host" }
+  }
+}
