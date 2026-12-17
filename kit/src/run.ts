@@ -4077,7 +4077,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       ),
       current.properties,
     );
-    const back = stale.length === 0 ? [] : await rows.putBack(id, stale, true);
+    const own = stale.length === 0 ? [] : await rows.agreeOwn(id, stale);
+    const edited = stale.filter((field) => !own.includes(field));
+    const back =
+      edited.length === 0 ? [] : await rows.putBack(id, edited, true);
     if (back.length > 0) {
       raised.set(`put-back:${id}`, putBackText(id, back));
     }

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
   type Change,
@@ -477,4 +477,66 @@ it("refuses to adopt a field the kind does not declare", async () => {
   held.policy = () => ({ adopt: ["tittle"] });
   expect(await harness.twoWay(held)).not.toBe(0);
   expect(harness.lines.join("\n")).toContain("undeclared policy field tittle");
+});
+
+describe("a read-only field whose agreement a run could not save", () => {
+  const cutOff = async () => {
+    const held = vendor([entry("Old", "First")]);
+    held.readOnly = ["note"];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [entry("Old", "Second")];
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => harness.server.row("one").properties["note"] === "Second",
+      400,
+      "refused",
+    );
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    expect(harness.server.row("one").properties["note"]).toBe("Second");
+    return held;
+  };
+  const putBack = () => {
+    const { id } = harness.server.row("one");
+    return harness.server.problems.get("test")?.[`put-back:${id}`];
+  };
+
+  it.each(["Second", "First", "Third"])(
+    "is the connector's own write, not a change made in Marfa, where the vendor then says %s",
+    async (now) => {
+      const held = await cutOff();
+      const { version } = harness.server.row("one");
+      held.entries = [entry("Old", now)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(putBack()).toBeUndefined();
+      const row = harness.server.row("one");
+      expect(row.properties["note"]).toBe(now);
+      expect(row.version).toBe(now === "Second" ? version : version + 1);
+    },
+  );
+
+  it("is put back where a person changed it, before or after the run was cut off", async () => {
+    const held = await cutOff();
+    const { id } = harness.server.row("one");
+    harness.server.edit(id, { note: "Mine" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties["note"]).toBe("Second");
+    expect(putBack()).toContain("was changed in Marfa and put back");
+
+    harness.server.edit(id, { note: "Mine" });
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => harness.server.row("one").properties["title"] === "New",
+      400,
+      "refused",
+    );
+    held.entries = [entry("New", "Second")];
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties).toMatchObject({
+      title: "New",
+      note: "Second",
+    });
+  });
 });
