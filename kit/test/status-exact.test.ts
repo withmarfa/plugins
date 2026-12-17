@@ -2179,6 +2179,40 @@ describe("a finer status", () => {
     },
   );
 
+  it.each([
+    ["the vendor's", "2099-01-01T00:00:00.000Z", "open", []],
+    ["Marfa's", "2000-01-01T00:00:00.000Z", "doing", [["status"]]],
+  ])(
+    "leaves a conflict over a covered word to the later change, here %s",
+    async (_later, changedAt, word, carried) => {
+      const given = { ...held(identityOwn, [entry("done")]), finer };
+      mapFields(plain);
+      expect(await harness.twoWay(given), harness.lines.join("\n")).toBe(0);
+      harness.server.edit(harness.server.row("a:1").id, { status: "doing" });
+      given.entries = [{ ...entry("open"), changed_at: changedAt }];
+      expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+      expect(harness.server.row("a:1").properties["status"]).toBe(word);
+      expect(sent(given)).toEqual(carried);
+      expect(harness.lastRun().summary).toMatch(/conflicts 1/);
+    },
+  );
+
+  it("takes a reopening where the vendor's agreed word was not the row's", async () => {
+    const given = { ...held(identityOwn, [entry("open")]), finer };
+    const id = await clearedWith(given);
+    expect(await quiet(given)).toBe(0);
+    const record = harness.agreement(id) as {
+      vendor: Record<string, string>;
+      paired: PairedStatus;
+    };
+    record.vendor["status"] = mark("done");
+    record.paired.vendor = "done";
+    expect(harness.server.row("a:1").properties["status"]).toBe("doing");
+    expect(await quiet(given), harness.lines.join("\n")).toBe(0);
+    expect(harness.server.row("a:1").properties["status"]).toBe("open");
+    expect(sent(given)).toEqual([]);
+  });
+
   it("ignores a field the mapping drops, and fails the run for a name the kind lacks", async () => {
     const given = {
       ...held(identityOwn, [entry("open")]),

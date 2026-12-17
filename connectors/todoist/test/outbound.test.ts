@@ -634,6 +634,51 @@ describe("a row Todoist knows", () => {
     expect(marfa.byId(doing.id).properties["status"]).toBe("completed");
   });
 
+  it.each([
+    ["Todoist's", "2099-01-01T00:00:00.000000Z", "not_started"],
+    ["Marfa's", "2026-09-24T18:00:00.000000Z", "canceled"],
+  ])(
+    "leaves a task canceled in Marfa and reopened in Todoist to the later change, here %s",
+    async (_later, updated, status) => {
+      const row = await synced("a");
+      todoist.complete("a");
+      await landed();
+      expect(marfa.byId(row.id).properties["status"]).toBe("completed");
+      marfa.edit(row.id, { status: "canceled" });
+      todoist.put(todoist.task("a", { checked: false, updated_at: updated }));
+      await landed();
+      expect(marfa.byId(row.id).properties["status"]).toBe(status);
+      expect(summary()).toMatch(/conflicts 1/);
+    },
+  );
+
+  it("treats a task open after a cancel is sent as the cancel's own reading, and a later reopening as the vendor's", async () => {
+    const row = await synced("a");
+    todoist.complete("a");
+    await landed();
+    marfa.edit(row.id, { status: "canceled" });
+    await landed();
+    const agreed = (): Record<string, string> | undefined =>
+      (
+        marfa.agreements.get(row.id)?.record as
+          { vendor: Record<string, string> } | undefined
+      )?.vendor;
+    expect(agreed()?.["status"]).toBe(mark("canceled"));
+    const sent = todoist.commands().length;
+    await landed();
+    await landed();
+    expect(marfa.byId(row.id).properties["status"]).toBe("canceled");
+    expect(agreed()?.["status"]).toBe(mark("not_started"));
+
+    todoist.complete("a");
+    await landed();
+    expect(marfa.byId(row.id).properties["status"]).toBe("completed");
+    todoist.reopen("a");
+    await landed();
+    expect(marfa.byId(row.id).properties["status"]).toBe("not_started");
+    expect(todoist.commands()).toHaveLength(sent);
+  });
+
   it("does not close or reopen a task when a title edit is the only change", async () => {
     const row = await synced("a");
     const record = marfa.agreements.get(row.id)?.record as {
