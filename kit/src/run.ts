@@ -394,6 +394,7 @@ export function specsOf<E extends SettingsDeclaration>(
         {
           policy: kind.policy,
           finer: kind.finer,
+          merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,
@@ -4714,10 +4715,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       ? replayedStatus(kind, change, current, agreement, false)
       : change;
   };
-  // Found by the agreement's marks in Marfa's history, newest first, so the
-  // base survives a restart and a declined change never becomes it. The
-  // vendor's mark goes first, since Marfa's differs where the vendor reshaped
-  // what it took.
+  // Found by the mark of Marfa's side in its history, newest first, so the base
+  // survives a restart and a declined change never becomes it. The vendor's
+  // side is no base: after a conflict it is a value the two never agreed on.
   const withAgreed = async (
     kind: Spec,
     agreement: Agreement,
@@ -4731,26 +4731,22 @@ export async function runOnce<E extends SettingsDeclaration>(
     )
       return change;
     const agreed: Record<string, JsonValue> = {};
-    const wanted = new Map<string, string[]>();
+    const wanted = new Map<string, string>();
     for (const field of change.changed) {
-      const vendor = agreement.vendor[field] ?? "";
-      const marfa = agreement.marfa[field] ?? "";
-      if (vendor === "") agreed[field] = null;
-      else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
+      const marked = agreement.marfa[field] ?? "";
+      if (marked === "") agreed[field] = null;
+      else wanted.set(field, marked);
     }
     if (wanted.size === 0) return { ...change, agreed };
     const versions = (await setup.marfa.versions(change.item.id)).reverse();
-    for (const [field, marks] of wanted) {
-      for (const marked of marks) {
-        const found = versions.find(
-          (version) =>
-            Object.hasOwn(version.properties, field) &&
-            mark(version.properties[field]) === marked,
-        );
-        if (found === undefined) continue;
+    for (const [field, marked] of wanted) {
+      const found = versions.find(
+        (version) =>
+          Object.hasOwn(version.properties, field) &&
+          mark(version.properties[field]) === marked,
+      );
+      if (found !== undefined)
         agreed[field] = found.properties[field] as JsonValue;
-        break;
-      }
     }
     return { ...change, agreed };
   };

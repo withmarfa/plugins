@@ -325,6 +325,28 @@ export function checkDefinition<E extends SettingsDeclaration>(
     const loose = (kind.derived ?? []).filter(
       (field) => !(kind.readOnly ?? []).includes(field),
     );
+    const merges = kind.merges ?? [];
+    if (
+      merges.length > 0 &&
+      (kind.agreedBase !== true ||
+        kind.direction !== "both" ||
+        connector.onChange === undefined)
+    ) {
+      problems.push(
+        `agreedBase, the direction both and onChange for ${kind.type.id}, since it merges fields`,
+      );
+    }
+    const unmerged = merges.filter(
+      (field) =>
+        !kind.fields.includes(field) ||
+        (kind.readOnly ?? []).includes(field) ||
+        [kind.type.link_field, "tags", "favorite"].includes(field),
+    );
+    if (unmerged.length > 0) {
+      problems.push(
+        `${kind.type.id}'s merged fields among those it carries back, where ${unmerged.join(", ")} ${unmerged.length === 1 ? "is" : "are"} not`,
+      );
+    }
     if (loose.length > 0) {
       problems.push(
         `${kind.type.id}'s derived fields among its read-only fields, where ${loose.join(", ")} ${loose.length === 1 ? "is" : "are"} not`,

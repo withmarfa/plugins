@@ -433,9 +433,9 @@ export interface Change {
   readonly changed: ReadonlySet<string>;
   /**
    * For each field in `changed`, the value the vendor and Marfa last agreed
-   * on, in the vendor's form where Marfa's history holds it, `null` for none:
-   * diff the person's edit against it, and compare it with the vendor's
-   * object to see whether the vendor moved since.
+   * on, as the row held it, `null` for none: diff the person's edit against
+   * it, and compare it with the vendor's object to see whether the vendor
+   * moved since. Where the vendor reshaped what it took, its form differs.
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
    * version history no longer holds the value. Absent for a create, where
@@ -750,6 +750,16 @@ export interface Kind<K extends string = string> {
         entry: Readonly<Record<string, unknown>>,
       ) => readonly string[])
     | undefined;
+  /**
+   * Fields `onChange` merges, such as a list both sides add to. One changed in
+   * Marfa and at the vendor is carried whichever side was later, and is no
+   * conflict: merge `change.agreed`, `change.item` and the vendor's object.
+   *
+   * Answer with the value Marfa sent, not the merge, so the next read writes
+   * the merge to the row. Needs `agreedBase`, `direction: "both"` and
+   * `onChange`.
+   */
+  readonly merges?: readonly string[];
   /**
    * A `link_field` holds the vendor's id: every row of the type is then the
    * connector's, found by link first and natural key second, and one without a

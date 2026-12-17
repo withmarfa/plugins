@@ -123,6 +123,7 @@ export class Declined extends Error {
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
   readonly finer?: import("./define.js").Kind["finer"];
+  readonly merges?: import("./define.js").Kind["merges"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
   readonly suspended?: (
@@ -1196,6 +1197,7 @@ export class Rows {
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
       finer: kind.finerNow,
+      merges: kind.merges,
       agreement,
       row: {
         properties: row.properties,

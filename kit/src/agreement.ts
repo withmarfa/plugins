@@ -262,6 +262,7 @@ export interface MergeInput {
   readonly firstHold?: boolean;
   readonly adopt?: Adopt | undefined;
   readonly finer?: ReadonlySet<string> | undefined;
+  readonly merges?: readonly string[] | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -274,6 +275,8 @@ export interface Merged {
   readonly agreement: Agreement;
   readonly lost: readonly string[];
   readonly kept: readonly string[];
+  // Changed by both sides and carried for `onChange` to merge.
+  readonly merging: readonly string[];
   readonly putBack: readonly string[];
   readonly seeded: readonly string[];
   readonly finerKept: readonly string[];
@@ -287,6 +290,7 @@ export function merge(input: MergeInput): Merged {
   const waiting: Record<string, string> = {};
   const lost: string[] = [];
   const kept: string[] = [];
+  const merging: string[] = [];
   const putBack: string[] = [];
   const seeded: string[] = [];
   const finerKept: string[] = [];
@@ -399,8 +403,11 @@ export function merge(input: MergeInput): Merged {
     const vendorChanged = vendorNow !== at(agreement.vendor, field);
     const marfaChanged = marfaNow !== at(agreement.marfa, field);
     const since = agreement.waiting?.[field] ?? row.updated_at;
+    const merges = input.merges?.includes(field) === true;
     if (!marfaChanged) {
-      if (!vendorChanged && input.unreadable?.(field) !== true) {
+      // An edit put back while it waited leaves the vendor's change to land.
+      const left = merges && Object.hasOwn(agreement.theirs ?? {}, field);
+      if (!vendorChanged && !left && input.unreadable?.(field) !== true) {
         keep(field, undefined);
         continue;
       }
@@ -419,6 +426,11 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     if (!vendorChanged) {
+      keep(field, since);
+      continue;
+    }
+    if (merges) {
+      merging.push(field);
       keep(field, since);
       continue;
     }
@@ -497,6 +509,7 @@ export function merge(input: MergeInput): Merged {
     agreement: next,
     lost,
     kept,
+    merging,
     putBack,
     seeded,
     finerKept,
