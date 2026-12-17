@@ -493,15 +493,17 @@ function placed(
   const rank = (song: string): number => places.get(song) ?? Infinity;
   const moving = (song: string): boolean =>
     placing.has(song) && rank(song) !== Infinity;
+  const at = new Map(songs.map((one, index) => [one, index]));
   const marfa = songs
     .filter((one) => places.has(one))
-    .sort((a, b) => rank(a) - rank(b) || songs.indexOf(a) - songs.indexOf(b));
+    .sort((a, b) => rank(a) - rank(b) || (at.get(a) ?? 0) - (at.get(b) ?? 0));
   const order = songs.filter((one) => !moving(one));
-  marfa.forEach((song, at) => {
-    if (!moving(song)) return;
-    const before = new Set(marfa.slice(0, at));
-    order.splice(order.findLastIndex((one) => before.has(one)) + 1, 0, song);
-  });
+  const before = new Set<string>();
+  for (const song of marfa) {
+    if (moving(song))
+      order.splice(order.findLastIndex((one) => before.has(one)) + 1, 0, song);
+    before.add(song);
+  }
   return order;
 }
 
