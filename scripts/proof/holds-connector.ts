@@ -69,7 +69,7 @@ export const connector = defineConnector({
   },
   preflight(inventory, context) {
     const { takes = {} } = vendor();
-    const named = inventory.trashes.filter(
+    const named = [...inventory.trashes, ...inventory.purges].filter(
       ({ item }) => (item.source_id ?? "") in takes,
     );
     context.confirmDeletes({

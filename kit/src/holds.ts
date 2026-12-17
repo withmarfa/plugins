@@ -553,6 +553,11 @@ export class Holds {
         ? `Meanwhile nothing of ${unread.join(" or ")} is read from ${this.asking}, since what an unanswered create made there can't be told apart.`
         : undefined;
     const whats = deletes.map((one) => one.what);
+    const named = (ids: number): string => {
+      if (ids === 0) return "";
+      const rest = blocked.length - ids;
+      return `: ${blocked.slice(0, ids).join(", ")}${rest > 0 ? ` and ${String(rest)} more` : ""}`;
+    };
     const said = (ids: number): { text: string; room: number } => {
       const [start, end] = this.confirms(deletes)
         ? [
@@ -562,7 +567,7 @@ export class Holds {
               meanwhile,
               why,
               blocked.length > 0 &&
-                `Changes in Marfa to ${String(blocked.length)} ${blocked.length === 1 ? "row" : "rows"} it would take have not reached the vendor${ids === 0 ? "" : `${ids < blocked.length ? ", such as" : ":"} ${blocked.slice(0, ids).join(", ")}`}.`,
+                `It waits for ${String(blocked.length)} ${blocked.length === 1 ? "row" : "rows"} it would take, whose changes in Marfa have not reached the vendor${named(ids)}.`,
             ],
           ]
         : [

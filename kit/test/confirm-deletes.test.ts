@@ -851,6 +851,20 @@ it.each([
   expect(waits()).toBeUndefined();
 });
 
+it("makes a restored row again where its unanswered delete landed and preflight leaves it out", async () => {
+  const f = await seeded({ journal: true });
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  f.lost.add("delete");
+  expect(await f.once(value()), output()).toBe(0);
+  expect(f.calls()).toEqual(["delete list work"]);
+  harness.server.restore(row("work").id);
+  for (let run = 0; run < 2; run += 1) expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual(["delete list work", "remake list work"]);
+  expect(row("work").properties["vendor_id"]).toBe("again-work");
+  expect([...f.lists.keys()]).toEqual(["home", "again-work"]);
+});
+
 it("asks again for a row trashed anew before the vendor answered its restore", async () => {
   const f = await seeded({ journal: true });
   trash("work");
@@ -1017,7 +1031,7 @@ it("names each delete and three rows in all where two wait for three rows each",
   expect(said).toContain("To keep one, restore it in Marfa.");
   expect(said).toMatch(/\.$/);
   expect(moved.filter((id) => said.includes(row(id).id))).toHaveLength(3);
-  expect(said).toContain("Changes in Marfa to 6 rows it would take");
+  expect(said).toContain("It waits for 6 rows it would take");
 });
 
 it.each([
