@@ -1,0 +1,103 @@
+# Google Tasks
+
+Keeps the tasks and lists of one Google account in step with Marfa both ways. It signs in to Google through Marfa, with a Web application client you create in your own Google Cloud project. It uses one API, the Google Tasks API, and asks for one permission beyond your account's identity: `https://www.googleapis.com/auth/tasks`.
+
+## What it brings
+
+| Kind   | Type                | What it is                                      |
+| ------ | ------------------- | ----------------------------------------------- |
+| `task` | `google.tasks.task` | A task, from every list of the account. A task. |
+| `list` | `google.tasks.list` | A list of tasks. A collection its tasks join.   |
+
+| In Google Tasks                        | In Marfa                                                                                                         |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Title                                  | `title`. A task with no title reads as "Untitled task", and a list as "Untitled list".                           |
+| Details                                | `body`, exactly as Google keeps it.                                                                              |
+| Date                                   | `due_at` as a calendar date, such as `2031-03-14`, with `precision` `day`. It's the same day in every time zone. |
+| Deadline                               | `deadline`, a calendar date.                                                                                     |
+| Completed                              | `status` `completed` with `completed_at`, or `not_started`.                                                      |
+| List                                   | An `in-collection` connection to the list's row, and `list_id`.                                                  |
+| Parent task                            | A `child-of` connection to the parent's row.                                                                     |
+| What a task was made from              | `links`, such as the email behind it.                                                                            |
+| A task assigned in Google Docs or Chat | `assigned_from` (`document` or `space`) and `assigned_url`.                                                      |
+| The task's address                     | `url`.                                                                                                           |
+| The default list                       | `is_default` on the list.                                                                                        |
+
+A task deleted in Google Tasks is archived in Marfa. **Delete all completed tasks** in Google's app deletes them, so they're archived too.
+
+Google sends no notice of a change, so between runs the connector asks for the account's lists once a minute and starts a run when one changed. Each run reads only the lists that changed, and once a day it reads every list whole.
+
+## What goes back
+
+A change you make in Marfa reaches Google Tasks at the next run, which starts within seconds of the change. A task or list you make by hand in Marfa, with one of the types above, is made in Google Tasks. Something meant to stay in Marfa belongs in a `core.task` or a `core.collection` instead.
+
+| In Marfa                                  | In Google Tasks                                                                                                                                                                                            |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A task made                               | Made once, in the list it is in, under its parent. One with a parent goes to the parent's list, and one in no list goes to the default list.                                                               |
+| A title, body or deadline edit            | Sent. A title over 1,024 characters or a body over 8,192 is refused with a condition, never cut. A task that repeats takes no deadline.                                                                    |
+| A date edit                               | Sent as a day. See [Dates and times](#dates-and-times).                                                                                                                                                    |
+| `completed` or `not_started`              | Completed, with `completed_at`, or opened.                                                                                                                                                                 |
+| `canceled`                                | Completed, so a canceled task isn't left open on your phone. The row keeps `canceled`.                                                                                                                     |
+| `in_progress`                             | Nothing: the task stays open, and the row keeps `in_progress`.                                                                                                                                             |
+| A move to another list                    | The task moves with its subtasks and keeps its ID. A task is in one list, so it leaves the one it was in. Where you add several, it goes to one of them, with a condition.                                 |
+| A parent set or cleared                   | The task goes under the parent, in the parent's list, or to the top level. Google puts nothing under a task that repeats, nor a repeating task under another: the connection is put back with a condition. |
+| A subtask moved to another list by itself | It leaves its parent, since Google keeps a subtask in its parent's list.                                                                                                                                   |
+| A task trashed or purged                  | Deleted, with the subtasks that went to the bin with it. A subtask that isn't in the bin is first taken out to the top level.                                                                              |
+| A task restored                           | The same task, brought back and put under its parent again. Only one Google no longer has at all is made again.                                                                                            |
+| A task that was assigned to you, trashed  | Nothing, with a condition. Google would delete the original in Google Docs or Google Chat with it.                                                                                                         |
+| A list made or renamed                    | Made or renamed.                                                                                                                                                                                           |
+| A list trashed                            | Deleted once you confirm it. See [Deleting a list](#deleting-a-list).                                                                                                                                      |
+| Anything archived                         | Nothing.                                                                                                                                                                                                   |
+
+### Dates and times
+
+Google's API gives and takes a day for a task, never a time, even where Google's app shows one. When you set a time in Marfa, Google gets that day, by the clock of the row's `timezone`, or UTC without one. The time stays in Marfa. When you then move the task to another day in Google, the row moves to that day and keeps its time. If both change before the next run, the later change wins.
+
+### Deleting a list
+
+Google deletes every task in a list with it, the completed ones included, and can bring neither back. So a list you move to the bin stays in Google Tasks, with a condition that names it and the number of its tasks, until you set `google_tasks_confirm_deletes` to the value the condition gives. Everything else carries on meanwhile. If the list gains a task before the delete is sent, the connector asks again.
+
+- The list's tasks are archived in Marfa.
+- Restore the list before you confirm, and nothing is deleted. Restore it after, and it's made again, empty, with a condition. Restore the archived tasks you want back, and each is made again in it.
+- Purge the list before you confirm, and it stays in Google Tasks.
+- The default list can't be deleted, and a list that holds a task assigned to you isn't: the condition says why.
+
+### When something goes wrong
+
+- **A write whose answer is lost.** An edit, a move and a delete are checked against Google and sent again only where they didn't land. Google has no field for a mark of the connector's own, so a create is looked up by what it holds: the connector looks in the list for a new task with the same content, or one new task with the same title, and links it. Until it has looked, nothing is read in, so the task never shows twice. A task or list you move to the bin before then isn't deleted in Google; it comes back to Marfa with a condition, since it could be one you typed yourself.
+- **A conflict.** When a task changes in Google after the run read it, nothing is written, and the next run reads it again. When the same field changed on both sides, the later change wins. Where Google's is later, your change is kept as a conflicted copy in Marfa, with a condition that names it. The copy is never made in Google Tasks.
+- **Large batches.** A run that would archive more than 20 tasks and more than a quarter of them, or more than 100, holds the batch until you set `google_tasks_confirm_archives` to the value its condition names. Trashes and purges that would delete as many, counted for each list and for the account, hold until you set `google_tasks_confirm_deletes` the same way.
+- **Google turns requests away.** The run ends, keeps what it read, and goes on from there at the time Google gives. A Google project has 50,000 Tasks requests a day.
+- **Access ended, or another account.** The connector reads and writes nothing and stops with exit code `4` until you sign in again with the account it started with. What you changed meanwhile then goes.
+- **Read only.** Turn on `google_tasks_read_only` to send Google nothing. When you turn it off again, nothing you did in Marfa before that is sent.
+
+## Known limits
+
+These come from the Google Tasks API:
+
+- **No time of day**, and no way to tell that Google's app shows one.
+- **No repeat rule.** A task that repeats shows as one task, at its next date.
+- **Two states**, open and completed.
+- **No star**, and no date a task was made.
+- **A completed subtask stays behind.** Google hides a task completed in its app, and leaves a hidden subtask where it is when its parent moves to another list or is deleted. It stays in Marfa too, in its old list. Where you move the parent to the bin in Marfa, its hidden subtasks are deleted with it.
+
+The order of tasks isn't read. Google numbers a list's tasks by place, so one new task at the top would rewrite every other.
+
+## Add it
+
+1. Install the plugin: `marfa plugins install google-tasks`.
+2. Assign it to a connector host: `marfa plugins assign google-tasks --host <host>`. The host mints the connector's key.
+3. In your Google Cloud project, turn on the Google Tasks API, configure the OAuth consent screen, and create an OAuth client of the type **Web application**.
+   - While the consent screen is in Testing, add your Google account as a test user. Google ends the sign-in after 7 days for an External app, so publish the app for a lasting one.
+   - Add `<sign-in address>/connect/oauth/callback` as an authorized redirect URI. Google accepts only an HTTPS address on a domain name, not an IP address. `localhost` is the one exception.
+4. Store the client: `marfa plugins settings google-tasks --set google_client_id=<client ID>`, then `marfa plugins secret google-tasks google_client_secret`.
+5. Optionally, read everything first with writes off: `marfa plugins settings google-tasks --set google_tasks_read_only=true`.
+6. Sign in, open the address it prints in a browser, and choose the account: `marfa plugins sign-in google-tasks --wait`.
+
+Until you sign in, the connector stops with the condition `google:sign-in`.
+
+## Read more
+
+- Marfa's docs: [Give a plugin's connector access to your Google account](https://docs.marfa.so/use/connector-google-access).
+- Google's reference: [Google Tasks API](https://developers.google.com/workspace/tasks/reference/rest).
+- Every setting, with its default: [`plugin/plugin.json`](./plugin/plugin.json).

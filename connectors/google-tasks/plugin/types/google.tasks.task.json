@@ -1,0 +1,51 @@
+{
+  "id": "google.tasks.task",
+  "label": "Google Task",
+  "description": "A task from Google Tasks, whose title, details, date and completion are the core task's.",
+  "parent": "core.task",
+  "link_field": "task_id",
+  "fields": {
+    "task_id": {
+      "type": "string",
+      "description": "Google's own ID for the task, which stays the same when the task moves to another list. A row without one has not been made in Google Tasks yet."
+    },
+    "deadline": {
+      "type": "date",
+      "description": "The day the task must be done by, which Google keeps apart from its date."
+    },
+    "links": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "type": {
+          "type": "string",
+          "description": "What the link is, in Google's words, such as `email`, `chat_message` or `keep_note`."
+        },
+        "description": {
+          "type": "string",
+          "description": "The link's own words, such as the subject of an email."
+        },
+        "url": {
+          "type": "url",
+          "label": "URL",
+          "description": "The address of what the task came from."
+        }
+      },
+      "description": "What the task came from, such as the email it was made from."
+    },
+    "assigned_from": {
+      "type": "string",
+      "description": "Where the task was assigned to you: `document` for Google Docs or `space` for Google Chat. Empty for a task of your own."
+    },
+    "assigned_url": {
+      "type": "url",
+      "label": "Assigned URL",
+      "description": "The address of the original task in the document or the space."
+    },
+    "list_id": {
+      "type": "string",
+      "description": "Google's ID for the list the task is in."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "body" }
+}

@@ -1,0 +1,68 @@
+{
+  "name": "google-tasks",
+  "title": "Google Tasks",
+  "description": "Tasks and lists from a Google account, kept in step both ways through the Google Tasks API.",
+  "mark": "simple-icons:googletasks",
+  "maker": "WithMarfa",
+  "marfa": "0.0.145",
+  "connector": {
+    "source": "google-tasks",
+    "source_name": "Google Tasks",
+    "source_mark": "simple-icons:googletasks",
+    "kinds": [
+      { "name": "task", "type": "google.tasks.task", "direction": "both" },
+      { "name": "list", "type": "google.tasks.list", "direction": "both" }
+    ],
+    "edge_types": ["in-collection", "parent-of"],
+    "settings": [
+      {
+        "name": "google_client_id",
+        "label": "Google client ID",
+        "kind": "text",
+        "required": true
+      },
+      {
+        "name": "google_client_secret",
+        "label": "Google client secret",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "google_refresh_token",
+        "label": "Google refresh token",
+        "kind": "text",
+        "secret": true,
+        "required": false
+      },
+      {
+        "name": "google_tasks_confirm_deletes",
+        "label": "Confirmation of deletes that wait",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "google_tasks_confirm_archives",
+        "label": "Confirmation of a held batch of archives",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "google_tasks_read_only",
+        "label": "Read only, so nothing changes in Google Tasks",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      }
+    ],
+    "sign_in": {
+      "kind": "oauth2",
+      "provider": "google",
+      "scopes": ["openid", "https://www.googleapis.com/auth/tasks"],
+      "client_id_setting": "google_client_id",
+      "client_secret_setting": "google_client_secret",
+      "token_setting": "google_refresh_token"
+    },
+    "runs": { "on": "host" }
+  }
+}
