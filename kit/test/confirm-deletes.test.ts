@@ -178,6 +178,7 @@ function fixture(
             task.list = to.properties["vendor_id"] as string;
         } else lists.set(link, item.properties["title"] as string);
         calls.push(to === undefined ? `update ${name}` : `move ${name}`);
+        if (lost.delete("change")) throw new Unreachable("the answer was lost");
       }
       if (intent !== undefined)
         await context.outbound.acknowledge(item.id, intent.token);
@@ -364,6 +365,35 @@ it("keeps a confirmed delete waiting for a task a person moved out while the run
   expect(f.calls()).toEqual(["move t1", "delete list work"]);
 });
 
+it("keeps a confirmed delete waiting while an edit to a task in the list is unreachable", async () => {
+  const f = await seeded();
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  harness.server.edit(row("t1").id, { title: "One again" });
+  f.down.add("t1");
+  expect(await f.once(value()), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(waits()).toContain(row("t1").id);
+});
+
+// The vendor holds the task in the list and Marfa no longer does, though the
+// two agree on where it was before both moves.
+it("keeps a confirmed delete waiting while a task moved into the list and back is unanswered", async () => {
+  const f = await seeded({ journal: true });
+  f.lost.add("change");
+  move("t3", "work");
+  expect(await f.once(), output()).toBe(0);
+  expect(f.tasks.get("t3")?.list).toBe("work");
+  move("t3", "home");
+  trash("work");
+  f.down.add("t3");
+  expect(await f.once(), output()).toBe(0);
+  f.calls();
+  expect(await f.once(value()), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(waits()).toContain(row("t3").id);
+});
+
 it("is not held back by a task in the bin whose own delete waits", async () => {
   const f = await seeded();
   trash("work", "t1");
@@ -391,6 +421,19 @@ it("shows a new value once the batch changed, and the old one releases nothing",
 
   expect(await f.once(second), output()).toBe(0);
   expect(f.calls()).toEqual(["delete list work"]);
+});
+
+it("shows a new value where one task replaced another", async () => {
+  const f = await seeded();
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  const first = value();
+  f.tasks.delete("t2");
+  f.tasks.set("t4", { title: "Four", list: "work" });
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(value()).toMatch(/^3:/);
+  expect(value()).not.toBe(first);
 });
 
 it("asks for two at once with one value, which restoring one changes", async () => {
@@ -470,6 +513,35 @@ it("deletes nothing where the row is restored in the run that would delete it", 
   expect(f.calls()).toEqual([]);
   expect(waits()).toBeUndefined();
   expect(f.lists.has("work")).toBe(true);
+});
+
+it("deletes nothing where the row is restored and trashed again in the run that would delete it", async () => {
+  const f = await seeded();
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  const first = value();
+  f.reading(() => {
+    harness.server.restore(row("work").id);
+    trash("work");
+  });
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  f.reading(undefined);
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(value()).not.toBe(first);
+});
+
+it("ends the wait in a run that fails once the row is restored", async () => {
+  const f = await seeded();
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  harness.server.restore(row("work").id);
+  f.reading(() => {
+    throw new Error("the vendor broke off");
+  });
+  expect(await f.once()).toBe(1);
+  expect(waits()).toBeUndefined();
 });
 
 it("hands a row purged while it waits to onChange as any purge", async () => {
@@ -565,6 +637,25 @@ it("lets a journaled delete go once its row is restored", async () => {
   expect(await f.once(), output()).toBe(0);
   expect(f.calls()).toEqual(["update list work"]);
   expect(f.lists.get("work")).toBe("Works");
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(harness.problems()).toEqual({});
+});
+
+it("sends no journaled delete whose row is restored in the run that would send it", async () => {
+  const f = await seeded({ journal: true });
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  const first = value();
+  f.down.add("work");
+  expect(await f.once(first), output()).toBe(0);
+  f.down.clear();
+  f.reading(() => {
+    if (row("work").state === "trashed") harness.server.restore(row("work").id);
+  });
+  expect(await f.once(first), output()).toBe(0);
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(f.lists.has("work")).toBe(true);
   expect(harness.kept()["outbound"]).toBeUndefined();
   expect(harness.problems()).toEqual({});
 });
