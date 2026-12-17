@@ -1,0 +1,184 @@
+import { afterEach, beforeEach, expect, test } from "vitest";
+import type { Row } from "../../../kit/test/scripted-server.js";
+import { listType } from "../src/config.js";
+import { World } from "./world.js";
+
+let w: World;
+beforeEach(async () => {
+  w = await World.open();
+  await w.once();
+});
+afterEach(() => w.close());
+
+const insert = /^POST .*\/tasks$/;
+const insertList = /^POST .*\/lists$/;
+
+function landed(title: string, row: Row): void {
+  const made = w.inGoogle(title);
+  expect(made).toHaveLength(1);
+  expect(w.row(made[0]).id).toBe(row.id);
+}
+
+test("what is made in Marfa is made in Google, in its list and under its parent", async () => {
+  const list = w.make("Trip", {}, listType);
+  const parent = w.make("Pack", {
+    body: "Light",
+    due_at: "2026-12-24",
+    deadline: "2026-12-25",
+  });
+  const child = w.make("Socks", {
+    status: "completed",
+    completed_at: "2026-09-24T10:00:00.000Z",
+  });
+  const loose = w.make("Loose");
+  const untitled = w.make("");
+  w.into(parent, list);
+  w.under(child, parent);
+  await w.settled();
+
+  for (const [title, row] of [
+    ["Pack", parent],
+    ["Socks", child],
+    ["Loose", loose],
+  ] as const)
+    landed(title, row);
+  const trip = [...w.tasks.lists.values()].find((one) => one.title === "Trip");
+  expect(w.row(trip).id).toBe(list.id);
+  expect(w.inGoogle("Pack")[0]).toMatchObject({
+    list: trip?.id,
+    notes: "Light",
+    due: "2026-12-24T00:00:00.000Z",
+    deadline: { year: 2026, month: 12, day: 25 },
+  });
+  expect(w.inGoogle("Socks")[0]).toMatchObject({
+    list: trip?.id,
+    parent: w.inGoogle("Pack")[0]?.id,
+    status: "completed",
+    completed: "2026-09-24T10:00:00.000Z",
+  });
+  expect(w.placeOf(child)).toEqual({ lists: ["Trip"], parents: ["Pack"] });
+  expect(w.placeOf(loose)).toEqual({ lists: ["My Tasks"], parents: [] });
+  expect(w.row(w.inGoogle("")[0]).id).toBe(untitled.id);
+  expect(w.harness.problems()).toEqual({});
+});
+
+// Google made it each time, and the connector was not told.
+test.each([
+  ["lost", () => w.once()],
+  ["garbled", () => w.once()],
+  ["hung", () => w.killedAt(insert, "after")],
+] as const)(
+  "a create with its answer %s makes one task, not two, beside one of the same title",
+  async (kind, run) => {
+    const twin = w.tasks.add("Milk");
+    await w.once();
+    const made = w.make("Milk", { body: "Oat" });
+    if (kind !== "hung") w.tasks.arm(insert, { kind });
+    await run();
+    expect(w.inGoogle("Milk")).toHaveLength(2);
+    await w.settled();
+    expect(w.inGoogle("Milk")).toHaveLength(2);
+    expect(w.row(w.inGoogle("Milk").find((one) => one !== twin)).id).toBe(
+      made.id,
+    );
+    expect(w.marfa.rows.filter((one) => one.type !== listType)).toHaveLength(2);
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
+test("a create that never reached Google is sent again", async () => {
+  const made = w.make("Milk");
+  expect(await w.killedAt(insert, "before")).toBe("killed");
+  expect(w.inGoogle("Milk")).toHaveLength(0);
+  await w.settled();
+  landed("Milk", made);
+});
+
+test("a create lost and then edited in Google is the same task, with Google's edit", async () => {
+  const made = w.make("Milk", { body: "Oat" });
+  w.tasks.arm(insert, { kind: "lost" });
+  await w.once();
+  const [task] = w.inGoogle("Milk");
+  if (task === undefined) throw new Error("not made");
+  w.later();
+  w.tasks.edit(task, { notes: "Soya", due: "2026-12-24T00:00:00.000Z" });
+  await w.settled();
+  landed("Milk", made);
+  expect(w.row(task).properties).toMatchObject({
+    body: "Soya",
+    due_at: "2026-12-24",
+  });
+  expect(task.notes).toBe("Soya");
+});
+
+test("a create lost and then deleted in Google is archived and not made again", async () => {
+  const made = w.make("Milk");
+  w.tasks.add("Witness");
+  w.tasks.arm(insert, { kind: "lost" });
+  await w.once();
+  const [task] = w.inGoogle("Milk");
+  if (task === undefined) throw new Error("not made");
+  w.tasks.remove(task);
+  await w.settled();
+  expect(w.inGoogle("Milk")).toHaveLength(0);
+  expect(w.marfa.byId(made.id).state).toBe("archived");
+});
+
+test("a lost create binned before it was found is left in Google and comes back", async () => {
+  const made = w.make("Milk");
+  w.tasks.arm(insert, { kind: "lost" });
+  await w.once();
+  w.marfa.trash(made.id);
+  await w.once();
+  expect(w.problems).toContain("before Google said it had been made");
+  await w.settled();
+  expect(w.inGoogle("Milk")).toHaveLength(1);
+  expect(w.row(w.inGoogle("Milk")[0])).toMatchObject({ state: "active" });
+});
+
+test("a list whose create was lost is one list, with the tasks put in it", async () => {
+  const list = w.make("Trip", {}, listType);
+  const task = w.make("Pack");
+  w.into(task, list);
+  w.tasks.arm(insertList, { kind: "lost" });
+  await w.once();
+  await w.settled();
+  const trips = [...w.tasks.lists.values()].filter(
+    (one) => one.title === "Trip",
+  );
+  expect(trips).toHaveLength(1);
+  expect(w.row(trips[0]).id).toBe(list.id);
+  landed("Pack", task);
+  expect(w.inGoogle("Pack")[0]?.list).toBe(trips[0]?.id);
+});
+
+test.each([
+  ["throttled", { kind: "throttled", retryAfter: 30 }],
+  ["over its rate", { kind: "rate" }],
+  ["over its quota", { kind: "quota" }],
+  ["down", { kind: "down" }],
+] as const)(
+  "a create Google is %s for is made once, later",
+  async (_, fault) => {
+    const made = w.make("Milk");
+    w.tasks.arm(insert, fault);
+    await w.once();
+    expect(w.inGoogle("Milk")).toHaveLength(0);
+    w.later();
+    await w.settled();
+    landed("Milk", made);
+    expect(w.harness.problems()).toEqual({});
+  },
+);
+
+test("a task under one that can't take it is made beside it, with a condition", async () => {
+  const daily = w.tasks.add("Daily", { repeats: true });
+  await w.once();
+  const made = w.make("Step");
+  w.under(made, w.row(daily));
+  await w.once();
+  landed("Step", made);
+  expect(w.problems).toContain('doesn\'t put \\"Step\\" under');
+  await w.settled();
+  expect(w.placeOf(made).parents).toEqual([]);
+});
