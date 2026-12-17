@@ -282,7 +282,8 @@ describe("deleting and restoring a playlist", () => {
   it("waits for the owner to confirm, then deletes it, and a restore brings it back", async () => {
     const [a, b] = songs("A", "B");
     if (!a || !b) throw new Error("no songs");
-    const list = w.bridge.playlist("Going", [b, a]);
+    const borrowed = w.bridge.song("Borrowed", null, { inLibrary: false });
+    const list = w.bridge.playlist("Going", [b, a, borrowed]);
     w.bridge.playlist("Staying", []);
     await ok(w);
     const row = playlistRow(w, list.id);
@@ -290,7 +291,9 @@ describe("deleting and restoring a playlist", () => {
     await ok(w);
     expect(writes(w)).toEqual([]);
     const waiting = problems(w)["deletes-waiting"] ?? "";
-    expect(waiting).toContain('"Going", which holds 2 songs');
+    expect(waiting).toContain(
+      "\"Going\", which holds 3 songs (1 isn't in your library, so a restore can't bring it back), from",
+    );
     const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(
       waiting,
     )?.[1];

@@ -909,13 +909,20 @@ export async function preflight(
     const playlist = link === undefined ? undefined : session.playlist(link);
     if (playlist === undefined || readOnlyReasonOf(playlist) !== undefined)
       continue;
-    const songs = new Set(playlist.entries).size;
+    const songs = [...new Set(playlist.entries)];
+    const borrowed = songs.filter(
+      (one) => session.song(one)?.inLibrary === false,
+    ).length;
+    const lost =
+      borrowed === 0
+        ? ""
+        : ` (${String(borrowed)} ${borrowed === 1 ? "isn't" : "aren't"} in your library, so a restore can't bring ${borrowed === 1 ? "it" : "them"} back)`;
     deletes.push({
       item: item.id,
       id: playlist.id,
       takes: [],
       type: playlistType.id,
-      what: `the playlist ${playlistNamed(playlist)}, which holds ${String(songs)} song${songs === 1 ? "" : "s"},`,
+      what: `the playlist ${playlistNamed(playlist)}, which holds ${String(songs.length)} song${songs.length === 1 ? "" : "s"}${lost},`,
     });
   }
   if (deletes.length > 0)
