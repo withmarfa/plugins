@@ -171,7 +171,9 @@ export function settleInbound(input: {
     (input.preserveLocal === true ||
       input.adopted === true ||
       input.finer === true ||
-      (exact && input.merged.kept.includes(field)));
+      (exact &&
+        (input.merged.kept.includes(field) ||
+          input.merged.merging.includes(field))));
   const adopted = input.finer === true || (input.adopted === true && !pending);
   const take =
     !adopted &&
