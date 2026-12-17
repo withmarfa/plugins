@@ -87,6 +87,66 @@ describe("a library an earlier sending doubled", () => {
     },
   );
 
+  it("keeps a copy cleaned up at Readwise where the next one comes under another source", async () => {
+    const run = await doubled({ addresses: false });
+    const { marfa, vendor, copyOf } = run;
+    const [cleaned, binned] = [copyOf(1_000), copyOf(1_001)];
+    for (const id of [cleaned, binned])
+      Object.assign(run.live(linkedId(marfa.byId(id).properties)) ?? {}, {
+        text: "Cleaned at Readwise",
+        updated_at: new Date().toISOString(),
+      });
+    run.nextDay();
+    await run.walk();
+    marfa.trash(binned);
+    await run.walk();
+    const before = seen(run).filter(({ type }) => type === highlightType);
+    vendor.deleteSent(true);
+    const [live] = vendor.sendAgain(() => true);
+    run.nextDay();
+    await run.walk();
+    expect(seen(run).filter(({ type }) => type === highlightType)).toEqual(
+      before,
+    );
+    expect(linkedId(marfa.byId(cleaned).properties)).toBe(live);
+  });
+
+  it.each([
+    ["an earlier row with no address", false, 1],
+    ["a later row with an address of its own", true, 0],
+  ])(
+    "never takes %s for a deleted passage marked at the same place and time",
+    async (_, addresses, binned) => {
+      const run = await few({ addresses });
+      const { marfa } = run;
+      const pair = run.source().highlights.slice(0, 2);
+      const [gone, kept] = binned === 0 ? pair : pair.toReversed();
+      if (!gone || !kept) throw new Error("no highlights");
+      Object.assign(kept, {
+        text: "Other words",
+        location: gone.location,
+        highlighted_at: gone.highlighted_at,
+      });
+      run.nextDay();
+      await run.walk();
+      marfa.trash(run.id(gone.id));
+      await run.walk();
+      kept.is_deleted = true;
+      run.source().highlights.push({ ...gone, id: 5_001, is_deleted: false });
+      run.nextDay();
+      await run.walk();
+      expect(() => run.row(5_001)).toThrow();
+      expect(run.held(gone.id).state).toBe("trashed");
+      expect(run.held(kept.id)).toMatchObject({
+        state: "archived",
+        properties: {
+          text: "Other words",
+          canonical_key: `primary:highlight:${String(kept.id)}`,
+        },
+      });
+    },
+  );
+
   it("tells apart two passages marked at one place and time, where one was cleaned up at Readwise and binned", async () => {
     const run = await few({ addresses: false });
     const { marfa, vendor } = run;
