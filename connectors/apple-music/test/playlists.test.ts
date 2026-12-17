@@ -168,6 +168,39 @@ describe("a playlist made or changed in Marfa", () => {
   });
 });
 
+describe("a write whose answer is lost", () => {
+  it("asks again with the same request, and links what the first one made", async () => {
+    await ok(w);
+    const row = made("Lost answer");
+    w.bridge.lostAnswers.push(/^\/v1\/music\/playlists$/);
+    await ok(w);
+    expect(w.marfa.byId(row.id).properties["playlist_id"]).toBeUndefined();
+    expect(
+      [...w.bridge.playlists.values()].filter(
+        (one) => one.name === "Lost answer",
+      ),
+    ).toHaveLength(1);
+    expect(
+      w.marfa.rows.filter((one) => one.type === playlistType),
+    ).toHaveLength(1);
+    await ok(w);
+    const sent = writes(w, /^\/v1\/music\/playlists$/);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.body["request"]).toBe(sent[0]?.body["request"]);
+    const link = String(w.marfa.byId(row.id).properties["playlist_id"]);
+    expect(w.bridge.playlists.get(link)?.name).toBe("Lost answer");
+    expect(
+      [...w.bridge.playlists.values()].filter(
+        (one) => one.name === "Lost answer",
+      ),
+    ).toHaveLength(1);
+    await ok(w);
+    expect(
+      w.marfa.rows.filter((one) => one.type === playlistType),
+    ).toHaveLength(1);
+  });
+});
+
 describe("read-only playlists", () => {
   it("declines a rename of a Smart Playlist and puts it back", async () => {
     const smart = w.bridge.playlist("Recently Played", [], {
@@ -251,6 +284,35 @@ describe("deleting and restoring a playlist", () => {
         (one) => one.type === playlistType && one.state === "active",
       ),
     ).toHaveLength(2);
+  });
+
+  it("makes a restored playlist again, empty, where the bridge kept no copy", async () => {
+    const [a, b] = songs("A", "B");
+    if (!a || !b) throw new Error("no songs");
+    const list = w.bridge.playlist("Going", [b, a]);
+    w.bridge.playlist("Staying", []);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    w.marfa.trash(row.id);
+    await ok(w);
+    const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(
+      problems(w)["deletes-waiting"] ?? "",
+    )?.[1];
+    await ok(w, { apple_music_confirm_deletes: value });
+    w.bridge.deleted.clear();
+    w.marfa.restore(row.id);
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["playlist_id"]);
+    expect(link).not.toBe(list.id);
+    expect(w.bridge.playlists.get(link)).toMatchObject({
+      name: "Going",
+      entries: [],
+    });
+    expect(writes(w, /\/restore$/)).toHaveLength(1);
+    expect(writes(w, /^\/v1\/music\/playlists$/)).toHaveLength(1);
+    expect(problem(w, "apple-music-remade:")).toContain(
+      "made it again in Music, empty",
+    );
   });
 
   it("declines deleting a Smart Playlist", async () => {

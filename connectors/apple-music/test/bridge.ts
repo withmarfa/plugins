@@ -113,6 +113,8 @@ export class MusicStub {
   /** Songs Music won't add to a playlist, such as one gone from the library. */
   readonly refuseToAdd = new Set<string>();
   libraryReads = 0;
+  // The next write to a matching target is made, and its answer lost.
+  readonly lostAnswers: RegExp[] = [];
   artworkReads = 0;
   artworkMisses = 0;
   // Albums whose artwork the bridge lists but can't serve, as one over 8 MiB.
@@ -373,6 +375,14 @@ export class MusicStub {
           if (taken !== undefined) throw new Refusal(taken.status, taken.body);
         }
         answer = this.write(target, sent);
+        const lost = this.lostAnswers.findIndex((one) => one.test(target));
+        if (lost >= 0) {
+          this.lostAnswers.splice(lost, 1);
+          throw new Refusal(504, {
+            error: "outcome_unknown",
+            message: "Music didn't finish the change in time.",
+          });
+        }
       } else {
         const bytes = this.artwork(target);
         if (bytes !== undefined) return this.raw(bytes, nonce);

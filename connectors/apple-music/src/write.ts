@@ -662,29 +662,39 @@ function folderOf(change: Change, session: Session): string | null | undefined {
   return folder;
 }
 
-async function createPlaylist(
+// `from` is the playlist a restore that found no copy makes again.
+function createRequest(
   change: Change,
-  context: WriteContext,
   session: Session,
-  songs: readonly string[] = [],
-): Promise<Settled> {
+  from?: string,
+): JsonValue {
   const { item } = change;
-  await session.library();
   const folder = folderOf(change, session);
   const description = textOf(item, "description");
   const again = [
     ...(change.attempted === undefined ? [] : [change.attempted]),
     ...(change.refused === undefined ? [] : [change.refused]),
+    ...(from === undefined ? [] : [from]),
   ];
-  const body: Record<string, JsonValue> = {
-    request: uuidFor(item.id, "create", ...again),
-    name: textOf(item, "title") ?? untitledPlaylist,
-    ...(description !== undefined && { description }),
-    ...(typeof folder === "string" && { folder }),
-    ...(songs.length > 0 && { songs: [...songs] }),
+  return {
+    op: "create",
+    body: {
+      request: uuidFor(item.id, "create", ...again),
+      name: textOf(item, "title") ?? untitledPlaylist,
+      ...(description !== undefined && { description }),
+      ...(typeof folder === "string" && { folder }),
+    },
   };
+}
+
+async function createPlaylist(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<Settled> {
+  await session.library();
   const held = await context.outbound.save(change, {
-    request: { op: "create", body },
+    request: createRequest(change, session),
     baseline: null,
   });
   return settle(held, context, session);
@@ -822,8 +832,8 @@ async function overtaken(
 }
 
 // A restored playlist comes back as Music had it: the bridge makes it again
-// from the copy it kept when it deleted it, and only where it kept none is it
-// made from the songs Marfa still links to it.
+// from the copy it kept when it deleted it. Where it kept none, Marfa no longer
+// links any songs to it either, since the read after the delete took them off.
 async function remade(
   change: Change,
   context: WriteContext,
@@ -853,29 +863,17 @@ async function remade(
     return (await settle(restoring, context, session)).held;
   } catch (error) {
     if (!(error instanceof BridgeNotFound)) throw error;
-    await context.outbound.acknowledge(item.id, restoring.token);
   }
-  const songs = (
-    await context.linked(songType.id, inCollection, {
-      type: playlistType.id,
-      id: link,
-    })
-  )
-    .map((row) => textOf(row, "song_id"))
-    .filter(
-      (one): one is string =>
-        one !== undefined && session.song(one)?.inLibrary === true,
-    );
-  const made = await createPlaylist(
-    { ...change, attempted: change.attempted ?? link },
-    context,
-    session,
-    songs,
-  );
+  // The 404 says the restore made nothing, so the same write goes on as a create.
+  const creating = await context.outbound.advance(item.id, restoring.token, {
+    request: createRequest(change, session, link),
+    baseline: null,
+  });
+  const made = await settle(creating, context, session);
   if (!made.held) return false;
   context.log.condition(
     `apple-music-remade:${item.id}`,
-    `The Apple bridge kept no copy of ${named(item)}, so Marfa made it again in Music from the songs it links to it, in no set order`,
+    `The Apple bridge kept no copy of ${named(item)}, so Marfa made it again in Music, empty`,
   );
   return true;
 }
