@@ -6586,24 +6586,26 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     for (const record of [...outbound.values()]) {
       const { id } = record.change.item;
-      const agreement = store.get(id) ?? record.agreement;
       const live = offered.get(id);
       if (holds.asksFor(id)) {
         recovered.add(id);
         suspendedOutbound.add(id);
-      } else if (confirming.has(id) && live !== undefined && agreement) {
+      } else if (live !== undefined && confirming.has(id)) {
         // Restored, but the vendor may have taken the trash: a restore that
         // waits has `remake` ask it.
-        const next: Agreement = {
-          ...agreement,
-          state: "trashed",
-          doubted: true,
-          waiting: { ...agreement.waiting, [stateKey]: live.updated_at },
-        };
-        Reflect.deleteProperty(next, "stateBy");
-        Reflect.deleteProperty(next, "stateAt");
-        store.set(id, next);
-        order.add(id);
+        const agreement = store.get(id) ?? record.agreement;
+        if (agreement !== undefined) {
+          const next: Agreement = {
+            ...agreement,
+            state: "trashed",
+            doubted: true,
+            waiting: { ...agreement.waiting, [stateKey]: live.updated_at },
+          };
+          Reflect.deleteProperty(next, "stateBy");
+          Reflect.deleteProperty(next, "stateAt");
+          store.set(id, next);
+          order.add(id);
+        }
         await finishOutbound(id);
       } else await replay(record);
     }

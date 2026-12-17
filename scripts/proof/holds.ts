@@ -238,7 +238,7 @@ export async function proveHolds(
         assert.equal(kept["deletes-waiting"], undefined);
         const said = kept["purges-unconfirmed"];
         assert.ok(said?.includes("the entry e510 and the 1 in it"), said);
-        assert.ok(said.includes("the entry e511 and the 0 in it"), said);
+        assert.ok(said?.includes("the entry e511 and the 0 in it"), said);
         const next = await run(vendor, { proof_holds_confirm_deletes: value });
         assert.equal(next.code, 0, next.output);
         assert.deepEqual(next.noted, ["read"]);
