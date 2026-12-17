@@ -1,4 +1,4 @@
-import { GoogleError } from "./errors.js";
+import { classify, GoogleError } from "./errors.js";
 import type { Settings } from "./endpoints.js";
 
 // So a broken peer cannot fill memory.
@@ -61,4 +61,55 @@ export async function send(
       { cause },
     );
   }
+}
+
+// A 401 sends once more with a token that replaces the refused one.
+export async function sendAuthorized(
+  settings: Settings,
+  signal: AbortSignal,
+  tokenFor: (stale: string | undefined) => Promise<string>,
+  url: URL,
+  init: RequestInit,
+): Promise<Response> {
+  let stale: string | undefined;
+  for (let attempt = 0; ; attempt += 1) {
+    const token = await tokenFor(stale);
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    const response = await send(settings, signal, "Google", url.toString(), {
+      ...init,
+      headers,
+    });
+    if (response.status !== 401 || attempt > 0) return response;
+    await response.body?.cancel();
+    stale = token;
+  }
+}
+
+export async function parseJson(
+  settings: Settings,
+  response: Response,
+): Promise<unknown> {
+  const text = await readText(response, largest);
+  let body: unknown;
+  try {
+    body = text === "" ? undefined : JSON.parse(text);
+  } catch {
+    if (response.ok) {
+      throw new GoogleError(
+        "Google answered something that is not JSON",
+        "passing",
+        { status: response.status },
+      );
+    }
+  }
+  if (!response.ok) {
+    throw classify(
+      response.status,
+      body,
+      response.headers.get("Retry-After"),
+      settings.now(),
+    );
+  }
+  return body;
 }

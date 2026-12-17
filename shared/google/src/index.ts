@@ -2,9 +2,11 @@ export { googleSettings, googleSignIn } from "./settings.js";
 export {
   connectGoogle,
   missingScopes,
+  readForChanged,
   Google,
   type Access,
   type GoogleContext,
+  type GoogleLook,
   type GoogleNeeds,
 } from "./google.js";
 export {

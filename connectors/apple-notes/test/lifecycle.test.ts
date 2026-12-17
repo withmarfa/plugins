@@ -75,6 +75,7 @@ describe("the vendor-change check", () => {
           apple_notes_confirm_deletes: undefined,
           apple_notes_read_only: false,
         },
+        accessToken: () => Promise.reject(new Error("no sign-in")),
         signal: new AbortController().signal,
         log: { info: () => undefined, warn: () => undefined },
       });

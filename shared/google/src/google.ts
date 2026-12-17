@@ -13,9 +13,9 @@ import {
   type GoogleOptions,
   type Settings,
 } from "./endpoints.js";
-import { classify, GoogleError } from "./errors.js";
+import { GoogleError } from "./errors.js";
 import { grantFor, type Grant } from "./grant.js";
-import { largest, readText, send } from "./http.js";
+import { parseJson, sendAuthorized } from "./http.js";
 
 /**
  * What a run hands a Google connector. A run's context also has `forScope`,
@@ -159,6 +159,45 @@ export function connectGoogle(
   );
 }
 
+function trusted(input: string | URL, used: Settings): URL {
+  const url = new URL(input);
+  if (!trusts(url, used.endpoints)) {
+    throw new Error(`will not send a Google access token to ${url.origin}`);
+  }
+  return url;
+}
+
+/**
+ * What a `changed` hands `readForChanged`: the look's own token door and signal.
+ */
+export type GoogleLook = Pick<GoogleContext, "accessToken" | "signal">;
+
+/**
+ * The JSON Google answered to a GET from a look between runs, `undefined` for
+ * an empty body. Throws a `GoogleError` for a non-success, raises no condition,
+ * and does not check which account the grant belongs to, as a run does.
+ */
+export async function readForChanged(
+  look: GoogleLook,
+  plugin: string,
+  url: string | URL,
+  options?: GoogleOptions,
+): Promise<unknown> {
+  const used = settings(plugin, options);
+  const target = trusted(url, used);
+  const grant = grantFor(used);
+  return parseJson(
+    used,
+    await sendAuthorized(
+      used,
+      look.signal,
+      (stale) => grant.look(look, stale),
+      target,
+      {},
+    ),
+  );
+}
+
 export class Google {
   private checked: Promise<string> | undefined;
 
@@ -206,10 +245,7 @@ export class Google {
    * more; any other answer is returned as it is.
    */
   async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
-    const url = new URL(input);
-    if (!trusts(url, this.settings.endpoints)) {
-      throw new Error(`will not send a Google access token to ${url.origin}`);
-    }
+    const url = trusted(input, this.settings);
     await this.account();
     return this.guarded(() => this.request(url, init));
   }
@@ -286,50 +322,18 @@ export class Google {
     return sub;
   }
 
-  private async request(url: URL, init: RequestInit): Promise<Response> {
-    let stale: string | undefined;
-    for (let attempt = 0; ; attempt += 1) {
-      const token = await this.grant.token(this, stale);
-      const headers = new Headers(init.headers);
-      headers.set("Authorization", `Bearer ${token}`);
-      const response = await send(
-        this.settings,
-        this.context.signal,
-        "Google",
-        url.toString(),
-        { ...init, headers },
-      );
-      if (response.status !== 401 || attempt > 0) return response;
-      await response.body?.cancel();
-      stale = token;
-    }
+  private request(url: URL, init: RequestInit): Promise<Response> {
+    return sendAuthorized(
+      this.settings,
+      this.context.signal,
+      (stale) => this.grant.token(this, stale),
+      url,
+      init,
+    );
   }
 
-  private async parsed(response: Response): Promise<unknown> {
-    const text = await readText(response, largest);
-    let body: unknown;
-    try {
-      body = text === "" ? undefined : JSON.parse(text);
-    } catch {
-      if (response.ok) {
-        throw new GoogleError(
-          "Google answered something that is not JSON",
-          "passing",
-          {
-            status: response.status,
-          },
-        );
-      }
-    }
-    if (!response.ok) {
-      throw classify(
-        response.status,
-        body,
-        response.headers.get("Retry-After"),
-        this.settings.now(),
-      );
-    }
-    return body;
+  private parsed(response: Response): Promise<unknown> {
+    return parseJson(this.settings, response);
   }
 
   private async userinfo(): Promise<string> {

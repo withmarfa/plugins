@@ -461,6 +461,8 @@ export class ScriptedServer {
         status: number;
         body: unknown;
         headers?: Record<string, string>;
+        /** Never answers, so the caller's own limit is what ends the request. */
+        hang?: true;
       })
     | undefined;
   readOnlyTypes: string[] = [];
@@ -1880,6 +1882,7 @@ export class ScriptedServer {
           scopes: [],
         },
       };
+      if (answer.hang === true) return;
       for (const [name, value] of Object.entries(answer.headers ?? {})) {
         res.setHeader(name, value);
       }

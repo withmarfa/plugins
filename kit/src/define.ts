@@ -565,6 +565,8 @@ export interface PreflightContext<
 export interface ChangedContext<E extends SettingsDeclaration> {
   /** The settings as the last run read them. */
   readonly env: SettingValues<E>;
+  /** As `RunContext.accessToken` does; it aborts with `signal`. */
+  readonly accessToken: () => Promise<AccessToken>;
   /** Aborts on a stop, and after the ten seconds an answer may take; hand it to every vendor call. */
   readonly signal: AbortSignal;
   readonly log: Pick<Log, "info" | "warn">;
