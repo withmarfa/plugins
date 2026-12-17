@@ -82,6 +82,8 @@ export class World {
   private processes = 0;
   /** The photos that were fetched. */
   readonly pictured: string[] = [];
+  /** Called where the connector waits before a request. */
+  onWait: (() => void) | undefined;
   private connector = this.fresh();
 
   private constructor(
@@ -130,6 +132,7 @@ export class World {
         wall: () => at,
         sleep: async (ms) => {
           at += ms;
+          this.onWait?.();
           await Promise.resolve();
         },
       },

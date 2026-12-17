@@ -41,7 +41,16 @@ export interface StubGroup {
  * is done or, with `after`, once it is.
  */
 export type Fault =
-  | { kind: "lost" | "garbled" | "down" | "throttled" | "missing" | "hung" }
+  | {
+      kind:
+        | "lost"
+        | "garbled"
+        | "down"
+        | "throttled"
+        | "missing"
+        | "invalid"
+        | "hung";
+    }
   | { kind: "hung"; after: true };
 
 interface Armed {
@@ -775,6 +784,8 @@ function insteadOf(fault: Fault): Reply | undefined {
       }).reply;
     case "missing":
       return missing().reply;
+    case "invalid":
+      return invalid("Request contains an invalid argument.").reply;
     case "down":
       return refused(503, "UNAVAILABLE", "The service is unavailable.").reply;
     default:

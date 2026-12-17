@@ -299,3 +299,51 @@ test("a label purged in Marfa goes from Google and leaves its people", async () 
   expect(people.map((one) => one.gone)).toEqual([undefined, undefined]);
   expect(people.map((one) => w.groupsOf(w.row(one)))).toEqual([[], []]);
 });
+
+test("nothing waits between a label's last read and its delete", async () => {
+  const groups = Array.from({ length: 30 }, (_, at) =>
+    w.people.addGroup(`Club ${String(at)}`),
+  );
+  w.people.add(named("Ada"), groups);
+  w.people.addGroup("Other");
+  await w.once();
+  w.soon();
+  for (const one of groups) w.marfa.trash(w.row(one).id);
+  const before: (string | undefined)[] = [];
+  const said: string[] = [];
+  w.people.onCall = (call) => {
+    if (deleteGroup.test(call.split("?")[0] ?? "")) before.push(said.at(-1));
+    said.push(call);
+  };
+  w.onWait = () => said.push("waited");
+  await w.settled();
+  expect(said).toContain("waited");
+  expect(before).toHaveLength(30);
+  for (const one of before) expect(one).toMatch(/^GET .*maxMembers/);
+});
+
+test("a process that keeps running sends each change as it is made", async () => {
+  const { club, listed, people } = await clubbed();
+  await w.running(async (wake) => {
+    const sent = async (change: () => void): Promise<void> => {
+      change();
+      for (let each = 0; each < 13; each += 1) await wake(5_000);
+    };
+    await sent(() => {
+      w.marfa.trash(w.row(club).id);
+    });
+    expect(w.people.groups.has(club.id)).toBe(false);
+    const { id } = w.row(club);
+    await sent(() => {
+      w.marfa.restore(id);
+    });
+    expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
+    await sent(() => {
+      w.marfa.trash(w.row(listed).id);
+      w.into(w.make({ name: "New" }), w.marfa.byId(id));
+    });
+    expect(listed.gone).toBe("binned");
+    expect(w.called("New").map(inGoogle)).toEqual([["Club"]]);
+  });
+  expect(w.harness.problems()).toEqual({});
+});

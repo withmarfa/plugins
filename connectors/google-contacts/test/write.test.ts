@@ -287,6 +287,11 @@ test("what Google can't take is refused, and says why", async () => {
   expect(w.problems).toContain("that Marfa can't show");
   expect(w.problems).toContain("128 KB");
   expect(person.fields["birthdays"]).toEqual([{ text: "in the spring" }]);
+
+  w.marfa.edit(w.row(large).id, { notes: null, custom_fields: null });
+  w.people.arm(edit, { kind: "invalid" });
+  await w.once();
+  expect(w.problems).toContain("invalid argument");
 });
 
 test("a contact deleted in Google is archived with the edit it never took", async () => {
