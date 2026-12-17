@@ -243,6 +243,31 @@ describe("the position of a connection", () => {
     expect(edgeWrites()).toBe(written);
   });
 
+  it("is read for a collection's every active member, whoever wrote it, while a change is carried", async () => {
+    const held = album({ t1: 1, t2: 2, t3: 3 });
+    await harness.twoWay(held);
+    const albumRow = harness.server.row("album");
+    const unplaced = harness.server.insert(
+      undefined,
+      { title: "unplaced", vendor_id: "u1" },
+      "test.entry",
+      "person",
+    );
+    harness.server.drawEdge(unplaced.id, albumRow.id, "in-collection");
+    harness.server.trash(harness.server.row("t3").id);
+    harness.server.updateEdge(edgeOf("t2").id, { properties: { position: 7 } });
+    held.askMembers = {
+      connection: "in-collection",
+      target: { type: "test.entry", id: "album" },
+    };
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.memberAnswers?.[0]).toEqual([
+      ["t1", 1],
+      ["t2", 7],
+      ["u1", null],
+    ]);
+  });
+
   it("is put back where the vendor declines the move", async () => {
     const held = album({ t1: 1, t2: 2 });
     await harness.twoWay(held);

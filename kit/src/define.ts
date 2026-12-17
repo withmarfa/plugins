@@ -569,6 +569,16 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * members. Ask under the link the row holds now, before `setLink` gives it another.
    */
   readonly linked: RunContext<E>["linked"];
+  /**
+   * Every active row connected that way to the row `target` names, whoever
+   * wrote it, with its `position` (`null` if none), in no set order: a list's
+   * whole order in Marfa. Empty where Marfa lacks the target; a row of a type
+   * the key cannot read is left out, since Marfa hides its connection.
+   */
+  readonly members: (
+    connection: string,
+    target: Target,
+  ) => Promise<{ readonly item: Item; readonly position: number | null }[]>;
   /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
   readonly inspect: RunContext<E>["inspect"];
 }
