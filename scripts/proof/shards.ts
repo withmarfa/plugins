@@ -45,6 +45,7 @@ export const GROUPS = [
   { name: "holds", instance: "shared", statements: 6 },
   { name: "plugins", instance: "own", statements: 5, seconds: 2 },
   { name: "google-sign-in", instance: "hooks", statements: 5, seconds: 2 },
+  { name: "google-tasks", instance: "hooks", statements: 11 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
   { name: "todoist-mapping", instance: "own", statements: 6, seconds: 10 },
   { name: "owner-items", instance: "own", statements: 11 },

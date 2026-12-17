@@ -99,6 +99,15 @@ importers:
         specifier: workspace:*
         version: link:../../shared/google
 
+  connectors/google-tasks:
+    dependencies:
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+      '@withmarfa/google':
+        specifier: workspace:*
+        version: link:../../shared/google
+
   connectors/podcasts:
     dependencies:
       '@withmarfa/connector':

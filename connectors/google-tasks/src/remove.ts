@@ -1,0 +1,232 @@
+import {
+  Declined,
+  overHold,
+  Unreachable,
+  type Change,
+  type ConfirmedDelete,
+  type Deleting,
+  type Item,
+  type PreflightContext,
+} from "@withmarfa/connector";
+import type { Task } from "./api.js";
+import { listType, taskType, type Settings } from "./config.js";
+import {
+  changedSince,
+  named,
+  record,
+  textOf,
+  type Held,
+  type Session,
+  type WriteContext,
+} from "./session.js";
+import { untitledList } from "./tasks.js";
+
+const live = (tasks: readonly Task[]): Task[] =>
+  tasks.filter((one) => !one.deleted);
+
+const assignedInList =
+  "a task in it was assigned to you, and deleting that would delete it where it came from, in Google Docs or Google Chat. Delete the list in Google Tasks if you no longer want it.";
+const defaultStays = "Google doesn't delete the default list.";
+
+function declined(item: Item, why: string): Declined {
+  return new Declined(
+    `Marfa doesn't delete ${named(item)} in Google Tasks: ${why}`,
+  );
+}
+
+export async function deleteTask(
+  item: Item,
+  link: string,
+  session: Session,
+): Promise<undefined> {
+  const { api, seen } = session;
+  const found = await session.find(link, textOf(item, "list_id"));
+  if (found === undefined || found.task.deleted) return undefined;
+  if (found.task.assigned !== undefined)
+    throw declined(
+      item,
+      "it was assigned to you, and deleting it would delete it where it came from, in Google Docs or Google Chat.",
+    );
+  // Google deletes the visible tasks under this one with it, so one that is not
+  // going too is first taken out from under it. A hidden one it leaves alone.
+  const going = [link];
+  const apart: Held[] = [];
+  for (const id of going) {
+    const follow = session.follow(id).map((one) => one.task.id);
+    for (const below of session.under(id)) {
+      const follows = follow.includes(below.task.id);
+      if (
+        seen.deleting.has(below.task.id) &&
+        below.task.assigned === undefined
+      ) {
+        going.push(below.task.id);
+        if (!follows) apart.push(below);
+      } else if (follows)
+        session.took(
+          await api.moveTask(below.list, below.task, {}),
+          below.list,
+        );
+    }
+  }
+  for (const { list, task } of apart) await api.deleteTask(list, task);
+  // Read again, since a subtask added since leaves the parent's etag as it was
+  // and would be deleted with it.
+  const now = (await api.tasks(found.list, "visible")) ?? [];
+  if (
+    now.some(
+      ({ id, parent }) =>
+        parent !== undefined && going.includes(parent) && !going.includes(id),
+    )
+  )
+    throw changedSince(item);
+  await api.deleteTask(found.list, found.task);
+  for (const id of going) {
+    const gone = seen.tasks.get(id);
+    if (gone !== undefined)
+      session.took({ ...gone.task, deleted: true }, gone.list);
+  }
+  return undefined;
+}
+
+export async function deleteList(
+  change: Change,
+  link: string,
+  context: WriteContext,
+  session: Session,
+): Promise<undefined> {
+  const { item } = change;
+  const { api, seen } = session;
+  if ((await api.list(link)) === undefined) return undefined;
+  if (change.kind === "purged")
+    throw declined(item, "it is still there, with what it holds.");
+  if (link === (await session.defaultList()))
+    throw declined(item, defaultStays);
+  // Read again, since a delete takes every task the list holds by then.
+  const tasks = live((await session.read(link, "all")) ?? []);
+  if (tasks.some((one) => one.assigned !== undefined))
+    throw declined(item, assignedInList);
+  const asked = seen.asked.get(link);
+  if (asked === undefined || tasks.some((one) => !asked.has(one.id)))
+    throw new Unreachable(
+      `The list ${named(item)} holds something its owner wasn't asked about, so the next run asks again`,
+    );
+  // Set before it is sent, so a lost answer still tells this delete from one
+  // made in Google. It is kept when the run ends, so a process killed before
+  // then loses it and a large archive waits for the owner.
+  context.state.setFromRead("deleted", {
+    ...record(context.state.get("deleted")),
+    [link]: true,
+  });
+  await api.deleteList(link);
+  (await session.lists()).delete(link);
+  context.log.info(`deleted the list ${named(item)} in Google Tasks`);
+  return undefined;
+}
+
+/** The tasks under these, at any depth, that the bin or a purge took with them. */
+async function takenWith(
+  ids: readonly string[],
+  context: PreflightContext<Settings>,
+  session: Session,
+): Promise<string[]> {
+  const below = new Set(
+    ids.flatMap((id) => session.under(id).map((one) => one.task.id)),
+  );
+  const links = [...below].filter((id) => !session.seen.deleting.has(id));
+  if (links.length === 0) return [];
+  const { items, tombstones } = await context.inspect(taskType, { links });
+  const gone = new Set([
+    ...items.flatMap((item) =>
+      item.state === "trashed" ? (textOf(item, "task_id") ?? []) : [],
+    ),
+    ...tombstones.map((one) => one.key),
+  ]);
+  const taken = links.filter((id) => gone.has(id));
+  for (const id of taken) session.seen.deleting.add(id);
+  return [...taken, ...(await takenWith(taken, context, session))];
+}
+
+export async function holdDeletes(
+  changes: readonly Change[],
+  context: PreflightContext<Settings>,
+  session: Session,
+): Promise<void> {
+  if (changes.length === 0) return;
+  const { seen } = session;
+  const lists = await session.lists();
+  const listed = (id: string): string => {
+    const title = lists.get(id)?.title ?? "";
+    return `the list "${title === "" ? untitledList : title}"`;
+  };
+  const asking: ConfirmedDelete[] = [];
+  const trashed = new Map<string, boolean>();
+  for (const { item, kind } of changes) {
+    if (context.outbound.get(item.id) !== undefined) continue;
+    if (item.type === listType) {
+      const link = textOf(item, "list_id");
+      if (link === undefined) continue;
+      // The kit sends what is not named here without a question, so only
+      // Google's own answer that the list is gone leaves it out.
+      const list = lists.get(link) ?? (await session.api.list(link));
+      if (list === undefined || link === (await session.defaultList()))
+        continue;
+      lists.set(link, list);
+      seen.deleting.add(link);
+      const tasks = live(await session.inList(link));
+      if (tasks.some((one) => one.assigned !== undefined)) continue;
+      const takes = tasks.map((one) => one.id);
+      seen.asked.set(link, new Set(takes));
+      asking.push({
+        item: item.id,
+        id: link,
+        type: taskType,
+        takes,
+        what:
+          takes.length === 0
+            ? `${listed(link)}, which is empty,`
+            : `${listed(link)} and its ${takes.length === 1 ? "task" : `${String(takes.length)} tasks`}`,
+      });
+      continue;
+    }
+    const link = textOf(item, "task_id");
+    if (link === undefined || seen.deleting.has(link)) continue;
+    seen.deleting.add(link);
+    trashed.set(link, kind === "trashed");
+  }
+  if (asking.length > 0)
+    context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
+  if (trashed.size === 0) return;
+  await session.everything();
+  const byList = new Map<string, Deleting[]>();
+  for (const [link, inBin] of [...trashed])
+    for (const id of await takenWith([link], context, session))
+      trashed.set(id, inBin);
+  for (const [id, inBin] of trashed) {
+    const held = seen.tasks.get(id);
+    if (
+      held === undefined ||
+      held.task.deleted ||
+      held.task.assigned !== undefined
+    )
+      continue;
+    const inList = byList.get(held.list) ?? [];
+    inList.push({ id, trashed: inBin });
+    byList.set(held.list, inList);
+  }
+  if (byList.size === 0) return;
+  const deletes = [...byList.values()].flat();
+  const size = live([...seen.tasks.values()].map((one) => one.task)).length;
+  context.holdDeletes({
+    vendor: "Google Tasks",
+    things: "tasks",
+    from: overHold(deletes.length, size)
+      ? [{ where: "in Google Tasks", size, deletes }]
+      : await Promise.all(
+          [...byList].map(async ([list, inList]) => ({
+            where: `in ${listed(list)}`,
+            size: live(await session.inList(list)).length,
+            deletes: inList,
+          })),
+        ),
+  });
+}

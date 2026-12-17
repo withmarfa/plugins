@@ -549,6 +549,16 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * members. Ask under the link the row holds now, before `setLink` gives it another.
    */
   readonly linked: RunContext<E>["linked"];
+  /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
+  readonly inspect: RunContext<E>["inspect"];
+}
+
+export interface ArchiveOptions {
+  /**
+   * The owner confirmed deleting these at the vendor, as `confirmDeletes` asks,
+   * so a kind with `holdArchives` archives them at once and does not count them.
+   */
+  readonly confirmed?: true;
 }
 
 export interface ArchiveOptions {

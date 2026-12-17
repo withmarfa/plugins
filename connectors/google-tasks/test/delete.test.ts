@@ -1,0 +1,473 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type {
+  StubList,
+  StubTask,
+} from "../../../scripts/proof/google-tasks-stub.js";
+import { World } from "./world.js";
+
+let w: World;
+beforeEach(async () => {
+  w = await World.open();
+});
+afterEach(() => w.close());
+
+const state = (one: StubTask | StubList): string => w.row(one).state;
+
+test("a task binned in Marfa is deleted in Google with its subtasks, and restored as the same tasks", async () => {
+  const { tasks } = w;
+  const parent = tasks.add("Parent");
+  const child = tasks.add("Child", { parent: parent.id });
+  const grandchild = tasks.add("Grandchild", { parent: child.id });
+  const hidden = tasks.add("Hidden", { parent: parent.id });
+  tasks.tick(hidden);
+  const all = [parent, child, grandchild, hidden];
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  await w.settled();
+  expect(all.map((one) => one.deleted)).toEqual([true, true, true, true]);
+  expect(all.map(state)).toEqual(all.map(() => "trashed"));
+
+  w.marfa.restore(w.row(parent).id);
+  await w.settled();
+  expect(all.map((one) => one.deleted)).toEqual([false, false, false, false]);
+  expect([child.parent, grandchild.parent]).toEqual([parent.id, child.id]);
+  expect(all.map(state)).toEqual(all.map(() => "active"));
+  expect(w.placeOf(w.row(grandchild)).parents).toEqual(["Child"]);
+  expect(tasks.tasks.size).toBe(4);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a subtask not in the bin is taken out from under a task that is deleted", async () => {
+  const parent = w.tasks.add("Parent");
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  const added = w.tasks.add("Added", { parent: parent.id });
+  await w.settled();
+  expect([parent.deleted, added.deleted]).toEqual([true, false]);
+  expect(state(added)).toBe("active");
+  expect(w.placeOf(w.row(added)).parents).toEqual([]);
+});
+
+test("a subtask added just before its parent is deleted is not deleted with it", async () => {
+  const first = w.tasks.add("First");
+  const parent = w.tasks.add("Parent");
+  await w.once();
+  w.marfa.trash(w.row(first).id);
+  w.marfa.trash(w.row(parent).id);
+  let added: StubTask | undefined;
+  w.tasks.onCall = (call) => {
+    if (call.startsWith("DELETE"))
+      added ??= w.tasks.add("Added", { parent: parent.id });
+  };
+  await w.once();
+  expect(added?.deleted).toBe(false);
+  await w.settled();
+  if (added === undefined) throw new Error("not added");
+  expect([first.deleted, parent.deleted, added.deleted]).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  expect(state(added)).toBe("active");
+  expect(w.placeOf(w.row(added)).parents).toEqual([]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("subtasks restored with their parent take an edit in the next run", async () => {
+  const parent = w.tasks.add("Parent");
+  const children = ["One", "Two"].map((title) =>
+    w.tasks.add(title, { parent: parent.id }),
+  );
+  await w.once();
+  w.marfa.trash(w.row(parent).id);
+  await w.settled();
+  await w.running(async (wake) => {
+    w.marfa.restore(w.row(parent).id);
+    await wake(5_000);
+    expect(children.map((one) => one.deleted)).toEqual([false, false]);
+    for (const one of children)
+      w.marfa.edit(w.row(one).id, { title: `${one.title} edited` });
+    await wake(5_000);
+    expect(children.map((one) => one.title)).toEqual([
+      "One edited",
+      "Two edited",
+    ]);
+    expect(w.harness.problems()).toEqual({});
+  });
+});
+
+test("a subtask restored under a parent ticked in Google's app since comes back beside it", async () => {
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  await w.once();
+  w.marfa.trash(w.row(child).id);
+  await w.settled();
+  w.tasks.tick(parent);
+  await w.once();
+  w.marfa.restore(w.row(child).id);
+  await w.once();
+  expect([child.deleted, child.parent]).toEqual([false, undefined]);
+  expect(w.problems).toContain("stays where it is in Google Tasks");
+  await w.settled();
+  expect(state(child)).toBe("active");
+  expect(w.placeOf(w.row(child)).parents).toEqual([]);
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a task purged in Marfa is deleted in Google for good", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  w.marfa.trash(w.row(task).id);
+  w.marfa.purgeById(w.row(task).id);
+  await w.settled();
+  expect(task.deleted).toBe(true);
+  expect(w.rowsOf(task.id)).toEqual([]);
+});
+
+test("a task assigned from a document is never deleted, and says why", async () => {
+  const task = w.tasks.add("Given", { assigned: "DOCUMENT" });
+  const list = w.tasks.addList("Holds one");
+  w.tasks.add("Given too", { assigned: "SPACE", list: list.id });
+  await w.once();
+  w.marfa.trash(w.row(task).id);
+  w.marfa.trash(w.row(list).id);
+  await w.once();
+  expect(task.deleted).toBe(false);
+  expect(w.tasks.lists.has(list.id)).toBe(true);
+  expect(w.problems).toContain("it was assigned to you");
+  expect(w.problems).toContain("a task in it was assigned to you");
+  expect(w.problems).not.toContain("google_tasks_confirm_deletes");
+});
+
+test("25 tasks binned at once wait for a confirmation", async () => {
+  const tasks = Array.from({ length: 30 }, (_, at) =>
+    w.tasks.add(`Task ${String(at)}`),
+  );
+  await w.once();
+  for (const one of tasks.slice(0, 25)) w.marfa.trash(w.row(one).id);
+  await w.once();
+  await w.once();
+  const deleted = (): number => tasks.filter((one) => one.deleted).length;
+  expect(deleted()).toBe(0);
+  const value = w.confirmation("google_tasks_confirm_deletes");
+  await w.settled({ google_tasks_confirm_deletes: value });
+  expect(deleted()).toBe(25);
+});
+
+describe("a list in the bin", () => {
+  let work: StubList;
+  let held: StubTask[];
+  beforeEach(async () => {
+    work = w.tasks.addList("Work");
+    held = [
+      w.tasks.add("One", { list: work.id }),
+      w.tasks.add("Two", { list: work.id }),
+    ];
+    const [, two] = held;
+    if (two !== undefined) w.tasks.tick(two);
+    w.tasks.add("Elsewhere");
+    await w.once();
+  });
+  const bin = (list = work): void => {
+    w.marfa.trash(w.row(list).id);
+  };
+  const there = (list = work): boolean => w.tasks.lists.has(list.id);
+  const settings = () => ({
+    google_tasks_confirm_deletes: w.confirmation(
+      "google_tasks_confirm_deletes",
+    ),
+  });
+
+  test("waits for the owner, naming its tasks, and goes once confirmed", async () => {
+    bin();
+    await w.once();
+    await w.once();
+    expect(there()).toBe(true);
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+    await w.settled(settings());
+    expect(there()).toBe(false);
+    expect(held.map(state)).toEqual(["archived", "archived"]);
+    expect(state(work)).toBe("trashed");
+    await w.once();
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("restored before it was confirmed, stays and asks nothing", async () => {
+    bin();
+    await w.once();
+    w.marfa.restore(w.row(work).id);
+    await w.settled();
+    expect(there()).toBe(true);
+    expect(w.tasks.lists.size).toBe(2);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("purged before it was confirmed, stays in Google", async () => {
+    bin();
+    await w.once();
+    const value = settings();
+    w.marfa.purgeById(w.row(work).id);
+    await w.once(value);
+    expect(there()).toBe(true);
+    expect(w.problems).toContain("purges-unconfirmed");
+    await w.settled(value);
+    expect(there()).toBe(true);
+    expect(held.map(state)).toEqual(["active", "active"]);
+  });
+
+  test("restored after it was deleted, is made again, empty, and says so", async () => {
+    bin();
+    await w.once();
+    await w.settled(settings());
+    const row = w.row(work);
+    w.marfa.restore(row.id);
+    await w.once();
+    expect(w.problems).toContain("so it was made again, empty");
+    await w.settled();
+    const again = [...w.tasks.lists.values()].filter(
+      (one) => one.title === "Work",
+    );
+    expect(again).toHaveLength(1);
+    expect(w.row(again[0]).id).toBe(row.id);
+    const [one] = held;
+    if (one === undefined) throw new Error("no task");
+    w.marfa.restore(w.row(one).id);
+    await w.settled();
+    expect(w.inGoogle("One")).toHaveLength(1);
+    expect(w.inGoogle("One")[0]?.list).toBe(again[0]?.id);
+  });
+
+  test("with 30 tasks, archives them without a second question", async () => {
+    const more = Array.from({ length: 30 }, (_, at) =>
+      w.tasks.add(`Task ${String(at)}`, { list: work.id }),
+    );
+    await w.once();
+    bin();
+    await w.once();
+    await w.settled(settings());
+    expect(new Set(more.map(state))).toEqual(new Set(["archived"]));
+    expect(w.problems).not.toContain("google_tasks_confirm_archives");
+  });
+
+  test.each(["run", "look"] as const)(
+    "its delete failed and it restored, asks before its 30 tasks go once Google deletes it, after a %s",
+    async (how) => {
+      const more = Array.from({ length: 30 }, (_, at) =>
+        w.tasks.add(`Task ${String(at)}`, { list: work.id }),
+      );
+      await w.once();
+      bin();
+      await w.once();
+      w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind: "down" });
+      const restore = (): void => {
+        expect(there()).toBe(true);
+        w.marfa.restore(w.row(work).id);
+      };
+      if (how === "run") {
+        await w.once(settings());
+        restore();
+        await w.once();
+      } else
+        await w.running((wake) => {
+          restore();
+          return wake(5_000);
+        }, settings());
+      w.tasks.dropList(work);
+      await w.once();
+      await w.once();
+      expect(new Set(more.map(state))).toEqual(new Set(["active"]));
+      expect(w.problems).toContain("google_tasks_confirm_archives");
+    },
+  );
+
+  test("waits without the other lists being read whole", async () => {
+    bin();
+    await w.once();
+    w.tasks.calls.length = 0;
+    await w.once();
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+    const whole = w.tasks.calls.filter(
+      (one) => one.includes("/tasks?") && !one.includes("updatedMin"),
+    );
+    expect(whole.length).toBeGreaterThan(0);
+    expect(whole.filter((one) => !one.includes(work.id))).toEqual([]);
+  });
+
+  test("deleted, has its tasks restored without asking every list about each", async () => {
+    for (let one = 0; one < 10; one += 1) w.tasks.addList(String(one));
+    const more = Array.from({ length: 20 }, (_, at) =>
+      w.tasks.add(`Task ${String(at)}`, { list: work.id }),
+    );
+    await w.once();
+    bin();
+    await w.once();
+    await w.settled(settings());
+    for (const one of more) w.marfa.restore(w.row(one).id);
+    w.tasks.calls.length = 0;
+    await w.once();
+    const asked = w.tasks.calls.filter((one) => one.startsWith("GET"));
+    expect(w.inGoogle("Task 19")).toHaveLength(1);
+    // Twice for each list there is: what changed in it, and all it holds.
+    expect(asked.length).toBeLessThan(40);
+  });
+
+  test("with a task added in Google since it was asked about, asks again", async () => {
+    bin();
+    await w.once();
+    const first = settings();
+    w.tasks.add("Three", { list: work.id });
+    await w.once(first);
+    expect(there()).toBe(true);
+    expect(w.problems).toContain("3 tasks");
+    // One added while the confirmed run is on its way to the delete.
+    const second = settings();
+    let reads = 0;
+    w.tasks.onCall = (call) => {
+      if (!call.includes(`/lists/${work.id}/tasks?`)) return;
+      reads += 1;
+      if (reads === 2) w.tasks.add("Four", { list: work.id });
+    };
+    await w.once(second);
+    w.tasks.onCall = undefined;
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(there()).toBe(true);
+    await w.once();
+    expect(w.problems).toContain("4 tasks");
+  });
+
+  test("a task moved out and one made in it, in the run that confirms its delete, are not lost", async () => {
+    const [one] = held;
+    if (one === undefined) throw new Error("no task");
+    bin();
+    await w.once();
+    const value = settings();
+    w.apart(w.row(one), w.row(work));
+    w.into(w.row(one), w.row(w.tasks.home));
+    const made = w.make("Made");
+    w.into(made, w.row(work));
+    await w.settled(value);
+    expect(one).toMatchObject({ list: w.tasks.home.id, deleted: false });
+    expect(state(one)).toBe("active");
+    expect(w.inGoogle("Made")).toHaveLength(1);
+    expect(w.marfa.byId(made.id).state).toBe("active");
+  });
+
+  test("with another, waits for one confirmation naming both", async () => {
+    const other = w.tasks.addList("Other");
+    const sole = w.tasks.add("Sole", { list: other.id });
+    await w.once();
+    bin();
+    bin(other);
+    await w.once();
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+    expect(w.problems).toContain('the list \\"Other\\" and its task');
+    await w.settled(settings());
+    expect([there(), there(other)]).toEqual([false, false]);
+    expect([...held, sole].map(state)).toEqual([
+      "archived",
+      "archived",
+      "archived",
+    ]);
+  });
+
+  test.each(["lost", "before", "after"] as const)(
+    "its delete cut off, %s, ends the same",
+    async (how) => {
+      bin();
+      await w.once();
+      const value = settings();
+      const on = /^DELETE .*\/lists\/\w+$/;
+      if (how === "lost") {
+        w.tasks.arm(on, { kind: "lost" });
+        await w.once(value);
+      } else expect(await w.killedAt(on, how, value)).toBe("killed");
+      await w.settled(value);
+      expect(there()).toBe(false);
+      expect(held.map(state)).toEqual(["archived", "archived"]);
+      expect(state(work)).toBe("trashed");
+    },
+  );
+
+  test.each(["lost", "down"] as const)(
+    "restored after its delete ended %s, is there once",
+    async (kind) => {
+      const row = w.row(work);
+      bin();
+      await w.once();
+      w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind });
+      await w.once(settings());
+      expect(there()).toBe(kind === "down");
+      w.marfa.restore(row.id);
+      await w.settled();
+      const left = [...w.tasks.lists.values()].filter(
+        (one) => one.title === "Work",
+      );
+      expect(left).toHaveLength(1);
+      expect(there()).toBe(kind === "down");
+      expect(w.row(left[0])).toMatchObject({ id: row.id, state: "active" });
+      expect(held.map(state)).toEqual(
+        held.map(() => (kind === "down" ? "active" : "archived")),
+      );
+    },
+  );
+
+  test("restored while one listing leaves it out, is not made twice", async () => {
+    bin();
+    await w.once();
+    w.tasks.arm(/^DELETE .*\/lists\/\w+$/, { kind: "down" });
+    await w.once(settings());
+    w.marfa.restore(w.row(work).id);
+    let asked = 0;
+    w.tasks.onCall = (call) => {
+      asked += 1;
+      if (call.startsWith("GET /tasks/v1/users/@me/lists?") && asked === 1)
+        w.tasks.lists.delete(work.id);
+      else w.tasks.lists.set(work.id, work);
+    };
+    await w.settled();
+    w.tasks.onCall = undefined;
+    expect(w.tasks.lists.size).toBe(2);
+    expect(there()).toBe(true);
+    expect(state(work)).toBe("active");
+    expect(held.map(state)).toEqual(["active", "active"]);
+  });
+
+  test("already deleted in Google, goes without a question, once Google says so", async () => {
+    bin();
+    w.tasks.dropList(work);
+    const on = new RegExp(`^GET .*/lists/${work.id}$`);
+    w.tasks.arm(on, { kind: "down" });
+    expect(await w.once()).not.toBe(0);
+    expect(w.problems).not.toContain("google_tasks_confirm_deletes");
+    await w.settled();
+    expect(state(work)).toBe("trashed");
+    expect(held.map(state)).toEqual(["archived", "archived"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("that Google did not hold when asked, and then does, is never deleted unasked", async () => {
+    bin();
+    w.tasks.lists.delete(work.id);
+    let reads = 0;
+    w.tasks.onCall = (call) => {
+      if (call !== `GET /tasks/v1/users/@me/lists/${work.id}`) return;
+      reads += 1;
+      if (reads === 2) w.tasks.lists.set(work.id, work);
+    };
+    await w.once();
+    w.tasks.onCall = undefined;
+    expect(reads).toBeGreaterThan(1);
+    await w.once();
+    expect(there()).toBe(true);
+    expect(w.tasks.calls.filter((one) => one.startsWith("DELETE"))).toEqual([]);
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+  });
+
+  test("the default one is never deleted or asked about", async () => {
+    bin(w.tasks.home);
+    await w.once();
+    expect(there(w.tasks.home)).toBe(true);
+    expect(w.problems).toContain("doesn't delete the default list");
+    expect(w.problems).not.toContain("google_tasks_confirm_deletes");
+  });
+});

@@ -1,0 +1,18 @@
+{
+  "id": "google.tasks.list",
+  "label": "Google Tasks List",
+  "description": "A list in Google Tasks. Its tasks join it with in-collection.",
+  "parent": "core.collection",
+  "link_field": "list_id",
+  "fields": {
+    "list_id": {
+      "type": "string",
+      "description": "Google's own ID for the list. A row without one has not been made in Google Tasks yet."
+    },
+    "is_default": {
+      "type": "boolean",
+      "description": "Whether this is the list Google Tasks puts a new task in. Google doesn't let it be deleted."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}
