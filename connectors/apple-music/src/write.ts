@@ -1,0 +1,924 @@
+import { createHash } from "node:crypto";
+import {
+  AccountsChanged,
+  BridgeConflict,
+  BridgeNotFound,
+  BridgeOutcomeUnknown,
+  BridgeRefused,
+  BridgeRejected,
+  BridgeUnavailable,
+  BridgeUnreachable,
+  NotTheBridge,
+} from "@withmarfa/apple-bridge";
+import {
+  Declined,
+  LinkTaken,
+  overHold,
+  Refused,
+  Unreachable,
+  type Change,
+  type ConfirmedDelete,
+  type Entry,
+  type Item,
+  type JsonValue,
+  type OutboundIntent,
+  type PreflightContext,
+  type RunContext,
+  type WatchContext,
+} from "@withmarfa/connector";
+import {
+  answerOf,
+  type Answer,
+  type Library,
+  type Playlist,
+} from "./library.js";
+import {
+  albumType,
+  childOf,
+  folderType,
+  inCollection,
+  musicRating,
+  playlistEntry,
+  playlistType,
+  readOnlyReasonOf,
+  songEntry,
+  songType,
+  untitledPlaylist,
+} from "./rows.js";
+import { sessionFor, type Session } from "./session.js";
+import type { Settings } from "./settings.js";
+
+export type WriteContext = WatchContext<Settings>;
+
+const linkFields: Readonly<Record<string, string>> = {
+  [songType.id]: "song_id",
+  [albumType.id]: "album_id",
+  [playlistType.id]: "playlist_id",
+  [folderType.id]: "folder_id",
+};
+
+function textOf(item: Item, key: string): string | undefined {
+  const value = item.properties[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+function linkOf(item: Item): string | undefined {
+  const field = linkFields[item.type];
+  return field === undefined ? undefined : textOf(item, field);
+}
+
+function named(item: Item): string {
+  return `"${textOf(item, "title") ?? item.id}"`;
+}
+
+const playlistNamed = (playlist: Playlist): string =>
+  `"${playlist.name === null || playlist.name === "" ? untitledPlaylist : playlist.name}"`;
+
+// A UUID made from its parts, so the same write sent again carries the same `request`.
+function uuidFor(...parts: readonly string[]): string {
+  const digest = createHash("sha1").update(parts.join("\u0000")).digest("hex");
+  const variant = ((parseInt(digest[16] ?? "0", 16) & 0x3) | 0x8).toString(16);
+  const hex = `${digest.slice(0, 12)}5${digest.slice(13, 16)}${variant}${digest.slice(17, 32)}`;
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const declinedCodes = new Set([
+  "read_only_playlist",
+  "outside_limit",
+  "song_not_in_library",
+  "duplicate_songs",
+  "folder_not_found",
+]);
+
+// Codes that say Music holds something other than this run read.
+const rereadCodes = new Set(["song_not_found", "order_mismatch"]);
+
+function answerFor(error: unknown, item: Item): unknown {
+  if (
+    error instanceof BridgeRefused ||
+    error instanceof AccountsChanged ||
+    error instanceof NotTheBridge ||
+    error instanceof BridgeUnreachable
+  )
+    return error;
+  if (error instanceof LinkTaken) return new Refused(error.message);
+  if (error instanceof BridgeConflict)
+    return new Unreachable(
+      `${named(item)} changed in Music since it was read, so the next run reads it again`,
+    );
+  if (error instanceof BridgeOutcomeUnknown)
+    return new Unreachable(
+      `The Apple bridge didn't say whether Music took the change to ${named(item)}, so the next run reads Music and sends what is missing`,
+    );
+  if (error instanceof BridgeNotFound)
+    return new Unreachable(
+      `Music no longer holds ${named(item)}, so the next read archives it`,
+    );
+  if (error instanceof BridgeUnavailable)
+    return new Unreachable(error.message, {
+      scope: `apple-bridge-${error.reason}`,
+    });
+  if (error instanceof BridgeRejected) {
+    if (declinedCodes.has(error.code))
+      return new Declined(
+        `Music doesn't take this change to ${named(item)}: ${error.message}`,
+      );
+    if (rereadCodes.has(error.code))
+      return new Unreachable(
+        `Music holds ${named(item)} otherwise than this run read, so the next run reads it again`,
+      );
+    return new Refused(error.message);
+  }
+  return error;
+}
+
+async function guarded<T>(item: Item, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw answerFor(error, item);
+  }
+}
+
+function notKept(item: Item): Unreachable {
+  return new Unreachable(
+    `Music didn't show the change to ${named(item)} when the Apple bridge read it back, so the next run reads Music and sends what is missing`,
+  );
+}
+
+export function carry(
+  change: Change,
+  context: WriteContext,
+): Promise<Entry | undefined> {
+  const session = sessionFor(context);
+  return guarded(change.item, () =>
+    change.item.type === playlistType.id
+      ? carriedPlaylist(change, context, session)
+      : carriedSong(change, context, session),
+  );
+}
+
+export function remake(
+  change: Change,
+  context: WriteContext,
+): Promise<boolean> {
+  const session = sessionFor(context);
+  return guarded(change.item, () => remade(change, context, session));
+}
+
+// MARK: Songs
+
+async function carriedSong(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  if (kind === "created")
+    throw new Declined(
+      `Marfa can't add ${named(item)} to Music: songs come from the Music library. Add it in Music, or make it a core.media.song to keep it in Marfa only.`,
+    );
+  if (kind === "trashed" || kind === "purged")
+    throw new Declined(
+      `Marfa never deletes ${named(item)} from the Music library, so it stays there. Delete it in Music to remove it.`,
+    );
+  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
+    return undefined;
+  const link = linkOf(item);
+  if (link === undefined) return undefined;
+  await session.library();
+  const song = session.song(link);
+  if (song === undefined) {
+    if (kind === "restored")
+      throw new Declined(
+        `Music no longer holds ${named(item)}, so Marfa can't bring it back there`,
+      );
+    throw new Unreachable(
+      `Music no longer holds ${named(item)}, so the next read archives it`,
+    );
+  }
+  const refused: string[] = [];
+  const plan = await membership(change, link, context, session, refused);
+  let wrote = false;
+
+  const wanted: { favorite?: boolean; disliked?: boolean; rating?: number } =
+    {};
+  if (change.favorite !== undefined) wanted.favorite = change.favorite;
+  if (change.changed.has("disliked"))
+    wanted.disliked = item.properties["disliked"] === true;
+  if (change.changed.has("rating"))
+    wanted.rating = musicRating(item.properties["rating"]);
+  if (Object.keys(wanted).length > 0) {
+    if (!song.inLibrary)
+      refused.push(
+        "its love, dislike and rating, since it isn't in your library and Music keeps none for it",
+      );
+    else if (wanted.favorite === true && wanted.disliked === true)
+      refused.push(
+        "its love and dislike together, since Music doesn't keep both on one song",
+      );
+    else {
+      const body = {
+        request: uuidFor(item.id, "song", song.etag, JSON.stringify(wanted)),
+        etag: song.etag,
+        ...wanted,
+      };
+      const answer = answerOf(
+        await session.bridge.send(`/v1/music/songs/${link}/change`, body),
+      );
+      session.took(answer);
+      if (!answer.applied) throw notKept(item);
+      wrote = true;
+    }
+  }
+
+  for (const step of plan) {
+    const answer = answerOf(
+      await session.bridge.send(
+        `/v1/music/playlists/${step.playlist.id}/change`,
+        step.body,
+      ),
+    );
+    session.took(answer);
+    if (!answer.applied) throw notKept(item);
+    if (answer.notAdded.includes(link))
+      refused.push(
+        `its place in ${playlistNamed(step.playlist)}, which Music didn't add it to`,
+      );
+    else wrote = true;
+    for (const [song, position] of step.placed)
+      session.placed(step.playlist.id, song, position);
+  }
+
+  const now = session.song(link) ?? song;
+  if (refused.length > 0) {
+    const reason = `Marfa doesn't change ${refused.join("; ")}.`;
+    if (!wrote)
+      throw new Declined(
+        `Music doesn't take this change to ${named(item)}: ${reason}`,
+      );
+    context.log.condition(
+      `apple-music-declined:${item.id}`,
+      `Music took part of the change to ${named(item)}, and Marfa put the rest back: ${reason}`,
+    );
+  }
+  return songEntry(now, session.places(), session.albums());
+}
+
+interface Step {
+  readonly playlist: Playlist;
+  readonly body: Record<string, JsonValue>;
+  readonly placed: readonly (readonly [string, number])[];
+}
+
+// One change a playlist, built from Music's entries as this run holds them,
+// with only what Marfa added, removed or moved applied: a song Music holds that
+// Marfa doesn't show is left where it is.
+async function membership(
+  change: Change,
+  song: string,
+  context: WriteContext,
+  session: Session,
+  refused: string[],
+): Promise<Step[]> {
+  const connected = change.connections?.[inCollection];
+  if (connected === undefined) return [];
+  interface Wanted {
+    remove: boolean;
+    add: boolean;
+    position: number | null;
+  }
+  const byPlaylist = new Map<string, Wanted>();
+  const want = (target: Item): Wanted | undefined => {
+    if (target.type === albumType.id) {
+      refused.push("the album it is on, which Music sets from the song");
+      return undefined;
+    }
+    const link = linkOf(target);
+    if (target.type !== playlistType.id || link === undefined) return undefined;
+    const held = byPlaylist.get(link) ?? {
+      remove: false,
+      add: false,
+      position: null,
+    };
+    byPlaylist.set(link, held);
+    return held;
+  };
+  for (const target of connected.removed) {
+    const held = want(target);
+    if (held !== undefined) held.remove = true;
+  }
+  for (const target of connected.added) {
+    const held = want(target);
+    if (held === undefined) continue;
+    held.add = true;
+    held.remove = false;
+    held.position = target.position;
+  }
+  for (const { item, position } of connected.moved) {
+    const held = want(item);
+    if (held !== undefined) held.position = position;
+  }
+  const inLibrary = session.song(song)?.inLibrary === true;
+  const steps: Step[] = [];
+  for (const [link, wanted] of byPlaylist) {
+    const playlist = session.playlist(link);
+    if (playlist === undefined) {
+      refused.push(
+        "a playlist Music no longer holds, which the next read archives",
+      );
+      continue;
+    }
+    const readOnly = readOnlyReasonOf(playlist);
+    if (readOnly !== undefined) {
+      refused.push(`the playlist ${playlistNamed(playlist)}: ${readOnly}`);
+      continue;
+    }
+    const step = playlistStep(
+      playlist,
+      song,
+      wanted,
+      inLibrary,
+      session,
+      refused,
+    );
+    if (step === undefined) continue;
+    if (step.body["remove"] !== undefined)
+      await holdRemovals(playlist, context, session);
+    steps.push(step);
+  }
+  return steps;
+}
+
+function playlistStep(
+  playlist: Playlist,
+  song: string,
+  wanted: { remove: boolean; add: boolean; position: number | null },
+  inLibrary: boolean,
+  session: Session,
+  refused: string[],
+): Step | undefined {
+  const { entries } = playlist;
+  const holds = entries.includes(song);
+  if (wanted.remove) {
+    if (!holds) return undefined;
+    return {
+      playlist,
+      body: {
+        request: uuidFor(playlist.id, "remove", playlist.etag, song),
+        etag: playlist.etag,
+        remove: [song],
+      },
+      placed: [],
+    };
+  }
+  const adding = wanted.add && !holds;
+  if (adding && !inLibrary) {
+    refused.push(
+      `${playlistNamed(playlist)} gaining the song, since Music adds only songs in your library`,
+    );
+    return undefined;
+  }
+  const distinct = [...new Set(entries)];
+  const twice = distinct.length !== entries.length;
+  let order: string[] | undefined;
+  if (wanted.position !== null) {
+    if (twice) {
+      if (!adding) {
+        refused.push(
+          `its place in ${playlistNamed(playlist)}, which holds a song more than once, so a move could take away a copy`,
+        );
+        return undefined;
+      }
+    } else {
+      const after = adding ? [...distinct, song] : distinct;
+      const wantedOrder = anchored(after, song, wanted.position, (one) =>
+        session.marfaPlace(playlist.id, one),
+      );
+      if (wantedOrder.join() !== after.join()) order = wantedOrder;
+    }
+  }
+  if (!adding && order === undefined) return undefined;
+  const parts = {
+    ...(adding && { add: [song] }),
+    ...(order !== undefined && { order }),
+  };
+  return {
+    playlist,
+    body: {
+      request: uuidFor(
+        playlist.id,
+        "change",
+        playlist.etag,
+        JSON.stringify(parts),
+      ),
+      etag: playlist.etag,
+      ...parts,
+    },
+    placed: wanted.position === null ? [] : [[song, wanted.position] as const],
+  };
+}
+
+// `songs` with `song` put right after the closest song before `position` in
+// Marfa's order, or first where none is.
+export function anchored(
+  songs: readonly string[],
+  song: string,
+  position: number,
+  placeOf: (song: string) => number | undefined,
+): string[] {
+  const others = songs.filter((one) => one !== song);
+  let after = -1;
+  let best = -Infinity;
+  others.forEach((one, at) => {
+    const place = placeOf(one);
+    if (place !== undefined && place < position && place >= best) {
+      best = place;
+      after = at;
+    }
+  });
+  return [...others.slice(0, after + 1), song, ...others.slice(after + 1)];
+}
+
+const removalsKey = "removals_confirmed";
+const confirmRemovals = "apple_music_confirm_removals";
+
+// Holds a run's removals from a playlist where they would take more than 20
+// songs and a quarter of it, or more than 100, until the owner confirms them.
+async function holdRemovals(
+  playlist: Playlist,
+  context: WriteContext,
+  session: Session,
+): Promise<void> {
+  const decided = session.removals.get(playlist.id);
+  if (decided === null) return;
+  if (decided !== undefined) throw decided;
+  const songs = [...new Set(playlist.entries)];
+  const members = new Set(
+    (
+      await context.linked(
+        songType.id,
+        inCollection,
+        {
+          type: playlistType.id,
+          id: playlist.id,
+        },
+        { rows: "all" },
+      )
+    )
+      .map((row) => textOf(row, "song_id"))
+      .filter((one) => one !== undefined),
+  );
+  const missing = songs.filter((one) => !members.has(one));
+  const removing: string[] = [];
+  for (let at = 0; at < missing.length; at += 500) {
+    const { items } = await context.inspect(songType.id, {
+      links: missing.slice(at, at + 500),
+    });
+    for (const row of items) {
+      const id = textOf(row, "song_id");
+      if (id !== undefined && row.state === "active") removing.push(id);
+    }
+  }
+  if (!overHold(removing.length, songs.length)) {
+    session.removals.set(playlist.id, null);
+    return;
+  }
+  const value = `${String(removing.length)}:${createHash("sha256")
+    .update(JSON.stringify([playlist.id, [...removing].sort()]))
+    .digest("hex")
+    .slice(0, 12)}`;
+  const spent = context.state.get(removalsKey);
+  const used = Array.isArray(spent)
+    ? spent.filter((one) => typeof one === "string")
+    : [];
+  if (
+    context.env.apple_music_confirm_removals === value &&
+    !used.includes(value)
+  ) {
+    context.state.set(removalsKey, [...used, value].slice(-20));
+    session.removals.set(playlist.id, null);
+    return;
+  }
+  const held = new Unreachable(
+    `Marfa would remove ${String(removing.length)} of the ${String(songs.length)} songs in the playlist ${playlistNamed(playlist)} in Music, so none is removed. To remove them, set ${confirmRemovals}=${value} for one run.`,
+    { scope: `apple-music-removals:${playlist.id}` },
+  );
+  session.removals.set(playlist.id, held);
+  throw held;
+}
+
+// MARK: Playlists
+
+interface Making {
+  readonly op: "create" | "restore";
+  readonly body: Record<string, JsonValue>;
+  // The playlist the restore brings back.
+  readonly from?: string;
+  // What the bridge says Music made, while it isn't linked.
+  readonly id?: string;
+}
+
+interface Undoing {
+  readonly op: "delete";
+  readonly id: string;
+}
+
+function keptOf(value: JsonValue): Making | Undoing | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return undefined;
+  const { op, body, from, id } = value as Readonly<Record<string, JsonValue>>;
+  if (op === "delete" && typeof id === "string") return { op, id };
+  if (
+    (op !== "create" && op !== "restore") ||
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    typeof (body as Readonly<Record<string, JsonValue>>)["request"] !== "string"
+  )
+    return undefined;
+  return {
+    op,
+    body: body as Record<string, JsonValue>,
+    ...(typeof from === "string" && { from }),
+    ...(typeof id === "string" && { id }),
+  };
+}
+
+function unknownWrite(item: Item): Refused {
+  return new Refused(
+    `The write kept for ${named(item)} is not one this connector makes`,
+  );
+}
+
+// What the run's read leaves for the outbound journal: a playlist an
+// unanswered create may have made, which would read in as a twin, and one an
+// unfinished create already named.
+export async function unclaimed(
+  context: Pick<RunContext<Settings>, "pendingOutbound" | "known">,
+  library: Library,
+): Promise<{ playlists: Set<string>; made: Set<string> }> {
+  const playlists = new Set<string>();
+  const made = new Set<string>();
+  for (const held of context.pendingOutbound()) {
+    if (held.acknowledged || held.requestNotApplied === true) continue;
+    const kept = keptOf(held.request);
+    if (kept === undefined) continue;
+    if (kept.op === "delete") {
+      playlists.add(kept.id);
+      continue;
+    }
+    if (kept.id !== undefined) {
+      made.add(kept.id);
+      continue;
+    }
+    const name =
+      kept.op === "create"
+        ? kept.body["name"]
+        : textOf(held.change.item, "title");
+    for (const playlist of library.playlists)
+      if (playlist.readOnly === null && (playlist.name ?? "") === name)
+        playlists.add(playlist.id);
+  }
+  // One already linked to a row is that row's.
+  if (playlists.size > 0)
+    for (const id of await context.known(playlistType.id, [...playlists]))
+      playlists.delete(id);
+  return { playlists, made };
+}
+
+const targetOf = (kept: Making): string =>
+  kept.op === "restore" && kept.from !== undefined
+    ? `/v1/music/playlists/${kept.from}/restore`
+    : "/v1/music/playlists";
+
+interface Settled {
+  readonly entry: Entry | undefined;
+  // Whether Music holds what it made: `false` when it was deleted since.
+  readonly held: boolean;
+}
+
+// Sends a kept create or restore, which the bridge makes once for its
+// `request`, links the row and answers what Music holds.
+async function settle(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+): Promise<Settled> {
+  const { item } = held.change;
+  const kept = keptOf(held.request);
+  if (kept === undefined || kept.op === "delete") throw unknownWrite(item);
+  const target = targetOf(kept);
+  const link = async (id: string): Promise<void> => {
+    if (kept.id !== id)
+      await context.outbound.advance(item.id, held.token, {
+        request: { ...kept, id },
+        baseline: null,
+      });
+    await context.setLink(item, id);
+  };
+  let answer: Answer;
+  try {
+    answer = answerOf(await session.bridge.send(target, kept.body));
+  } catch (error) {
+    // The same `request` finds what the bridge named, and finishes it.
+    if (error instanceof BridgeOutcomeUnknown && error.id !== undefined)
+      await link(error.id);
+    throw error;
+  }
+  if (answer.id === undefined)
+    throw new Unreachable(
+      `The Apple bridge made ${named(item)} without naming it, so the next run asks again`,
+    );
+  session.took(answer);
+  await context.setLink(item, answer.id);
+  if (answer.made === "deleted") {
+    await context.outbound.acknowledge(item.id, held.token);
+    return { entry: undefined, held: false };
+  }
+  if (!answer.applied) {
+    await link(answer.id);
+    throw notKept(item);
+  }
+  if (answer.notAdded.length > 0)
+    context.log.condition(
+      `apple-music-not-added:${item.id}`,
+      `Music made ${named(item)} without ${String(answer.notAdded.length)} of its songs, which are no longer in your library`,
+    );
+  const entry =
+    answer.playlist === null ? undefined : playlistEntry(answer.playlist);
+  await context.outbound.acknowledge(item.id, held.token, entry);
+  return { entry, held: true };
+}
+
+function folderOf(change: Change, session: Session): string | null | undefined {
+  const connected = change.connections?.[childOf];
+  if (connected === undefined) return undefined;
+  const [target] = connected.added;
+  if (target === undefined)
+    return connected.removed.length > 0 ? null : undefined;
+  const folder = linkOf(target);
+  if (target.type !== folderType.id || folder === undefined) return undefined;
+  if (session.folder(folder) === undefined)
+    throw new Declined(
+      `Music has no folder ${named(target)} to put ${named(change.item)} in`,
+    );
+  return folder;
+}
+
+async function createPlaylist(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+  songs: readonly string[] = [],
+): Promise<Settled> {
+  const { item } = change;
+  await session.library();
+  const folder = folderOf(change, session);
+  const description = textOf(item, "description");
+  const again = [
+    ...(change.attempted === undefined ? [] : [change.attempted]),
+    ...(change.refused === undefined ? [] : [change.refused]),
+  ];
+  const body: Record<string, JsonValue> = {
+    request: uuidFor(item.id, "create", ...again),
+    name: textOf(item, "title") ?? untitledPlaylist,
+    ...(description !== undefined && { description }),
+    ...(typeof folder === "string" && { folder }),
+    ...(songs.length > 0 && { songs: [...songs] }),
+  };
+  const held = await context.outbound.save(change, {
+    request: { op: "create", body },
+    baseline: null,
+  });
+  return settle(held, context, session);
+}
+
+async function carriedPlaylist(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  const deleting = kind === "trashed" || kind === "purged";
+  const held = context.outbound.get(item.id);
+  if (held !== undefined) {
+    if (held.acknowledged) return undefined;
+    return deleting
+      ? overtaken(held, context, session)
+      : (await settle(held, context, session)).entry;
+  }
+  if (deleting && item.trashed_by_cascade === true) return undefined;
+  if (kind === "archived" || (kind === "restored" && change.was === "archived"))
+    return undefined;
+  const link = linkOf(item);
+  if (link === undefined) {
+    // Every create is journaled first, so a trash with nothing held has nothing to delete.
+    if (deleting) return undefined;
+    return (await createPlaylist(change, context, session)).entry;
+  }
+  await session.library();
+  const playlist = session.playlist(link);
+  if (deleting) {
+    if (playlist === undefined) return undefined;
+    // The kit doesn't say whether the trash reached Music, so a live playlist
+    // may be one made again there, which a purge must not delete.
+    if (kind === "purged")
+      throw new Declined(
+        `Music still holds the playlist ${named(item)}, so Marfa leaves it there`,
+      );
+    checkWritable(item, playlist);
+    await deletePlaylist(item, playlist, session);
+    return undefined;
+  }
+  if (playlist === undefined)
+    throw new Unreachable(
+      `Music no longer holds the playlist ${named(item)}, so the next read archives it`,
+    );
+  checkWritable(item, playlist);
+  const parts: Record<string, JsonValue> = {};
+  if (change.changed.has("title")) {
+    const name = textOf(item, "title") ?? untitledPlaylist;
+    if (name !== playlist.name) parts["name"] = name;
+  }
+  if (change.changed.has("description")) {
+    const description = textOf(item, "description") ?? "";
+    if (description !== (playlist.description ?? ""))
+      parts["description"] = description;
+  }
+  const folder = folderOf(change, session);
+  if (folder !== undefined && folder !== playlist.folder)
+    parts["folder"] = folder;
+  if (Object.keys(parts).length === 0) return playlistEntry(playlist);
+  const answer = answerOf(
+    await session.bridge.send(`/v1/music/playlists/${link}/change`, {
+      request: uuidFor(item.id, "change", playlist.etag, JSON.stringify(parts)),
+      etag: playlist.etag,
+      ...parts,
+    }),
+  );
+  session.took(answer);
+  if (!answer.applied) throw notKept(item);
+  return answer.playlist === null ? undefined : playlistEntry(answer.playlist);
+}
+
+function checkWritable(item: Item, playlist: Playlist): void {
+  const readOnly = readOnlyReasonOf(playlist);
+  if (readOnly !== undefined)
+    throw new Declined(
+      `Marfa doesn't change ${named(item)} in Music: ${readOnly}`,
+    );
+}
+
+async function deletePlaylist(
+  item: Item,
+  playlist: Playlist,
+  session: Session,
+): Promise<void> {
+  try {
+    const answer = answerOf(
+      await session.bridge.send(`/v1/music/playlists/${playlist.id}/delete`, {
+        request: uuidFor(item.id, "delete", playlist.etag),
+        etag: playlist.etag,
+      }),
+    );
+    if (!answer.deleted) throw notKept(item);
+  } catch (error) {
+    // Music holds no trace of it, so nothing is left to delete.
+    if (!(error instanceof BridgeNotFound)) throw error;
+  }
+  session.dropPlaylist(playlist.id);
+}
+
+// A trash of a row whose create or restore got no answer: the same request is
+// sent again, which the bridge answers with what it made, and that is deleted.
+async function overtaken(
+  held: OutboundIntent,
+  context: WriteContext,
+  session: Session,
+): Promise<undefined> {
+  const { item } = held.change;
+  const kept = keptOf(held.request);
+  if (kept === undefined) throw unknownWrite(item);
+  let token = held.token;
+  let id = kept.op === "delete" ? kept.id : undefined;
+  if (kept.op !== "delete") {
+    const answer = answerOf(
+      await session.bridge.send(targetOf(kept), kept.body),
+    );
+    session.took(answer);
+    if (answer.id !== undefined && answer.made !== "deleted") {
+      id = answer.id;
+      token = (
+        await context.outbound.advance(item.id, token, {
+          request: { op: "delete", id },
+          baseline: null,
+        })
+      ).token;
+    }
+  }
+  if (id !== undefined) {
+    await session.library();
+    const playlist = session.playlist(id);
+    if (playlist !== undefined) await deletePlaylist(item, playlist, session);
+  }
+  await context.outbound.acknowledge(item.id, token);
+  return undefined;
+}
+
+// A restored playlist comes back as Music had it: the bridge makes it again
+// from the copy it kept when it deleted it, and only where it kept none is it
+// made from the songs Marfa still links to it.
+async function remade(
+  change: Change,
+  context: WriteContext,
+  session: Session,
+): Promise<boolean> {
+  const { item } = change;
+  if (item.type !== playlistType.id) return false;
+  const held = context.outbound.get(item.id);
+  if (held !== undefined) {
+    if (held.acknowledged) return true;
+    return (await settle(held, context, session)).held;
+  }
+  const link = linkOf(item);
+  if (link === undefined) return false;
+  await session.library();
+  if (session.playlist(link) !== undefined) return false;
+  const again = change.attempted === undefined ? [] : [change.attempted];
+  const restoring = await context.outbound.save(change, {
+    request: {
+      op: "restore",
+      from: link,
+      body: { request: uuidFor(item.id, "restore", link, ...again) },
+    },
+    baseline: null,
+  });
+  try {
+    return (await settle(restoring, context, session)).held;
+  } catch (error) {
+    if (!(error instanceof BridgeNotFound)) throw error;
+    await context.outbound.acknowledge(item.id, restoring.token);
+  }
+  const songs = (
+    await context.linked(songType.id, inCollection, {
+      type: playlistType.id,
+      id: link,
+    })
+  )
+    .map((row) => textOf(row, "song_id"))
+    .filter(
+      (one): one is string =>
+        one !== undefined && session.song(one)?.inLibrary === true,
+    );
+  const made = await createPlaylist(
+    { ...change, attempted: change.attempted ?? link },
+    context,
+    session,
+    songs,
+  );
+  if (!made.held) return false;
+  context.log.condition(
+    `apple-music-remade:${item.id}`,
+    `The Apple bridge kept no copy of ${named(item)}, so Marfa made it again in Music from the songs it links to it, in no set order`,
+  );
+  return true;
+}
+
+// MARK: Deletes
+
+export async function preflight(
+  inventory: {
+    readonly purges: readonly Change[];
+    readonly trashes: readonly Change[];
+  },
+  context: PreflightContext<Settings>,
+): Promise<void> {
+  if (context.env.apple_music_read_only) return;
+  const trashes = inventory.trashes.filter(
+    ({ item }) =>
+      item.type === playlistType.id &&
+      item.trashed_by_cascade !== true &&
+      context.outbound.get(item.id) === undefined,
+  );
+  if (trashes.length === 0) return;
+  const session = sessionFor(context);
+  await session.library();
+  const deletes: ConfirmedDelete[] = [];
+  for (const { item } of trashes) {
+    const link = linkOf(item);
+    const playlist = link === undefined ? undefined : session.playlist(link);
+    if (playlist === undefined || readOnlyReasonOf(playlist) !== undefined)
+      continue;
+    const songs = new Set(playlist.entries).size;
+    deletes.push({
+      item: item.id,
+      id: playlist.id,
+      takes: [],
+      type: playlistType.id,
+      what: `the playlist ${playlistNamed(playlist)}, which holds ${String(songs)} song${songs === 1 ? "" : "s"},`,
+    });
+  }
+  if (deletes.length > 0)
+    context.confirmDeletes({ vendor: "Apple Music", deletes });
+}

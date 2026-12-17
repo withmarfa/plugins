@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { png, scene } from "../../../kit/test/picture-fixtures.js";
+import {
+  albumRow,
+  folderRow,
+  members,
+  ok,
+  parentOf,
+  playlistRow,
+  problems,
+  songRow,
+  world,
+  writes,
+  type World,
+} from "./world.js";
+
+let w: World;
+
+beforeEach(async () => {
+  w = await world();
+});
+
+afterEach(async () => {
+  await w.close();
+});
+
+describe("reading the library", () => {
+  it("reads songs, albums, playlists and folders, with album and playlist order", async () => {
+    const album = w.bridge.album("Blue Hours", {
+      discCount: 2,
+      artwork: png(scene(64, 64)),
+    });
+    const one = w.bridge.song("Opening", album, {
+      trackNumber: 1,
+      discNumber: 1,
+    });
+    const two = w.bridge.song("Second", album, {
+      trackNumber: 2,
+      discNumber: 1,
+    });
+    const three = w.bridge.song("Side B", album, {
+      trackNumber: 1,
+      discNumber: 2,
+    });
+    const loved = w.bridge.song("Loved", null, {
+      favorite: true,
+      rating: 80,
+      trackNumber: null,
+      discNumber: null,
+    });
+    const elsewhere = w.bridge.song("Only in a playlist", null, {
+      inLibrary: false,
+    });
+    const folder = w.bridge.folder("Moods");
+    const inner = w.bridge.folder("Evenings", folder);
+    const mix = w.bridge.playlist("Mix", [three, loved, one, loved, two], {
+      folder: inner.id,
+      description: "For the drive",
+    });
+    const smart = w.bridge.playlist("Recently Added", [elsewhere], {
+      kind: "smart",
+      readOnly: "smart",
+      published: null,
+    });
+    await ok(w);
+
+    const albumItem = albumRow(w, album.id);
+    expect(albumItem.properties).toMatchObject({
+      title: "Blue Hours",
+      disc_count: 2,
+      artwork_key: expect.stringMatching(/^[0-9a-f]{64}$/) as unknown,
+    });
+    expect(albumItem.properties["thumbnail"]).toMatch(/^data:image\//);
+    expect(members(w, albumItem)).toEqual([
+      { song: one.id, position: 1001 },
+      { song: two.id, position: 1002 },
+      { song: three.id, position: 2001 },
+    ]);
+
+    const mixItem = playlistRow(w, mix.id);
+    expect(mixItem.properties).toMatchObject({
+      title: "Mix",
+      description: "For the drive",
+      playlist_kind: "playlist",
+      published: false,
+    });
+    // A song Music holds twice is in Marfa once, at its first place.
+    expect(members(w, mixItem)).toEqual([
+      { song: three.id, position: 1 },
+      { song: loved.id, position: 2 },
+      { song: one.id, position: 3 },
+      { song: two.id, position: 5 },
+    ]);
+    expect(parentOf(w, mixItem)).toBe(folderRow(w, inner.id).id);
+    expect(parentOf(w, folderRow(w, inner.id))).toBe(
+      folderRow(w, folder.id).id,
+    );
+    expect(parentOf(w, folderRow(w, folder.id))).toBeUndefined();
+
+    expect(songRow(w, loved.id).properties).toMatchObject({
+      title: "Loved",
+      rating: 4,
+      in_library: true,
+      disliked: false,
+    });
+    expect(w.marfa.tags.get(songRow(w, loved.id).id)).toContain("favorite");
+    expect(songRow(w, elsewhere.id).properties["in_library"]).toBe(false);
+    expect(members(w, playlistRow(w, smart.id))).toEqual([
+      { song: elsewhere.id, position: 1 },
+    ]);
+    expect(w.marfa.rows.every((one) => one.tier === "feed")).toBe(true);
+    expect(writes(w)).toEqual([]);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("reads a library over many pages, with a kind running across pages", async () => {
+    w.bridge.pageSize = 3;
+    const album = w.bridge.album("Long Player");
+    const songs = Array.from({ length: 7 }, (_, at) =>
+      w.bridge.song(`Track ${String(at + 1)}`, album, { trackNumber: at + 1 }),
+    );
+    w.bridge.folder("A folder");
+    const list = w.bridge.playlist("Everything", [...songs].reverse());
+    await ok(w);
+    expect(members(w, playlistRow(w, list.id)).map((one) => one.song)).toEqual(
+      [...songs].reverse().map((one) => one.id),
+    );
+    expect(members(w, albumRow(w, album.id))).toHaveLength(7);
+  });
+
+  it("archives what Music no longer holds", async () => {
+    const song = w.bridge.song("Leaving", null);
+    const list = w.bridge.playlist("Short lived", [song]);
+    w.bridge.playlist("Staying", []);
+    for (let at = 0; at < 4; at += 1)
+      w.bridge.song(`Staying ${String(at)}`, null);
+    await ok(w);
+    w.bridge.songs.delete(song.id);
+    w.bridge.playlists.delete(list.id);
+    await ok(w);
+    expect(songRow(w, song.id).state).toBe("archived");
+    expect(playlistRow(w, list.id).state).toBe("archived");
+    expect(writes(w)).toEqual([]);
+  });
+
+  it("reads Music as unavailable, never as an empty library", async () => {
+    const song = w.bridge.song("Kept", null);
+    await ok(w);
+    w.bridge.unavailable = "music_not_running";
+    expect(await w.once()).not.toBe(0);
+    expect(songRow(w, song.id).state).toBe("active");
+  });
+
+  it("holds a run when Music answers for another Apple Account", async () => {
+    const song = w.bridge.song("Mine", null);
+    await ok(w);
+    w.bridge.account = "account-hash-2";
+    w.bridge.songs.delete(song.id);
+    w.bridge.song("Theirs", null);
+    expect(await w.once()).not.toBe(0);
+    expect(songRow(w, song.id).state).toBe("active");
+    expect(
+      w.marfa.rows.some((one) => one.properties["title"] === "Theirs"),
+    ).toBe(false);
+  });
+});

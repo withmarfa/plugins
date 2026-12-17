@@ -1,0 +1,22 @@
+{
+  "id": "apple.music.playlist",
+  "label": "Apple Music Playlist",
+  "description": "A playlist in the Music app's library on a Mac, kept in step both ways through the Apple bridge. Its songs join it with in-collection, at their place in it, and it joins its folder with child-of. Smart Playlists, Apple Music playlists and playlists you published are read only.",
+  "parent": "core.collection",
+  "link_field": "playlist_id",
+  "fields": {
+    "playlist_id": {
+      "type": "string",
+      "description": "Music's persistent ID for the playlist, 16 hexadecimal characters. A row without one has not been made in Music yet."
+    },
+    "playlist_kind": {
+      "type": "string",
+      "description": "playlist (one you made), smart (a Smart Playlist) or apple_music (an Apple Music playlist added to the library)."
+    },
+    "published": {
+      "type": "boolean",
+      "description": "Whether the playlist is published to Apple Music: shared by link, on your profile or collaborative. Left out when the bridge can't tell."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}
