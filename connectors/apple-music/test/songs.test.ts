@@ -161,7 +161,7 @@ describe("guards", () => {
     const song = w.bridge.song("Waiting", null);
     await ok(w);
     w.marfa.edit(songRow(w, song.id).id, { rating: 4 });
-    w.bridge.unavailable = "music_writing";
+    w.bridge.unavailable = "music_automation";
     expect(await w.once()).not.toBe(0);
     expect(writes(w)).toEqual([]);
     expect(w.bridge.songs.get(song.id)?.rating).toBeNull();
@@ -169,6 +169,28 @@ describe("guards", () => {
     w.bridge.unavailable = undefined;
     await ok(w);
     expect(w.bridge.songs.get(song.id)?.rating).toBe(80);
+  });
+
+  it("waits while the bridge finishes a change it started, then carries", async () => {
+    const song = w.bridge.song("Waited for", null);
+    await ok(w);
+    w.marfa.edit(songRow(w, song.id).id, { rating: 4 });
+    w.bridge.unavailable = "music_writing";
+    w.bridge.unavailableAnswers = 1;
+    // The connector sets its deadline by the real clock, which the kit's must match.
+    w.harness.clock.advance(Date.now() - w.harness.clock.now().getTime());
+    const run = w.once();
+    // The run's heartbeat sleeps a minute; the connector's wait is the other sleep.
+    const heartbeatMs = 60_000;
+    let waitMs: number | undefined;
+    while (waitMs === undefined) {
+      await new Promise((resolve) => setImmediate(resolve));
+      waitMs = w.harness.clock.requested.find((ms) => ms !== heartbeatMs);
+    }
+    await w.harness.clock.wake(waitMs);
+    expect(await run).toBe(0);
+    expect(w.bridge.songs.get(song.id)?.rating).toBe(80);
+    expect(problems(w)).toEqual({});
   });
 
   it("carries nothing while read only, and Music's value stands", async () => {

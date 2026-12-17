@@ -146,9 +146,18 @@ describe("reading the library", () => {
   it("reads Music as unavailable, never as an empty library", async () => {
     const song = w.bridge.song("Kept", null);
     await ok(w);
-    w.bridge.unavailable = "music_not_running";
+    w.bridge.unavailable = "music_signed_out";
     expect(await w.once()).not.toBe(0);
     expect(songRow(w, song.id).state).toBe("active");
+  });
+
+  it("archives nothing from a library that shrank, and says how to accept it", async () => {
+    const song = w.bridge.song("Still mine", null);
+    await ok(w);
+    w.bridge.unavailable = "music_library_shrank";
+    expect(await w.once()).not.toBe(0);
+    expect(songRow(w, song.id).state).toBe("active");
+    expect(w.marfa.runs.at(-1)?.error).toContain("apple-bridge accept music");
   });
 
   it("holds a run when Music answers for another Apple Account", async () => {

@@ -89,6 +89,16 @@ class Refusal extends Error {
 const rejected = (code: string, message: string): Refusal =>
   new Refusal(422, { error: code, code, message });
 
+// The reasons the protocol answers with `retry` true.
+const retried = new Set([
+  "store_busy",
+  "write_failed",
+  "write_busy",
+  "music_starting",
+  "music_busy",
+  "music_writing",
+]);
+
 const persistentId = (): string => randomBytes(8).toString("hex").toUpperCase();
 
 export class MusicStub {
@@ -106,6 +116,8 @@ export class MusicStub {
   pageSize = 1000;
   /** Every route answers this `503` while set. */
   unavailable: string | undefined;
+  /** How many `503` answers `unavailable` gives before it clears. */
+  unavailableAnswers = Infinity;
   /** The next write whose target matches answers this way and changes nothing. */
   readonly refusals: { target: RegExp; status: number; body: Json }[] = [];
   /** Songs Music won't add to a playlist, such as one gone from the library. */
@@ -370,12 +382,23 @@ export class MusicStub {
     try {
       if (plugin !== musicPlugin)
         throw new Refusal(403, { error: "wrong_app" });
-      if (this.unavailable !== undefined)
+      const reason = this.unavailable;
+      if (reason !== undefined) {
+        this.unavailableAnswers -= 1;
+        if (this.unavailableAnswers <= 0) {
+          this.unavailable = undefined;
+          this.unavailableAnswers = Infinity;
+        }
         throw new Refusal(503, {
           error: "unavailable",
-          message: `The bridge can't reach Music (${this.unavailable}).`,
-          reason: this.unavailable,
+          message:
+            reason === "music_library_shrank"
+              ? "Music holds far fewer songs than when the bridge last read it, so the bridge serves nothing until it is back. If the songs were removed on purpose, run apple-bridge accept music."
+              : `The bridge can't reach Music (${reason}).`,
+          reason,
+          retry: retried.has(reason),
         });
+      }
       if (method === "POST") {
         const sent = JSON.parse(body.toString("utf8")) as Json;
         this.writes.push({ target, body: sent });
