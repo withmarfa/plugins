@@ -24,6 +24,8 @@ export interface Recording {
   readonly locale: string | null;
   readonly transcriptState: TranscriptState;
   readonly changed: string | null;
+  // Absent from an older bridge, which does not say.
+  readonly favorite: boolean | undefined;
 }
 
 export interface Library {
@@ -72,6 +74,12 @@ function maybeNumber(value: unknown, what: string): number | null {
   return value;
 }
 
+function maybeBoolean(value: unknown, what: string): boolean | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (typeof value !== "boolean") throw new Malformed(what);
+  return value;
+}
+
 export function folderOf(value: unknown): Folder {
   const one = object(value, "a folder");
   return {
@@ -98,6 +106,7 @@ export function recordingOf(value: unknown): Recording {
     locale: maybeText(one["locale"], what),
     transcriptState: state as TranscriptState,
     changed: maybeText(one["changed"], what),
+    favorite: maybeBoolean(one["favorite"], what),
   };
 }
 

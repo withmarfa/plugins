@@ -441,3 +441,71 @@ describe("a change made in Marfa", () => {
     expect(copies()).toEqual([]);
   });
 });
+
+describe("favorites", () => {
+  const tags = (id: string): string[] => [...(w.marfa.tags.get(id) ?? [])];
+  const writes = () =>
+    w.marfa.requests.filter(
+      (one) =>
+        ["PUT", "PATCH"].includes(one.method) && one.path.startsWith("/items"),
+    );
+
+  it("comes in as the favorite tag, and goes when the recording is unfavorited", async () => {
+    const liked = w.bridge.recording(null, "Liked", { favorite: true });
+    const plain = w.bridge.recording(null, "Plain");
+    await ok();
+    expect(tags(recordingRow(liked.id).id)).toEqual(["favorite"]);
+    expect(tags(recordingRow(plain.id).id)).toEqual([]);
+
+    w.bridge.edit(liked.id, { favorite: false });
+    w.bridge.edit(plain.id, { favorite: true });
+    await ok();
+    expect(tags(recordingRow(liked.id).id)).toEqual([]);
+    expect(tags(recordingRow(plain.id).id)).toEqual(["favorite"]);
+  });
+
+  it("writes nothing on a run where nothing changed", async () => {
+    w.bridge.recording(null, "Liked", { favorite: true });
+    await ok();
+    const sent = writes().length;
+    expect(sent).toBeGreaterThan(0);
+    await ok();
+    expect(writes().slice(sent)).toEqual([]);
+  });
+
+  it("puts back a favorite a person removed in Marfa, and keeps one they added", async () => {
+    const liked = w.bridge.recording(null, "Liked", { favorite: true });
+    const plain = w.bridge.recording(null, "Plain");
+    await ok();
+    w.marfa.setTags(recordingRow(liked.id).id, []);
+    w.marfa.setTags(recordingRow(plain.id).id, ["favorite", "mine"]);
+    await ok();
+    expect(tags(recordingRow(liked.id).id)).toEqual(["favorite"]);
+    expect(tags(recordingRow(plain.id).id).sort()).toEqual([
+      "favorite",
+      "mine",
+    ]);
+
+    w.bridge.edit(plain.id, { favorite: true });
+    w.bridge.edit(plain.id, { favorite: false });
+    await ok();
+    expect(tags(recordingRow(plain.id).id).sort()).toEqual([
+      "favorite",
+      "mine",
+    ]);
+    expect(copies()).toEqual([]);
+  });
+
+  it("leaves the tag as it is when the bridge does not report favorites", async () => {
+    const liked = w.bridge.recording(null, "Liked", { favorite: true });
+    const plain = w.bridge.recording(null, "Plain");
+    await ok();
+    w.marfa.setTags(recordingRow(plain.id).id, ["favorite"]);
+    w.bridge.omitFavorite = true;
+    w.bridge.edit(plain.id, { title: "Plain, renamed" });
+    await ok();
+    expect(tags(recordingRow(liked.id).id)).toEqual(["favorite"]);
+    expect(tags(recordingRow(plain.id).id)).toEqual(["favorite"]);
+    expect(recordingRow(plain.id).properties["title"]).toBe("Plain, renamed");
+  });
+});

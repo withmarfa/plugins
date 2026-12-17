@@ -46,6 +46,9 @@ export function recordingEntry(
     },
     ...(recording.recorded !== null && { occurred_at: recording.recorded }),
     ...(recording.changed !== null && { changed_at: recording.changed }),
+    // An entry without `favorite` leaves it as it is, so an older bridge that
+    // does not say never strips a favorite a person set in Marfa.
+    ...(recording.favorite !== undefined && { favorite: recording.favorite }),
     connections: {
       [inCollection]:
         folder === undefined ? [] : [{ type: folderType.id, id: folder.id }],

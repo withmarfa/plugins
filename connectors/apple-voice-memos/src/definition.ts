@@ -101,6 +101,7 @@ export function connectorWith(memory: Memory) {
             "transcript_state",
             "transcript_language",
           ],
+          favorite: true,
           holdArchives: true,
         },
         {

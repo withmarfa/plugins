@@ -13,7 +13,8 @@
       {
         "name": "recording",
         "type": "apple.voice_memos.recording",
-        "direction": "in"
+        "direction": "in",
+        "favorite": true
       },
       {
         "name": "folder",

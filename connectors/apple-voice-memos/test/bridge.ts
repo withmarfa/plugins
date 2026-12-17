@@ -33,6 +33,7 @@ export interface StubRecording {
   locale: string | null;
   state: StubState;
   changed: string | null;
+  favorite: boolean;
   version: number;
 }
 
@@ -56,6 +57,8 @@ export class VoiceMemosStub {
   readonly deleted = new Map<string, StubRecording>();
   /** Recordings per page of the library. */
   pageSize = 500;
+  /** The library leaves out each recording's `favorite`, as an older bridge does. */
+  omitFavorite = false;
   /** Every read answers this `503` while set. */
   unavailable: string | undefined;
   /** The next library reads each answer `503 store_busy`. */
@@ -133,6 +136,7 @@ export class VoiceMemosStub {
       locale: null,
       state: "none",
       changed: "2026-12-05T00:58:10.000Z",
+      favorite: false,
       version: 1,
       ...options,
     };
@@ -173,6 +177,7 @@ export class VoiceMemosStub {
       locale: present ? one.locale : null,
       transcriptState: one.state,
       changed: one.changed,
+      ...(!this.omitFavorite && { favorite: one.favorite }),
     };
     return { ...served, etag: hash([served, one.version]) };
   }

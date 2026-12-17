@@ -21,7 +21,7 @@ Between scheduled runs the connector asks the bridge for a cheap revision of the
 | The audio file's change    | The item's `changed_at`, when the audio file is on the Mac.                      |
 | The recording's identifier | `recording_id`, an uppercase UUID that is the same on every device.              |
 
-Favorites, Recently Deleted and Captured on Watch aren't folders, so they aren't read. The audio itself doesn't come into Marfa.
+Recently Deleted and Captured on Watch aren't folders, so they aren't read. Favorites is a view, not a folder: a favorite recording gets the `favorite` tag instead. The audio itself doesn't come into Marfa.
 
 ## Transcripts
 
@@ -46,7 +46,7 @@ A body is never blanked for a transcript that couldn't be read. A recording that
 ## Known limits
 
 - **Read only.** A change you make to a recording or folder in Marfa is put back at the next run, and a condition, `put-back`, names the field. Keep what you write about a recording in another item that links to it.
-- **No favorite, no tags.** Voice Memos' favorites aren't read yet.
+- **Favorites come in, and tags don't.** A favorite recording carries Marfa's `favorite` tag, and unfavoriting it in Voice Memos removes the tag. Marfa never changes Voice Memos, so a `favorite` tag you add to a recording stays, and one you remove comes back while Voice Memos still holds the favorite. Voice Memos has no tags, so none are read. A bridge that is too old to report favorites leaves the tag as it is.
 - **The audio's change time.** `changed_at` is when the audio file last changed on the Mac, not when you renamed the recording or moved it to another folder in Voice Memos.
 
 ## Add it
