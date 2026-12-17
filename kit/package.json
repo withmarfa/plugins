@@ -29,6 +29,10 @@
     "./thumbnails": {
       "types": "./dist/thumbnails.d.ts",
       "import": "./dist/thumbnails.js"
+    },
+    "./zones": {
+      "types": "./dist/zones.d.ts",
+      "import": "./dist/zones.js"
     }
   },
   "dependencies": {
