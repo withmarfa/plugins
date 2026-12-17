@@ -33,7 +33,7 @@ const settleTries = 4;
 // What one run knows of Google, shared by its reader and its writes.
 class Seen {
   groups: Map<string, Group> | undefined;
-  /** The groups with a row in Marfa that Google says are gone, once looked for. */
+  /** The groups with a row in Marfa that Google doesn't list, once looked for. */
   gone: ReadonlySet<string> | undefined;
   /** What a group made again in this run was before. */
   readonly remade = new Map<string, string>();

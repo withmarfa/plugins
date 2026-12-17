@@ -67,6 +67,25 @@ test("a contact recovered from Google's Trash brings its row back, and is left b
   expect(w.problems).toContain("deleted for good in Marfa");
 });
 
+test("a contact recovered after its row was made again is told of until a whole read finds it gone", async () => {
+  const person = w.people.add(full);
+  await w.once();
+  w.marfa.restore(await trashed(person));
+  w.soon();
+  await w.settled();
+  w.people.recover(person);
+  w.soon();
+  await w.once();
+  expect(w.problems).toContain("so it is not written");
+  w.people.bin(person);
+  w.soon();
+  await w.settled();
+  expect(w.problems).toContain("so it is not written");
+  w.later();
+  await w.once();
+  expect(w.harness.problems()).toEqual({});
+});
+
 test("a contact purged in Marfa is deleted in Google, and its row does not come back", async () => {
   const person = w.people.add(full);
   await w.once();
@@ -89,9 +108,11 @@ test("a contact that changed in Google before its trash arrived is deleted only 
     ...named("Other"),
     nicknames: [{ value: "Was" }],
   });
+  const labelled = w.people.add(named("Labelled"));
+  const club = w.people.addGroup("Club");
   await w.once();
   w.soon();
-  for (const one of [more, less, other]) w.marfa.trash(w.row(one).id);
+  for (const one of [more, less, other, labelled]) w.marfa.trash(w.row(one).id);
   let once = true;
   w.people.onCall = (call) => {
     if (!once || !call.startsWith(`GET /v1/people/`)) return;
@@ -99,11 +120,13 @@ test("a contact that changed in Google before its trash arrived is deleted only 
     w.people.edit(more, { phoneNumbers: [{ value: "1234" }] });
     w.people.edit(less, { nicknames: [] });
     w.people.edit(other, { nicknames: [{ value: "Is" }] });
+    w.people.join(labelled, club);
   };
   await w.once();
-  expect([more, less, other].map((one) => one.gone)).toEqual([
+  expect([more, less, other, labelled].map((one) => one.gone)).toEqual([
     undefined,
     "binned",
+    undefined,
     undefined,
   ]);
   expect(w.problems).toContain("couldn't bring it back whole");

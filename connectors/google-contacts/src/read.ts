@@ -20,6 +20,8 @@ const dayMs = 86_400_000;
 const syncKey = "sync";
 // Raised where the same contact maps to other fields than before, so every one is read again.
 const mapping = "1";
+// Only a whole read can tell that a contact kept out by another row is gone.
+const keptOut = { prefixes: ["held-key:"] };
 
 // What a read would get wrong until the next run settles it: a create with no
 // answer would come in as a second row, and people not yet put back in a group
@@ -47,10 +49,12 @@ export async function readContacts(
   context: Context,
   session: Session,
 ): Promise<void> {
-  await session.relist();
   const written = context.written(personType);
   session.seen.written = new Set(written);
-  if (unanswered(context)) return;
+  if (unanswered(context)) {
+    context.log.unreached(keptOut);
+    return;
+  }
   const pictures = new Pictures(context, session);
   const reader = new Reader(context, session, pictures);
   if (context.hints !== undefined) await reader.named(context.hints);
@@ -83,7 +87,6 @@ class Reader {
       last === undefined || at === undefined || now - Date.parse(at) >= dayMs
         ? undefined
         : await api.changes(last);
-    const { gone, lost } = await this.groupsGone();
     let token: string | undefined;
     if (feed === undefined) {
       const { all, token: next } = await api.contacts();
@@ -99,20 +102,15 @@ class Reader {
       const photos = new Map(
         (await api.photos()).map((one) => [one.id, one.url]),
       );
-      await this.hand(found, await this.ask(unseen, found), photos, gone);
+      await this.hand(found, await this.ask(unseen, found), photos);
       this.pictures.keepOnly(new Set(found.keys()));
     } else {
+      context.log.unreached(keptOut);
       token = feed.token;
       const found = new Map<string, Contact | undefined>();
       const asked = new Set([...seen.again, ...feed.all.map((one) => one.id)]);
-      await this.hand(
-        found,
-        await this.ask([...asked], found),
-        new Map(),
-        gone,
-      );
+      await this.hand(found, await this.ask([...asked], found), new Map());
     }
-    if (lost.length > 0) await context.archive(groupType, lost);
     context.state.set(
       syncKey,
       token === undefined
@@ -129,13 +127,9 @@ class Reader {
 
   /** A run for named rows reads those alone and keeps no token. */
   async named(hints: NonNullable<Context["hints"]>): Promise<void> {
-    const { gone, lost } = await this.groupsGone();
-    const wanted = hints.get(groupType);
     const found = new Map<string, Contact | undefined>();
     const ids = await this.ask([...(hints.get(personType) ?? [])], found);
-    await this.hand(found, ids, new Map(), gone, wanted ?? new Set());
-    const named = lost.filter((id) => wanted?.has(id) === true);
-    if (named.length > 0) await this.context.archive(groupType, named);
+    await this.hand(found, ids, new Map(), hints.get(groupType) ?? new Set());
   }
 
   /** Reads these fresh. Answers those that Google itself says are gone. */
@@ -160,28 +154,29 @@ class Reader {
   }
 
   /**
-   * The groups with a row in Marfa that Google says it no longer has, each with
-   * its row's id, and those among them whose row is active.
+   * The groups with a row in Marfa that Google doesn't list, each with its
+   * row's id, and those among them with an active row that Google itself says
+   * are gone. Google can still answer for a group just deleted, whose people
+   * are out of it already (People API, live check 2026-12-17).
    */
   private async groupsGone(): Promise<{
     gone: ReadonlyMap<string, string>;
     lost: string[];
   }> {
     const { api, memory, seen, now } = this.session;
-    const listed = await this.session.groups();
+    const listed = await this.session.relist();
     const gone = new Map<string, string>();
     const lost: string[] = [];
     for (const row of await this.context.held(groupType, { state: "any" })) {
       const id = textOf(row, "group_id");
       if (id === undefined || listed.has(id)) continue;
+      gone.set(row.id, id);
       if (!memory.goneGroups.has(id)) {
         const group = await api.group(id);
         if (group !== undefined) listed.set(id, group);
         else if (!memory.isNew(id, now())) memory.goneGroups.add(id);
-        if (!memory.goneGroups.has(id)) continue;
       }
-      gone.set(row.id, id);
-      if (row.state === "active") lost.push(id);
+      if (row.state === "active" && memory.goneGroups.has(id)) lost.push(id);
     }
     seen.gone = new Set(gone.values());
     return { gone, lost };
@@ -191,17 +186,16 @@ class Reader {
     found: ReadonlyMap<string, Contact | undefined>,
     dead: readonly string[],
     photos: ReadonlyMap<string, string | undefined>,
-    gone: ReadonlyMap<string, string>,
     wanted?: ReadonlySet<string>,
   ): Promise<void> {
     const { context, session } = this;
     const { account, api, seen } = session;
     const contacts = [...found.values()].flatMap((one) => one ?? []);
     const labels = new Set(contacts.flatMap((one) => one.groups));
-    let listed = await session.groups();
-    // One made since the groups were listed.
-    if ([...labels].some((id) => !listed.has(id)))
-      listed = await session.relist();
+    // Listed after the people are read. A label deleted in Google takes its people
+    // out of it, and they stay in it in Marfa only where it is known to be gone.
+    const { gone, lost } = await this.groupsGone();
+    const listed = await session.groups();
     await context.upsert(
       groupType,
       [...listed.values()]
@@ -257,9 +251,11 @@ class Reader {
     });
     if (entries.length > 0) await context.upsert(personType, entries);
     if (dead.length > 0) await context.archive(personType, dead);
+    const ended = lost.filter((id) => wanted === undefined || wanted.has(id));
+    if (ended.length > 0) await context.archive(groupType, ended);
   }
 
-  /** For each contact, the gone groups that Marfa still connects it to. */
+  /** For each contact, the groups of `gone` that Marfa still connects it to. */
   private async heldIn(
     gone: ReadonlyMap<string, string>,
   ): Promise<ReadonlyMap<string, string[]>> {

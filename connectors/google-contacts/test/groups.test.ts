@@ -4,7 +4,7 @@ import type {
   StubGroup,
   StubPerson,
 } from "../../../scripts/proof/google-contacts-stub.js";
-import { account, minute, named, World } from "./world.js";
+import { account, later, minute, named, World } from "./world.js";
 
 let w: World;
 beforeEach(async () => {
@@ -132,6 +132,34 @@ test("a label Google doesn't know at once after making it gets its people all th
   expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
 });
 
+test("a label deleted and restored while Google still answers for the old one is made again", async () => {
+  const { club, people } = await clubbed();
+  const { id } = w.row(club);
+  w.people.settling = 20;
+  await w.running(async (wake) => {
+    for (const change of [() => w.marfa.trash(id), () => w.marfa.restore(id)]) {
+      change();
+      for (let each = 0; each < 13; each += 1) await wake(5_000);
+    }
+  });
+  w.people.settling = 0;
+  w.soon();
+  await w.settled();
+  expect(w.marfa.byId(id).state).toBe("active");
+  expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
+});
+
+test("a label renamed in Google while it is being made again has that name in Marfa", async () => {
+  const { club } = await clubbed();
+  const id = await trashed(club);
+  w.marfa.restore(id);
+  expect(await w.killedAt(modify)).toBe("killed");
+  w.group("Club").name = "Theirs";
+  w.soon();
+  await w.settled();
+  expect(w.marfa.byId(id).properties["title"]).toBe("Theirs");
+});
+
 test("a label deleted in Google keeps its people in Marfa, and a restore puts them back", async () => {
   const { club, listed } = await clubbed();
   w.people.dropGroup(club);
@@ -148,6 +176,42 @@ test("a label deleted in Google keeps its people in Marfa, and a restore puts th
   expect(inGoogle(listed)).toEqual(["Club"]);
   expect(w.row(w.group("Club")).id).toBe(id);
 });
+
+test("a label deleted in Google keeps its people in Marfa while Google still answers for it", async () => {
+  const { club, people } = await clubbed();
+  const { id } = w.row(club);
+  for (const one of people) w.people.join(one, w.people.group("myContacts"));
+  w.people.settling = 1;
+  w.people.dropGroup(club);
+  w.soon();
+  await w.settled();
+  expect(w.marfa.byId(id).state).toBe("archived");
+  expect(people.map((one) => w.groupsOf(w.row(one)))).toEqual([
+    ["Club"],
+    ["Club"],
+  ]);
+});
+
+test.each([0, later])(
+  "a label deleted in Google while its people are read keeps them in Marfa, %i ms on",
+  async (ms) => {
+    const { club, people } = await clubbed();
+    const { id } = w.row(club);
+    for (const one of people) w.people.join(one, w.people.group("myContacts"));
+    w.later(ms);
+    w.people.onCall = (call) => {
+      if (!call.includes("/connections?")) return;
+      w.people.onCall = undefined;
+      w.people.dropGroup(club);
+    };
+    await w.settled();
+    expect(w.marfa.byId(id).state).toBe("archived");
+    expect(people.map((one) => w.groupsOf(w.row(one)))).toEqual([
+      ["Club"],
+      ["Club"],
+    ]);
+  },
+);
 
 test("a label made again gets back the people who are archived in Marfa", async () => {
   const { club, listed, people } = await clubbed();

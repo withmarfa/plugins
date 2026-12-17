@@ -153,13 +153,22 @@ async function goneGroupsOf(
     throw new Unreachable(
       `${named(item)} waits until the labels in Google Contacts are read`,
     );
+  return heldOf(item, gone, context);
+}
+
+/** Those of the groups that Marfa connects the row to. */
+export async function heldOf(
+  item: Item,
+  groups: Iterable<string>,
+  context: WriteContext,
+): Promise<string[]> {
   const found: string[] = [];
-  for (const id of gone) {
+  for (const id of groups) {
     const people = await context.linked(
       personType,
       inCollection,
       { type: groupType, id },
-      { rows: "all" },
+      { rows: "all", state: "any" },
     );
     if (people.some((one) => one.id === item.id)) found.push(id);
   }

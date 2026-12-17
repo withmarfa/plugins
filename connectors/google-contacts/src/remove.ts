@@ -6,7 +6,7 @@ import {
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
-import type { Contact } from "./api.js";
+import { isLabel, type Contact } from "./api.js";
 import { personType, type Settings } from "./config.js";
 import {
   holdsMore,
@@ -16,7 +16,14 @@ import {
   type Properties,
 } from "./contact.js";
 import { personEntry } from "./entry.js";
-import { isAsRead, linkOf, named, type Session } from "./session.js";
+import { heldOf } from "./groups.js";
+import {
+  isAsRead,
+  linkOf,
+  named,
+  type Session,
+  type WriteContext,
+} from "./session.js";
 
 /**
  * Deletes the contact, which Google keeps in its Trash for 30 days. The row is
@@ -26,11 +33,12 @@ import { isAsRead, linkOf, named, type Session } from "./session.js";
 export async function removePerson(
   { item, kind }: Change,
   link: string,
+  context: WriteContext,
   session: Session,
 ): Promise<Entry> {
   const contact = await session.api.contact(link);
   if (contact !== undefined) {
-    if (kind !== "purged") mustBringBack(item, contact, session);
+    if (kind !== "purged") await mustBringBack(item, contact, context, session);
     else if (!isAsRead(item, contact))
       throw new Declined(
         `Google Contacts still holds ${named(item)}, which was deleted for good in Marfa: it changed there since Marfa last read it. Delete it in Google Contacts if you don't want it.`,
@@ -46,7 +54,28 @@ export async function removePerson(
   };
 }
 
-function mustBringBack(item: Item, contact: Contact, session: Session): void {
+/** Whether the contact got a label in Google since Marfa read it. */
+async function gotLabel(
+  item: Item,
+  contact: Contact,
+  context: WriteContext,
+  session: Session,
+): Promise<boolean> {
+  if (isAsRead(item, contact)) return false;
+  const listed = await session.groups();
+  const ids = contact.groups.filter((id) => {
+    const group = listed.get(id);
+    return group !== undefined && isLabel(group);
+  });
+  return (await heldOf(item, ids, context)).length < ids.length;
+}
+
+async function mustBringBack(
+  item: Item,
+  contact: Contact,
+  context: WriteContext,
+  session: Session,
+): Promise<void> {
   const { written } = session.seen;
   const { google } = contact;
   const inGoogle = personEntry(session.account, contact).properties;
@@ -69,7 +98,7 @@ function mustBringBack(item: Item, contact: Contact, session: Session): void {
   if (isAsRead(item, contact))
     for (const field of singleFields)
       if (!isSame(row[field], null)) row[field] = inGoogle[field];
-  if (lost(row))
+  if (lost(row) || (await gotLabel(item, contact, context, session)))
     throw new Declined(
       `Marfa doesn't delete ${named(item)} in Google Contacts. Google holds details of it that Marfa doesn't, so Marfa couldn't bring it back whole. Restore it, let the next run bring the two together, and delete it again.`,
     );

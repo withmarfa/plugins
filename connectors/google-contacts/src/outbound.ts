@@ -13,7 +13,7 @@ import { GoogleError } from "@withmarfa/google";
 import { marked, starred, type Group } from "./api.js";
 import { groupType, inCollection, personType } from "./config.js";
 import { changedSinceMade, filled, restoredContact } from "./contact.js";
-import { answerOf, groupEntry } from "./entry.js";
+import { answerOf } from "./entry.js";
 import { deleteGroup, isTaken, joined, taken, titleFor } from "./groups.js";
 import { isJson, items, text, type Json } from "./json.js";
 import { linkOf, named, type Session, type WriteContext } from "./session.js";
@@ -106,13 +106,22 @@ export async function settle(
     if (id !== undefined) {
       await context.setLink(item, id);
       session.askAgain(id);
-      // It may have been edited since, so what Google holds otherwise reads in
-      // as a change of Google's.
-      await context.outbound.acknowledge(item.id, held.token);
-      return undefined;
+      return heard(held, context);
     }
   }
   return send(held, step.marker, context, session);
+}
+
+/**
+ * Ends a create with no answer. What it made may have been edited in Google
+ * since, and what Google holds otherwise then reads in as a change of Google's.
+ */
+async function heard(
+  { change, token }: OutboundIntent,
+  context: WriteContext,
+): Promise<undefined> {
+  await context.outbound.acknowledge(change.item.id, token);
+  return undefined;
 }
 
 async function markedGroup(
@@ -191,12 +200,12 @@ async function made(
   group: Group,
   context: WriteContext,
   session: Session,
-): Promise<Entry | undefined> {
+): Promise<undefined> {
   const { item, kind } = held.change;
   (await session.groups()).set(group.id, group);
   session.memory.makes(group.id, session.now());
   await context.setLink(item, group.id);
-  if (kind !== "restored") return finish(held, group, context, session);
+  if (kind !== "restored") return heard(held, context);
   const before = linkOf(item);
   if (before !== undefined) session.seen.remade.set(before, group.id);
   const next = await context.outbound.advance(
@@ -216,7 +225,7 @@ async function fill(
   id: string,
   context: WriteContext,
   session: Session,
-): Promise<Entry | undefined> {
+): Promise<undefined> {
   const people = await context.linked(
     personType,
     inCollection,
@@ -227,29 +236,14 @@ async function fill(
     (await session.groups()).get(id) ?? (await session.api.group(id));
   // Deleted in Google before its people were back, so the read archives it.
   if (group === undefined && !session.memory.isNew(id, session.now()))
-    return finish(held, undefined, context, session);
+    return heard(held, context);
   await session.settling(() =>
     session.api.join(
       id,
       people.flatMap((one) => linkOf(one) ?? []),
     ),
   );
-  return finish(held, group, context, session);
-}
-
-async function finish(
-  held: OutboundIntent,
-  group: Group | undefined,
-  context: WriteContext,
-  session: Session,
-): Promise<Entry | undefined> {
-  const answer = group && groupEntry(session.account, group);
-  await context.outbound.acknowledge(
-    held.change.item.id,
-    held.token,
-    ...(answer === undefined ? [] : [answer]),
-  );
-  return answer;
+  return heard(held, context);
 }
 
 /** A row binned before Google said whether it made it: what was made goes too. */

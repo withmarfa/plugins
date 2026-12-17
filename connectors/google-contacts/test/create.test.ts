@@ -124,6 +124,19 @@ test("a create lost and then edited in Google is the same contact, with Google's
   });
 });
 
+test("a label renamed in Google before its lost create is settled has that name in Marfa", async () => {
+  const club = w.make({ title: "Club" }, groupType);
+  w.people.arm(createGroup, { kind: "lost" });
+  await w.once();
+  w.soon();
+  w.group("Club").name = "Theirs";
+  await w.settled();
+  expect(w.row(w.group("Theirs"))).toMatchObject({
+    id: club.id,
+    properties: { title: "Theirs" },
+  });
+});
+
 test("a trash that overtakes a lost create deletes only what the create made", async () => {
   const twin = w.people.add(named("Ada"));
   const ada = w.make({ name: "Ada" });

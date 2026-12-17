@@ -82,7 +82,7 @@ export function carry(
         ? removeGroup(item, link, session)
         : renameGroup(change, link, session);
     return deleting
-      ? removePerson(change, link, session)
+      ? removePerson(change, link, context, session)
       : changePerson(change, link, context, session);
   });
 }
@@ -149,7 +149,9 @@ export function remake(
     const link = linkOf(item);
     if (link === undefined) return false;
     const isGroup = item.type === groupType;
+    // Google can still answer for a label just deleted.
     if (
+      !session.memory.goneGroups.has(link) &&
       !(await session.isGone(() =>
         isGroup ? api.group(link) : api.contact(link),
       ))
