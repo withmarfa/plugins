@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mark } from "../src/agreement.js";
 import type {
   Change,
   ConnectionDefinition,
   Entry,
   Target,
 } from "../src/define.js";
+import { outboundToken, type OutboundRecord } from "../src/outbound.js";
 import { Harness, vendor, type Vendor } from "./harness.js";
 
 let harness: Harness;
@@ -68,14 +70,41 @@ function place(held: Vendor, id: string, position: number): void {
   );
 }
 
+function leave(held: Vendor, id: string): void {
+  held.entries = held.entries.map((entry) =>
+    entry.source_id === id ? row(id, { "in-collection": [] }) : entry,
+  );
+}
+
 function edgeOf(id: string) {
+  const edge = edgeIfAny(id);
+  if (edge === undefined) throw new Error(`no in-collection edge from ${id}`);
+  return edge;
+}
+
+function edgeIfAny(id: string) {
   const from = harness.server.row(id).id;
-  const edge = harness.server.edges.find(
+  return harness.server.edges.find(
     (candidate) =>
       candidate.from_id === from && candidate.edge_type === "in-collection",
   );
-  if (edge === undefined) throw new Error(`no in-collection edge from ${id}`);
-  return edge;
+}
+
+// As a connector does: it reads the collection's order in Marfa whole and
+// numbers the vendor's tracks one by one in that order.
+function placeAsMarfa(held: Vendor, ids: readonly string[]): void {
+  const order = [...ids].sort(
+    (one, other) =>
+      Number(edgeOf(one).properties["position"]) -
+      Number(edgeOf(other).properties["position"]),
+  );
+  order.forEach((id, index) => {
+    place(held, id, index + 1);
+  });
+}
+
+function orderIn(ids: readonly string[], at: (id: string) => unknown) {
+  return [...ids].sort((one, other) => Number(at(one)) - Number(at(other)));
 }
 
 function positions(...ids: string[]): unknown[] {
@@ -407,5 +436,233 @@ describe("the position of a connection", () => {
       "the entry t1 gives a position on in-collection",
     );
     expect(harness.server.rows.some((r) => r.source_id === "t1")).toBe(false);
+  });
+
+  describe("carried from Marfa", () => {
+    it("holds back the vendor's positions for the collection, so a move lands against Marfa's order", async () => {
+      const ids = ["a", "b", "c", "d", "x"];
+      const held = album({ a: 1, b: 2, c: 3, d: 4, x: 5 });
+      await harness.twoWay(held);
+      held.duringChange = () => {
+        placeAsMarfa(held, ids);
+      };
+      harness.server.updateEdge(edgeOf("x").id, {
+        properties: { position: 2.5 },
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(moved(held.changes[0])).toMatchObject({ moved: [["album", 2.5]] });
+      held.changes.length = 0;
+      harness.server.updateEdge(edgeOf("d").id, {
+        properties: { position: 2.75 },
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(moved(held.changes[0])).toMatchObject({
+        moved: [["album", 2.75]],
+      });
+      expect(positions("c", "x")).toEqual([3, 2.5]);
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      const vendorAt = (id: string) =>
+        held.entries.find((entry) => entry.source_id === id)?.connections?.[
+          "in-collection"
+        ]?.[0]?.position;
+      expect(orderIn(ids, vendorAt)).toEqual(["a", "b", "x", "d", "c"]);
+      expect(orderIn(ids, (id) => edgeOf(id).properties["position"])).toEqual([
+        "a",
+        "b",
+        "x",
+        "d",
+        "c",
+      ]);
+      expect(positions(...ids)).toEqual(ids.map(vendorAt));
+    });
+
+    it("leaves a collection with no change in Marfa to take the vendor's positions in the same run", async () => {
+      const second = (id: string, position: number) =>
+        row(id, {
+          "in-collection": [{ type: "test.entry", id: "other", position }],
+        });
+      const held = album({ t1: 1, t2: 2 });
+      held.entries.push(row("other"), second("u1", 1), second("u2", 2));
+      await harness.twoWay(held);
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.duringChange = () => {
+        place(held, "t2", 7);
+      };
+      place(held, "t1", 9);
+      held.entries = held.entries.map((entry) =>
+        entry.source_id === "u2" ? second("u2", 5) : entry,
+      );
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(moved(held.changes[0])).toMatchObject({ moved: [["album", 7]] });
+      expect(positions("u1", "u2")).toEqual([1, 5]);
+      expect(positions("t1", "t2")).toEqual([1, 7]);
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(positions("t1", "t2")).toEqual([9, 7]);
+    });
+
+    it("holds back nothing for a move the vendor refused, which is not sent again", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await harness.twoWay(held);
+      const t2 = harness.server.row("t2").id;
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.refused = new Map([[t2, "the vendor keeps its order"]]);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(moved(held.changes[0])).toMatchObject({ moved: [["album", 7]] });
+      held.changes.length = 0;
+      place(held, "t1", 9);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(positions("t1", "t2")).toEqual([9, 7]);
+    });
+  });
+
+  describe("written over an edge a person removed after the kit read it", () => {
+    for (const policy of [false, true])
+      it(`leaves it removed and carries the removal${policy ? " on rows a policy owns" : ""}`, async () => {
+        const held = album({ t1: 1, t2: 2 });
+        if (policy) held.policy = () => ({});
+        await harness.twoWay(held);
+        const t2 = harness.server.row("t2").id;
+        const edge = edgeOf("t2").id;
+        harness.server.beforeAnswer = (request) => {
+          if (
+            (request.method === "PATCH" && request.path === `/edges/${edge}`) ||
+            (request.method === "POST" && request.path === "/edges/bulk")
+          ) {
+            harness.server.beforeAnswer = undefined;
+            harness.server.removeEdge(edge);
+          }
+        };
+        place(held, "t2", 5);
+        held.duringChange = () => {
+          leave(held, "t2");
+        };
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(edgeIfAny("t2")).toBeUndefined();
+        expect(harness.lastRun().summary).not.toContain(
+          "the server refused the in-collection connection",
+        );
+        expect(await harness.twoWay(held)).toBe(0);
+        expect(held.changes.map((change) => change.item.id)).toEqual([t2]);
+        expect(moved(held.changes[0])).toEqual({
+          added: [],
+          removed: ["album"],
+          moved: [],
+        });
+        expect(edgeIfAny("t2")).toBeUndefined();
+      });
+  });
+
+  it("carries a change journaled with no moves and no positions", async () => {
+    const held = album({ t1: 1, t2: 2 });
+    held.entries.push(row("other"));
+    held.journaled = true;
+    await harness.twoWay(held);
+    const t2 = harness.server.row("t2").id;
+    harness.server.removeEdge(edgeOf("t2").id);
+    harness.server.drawEdge(
+      t2,
+      harness.server.row("other").id,
+      "in-collection",
+      {
+        position: 4,
+      },
+    );
+    held.unreachable = new Set([t2]);
+    expect(await harness.twoWay(held)).toBe(0);
+    const journal = harness.server.connectorState?.["outbound"] as
+      OutboundRecord[] | undefined;
+    expect(journal).toHaveLength(1);
+    for (const record of journal ?? []) {
+      for (const connected of [
+        ...Object.values(record.change.connections ?? {}),
+        ...Object.values(record.moved?.connections ?? {}),
+      ]) {
+        Reflect.deleteProperty(connected, "moved");
+        for (const added of connected.added)
+          Reflect.deleteProperty(added, "position");
+      }
+      const intent: Record<string, unknown> = { ...record };
+      for (const field of ["token", "acknowledged"])
+        Reflect.deleteProperty(intent, field);
+      record.token = outboundToken(
+        intent as Parameters<typeof outboundToken>[0],
+      );
+    }
+    const tokens = new Set((journal ?? []).map((record) => record.token));
+    const asked = harness.server.requests.length;
+    held.unreachable = undefined;
+    held.changes.length = 0;
+    held.duringChange = () => {
+      held.entries = held.entries.map((entry) =>
+        entry.source_id === "t2"
+          ? row("t2", {
+              "in-collection": [
+                { type: "test.entry", id: "other", position: 4 },
+              ],
+            })
+          : entry,
+      );
+    };
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(moved(held.changes[0])).toEqual({
+      added: [["other", null]],
+      removed: ["album"],
+      moved: [],
+    });
+    const kept = harness.server.requests
+      .slice(asked)
+      .filter((request) => request.method === "PUT")
+      .flatMap(
+        (request) =>
+          (request.body as { state?: { outbound?: OutboundRecord[] } }).state
+            ?.outbound ?? [],
+      );
+    expect(kept.length).toBeGreaterThan(0);
+    expect(kept.filter((record) => !tokens.has(record.token))).toEqual([]);
+    held.changes.length = 0;
+    expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(harness.server.connectorState?.["outbound"] ?? []).toEqual([]);
+  });
+
+  it("keeps a refusal marked without moves standing", async () => {
+    const held = album({ t1: 1, t2: 2 });
+    await harness.twoWay(held);
+    const t2 = harness.server.row("t2").id;
+    harness.server.removeEdge(edgeOf("t2").id);
+    held.refused = new Map([[t2, "the vendor keeps its tracks"]]);
+    expect(await harness.twoWay(held)).toBe(0);
+    const [change] = held.changes;
+    if (change === undefined) throw new Error("the removal was not carried");
+    const stored = harness.server.agreements.get(t2)?.record as
+      { refused?: { change: string } } | undefined;
+    if (stored?.refused === undefined) throw new Error("no refusal kept");
+    stored.refused.change = mark({
+      kind: change.kind,
+      state: change.item.state,
+      was: change.was,
+      values: [...change.changed].sort().map((field) => {
+        const value = change.item.properties[field];
+        return value === undefined || value === null ? [field] : [field, value];
+      }),
+      connections: {
+        "in-collection": {
+          added: [],
+          removed: [harness.server.row("album").id],
+        },
+      },
+    });
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
   });
 });

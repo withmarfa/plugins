@@ -22,6 +22,7 @@ import {
   type Rows,
   type Spec,
 } from "./rows.js";
+import type { JournaledCarried } from "./outbound.js";
 import { takesPosition, wireOf } from "./shipped.js";
 import type { Store } from "./store.js";
 import type { Updated } from "./watch.js";
@@ -35,6 +36,10 @@ function keyOf(target: Target): string {
 function targetOf(key: string): Target {
   const at = key.indexOf(" ");
   return { type: key.slice(0, at), id: key.slice(at + 1) };
+}
+
+function carriedKey(type: string, target: string): string {
+  return `${type} ${target}`;
 }
 
 export function positionOn(edge: Edge): number | null {
@@ -209,7 +214,7 @@ export type Undo = Readonly<
   >
 >;
 
-export function undoOf(moved: Carried): Undo {
+export function undoOf(moved: JournaledCarried): Undo {
   return Object.fromEntries(
     Object.entries(moved.connections).map(([type, carried]) => [
       type,
@@ -325,6 +330,7 @@ export class Connections {
     named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
+    carrying: readonly string[] = [],
   ): Promise<void> {
     const ids = [...new Set([...named.keys(), ...retry])].filter(
       (id) =>
@@ -333,6 +339,7 @@ export class Connections {
           Object.keys(this.store.get(id)?.pending ?? {}).length > 0),
     );
     const edges = await this.edgesOf(ids);
+    const carried = await this.carriedInto(carrying);
     const plans: Plan[] = [];
     for (const id of ids) {
       const agreement = this.store.get(id);
@@ -357,6 +364,7 @@ export class Connections {
           said[type],
           edges.get(id)?.edges ?? [],
           entry,
+          carried,
         );
         if (plan !== undefined) plans.push(plan);
       }
@@ -441,7 +449,8 @@ export class Connections {
     type: string,
     said: readonly Target[] | undefined,
     edges: readonly Edge[],
-    entry?: Entry,
+    entry: Entry | undefined,
+    carried: ReadonlySet<string>,
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
@@ -506,6 +515,7 @@ export class Connections {
     const place: Edge[] = [];
     let moved = false;
     for (const [target, position] of told) {
+      if (carried.has(carriedKey(type, target))) continue;
       const edge = current.get(target);
       if (edge === undefined) {
         if (add.includes(target)) placed.set(target, position);
@@ -617,6 +627,55 @@ export class Connections {
       );
     }
     return standing;
+  }
+
+  // The targets that a connection carried from Marfa in this run reaches,
+  // leaves or moves within. The vendor's positions into them wait for the next
+  // run, so a connector places Marfa's moves against Marfa's order alone. A
+  // change the vendor refused or declined waits until the row changes, and
+  // holds nothing back meanwhile.
+  private async carriedInto(ids: readonly string[]): Promise<Set<string>> {
+    const held = new Set<string>();
+    const waiting = ids.filter((id) => {
+      const agreement = this.store.get(id);
+      return (
+        agreement?.waiting?.[connectionsKey] !== undefined &&
+        agreement.refused === undefined &&
+        agreement.declined === undefined
+      );
+    });
+    if (waiting.length === 0 || ![...this.kinds.values()].some(takesPosition))
+      return held;
+    for (const [id, { item, edges }] of await this.edgesOf(waiting)) {
+      const agreement = this.store.get(id);
+      const spec = this.lanes.get(item.type)?.spec;
+      if (agreement === undefined || spec === undefined) continue;
+      const row = forRow(spec, item);
+      for (const type of this.typesFrom(item.type)) {
+        const kind = this.kinds.get(type);
+        const agreedList = agreement.connections?.[type];
+        if (
+          kind === undefined ||
+          agreedList === undefined ||
+          !takesPosition(kind) ||
+          this.mirrored(row, type)
+        )
+          continue;
+        const agreed = new Set(agreedList);
+        const current = await this.own(edges, kind, agreed);
+        for (const target of agreed)
+          if (!current.has(target)) held.add(carriedKey(type, target));
+        for (const [target, edge] of current) {
+          const was = agreedPosition(agreement, type, target);
+          if (
+            !agreed.has(target) ||
+            (was !== undefined && positionOn(edge) !== was.marfa)
+          )
+            held.add(carriedKey(type, target));
+        }
+      }
+    }
+    return held;
   }
 
   async differ(
@@ -1362,8 +1421,9 @@ export class Connections {
     return refused;
   }
 
-  // Each write names the edge's version as read, so one a person changed since
-  // is left as it is; the edges not written are returned.
+  // Each write names the edge's version as read, so one a person changed or
+  // removed since is left as it is; the edges not written are returned. Never
+  // `/edges/bulk`, which draws a new edge where the one read is gone.
   private async reposition(
     writes: readonly {
       item: Item;
@@ -1374,10 +1434,8 @@ export class Connections {
     }[],
   ): Promise<Set<string>> {
     const missed = new Set<string>();
-    if (writes.length === 0) return missed;
-    if (this.hooks.fenced() || this.signal.aborted) throw new Stopped();
-    const plain = [];
     for (const write of writes) {
+      if (this.hooks.fenced() || this.signal.aborted) throw new Stopped();
       const found = this.rowOf(write.item.id);
       if (
         found !== undefined &&
@@ -1387,12 +1445,11 @@ export class Connections {
         missed.add(write.edge.id);
         continue;
       }
-      if (found?.spec.policy === undefined) {
-        plain.push(write);
-        continue;
-      }
       try {
-        if ((await this.freshOwned(write.item.id, write.entry)) !== undefined) {
+        if (
+          found?.spec.policy === undefined ||
+          (await this.freshOwned(write.item.id, write.entry)) !== undefined
+        ) {
           await this.marfa.placeEdge(
             write.edge.id,
             write.edge.version,
@@ -1403,7 +1460,10 @@ export class Connections {
       } catch (error) {
         if (!(error instanceof Refusal) || causeOf(error) !== "refused")
           throw error;
-        if (error.code !== "version_conflict")
+        if (
+          error.code !== "version_conflict" &&
+          error.code !== "edge_not_found"
+        )
           this.refused(
             write.item,
             write.type,
@@ -1412,27 +1472,6 @@ export class Connections {
           );
       }
       missed.add(write.edge.id);
-    }
-    const results = await this.marfa.connect(
-      plain.map(({ edge, position }) => ({
-        from_id: edge.from_id,
-        to_id: edge.to_id,
-        edge_type: edge.edge_type,
-        properties: { position },
-        version: edge.version,
-      })),
-    );
-    for (const result of results) {
-      const write = plain[result.index];
-      if (result.outcome !== "errored" || write === undefined) continue;
-      missed.add(write.edge.id);
-      if (result.error?.code !== "version_conflict")
-        this.refused(
-          write.item,
-          write.type,
-          write.edge.to_id,
-          `${result.error?.code ?? "unknown"}, ${result.error?.message ?? ""}`,
-        );
     }
     return missed;
   }

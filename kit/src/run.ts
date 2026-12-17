@@ -171,6 +171,8 @@ import {
   restoreChange,
   publicIntent,
   outboundToken,
+  readConnected,
+  type JournaledCarried,
   type OutboundRecord,
 } from "./outbound.js";
 
@@ -323,9 +325,11 @@ function sending(change: Change): string {
         {
           added: ids(connected.added),
           removed: ids(connected.removed),
-          moved: connected.moved
-            .map(({ item, position }) => [item.id, position])
-            .sort(),
+          ...(connected.moved.length > 0 && {
+            moved: connected.moved
+              .map(({ item, position }) => [item.id, position])
+              .sort(),
+          }),
         },
       ]),
     ),
@@ -2183,7 +2187,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     | {
         change: Change;
         operation: "change" | "remake";
-        moved?: Carried;
+        moved?: JournaledCarried;
         supersedes?: true;
       }
     | undefined;
@@ -3485,6 +3489,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   // before they were followed.
   const joined = new Set<string>();
   let waitingIds: string[] = [];
+  // The rows the run carries changes to, once the log is read.
+  let carrying: readonly string[] = [];
   let pushed = 0;
   let own = 0;
   let collected: Collected | undefined;
@@ -3715,7 +3721,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     given: Change,
     operation: "change" | "remake",
     callback: (change: Change) => Promise<T>,
-    moved?: Carried,
+    moved?: JournaledCarried,
     supersedes = false,
     prepare?: (change: Change) => Promise<Change>,
   ): Promise<T> => {
@@ -3928,7 +3934,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         captured.push({ rows, id, entry });
       }
     }
-    await connections.connect(named, [], incoming);
+    await connections.connect(named, [], incoming, carrying);
     const connectionRefusal = blocked(scope);
     if (connectionRefusal !== undefined) return connectionRefusal;
     if (overlaps(scope)) return { committed: false, reason: "scope-overlap" };
@@ -4493,7 +4499,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     changed: readonly string[],
     change: Change,
     error: Declined,
-    moved?: Carried,
+    moved?: JournaledCarried,
   ): Promise<void> => {
     if (
       error.leave &&
@@ -5501,7 +5507,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   // `keep` holds Marfa's side as the agreement has it, and moves the vendor's.
   const settledConnections = (
     agreement: Agreement,
-    moved: Carried | undefined,
+    moved: JournaledCarried | undefined,
     keep = false,
   ): Agreement => {
     if (moved === undefined) return agreement;
@@ -5514,7 +5520,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         vendor.delete(id);
       next = withConnections(next, type, targets?.[type] ?? [], vendor);
     }
-    for (const [type, carried] of Object.entries(moved.connections)) {
+    for (const [type, journaled] of Object.entries(moved.connections)) {
+      const carried = readConnected(journaled);
       const place = (target: string, position: number | null): void => {
         const marfa = keep
           ? (agreedPosition(agreement, type, target)?.marfa ?? null)
@@ -5541,7 +5548,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (answeredConnections.size === 0) return;
     const answers = new Map(answeredConnections);
     answeredConnections.clear();
-    await connections.connect(answers, []);
+    await connections.connect(answers, [], new Map(), carrying);
   };
   const settle = (
     kind: Spec,
@@ -5549,7 +5556,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     changeKind: ChangeKind,
     changed: readonly string[],
     answered: Entry | undefined,
-    moved: Carried | undefined,
+    moved: JournaledCarried | undefined,
     capturedBase?: Agreement,
   ): void => {
     pushed += 1;
@@ -6279,6 +6286,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     for (const id of waitingIds) {
       if (carriable(store.get(id)?.waiting)) order.add(id);
     }
+    carrying = [...order];
     for (const id of await keptCopies(copying)) order.add(id);
     if (unagreed > 0) {
       raised.set(
@@ -6974,6 +6982,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         (id) => store.get(id)?.waiting?.[connectKey] !== undefined,
       ),
       incoming,
+      carrying,
     );
     if (twoWay) {
       const awaitingCopy = new Set<string>();

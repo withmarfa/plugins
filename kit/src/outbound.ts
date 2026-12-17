@@ -1,13 +1,44 @@
 import type { Agreement } from "./agreement.js";
 import type { Carried } from "./connections.js";
-import type { Change, Entry, JsonValue, OutboundIntent } from "./define.js";
+import type {
+  Change,
+  Connected,
+  Entry,
+  Item,
+  JsonValue,
+  OutboundIntent,
+} from "./define.js";
 import type { RefusedPurge } from "./store.js";
 import { checkedJson, digest } from "./inbound-retry.js";
 
-type CapturedChange = Omit<Change, "changed" | "unagreed"> & {
+// A record may name no `moved` and no `position`, and its token covers exactly
+// what it holds: a capture leaves out both where empty, and reading fills them
+// in, never the record.
+export type JournaledConnected = Omit<Connected, "added" | "moved"> & {
+  readonly added: readonly (Item & { readonly position?: number | null })[];
+  readonly moved?: Connected["moved"];
+};
+
+export type JournaledCarried = Omit<Carried, "connections"> & {
+  readonly connections: Readonly<Record<string, JournaledConnected>>;
+};
+
+type CapturedChange = Omit<Change, "changed" | "unagreed" | "connections"> & {
   changed: string[];
   unagreed?: string[];
+  connections?: Readonly<Record<string, JournaledConnected>>;
 };
+
+export function readConnected(connected: JournaledConnected): Connected {
+  return {
+    ...connected,
+    added: connected.added.map((row) => ({
+      ...row,
+      position: row.position ?? null,
+    })),
+    moved: connected.moved ?? [],
+  };
+}
 
 export interface OutboundRecord {
   token: string;
@@ -15,7 +46,7 @@ export interface OutboundRecord {
   request: JsonValue;
   baseline: JsonValue;
   agreement?: Agreement;
-  moved?: Carried;
+  moved?: JournaledCarried;
   operation: "change" | "remake";
   acknowledged: boolean;
   rejected?: string;
@@ -46,22 +77,46 @@ export interface OriginalStep {
 }
 
 export function captureChange(change: Change): CapturedChange {
-  const { changed, unagreed, ...rest } = change;
+  const { changed, unagreed, connections, ...rest } = change;
   return JSON.parse(
     JSON.stringify({
       ...rest,
       changed: [...changed],
       ...(unagreed !== undefined && { unagreed: [...unagreed] }),
+      ...(connections !== undefined && {
+        connections: Object.fromEntries(
+          Object.entries(connections).map(
+            ([type, { added, moved, ...was }]) => [
+              type,
+              {
+                ...was,
+                added: added.map(({ position, ...row }) =>
+                  position === null ? row : { ...row, position },
+                ),
+                ...(moved.length > 0 && { moved }),
+              },
+            ],
+          ),
+        ),
+      }),
     }),
   ) as CapturedChange;
 }
 
 export function restoreChange(change: CapturedChange): Change {
-  const { changed, unagreed, ...rest } = structuredClone(change);
+  const { changed, unagreed, connections, ...rest } = structuredClone(change);
   return {
     ...rest,
     changed: new Set(changed),
     ...(unagreed !== undefined && { unagreed: new Set(unagreed) }),
+    ...(connections !== undefined && {
+      connections: Object.fromEntries(
+        Object.entries(connections).map(([type, connected]) => [
+          type,
+          readConnected(connected),
+        ]),
+      ),
+    }),
   };
 }
 
