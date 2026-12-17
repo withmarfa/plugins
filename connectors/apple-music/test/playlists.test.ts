@@ -70,9 +70,9 @@ describe("a playlist made or changed in Marfa", () => {
     await ok(w);
     expect(w.bridge.titles(link)).toEqual(["Bravo", "Alpha"]);
     await ok(w);
-    expect(w.marfa.rows.filter((one) => one.type === playlistType)).toHaveLength(
-      1,
-    );
+    expect(
+      w.marfa.rows.filter((one) => one.type === playlistType),
+    ).toHaveLength(1);
     expect(writes(w, /^\/v1\/music\/playlists$/)).toHaveLength(1);
     expect(problems(w)).toEqual({});
   });
@@ -227,7 +227,9 @@ describe("deleting and restoring a playlist", () => {
     expect(writes(w)).toEqual([]);
     const waiting = problems(w)["deletes-waiting"] ?? "";
     expect(waiting).toContain('"Going", which holds 2 songs');
-    const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(waiting)?.[1];
+    const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(
+      waiting,
+    )?.[1];
     if (value === undefined) throw new Error(`no value: ${waiting}`);
     await ok(w, { apple_music_confirm_deletes: value });
     expect(w.bridge.playlists.has(list.id)).toBe(false);

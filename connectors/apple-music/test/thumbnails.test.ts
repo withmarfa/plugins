@@ -12,9 +12,8 @@ afterEach(async () => {
 });
 
 const thumbnailed = (): number =>
-  w.marfa.rows.filter(
-    (one) => typeof one.properties["thumbnail"] === "string",
-  ).length;
+  w.marfa.rows.filter((one) => typeof one.properties["thumbnail"] === "string")
+    .length;
 
 it("makes a limited number of thumbnails a run, and reads no artwork twice", async () => {
   const artwork = png(scene(16, 16));

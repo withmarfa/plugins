@@ -111,9 +111,7 @@ export async function upsertAlbums(
     memo.set(album.id, {
       digest: digestOf(entry),
       thumbnail:
-        written.properties[thumbnailField] === undefined
-          ? null
-          : album.artwork,
+        written.properties[thumbnailField] === undefined ? null : album.artwork,
     });
   const present = new Set(albums.map((one) => one.id));
   for (const id of memo.keys()) if (!present.has(id)) memo.delete(id);
@@ -180,8 +178,7 @@ export async function makeThumbnails(
   const wanting = albums
     .filter(
       (one) =>
-        one.artwork !== null &&
-        memo.get(one.id)?.thumbnail !== one.artwork,
+        one.artwork !== null && memo.get(one.id)?.thumbnail !== one.artwork,
     )
     .map((one) => one.id);
   const refusals = refusalsIn(context.state.get(refusalsKey));
@@ -207,8 +204,7 @@ export async function makeThumbnails(
       { when: { artwork_key: album.artwork } },
     );
     const was = memo.get(id);
-    if (was !== undefined)
-      memo.set(id, { ...was, thumbnail: album.artwork });
+    if (was !== undefined) memo.set(id, { ...was, thumbnail: album.artwork });
   }
   forgetRefusals(refusals, new Set(wanting));
   context.state.set(refusalsKey, refusals);

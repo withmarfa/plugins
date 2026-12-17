@@ -423,7 +423,11 @@ export class MusicStub {
     if (!target.startsWith("/v1/music/artwork/")) return undefined;
     const id = /^\/v1\/music\/artwork\/([0-9A-F]{16})$/.exec(target)?.[1];
     const art = id === undefined ? undefined : this.albums.get(id)?.artwork;
-    if (art === undefined || art === null || this.missingArtwork.has(id ?? "")) {
+    if (
+      art === undefined ||
+      art === null ||
+      this.missingArtwork.has(id ?? "")
+    ) {
       this.artworkMisses += 1;
       throw new Refusal(404, { error: "not_found" });
     }
@@ -583,10 +587,9 @@ export class MusicStub {
       if (!song.inLibrary)
         throw rejected("song_not_in_library", "The song isn't in the library.");
     }
-    if (body["folder"] !== undefined && body["folder"] !== null) {
-      if (!this.folders.has(String(body["folder"])))
-        throw rejected("folder_not_found", "Music has no such folder.");
-    }
+    const folder = body["folder"];
+    if (typeof folder === "string" && !this.folders.has(folder))
+      throw rejected("folder_not_found", "Music has no such folder.");
     const kept = playlist.entries.filter((one) => !remove.has(one));
     const present = new Set(kept);
     const result = [...kept, ...add.filter((one) => !present.has(one))];
@@ -608,8 +611,8 @@ export class MusicStub {
     if (typeof body["name"] === "string") playlist.name = body["name"];
     if (typeof body["description"] === "string")
       playlist.description = body["description"];
-    if (body["folder"] !== undefined)
-      playlist.folder = body["folder"] === null ? null : String(body["folder"]);
+    if (folder !== undefined)
+      playlist.folder = typeof folder === "string" ? folder : null;
     playlist.entries = (
       Array.isArray(order) ? (order as string[]) : result
     ).filter((one) => !notAdded.includes(one));

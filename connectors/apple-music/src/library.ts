@@ -1,7 +1,4 @@
-import {
-  BridgeSnapshotExpired,
-  type Bridge,
-} from "@withmarfa/apple-bridge";
+import { BridgeSnapshotExpired, type Bridge } from "@withmarfa/apple-bridge";
 
 export interface Folder {
   readonly id: string;

@@ -47,8 +47,8 @@ describe("a song's love, dislike and rating", () => {
     expect(writes(w, /\/songs\//)).toHaveLength(3);
     expect(problems(w)).toEqual({});
 
-    w.bridge.songs.get(song.id)!.favorite = false;
-    w.bridge.songs.get(song.id)!.rating = 100;
+    song.favorite = false;
+    song.rating = 100;
     await ok(w);
     expect(tagsOf(row.id)).not.toContain("favorite");
     expect(songRow(w, song.id).properties["rating"]).toBe(5);
@@ -106,7 +106,9 @@ describe("what Marfa can't do to a song", () => {
     w.marfa.insert(undefined, { title: "Made in Marfa" }, songType, "person");
     await ok(w);
     expect(writes(w)).toEqual([]);
-    expect(problem(w, "declined:")).toContain("songs come from the Music library");
+    expect(problem(w, "declined:")).toContain(
+      "songs come from the Music library",
+    );
   });
 });
 

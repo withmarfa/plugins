@@ -166,8 +166,6 @@ export function remake(
   return guarded(change.item, () => remade(change, context, session));
 }
 
-// MARK: Songs
-
 async function carriedSong(
   change: Change,
   context: WriteContext,
@@ -421,7 +419,7 @@ function playlistStep(
 
 // `songs` with `song` put right after the closest song before `position` in
 // Marfa's order, or first where none is.
-export function anchored(
+function anchored(
   songs: readonly string[],
   song: string,
   position: number,
@@ -507,8 +505,6 @@ async function holdRemovals(
   session.removals.set(playlist.id, held);
   throw held;
 }
-
-// MARK: Playlists
 
 interface Making {
   readonly op: "create" | "restore";
@@ -883,8 +879,6 @@ async function remade(
   );
   return true;
 }
-
-// MARK: Deletes
 
 export async function preflight(
   inventory: {
