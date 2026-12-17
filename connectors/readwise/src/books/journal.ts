@@ -1,11 +1,14 @@
 import type { JsonValue, OutboundIntent } from "@withmarfa/connector";
-import { bookType, listType } from "../types.js";
-import type { Book, List } from "./client.js";
+import type { Book, Identity, List } from "./client.js";
 import { booksLike } from "./join.js";
+import { deletedShelf } from "./mapping.js";
 
-/** Saved once Books was seen to hold no such book, so one found after a lost answer is what the create made. */
+/** Saved once Books was seen to hold no such book: what was sent, when the newest book it held was made, and those its API made at that time. */
 interface BookMaking {
   op: "create-book";
+  product: Identity;
+  newest: string | null;
+  at: number[];
 }
 /** Two lists may share a name, so a create whose answer was lost made only one that was not there before. */
 interface ListMaking {
@@ -22,6 +25,49 @@ export function makingOf(request: JsonValue | undefined): Making | undefined {
     : undefined;
 }
 
+export function makingBook(
+  product: Identity,
+  library: readonly Book[],
+): BookMaking {
+  const newest = library.reduce<string | null>(
+    (latest, { created }) =>
+      latest === null || Date.parse(created) > Date.parse(latest)
+        ? created
+        : latest,
+    null,
+  );
+  return {
+    op: "create-book",
+    product,
+    newest,
+    at: library
+      .filter(
+        ({ created, creation_origin: origin }) =>
+          created === newest && origin === "api",
+      )
+      .map(({ id }) => id),
+  };
+}
+
+/** The books a create may have made, by Readwise's own times: those like what it sent, and those Readwise has still to give a title, as it makes one from an ISBN or ASIN alone. */
+export function booksMadeBy(
+  { product, newest, at }: BookMaking,
+  books: readonly Book[],
+): { like: Book[]; untitled: Book[] } {
+  const since = newest === null ? -Infinity : Date.parse(newest);
+  const made = books.filter(
+    (book) =>
+      book.creation_origin === "api" &&
+      book.status !== deletedShelf &&
+      Date.parse(book.created) >= since &&
+      !at.includes(book.id),
+  );
+  return {
+    like: booksLike(product, made),
+    untitled: made.filter(({ title, product }) => !title && !product),
+  };
+}
+
 export const listsMadeBy = (
   { name, before }: ListMaking,
   lists: readonly List[],
@@ -33,28 +79,28 @@ export function unclaimed(intents: readonly OutboundIntent[]): {
   books(found: readonly Book[]): Book[];
   lists(found: readonly List[]): List[];
 } {
-  const pending = intents.filter(({ acknowledged }) => !acknowledged);
+  const pending = intents
+    .filter(({ acknowledged }) => !acknowledged)
+    .map(({ request }) => makingOf(request));
   return {
     books(found) {
       const made = new Set(
-        pending
-          .filter(
-            ({ change, request }) =>
-              change.item.type === bookType.id &&
-              makingOf(request) !== undefined,
-          )
-          .flatMap(({ change }) => booksLike(change.item.properties, found)),
+        pending.flatMap((making) =>
+          making?.op === "create-book"
+            ? [
+                ...booksLike(making.product, found),
+                ...booksMadeBy(making, found).untitled,
+              ]
+            : [],
+        ),
       );
       return found.filter((book) => !made.has(book));
     },
     lists(found) {
       const made = new Set(
-        pending
-          .filter(({ change }) => change.item.type === listType.id)
-          .map(({ request }) => makingOf(request))
-          .flatMap((making) =>
-            making?.op === "create-list" ? listsMadeBy(making, found) : [],
-          ),
+        pending.flatMap((making) =>
+          making?.op === "create-list" ? listsMadeBy(making, found) : [],
+        ),
       );
       return found.filter((list) => !made.has(list));
     },

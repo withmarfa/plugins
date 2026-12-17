@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { carrying, changeOf, rowOf } from "../carrying.js";
 import { shelves, type Shelves } from "./shelves.js";
 
 const inCollection = "in-collection";
@@ -115,18 +116,109 @@ describe("a book made in Marfa", () => {
     expect(run.problems()).toEqual({});
   });
 
-  it("leaves a book that was there before to the person, where a trash overtakes its create", async () => {
+  it("leaves every other book to the person, where a trash overtakes its create", async () => {
     const run = await shelves();
+    const older = run.books.book({
+      ...work,
+      creation_origin: "api",
+      title: "",
+    });
     await run.once();
     const { id } = run.made("book", work);
     run.vendor.fail("down", /^POST .*books$/);
     await run.once();
     const theirs = run.books.book(work);
+    older.title = work.title;
     run.marfa.trash(id);
     await run.once();
     await run.once();
-    expect(theirs.status).toBe("want_to_read");
-    expect(run.row(theirs.id).state).toBe("active");
+    for (const book of [older, theirs]) {
+      expect(book.status).toBe("want_to_read");
+      expect(run.row(book.id).state).toBe("active");
+    }
+  });
+
+  it("renamed and binned before its answer came is deleted by the name it was sent under", async () => {
+    const run = await shelves();
+    const older = run.books.book({ ...work, creation_origin: "api" });
+    await run.once();
+    const { id } = run.made("book", { ...work, title: "The Paper Light" });
+    run.vendor.fail("lost", /^POST .*books$/);
+    await run.once();
+    run.marfa.edit(id, { title: work.title });
+    run.marfa.trash(id);
+    await run.once();
+    await run.once();
+    expect(older.status).toBe("want_to_read");
+    expect(run.row(older.id).state).toBe("active");
+    expect(run.books.books.at(-1)).toMatchObject({
+      title: "The Paper Light",
+      status: "deleted",
+    });
+    expect(run.problems()).toEqual({});
+  });
+
+  it("by its ISBN alone is one row where its answer was lost, and takes what Readwise fills in", async () => {
+    const run = await shelves();
+    await run.once();
+    const typed = {
+      isbn: "9780306406157",
+      description: "A keeper alone.",
+      page_count: 212,
+      published_at: "1998-03-01T00:00:00Z",
+      language: "en",
+      url: "https://example.com/lighthouse",
+      author: "Ines Varga",
+    };
+    const { id } = run.made("book", { title: "Lighthouse", ...typed });
+    run.marfa.edit(id, { title: null });
+    run.vendor.fail("lost", /^POST .*books$/);
+    for (let runs = 0; runs < 3; runs += 1) {
+      await run.once();
+      expect(run.rows("readwise.book").map((row) => row.id)).toEqual([id]);
+    }
+    const [book] = run.books.books;
+    if (book === undefined) throw new Error("no book was made");
+    expect(run.row(book.id).properties).toMatchObject(typed);
+    run.books.fillIn(
+      book,
+      { isbn: "9780140328721", page_count: 240, summary: null },
+      work,
+    );
+    for (let runs = 0; runs < 2; runs += 1) await run.once();
+    expect(run.row(book.id)).toMatchObject({
+      id,
+      properties: {
+        ...typed,
+        ...work,
+        isbn: "9780140328721",
+        page_count: 240,
+      },
+    });
+    run.books.fillIn(book, { isbn: "9780140328722" });
+    await run.once();
+    expect(run.row(book.id).properties["page_count"] ?? null).toBeNull();
+    expect(run.books.books).toHaveLength(1);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("by its ISBN alone waits for Readwise to fill it in before a trash that overtook it deletes it", async () => {
+    const run = await shelves();
+    await run.once();
+    const { id } = run.made("book", { isbn: "9780306406157" });
+    run.vendor.fail("lost", /^POST .*books$/);
+    await run.once();
+    run.marfa.trash(id);
+    await run.once();
+    const [book] = run.books.books;
+    if (book === undefined) throw new Error("no book was made");
+    expect(book.status).toBe("want_to_read");
+    expect(Object.values(run.problems()).join()).toContain("yet to fill in");
+    run.books.fillIn(book, { isbn: "9780306406157" }, work);
+    await run.once();
+    expect(book.status).toBe("deleted");
+    expect(run.rows("readwise.book").map((row) => row.id)).toEqual([id]);
+    expect(run.problems()).toEqual({});
   });
 
   it("refused a field, is linked and then settled by a later edit", async () => {
@@ -253,6 +345,49 @@ describe("a list", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("of Readwise's fills beside the person's own collection and a list still to be made", async () => {
+    const run = await shelves();
+    const list = run.books.list("Winter");
+    const book = run.books.book();
+    await run.once();
+    const { id } = run.row(book.id);
+    const theirs = run.marfa.insert(
+      undefined,
+      { title: "Mine" },
+      "core.collection",
+    );
+    const waiting = run.made("list", { title: "" });
+    for (const target of [theirs, waiting])
+      run.marfa.drawEdge(id, target.id, inCollection);
+    await run.once();
+    book.list_ids = [list.id];
+    for (let runs = 0; runs < 2; runs += 1) await run.once();
+    const held = [theirs.id, waiting.id];
+    expect(run.joined(id, inCollection)).toEqual([
+      ...held,
+      run.listRow(list.id).id,
+    ]);
+    book.list_ids = [];
+    for (let runs = 0; runs < 2; runs += 1) await run.once();
+    expect(run.joined(id, inCollection)).toEqual(held);
+  });
+
+  it("made again counts as missing no book that is still to be made itself", async () => {
+    const run = await carrying({ readwise_books: true });
+    const book = run.vendor.books.book();
+    run.members.push(
+      rowOf("book", { canonical_key: `primary:book:${String(book.id)}` }),
+      rowOf("book", work, { id: "row-unmade" }),
+    );
+    const row = rowOf("list", {
+      canonical_key: "primary:list:lost",
+      title: "Winter",
+    });
+    expect(await run.remake(changeOf("restored", row))).toBe(true);
+    expect(book.list_ids).toEqual([run.vendor.books.lists[0]?.id]);
+    expect([...run.conditions]).toEqual([]);
+  });
+
   it("deleted at Readwise keeps its books in Marfa", async () => {
     const run = await shelves();
     const list = run.books.list("Winter");
@@ -336,6 +471,43 @@ describe("a book and its highlights", () => {
       expect(run.joined(run.row(id).id, highlightsIn)).toEqual([]);
     },
   );
+
+  it("stay apart where the connection is removed before the next run, and nothing more is written", async () => {
+    const run = await shelves();
+    source(run, 31, {});
+    const book = run.books.book({
+      ...work,
+      creation_origin: "uploaded_ebook",
+    });
+    await run.once();
+    const { id } = run.row(book.id);
+    const edge = run.marfa.edges.find((one) => one.edge_type === highlightsIn);
+    expect(edge?.from_id).toBe(id);
+    run.marfa.removeEdge(edge?.id ?? "");
+    const { version } = run.row(book.id);
+    for (let runs = 0; runs < 3; runs += 1) await run.once();
+    expect(run.joined(id, highlightsIn)).toEqual([]);
+    expect(run.row(book.id).version).toBe(version);
+    expect(run.problems()).toEqual({});
+  });
+
+  it("are joined beside a connection of the person's own", async () => {
+    const run = await shelves();
+    const book = run.books.book({
+      ...work,
+      creation_origin: "uploaded_ebook",
+    });
+    await run.once();
+    const { id } = run.row(book.id);
+    const theirs = run.marfa.insert(undefined, { title: "Mine" }, "core.note");
+    run.marfa.drawEdge(id, theirs.id, highlightsIn);
+    source(run, 31, {});
+    for (let runs = 0; runs < 2; runs += 1) await run.once();
+    expect(run.joined(id, highlightsIn)).toEqual([
+      theirs.id,
+      sourceRow(run, 31),
+    ]);
+  });
 
   it("stay apart once a person removes the connection, and joined through a new title", async () => {
     const run = await shelves();

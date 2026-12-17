@@ -820,6 +820,20 @@ function booksVendor() {
     return made;
   };
 
+  /** What each book was made by, which answers for it whatever Readwise then fills in. */
+  const askedBy = new Map<number, string>();
+  /** Gives a book the edition Readwise matched, as it does minutes after making it. */
+  const fillIn = (
+    one: FixtureBook,
+    product: Record<string, unknown>,
+    said: Pick<Partial<FixtureBook>, "title" | "author"> = {},
+  ): void => {
+    Object.assign(one, said, {
+      product: { id: `product${String(mint())}`, ...product },
+      updated: now(),
+    });
+  };
+
   const shelve = (one: FixtureBook, status: string): void => {
     if (one.status === status) return;
     one.status = status;
@@ -934,11 +948,14 @@ function booksVendor() {
             string,
             string
           >;
-          const found = books.find((one) =>
-            isbn !== undefined || asin !== undefined
-              ? (isbn !== undefined && one.product?.["isbn"] === isbn) ||
-                (asin !== undefined && one.product?.["asin"] === asin)
-              : same(one.title, title) && same(one.author, author),
+          const identity = JSON.stringify([isbn, asin, title, author]);
+          const found = books.find(
+            (one) =>
+              askedBy.get(one.id) === identity ||
+              (isbn !== undefined || asin !== undefined
+                ? (isbn !== undefined && one.product?.["isbn"] === isbn) ||
+                  (asin !== undefined && one.product?.["asin"] === asin)
+                : same(one.title, title) && same(one.author, author)),
           );
           if (found !== undefined) {
             if (["deleted", "unsorted"].includes(found.status))
@@ -953,12 +970,8 @@ function booksVendor() {
             status_changed_at: at,
             created: at,
             updated: at,
-            product: {
-              id: `product${String(mint())}`,
-              isbn: isbn ?? null,
-              asin: asin ?? null,
-            },
           });
+          askedBy.set(made.id, identity);
           return { status: "created", book_id: made.id, error: null };
         }),
       );
@@ -1048,6 +1061,7 @@ function booksVendor() {
     book,
     list,
     session,
+    fillIn,
     shelve,
     turnedOn,
     paging,

@@ -18,7 +18,13 @@ import { bookType, listType, writableBookFields } from "../types.js";
 import { BooksClient, BooksRefused, type Book, type List } from "./client.js";
 import { asked, held, marfaFieldOf, type Asked } from "./fields.js";
 import { booksLike, identityOf } from "./join.js";
-import { listsMadeBy, makingOf, type Making } from "./journal.js";
+import {
+  booksMadeBy,
+  listsMadeBy,
+  makingBook,
+  makingOf,
+  type Making,
+} from "./journal.js";
 import { bookId, deletedShelf, listId, listLink } from "./mapping.js";
 import { moved, movedMessage, stateKey } from "./state.js";
 
@@ -142,6 +148,12 @@ function shelfBack(row: Item["properties"]): string {
     : "want_to_read";
 }
 
+// Books names the end of two dates out of order, whichever of them was sent.
+const otherDate: Readonly<Record<string, string>> = {
+  started_reading_at: "finished_reading_at",
+  finished_reading_at: "started_reading_at",
+};
+
 /** Sends what Books takes. One field refused refuses the whole, so the rest goes again without it. */
 async function sendFields(
   id: number,
@@ -155,7 +167,12 @@ async function sendFields(
       return;
     } catch (error) {
       if (!(error instanceof BooksRefused)) throw error;
-      const named = [...error.fields].filter(([field]) => field in fields);
+      const named = [...error.fields].flatMap(([field, why]) => {
+        const sent = field in fields ? field : otherDate[field];
+        return sent !== undefined && sent in fields
+          ? [[sent, why] as const]
+          : [];
+      });
       if (named.length === 0) throw error;
       for (const [field, why] of named) {
         Reflect.deleteProperty(fields, field);
@@ -224,7 +241,7 @@ async function takeBook(
     );
   if (pendingMaking(change, context) === undefined)
     await context.outbound.save(change, {
-      request: { op: "create-book" },
+      request: { ...makingBook(product, library) },
       baseline: null,
     });
   const id = await client.create(product);
@@ -331,18 +348,23 @@ async function removeBook(
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
   const id = bookId(item, session.account);
+  const making = pendingMaking(change, context);
   if (id !== undefined) await session.client.remove(id);
-  else if (pendingMaking(change, context) !== undefined) {
-    // What the create with no answer may have made: not one a person added, nor one another row holds.
+  else if (making?.op === "create-book") {
+    // Books answers two creates of one book with the same book, which the other row may have taken.
     const taken = new Set(remembered("taken", context));
-    const made = booksLike(item.properties, await session.library()).filter(
-      (book) =>
-        book.creation_origin === "api" &&
-        book.status !== deletedShelf &&
-        !taken.has(`book:${String(book.id)}`),
+    const { like, untitled } = booksMadeBy(
+      making,
+      (await session.library()).filter(
+        (book) => !taken.has(`book:${String(book.id)}`),
+      ),
     );
-    if (made.length > 1) throw unsure("book");
-    for (const book of made) await session.client.remove(book.id);
+    if (like.length > 1) throw unsure("book");
+    if (like.length === 0 && untitled.length > 0)
+      throw new Unreachable(
+        "Readwise Books has yet to fill in a book that this one may have made, so it is deleted there once it has",
+      );
+    for (const book of like) await session.client.remove(book.id);
   }
   return settle(
     change,
@@ -468,7 +490,9 @@ async function refill(
 ): Promise<void> {
   const { account, client } = session;
   const members = new Set(
-    (await session.members(id, context)).map((row) => bookId(row, account)),
+    (await session.members(id, context)).flatMap(
+      (row) => bookId(row, account) ?? [],
+    ),
   );
   if (members.size === 0) return;
   const there = (await session.library()).filter((book) =>

@@ -112,6 +112,9 @@ export function mapBook(
   row: Readonly<Record<string, unknown>> | undefined,
 ): Entry {
   const { product } = book;
+  // What a person typed stands where Readwise says nothing of it. Another edition's silence clears what the last one said.
+  const matched = row?.["product_id"] ?? product?.id;
+  const own = product && matched !== product.id ? undefined : row;
   const held = row?.["title"];
   const { shelf, progress } = shelfPair(book.status);
   const spoken = language(product?.language_code);
@@ -123,14 +126,14 @@ export function mapBook(
       [book.title?.trim(), held].find(
         (title) => typeof title === "string" && title.trim() !== "",
       ) ?? "Untitled book",
-    author: book.author,
-    description: product?.summary,
-    published_at: product?.publishing_date,
-    url: product?.store_url,
-    image_url: product?.cover_url,
-    language: spoken,
-    isbn: product?.isbn,
-    page_count: product?.page_count,
+    author: book.author ?? own?.["author"],
+    description: product?.summary ?? own?.["description"],
+    published_at: product?.publishing_date ?? own?.["published_at"],
+    url: product?.store_url ?? own?.["url"],
+    image_url: product?.cover_url ?? own?.["image_url"],
+    language: spoken ?? own?.["language"],
+    isbn: product?.isbn ?? own?.["isbn"],
+    page_count: product?.page_count ?? own?.["page_count"],
     shelf,
     progress,
     shelved_at: book.status_changed_at,
@@ -156,10 +159,10 @@ export function mapBook(
     reading_progress: book.progress,
     is_private: book.is_private,
     origin: book.creation_origin,
-    asin: product?.asin,
-    product_id: product?.id,
-    format: product?.format,
-    word_count: product?.word_count,
+    asin: product?.asin ?? own?.["asin"],
+    product_id: product?.id ?? own?.["product_id"],
+    format: product?.format ?? own?.["format"],
+    word_count: product?.word_count ?? own?.["word_count"],
     manual_total_pages: book.manual_total_pages,
     manual_total_seconds: book.manual_total_seconds,
     readwise_updated_at: book.updated,
