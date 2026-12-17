@@ -435,7 +435,7 @@ export class Connections {
       kind,
       new Set([...agreed, ...wanted, ...binned.map(([, row]) => row.id)]),
     );
-    // The server draws no edge to a row in the bin, so one the row holds stays.
+    // No edge is drawn to a row in the bin, so only one the row already holds stays.
     const standing = binned.filter(([, row]) => current.has(row.id));
     for (const [, row] of standing) wanted.add(row.id);
     const resolved = new Set([...live, ...standing].map(([key]) => key));
