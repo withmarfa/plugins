@@ -1,0 +1,70 @@
+{
+  "id": "apple.music.song",
+  "label": "Apple Music Song",
+  "description": "A song in the Music app's library or one of your playlists on a Mac, with its love, dislike and star rating kept in step through the Apple bridge.",
+  "parent": "core.media.song",
+  "link_field": "song_id",
+  "fields": {
+    "song_id": {
+      "type": "string",
+      "description": "Music's persistent ID for the song, 16 hexadecimal characters, the same for as long as the song is in this Mac's library."
+    },
+    "album_artist": {
+      "type": "string",
+      "description": "The album's artist, where Music names one."
+    },
+    "composer": {
+      "type": "string",
+      "description": "The song's composer."
+    },
+    "genre": {
+      "type": "string",
+      "description": "The song's genre as Music shows it."
+    },
+    "disc_number": {
+      "type": "integer",
+      "description": "The disc of the album the song is on."
+    },
+    "year": {
+      "type": "integer",
+      "description": "The year the song came out, as Music holds it."
+    },
+    "added_at": {
+      "type": "datetime",
+      "description": "When the song was added to the library."
+    },
+    "last_played_at": {
+      "type": "datetime",
+      "description": "When the song last played to the end."
+    },
+    "play_count": {
+      "type": "integer",
+      "description": "How many times the song has played to the end."
+    },
+    "skip_count": {
+      "type": "integer",
+      "description": "How many times the song was skipped."
+    },
+    "last_skipped_at": {
+      "type": "datetime",
+      "description": "When the song was last skipped."
+    },
+    "in_library": {
+      "type": "boolean",
+      "description": "Whether the song is in the library itself, and not only in one of your playlists."
+    },
+    "media_kind": {
+      "type": "string",
+      "description": "song, or music_video."
+    },
+    "cloud_status": {
+      "type": "string",
+      "description": "How the library holds the song: purchased, matched, uploaded, subscription (from Apple Music) or no_longer_available, among others."
+    },
+    "disliked": {
+      "type": "boolean",
+      "description": "Whether you marked the song Suggest Less in Music. A song is never both loved and disliked."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

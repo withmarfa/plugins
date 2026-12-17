@@ -1,0 +1,26 @@
+{
+  "id": "apple.music.playlist",
+  "label": "Apple Music Playlist",
+  "description": "A playlist in the Music app's library on a Mac, kept in step both ways through the Apple bridge.",
+  "parent": "core.collection",
+  "link_field": "playlist_id",
+  "fields": {
+    "playlist_id": {
+      "type": "string",
+      "description": "Music's persistent ID for the playlist, 16 hexadecimal characters. A row without one has not been made in Music yet."
+    },
+    "playlist_kind": {
+      "type": "string",
+      "description": "playlist (one you made), smart (a Smart Playlist) or apple_music (an Apple Music playlist added to the library)."
+    },
+    "published": {
+      "type": "boolean",
+      "description": "Whether the playlist is published to Apple Music: shared by link, on your profile or collaborative. Left out when the bridge can't tell."
+    },
+    "song_count": {
+      "type": "integer",
+      "description": "How many songs Music holds in the playlist, a song held twice counted twice. It counts the songs that aren't in your library and aren't in a playlist you made, which Marfa doesn't hold, so it can be more than the songs the playlist links to."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

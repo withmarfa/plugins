@@ -1,0 +1,77 @@
+{
+  "name": "apple-music",
+  "title": "Apple Music",
+  "description": "Songs, albums, playlists and folders from the Music app on a Mac, with playlists, loves and ratings kept in step both ways through the Apple bridge.",
+  "mark": "simple-icons:applemusic",
+  "maker": "WithMarfa",
+  "marfa": "0.0.145",
+  "connector": {
+    "source": "apple-music",
+    "source_name": "Apple Music",
+    "source_mark": "simple-icons:applemusic",
+    "kinds": [
+      {
+        "name": "song",
+        "type": "apple.music.song",
+        "direction": "both",
+        "favorite": true
+      },
+      { "name": "album", "type": "apple.music.album", "direction": "in" },
+      {
+        "name": "playlist",
+        "type": "apple.music.playlist",
+        "direction": "both"
+      },
+      { "name": "folder", "type": "apple.music.folder", "direction": "in" }
+    ],
+    "edge_types": ["in-collection", "parent-of"],
+    "settings": [
+      {
+        "name": "apple_bridge_key",
+        "label": "Apple bridge key",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "apple_bridge_port",
+        "label": "Apple bridge port",
+        "kind": "number",
+        "default": 47219,
+        "required": false
+      },
+      {
+        "name": "apple_music_confirm_accounts",
+        "label": "Confirm a change of Apple accounts",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_music_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_music_confirm_deletes",
+        "label": "Confirm deleting playlists",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_music_confirm_removals",
+        "label": "Confirm removing many songs from a playlist",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "apple_music_read_only",
+        "label": "Keep Music read only",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      }
+    ],
+    "runs": { "on": "host" }
+  }
+}

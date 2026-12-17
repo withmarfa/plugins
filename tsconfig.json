@@ -53,6 +53,9 @@
       "path": "connectors/apple-voice-memos"
     },
     {
+      "path": "connectors/apple-music"
+    },
+    {
       "path": "scripts"
     }
   ]

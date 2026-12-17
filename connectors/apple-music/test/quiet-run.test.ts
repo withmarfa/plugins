@@ -1,0 +1,80 @@
+import { execFile } from "node:child_process";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
+import { png, scene } from "../../../kit/test/picture-fixtures.js";
+import { quietRun } from "../../../kit/test/quiet-run.js";
+import { ScriptedServer } from "../../../kit/test/scripted-server.js";
+import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
+import { connector } from "../src/definition.js";
+import { MusicStub, type StubAlbum, type StubSong } from "./bridge.js";
+import {
+  albumType,
+  coreTypes,
+  edges,
+  folderType,
+  playlistType,
+  songType,
+  types,
+} from "./world.js";
+
+const run = promisify(execFile);
+const built = resolve(import.meta.dirname, "../dist/main.js");
+
+quietRun({
+  sizes: [20, 420],
+  async hold(size) {
+    const marfa = await new ScriptedServer("apple-music", {
+      types,
+      edges,
+    }).start();
+    marfa.kindTypes = {
+      song: songType,
+      album: albumType,
+      playlist: playlistType,
+      folder: folderType,
+    };
+    coreTypes(marfa);
+    marfa.install(connector());
+    const bridge = await new MusicStub().start();
+    const artwork = png(scene(32, 32));
+    const albums: StubAlbum[] = [];
+    for (let at = 0; at < Math.max(1, size / 10); at += 1)
+      albums.push(bridge.album(`Album ${String(at)}`, { artwork }));
+    const songs: StubSong[] = [];
+    for (let at = 0; at < size; at += 1)
+      songs.push(
+        bridge.song(`Song ${String(at)}`, albums[at % albums.length] ?? null, {
+          trackNumber: Math.floor(at / albums.length) + 1,
+          favorite: at % 7 === 0,
+          rating: at % 5 === 0 ? 80 : null,
+        }),
+      );
+    const folder = bridge.folder("Mixes");
+    bridge.playlist("Morning", songs.slice(0, size / 2), {
+      folder: folder.id,
+    });
+    bridge.playlist("Evening", songs.slice(size / 4));
+    bridge.playlist("Smart", songs.slice(0, 5), {
+      kind: "smart",
+      readOnly: "smart",
+    });
+    return {
+      marfa,
+      async run() {
+        await run("node", [built, "--once"], {
+          env: marfa.processEnv({
+            PATH: process.env["PATH"],
+            MARFA_API_URL: marfa.url,
+            MARFA_API_KEY: marfa.key,
+            apple_bridge_key: stubKey,
+            apple_bridge_port: bridge.port,
+          }),
+        });
+      },
+      async stop() {
+        await marfa.stop();
+        await bridge.close();
+      },
+    };
+  },
+});
