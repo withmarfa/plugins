@@ -17,7 +17,6 @@ import {
   Refused,
   Unreachable,
   type Change,
-  type ConfirmedDelete,
   type Entry,
   type Item,
   type JsonValue,
@@ -198,7 +197,7 @@ async function carriedSong(
   }
   const refused: string[] = [];
   const plan = await membership(change, link, context, session, refused);
-  let wrote = false;
+  let wrote = plan.took;
 
   const wanted: { favorite?: boolean; disliked?: boolean; rating?: number } =
     {};
@@ -234,12 +233,12 @@ async function carriedSong(
     }
   }
 
-  for (const step of plan)
-    if (await sent(step, link, session, refused)) wrote = true;
+  for (const step of plan.steps)
+    if (await sent(step, link, context, session, refused)) wrote = true;
 
   const now = session.song(link) ?? song;
   if (refused.length > 0) {
-    const reason = `Marfa can't change ${refused.join("; ")}.`;
+    const reason = `Marfa can't change ${[...new Set(refused)].join("; ")}.`;
     if (!wrote)
       throw new Declined(
         `Music doesn't take this change to ${named(item)}: ${reason}`,
@@ -252,31 +251,37 @@ async function carriedSong(
   return songEntry(now, session.places(), session.albums());
 }
 
+interface Wanted {
+  remove: boolean;
+  add: boolean;
+  position: number | null;
+}
+
 interface Step {
   readonly playlist: Playlist;
   readonly membership: Membership;
+  readonly wanted: Wanted;
   readonly body: Record<string, JsonValue>;
   // The playlist's entries as the change leaves them.
   readonly entries: readonly string[];
+  readonly adds: readonly string[];
+  readonly placing: ReadonlySet<string>;
 }
 
-// One change a playlist, built from Music's entries as this run holds them:
-// what Marfa removed or added for `song`, then the songs Marfa holds put in
-// Marfa's order, so a song Music holds that Marfa doesn't keeps its slot.
+// Leaves room in a change of at most 2,500 steps for the moves of its order.
+const maxAdds = 1000;
+
+// One change a playlist for what Marfa changed of `song`'s place in it, built
+// from Music's entries as this run holds them.
 async function membership(
   change: Change,
   song: string,
   context: WriteContext,
   session: Session,
   refused: string[],
-): Promise<Step[]> {
+): Promise<{ steps: Step[]; took: boolean }> {
   const connected = change.connections?.[inCollection];
-  if (connected === undefined) return [];
-  interface Wanted {
-    remove: boolean;
-    add: boolean;
-    position: number | null;
-  }
+  if (connected === undefined) return { steps: [], took: false };
   const byPlaylist = new Map<string, Wanted>();
   const want = (target: Item): Wanted | undefined => {
     if (target.type === albumType.id) {
@@ -308,34 +313,143 @@ async function membership(
     const held = want(item);
     if (held !== undefined) held.position = position;
   }
-  const inLibrary = session.song(song)?.inLibrary === true;
   const steps: Step[] = [];
+  let took = false;
   for (const [link, wanted] of byPlaylist) {
-    const playlist = session.playlist(link);
-    if (playlist === undefined) {
-      refused.push(
-        "a playlist Music no longer holds, which the next read archives",
-      );
-      continue;
-    }
-    const readOnly = readOnlyReasonOf(playlist);
-    if (readOnly !== undefined) {
-      refused.push(`the playlist ${playlistNamed(playlist)}: ${readOnly}`);
-      continue;
-    }
-    const held = await membershipOf(playlist, context, session);
-    if (held.failed instanceof Declined) {
-      refused.push(held.failed.message);
-      continue;
-    }
-    if (held.failed !== undefined) throw held.failed;
-    const step = playlistStep(playlist, held, song, wanted, inLibrary, refused);
-    if (step === undefined) continue;
-    if (step.body["remove"] !== undefined)
-      await holdRemovals(playlist, context, session);
-    steps.push(step);
+    const step = await playlistStep(
+      link,
+      song,
+      wanted,
+      context,
+      session,
+      refused,
+    );
+    if (step === "took") took = true;
+    else if (step !== undefined) steps.push(step);
   }
-  return steps;
+  return { steps, took };
+}
+
+// The change to the playlist `link` names, or "took" where an earlier change
+// this run already added `song` to it.
+async function playlistStep(
+  link: string,
+  song: string,
+  wanted: Wanted,
+  context: WriteContext,
+  session: Session,
+  refused: string[],
+): Promise<Step | "took" | undefined> {
+  const playlist = session.playlist(link);
+  if (playlist === undefined) {
+    refused.push(
+      "a playlist Music no longer holds, which the next read archives",
+    );
+    return undefined;
+  }
+  const readOnly = readOnlyReasonOf(playlist);
+  if (readOnly !== undefined) {
+    refused.push(`the playlist ${playlistNamed(playlist)}: ${readOnly}`);
+    return undefined;
+  }
+  const membership = await membershipOf(playlist, context, session);
+  if (membership.failed instanceof Declined) {
+    refused.push(membership.failed.message);
+    return undefined;
+  }
+  if (membership.failed !== undefined) throw membership.failed;
+  const { entries } = playlist;
+  const holds = entries.includes(song);
+  const twice = new Set(entries).size !== entries.length;
+  const atEnd = `its place in ${playlistNamed(playlist)}, which holds a song more than once, so Music put it at the end`;
+  if (wanted.add && membership.asked.has(song)) {
+    if (!holds) {
+      refused.push(
+        `its place in ${playlistNamed(playlist)}, which Music didn't add it to`,
+      );
+      return undefined;
+    }
+    if (twice && wanted.position !== null) refused.push(atEnd);
+    return "took";
+  }
+  const adding = wanted.add && !holds;
+  if (adding && session.song(song)?.inLibrary !== true) {
+    refused.push(
+      `${playlistNamed(playlist)} gaining the song, since Music adds only songs in your library`,
+    );
+    return undefined;
+  }
+  if (twice && wanted.position !== null) {
+    if (!adding) {
+      refused.push(
+        `its place in ${playlistNamed(playlist)}, which holds a song more than once, so a move could take away a copy`,
+      );
+      return undefined;
+    }
+    refused.push(atEnd);
+  }
+  const removing = wanted.remove && holds;
+  const adds = [
+    ...new Set([
+      ...(adding ? [song] : []),
+      ...waitingAdds(playlist, membership, session),
+    ]),
+  ].slice(0, maxAdds);
+  const placing = new Set(membership.placed);
+  if (wanted.position !== null) placing.add(song);
+  for (const one of adds)
+    if ((membership.places.get(one) ?? null) !== null) placing.add(one);
+  const kept = removing ? entries.filter((one) => one !== song) : entries;
+  const after = [...kept, ...adds];
+  const order = twice ? after : placed(after, membership.places, placing);
+  const reorder = order.join() !== after.join();
+  if (!removing && adds.length === 0 && !reorder) {
+    for (const one of placing) membership.placed.add(one);
+    return undefined;
+  }
+  const parts = {
+    ...(removing && { remove: [song] }),
+    ...(adds.length > 0 && { add: adds }),
+    ...(reorder && { order }),
+  };
+  if (removing) await holdRemovals(playlist, context, session);
+  return {
+    playlist,
+    membership,
+    wanted,
+    body: {
+      request: uuidFor(
+        playlist.id,
+        "change",
+        playlist.etag,
+        JSON.stringify(parts),
+      ),
+      etag: playlist.etag,
+      ...parts,
+    },
+    entries: order,
+    adds,
+    placing,
+  };
+}
+
+// The songs Marfa added to the playlist that Music doesn't hold yet, so one
+// change takes them all. On a run a change in Marfa started, only those with a
+// change waiting: the run read no other song, so Music may have taken it out since.
+function waitingAdds(
+  playlist: Playlist,
+  membership: Membership,
+  session: Session,
+): string[] {
+  const held = new Set(playlist.entries);
+  const { waiting } = session;
+  return [...membership.places.keys()].filter(
+    (one) =>
+      !held.has(one) &&
+      !membership.asked.has(one) &&
+      (waiting === undefined || waiting.has(one)) &&
+      session.song(one)?.inLibrary === true,
+  );
 }
 
 function membershipOf(
@@ -347,7 +461,7 @@ function membershipOf(
   if (known !== undefined) return known;
   const reading = context
     .members(inCollection, { type: playlistType.id, id: playlist.id })
-    .then((rows) => {
+    .then((rows): Membership => {
       const places = new Map<string, number | null>();
       const others: string[] = [];
       for (const { item, position } of rows) {
@@ -363,93 +477,45 @@ function membershipOf(
           `The playlist ${playlistNamed(playlist)} holds ${others.slice(0, 3).join(", ")}${others.length > 3 ? ` and ${String(others.length - 3)} more` : ""} in Marfa, which ${one ? "isn't a song" : "aren't songs"} from Music, so Music doesn't get ${one ? "it" : "them"}.`,
         );
       }
-      return { places };
+      return { places, placed: new Set(), asked: new Set() };
     });
   session.memberships.set(playlist.id, reading);
   return reading;
 }
 
-function playlistStep(
-  playlist: Playlist,
-  membership: Membership,
-  song: string,
-  wanted: { remove: boolean; add: boolean; position: number | null },
-  inLibrary: boolean,
-  refused: string[],
-): Step | undefined {
-  const { entries } = playlist;
-  const holds = entries.includes(song);
-  const removing = wanted.remove && holds;
-  const adding = wanted.add && !holds;
-  if (adding && !inLibrary) {
-    refused.push(
-      `${playlistNamed(playlist)} gaining the song, since Music adds only songs in your library`,
-    );
-    return undefined;
-  }
-  const kept = removing ? entries.filter((one) => one !== song) : entries;
-  const after = adding ? [...kept, song] : kept;
-  let order: string[] | undefined;
-  if (new Set(entries).size !== entries.length) {
-    if (wanted.position !== null && !adding) {
-      refused.push(
-        `its place in ${playlistNamed(playlist)}, which holds a song more than once, so a move could take away a copy`,
-      );
-      return undefined;
-    }
-  } else {
-    const inOrder = marfaOrder(after, membership.places);
-    if (inOrder.join() !== after.join()) order = inOrder;
-  }
-  if (!removing && !adding && order === undefined) return undefined;
-  const parts = {
-    ...(removing && { remove: [song] }),
-    ...(adding && { add: [song] }),
-    ...(order !== undefined && { order }),
-  };
-  return {
-    playlist,
-    membership,
-    body: {
-      request: uuidFor(
-        playlist.id,
-        "change",
-        playlist.etag,
-        JSON.stringify(parts),
-      ),
-      etag: playlist.etag,
-      ...parts,
-    },
-    entries: order ?? after,
-  };
-}
-
-// `songs` with those Marfa holds put in its order, a song with no position
-// last and a tie in `songs`' order, each in one of their slots.
-function marfaOrder(
+// `songs` with each of `placing` taken out and put back in Marfa's order, after
+// the last song before it there; every other song keeps Music's order.
+function placed(
   songs: readonly string[],
   places: ReadonlyMap<string, number | null>,
+  placing: ReadonlySet<string>,
 ): string[] {
-  const held = songs
-    .map((song, at) => ({ song, at, place: places.get(song) }))
-    .filter((one) => one.place !== undefined);
-  const sorted = [...held].sort(
-    (a, b) => (a.place ?? Infinity) - (b.place ?? Infinity) || a.at - b.at,
-  );
-  const order = [...songs];
-  held.forEach((one, at) => {
-    order[one.at] = sorted[at]?.song ?? one.song;
+  const rank = (song: string): number => places.get(song) ?? Infinity;
+  const moving = (song: string): boolean =>
+    placing.has(song) && rank(song) !== Infinity;
+  const marfa = songs
+    .filter((one) => places.has(one))
+    .sort((a, b) => rank(a) - rank(b) || songs.indexOf(a) - songs.indexOf(b));
+  const order = songs.filter((one) => !moving(one));
+  marfa.forEach((song, at) => {
+    if (!moving(song)) return;
+    const before = new Set(marfa.slice(0, at));
+    order.splice(order.findLastIndex((one) => before.has(one)) + 1, 0, song);
   });
   return order;
 }
 
 // Whether Music took `song`'s part of the change. Music not showing the whole
-// change when read back declines it for every song the run carries to the playlist.
+// change when read back declines it for every song the run carries to the
+// playlist. A playlist changed in Music since the read is read again, and the
+// change worked out from it once more.
 async function sent(
   step: Step,
   song: string,
+  context: WriteContext,
   session: Session,
   refused: string[],
+  again = false,
 ): Promise<boolean> {
   const { playlist, membership } = step;
   let answer: Answer;
@@ -461,6 +527,22 @@ async function sent(
       ),
     );
   } catch (error) {
+    if (error instanceof BridgeConflict && !again) {
+      await session.reread();
+      const next = await playlistStep(
+        playlist.id,
+        song,
+        step.wanted,
+        context,
+        session,
+        refused,
+      );
+      if (next === "took") return true;
+      return (
+        next !== undefined &&
+        (await sent(next, song, context, session, refused, true))
+      );
+    }
     membership.failed =
       error instanceof Error ? error : new Error(String(error));
     throw error;
@@ -475,6 +557,8 @@ async function sent(
     refused.push(undone.message);
     return false;
   }
+  for (const one of step.adds) membership.asked.add(one);
+  for (const one of step.placing) membership.placed.add(one);
   if (answer.notAdded.includes(song)) {
     refused.push(
       `its place in ${playlistNamed(playlist)}, which Music didn't add it to`,
@@ -739,7 +823,6 @@ async function createPlaylist(
   context: WriteContext,
   session: Session,
 ): Promise<Settled> {
-  await session.library();
   const held = await context.outbound.save(change, {
     request: createRequest(change, session),
     baseline: null,
@@ -753,6 +836,8 @@ async function carriedPlaylist(
   session: Session,
 ): Promise<Entry | undefined> {
   const { item, kind } = change;
+  // Before anything is sent, a kept write included, so the account guard holds first.
+  await session.library();
   const deleting = kind === "trashed" || kind === "purged";
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
@@ -769,7 +854,6 @@ async function carriedPlaylist(
     if (deleting) return undefined;
     return (await createPlaylist(change, context, session)).entry;
   }
-  await session.library();
   const playlist = session.playlist(link);
   if (deleting) {
     if (playlist === undefined) return undefined;
@@ -881,7 +965,6 @@ async function overtaken(
     }
   }
   if (id !== undefined) {
-    await session.library();
     const playlist = session.playlist(id);
     if (playlist !== undefined) await deletePlaylist(item, playlist, session);
   }
@@ -899,6 +982,7 @@ async function remade(
 ): Promise<boolean> {
   const { item } = change;
   if (item.type !== playlistType.id) return false;
+  await session.library();
   const held = context.outbound.get(item.id);
   if (held !== undefined) {
     if (held.acknowledged) return true;
@@ -906,7 +990,6 @@ async function remade(
   }
   const link = linkOf(item);
   if (link === undefined) return false;
-  await session.library();
   if (session.playlist(link) !== undefined) return false;
   const again = change.attempted === undefined ? [] : [change.attempted];
   const restoring = await context.outbound.save(change, {
@@ -936,6 +1019,11 @@ async function remade(
   return true;
 }
 
+interface Deleting {
+  readonly id: string;
+  readonly trashed: boolean;
+}
+
 export async function preflight(
   inventory: {
     readonly purges: readonly Change[];
@@ -944,36 +1032,54 @@ export async function preflight(
   context: PreflightContext<Settings>,
 ): Promise<void> {
   if (context.env.apple_music_read_only) return;
-  const trashes = inventory.trashes.filter(
-    ({ item }) =>
-      item.type === playlistType.id &&
-      context.outbound.get(item.id) === undefined,
-  );
-  if (trashes.length === 0) return;
+  const deletes: Deleting[] = [];
+  const lost: string[] = [];
   const session = sessionFor(context);
-  await session.library();
-  const deletes: ConfirmedDelete[] = [];
-  for (const { item } of trashes) {
+  const library = await session.library();
+  const seen = new Set<string>();
+  for (const { item, kind } of [...inventory.purges, ...inventory.trashes]) {
+    if (item.type !== playlistType.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    const trashed = kind === "trashed";
+    const held = context.outbound.get(item.id);
+    if (held !== undefined) {
+      if (!held.acknowledged && keptOf(held.request) !== undefined)
+        deletes.push({ id: item.id, trashed });
+      continue;
+    }
     const link = linkOf(item);
     const playlist = link === undefined ? undefined : session.playlist(link);
-    if (playlist === undefined || readOnlyReasonOf(playlist) !== undefined)
+    // A purge of a live playlist is declined, so it deletes nothing.
+    if (
+      playlist === undefined ||
+      !trashed ||
+      readOnlyReasonOf(playlist) !== undefined
+    )
       continue;
-    const songs = [...new Set(playlist.entries)];
-    const borrowed = songs.filter(
-      (one) => session.song(one)?.inLibrary === false,
-    ).length;
-    const lost =
-      borrowed === 0
-        ? ""
-        : ` (${String(borrowed)} ${borrowed === 1 ? "isn't" : "aren't"} in your library, so a restore can't bring ${borrowed === 1 ? "it" : "them"} back)`;
-    deletes.push({
-      item: item.id,
-      id: playlist.id,
-      takes: [],
-      type: playlistType.id,
-      what: `the playlist ${playlistNamed(playlist)}, which holds ${String(songs.length)} song${songs.length === 1 ? "" : "s"}${lost},`,
-    });
+    deletes.push({ id: playlist.id, trashed });
+    const borrowed = new Set(
+      playlist.entries.filter((one) => session.song(one)?.inLibrary === false),
+    ).size;
+    if (borrowed > 0)
+      lost.push(`${String(borrowed)} in ${playlistNamed(playlist)}`);
   }
-  if (deletes.length > 0)
-    context.confirmDeletes({ vendor: "Apple Music", deletes });
+  if (deletes.length === 0) return;
+  const shown = 10;
+  const listed = [
+    ...lost.slice(0, shown),
+    ...(lost.length > shown
+      ? [`more in ${String(lost.length - shown)} other playlists`]
+      : []),
+  ].join(", ");
+  context.holdDeletes({
+    vendor: "Apple Music",
+    things: "playlists",
+    from: [
+      {
+        where: `in your library${lost.length === 0 ? "" : ` (a restore can't bring back their songs that aren't in your library: ${listed})`}`,
+        size: library.playlists.length,
+        deletes,
+      },
+    ],
+  });
 }

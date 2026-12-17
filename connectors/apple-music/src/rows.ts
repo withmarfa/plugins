@@ -169,6 +169,7 @@ export function playlistEntry(playlist: Playlist): Entry {
       description: playlist.description === "" ? null : playlist.description,
       playlist_kind: playlist.kind,
       published: playlist.published,
+      song_count: playlist.songCount,
     },
     readOnlyReason: readOnlyReasonOf(playlist),
     connections: {

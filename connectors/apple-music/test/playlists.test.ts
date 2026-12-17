@@ -162,8 +162,8 @@ describe("a playlist made or changed in Marfa", () => {
     w.marfa.trash(songRow(w, b.id).id);
     join(d, row, 1.5);
     await ok(w);
-    // B keeps its slot; D goes between A and C, as Marfa orders them.
-    expect(w.bridge.titles(list)).toEqual(["A", "B", "D", "C"]);
+    // B keeps its slot; D goes after A, as Marfa orders them.
+    expect(w.bridge.titles(list)).toEqual(["A", "D", "B", "C"]);
     expect(writes(w, /\/change$/).some((one) => one.body["remove"])).toBe(
       false,
     );
@@ -178,11 +178,11 @@ describe("a playlist made or changed in Marfa", () => {
     w.marfa.trash(songRow(w, b.id).id);
     move(d, row, 0.5);
     await ok(w);
-    expect(w.bridge.titles(list)).toEqual(["D", "B", "A", "C"]);
+    expect(w.bridge.titles(list)).toEqual(["D", "A", "B", "C"]);
     expect(writes(w, /\/change$/)).toHaveLength(1);
   });
 
-  it("takes an agent's renumbering of the whole playlist as Marfa's order, in one change", async () => {
+  it("takes an agent's renumbering of the whole playlist as Marfa's order", async () => {
     const all = songs("A", "B", "C", "D", "E");
     const list = w.bridge.playlist("Renumbered", all);
     await ok(w);
@@ -192,13 +192,90 @@ describe("a playlist made or changed in Marfa", () => {
     for (const one of all) move(one, row, wanted.indexOf(one.title) + 1);
     await ok(w);
     expect(w.bridge.titles(list)).toEqual(wanted);
-    expect(writes(w, /\/change$/)).toHaveLength(1);
     expect(problems(w)).toEqual({});
+    const sent = writes(w).length;
     await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+  });
+
+  it("places only the songs an agent moved when it renumbers the playlist", async () => {
+    const [a, b, c, d, x] = songs("A", "B", "C", "D", "X");
+    if (!a || !b || !c || !d || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Agreed", [a, b, c, d, x]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    // A1 B2 C3 D4 X5 becomes A1 B2 X3 D4 C5: X and C moved, D kept its number.
+    move(x, row, 3);
+    move(c, row, 5);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "B", "X", "D", "C"]);
+  });
+
+  it("keeps an order changed in Music when Marfa adds a song", async () => {
+    const [a, b, c, d, x] = songs("A", "B", "C", "D", "X");
+    if (!a || !b || !c || !d || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Reordered", [a, b, c, d]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    list.entries = [d.id, a.id, b.id, c.id];
+    join(x, row, 5);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["D", "A", "B", "C", "X"]);
     expect(writes(w, /\/change$/)).toHaveLength(1);
   });
 
-  it("sends a batch of moves in one playlist as one change", async () => {
+  it("works out the change again from Music when it changed since the read", async () => {
+    const [a, b, c, d, x] = songs("A", "B", "C", "D", "X");
+    if (!a || !b || !c || !d || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Raced", [a, b, c, d]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    join(x, row, 5);
+    w.bridge.meanwhile.push({
+      target: /\/change$/,
+      then: () => {
+        list.entries = [d.id, a.id, b.id, c.id];
+      },
+    });
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["D", "A", "B", "C", "X"]);
+    expect(writes(w, /\/change$/)).toHaveLength(2);
+    expect(problems(w)).toEqual({});
+  });
+
+  it("adds every song a run adds to a playlist in one change", async () => {
+    const [first, ...added] = songs("A", "B", "C", "D", "E", "F", "G");
+    if (first === undefined) throw new Error("no songs");
+    const list = w.bridge.playlist("Grown", [first]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    added.forEach((one, at) => {
+      join(one, row, at + 2);
+    });
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "B", "C", "D", "E", "F", "G"]);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+    expect(problems(w)).toEqual({});
+    const sent = writes(w).length;
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+  });
+
+  it("makes a playlist and adds its songs in one change", async () => {
+    const all = songs("A", "B", "C", "D", "E", "F");
+    await ok(w);
+    const row = made("Fresh");
+    all.forEach((one, at) => {
+      join(one, row, at + 1);
+    });
+    await ok(w);
+    const link = String(w.marfa.byId(row.id).properties["playlist_id"]);
+    expect(w.bridge.titles(link)).toEqual(["A", "B", "C", "D", "E", "F"]);
+    expect(writes(w, /^\/v1\/music\/playlists$/)).toHaveLength(1);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
+  it("reverses a playlist whose every song Marfa moved", async () => {
     const all = songs(
       ...Array.from({ length: 12 }, (_, at) => `Song ${String(at + 1)}`),
     );
@@ -212,7 +289,9 @@ describe("a playlist made or changed in Marfa", () => {
     expect(w.bridge.titles(list)).toEqual(
       [...all].reverse().map((one) => one.title),
     );
-    expect(writes(w, /\/change$/)).toHaveLength(1);
+    const sent = writes(w).length;
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
   });
 
   it("puts Marfa's order back when Music doesn't keep it", async () => {
@@ -251,7 +330,7 @@ describe("a playlist made or changed in Marfa", () => {
     expect(problem(w, "apple-music-not-carried:")).toContain('"An album"');
   });
 
-  it("refuses to reorder a playlist that holds a song twice, but adds to it", async () => {
+  it("refuses to reorder a playlist that holds a song twice, and adds to its end", async () => {
     const [a, b, c, x] = songs("A", "B", "C", "X");
     if (!a || !b || !c || !x) throw new Error("no songs");
     const list = w.bridge.playlist("Twice", [a, b, a, c]);
@@ -265,6 +344,37 @@ describe("a playlist made or changed in Marfa", () => {
     join(x, row, 1.5);
     await ok(w);
     expect(w.bridge.titles(list)).toEqual(["A", "B", "A", "C", "X"]);
+    expect(problem(w, "apple-music-declined:")).toContain(
+      "holds a song more than once, so Music put it at the end",
+    );
+  });
+
+  it("adds back no song Music took out as Marfa adds another", async () => {
+    const [a, y, x] = songs("A", "Y", "X");
+    if (!a || !y || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Both sides", [a, y]);
+    await ok(w);
+    list.entries = [a.id];
+    join(x, playlistRow(w, list.id), 3);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "X"]);
+  });
+
+  it("adds back no song Music took out when a change in Marfa starts the run", async () => {
+    const [a, y, x] = songs("A", "Y", "X");
+    if (!a || !y || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Looked at", [a, y]);
+    const exit = w.running();
+    await w.harness.clock.sleeping(10_000);
+    const row = playlistRow(w, list.id);
+    list.entries = [a.id];
+    join(x, row, 3);
+    await w.harness.clock.wake(10_000);
+    await w.harness.clock.sleeping(10_000);
+    w.harness.stop();
+    expect(await exit).toBe(0);
+    expect(w.marfa.runs).toHaveLength(2);
+    expect(w.bridge.titles(list)).toEqual(["A", "X"]);
   });
 
   it("removes a song, and says what Music wouldn't add", async () => {
@@ -313,6 +423,22 @@ describe("a write whose answer is lost", () => {
     expect(
       w.marfa.rows.filter((one) => one.type === playlistType),
     ).toHaveLength(1);
+  });
+});
+
+describe("a write kept for an answer that was lost", () => {
+  it("sends nothing once Music answers for another Apple Account", async () => {
+    await ok(w);
+    made("Kept");
+    w.bridge.lostAnswers.push(/^\/v1\/music\/playlists$/);
+    await ok(w);
+    expect(writes(w)).toHaveLength(1);
+    w.bridge.account = "account-hash-2";
+    expect(await w.once()).not.toBe(0);
+    expect(writes(w)).toHaveLength(1);
+    expect(w.marfa.runs.at(-1)?.error).toContain(
+      "apple_music_confirm_accounts",
+    );
   });
 });
 
@@ -385,7 +511,7 @@ describe("read-only playlists", () => {
 });
 
 describe("deleting and restoring a playlist", () => {
-  it("waits for the owner to confirm, then deletes it, and a restore brings it back", async () => {
+  it("deletes it at the next run, and a restore brings it back", async () => {
     const [a, b] = songs("A", "B");
     if (!a || !b) throw new Error("no songs");
     const borrowed = w.bridge.song("Borrowed", null, { inLibrary: false });
@@ -395,16 +521,6 @@ describe("deleting and restoring a playlist", () => {
     const row = playlistRow(w, list.id);
     w.marfa.trash(row.id);
     await ok(w);
-    expect(writes(w)).toEqual([]);
-    const waiting = problems(w)["deletes-waiting"] ?? "";
-    expect(waiting).toContain(
-      "\"Going\", which holds 3 songs (1 isn't in your library, so a restore can't bring it back), from",
-    );
-    const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(
-      waiting,
-    )?.[1];
-    if (value === undefined) throw new Error(`no value: ${waiting}`);
-    await ok(w, { apple_music_confirm_deletes: value });
     expect(w.bridge.playlists.has(list.id)).toBe(false);
     expect(writes(w, /\/delete$/)).toHaveLength(1);
 
@@ -435,10 +551,6 @@ describe("deleting and restoring a playlist", () => {
     const row = playlistRow(w, list.id);
     w.marfa.trash(row.id);
     await ok(w);
-    const value = /apple_music_confirm_deletes=(\S+?)\.?(\s|$)/.exec(
-      problems(w)["deletes-waiting"] ?? "",
-    )?.[1];
-    await ok(w, { apple_music_confirm_deletes: value });
     w.bridge.deleted.clear();
     w.marfa.restore(row.id);
     await ok(w);
@@ -467,6 +579,32 @@ describe("deleting and restoring a playlist", () => {
     expect(writes(w)).toEqual([]);
     expect(w.bridge.playlists.has(smart.id)).toBe(true);
     expect(problem(w, "declined:")).toContain("Smart Playlist");
+  });
+});
+
+describe("deleting many playlists", () => {
+  it("holds deleting most of the library's playlists until the owner confirms it, naming the songs a restore can't bring back", async () => {
+    const [a] = songs("A");
+    if (!a) throw new Error("no songs");
+    const borrowed = w.bridge.song("Borrowed", null, { inLibrary: false });
+    const lists = Array.from({ length: 25 }, (_, at) =>
+      w.bridge.playlist(`List ${String(at)}`, at === 0 ? [a, borrowed] : [a]),
+    );
+    await ok(w);
+    for (const one of lists.slice(0, 22))
+      w.marfa.trash(playlistRow(w, one.id).id);
+    expect(await w.once()).not.toBe(0);
+    expect(writes(w)).toEqual([]);
+    const held = problems(w)["deletes-held"] ?? "";
+    expect(held).toContain("22 of the 25 playlists");
+    expect(held).toContain('1 in "List 0"');
+    const value = /apple_music_confirm_deletes=(\S+) for one run/.exec(
+      held,
+    )?.[1];
+    if (value === undefined) throw new Error(`no value: ${held}`);
+    await ok(w, { apple_music_confirm_deletes: value });
+    expect(writes(w, /\/delete$/)).toHaveLength(22);
+    expect(w.bridge.playlists.size).toBe(3);
   });
 });
 

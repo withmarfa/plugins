@@ -16,6 +16,10 @@
     "published": {
       "type": "boolean",
       "description": "Whether the playlist is published to Apple Music: shared by link, on your profile or collaborative. Left out when the bridge can't tell."
+    },
+    "song_count": {
+      "type": "integer",
+      "description": "How many songs Music holds in the playlist, a song held twice counted twice. It counts the songs that aren't in your library and aren't in a playlist you made, which Marfa doesn't hold, so it can be more than the songs the playlist links to."
     }
   },
   "display_hints": { "title_field": "title" }

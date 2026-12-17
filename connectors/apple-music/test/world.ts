@@ -57,6 +57,8 @@ export interface World {
   readonly bridge: MusicStub;
   readonly memory: Memory;
   once(settings?: Record<string, unknown>): Promise<number>;
+  /** Runs every 15 minutes, looking between runs for changes in Marfa, until `harness.stop()`. */
+  running(): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -90,6 +92,15 @@ export async function world(): Promise<World> {
           apple_bridge_key: stubKey,
           apple_bridge_port: bridge.port,
           ...settings,
+        }),
+      );
+    },
+    running() {
+      return start(
+        built,
+        harness.runtime(["--every", "15m"], {
+          apple_bridge_key: stubKey,
+          apple_bridge_port: bridge.port,
         }),
       );
     },

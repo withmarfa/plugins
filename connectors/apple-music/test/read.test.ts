@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { png, scene } from "../../../kit/test/picture-fixtures.js";
 import {
   albumRow,
+  albumType,
   folderRow,
   members,
   ok,
@@ -83,6 +84,7 @@ describe("reading the library", () => {
       description: "For the drive",
       playlist_kind: "playlist",
       published: false,
+      song_count: 5,
     });
     // A song Music holds twice is in Marfa once, at its first place.
     expect(members(w, mixItem)).toEqual([
@@ -111,6 +113,39 @@ describe("reading the library", () => {
     expect(w.marfa.rows.every((one) => one.tier === "feed")).toBe(true);
     expect(writes(w)).toEqual([]);
     expect(problems(w)).toEqual({});
+  });
+
+  it("counts every song Music holds in a playlist, those the library doesn't serve included", async () => {
+    const [a, b] = [w.bridge.song("A", null), w.bridge.song("B", null)];
+    const list = w.bridge.playlist("Shared with me", [a, b]);
+    list.entries.push("00000000000000AB");
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    expect(row.properties["song_count"]).toBe(3);
+    expect(members(w, row)).toHaveLength(2);
+  });
+
+  it("sends no album again after a run a change in Marfa started", async () => {
+    const album = w.bridge.album("Kept", { artwork: png(scene(16, 16)) });
+    const song = w.bridge.song("Rated", album);
+    const albumEntries = (): number =>
+      w.marfa
+        .requestsTo("POST", "/items/bulk")
+        .flatMap((one) => (one.body as { items: { type: string }[] }).items)
+        .filter((one) => one.type === albumType).length;
+    const exit = w.running();
+    await w.harness.clock.sleeping(10_000);
+    const sent = albumEntries();
+    expect(sent).toBe(1);
+    w.marfa.edit(songRow(w, song.id).id, { rating: 2 });
+    await w.harness.clock.wake(10_000);
+    await w.harness.clock.sleeping(10_000);
+    w.harness.stop();
+    expect(await exit).toBe(0);
+    expect(w.marfa.runs).toHaveLength(2);
+    await ok(w);
+    expect(albumEntries()).toBe(sent);
+    expect(w.bridge.artworkReads).toBe(1);
   });
 
   it("reads a library over many pages, with a kind running across pages", async () => {

@@ -21,6 +21,10 @@ import { name, type Settings } from "./settings.js";
 export interface Membership {
   // Each song Marfa holds in the playlist, by its link, at its position.
   readonly places: ReadonlyMap<string, number | null>;
+  // The songs this run put at their place in Marfa's order: each Marfa added at a position or moved.
+  readonly placed: Set<string>;
+  // The songs this run asked Music to add.
+  readonly asked: Set<string>;
   // What this run's change to the playlist met, which every later change to it meets too.
   failed?: Error;
 }
@@ -72,6 +76,9 @@ export class Session {
   readonly removals = new Map<string, Unreachable | null>();
   // Each playlist's songs in Marfa, read once a run, with its change's failure.
   readonly memberships = new Map<string, Promise<Membership>>();
+  // The songs with a change waiting in Marfa, on a run such a change started;
+  // `undefined` on a whole run, whose read put every other song's playlists in step.
+  waiting: ReadonlySet<string> | undefined;
 
   constructor(private readonly context: SessionContext) {
     this.bridge = connectBridge({

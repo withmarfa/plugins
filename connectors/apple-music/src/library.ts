@@ -19,6 +19,8 @@ export interface Playlist {
   readonly folder: string | null;
   // Song ids in Music's order; a song held twice is listed twice.
   readonly entries: readonly string[];
+  // Every entry Music holds, those the library doesn't serve included.
+  readonly songCount: number;
   readonly readOnly: string | null;
   readonly etag: string;
 }
@@ -141,6 +143,12 @@ function maybeNumber(value: unknown, what: string): number | null {
   return value;
 }
 
+function count(value: unknown, what: string): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw new Malformed(what);
+  return value;
+}
+
 export function folderOf(value: unknown): Folder {
   const what = "a folder";
   const one = object(value, what);
@@ -162,6 +170,7 @@ export function playlistOf(value: unknown): Playlist {
     published: maybeFlag(one["published"], what),
     folder: maybeText(one["folder"], what),
     entries: array(one["entries"], what).map((entry) => text(entry, what)),
+    songCount: count(one["songCount"], what),
     readOnly: maybeText(one["readOnly"], what),
     etag: text(one["etag"], what),
   };
@@ -171,10 +180,8 @@ function artworkOf(value: unknown): BridgeFile | null {
   if (value === null || value === undefined) return null;
   const what = "an album's artwork";
   const one = object(value, what);
-  const size = maybeNumber(one["size"], what);
+  const size = count(one["size"], what);
   const sha256 = text(one["sha256"], what);
-  if (size === null || !Number.isSafeInteger(size) || size < 0)
-    throw new Malformed(what);
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Malformed(what);
   return { size, sha256 };
 }

@@ -127,8 +127,9 @@ export function connectorWith(memory: Memory) {
             "description",
             "playlist_kind",
             "published",
+            "song_count",
           ],
-          readOnly: ["playlist_kind", "published"],
+          readOnly: ["playlist_kind", "published", "song_count"],
           holdArchives: true,
         },
         {
@@ -168,6 +169,10 @@ export function connectorWith(memory: Memory) {
         // is in the library the archives are worked out from.
         const library = await session.reread();
         const { hints } = context;
+        session.waiting =
+          hints === undefined
+            ? undefined
+            : (hints.get(songType.id) ?? new Set());
         const left = await unclaimed(context, library);
         const playlists = library.playlists.filter(
           (one) => !left.playlists.has(one.id) && !left.made.has(one.id),
@@ -192,6 +197,7 @@ export function connectorWith(memory: Memory) {
           context,
           memory,
           library.albums.filter((one) => wanted(albumType.id, one.id)),
+          hints === undefined,
         );
         await context.upsert(
           songType.id,
@@ -220,8 +226,8 @@ export function connectorWith(memory: Memory) {
             new Set(library.songs.map((one) => one.id)),
           );
           memory.revision = library.revision;
+          await makeThumbnails(context, memory, session.bridge, library.albums);
         }
-        await makeThumbnails(context, memory, session.bridge, library.albums);
       },
       async changed({ env, signal }) {
         const bridge = connectBridge({

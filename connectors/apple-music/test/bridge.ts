@@ -127,6 +127,8 @@ export class MusicStub {
   readonly lostAnswers: RegExp[] = [];
   // The next playlist change to a matching target, which Music undoes before the read-back.
   readonly undone: RegExp[] = [];
+  // Run just before the next write to a matching target, as a change made in Music since the read.
+  readonly meanwhile: { target: RegExp; then: () => void }[] = [];
   artworkReads = 0;
   artworkMisses = 0;
   // Albums whose artwork iTunesLibrary doesn't load at the moment.
@@ -294,6 +296,7 @@ export class MusicStub {
     const served = {
       ...one,
       entries: one.entries.filter((song) => this.songs.has(song)),
+      songCount: one.entries.length,
     };
     return { ...served, etag: hash(served) };
   }
@@ -404,6 +407,10 @@ export class MusicStub {
       if (method === "POST") {
         const sent = JSON.parse(body.toString("utf8")) as Json;
         this.writes.push({ target, body: sent });
+        const changed = this.meanwhile.findIndex((one) =>
+          one.target.test(target),
+        );
+        if (changed >= 0) this.meanwhile.splice(changed, 1)[0]?.then();
         const refusal = this.refusals.findIndex((one) =>
           one.target.test(target),
         );

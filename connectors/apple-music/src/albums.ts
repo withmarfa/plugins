@@ -68,10 +68,12 @@ async function rowsOf(
 
 // Writes only the albums whose entry differs from the one this process last
 // wrote, since each carries its thumbnail, which Marfa is asked for first.
+// `whole` says `albums` is every album, so the memory keeps no other.
 export async function upsertAlbums(
   context: Context,
   memory: Memory,
   albums: readonly Album[],
+  whole: boolean,
 ): Promise<void> {
   const trusted =
     memory.albums !== undefined &&
@@ -116,8 +118,10 @@ export async function upsertAlbums(
           ? null
           : (album.artwork?.sha256 ?? null),
     });
-  const present = new Set(albums.map((one) => one.id));
-  for (const id of memo.keys()) if (!present.has(id)) memo.delete(id);
+  if (whole) {
+    const present = new Set(albums.map((one) => one.id));
+    for (const id of memo.keys()) if (!present.has(id)) memo.delete(id);
+  }
   memory.albums = memo;
   memory.albumsToken = randomUUID();
   context.state.set(tokenKey, memory.albumsToken);
