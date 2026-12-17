@@ -3431,7 +3431,6 @@ export async function runOnce<E extends SettingsDeclaration>(
     change.kind === "purged"
       ? lane(change.item.type).rows.linkOf(change.item.properties)
       : agreement?.link;
-  // The purge of a journaled row, as the journal holds the row.
   const purgeOn = (record: OutboundRecord): Purge => {
     const { change, purged: { link, refused } = {} } = record;
     const item: Item = { ...change.item, state: "trashed" };
