@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import {
+  Declined,
   Refused,
   Unreachable,
   type Change,
   type Entry,
   type Item,
+  type JsonValue,
 } from "@withmarfa/connector";
 import { readwisePassageLimit } from "./display.js";
 import type { HighlightDetail } from "./highlights-client.js";
@@ -13,6 +16,7 @@ import {
   readwiseId,
   refuseLongTags,
   text,
+  type OutboundContext,
   type Vendor,
 } from "./outbound-vendor.js";
 import {
@@ -21,7 +25,7 @@ import {
   type ReaderDocument,
 } from "./reader.js";
 import type { ReaderBody } from "./reader/reader-write-client.js";
-import { replacedWith, written, type Written } from "./replaced.js";
+import { digestOf, replacedWith, written, type Written } from "./replaced.js";
 
 const excerptOf = "excerpt-of";
 
@@ -115,38 +119,86 @@ export function readwiseAnswer(
   };
 }
 
+interface Update {
+  op: "update";
+  before: Partial<Record<Written, string>>;
+  replaced: string[];
+}
+
+function updateOf(request: JsonValue | undefined): Update | undefined {
+  const saved = request as { op?: unknown } | null | undefined;
+  return saved?.op === "update" ? (saved as Update) : undefined;
+}
+
+/** Journals what the edit replaces before it is sent, since once it lands Readwise no longer says. */
 async function updateInReadwise(
   change: Change,
   id: number,
+  { outbound }: OutboundContext,
   { highlights }: Vendor,
 ): Promise<Entry> {
+  const { item } = change;
   const wanted = wantedOf(change);
+  let intent = outbound.get(item.id);
+  const saved = updateOf(intent?.request);
   const before = await highlights.highlight(id);
+  const changes = Object.fromEntries(
+    Object.entries(wanted).filter(
+      ([field, value]) => before?.[field as Written].trim() !== value,
+    ),
+  ) as Partial<Record<Written, string>>;
+  const differing = Object.keys(changes) as Written[];
+  if (
+    saved !== undefined &&
+    (before === undefined ||
+      differing.some(
+        (field) => digestOf(before[field]) !== saved.before[field],
+      ))
+  )
+    throw new Declined(
+      "Readwise changed this highlight since an edit to it was sent, so the next read settles the two",
+      { leave: true },
+    );
   if (before === undefined) throw gone("Readwise");
-  const changes: Partial<Record<Written, string>> = {};
-  const replaced: Partial<Record<Written, string>> = {};
-  for (const [name, value] of Object.entries(wanted)) {
-    const field = name as Written;
-    const differs = before[field].trim() !== value;
-    if (differs) changes[field] = value;
-    // Where Readwise already holds the edit, an earlier send lost its answer and replaced what was agreed.
-    const agreed = change.agreed?.[field];
-    const old = differs ? before[field] : agreed;
-    if (typeof old === "string" && old.trim() !== "" && old.trim() !== value)
-      replaced[field] = old;
+  const replaced =
+    saved?.replaced ??
+    replacedWith(
+      item,
+      Object.fromEntries(
+        differing
+          .filter((field) => before[field].trim() !== "")
+          .map((field) => [field, before[field]]),
+      ),
+    );
+  if (
+    intent === undefined &&
+    replaced !== undefined &&
+    !isDeepStrictEqual(replaced, item.properties["readwise_replaced"])
+  ) {
+    const request = {
+      op: "update",
+      before: Object.fromEntries(
+        differing.map((field) => [field, digestOf(before[field])]),
+      ),
+      replaced,
+    };
+    intent = await outbound.save(change, { request, baseline: null });
   }
+  if (intent?.requestNotApplied === true)
+    await outbound.prepareRetry(item.id, intent.token);
   const after =
-    Object.keys(changes).length > 0
-      ? await highlights.update(id, changes)
-      : before;
+    differing.length > 0 ? await highlights.update(id, changes) : before;
   const tags =
     change.tags && (await highlights.retag("highlights", id, change.tags));
-  return readwiseAnswer(
+  const answer = readwiseAnswer(
     change,
     after,
-    { readwise_replaced: replacedWith(change.item, replaced) },
+    { readwise_replaced: replaced },
     tags,
   );
+  if (intent !== undefined)
+    await outbound.acknowledge(item.id, intent.token, answer);
+  return answer;
 }
 
 export async function readerHighlight(
@@ -249,6 +301,7 @@ export function readerAnswer(
 
 export async function updateHighlight(
   change: Change,
+  context: OutboundContext,
   vendor: Vendor,
 ): Promise<Entry | undefined> {
   if (
@@ -262,5 +315,5 @@ export async function updateHighlight(
   if (reader !== undefined) return updateInReader(change, reader, vendor);
   if (highlights === undefined)
     throw new Refused("This highlight names nothing at Readwise to change");
-  return updateInReadwise(change, highlights, vendor);
+  return updateInReadwise(change, highlights, context, vendor);
 }

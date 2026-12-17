@@ -82,7 +82,6 @@ export function connector() {
         retired: retiredHighlightFields,
         tags: true,
         favorite: true,
-        agreedBase: true,
         holdArchives: true,
         carriesFrom,
         readOnly: [

@@ -146,7 +146,6 @@ function edit(
 ): Change {
   return changeOf("updated", row(of, fields), {
     changed: new Set(Object.keys(fields)),
-    agreed: { text: String(row(of).properties["text"]), note: "Note" },
     ...more,
   });
 }
@@ -239,27 +238,25 @@ describe("an edit in Marfa", () => {
 
   it("records the first value it replaced and the last two, lost answers and repeats included", async () => {
     let replaced: string[] | undefined;
-    const set = async (value: string, agreed: string) => {
+    const set = async (value: string) => {
       const answer = await run.change(
         edit(
           "kindle",
           { text: value, readwise_replaced: replaced },
-          { changed: new Set(["text"]), agreed: { text: agreed } },
+          { changed: new Set(["text"]) },
         ),
       );
       replaced = answer?.properties["readwise_replaced"] as string[];
     };
     run.vendor.uncertain();
-    await expect(set("One", "Kindle passage")).rejects.toBeInstanceOf(
-      Unreachable,
-    );
-    await set("One", "Kindle passage");
+    await expect(set("One")).rejects.toBeInstanceOf(Unreachable);
+    await set("One");
     expect(replaced).toEqual([expect.stringMatching(/^text:[0-9a-f]{12}$/)]);
     const [first] = replaced ?? [];
-    await set("Two", "One");
-    await set("Three", "Two");
+    await set("Two");
+    await set("Three");
     const [, second, third] = replaced ?? [];
-    await set("Four", "Three");
+    await set("Four");
     expect(replaced).toHaveLength(3);
     expect(replaced?.slice(0, 2)).toEqual([first, third]);
     expect(replaced).not.toContain(second);

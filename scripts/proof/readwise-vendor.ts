@@ -89,6 +89,7 @@ export async function readwiseVendor({
   const faults: { how: Fault; on: RegExp; after: number }[] = [];
   let denied: RegExp | undefined;
   let readerReaches = true;
+  const hooks: { landed?: (line: string) => Promise<void> } = {};
   let nextId = 9_000;
   // What Reader first gave Highlights for one of its passages, which any later change in Reader puts back.
   const passages = new Map<string, string>();
@@ -567,6 +568,7 @@ export async function readwiseVendor({
         highlightsApi(request.method ?? "", url.pathname, body) ??
         readerApi(request.method ?? "", url.pathname, body);
       if (answer !== undefined) {
+        await hooks.landed?.(line);
         if (fault === "lost") {
           request.socket.destroy();
           return;
@@ -592,6 +594,8 @@ export async function readwiseVendor({
     sources,
     writes,
     requests,
+    /** `landed` runs once a write has landed, before its answer is sent. */
+    hooks,
     base,
     /** The next write lands and its answer is lost. */
     uncertain: () => {

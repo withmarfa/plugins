@@ -69,7 +69,7 @@ export function onChange(
       );
     if (isHighlight(change)) {
       if (kind === "created") return createHighlight(change, context, vendor);
-      if (!gone) return updateHighlight(change, vendor);
+      if (!gone) return updateHighlight(change, context, vendor);
       await deleteHighlight(change, context, vendor);
       return undefined;
     }
