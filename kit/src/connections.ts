@@ -544,7 +544,8 @@ export class Connections {
         continue;
       }
       const now = positionOn(edge);
-      if (now === position && carried.has(carriedKey(type, target))) continue;
+      const waits = carried.has(carriedKey(type, target));
+      if (now === position && waits) continue;
       const was = agreedPosition(agreement, type, target);
       const changed = was?.vendor !== position;
       if (now !== position) {
@@ -552,7 +553,7 @@ export class Connections {
         // both sides since they agreed, Marfa's stands and is carried.
         if (!mirror && (!changed || (was !== undefined && now !== was.marfa)))
           continue;
-        if (carried.has(carriedKey(type, target))) {
+        if (waits) {
           pendingAt[key] = position;
           const owedBefore =
             waitedAt[key] !== undefined &&
@@ -669,6 +670,7 @@ export class Connections {
   // The targets that a connection carried from Marfa in this run reaches,
   // leaves or moves within. The vendor's positions into them wait until it is
   // carried, so a connector places Marfa's moves against Marfa's order alone.
+  // A row in the bin carries none until its restore.
   private async carriedInto(ids: readonly string[]): Promise<Set<string>> {
     const held = new Set<string>();
     const waiting = ids.filter(
@@ -679,7 +681,12 @@ export class Connections {
     for (const [id, { item, edges }] of await this.edgesOf(waiting)) {
       const agreement = this.store.get(id);
       const spec = this.lanes.get(item.type)?.spec;
-      if (agreement === undefined || spec === undefined) continue;
+      if (
+        agreement === undefined ||
+        spec === undefined ||
+        item.state === "trashed"
+      )
+        continue;
       const row = forRow(spec, item);
       for (const type of this.typesFrom(item.type)) {
         const kind = this.kinds.get(type);

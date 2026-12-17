@@ -629,6 +629,19 @@ describe("the position of a connection", () => {
       expect(positions("t1", "t2")).toEqual([9, 7]);
     });
 
+    it("holds back nothing for a move on a row in the bin, which waits for its restore", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await harness.twoWay(held);
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      harness.server.trash(harness.server.row("t2").id);
+      expect(await harness.twoWay(held)).toBe(0);
+      place(held, "t1", 9);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([9, 7]);
+    });
+
     it("holds back nothing for a move the vendor refused, which is not sent again", async () => {
       const held = album({ t1: 1, t2: 2 });
       await harness.twoWay(held);

@@ -4909,7 +4909,10 @@ export async function runOnce<E extends SettingsDeclaration>(
             ),
           ).changed;
     const moved =
-      changeKind !== "trashed" && kind.connections.size > 0
+      current.state !== "trashed" &&
+      kind.connections.size > 0 &&
+      (changeKind === "created" ||
+        agreement.waiting?.[connectionsKey] !== undefined)
         ? await connections.changes(
             current,
             kind,
