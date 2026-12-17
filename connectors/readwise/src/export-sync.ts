@@ -33,6 +33,7 @@ import {
 import { ProgressNotSaved, type Held } from "./held.js";
 import { ownSourceType } from "./own-source.js";
 import { Returns, type ReturnedState } from "./returned.js";
+import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
 import { highlightType, sourceType } from "./readwise.js";
 
@@ -95,10 +96,7 @@ function progress(
   if (typeof value !== "object" || value === null)
     throw new Error("Readwise saved progress is invalid");
   const saved = value as Partial<Progress>;
-  if (saved.account !== account || saved.endpoint !== base)
-    throw new Error(
-      "Readwise account or endpoint changed against saved progress; restore the original configuration",
-    );
+  refuseMoved("export", saved, account, base);
   if (
     typeof saved.shape !== "string" ||
     [saved.completed, saved.finished, saved.fullAt, saved.retryUntil].some(

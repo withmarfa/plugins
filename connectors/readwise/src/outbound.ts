@@ -14,10 +14,12 @@ import { RateLimited, ReadFailed, ReadwiseAuthorizationError } from "./http.js";
 import { text, vendorOf, type OutboundContext } from "./outbound-vendor.js";
 import { ofAnotherAccount } from "./mapping.js";
 import { isReaderManaged } from "./reader.js";
+import { parseConfig } from "./reader/config.js";
 import {
   documentDeletes,
   onChange as documentChange,
 } from "./reader/outbound.js";
+import { refuseMoved } from "./saved-account.js";
 import type { settings } from "./settings.js";
 import { createSource, updateSource } from "./source-outbound.js";
 import { highlightType } from "./types.js";
@@ -100,6 +102,23 @@ export function remake(
   );
 }
 
+// A create goes out before the first read, which would refuse. A highlight from Reader goes there with Reader off too.
+function refuseMovedAccount({
+  env,
+  state,
+}: PreflightContext<typeof settings>): void {
+  const { account, exportBase, readerBase, inboundOnly } = parseConfig(env);
+  if (inboundOnly) return;
+  for (const [progress, endpoint] of [
+    ["export", exportBase],
+    ["listing", readerBase],
+  ] as const) {
+    const saved = state.get(progress);
+    if (saved !== undefined)
+      refuseMoved(progress, saved as object, account, endpoint);
+  }
+}
+
 export function preflight(
   {
     purges,
@@ -111,6 +130,7 @@ export function preflight(
   context: PreflightContext<typeof settings>,
 ): Promise<void> {
   return mapped(async () => {
+    refuseMovedAccount(context);
     const from: DeletingFrom[] = [];
     const deletes = highlightDeletes(
       [...purges, ...trashes].filter(isHighlight),

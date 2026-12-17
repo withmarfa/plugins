@@ -41,6 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
+import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
 ): boolean => properties["reader_location"] === "archive";
@@ -138,10 +139,7 @@ function progress(
     saved.reconcile.remaining = restore(saved.reconcile.remaining);
     saved.reconcile.confirmed = restore(saved.reconcile.confirmed);
   }
-  if (saved.account !== account || saved.endpoint !== endpoint)
-    throw new Error(
-      "Reader account or endpoint changed against saved progress",
-    );
+  refuseMoved("listing", saved, account, endpoint);
   if (
     typeof saved.fingerprint !== "string" ||
     !strings(saved.pending) ||
