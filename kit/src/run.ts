@@ -54,6 +54,7 @@ import {
   conflictedCopyTag,
   type Cause,
   type Edge,
+  lookupCap,
   type Marfa,
   type TaggedRow,
   type Version,
@@ -3443,11 +3444,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     roomForPurges = purgeRoom(stateBytes(rest));
     const { purges, loggedPurges = [] } = keptPurges(purged, {
       free: roomForPurges,
-      journaled: (id) => {
-        const record = outbound.get(id);
-        if (record === undefined) return undefined;
-        return record.change.kind === "purged" ? "purge" : "write";
-      },
+      journaled: (id) => outbound.get(id)?.change.kind === "purged",
       linkField: (type) => specs.get(type)?.link,
     });
     return {
@@ -3880,6 +3877,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const keepsProperties = (kind: Spec): boolean =>
     kind.policy !== undefined || connector.preflight !== undefined;
+  // The purges an earlier run read.
+  const waited = new Set<string>();
   const readLoggedPurges = async (): Promise<void> => {
     const left: LoggedPurges[] = [];
     let lost = 0;
@@ -3922,6 +3921,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     unreadPurges = left;
+    for (const id of purged.keys()) waited.add(id);
     if (lost > 0)
       raised.set(
         "purges-unread",
@@ -4727,9 +4727,16 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${String(givenUp.length)} purges were each refused ${String(purgeRefusalLimit)} times, so they are given up and the vendor may still hold those rows: ${named.join(", ")} and ${String(givenUp.length - givenUpNamed)} more`,
     );
   };
-  // A refusal answers a journaled purge, so its intent goes and its room is
-  // free: asked again, it is journaled again. A create or remake the purge
-  // overtook is still unanswered, and waits with it until it is given up.
+  const sentEarlier = new Set(
+    (stored.outbound ?? [])
+      .filter(({ change }) => change.kind === "purged")
+      .map(({ change }) => change.item.id),
+  );
+  // A refusal answers a purge this run first journaled, so its intent goes and
+  // its room is free: asked again, it is journaled again. It does not say that
+  // an earlier try never landed, so an intent an earlier run sent waits with
+  // the purge until it is given up, and so does a create or remake the purge
+  // overtook.
   const refusedPurge = async (item: Item, error: Refused): Promise<void> => {
     const { id } = item;
     const held = purged.get(id);
@@ -4752,19 +4759,77 @@ export async function runOnce<E extends SettingsDeclaration>(
         },
       });
     }
-    if (over || !making(outbound.get(id))) await finishOutbound(id);
+    if (over || !(making(outbound.get(id)) || sentEarlier.has(id)))
+      await finishOutbound(id);
   };
-  // Whether the journaled purges the vendor has not answered leave no room for
-  // one more.
-  const unansweredFill = (): boolean => {
-    const unanswered = [...outbound.values()].filter(
+  // Whether the journaled purges leave no room for one more. Those refused
+  // since they were sent count only once the whole state is short of room.
+  const journaledFill = (): boolean => {
+    const open = [...outbound.values()].filter(
       ({ change, acknowledged: done }) => change.kind === "purged" && !done,
     );
-    return (
-      unanswered.length > 0 &&
-      (roomForPurges <= 0 ||
-        Buffer.byteLength(JSON.stringify(unanswered)) > unansweredBytes)
+    const unanswered = open.filter(
+      ({ change }) => purged.get(change.item.id)?.refused === undefined,
     );
+    return (
+      (open.length > 0 && roomForPurges <= 0) ||
+      Buffer.byteLength(JSON.stringify(unanswered)) > unansweredBytes
+    );
+  };
+  // Purges from before this run whose link another row has held since, each
+  // with that row: the vendor's item is that row's now.
+  const purgesReplaced = async (
+    purges: readonly Purge[],
+  ): Promise<Map<string, string>> => {
+    const links = new Map<string, Map<string, string>>();
+    for (const purge of purges) {
+      const { id, type } = purge;
+      const record = outbound.get(id);
+      if (
+        !waited.has(id) ||
+        record?.acknowledged === true ||
+        specs.get(type)?.twoWay !== true
+      )
+        continue;
+      const { properties } =
+        record?.change.kind === "purged" ? record.change.item : purge;
+      const link = lane(type).rows.linkOf(properties);
+      if (link === undefined) continue;
+      const of = links.get(type) ?? new Map<string, string>();
+      links.set(type, of.set(id, link));
+    }
+    const replaced = new Map<string, string>();
+    for (const [type, of] of links) {
+      const holder = await lane(type).rows.holders([...new Set(of.values())]);
+      for (const [id, link] of of) {
+        const row = holder(link);
+        if (row !== undefined && row !== id) replaced.set(id, row);
+      }
+    }
+    return replaced;
+  };
+  const replacing: string[] = [];
+  const letGoReplaced = async (
+    replaced: ReadonlyMap<string, string>,
+  ): Promise<void> => {
+    if (replaced.size === 0) return;
+    for (const [id, row] of replaced) {
+      purged.delete(id);
+      outbound.delete(id);
+      refusedOutbound.delete(id);
+      replacing.push(row);
+    }
+    const count = replacing.length;
+    const more = count - givenUpNamed;
+    raised.set(
+      "purges-let-go:live",
+      `${
+        count === 1
+          ? "1 purge is let go, since another row now holds its link, and the vendor's item goes with that row"
+          : `${String(count)} purges are let go, since other rows now hold their links, and the vendor's items go with those rows`
+      }: ${replacing.slice(0, givenUpNamed).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}`,
+    );
+    await saveOutbound();
   };
   // A person's trash as `onChange` sees it, with when the unanswered create or
   // remake was first sent.
@@ -5904,7 +5969,12 @@ export async function runOnce<E extends SettingsDeclaration>(
           return {
             ...purge,
             ...(at !== undefined && {
-              logged: { ...at, ...(link !== own && { link: link ?? null }) },
+              logged: {
+                ...at,
+                ...((link === undefined || link !== own) && {
+                  link: link ?? null,
+                }),
+              },
             }),
           };
         };
@@ -6078,6 +6148,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       await passLog(read.cursor);
       await saveOutbound();
     }
+    const replaced = await purgesReplaced([...purged.values()]);
+    if (replaced.size > 0) {
+      // Else the next run could read one let go from the log as a new purge.
+      await passLog(read.cursor);
+      await letGoReplaced(replaced);
+    }
     // Everything the log named is noted; the cursor passes it once the final
     // flush keeps that on the instance.
     if (connector.preflight !== undefined) {
@@ -6090,6 +6166,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           seen.purged &&
           item !== undefined &&
           !purged.has(id) &&
+          !replaced.has(id) &&
           !ownPurges.has(id) &&
           !purgedBefore.has(id)
         )
@@ -6733,8 +6810,14 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await answeredBack();
       let unsent = 0;
-      for (const purge of [...purged.values()]) {
-        if (recovered.has(purge.id)) continue;
+      const left = [...purged.values()].filter(({ id }) => !recovered.has(id));
+      for (const [at, purge] of left.entries()) {
+        // Asked again, since this run may have made the row.
+        if (at % lookupCap === 0)
+          await letGoReplaced(
+            await purgesReplaced(left.slice(at, at + lookupCap)),
+          );
+        if (!purged.has(purge.id)) continue;
         const change = purgeChange(purge);
         const { item } = change;
         const { refused } = purge;
@@ -6767,7 +6850,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           continue;
         }
-        if (unsent > 0 || unansweredFill()) {
+        if (unsent > 0 || journaledFill()) {
           unsent += 1;
           continue;
         }
@@ -6796,7 +6879,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (unsent > 0)
         raised.set(
           "purges-unsent",
-          `${String(unsent)} ${unsent === 1 ? "purge waits" : "purges wait"} for a later run, since the vendor has not answered earlier ones and the state has no room to keep more until it does`,
+          `${String(unsent)} ${unsent === 1 ? "purge waits" : "purges wait"} for a later run, since earlier ones are not settled with the vendor and the state has no room to keep more until they are`,
         );
       pendingUnread();
     }

@@ -118,13 +118,13 @@ export function purgeRoom(rest: number): number {
   return stateCap - rest - spareBytes;
 }
 
-// How the purges are kept in `free` bytes: those the log does not place first,
-// whatever they take, then as many as fit, and where the log holds the others.
+// How the purges are kept in `free` bytes: those journaled or that the log does
+// not place first, whatever they take, then as many as fit, and where the log holds the others.
 export function keptPurges(
   purged: ReadonlyMap<string, Purge>,
   options: {
     readonly free: number;
-    readonly journaled: (id: string) => "purge" | "write" | undefined;
+    readonly journaled: (id: string) => boolean;
     readonly linkField: (type: string) => string | undefined;
   },
 ): { purges?: Purge[]; loggedPurges?: LoggedPurges[] } {
@@ -134,12 +134,13 @@ export function keptPurges(
   const others: { purge: Purge; logged: LoggedAt }[] = [];
   for (const purge of purged.values()) {
     const journaled = options.journaled(purge.id);
-    if (purge.logged !== undefined && journaled === undefined) {
+    if (purge.logged !== undefined && !journaled) {
       others.push({ purge, logged: purge.logged });
       continue;
     }
-    // A journaled purge holds the row itself.
-    const kept = journaled === "purge" ? { ...purge, properties: {} } : purge;
+    // The journal holds the row, and is replayed whether or not the log can be
+    // read, so a position left behind would send the purge again.
+    const kept = journaled ? { ...purge, properties: {} } : purge;
     purges.push(kept);
     taken += sizeOf(kept);
   }

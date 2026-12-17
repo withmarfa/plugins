@@ -2714,6 +2714,16 @@ export class Rows {
     );
   }
 
+  // The row that holds each link now, asked of Marfa again. A row this run made
+  // is known only from its own index where the link is a plain property.
+  async holders(
+    links: readonly string[],
+  ): Promise<(link: string) => string | undefined> {
+    const found = await this.marfa.lookup(this.kind.type, { links });
+    for (const item of found.data) this.adopt(item);
+    return (link) => this.byLink.get(link);
+  }
+
   async heldElsewhere(id: string, link: string): Promise<boolean> {
     await this.know({ links: [link] });
     const holder = this.byLink.get(link);
