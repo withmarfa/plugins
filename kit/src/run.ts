@@ -3840,6 +3840,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     const edited = changedInMarfa(agreement, [...moved], item.properties);
     store.set(item.id, movedByAnswer(agreement, next, edited));
+    rows.adopt(item);
     await rows.adoptAnswer(
       item.id,
       answer,
