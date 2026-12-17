@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { start } from "./installed.js";
 import type { ChangedContext } from "../src/define.js";
+import { createClient } from "@withmarfa/client";
+import { accessTokenRefused } from "../src/access-token.js";
 import { Early } from "../src/early.js";
 import { Logger } from "../src/log.js";
+import { Marfa } from "../src/marfa.js";
 import {
   Harness,
   ManualClock,
@@ -147,7 +150,7 @@ describe("changed, for a connector that looks between runs", () => {
     expect(await exit).toBe(0);
   });
 
-  it("is handed the settings, a signal and a log that reaches the connector's own", async () => {
+  it("is handed the settings, an access token door, a signal and a log that reaches the connector's own", async () => {
     const held = vendor([one]);
     const check = checked((context) => {
       context.log.info("asked the vendor");
@@ -158,7 +161,12 @@ describe("changed, for a connector that looks between runs", () => {
     await harness.clock.sleeping(look);
     await looked();
     const context = check.contexts[0];
-    expect(Object.keys(context ?? {}).sort()).toEqual(["env", "log", "signal"]);
+    expect(Object.keys(context ?? {}).sort()).toEqual([
+      "accessToken",
+      "env",
+      "log",
+      "signal",
+    ]);
     expect(context?.env.test_token).toBe(secretToken);
     expect(context?.signal.aborted).toBe(false);
     const lines = harness.lines.join("\n");
@@ -432,6 +440,117 @@ describe("changed, for a connector that looks between runs", () => {
     expect(await exit).toBe(0);
   });
 
+  it("is handed the access token Marfa gives, kept out of the log", async () => {
+    const held = vendor([one]);
+    const given: string[] = [];
+    const check = checked(async (context) => {
+      const { token } = await context.accessToken();
+      given.push(token);
+      context.log.info(`asked with ${token}`);
+      return false;
+    });
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    await looked();
+    expect(given).toEqual(["ya29.scripted-token-1"]);
+    expect(harness.lines.join("\n")).toContain("asked with");
+    expect(harness.lines.join("\n")).not.toContain(given[0]);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
+  it.each([
+    [
+      "the owner has not signed in",
+      () => ({
+        status: 409,
+        body: {
+          error: { code: "connector_not_signed_in", message: "not signed in" },
+        },
+      }),
+      "connector_not_signed_in",
+    ],
+    [
+      "Google ended the grant",
+      () => ({
+        status: 409,
+        body: {
+          error: {
+            code: "connector_sign_in_required",
+            message: "grant ended",
+            details: { reason: "invalid_grant" },
+          },
+        },
+      }),
+      "connector_sign_in_required",
+    ],
+    [
+      "the connector declares no sign-in",
+      () => ({
+        status: 409,
+        body: {
+          error: {
+            code: "connector_sign_in_not_declared",
+            message: "no sign-in declared",
+          },
+        },
+      }),
+      "connector_sign_in_not_declared",
+    ],
+    [
+      "Marfa does not answer",
+      () => ({ status: 503, body: { error: { code: "unavailable" } } }),
+      undefined,
+    ],
+  ])(
+    "starts no run and logs once where %s, then says it can answer again",
+    async (_case, door, code) => {
+      harness.server.accessToken = door;
+      const held = vendor([one]);
+      const refusals: unknown[] = [];
+      const check = checked(async (context) => {
+        try {
+          await context.accessToken();
+        } catch (error) {
+          refusals.push(error);
+          throw error;
+        }
+        return true;
+      });
+      const exit = running(held, check);
+      await harness.clock.sleeping(look);
+      for (let at = 0; at < 3; at += 1) await looked();
+      const said = (text: string): number =>
+        harness.lines.filter((line) => line.includes(text)).length;
+      expect(check.asked).toBe(3);
+      expect(refusals).toHaveLength(3);
+      expect(accessTokenRefused(refusals[0])?.code).toBe(code);
+      expect(held.runs).toBe(1);
+      expect(said("could not say whether its vendor changed")).toBe(1);
+
+      harness.server.accessToken = undefined;
+      await looked();
+      expect(said("can say again whether its vendor changed")).toBe(1);
+      expect(held.runs).toBe(2);
+      harness.stop();
+      expect(await exit).toBe(0);
+    },
+  );
+
+  it("lets a stop through while the token is asked for, with no error logged", async () => {
+    harness.server.accessToken = () => ({ status: 200, body: {}, hang: true });
+    const held = vendor([one]);
+    const check = checked((context) => context.accessToken().then(() => true));
+    const exit = running(held, check);
+    await harness.clock.sleeping(look);
+    await harness.clock.wake(look);
+    await until(() => harness.server.accessTokenCalls === 1);
+    harness.stop();
+    expect(await exit).toBe(0);
+    expect(held.runs).toBe(1);
+    expect(harness.lines.join("\n")).not.toContain("could not say");
+  });
+
   it("lets a stop through while it is asked, with no error logged", async () => {
     const held = vendor([one]);
     const check = checked(
@@ -572,7 +691,47 @@ describe("changed, under --once", () => {
   });
 });
 
+function marfaOf(): Marfa {
+  return new Marfa(() =>
+    createClient({
+      baseUrl: harness.server.url,
+      credential: harness.server.key,
+    }),
+  );
+}
+
 describe("the limit on an answer", () => {
+  it("passes while the access token is asked for, which aborts the request and is logged once", async () => {
+    harness.server.accessToken = () => ({ status: 200, body: {}, hang: true });
+    const lines: string[] = [];
+    const clock = new ManualClock();
+    const early = new Early(
+      look,
+      900_000,
+      new Logger((line) => lines.push(line), clock),
+      clock,
+      20,
+    );
+    const connector = {
+      ...twoWayConnector(vendor([])),
+      changed: (context: Context) => context.accessToken().then(() => true),
+    };
+    const values = { test_token: secretToken, test_region: undefined };
+    const setup = {
+      connector,
+      values,
+      signal: new AbortController().signal,
+      marfa: marfaOf(),
+      connectorId: "c",
+    };
+    expect(await early.asks(setup)).toBe(false);
+    expect(await early.asks(setup)).toBe(false);
+    expect(harness.server.accessTokenCalls).toBe(2);
+    expect(
+      lines.filter((line) => line.includes("could not say whether")),
+    ).toHaveLength(1);
+  });
+
   it("takes a check that never answers as an error, so the looks go on", async () => {
     const lines: string[] = [];
     const clock = new ManualClock();
@@ -593,7 +752,15 @@ describe("the limit on an answer", () => {
     };
     const values = { test_token: secretToken, test_region: undefined };
     const stop = new AbortController();
-    expect(await early.asks(connector, values, stop.signal)).toBe(false);
+    expect(
+      await early.asks({
+        connector,
+        values,
+        signal: stop.signal,
+        marfa: marfaOf(),
+        connectorId: "c",
+      }),
+    ).toBe(false);
     expect(signals[0]?.aborted).toBe(true);
     expect(lines.join("\n")).toContain(
       "could not say whether its vendor changed",

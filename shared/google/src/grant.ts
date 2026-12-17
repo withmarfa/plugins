@@ -86,6 +86,20 @@ export class Grant {
    * call already did.
    */
   token(lent: Lent, stale?: string): Promise<string> {
+    return this.held(stale) ?? this.share(lent);
+  }
+
+  // As `token` for a look between runs: a refusal is not kept, so a run asks
+  // Marfa for itself, and the call in flight is not joined, since its signal is
+  // another's.
+  look(lent: Lent, stale?: string): Promise<string> {
+    return (
+      this.held(stale) ?? this.obtain(lent).then((held) => this.keep(held))
+    );
+  }
+
+  // A token still good, or the refusal Marfa asked to wait out.
+  private held(stale: string | undefined): Promise<string> | undefined {
     const now = this.settings.now();
     if (
       this.access !== undefined &&
@@ -97,6 +111,10 @@ export class Grant {
     if (this.notBefore !== undefined && now < this.notBefore.at) {
       return Promise.reject(this.notBefore.error);
     }
+    return undefined;
+  }
+
+  private share(lent: Lent): Promise<string> {
     this.inflight ??= this.ask(lent).finally(() => {
       this.inflight = undefined;
     });
@@ -104,18 +122,27 @@ export class Grant {
   }
 
   private async ask(lent: Lent): Promise<string> {
-    let held: AccessToken;
     try {
-      held = await lent.accessToken();
+      return this.keep(await this.obtain(lent));
+    } catch (error) {
+      if (error instanceof GoogleError && error.retryAt !== undefined) {
+        this.notBefore = { at: Date.parse(error.retryAt), error };
+      }
+      throw error;
+    }
+  }
+
+  private async obtain(lent: Lent): Promise<AccessToken> {
+    try {
+      return await lent.accessToken();
     } catch (error) {
       const said = accessTokenRefused(error);
       if (said === undefined) throw error;
-      const refused = refusedBy(said, this.settings.plugin);
-      if (refused instanceof GoogleError && refused.retryAt !== undefined) {
-        this.notBefore = { at: Date.parse(refused.retryAt), error: refused };
-      }
-      throw refused;
+      throw refusedBy(said, this.settings.plugin);
     }
+  }
+
+  private keep(held: AccessToken): string {
     this.notBefore = undefined;
     const until = Date.parse(held.expiresAt);
     if (held.token !== this.access?.token) this.sub = undefined;

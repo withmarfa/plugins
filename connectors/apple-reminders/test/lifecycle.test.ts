@@ -433,6 +433,7 @@ describe("the vendor-change check", () => {
           apple_reminders_confirm_deletes: undefined,
           apple_reminders_new_list: undefined,
         },
+        accessToken: () => Promise.reject(new Error("no sign-in")),
         signal: new AbortController().signal,
         log: { info: () => undefined, warn: () => undefined },
       });

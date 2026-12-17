@@ -1,10 +1,7 @@
-import type {
-  Connector,
-  SettingsDeclaration,
-  SettingValues,
-} from "./define.js";
-import type { Logger } from "./log.js";
-import { describe } from "./run.js";
+import { accessTokenOf } from "./access-token.js";
+import type { SettingsDeclaration } from "./define.js";
+import { keepSecret, type Logger } from "./log.js";
+import { describe, type RunSetup } from "./run.js";
 import type { Clock } from "./runtime.js";
 
 export const answerMs = 10_000;
@@ -59,10 +56,12 @@ export class Early {
 
   // Whether the scheduled run starts now.
   async asks<E extends SettingsDeclaration>(
-    connector: Connector<E>,
-    env: SettingValues<E>,
-    signal: AbortSignal,
+    setup: Pick<
+      RunSetup<E>,
+      "connector" | "values" | "signal" | "marfa" | "connectorId"
+    >,
   ): Promise<boolean> {
+    const { connector, signal } = setup;
     if (connector.changed === undefined) return false;
     const { logger } = this;
     const limit = AbortSignal.any([signal, AbortSignal.timeout(this.limitMs)]);
@@ -72,8 +71,18 @@ export class Early {
       // and the schedule behind it.
       answer = await Promise.race([
         connector.changed({
-          env,
+          env: setup.values,
           signal: limit,
+          accessToken: async () => {
+            const held = await accessTokenOf(
+              setup.marfa,
+              setup.connectorId,
+              limit,
+              () => this.clock.now(),
+            );
+            keepSecret(logger, held.token);
+            return held;
+          },
           log: {
             info: (message) => {
               logger.info(message);
