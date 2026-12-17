@@ -32,6 +32,7 @@ import { proveGitHubReleases } from "./github-releases.js";
 import { proveGitHubPullRequests } from "./github-pulls.js";
 import { proveInbound } from "./inbound.js";
 import { proveParentOf } from "./parent-of.js";
+import { provePositions } from "./positions.js";
 import { provePodcasts } from "./podcasts.js";
 import { proveKeys } from "./keys.js";
 import { proveOwnerItems } from "./owner-items.js";
@@ -82,6 +83,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "connection-evolution": (c) => proveConnectionEvolution(c.url),
   "github-pulls": (c) => proveGitHubPullRequests(c.url),
   "parent-of": (c) => proveParentOf(c.url, c.mintKey),
+  positions: (c) => provePositions(c.url, c.marfa),
   checkpoint: (c) => proveCheckpoint(c.marfa, c.url),
   "watch-checkpoint": (c) => proveWatchCheckpoint(c.marfa, c.url),
   outbound: (c) => proveOutbound(c.marfa, c.url),

@@ -441,6 +441,32 @@ it("keeps in original_values each vendor tag the person's own tags leave no room
   expect(originals()).toBeUndefined();
 });
 
+it("keeps the left-out tags in original_values through an answer that states it", async () => {
+  const held = bookmarks({ one: ["favorite", "x"] });
+  held.kindType = {
+    ...linkedType,
+    fields: { ...linkedType.fields, original_values: { type: "object" } },
+  };
+  held.kindFields = [...testFields, "original_values"];
+  const originals = { cover: "//bad cover" };
+  Object.assign(thing(held, "one").properties, { original_values: originals });
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  const kept = { ...originals, tags: ["favorite"] };
+  expect(row.properties["original_values"]).toEqual(kept);
+  held.entries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  const took = held.answer;
+  held.answer = (change) => {
+    took?.(change);
+    return thing(held, "one");
+  };
+  harness.server.setTags(row.id, ["x", "y"]);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(thing(held, "one").tags).toContain("y");
+  expect(harness.server.row("one").properties["original_values"]).toEqual(kept);
+});
+
 it("reads no item singly for its tags on a full read that changed nothing", async () => {
   const held = bookmarks(
     Object.fromEntries(

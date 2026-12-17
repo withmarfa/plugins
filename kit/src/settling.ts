@@ -1,4 +1,5 @@
 import {
+  agreedPosition,
   agreedState,
   changedInMarfa,
   laterThan,
@@ -6,6 +7,7 @@ import {
   held,
   vendorConnections,
   withConnections,
+  withPosition,
   type AgreedTags,
   type Agreement,
 } from "./agreement.js";
@@ -48,7 +50,9 @@ export function settleRow(
   kind: Spec,
   row: TaggedRow,
   agreement: Agreement,
-  connections: Readonly<Record<string, string[]>>,
+  connections: Readonly<
+    Record<string, Readonly<Record<string, number | null>>>
+  >,
   condition: (key: string, message: string) => void,
 ): { next: Agreement; differs: boolean } {
   const { item } = row;
@@ -101,7 +105,15 @@ export function settleRow(
     };
   }
   let differs = changed.length > 0 || state !== agreement.state;
-  for (const [type, now] of Object.entries(connections)) {
+  for (const [type, standing] of Object.entries(connections)) {
+    for (const target of Object.keys(agreement.positions?.[type] ?? {})) {
+      const was = agreedPosition(agreement, type, target);
+      const now = standing[target] ?? null;
+      if (was === undefined || now === was.marfa) continue;
+      differs = true;
+      next = withPosition(next, type, target, now, was.vendor);
+    }
+    const now = Object.keys(standing).sort();
     const was = agreement.connections?.[type] ?? [];
     if (mark([...was].sort()) === mark(now)) continue;
     differs = true;

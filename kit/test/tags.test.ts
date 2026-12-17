@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Change, Entry } from "../src/define.js";
 import { Harness, vendor, type Vendor } from "./harness.js";
 
@@ -177,6 +177,60 @@ it("agrees a field the vendor's answer to a tag change holds, and writes it to t
   expect(raised("conflict-lost:")).toEqual([]);
   expect(tagsOf(row.id)).toEqual(["a", "b", "m"]);
 });
+
+describe.each([
+  ["plain", false],
+  ["journaled", true],
+])(
+  "a %s tag change to a row the vendor did not name in that run",
+  (_, journaled) => {
+    async function starred() {
+      const held = Object.assign(bookmarks(), { journaled });
+      expect(await harness.twoWay(held)).toBe(0);
+      const row = harness.server.row("one");
+      held.entries = [];
+      // Takes the first run's own writes out of the log, so nothing names the row.
+      expect(await harness.twoWay(held)).toBe(0);
+      const took = held.answer;
+      held.answer = (change) => {
+        took?.(change);
+        return {
+          ...held.entry,
+          properties: { ...held.entry.properties, title: "Plan 2", note: "v2" },
+        };
+      };
+      harness.server.setTags(row.id, ["a", "b", "favorite"]);
+      return { held, id: row.id };
+    }
+
+    it("has what its answer changed written to the row", async () => {
+      const { held, id } = await starred();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(tagChanges(held)).toHaveLength(1);
+      expect(harness.server.byId(id).properties).toMatchObject({
+        title: "Plan 2",
+        note: "v2",
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toHaveLength(1);
+    });
+
+    it("leaves a person's edit made meanwhile, and sends it", async () => {
+      const { held, id } = await starred();
+      held.duringChange = () => {
+        held.duringChange = undefined;
+        harness.server.edit(id, { title: "Plan, by a person" });
+      };
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.byId(id).properties).toMatchObject({
+        title: "Plan, by a person",
+        note: "v2",
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect([...(held.changes.at(-1)?.changed ?? [])]).toEqual(["title"]);
+    });
+  },
+);
 
 it("keeps a person's edit made while a tag change was sent, over the vendor's answer", async () => {
   const held = tagWriting();

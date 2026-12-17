@@ -331,6 +331,40 @@ describe("the look, for connections", () => {
     expect(await exit).toBe(0);
   });
 
+  it("starts no run for the position the kit wrote, and one for a position a person changed", async () => {
+    const held = vendor([
+      {
+        source_id: "a:1",
+        properties: { title: "One", vendor_id: "v1" },
+        connections: {
+          "in-collection": [{ type: "test.entry", id: "v2", position: 1 }],
+        },
+      },
+      { source_id: "a:2", properties: { title: "Two", vendor_id: "v2" } },
+    ]);
+    held.connections = [{ ...blocks, id: "in-collection" }];
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "in-collection": "write" },
+    };
+    const served = harness.server.edgeTypes.get("in-collection");
+    if (served !== undefined) served["to_type_constraints"] = ["*"];
+    const exit = harness.twoWayRunning(held, ["--every", "15m"]);
+    await harness.clock.sleeping(10_000);
+    await harness.clock.wake(10_000);
+    await harness.clock.sleeping(10_000);
+    expect(held.runs).toBe(1);
+    const edge = harness.server.edges[0];
+    if (edge === undefined) throw new Error("no edge");
+    expect(edge.properties["position"]).toBe(1);
+    harness.server.updateEdge(edge.id, { properties: { position: 4 } });
+    await harness.clock.wake(10_000);
+    await until(() => held.runs === 2);
+    await until(() => held.changes.length === 1);
+    harness.stop();
+    expect(await exit).toBe(0);
+  });
+
   it("reads nothing for connections a purge took", async () => {
     const held = blocking();
     const exit = harness.twoWayRunning(held, ["--every", "15m"]);
