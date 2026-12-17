@@ -122,6 +122,7 @@ export class Declined extends Error {
 
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
+  readonly finer?: import("./define.js").Kind["finer"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
   readonly suspended?: (
@@ -133,6 +134,8 @@ export interface Spec {
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
   readonly adopt?: Adopt;
+  // The fields `finer` names for this row and entry.
+  readonly finerNow?: ReadonlySet<string>;
   readonly type: string;
   readonly source: string;
   readonly link: string | undefined;
@@ -222,7 +225,9 @@ function forRowOf(
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
   const policy = kind.policy?.(item, entry, archiving);
-  if (policy === undefined) return kind;
+  const finerNow = finerOf(kind, item, entry);
+  const base = finerNow === undefined ? kind : { ...kind, finerNow };
+  if (policy === undefined) return base;
   const readOnly = new Set(kind.readOnly);
   const observed = new Set<string>();
   for (const [field, mode] of Object.entries(policy.fields ?? {})) {
@@ -239,7 +244,7 @@ function forRowOf(
     }
   }
   return {
-    ...kind,
+    ...base,
     readOnly,
     observed,
     ...(policy.owned !== undefined && { owned: policy.owned }),
@@ -263,6 +268,21 @@ function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
     )
       throw new Error(`undeclared policy field ${name}`);
   return new Set(adopt.filter((name) => name !== kind.link));
+}
+
+function finerOf(
+  kind: Spec,
+  item: Item | undefined,
+  entry: Entry | undefined,
+): ReadonlySet<string> | undefined {
+  if (kind.finer === undefined || item === undefined || entry === undefined)
+    return undefined;
+  const names = kind.finer(item.properties, entry.properties);
+  for (const name of names)
+    if (!kind.fields.includes(name) && !kind.omitted.has(name))
+      throw new Error(`undeclared finer field ${name}`);
+  const fields = names.filter((name) => name !== kind.link);
+  return fields.length === 0 ? undefined : new Set(fields);
 }
 
 export function unreadableIn(
@@ -1081,6 +1101,7 @@ export class Rows {
           rekey,
           writesStatus ||
             this.kind.policy !== undefined ||
+            this.kind.finer !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
           mark,
         );
@@ -1174,6 +1195,7 @@ export class Rows {
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
+      finer: kind.finerNow,
       agreement,
       row: {
         properties: row.properties,
@@ -1235,6 +1257,7 @@ export class Rows {
         field !== undefined &&
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
+      finer: field !== undefined && merged.finerKept.includes(field),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
@@ -2383,9 +2406,11 @@ export class Rows {
       if (row === undefined || row.state === "trashed") return;
       const kind = forRow(this.kind, row);
       if (kind.owned === false) return;
+      const finer = finerOf(this.kind, row, answered);
       const eligible = fields.filter(
         (field) =>
           kind.fields.includes(field) &&
+          finer?.has(field) !== true &&
           (!recovering ||
             mark(held(row.properties, field)) ===
               mark(held(captured.properties, field)) ||

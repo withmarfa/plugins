@@ -387,6 +387,7 @@ export function specsOf<E extends SettingsDeclaration>(
         kind.type.id,
         {
           policy: kind.policy,
+          finer: kind.finer,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,
@@ -3728,7 +3729,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const status = kind.fieldMap?.statusField() ?? kind.statusField;
     const said = cleaned(answer.properties);
     const vendor = { ...agreement.vendor };
-    const moved: Record<string, unknown> = {};
+    const moved = new Set<string>();
     for (const field of kind.fields) {
       if (
         field === kind.link ||
@@ -3738,11 +3739,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         continue;
       const value = sideOf([field], said)[field];
       if (value === (agreement.vendor[field] ?? undefined)) continue;
-      moved[field] = answer.properties[field];
+      moved.add(field);
       if (value === undefined) Reflect.deleteProperty(vendor, field);
       else vendor[field] = value;
     }
-    if (Object.keys(moved).length === 0) return;
+    if (moved.size === 0) return;
     store.set(item.id, {
       ...agreement,
       vendor,
@@ -3750,8 +3751,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     await rows.adoptAnswer(
       item.id,
-      { ...answer, properties: moved },
-      new Set(),
+      answer,
+      new Set(kind.fields.filter((field) => !moved.has(field))),
       item,
     );
   };

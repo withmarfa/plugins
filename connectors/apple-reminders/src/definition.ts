@@ -13,6 +13,7 @@ import { readRevision } from "./library.js";
 import { newMemory, stage, type Memory } from "./memory.js";
 import {
   childOf,
+  finerFields,
   inCollection,
   listEntry,
   listType,
@@ -100,6 +101,7 @@ export function connectorWith(memory: Memory) {
           retired: retiredReminderFields,
           // A second reminder in Reminders would be a duplicate nobody asked for.
           conflictedCopy: { create: false, condition: copyCondition },
+          finer: finerFields,
           tags: true,
           favorite: true,
           holdArchives: true,

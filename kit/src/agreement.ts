@@ -258,6 +258,7 @@ export interface MergeInput {
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
   readonly adopt?: Adopt | undefined;
+  readonly finer?: ReadonlySet<string> | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -272,6 +273,7 @@ export interface Merged {
   readonly kept: readonly string[];
   readonly putBack: readonly string[];
   readonly seeded: readonly string[];
+  readonly finerKept: readonly string[];
 }
 
 export function merge(input: MergeInput): Merged {
@@ -284,6 +286,7 @@ export function merge(input: MergeInput): Merged {
   const kept: string[] = [];
   const putBack: string[] = [];
   const seeded: string[] = [];
+  const finerKept: string[] = [];
   const take = (field: string): void => {
     const value = held(theirs, field);
     if (value === undefined) Reflect.deleteProperty(properties, field);
@@ -341,6 +344,19 @@ export function merge(input: MergeInput): Merged {
       )
         keep(field, agreement.waiting?.[field] ?? row.updated_at);
       else if (marfaNow !== "") marfa[field] = marfaNow;
+      continue;
+    }
+    // Not a change of its own: the vendor reading back a coarser word of what it
+    // was sent, or of what its answer left out.
+    if (
+      input.finer?.has(field) === true &&
+      (agreement === undefined ||
+        (vendorNow !== at(agreement.vendor, field) &&
+          marfaNow === at(agreement.marfa, field) &&
+          ["", marfaNow].includes(at(agreement.vendor, field))))
+    ) {
+      finerKept.push(field);
+      if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
     if (agreement === undefined) {
@@ -480,6 +496,7 @@ export function merge(input: MergeInput): Merged {
     kept,
     putBack,
     seeded,
+    finerKept,
   };
 }
 
