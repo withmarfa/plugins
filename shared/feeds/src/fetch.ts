@@ -164,6 +164,8 @@ export interface Answer {
   bytes?: Uint8Array;
   url: string;
   moved: boolean;
+  // Where the first hop's permanent redirect pointed, which may redirect again.
+  movedTo?: string;
 }
 
 const redirects = new Set([301, 302, 303, 307, 308]);
@@ -174,6 +176,7 @@ interface Reached {
   response: IncomingMessage;
   url: string;
   moved: boolean;
+  movedTo?: string;
 }
 
 // Follows redirects by hand so every hop, the first included, is checked against the private hosts; the credentials a listed address carries go to its own origin alone. Returns the first response that is not a followed redirect, unread.
@@ -185,6 +188,7 @@ async function reach(
   agent: string,
   encodings: string,
   ownerTyped: boolean,
+  redirectLimit: number,
 ): Promise<Reached> {
   const start = new URL(configured);
   const credentials =
@@ -202,6 +206,7 @@ async function reach(
     (ownerTyped && isPrivate(listed)) || privateHosts.has(listed);
   let url = start;
   let moved = false;
+  let movedTo: string | undefined;
   for (let hop = 0; ; hop += 1) {
     const host = hostOf(url);
     const allowed = ownerAllows && host === listed;
@@ -227,8 +232,7 @@ async function reach(
     const location = response.headers.location;
     if (redirects.has(status) && location !== undefined) {
       response.destroy();
-      if (hop === 0 && permanent.has(status)) moved = true;
-      if (hop >= maxRedirects) throw new TooManyRedirects();
+      if (hop >= redirectLimit) throw new TooManyRedirects();
       const next = new URL(location, url);
       if (next.protocol !== "http:" && next.protocol !== "https:") {
         throw new Error("a redirect to an address that is not http or https");
@@ -236,10 +240,19 @@ async function reach(
       next.username = "";
       next.password = "";
       next.hash = "";
+      if (hop === 0 && permanent.has(status)) {
+        moved = true;
+        movedTo = next.href;
+      }
       url = next;
       continue;
     }
-    return { response, url: url.href, moved };
+    return {
+      response,
+      url: url.href,
+      moved,
+      ...(movedTo !== undefined && { movedTo }),
+    };
   }
 }
 
@@ -251,7 +264,7 @@ export async function getFeed(
   { maxBytes = maxFeedBytes, userAgent: agent = userAgent }: GetOptions = {},
 ): Promise<Answer> {
   const signal = AbortSignal.any([outer, AbortSignal.timeout(fetchTimeoutMs)]);
-  const { response, url, moved } = await reach(
+  const { response, ...reached } = await reach(
     configured,
     headers,
     privateHosts,
@@ -259,18 +272,18 @@ export async function getFeed(
     agent,
     compressed,
     true,
+    maxRedirects,
   );
   const status = response.statusCode ?? 0;
   if (status !== 200) {
     response.destroy();
-    return { status, headers: response.headers, url, moved };
+    return { status, headers: response.headers, ...reached };
   }
   return {
     status,
     headers: response.headers,
     bytes: await bodyOf(response, signal, maxBytes),
-    url,
-    moved,
+    ...reached,
   };
 }
 
@@ -282,6 +295,8 @@ export interface StreamOptions {
   userAgent?: string;
   /** Decompress the body, within `maxBytes` on the wire and again decompressed. Off, the request asks for no compression and the bytes come as sent. */
   decode?: boolean;
+  /** Redirects followed before `TooManyRedirects`; the RSS limit by default. */
+  maxRedirects?: number;
 }
 
 export interface Streamed {
@@ -303,6 +318,7 @@ export async function streamFrom(
     firstByteMs,
     userAgent: agent = userAgent,
     decode = false,
+    maxRedirects: redirectLimit = maxRedirects,
   }: StreamOptions,
 ): Promise<Streamed> {
   const late = new AbortController();
@@ -319,6 +335,7 @@ export async function streamFrom(
       agent,
       decode ? compressed : "identity",
       false,
+      redirectLimit,
     );
   } finally {
     clearTimeout(timer);

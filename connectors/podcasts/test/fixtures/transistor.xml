@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet href="/stylesheet.css" type="text/css"?>
+<?xml-stylesheet href="data:text/css,%3Aroot%7B--art%3Aurl%28%22https%3A%2F%2Fimg.transistorcdn.com%2FVO1STE7hN95RRg9QdLo4soV2VhhbR9PF5ZZlRhDYcwE%2Frs%3Afill%3A0%3A0%3A1%2Fw%3A400%2Fh%3A400%2Fq%3A60%2Fmb%3A500000%2FaHR0cHM6Ly9pbWct%2FdXBsb2FkLXByb2R1%2FY3Rpb24udHJhbnNp%2Fc3Rvci5mbS9zaG93%2FLzQxNDAyLzE2ODM1%2FNDQ1NDAtYXJ0d29y%2Fay5qcGc.webp%22%29%3B--art-scale%3A1%7D" type="text/css"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:sy="http://purl.org/rss/1.0/modules/syndication/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <atom:link rel="self" type="application/rss+xml" href="https://feeds.transistor.fm/80000-hours-podcast" title="MP3 Audio"/>
+    <atom:link rel="hub" href="https://pubsubhubbub.appspot.com/"/>
+    <podcast:podping usesPodping="true"/>
+    <title>80,000 Hours Podcast</title>
+    <link>https://80000hours.org/podcast/</link>
+    <generator>Transistor (https://transistor.fm)</generator>
+    <itunes:new-feed-url>https://feeds.transistor.fm/80000-hours-podcast</itunes:new-feed-url>
+    <description>The most important conversations about artificial intelligence you won’t hear anywhere else.
+Subscribe by searching for '80000 Hours' wherever you get podcasts.
+Hosted by Rob Wiblin, Luisa Rodriguez, Zershaaneh Qureshi, and Tom Reed.</description>
+    <copyright>All rights reserved</copyright>
+    <podcast:guid>76e4b96a-5629-54ea-a7c8-672a9e167714</podcast:guid>
+    <podcast:locked>yes</podcast:locked>
+    <podcast:trailer pubdate="Mon, 01 May 2017 21:39:00 +0000" url="https://media.transistor.fm/db72a630/7f68fba4.mp3" length="5927725" type="audio/mpeg">#0 – Introducing The 80,000 Hours Podcast</podcast:trailer>
+    <language>en</language>
+    <pubDate>Sat, 12 Dec 2026 21:17:37 +0000</pubDate>
+    <lastBuildDate>Sat, 12 Dec 2026 21:31:04 +0000</lastBuildDate>
+    <image>
+      <url>https://img.transistorcdn.com/8dMmMNaSGF1OGBLc-bkepIvasPxJeaJRFTWpl_UqjYU/rs:fill:0:0:1/w:1400/h:1400/q:60/mb:500000/aHR0cHM6Ly9pbWct/dXBsb2FkLXByb2R1/Y3Rpb24udHJhbnNp/c3Rvci5mbS9zaG93/LzQxNDAyLzE2ODM1/NDQ1NDAtYXJ0d29y/ay5qcGc.jpg</url>
+      <title>80,000 Hours Podcast</title>
+      <link>https://80000hours.org/podcast/</link>
+    </image>
+    <itunes:category text="Education"/>
+    <itunes:category text="Technology"/>
+    <itunes:type>episodic</itunes:type>
+    <itunes:author>The 80,000 Hours team</itunes:author>
+    <itunes:image href="https://img.transistorcdn.com/8dMmMNaSGF1OGBLc-bkepIvasPxJeaJRFTWpl_UqjYU/rs:fill:0:0:1/w:1400/h:1400/q:60/mb:500000/aHR0cHM6Ly9pbWct/dXBsb2FkLXByb2R1/Y3Rpb24udHJhbnNp/c3Rvci5mbS9zaG93/LzQxNDAyLzE2ODM1/NDQ1NDAtYXJ0d29y/ay5qcGc.jpg"/>
+    <itunes:summary>The most important conversations about artificial intelligence you won’t hear anywhere else.
+Subscribe by searching for '80000 Hours' wherever you get podcasts.
+Hosted by Rob Wiblin, Luisa Rodriguez, Zershaaneh Qureshi, and Tom Reed.</itunes:summary>
+    <itunes:subtitle>The most important conversations about artificial intelligence you won’t hear anywhere else.</itunes:subtitle>
+    <itunes:keywords></itunes:keywords>
+    <itunes:complete>No</itunes:complete>
+    <itunes:explicit>No</itunes:explicit>
+    <item>
+      <title>Our plea for AI lab staff to learn from nuclear history</title>
+      <itunes:title>Our plea for AI lab staff to learn from nuclear history</itunes:title>
+      <itunes:episodeType>full</itunes:episodeType>
+      <guid isPermaLink="false">f59eeafe-67aa-4d59-940b-33f3d82ce4fd</guid>
+      <link>https://whatsyourredline.ai/rotblat</link>
+      <description><![CDATA[<p>Joseph Rotblat helped invent the atom bomb for one reason: to get there before Hitler. In 1944, he learned the Germans had never been close.</p><p><strong><em>Watch the video for the best experience:</em></strong><em> </em><a href="https://youtu.be/5TwmuxfwvrQ"><em>https://youtu.be/5TwmuxfwvrQ</em></a></p><p>He left the Manhattan Project shortly after, making him the only scientist known to have left on grounds of conscience. Eight months later, the US dropped two atomic bombs on Japan, killing hundreds of thousands of people.</p><p>Rotblat spent the rest of his life trying to contain what he had helped create. He united rival scientists from both sides of the Iron Curtain to tackle a question that had stalled a nuclear test ban for years: how could either side know the other wasn’t cheating?</p><p>Those scientists laid the groundwork for nuclear arms control agreements. Fifty years after the first bomb dropped, Rotblat stood in Oslo to accept the Nobel Peace Prize.</p><p>In this sh]]></description>
+      <content:encoded><![CDATA[<p>Joseph Rotblat helped invent the atom bomb for one reason: to get there before Hitler. In 1944, he learned the Germans had never been close.</p><p><strong><em>Watch the video for the best experience:</em></strong><em> </em><a href="https://youtu.be/5TwmuxfwvrQ"><em>https://youtu.be/5TwmuxfwvrQ</em></a></p><p>He left the Manhattan Project shortly after, making him the only scientist known to have left on grounds of conscience. Eight months later, the US dropped two atomic bombs on Japan, killing hundreds of thousands of people.</p><p>Rotblat spent the rest of his life trying to contain what he had helped create. He united rival scientists from both sides of the Iron Curtain to tackle a question that had stalled a nuclear test ban for years: how could either side know the other wasn’t cheating?</p><p>Those scientists laid the groundwork for nuclear arms control agreements. Fifty years after the first bomb dropped, Rotblat stood in Oslo to accept the Nobel Peace Prize.</p><p>In this sh]]></content:encoded>
+      <pubDate>Fri, 11 Dec 2026 18:38:26 +0000</pubDate>
+      <author>The 80,000 Hours team</author>
+      <enclosure url="https://media.transistor.fm/d7ca11b9/4be36271.mp3" length="24629260" type="audio/mpeg"/>
+      <podcast:alternateEnclosure type="application/x-mpegURL" length="0" bitrate="3561165" height="1080" lang="en" title="HD Video Stream" rel="alternate">
+        <podcast:source uri="https://media.transistor.fm/d7ca11b9/4be36271.m3u8"/>
+      </podcast:alternateEnclosure>
+      <podcast:contentLink href="https://www.youtube.com/watch?v=5TwmuxfwvrQ">Watch on YouTube</podcast:contentLink>
+      <itunes:author>The 80,000 Hours team</itunes:author>
+      <itunes:image href="https://img.transistorcdn.com/sLV8KQ7Az9RKWYfS0qTgJiJrg995N97BQ86WhWuqi2E/rs:fill:0:0:1/w:1400/h:1400/q:60/mb:500000/aHR0cHM6Ly9pbWct/dXBsb2FkLXByb2R1/Y3Rpb24udHJhbnNp/c3Rvci5mbS9iMjc4/YzVmMmE5MGJhZTQ5/MDhkMDc5Y2EyMjYz/NjViYi5qcGc.jpg"/>
+      <itunes:duration>1538</itunes:duration>
+      <itunes:summary><![CDATA[<p>Joseph Rotblat helped invent the atom bomb for one reason: to get there before Hitler. In 1944, he learned the Germans had never been close.</p><p><strong><em>Watch the video for the best experience:</em></strong><em> </em><a href="https://youtu.be/5TwmuxfwvrQ"><em>https://youtu.be/5TwmuxfwvrQ</em></a></p><p>He left the Manhattan Project shortly after, making him the only scientist known to have left on grounds of conscience. Eight months later, the US dropped two atomic bombs on Japan, killing hundreds of thousands of people.</p><p>Rotblat spent the rest of his life trying to contain what he had helped create. He united rival scientists from both sides of the Iron Curtain to tackle a question that had stalled a nuclear test ban for years: how could either side know the other wasn’t cheating?</p><p>Those scientists laid the groundwork for nuclear arms control agreements. Fifty years after the first bomb dropped, Rotblat stood in Oslo to accept the Nobel Peace Prize.</p><p>In this sh]]></itunes:summary>
+      <itunes:keywords></itunes:keywords>
+      <itunes:explicit>No</itunes:explicit>
+      <podcast:transcript url="https://share.transistor.fm/s/d7ca11b9/transcript.txt" type="text/plain"/>
+      <podcast:chapters url="https://share.transistor.fm/s/d7ca11b9/chapters.json" type="application/json+chapters"/>
+    </item>
+    <item>
+      <title>Sneha Revanur on how AI ended up on the ballot (re-release, episode #246)</title>
+      <itunes:title>Sneha Revanur on how AI ended up on the ballot (re-release, episode #246)</itunes:title>
+      <itunes:episodeType>full</itunes:episodeType>
+      <guid isPermaLink="false">ebb8f5ab-a953-4fc5-98ff-841e16f4a148</guid>
+      <link>https://80000hours.org/podcast/episodes/sneha-revanur-ai-advocacy/</link>
+      <description><![CDATA[<p>This year, AI went from a niche topic to a central part of the political conversation. More than half of voters in the recent US midterm elections told exit pollsters that data centers and AI shaped how they voted. </p><p>Sneha Revanur is one of the people who helped make that happen. Sneha founded the AI advocacy group <a href="https://encodeai.org/">Encode</a> in 2020 (when she was just 15!), and has helped build the coalitions that led to getting some of the first real AI safety laws passed in the US. </p><p>Zershaaneh sat down with Sneha earlier this year, when AI still seemed far from a mainstream concern, to learn more about political AI advocacy from an insider. </p><p>A lot of what Sneha said has aged well. She argued that Silicon Valley's belief that "capital eats the world" had it pouring money into lobbying that ignored people's real concerns. She compared it to crypto: the crypto super PAC Fairshake won around 90% of its races in 2024 because few voters care about crypto]]></description>
+      <content:encoded><![CDATA[<p>This year, AI went from a niche topic to a central part of the political conversation. More than half of voters in the recent US midterm elections told exit pollsters that data centers and AI shaped how they voted. </p><p>Sneha Revanur is one of the people who helped make that happen. Sneha founded the AI advocacy group <a href="https://encodeai.org/">Encode</a> in 2020 (when she was just 15!), and has helped build the coalitions that led to getting some of the first real AI safety laws passed in the US. </p><p>Zershaaneh sat down with Sneha earlier this year, when AI still seemed far from a mainstream concern, to learn more about political AI advocacy from an insider. </p><p>A lot of what Sneha said has aged well. She argued that Silicon Valley's belief that "capital eats the world" had it pouring money into lobbying that ignored people's real concerns. She compared it to crypto: the crypto super PAC Fairshake won around 90% of its races in 2024 because few voters care about crypto]]></content:encoded>
+      <pubDate>Thu, 10 Dec 2026 16:13:47 +0000</pubDate>
+      <author>The 80,000 Hours team</author>
+      <enclosure url="https://media.transistor.fm/1fc8fb74/a6184a64.mp3" length="51340302" type="audio/mpeg"/>
+      <podcast:alternateEnclosure type="application/x-mpegURL" length="0" bitrate="3669721" height="1080" lang="en" title="HD Video Stream" rel="alternate">
+        <podcast:source uri="https://media.transistor.fm/1fc8fb74/a6184a64.m3u8"/>
+      </podcast:alternateEnclosure>
+      <podcast:contentLink href="https://www.youtube.com/watch?v=Z0-nZA6_POY">Watch on YouTube</podcast:contentLink>
+      <itunes:author>The 80,000 Hours team</itunes:author>
+      <itunes:image href="https://img.transistorcdn.com/KOIlZbm5srGSqjQUFTESwlClqj-HYOJzo-bxeK9jBXg/rs:fill:0:0:1/w:1400/h:1400/q:60/mb:500000/aHR0cHM6Ly9pbWct/dXBsb2FkLXByb2R1/Y3Rpb24udHJhbnNp/c3Rvci5mbS8wMzky/MGMxZmYzN2Q0Yzdh/ZGYzNTZiZTdjYjBm/ZTU3MS5qcGc.jpg"/>
+      <itunes:duration>3207</itunes:duration>
+      <itunes:summary><![CDATA[<p>This year, AI went from a niche topic to a central part of the political conversation. More than half of voters in the recent US midterm elections told exit pollsters that data centers and AI shaped how they voted. </p><p>Sneha Revanur is one of the people who helped make that happen. Sneha founded the AI advocacy group <a href="https://encodeai.org/">Encode</a> in 2020 (when she was just 15!), and has helped build the coalitions that led to getting some of the first real AI safety laws passed in the US. </p><p>Zershaaneh sat down with Sneha earlier this year, when AI still seemed far from a mainstream concern, to learn more about political AI advocacy from an insider. </p><p>A lot of what Sneha said has aged well. She argued that Silicon Valley's belief that "capital eats the world" had it pouring money into lobbying that ignored people's real concerns. She compared it to crypto: the crypto super PAC Fairshake won around 90% of its races in 2024 because few voters care about crypto]]></itunes:summary>
+      <itunes:keywords></itunes:keywords>
+      <itunes:explicit>No</itunes:explicit>
+      <podcast:transcript url="https://share.transistor.fm/s/1fc8fb74/transcript.txt" type="text/plain"/>
+      <podcast:chapters url="https://share.transistor.fm/s/1fc8fb74/chapters.json" type="application/json+chapters"/>
+    </item>
+    <item>
+      <title>Daria Levin on what AI safety people are bringing to therapy right now</title>
+      <itunes:title>Daria Levin on what AI safety people are bringing to therapy right now</itunes:title>
+      <itunes:episodeType>full</itunes:episodeType>
+      <guid isPermaLink="false">ed66f8be-cb3b-44c4-9d10-1044a33a490b</guid>
+      <link>https://80000hours.org/podcast/episodes/daria-levin-ai-anxiety-trauma-grief/?utm_campaign=podcast__daria-levin&amp;utm_source=80000+Hours+Podcast&amp;utm_medium=podcast</link>
+      <description><![CDATA[<p>The people trying to stop an AI catastrophe used to be the only ones worried. After the Hugging Face hacks, they're not, and that’s made it even harder to cope with the looming threats. </p><p>Daria Levin is a psychotherapist whose patients work on AI safety at frontier AI companies, nonprofits, think tanks, and in government. Their overwhelm, she says, "comes not from the event; it comes from the knowledge." That breaks the usual playbook: therapists normally help people put a danger in the past, but this one hasn't happened yet.</p><p>Daria uses a term coined for families whose relatives went missing in the Vietnam War: ambiguous loss. It fits the future too: "You can't grieve it because it may still happen, but you can't plan for it because it may not."</p><p>Her answer is to get better at living inside the ambiguity. You still plan, just differently: "You keep your short-term plans as plans, and you keep your long-term plans as hopes." And stepping back isn't the same as looking]]></description>
+      <content:encoded><![CDATA[<p>The people trying to stop an AI catastrophe used to be the only ones worried. After the Hugging Face hacks, they're not, and that’s made it even harder to cope with the looming threats. </p><p>Daria Levin is a psychotherapist whose patients work on AI safety at frontier AI companies, nonprofits, think tanks, and in government. Their overwhelm, she says, "comes not from the event; it comes from the knowledge." That breaks the usual playbook: therapists normally help people put a danger in the past, but this one hasn't happened yet.</p><p>Daria uses a term coined for families whose relatives went missing in the Vietnam War: ambiguous loss. It fits the future too: "You can't grieve it because it may still happen, but you can't plan for it because it may not."</p><p>Her answer is to get better at living inside the ambiguity. You still plan, just differently: "You keep your short-term plans as plans, and you keep your long-term plans as hopes." And stepping back isn't the same as looking]]></content:encoded>
+      <pubDate>Tue, 08 Dec 2026 17:50:11 +0000</pubDate>
+      <author>The 80,000 Hours team</author>
+      <enclosure url="https://media.transistor.fm/fe067477/c1cbed62.mp3" length="115469835" type="audio/mpeg"/>
+      <podcast:alternateEnclosure type="application/x-mpegURL" length="0" bitrate="3587310" height="1080" lang="en" title="HD Video Stream" rel="alternate">
+        <podcast:source uri="https://media.transistor.fm/fe067477/c1cbed62.m3u8"/>
+      </podcast:alternateEnclosure>
+      <podcast:contentLink href="https://www.youtube.com/watch?v=Xj37aSgvqPQ">Watch on YouTube</podcast:contentLink>
+      <itunes:author>The 80,000 Hours team</itunes:author>
+      <itunes:image href="https://img.transistorcdn.com/g2gyB0_S58fIu0mZ-DmlmgCBx_iJQEoFaWrua5-tT3o/rs:fill:0:0:1/w:1400/h:1400/q:60/mb:500000/aHR0cHM6Ly9pbWct/dXBsb2FkLXByb2R1/Y3Rpb24udHJhbnNp/c3Rvci5mbS9mN2U4/NTA4NjIyY2ZkN2Qy/MjkwOWQ1N2NmZGFi/MWI5ZS5wbmc.jpg"/>
+      <itunes:duration>7215</itunes:duration>
+      <itunes:summary><![CDATA[<p>The people trying to stop an AI catastrophe used to be the only ones worried. After the Hugging Face hacks, they're not, and that’s made it even harder to cope with the looming threats. </p><p>Daria Levin is a psychotherapist whose patients work on AI safety at frontier AI companies, nonprofits, think tanks, and in government. Their overwhelm, she says, "comes not from the event; it comes from the knowledge." That breaks the usual playbook: therapists normally help people put a danger in the past, but this one hasn't happened yet.</p><p>Daria uses a term coined for families whose relatives went missing in the Vietnam War: ambiguous loss. It fits the future too: "You can't grieve it because it may still happen, but you can't plan for it because it may not."</p><p>Her answer is to get better at living inside the ambiguity. You still plan, just differently: "You keep your short-term plans as plans, and you keep your long-term plans as hopes." And stepping back isn't the same as looking]]></itunes:summary>
+      <itunes:keywords></itunes:keywords>
+      <itunes:explicit>No</itunes:explicit>
+      <podcast:transcript url="https://share.transistor.fm/s/fe067477/transcript.txt" type="text/plain"/>
+      <podcast:chapters url="https://share.transistor.fm/s/fe067477/chapters.json" type="application/json+chapters"/>
+    </item>
+</channel>
+</rss>

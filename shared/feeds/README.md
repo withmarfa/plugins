@@ -12,7 +12,7 @@ This page is reference. The RSS connector builds its `rss.entry` rows on it; wha
 
 `streamFrom` is the same guard for a large download, for an address a feed names rather than one the owner gave: a private address is refused at every hop, the first included, unless the owner listed its host, however it is written. It returns the body as a stream that fails with `TooLarge` past `maxBytes`, and refuses at once a body whose declared length is past it. `firstByteMs` limits the wait for the final response's headers, redirects included, and not the body. The request asks for no compression and the body is not decompressed unless `decode` is set. Only a `200` answer has a body, so a `206` to a `Range` request has none.
 
-The limits and the `User-Agent` are parameters. The defaults are the RSS connector's.
+The limits, the number of redirects `streamFrom` follows (`maxRedirects`, 5 by default) and the `User-Agent` are parameters. The defaults are the RSS connector's.
 
 ## Reading
 

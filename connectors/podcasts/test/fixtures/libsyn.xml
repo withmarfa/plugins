@@ -1,0 +1,50 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+  <channel>
+    <atom:link href="https://feed.theskepticsguide.org/feed/rss.aspx?feed=sgu" rel="self" type="application/rss+xml" />
+    <image>
+      <url>https://www.theskepticsguide.org/images/SGUlogo2018.png</url>
+      <title>The Skeptics Guide</title>
+      <link>https://www.theskepticsguide.org</link>
+      <width>144</width>
+      <height>144</height>
+    </image>
+    <title>The Skeptics' Guide to the Universe</title>
+    <description>The Skeptics' Guide to the Universe is a weekly science podcast discussing the latest science news, critical thinking, bad science, conspiracies and controversies. -The Skeptics' Guide to the Universe: Your escape to reality - Produced by SGU Productions, LLC: https://www.theskepticsguide.org</description>
+    <link>https://www.theskepticsguide.org/podcast/sgu</link>
+    <docs>https://blogs.law.harvard.edu/tech/rss</docs>
+    <language>en-us</language>
+    <lastBuildDate>Wed, 19 Oct 2016 11:22:00 -0400</lastBuildDate>
+    <pubDate>Wed, 19 Oct 2016 17:02:29 -0400</pubDate>
+    <ttl>60</ttl>
+    <itunes:author>Dr. Steven Novella</itunes:author>
+    <itunes:new-feed-url>https://feed.theskepticsguide.org/feed/rss.aspx?feed=sgu</itunes:new-feed-url>
+    <itunes:image href="https://www.theskepticsguide.org/images/SGUlogo2018.png" />
+    <itunes:keywords>skeptic,skepticism,science,paranormal,psuedoscience,fringe-science</itunes:keywords>
+    <itunes:subtitle>Your Escape to Reality</itunes:subtitle>
+    <itunes:summary>The Skeptics' Guide to the Universe is a weekly science podcast discussing the latest science news, critical thinking, bad science, conspiracies and controversies. -The Skeptics' Guide to the Universe: Your escape to reality - Produced by SGU Productions, LLC: https://www.theskepticsguide.org</itunes:summary>
+    <itunes:category text="Science" />
+    <itunes:explicit>no</itunes:explicit>
+    <item>
+      <title>The Skeptics Guide #1118 - Dec 12 2026</title>
+      <description>News Items: Steeling A Lunar Wheel, Brain Gene Therapy Death, Fake Biosignatures, Physical Activity vs Diet for Health, The Physics of Knitting; Who's That Noisy; From TikTok: Bode's Law; Science or Fiction</description>
+      <enclosure url="https://traffic.libsyn.com/secure/skepticsguide/skepticast2026-12-12.mp3" length="128569463" type="audio/mpeg" />
+      <pubDate>Sat, 12 Dec 2026 10:00:00 -0400</pubDate>
+      <guid>https://www.theskepticsguide.org/podcast/sgu/1118</guid>
+    </item>
+    <item>
+      <title>The Skeptics Guide #1117 - Dec 5 2026</title>
+      <description>Quickie with Bob: Parker Solar Probe; News Items: Time on the Moon, Genetic Tests for Disease Risk, Controversial Environmental Law, AI and Cryptography; Who's That Noisy; Name That Logical Fallacy; Holiday Scams; Science or Fiction</description>
+      <enclosure url="https://pscrb.fm/rss/p/traffic.libsyn.com/secure/skepticsguide/skepticast2026-12-05.mp3" length="118125917" type="audio/mpeg" />
+      <pubDate>Sat, 5 Dec 2026 10:00:00 -0400</pubDate>
+      <guid>https://www.theskepticsguide.org/podcast/sgu/1117</guid>
+    </item>
+    <item>
+      <title>The Skeptics Guide #1116 - Nov 28 2026</title>
+      <description>Live From Sydney, Australia, with Guests George Hrab, Andrea Jones Rooy, and Brian Wecht; Futurism of 2001: A Space Odyssey; News Items: iTunes Launches, Stem Cell Research, Large Hadron Collider, IPPC Report on Global Warming, The End of History, Wholesome Entertainers, The Human Genome Project; Predictions for the coming decade; Science or Fiction</description>
+      <enclosure url="https://traffic.libsyn.com/secure/skepticsguide/skepticast2026-11-28.mp3" length="106814547" type="audio/mpeg" />
+      <pubDate>Sat, 28 Nov 2026 10:00:00 -0400</pubDate>
+      <guid>https://www.theskepticsguide.org/podcast/sgu/1116</guid>
+    </item>
+</channel>
+</rss>
