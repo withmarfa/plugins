@@ -165,7 +165,8 @@ test("one 404 is no proof that a restored contact is gone", async () => {
   await w.once();
   w.soon();
   w.marfa.trash(w.row(person).id);
-  await w.once({ google_contacts_read_only: true });
+  await w.settled();
+  w.people.recover(person);
   w.marfa.restore(w.row(person).id);
   w.people.arm(/^GET .*\/people\/c\d+$/, { kind: "missing" });
   w.soon();

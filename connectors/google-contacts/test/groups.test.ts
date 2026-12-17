@@ -120,6 +120,15 @@ test("a label deleted in Marfa takes no one with it, and comes back with the sam
   expect(w.harness.problems()).toEqual({});
 });
 
+test("a label Google doesn't know at once after making it gets its people all the same", async () => {
+  const { club, people } = await clubbed();
+  const id = await trashed(club);
+  w.people.settling = 2;
+  w.marfa.restore(id);
+  await w.once();
+  expect(people.map(inGoogle)).toEqual([["Club"], ["Club"]]);
+});
+
 test("a label deleted in Google keeps its people in Marfa, and a restore puts them back", async () => {
   const { club, listed } = await clubbed();
   w.people.dropGroup(club);
