@@ -134,6 +134,8 @@ export interface Spec {
   readonly observed?: ReadonlySet<string>;
   readonly firstAgreement?: "preserve" | "hold";
   readonly adopt?: Adopt;
+  // The fields `finer` names for this row and entry.
+  readonly finerNow?: ReadonlySet<string>;
   readonly type: string;
   readonly source: string;
   readonly link: string | undefined;
@@ -223,18 +225,9 @@ function forRowOf(
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
   const policy = kind.policy?.(item, entry, archiving);
-  const adopt =
-    entry === undefined
-      ? undefined
-      : adoptOf(
-          kind,
-          policy?.adopt,
-          item === undefined
-            ? undefined
-            : kind.finer?.(item.properties, entry.properties),
-        );
-  if (policy === undefined)
-    return adopt === undefined ? kind : { ...kind, adopt };
+  const finerNow = finerOf(kind, item, entry);
+  const base = finerNow === undefined ? kind : { ...kind, finerNow };
+  if (policy === undefined) return base;
   const readOnly = new Set(kind.readOnly);
   const observed = new Set<string>();
   for (const [field, mode] of Object.entries(policy.fields ?? {})) {
@@ -251,38 +244,45 @@ function forRowOf(
     }
   }
   return {
-    ...kind,
+    ...base,
     readOnly,
     observed,
     ...(policy.owned !== undefined && { owned: policy.owned }),
     ...(policy.firstAgreement !== undefined && {
       firstAgreement: policy.firstAgreement,
     }),
-    ...(adopt !== undefined && { adopt }),
+    ...(policy.adopt !== undefined &&
+      entry !== undefined && { adopt: adoptOf(kind, policy.adopt) }),
     twoWay: kind.twoWay && policy.owned !== false,
   };
 }
 
-function declared(kind: Spec, name: string): boolean {
-  return kind.fields.includes(name) || kind.omitted.has(name);
+function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
+  if (adopt === true) return true;
+  for (const name of adopt)
+    if (
+      name !== "tags" &&
+      name !== "favorite" &&
+      !kind.fields.includes(name) &&
+      !kind.omitted.has(name)
+    )
+      throw new Error(`undeclared policy field ${name}`);
+  return new Set(adopt.filter((name) => name !== kind.link));
 }
 
-function adoptOf(
+function finerOf(
   kind: Spec,
-  adopt: true | readonly string[] | undefined,
-  finer: readonly string[] = [],
-): Adopt | undefined {
-  if (adopt === true) return true;
-  for (const name of adopt ?? [])
-    if (name !== "tags" && name !== "favorite" && !declared(kind, name))
-      throw new Error(`undeclared policy field ${name}`);
-  for (const name of finer)
-    if (!declared(kind, name))
+  item: Item | undefined,
+  entry: Entry | undefined,
+): ReadonlySet<string> | undefined {
+  if (kind.finer === undefined || item === undefined || entry === undefined)
+    return undefined;
+  const names = kind.finer(item.properties, entry.properties);
+  for (const name of names)
+    if (!kind.fields.includes(name) && !kind.omitted.has(name))
       throw new Error(`undeclared finer field ${name}`);
-  if (adopt === undefined && finer.length === 0) return undefined;
-  return new Set(
-    [...(adopt ?? []), ...finer].filter((name) => name !== kind.link),
-  );
+  const fields = names.filter((name) => name !== kind.link);
+  return fields.length === 0 ? undefined : new Set(fields);
 }
 
 export function unreadableIn(
@@ -1195,6 +1195,7 @@ export class Rows {
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,
+      finer: kind.finerNow,
       agreement,
       row: {
         properties: row.properties,
@@ -1256,6 +1257,7 @@ export class Rows {
         field !== undefined &&
         kind.adopt instanceof Set &&
         kind.adopt.has(field),
+      finer: field !== undefined && merged.finerKept.includes(field),
     });
     for (const [key, message] of settled.faults)
       this.hooks.condition(key, message);
@@ -2404,9 +2406,11 @@ export class Rows {
       if (row === undefined || row.state === "trashed") return;
       const kind = forRow(this.kind, row);
       if (kind.owned === false) return;
+      const finer = finerOf(this.kind, row, answered);
       const eligible = fields.filter(
         (field) =>
           kind.fields.includes(field) &&
+          finer?.has(field) !== true &&
           (!recovering ||
             mark(held(row.properties, field)) ===
               mark(held(captured.properties, field)) ||

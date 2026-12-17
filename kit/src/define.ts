@@ -728,10 +728,10 @@ export interface Kind<K extends string = string> {
       ) => RowPolicy)
     | undefined;
   /**
-   * The fields where the row says in more detail what the entry says, such as
-   * `in_progress` for open, given the properties of each as `policy` is, for an
-   * entry only. The row's value is kept as `adopt` keeps one. Changes no
-   * ownership or direction. A name the kind doesn't declare fails the run.
+   * Fields where the row says in more detail what the entry says, such as
+   * `in_progress` for open. The row's value stays where nothing is agreed, or
+   * where Marfa has no change waiting and the vendor reads back a coarser word
+   * of what it was sent. A name the kind doesn't declare fails the run.
    */
   readonly finer?:
     | ((
