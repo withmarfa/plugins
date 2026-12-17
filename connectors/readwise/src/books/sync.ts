@@ -77,7 +77,7 @@ function byId<Id>(
   );
 }
 
-/** What an entry names of one connection: the links wanted, and those the row holds that `keep` says to leave. None where the row holds one to a target in the bin, since the kit would take it for gone. */
+/** What an entry names of one connection: the links wanted, and those the row holds that `keep` says to leave. None where the row holds one to a target in the bin, which the kit would take for gone, or where nothing is new: the kit reads a row twice for each connection named. */
 function named(
   row: Item | undefined,
   connection: string,
@@ -85,15 +85,24 @@ function named(
   targets: ReadonlyMap<string, Item>,
   wanted: readonly string[],
   keep: (link: string) => boolean,
+  agreed: boolean,
 ): readonly Target[] | undefined {
   const held = row?.edges?.[connection];
   if (held !== undefined && held.next_cursor !== null) return undefined;
   const links = new Set(wanted);
+  const now = new Set<string>();
   for (const { to_id: id } of held?.data ?? []) {
     const target = targets.get(id);
     if (target === undefined || target.state === "trashed") return undefined;
+    now.add(linkOf(target));
     if (keep(linkOf(target))) links.add(linkOf(target));
   }
+  if (
+    agreed &&
+    links.size === now.size &&
+    [...links].every((link) => now.has(link))
+  )
+    return undefined;
   return [...links].sort().map((id) => ({ type, id }));
 }
 
@@ -119,6 +128,7 @@ class Writer {
     private readonly account: string,
     private readonly books: ReadonlyMap<number, Item>,
     private readonly lists: readonly Item[],
+    public connected: Progress["connected"],
   ) {}
 
   async putLists(lists: readonly List[]): Promise<void> {
@@ -149,6 +159,15 @@ class Writer {
       [...sourceRows.values()].filter(active),
     );
     const unknown = new Set<string>();
+    const before = this.connected;
+    const to = [
+      ...(listsOn ? ["lists"] : []),
+      ...(sourcesOn ? ["sources"] : []),
+    ].join();
+    const agreed = (row: Item | undefined): boolean =>
+      row !== undefined &&
+      before?.to === to &&
+      Date.parse(row.updated_at) <= before.changed;
     const entries = found
       .filter(({ status }) => status !== deletedShelf)
       .map((book) => {
@@ -167,9 +186,10 @@ class Writer {
               .map((id) => listLink(account, id))
               .filter((link) => listed.has(link) && !binned.has(link)),
             (link) => !listed.has(link),
+            agreed(row),
           );
-        const before = row?.properties["highlights_source"];
-        const joined = new Set(Array.isArray(before) ? before.map(String) : []);
+        const known = row?.properties["highlights_source"];
+        const joined = new Set(Array.isArray(known) ? known.map(String) : []);
         const isIn =
           sourcesOn &&
           named(
@@ -179,6 +199,7 @@ class Writer {
             sourceRows,
             (matches.get(book.id) ?? []).filter((link) => !joined.has(link)),
             () => true,
+            agreed(row),
           );
         // Only a connection seen on the row: one named is written as the run ends, so a run cut off first would leave it looking removed.
         for (const { to_id: id } of row?.edges?.[highlightsIn]?.data ?? []) {
@@ -199,6 +220,14 @@ class Writer {
       });
     await this.scope.upsert(bookType.id, entries);
     for (const { id } of found) this.written.add(id);
+    if (library !== undefined)
+      this.connected = {
+        to,
+        changed: Math.max(
+          0,
+          ...[...this.books.values()].map((row) => Date.parse(row.updated_at)),
+        ),
+      };
     if (unknown.size > 0)
       context.log.condition(
         "readwise:books-shelf",
@@ -274,7 +303,14 @@ export async function syncBooks(
       stillThere: ids.length === 0 ? [] : await client.books(ids),
     }));
     if (read === undefined) return;
-    const writer = new Writer(context, scope, account, books, listRows);
+    const writer = new Writer(
+      context,
+      scope,
+      account,
+      books,
+      listRows,
+      progress.connected,
+    );
     const found = bring.lists(read.lists);
     await writer.putLists(found);
     await writer.putBooks(read.stillThere, found);
@@ -317,7 +353,14 @@ export async function syncBooks(
   if (read === undefined) return;
   const { library, stillThere, sessions, whole } = read;
   const everyBook = [...(library?.found ?? []), ...stillThere];
-  const writer = new Writer(context, scope, account, books, listRows);
+  const writer = new Writer(
+    context,
+    scope,
+    account,
+    books,
+    listRows,
+    progress.connected,
+  );
   const broughtLists = bring.lists(read.lists);
   await writer.putLists(broughtLists);
   if (library !== undefined)
@@ -385,6 +428,7 @@ export async function syncBooks(
       ...(newest !== undefined && { after: newest }),
       wholeAt: whole || before === undefined ? isoAt(now) : before.wholeAt,
     },
+    ...(writer.connected && { connected: writer.connected }),
     missing,
   };
   // A run that learned nothing new writes nothing.

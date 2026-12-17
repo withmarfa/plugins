@@ -163,14 +163,16 @@ export function preflight(
     if (from.length > 0)
       context.holdDeletes({
         vendor: "Readwise",
-        things:
-          inBooks.length > 0
-            ? "highlights, documents, books and lists"
-            : documents === undefined
-              ? "highlights"
-              : deletes.length === 0
-                ? "documents and highlights"
-                : "highlights and documents",
+        things: [
+          ...(documents !== undefined && deletes.length > 0
+            ? ["highlights and documents"]
+            : documents !== undefined
+              ? ["documents and highlights"]
+              : deletes.length > 0
+                ? ["highlights"]
+                : []),
+          ...(inBooks.length > 0 ? ["books and lists"] : []),
+        ].join(", "),
         from,
       });
   });

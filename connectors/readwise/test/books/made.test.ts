@@ -142,14 +142,47 @@ describe("a book made in Marfa", () => {
   });
 });
 
+it("makes a restored book again where Books lost it, with its note and its highlights", async () => {
+  const run = await shelves();
+  const list = run.books.list("Winter");
+  const book = run.books.book({
+    ...work,
+    status: "finished",
+    note: "Lent to Sam",
+    list_ids: [list.id],
+  });
+  await run.once();
+  const { id } = run.row(book.id);
+  run.marfa.trash(id);
+  await run.once();
+  run.books.books.splice(0);
+  run.marfa.restore(id);
+  for (let runs = 0; runs < 3; runs += 1) await run.once();
+  expect(run.books.books).toHaveLength(1);
+  const [again] = run.books.books;
+  expect(again).toMatchObject({
+    ...work,
+    status: "finished",
+    list_ids: [list.id],
+  });
+  expect(run.rows("readwise.book")).toHaveLength(1);
+  expect(run.row(again?.id ?? 0)).toMatchObject({
+    id,
+    state: "active",
+    properties: { notes: "Lent to Sam", shelf: "finished" },
+  });
+  expect(run.joined(id, inCollection)).toEqual([run.listRow(list.id).id]);
+  expect(run.problems()).toEqual({});
+});
+
 describe("a list", () => {
   it("is made, filled, renamed and emptied from Marfa, and follows Books the other way", async () => {
     const run = await shelves();
     const [one, two] = [run.books.book(), run.books.book()];
     await run.once();
     const { id } = run.made("list", { title: "Winter" });
+    for (let runs = 0; runs < 3; runs += 1) await run.once();
     const edge = run.marfa.drawEdge(run.row(one.id).id, id, inCollection);
-    await run.once();
     await run.once();
     const [list] = run.books.lists;
     if (list === undefined) throw new Error("no list was made");
@@ -232,6 +265,26 @@ describe("a list", () => {
     expect(run.sent()).toEqual([]);
   });
 });
+
+it.each(["books", "lists"])(
+  "makes one of %s where the run is killed as its create lands",
+  async (path) => {
+    const run = await shelves();
+    const type = path === "books" ? "book" : "list";
+    await run.once();
+    const { id } = run.made(type, { ...work, title: "Winter" });
+    await run.killed("Readwise", () =>
+      run.vendor.writes.some(
+        (write) => write.method === "POST" && write.path.endsWith(path),
+      ),
+    );
+    run.restart();
+    for (let runs = 0; runs < 2; runs += 1) await run.once();
+    expect(run.books[path as "books" | "lists"]).toHaveLength(1);
+    expect(run.rows(`readwise.${type}`).map((row) => row.id)).toEqual([id]);
+    expect(run.problems()).toEqual({});
+  },
+);
 
 describe("a book and its highlights", () => {
   const source = (run: Shelves, id: number, more: object) =>

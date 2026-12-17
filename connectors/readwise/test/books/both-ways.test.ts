@@ -225,3 +225,25 @@ describe("a book both ways", () => {
     ]);
   });
 });
+
+it("follows each reading session, deleted ones out, over pages and over days", async () => {
+  const run = await shelves();
+  run.books.paging.size = 2;
+  const books = [1, 2, 3].map(() => run.books.book());
+  const [first, , last] = books;
+  if (first === undefined || last === undefined) throw new Error("unset");
+  const sessions = books.map(({ id }) => run.books.session({ book_id: id }));
+  await run.once();
+  expect(books.map(({ id }) => run.sessions(id).length)).toEqual([1, 1, 1]);
+  const at = "2026-12-10T09:00:00Z";
+  Object.assign(sessions[0] ?? {}, { is_deleted: true, deleted_at: at });
+  Object.assign(sessions[2] ?? {}, { caption: "On the train", updated: at });
+  run.books.session({ book_id: last.id, updated: at });
+  await run.once();
+  expect(run.sessions(first.id)).toEqual([]);
+  expect(run.sessions(last.id)).toHaveLength(2);
+  expect(run.sessions(last.id)).toContainEqual(
+    expect.objectContaining({ caption: "On the train" }),
+  );
+  expect(run.problems()).toEqual({});
+});

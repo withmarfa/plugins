@@ -241,6 +241,22 @@ async function takeBook(
   return { id, status: "want_to_read" };
 }
 
+/** Puts a restored book back on the lists it is still connected to in Marfa, which may have been made again without it. */
+async function rejoin(
+  item: Item,
+  id: number,
+  context: OutboundContext,
+  session: Session,
+): Promise<void> {
+  const on = (await session.library()).find((book) => book.id === id)?.list_ids;
+  for (const list of await session.lists()) {
+    if (on?.includes(list.id) === true) continue;
+    const members = await session.members(list.id, context);
+    if (members.some((row) => row.id === item.id))
+      await session.client.join(list.id, [id]);
+  }
+}
+
 /** Makes the row's book, or takes the one already there, then sends what the row says of it. */
 async function createBook(
   change: Change,
@@ -266,7 +282,8 @@ async function createBook(
   if (remake || status === deletedShelf)
     wanted.fields.status ??= shelfBack(row);
   await sendFields(id, wanted, own, session.client);
-  if (!remake) await sendMemberships(change, id, wanted.refused, session);
+  if (remake) await rejoin(item, id, context, session);
+  else await sendMemberships(change, id, wanted.refused, session);
   if (wanted.refused.size > 0)
     throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
   const { account } = session;
@@ -472,22 +489,6 @@ async function refill(
     );
 }
 
-/** Puts a restored book back on the lists that were made again without it. */
-async function rejoin(
-  item: Item,
-  id: number,
-  context: OutboundContext,
-  session: Session,
-): Promise<void> {
-  const on = (await session.library()).find((book) => book.id === id)?.list_ids;
-  for (const list of await session.lists()) {
-    if (on?.includes(list.id) === true) continue;
-    const members = await session.members(list.id, context);
-    if (members.some((row) => row.id === item.id))
-      await session.client.join(list.id, [id]);
-  }
-}
-
 const isGone = ({ kind }: Change) => kind === "trashed" || kind === "purged";
 
 export const inBooks = ({ item: { type } }: Change): boolean =>
@@ -561,7 +562,7 @@ export async function deletesFrom(
   const { account } = session;
   const wholes = [
     {
-      where: "in Readwise Books",
+      where: "on your shelves",
       mark: "book",
       idOf: bookId,
       type: bookType.id,

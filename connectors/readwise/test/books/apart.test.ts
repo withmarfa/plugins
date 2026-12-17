@@ -6,6 +6,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const inCollection = "in-collection";
 const on = { readwise_books: true };
 const off = { readwise_books: false };
 const at = (hours: number) => {
@@ -37,20 +38,24 @@ describe("with Books off", () => {
   it("never sends an edit made before Books was turned on", async () => {
     const run = await shelves();
     const list = run.books.list("Winter");
-    const { id } = run.books.book();
+    const { id } = run.books.book({ list_ids: [list.id] });
     await run.once();
     await run.once(off);
     run.edit(id, { review: "Written with it off.", shelf: "finished" });
     run.marfa.edit(run.listRow(list.id).id, { title: "Spring" });
     run.made("book", { title: "Made with it off", author: "A. Writer" });
+    const other = run.books.list("Summer");
+    run.marfa.removeEdge(run.marfa.edges.at(-1)?.id ?? "");
     await run.once(off);
     run.sent();
     for (let runs = 0; runs < 2; runs += 1) await run.once();
     expect(run.sent()).toEqual([]);
     run.edit(id, { review: "Written with it on." });
+    run.marfa.drawEdge(run.row(id).id, run.listRow(other.id).id, inCollection);
     await run.once();
     expect(run.sent()).toEqual([
       ["PATCH books", { items: [{ id, review: "Written with it on." }] }],
+      [`POST lists/${other.id}/books`, { ids: [id] }],
     ]);
   });
 
@@ -119,6 +124,20 @@ describe.each(Object.entries(broken))("Books answering with %s", (_, how) => {
     expect(run.problems()).toEqual({});
   });
 
+  it("to the look before a create leaves it for the next run", async () => {
+    const run = await shelves();
+    await run.once();
+    const landed = newHighlight(run);
+    run.made("book", { title: "The Paper Lighthouse", author: "Ines Varga" });
+    run.vendor.fail(how, /^GET .*books$/);
+    await run.once();
+    expect(landed()).toBe(true);
+    expect(run.books.books).toEqual([]);
+    await recover(run, how);
+    expect(run.books.books).toHaveLength(1);
+    expect(run.problems()).toEqual({});
+  });
+
   it("to a write stops nothing else, and the edit goes next run", async () => {
     const run = await shelves();
     const book = run.books.book();
@@ -138,6 +157,28 @@ describe.each(Object.entries(broken))("Books answering with %s", (_, how) => {
     expect(run.row(book.id).properties["review"]).toBe("Mine.");
     expect(run.problems()).toEqual({});
   });
+});
+
+it("deletes nothing in a run that could not count what it would delete, and holds a delete of many", async () => {
+  const run = await shelves();
+  const books = Array.from({ length: 100 }, () => run.books.book());
+  await run.once();
+  const highlight = run.marfa.row("primary:highlight:21");
+  run.marfa.edit(highlight.id, { note: "Mine" });
+  for (const { id } of books.slice(0, 22)) run.marfa.trash(run.row(id).id);
+  const deleted = () => books.filter(({ status }) => status === "deleted");
+  run.vendor.fail("down", /^GET .*books$/);
+  await run.once();
+  expect(run.vendor.sources[1]?.highlights[0]?.note).toBe("Mine");
+  expect(deleted()).toEqual([]);
+  await run.once();
+  expect(deleted()).toHaveLength(22);
+  expect(run.problems()).toEqual({});
+  for (const { id } of books.slice(22, 52)) run.marfa.trash(run.row(id).id);
+  await expect(run.once()).rejects.toThrow(
+    "30 of the 78 books and lists on your shelves",
+  );
+  expect(deleted()).toHaveLength(22);
 });
 
 describe("what Books no longer lists", () => {
