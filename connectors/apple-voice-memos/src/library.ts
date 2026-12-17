@@ -104,8 +104,8 @@ export function recordingOf(value: unknown): Recording {
 }
 
 const libraryRoute = "/v1/voice-memos/library";
-// A snapshot lasts 120 seconds at the bridge; a library that outlasts it three
-// times in a row fails the run rather than read for ever.
+// A snapshot lasts 120 seconds at the bridge; a read that finds one gone starts
+// again from the first page, up to three times.
 const tries = 3;
 
 export async function readLibrary(bridge: Bridge): Promise<Library> {

@@ -41,7 +41,7 @@ A body is never blanked for a transcript that couldn't be read. A recording that
 - **A recording or folder gone from Voice Memos** is archived, and comes back active when Voice Memos serves it again, with the body it held. Deleting a recording in Voice Memos moves it to Recently Deleted, which the bridge doesn't serve, so it is archived too.
 - **A bridge that is unavailable is not an empty library.** The run fails and nothing is archived.
 - **Large batches.** A run that would archive every recording or folder, more than 20 and more than a quarter of them, or more than 100 of them, holds the batch until you set `apple_voice_memos_confirm_archives` to the value its condition names. Deleting many recordings in Voice Memos at once meets this hold.
-- **A busy Voice Memos store.** The bridge answers that it is busy while the database is locked. The run waits and tries again, up to three times, then fails.
+- **A busy Voice Memos store.** The bridge answers that it is busy while the database is locked. The run waits 10 seconds and reads again, up to three reads in all, then fails.
 
 ## Known limits
 

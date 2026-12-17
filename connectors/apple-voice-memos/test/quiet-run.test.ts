@@ -25,7 +25,7 @@ quietRun({
     const work = bridge.folder("Work");
     for (let at = 0; at < size; at += 1)
       bridge.recording(at % 2 === 0 ? home : work, `Recording ${String(at)}`, {
-        state: at % 3 === 0 ? "present" : "none",
+        state: at % 3 === 0 ? "present" : at % 10 === 1 ? "unknown" : "none",
         transcript: `Words ${String(at)}`,
       });
     return {
