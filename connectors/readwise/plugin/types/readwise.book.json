@@ -1,0 +1,202 @@
+{
+  "id": "readwise.book",
+  "label": "Readwise Book",
+  "description": "A book in Readwise Books, with the shelf it is on, your rating and review, and each reading session.",
+  "parent": "core.media.book",
+  "fields": {
+    "canonical_key": {
+      "type": "string",
+      "description": "The book's identity within one Readwise account."
+    },
+    "readwise_id": {
+      "type": "string",
+      "description": "The book's ID in Readwise Books."
+    },
+    "account": {
+      "type": "string",
+      "description": "The connector's account label. It fills this in on a row made without one, and leaves alone a row that names another."
+    },
+    "shelf": {
+      "type": "enum",
+      "enum_values": [
+        "unsorted",
+        "interested",
+        "want_to_read",
+        "currently_reading",
+        "paused",
+        "finished",
+        "did_not_finish"
+      ],
+      "description": "The shelf the book is on. Set it to move the book in Readwise, which also moves `progress`. Readwise can't put a book back to unsorted, and takes interested and paused only where that shelf is turned on in its app."
+    },
+    "shelved_at": {
+      "type": "datetime",
+      "description": "When the book last moved to another shelf."
+    },
+    "started_reading_at": {
+      "type": "datetime",
+      "description": "When you started the book. Moving it to another shelf doesn't set this. Set it to change it in Readwise."
+    },
+    "finished_reading_at": {
+      "type": "datetime",
+      "description": "When you finished the book, not before you started it. Set it to change it in Readwise."
+    },
+    "readwise_rating": {
+      "type": "number",
+      "description": "Your rating as Readwise holds it, from 0.25 to 5 in steps of 0.25. Set it to change the rating exactly. `rating` is this in whole stars."
+    },
+    "review": {
+      "type": "string",
+      "description": "Your review, up to 10,000 characters. It can be public on the book's page in Readwise, so keep private words in `notes`."
+    },
+    "reading_progress": {
+      "type": "number",
+      "description": "How much of the book has been read, from 0 to 1, worked out by Readwise from the reading sessions."
+    },
+    "is_private": {
+      "type": "boolean",
+      "description": "Whether the book is hidden from your public Readwise profile."
+    },
+    "origin": {
+      "type": "string",
+      "description": "How the book reached Readwise Books, such as kindle, uploaded_ebook, physical or api."
+    },
+    "asin": {
+      "type": "string",
+      "description": "The Amazon identifier of the edition."
+    },
+    "product_id": {
+      "type": "string",
+      "description": "The edition's ID in the Readwise catalog."
+    },
+    "format": {
+      "type": "string",
+      "description": "The edition's format, such as ebook, paperback or audiobook."
+    },
+    "word_count": {
+      "type": "integer",
+      "description": "How many words the edition has."
+    },
+    "manual_total_pages": {
+      "type": "integer",
+      "description": "The page count you gave your copy, from 1 to 5,000. Set it to change it in Readwise, which can't clear it."
+    },
+    "manual_total_seconds": {
+      "type": "integer",
+      "description": "The length you gave your audiobook, in seconds, from 1 to 360,000. Set it to change it in Readwise, which can't clear it."
+    },
+    "readwise_updated_at": {
+      "type": "datetime",
+      "description": "When Readwise last recorded a change to the book."
+    },
+    "readwise_note": {
+      "type": "string",
+      "description": "The private note as Readwise holds it, where `notes` was edited in Marfa and the two differ."
+    },
+    "highlights_source": {
+      "type": "array",
+      "items_type": "string",
+      "description": "The sources the connector has connected this book to, so it never draws again a connection you removed."
+    },
+    "original_values": {
+      "type": "object",
+      "description": "Values Readwise sent in a shape their field's kind refuses, kept as sent, by field name."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "notes" },
+  "link_field": "canonical_key",
+  "tables": {
+    "reading_sessions": {
+      "label": "Reading sessions",
+      "description": "Each time you read or listened to the book, as Readwise recorded it.",
+      "order": "started_at",
+      "columns": {
+        "started_at": {
+          "type": "datetime",
+          "description": "When the session started."
+        },
+        "ended_at": {
+          "type": "datetime",
+          "description": "When the session ended, empty while it is under way."
+        },
+        "paused_seconds": {
+          "type": "integer",
+          "description": "How long the session was paused, in seconds.",
+          "adds_up": "sum"
+        },
+        "total_time_seconds": {
+          "type": "integer",
+          "description": "How long you read, in seconds, pauses left out.",
+          "adds_up": "sum"
+        },
+        "total_xp": {
+          "type": "integer",
+          "description": "The points Readwise gave the session.",
+          "adds_up": "sum"
+        },
+        "total_highlights": {
+          "type": "integer",
+          "description": "How many highlights you made in the session.",
+          "adds_up": "sum"
+        },
+        "format": {
+          "type": "string",
+          "description": "What you read: paper, ebook or audiobook.",
+          "max_length": 64
+        },
+        "percent_at_start": {
+          "type": "number",
+          "description": "Where an ebook session started, as a share of the book from 0 to 1."
+        },
+        "percent_at_end": {
+          "type": "number",
+          "description": "Where an ebook session ended, as a share of the book from 0 to 1."
+        },
+        "page_at_start": {
+          "type": "integer",
+          "description": "The page a paper session started on."
+        },
+        "page_at_end": {
+          "type": "integer",
+          "description": "The page a paper session ended on."
+        },
+        "seconds_at_start": {
+          "type": "integer",
+          "description": "Where an audiobook session started, in seconds."
+        },
+        "seconds_at_end": {
+          "type": "integer",
+          "description": "Where an audiobook session ended, in seconds."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "The time zone you read in.",
+          "max_length": 64
+        },
+        "local_date": {
+          "type": "date",
+          "description": "The day of the session in its time zone."
+        },
+        "origin": {
+          "type": "string",
+          "description": "What recorded the session, such as bookwise, kindle, audible or manual.",
+          "max_length": 64
+        },
+        "device": {
+          "type": "string",
+          "description": "The device you read on, as its vendor and model.",
+          "max_length": 255
+        },
+        "caption": {
+          "type": "string",
+          "description": "Your caption on the session in the Readwise feed.",
+          "max_length": 10000
+        },
+        "published_at": {
+          "type": "datetime",
+          "description": "When the session was posted to your Readwise feed, empty where it is not there."
+        }
+      }
+    }
+  }
+}

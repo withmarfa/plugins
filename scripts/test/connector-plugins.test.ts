@@ -675,12 +675,14 @@ describe("the plugins the real connectors are published as", () => {
     );
   });
 
-  it("holds Readwise's sources and highlights in their widest shape, carried back with Reader on, beside its file and picture types", async () => {
+  it("holds Readwise's sources, highlights, books and lists in their widest shape, carried back with Reader on, beside its file and picture types", async () => {
     expect(
       (await kindsOf("readwise")).map((kind) => [kind.type, kind.direction]),
     ).toEqual([
       ["readwise.source", "both"],
       ["readwise.highlight", "both"],
+      ["readwise.book", "both"],
+      ["readwise.list", "both"],
       ["readwise.file", "in"],
       ["readwise.picture", "in"],
     ]);
@@ -742,7 +744,16 @@ describe("the plugins the real connectors are published as", () => {
     ],
     ["google-calendar", ["google.calendar.in-calendar", "parent-of"]],
     ["podcasts", ["in-collection", "derived-from", "attached-to"]],
-    ["readwise", ["excerpt-of", "references", "attached-to"]],
+    [
+      "readwise",
+      [
+        "excerpt-of",
+        "references",
+        "in-collection",
+        "readwise.highlights-in",
+        "attached-to",
+      ],
+    ],
     ["rss", ["attached-to"]],
     ["todoist", undefined],
   ])("names the edge types %s writes, and no other", async (name, expected) => {

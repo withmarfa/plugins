@@ -35,6 +35,7 @@ import { proveKeys } from "./keys.js";
 import { proveOwnerItems } from "./owner-items.js";
 import { proveRaindrop } from "./raindrop.js";
 import { proveReadwise } from "./readwise.js";
+import { proveReadwiseBooks } from "./readwise-books.js";
 import { proveReadwiseWithReader } from "./readwise-with-reader.js";
 import { proveSandbox } from "./sandbox.js";
 import { proveRss } from "./rss.js";
@@ -93,6 +94,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "owner-items": (c) => proveOwnerItems(c.marfa, c.url, c.manager),
   "readwise-with-reader": (c) =>
     proveReadwiseWithReader(c.marfa, c.url, c.mintKey),
+  "readwise-books": (c) => proveReadwiseBooks(c.marfa, c.url),
   sandbox: (c) => proveSandbox(c.url, c.manager),
   raindrop: (c) => proveRaindrop(c.marfa, c.url),
   "apple-notes": (c) => proveAppleNotes(c.marfa, c.url),

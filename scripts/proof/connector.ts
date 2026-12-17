@@ -150,6 +150,7 @@ export class ConnectorUnderProof {
   async stopped(
     args: readonly string[],
     until: () => Promise<void>,
+    signal: NodeJS.Signals = "SIGTERM",
   ): Promise<{ code: number | null; output: string }> {
     await this.prepare(this.given);
     const launched = await launchProof({
@@ -163,7 +164,7 @@ export class ConnectorUnderProof {
       output += chunk.toString();
     });
     void until().then(() => {
-      launched.kill("SIGTERM");
+      launched.kill(signal);
     });
     const exit = await launched.exited;
     return { code: exit.code, output };
@@ -362,10 +363,11 @@ export async function lastRun(marfa: MarfaClient, keyId: string) {
   return found.last_run;
 }
 
+// Rows by the source's own ID. With no source named, every row of the type, one made in Marfa by its item ID.
 export async function rowsOf(
   marfa: MarfaClient,
   type: string,
-  source: string,
+  source?: string,
 ): Promise<Map<string, Item>> {
   const rows = new Map<string, Item>();
   let cursor: string | undefined;
@@ -374,7 +376,7 @@ export async function rowsOf(
       params: {
         query: {
           type,
-          source,
+          ...(source !== undefined && { source }),
           state: "any",
           limit: 200,
           ...(cursor !== undefined && { cursor }),
@@ -386,6 +388,7 @@ export async function rowsOf(
     for (const row of data.data) {
       const item = "item" in row ? row.item : row;
       if (item.source_id !== undefined) rows.set(item.source_id, item);
+      else if (source === undefined) rows.set(item.id, item);
     }
     cursor = data.next_cursor ?? undefined;
   } while (cursor !== undefined);

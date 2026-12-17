@@ -55,6 +55,7 @@ export const GROUPS = [
     statements: 16,
     seconds: 120,
   },
+  { name: "readwise-books", instance: "own", statements: 14, seconds: 95 },
   { name: "sandbox", instance: "own", statements: 4 },
   { name: "raindrop", instance: "own", statements: 19, seconds: 20 },
   { name: "apple-notes", instance: "own", statements: 17, seconds: 11 },

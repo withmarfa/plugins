@@ -18,6 +18,12 @@ import {
   writableHighlightFields,
   writableSourceFields,
 } from "./readwise.js";
+import {
+  bookType,
+  listType,
+  writableBookFields,
+  writableListFields,
+} from "./types.js";
 
 export function exportPolicy(
   type: string,
@@ -72,6 +78,7 @@ export function exportPolicy(
 export interface PolicyConfig {
   account: string;
   reader: boolean;
+  books: boolean;
   inboundOnly: boolean;
   keepMine: boolean;
 }
@@ -90,6 +97,8 @@ export function rowPolicy(
       ofAnotherAccount(item, config.account))
   )
     return { owned: false };
+  if (type === bookType.id || type === listType.id)
+    return booksPolicy(type, config);
   return type === sourceType.id
     ? sourcePolicy(config, item, entry, archiving)
     : highlightPolicy(type, config, item, entry);
@@ -100,6 +109,21 @@ function each(
   policy: FieldPolicy,
 ): Record<string, FieldPolicy> {
   return Object.fromEntries(fields.map((field) => [field, policy]));
+}
+
+// Readwise takes no change to the private note, so an edit to it stays in Marfa and is never put back.
+function booksPolicy(
+  type: string,
+  { books, inboundOnly }: PolicyConfig,
+): RowPolicy {
+  if (!books) return { owned: false };
+  const carried = inboundOnly ? "observe" : "sync";
+  return {
+    fields:
+      type === bookType.id
+        ? { ...each(writableBookFields, carried), notes: "observe" }
+        : each(writableListFields, carried),
+  };
 }
 
 function fromReader(item: Item | undefined, entry: Entry | undefined): boolean {

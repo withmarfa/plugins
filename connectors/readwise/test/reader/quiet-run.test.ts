@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { quietRun } from "../../../../kit/test/quiet-run.js";
 import { ScriptedServer } from "../../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../../scripts/proof/readwise-vendor.js";
+import { granted } from "../support.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../../dist/main.js");
@@ -11,15 +12,7 @@ const built = resolve(import.meta.dirname, "../../dist/main.js");
 quietRun({
   sizes: [20, 420],
   async hold(size) {
-    const marfa = await new ScriptedServer("readwise", {
-      types: [
-        "readwise.source",
-        "readwise.highlight",
-        "readwise.file",
-        "readwise.picture",
-      ],
-      edges: ["excerpt-of", "references", "attached-to"],
-    }).start();
+    const marfa = await new ScriptedServer("readwise", granted).start();
     const vendor = await readwiseVendor({ incremental: true });
     // Highlights of one document: a document's content is preserved a few at a time over many runs, and its listing waits while that work is full.
     vendor.documents.set("doc", {

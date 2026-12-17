@@ -59,6 +59,18 @@ export const settings = [
     default: false,
   },
   {
+    name: "readwise_books",
+    label: "Include Readwise Books",
+    kind: "boolean",
+    default: false,
+  },
+  {
+    name: "readwise_books_api_url",
+    label: "Books API address",
+    kind: "text",
+    default: "https://readwise.io/books/api/v1/",
+  },
+  {
     name: "readwise_returned_highlights",
     label: "When a source sends a highlight again",
     kind: "choice",

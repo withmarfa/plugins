@@ -1,4 +1,4 @@
-import { defineConnector } from "@withmarfa/connector";
+import { defineConnector, type Item } from "@withmarfa/connector";
 import {
   sourceType,
   highlightType,
@@ -21,9 +21,27 @@ import { onChange, preflight, remake } from "./outbound.js";
 import { rowPolicy, type PolicyConfig } from "./policy.js";
 import { sync } from "./sync.js";
 import { thumbnailField } from "./thumbnails.js";
+import {
+  bookFields,
+  bookType,
+  highlightsIn,
+  listFields,
+  listType,
+  writableBookFields,
+  writableListFields,
+} from "./types.js";
 
 // Changing this settles every row again as it stands, with nothing done before then sent.
 const carriesFrom = "highlights-both-ways";
+const carriesBooksFrom = "books-both-ways";
+
+const except = (
+  fields: readonly string[],
+  ...left: (readonly string[])[]
+): string[] => fields.filter((field) => !left.flat().includes(field));
+
+const keptCopy = ({ properties: { title } }: Item): string =>
+  `"${typeof title === "string" ? title : "A book"}" holds a change to a book that Readwise did not take. Copy what you need into the book, then put the copy in the bin.`;
 
 export function connector() {
   let config: PolicyConfig | undefined;
@@ -35,7 +53,7 @@ export function connector() {
     source: "readwise",
     sourceName: "Readwise",
     description:
-      "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
+      "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents and Readwise Books.",
     readme: "connectors/readwise/README.md",
     settings,
     checkEnv(values) {
@@ -43,6 +61,7 @@ export function connector() {
       config = {
         account: parsed.account,
         reader: parsed.reader,
+        books: parsed.books,
         inboundOnly: parsed.inboundOnly,
         keepMine: parsed.keepMine,
       };
@@ -95,6 +114,33 @@ export function connector() {
           rowPolicy(highlightType.id, config, item, entry, archiving),
       },
       {
+        name: "book",
+        direction: "both",
+        type: bookType,
+        fields: [...bookFields, thumbnailField],
+        readOnly: [
+          ...except(bookFields, writableBookFields, ["notes"]),
+          thumbnailField,
+        ],
+        derived: [thumbnailField, "highlights_source"],
+        policy: (item, entry) => rowPolicy(bookType.id, config, item, entry),
+        holdArchives: true,
+        carriesFrom: carriesBooksFrom,
+        // Readwise keeps a deleted book, which a person can put back on a shelf.
+        revive: true,
+        conflictedCopy: { create: false, condition: keptCopy },
+      },
+      {
+        name: "list",
+        direction: "both",
+        type: listType,
+        fields: listFields,
+        readOnly: except(listFields, writableListFields),
+        policy: (item, entry) => rowPolicy(listType.id, config, item, entry),
+        holdArchives: true,
+        carriesFrom: carriesBooksFrom,
+      },
+      {
         name: "file",
         direction: "in",
         type: readerFileType,
@@ -127,6 +173,21 @@ export function connector() {
         to_type_constraints: [sourceType.id],
       },
       {
+        id: "in-collection",
+        label: "In collection",
+        cardinality: "many-to-many",
+        from_type_constraints: [bookType.id],
+        to_type_constraints: [listType.id],
+      },
+      {
+        id: highlightsIn,
+        label: "Highlights in",
+        reverse_label: "Highlights for",
+        cardinality: "many-to-many",
+        from_type_constraints: [bookType.id],
+        to_type_constraints: [sourceType.id],
+      },
+      {
         id: "attached-to",
         label: "Attached to",
         cardinality: "many-to-many",
@@ -135,8 +196,15 @@ export function connector() {
         to_type_constraints: [sourceType.id, highlightType.id],
       },
     ],
-    carries: (values) =>
-      parseConfig(values).inboundOnly ? [] : [sourceType.id, highlightType.id],
+    carries(values) {
+      const { books, inboundOnly } = parseConfig(values);
+      if (inboundOnly) return [];
+      return [
+        sourceType.id,
+        highlightType.id,
+        ...(books ? [bookType.id, listType.id] : []),
+      ];
+    },
     run: sync,
     preflight,
     onChange,

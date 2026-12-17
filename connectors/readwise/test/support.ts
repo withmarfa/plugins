@@ -15,20 +15,31 @@ afterEach(async () => {
   for (const stop of stopping.splice(0)) await stop();
 });
 
+/** What the connector's key may write. */
+export const granted = {
+  types: [
+    "readwise.source",
+    "readwise.highlight",
+    "readwise.file",
+    "readwise.picture",
+    "readwise.book",
+    "readwise.list",
+  ],
+  edges: [
+    "excerpt-of",
+    "references",
+    "attached-to",
+    "in-collection",
+    "readwise.highlights-in",
+  ],
+};
+
 export async function fixture(
   settings: Record<string, unknown> = {},
   incremental = false,
   pageSize = Infinity,
 ) {
-  const marfa = await new ScriptedServer("readwise", {
-    types: [
-      "readwise.source",
-      "readwise.highlight",
-      "readwise.file",
-      "readwise.picture",
-    ],
-    edges: ["excerpt-of", "references", "attached-to"],
-  }).start();
+  const marfa = await new ScriptedServer("readwise", granted).start();
   const vendor = await readwiseVendor({ incremental, pageSize });
   stopping.push(async () => {
     await marfa.stop();
@@ -76,6 +87,7 @@ export async function fixture(
       readwise_access_token: `reader-fixture-token-${String((runs += 1))}`,
       readwise_api_url: `${vendor.base}/v2/`,
       readwise_reader_api_url: `${vendor.base}/v3/`,
+      readwise_books_api_url: `${vendor.base}/books/api/v1/`,
       ...settings,
       ...extra,
     });
@@ -133,3 +145,4 @@ export async function fixture(
 }
 
 export const readerOn = { readwise_reader: true };
+export const booksOn = { readwise_books: true };

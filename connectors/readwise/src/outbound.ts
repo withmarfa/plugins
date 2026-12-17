@@ -7,6 +7,7 @@ import {
   type Entry,
   type PreflightContext,
 } from "@withmarfa/connector";
+import * as books from "./books/outbound.js";
 import { createHighlight, remakeHighlight } from "./highlight-create.js";
 import { deleteHighlight, highlightDeletes } from "./highlight-delete.js";
 import { updateHighlight } from "./highlight-outbound.js";
@@ -48,6 +49,7 @@ async function mapped<T>(work: () => Promise<T>): Promise<T> {
 }
 
 const isHighlight = ({ item }: Change) => item.type === highlightType.id;
+const called = ({ item: { type } }: Change) => type.split(".").at(-1) ?? type;
 
 export function onChange(
   change: Change,
@@ -65,8 +67,9 @@ export function onChange(
       ofAnotherAccount(item, account)
     )
       throw new Unreachable(
-        `The ${isHighlight(change) ? "highlight" : "source"} names the account ${text(item, "account")} and this connector's is ${account}, so it stays in Marfa until that is corrected or cleared`,
+        `The ${called(change)} names the account ${text(item, "account")} and this connector's is ${account}, so it stays in Marfa until that is corrected or cleared`,
       );
+    if (books.inBooks(change)) return books.onChange(change, context);
     if (isHighlight(change)) {
       if (kind === "created") return createHighlight(change, context, vendor);
       if (!gone) return updateHighlight(change, context, vendor);
@@ -95,11 +98,12 @@ export function remake(
   change: Change,
   context: OutboundContext,
 ): Promise<boolean> {
-  return mapped(() =>
-    isHighlight(change)
+  return mapped(async () => {
+    if (books.inBooks(change)) return books.remake(change, context);
+    return isHighlight(change)
       ? remakeHighlight(change, context, vendorOf(context))
-      : Promise.resolve(false),
-  );
+      : false;
+  });
 }
 
 // A create goes out before the first read, which would refuse. A highlight from Reader goes there with Reader off too.
@@ -147,19 +151,28 @@ export function preflight(
         deletes,
       });
     const documents = await documentDeletes(
-      purges.filter((change) => !isHighlight(change)),
+      purges.filter((change) => !isHighlight(change) && !books.inBooks(change)),
       context,
     );
     if (documents !== undefined) from.push(documents);
+    const inBooks = await books.deletesFrom(
+      [...purges, ...trashes].filter(books.inBooks),
+      context,
+    );
+    from.push(...inBooks);
     if (from.length > 0)
       context.holdDeletes({
         vendor: "Readwise",
-        things:
-          documents === undefined
-            ? "highlights"
-            : deletes.length === 0
-              ? "documents and highlights"
-              : "highlights and documents",
+        things: [
+          ...(documents !== undefined && deletes.length > 0
+            ? ["highlights and documents"]
+            : documents !== undefined
+              ? ["documents and highlights"]
+              : deletes.length > 0
+                ? ["highlights"]
+                : []),
+          ...(inBooks.length > 0 ? ["books and lists"] : []),
+        ].join(", "),
         from,
       });
   });

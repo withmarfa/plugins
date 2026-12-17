@@ -1,0 +1,8 @@
+{
+  "id": "readwise.highlights-in",
+  "label": "Highlights in",
+  "reverse_label": "Highlights for",
+  "cardinality": "many-to-many",
+  "from_type_constraints": ["readwise.book"],
+  "to_type_constraints": ["readwise.source"]
+}
