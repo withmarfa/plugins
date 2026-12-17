@@ -52,11 +52,12 @@ Neither choice writes over anything of yours. If you change the setting later, n
 - **Later changes reach the new copy.** With "Keep mine", what you edit, put in the bin or restore in Marfa goes to the copy that is in Readwise now. Readwise itself keeps the app's words until you next edit that text, note or color.
 - **The same highlight with its old words.** If Readwise gives a highlight back a text, note or color that you replaced in Marfa, "Keep mine" keeps yours. With "Take the source's copy", the later change wins, as for any other edit. Any other change in Readwise is a new edit, and comes into Marfa as usual.
 - **What you see.** With "Keep mine", for a week, the condition `readwise:returned` says how many highlights came back. While a highlight like one you deleted isn't brought in because the first one is still in Readwise, the condition `readwise:returned-waiting` says so. Delete the first one in Readwise to settle it.
+- **Another highlight on the same page.** A passage you mark later on a web page is new where its words and its place both differ from those of an earlier one, even after you delete the earlier one in Readwise.
 - **A highlight you mark again.** A passage you mark after you deleted an earlier highlight of it is new, and comes in. For one deleted for good, the time that counts is when it left the bin.
 
 "Keep mine" depends on recognizing the copy. In these cases, it can't keep a highlight as it was. Your words aren't lost: a highlight that the connector archives keeps them.
 
-- **The copy has too little in common with the original.** It has a different address, or both its words and its time are new and it has no address of its own. It then comes in as a new highlight, and the original is archived.
+- **The copy has too little in common with the original.** It has a different address. Or it has no address of its own, and both its words and its time are new, or you changed the words in Readwise and it comes under another source. It then comes in as a new highlight, and the original is archived.
 - **The app leaves the original in Readwise.** The copy waits up to two days for the app to delete the original, and then comes in beside it. If the app deletes the original later, the original is archived.
 - **Marfa holds two active highlights of the same passage, and one copy comes.** One of the two takes the copy and stays active. The other is archived.
 - **You marked the highlight since the last full read of Readwise, and no older highlight returns with it.** The copy comes in as a new highlight, and the original is archived.
