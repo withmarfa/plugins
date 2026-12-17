@@ -865,6 +865,39 @@ describe("what a run finds linked", () => {
     ]);
   });
 
+  it("answers archived and trashed rows only where asked for any state", async () => {
+    const held = connected([
+      entry(1, [4]),
+      entry(2, [4]),
+      entry(3, [4]),
+      ...Array.from({ length: 11 }, (_, at) => entry(at + 4)),
+    ]);
+    await harness.twoWay(held);
+    harness.server.transition(harness.server.row("a:2").id, "archived");
+    harness.server.trash(harness.server.row("a:3").id);
+    held.entries = [];
+    const one = { type: "test.entry", id: "v4" };
+    // Enough targets that the edge type's own listing is read.
+    const many = {
+      type: "test.entry",
+      ids: Array.from({ length: 11 }, (_, at) => `v${String(at + 4)}`),
+    };
+    for (const state of [undefined, "any"] as const) {
+      const options = { rows: "all", ...(state && { state }) } as const;
+      held.ask = { connection: "test.blocks", target: one, ...options };
+      held.askEach = { connection: "test.blocks", targets: many, ...options };
+      expect(await harness.twoWay(held)).toBe(0);
+    }
+    expect(held.answers?.map((rows) => rows.sort())).toEqual([
+      ["v1"],
+      ["v1", "v2", "v3"],
+    ]);
+    expect(held.eachAnswers?.map((rows) => rows["v4"]?.sort())).toEqual([
+      ["v1"],
+      ["v1", "v2", "v3"],
+    ]);
+  });
+
   it("reads every page", async () => {
     const many = Array.from({ length: 450 }, (_, at) => entry(at + 2, [1]));
     const held = connected([entry(1), ...many]);

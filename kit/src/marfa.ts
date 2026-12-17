@@ -1219,6 +1219,7 @@ export class Marfa {
     edgeType: string,
     targetIds: readonly string[],
     inbound = false,
+    state: "active" | "any" = "active",
   ): Promise<Map<string, Item[]>> {
     if (this.types !== undefined) {
       const merged = new Map<string, Item[]>(targetIds.map((id) => [id, []]));
@@ -1228,6 +1229,7 @@ export class Marfa {
           edgeType,
           targetIds,
           inbound,
+          state,
         );
         for (const [target, rows] of found)
           merged.get(target)?.push(...rows.map((row) => this.seen(row)));
@@ -1258,7 +1260,10 @@ export class Marfa {
             ids: [...new Set(pairs.map((p) => p.row))],
           })
         ).data
-          .filter((row) => row.type === type && row.state === "active")
+          .filter(
+            (row) =>
+              row.type === type && (state === "any" || row.state === "active"),
+          )
           .map((row) => [row.id, row] as const),
       );
       for (const { target, row } of pairs) {
@@ -1273,6 +1278,7 @@ export class Marfa {
           params: {
             query: {
               type,
+              state,
               filter: group
                 .map((id) => edgeCondition(inbound, edgeType, id))
                 .join(" OR "),
