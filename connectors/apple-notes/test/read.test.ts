@@ -1441,6 +1441,22 @@ describe("the bridge not answering", () => {
     expect(noteRow(w, note.id).properties["body"]).toBe("Text");
   });
 
+  it("reads three times when every snapshot expires, then fails and archives nothing", async () => {
+    const folder = w.bridge.folder("Notes");
+    const all = Array.from({ length: 6 }, (_, at) =>
+      w.bridge.note(folder, `Note ${String(at)}`, "Text"),
+    );
+    await ok(w);
+    const before = JSON.stringify(w.marfa.rows);
+    w.bridge.deleteOnPhone(all[0]?.id ?? "");
+    w.bridge.pageSize = 2;
+    w.bridge.expireEveryPage = true;
+    w.bridge.libraryReads = 0;
+    expect(await w.once()).not.toBe(0);
+    expect(w.bridge.libraryReads).toBe(3);
+    expect(JSON.stringify(w.marfa.rows)).toBe(before);
+  });
+
   for (const [what, fail] of [
     [
       "unreachable",

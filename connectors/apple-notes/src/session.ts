@@ -1,4 +1,5 @@
 import {
+  BridgeSnapshotExpired,
   BridgeUnavailable,
   connectBridge,
   guardAccounts,
@@ -77,7 +78,9 @@ export class Session {
         for (const one of library.accounts) this.accounts.set(one.id, one);
         return this.current();
       } catch (error) {
+        // `readLibrary` has already read again for an expired snapshot.
         if (
+          error instanceof BridgeSnapshotExpired ||
           !(error instanceof BridgeUnavailable) ||
           !error.retry ||
           attempt >= busyTries
