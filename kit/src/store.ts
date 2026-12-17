@@ -2,6 +2,7 @@ import type { Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
+import { readLoggedPurges, type LoggedPurges } from "./purges.js";
 import {
   readOutbound,
   retryDeadline,
@@ -18,10 +19,6 @@ export type Purge = Item & {
 
 // A refused purge is asked again a day later, so this is about a week.
 export const purgeRefusalLimit = 7;
-
-// The instance caps the saved state at 512 KiB, so pending purges leave room
-// for the rest of it.
-export const purgeBytes = 128 * 1024;
 
 // The rows the kit is purging are named in the state until the watch sees each
 // purge, so a run purges at most this many. Their names and the tombstones the
@@ -82,6 +79,8 @@ export interface Kept extends KeptHolds {
   conditions: Record<string, string>;
   cursor?: string;
   purges?: Purge[];
+  // The purges past what `purges` has room for, by where the log holds them.
+  loggedPurges?: LoggedPurges[];
   // Past what is kept, `overflowed` says so.
   relinked?: Relinked;
   // A run applies it when Marfa does not answer its own read.
@@ -123,6 +122,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     state: kept.state,
     ...(kept.cursor !== undefined && { cursor: kept.cursor }),
     ...(kept.purges !== undefined && { purges: kept.purges }),
+    ...(kept.loggedPurges !== undefined && {
+      loggedPurges: kept.loggedPurges,
+    }),
     ...(kept.relinked !== undefined && { relinked: kept.relinked }),
     ...(kept.mapping !== undefined && { mapping: kept.mapping }),
     ...(kept.watched !== undefined && { watched: kept.watched }),
@@ -135,6 +137,9 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.carried !== undefined && { carried: kept.carried }),
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
+    ...(kept.releasedDeletes !== undefined && {
+      releasedDeletes: kept.releasedDeletes,
+    }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&
@@ -251,6 +256,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
   const purges = Array.isArray(kept["purges"])
     ? kept["purges"].filter(isRecord).map((purge) => purge as unknown as Purge)
     : [];
+  const loggedPurges = readLoggedPurges(kept["loggedPurges"]);
   const held = isRecord(kept["relinked"]) ? kept["relinked"] : {};
   const relinked: Relinked = {
     rows: Object.fromEntries(
@@ -327,6 +333,7 @@ function keptOf(value: unknown, problems: unknown): Kept {
     ...(carried !== undefined && { carried }),
     ...(ownerLinks !== undefined && { ownerLinks }),
     ...(purges.length > 0 && { purges }),
+    ...(loggedPurges.length > 0 && { loggedPurges }),
     ...((Object.keys(relinked.rows).length > 0 ||
       relinked.overflowed === true) && { relinked }),
   };

@@ -118,7 +118,6 @@ import {
   reasonBytes,
   Store,
   withRefusal,
-  purgeBytes,
   purgeOf,
   purgeRefusalLimit,
   purgesPerRun,
@@ -126,6 +125,7 @@ import {
   stateBytes,
   type Purge,
 } from "./store.js";
+import { keptPurges, unpackPositions, type LoggedAt } from "./purges.js";
 import {
   digest,
   identityKey,
@@ -313,6 +313,10 @@ function sending(change: Change): string {
 }
 
 const purgeAgainMs = 24 * 3_600_000;
+
+// A connector may journal each purge with its whole row, so a run starts no
+// more of them while the unanswered writes take this much of the state.
+const unansweredBytes = 96 * 1024;
 
 export function carriedTypes<E extends SettingsDeclaration>(
   connector: Connector<E>,
@@ -3392,48 +3396,40 @@ export async function runOnce<E extends SettingsDeclaration>(
   const purged = new Map<string, Purge>(
     (stored.purges ?? []).map((purge) => [purge.id, purge]),
   );
-  const letGo = [...purged.values()].filter(
-    ({ id, type }) =>
-      specs.get(type)?.twoWay === false &&
-      !faulted.has(type) &&
-      !outbound.has(id),
-  );
-  for (const { id } of letGo) purged.delete(id);
-  if (letGo.length > 0)
+  // Where the log holds each purge this run read from it.
+  const logged = new Map<string, LoggedAt>();
+  const turnedOff = (type: string): boolean =>
+    specs.get(type)?.twoWay === false && !faulted.has(type);
+  let letGo = 0;
+  for (const { id, type } of [...purged.values()]) {
+    if (!turnedOff(type) || outbound.has(id)) continue;
+    purged.delete(id);
+    letGo += 1;
+  }
+  // Kept as they are until this run has read them from the log again.
+  let unreadPurges = (stored.loggedPurges ?? []).filter(({ type, at }) => {
+    if (!turnedOff(type)) return true;
+    letGo += unpackPositions(at).length;
+    return false;
+  });
+  if (letGo > 0)
     raised.set(
       "purges-let-go",
-      `${String(letGo.length)} ${letGo.length === 1 ? "purge" : "purges"} made before ${letGo.length === 1 ? "its kind was" : "their kinds were"} turned off ${letGo.length === 1 ? "is" : "are"} not sent, so the vendor still holds ${letGo.length === 1 ? "that row" : "those rows"}`,
+      `${String(letGo)} ${letGo === 1 ? "purge" : "purges"} made before ${letGo === 1 ? "its kind was" : "their kinds were"} turned off ${letGo === 1 ? "is" : "are"} not sent, so the vendor still holds ${letGo === 1 ? "that row" : "those rows"}`,
     );
-  const refusals = (purge: Purge): number =>
-    purge.refused === undefined ? 0 : (purge.refused.count ?? 1);
-  // Past what the state may hold, the keys the vendor refused most go first.
-  // Only the last save gives them up, once the run has asked the vendor for
-  // every one; earlier saves keep the list so they stay carried.
-  const keepPurges = (final = false): Purge[] => {
-    if (connector.preflight !== undefined) return [...purged.values()];
-    const ranked = [...purged.values()].sort(
-      (a, b) => refusals(a) - refusals(b),
-    );
-    let bytes = 0;
-    const kept: Purge[] = [];
-    const dropped: Purge[] = [];
-    for (const purge of ranked) {
-      // It settles a journaled write, which the journal's own limit bounds.
-      if (making(outbound.get(purge.id))) {
-        kept.push(purge);
-        continue;
-      }
-      bytes += Buffer.byteLength(JSON.stringify(purge)) + 1;
-      (bytes > purgeBytes ? dropped : kept).push(purge);
-    }
-    if (final && dropped.length > 0) {
-      for (const purge of dropped) purged.delete(purge.id);
-      raised.set(
-        "purges-given-up",
-        `${String(dropped.length)} ${dropped.length === 1 ? "purge was" : "purges were"} given up, since the state keeps at most ${String(purgeBytes / 1024)} KiB of them and more waited: the vendor may still hold ${dropped.length === 1 ? "that row" : "those rows"}`,
-      );
-    }
-    return kept;
+  const withPurges = (rest: Kept): Kept => {
+    const { purges, loggedPurges = [] } = keptPurges(purged, logged, {
+      rest: stateBytes(rest),
+      journaled: (id) => outbound.has(id),
+      linkField: (type) => specs.get(type)?.link,
+    });
+    return {
+      ...rest,
+      ...(purges !== undefined && { purges }),
+      ...(unreadPurges.length + loggedPurges.length > 0 && {
+        loggedPurges: [...unreadPurges, ...loggedPurges],
+      }),
+    };
   };
   const relinked = new Map(
     Object.entries(stored.relinked?.rows ?? {}).filter(
@@ -3451,53 +3447,56 @@ export async function runOnce<E extends SettingsDeclaration>(
     vendorState: Record<string, unknown>,
     inbound = acknowledged.inbound ?? [],
   ): Kept =>
-    withOwnerLinks({
-      ...statusRecovery,
-      ...holds.kept(),
-      ...(ownKeys.length > 0 && { ownKeys }),
-      ...keptWithdrawn(),
-      ...(outboundRetryAt !== undefined && { outboundRetryAt }),
-      ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
-      ...(purged.size > 0 && { purges: keepPurges() }),
-      ...(inbound.length > 0 && { inbound }),
-      state: vendorState,
-      conditions: Object.fromEntries(
-        [
-          ...[
-            ...Object.entries(acknowledged.conditions),
-            ...[...raised].map(
-              ([key, message]) =>
-                [
-                  logger.redact(key),
-                  cap(logger.redact(message), conditionCap),
-                ] as const,
-            ),
-          ]
-            .reduce(
-              (map, [key, message]) => map.set(key, message),
-              new Map<string, string>(),
-            )
-            .entries(),
-        ].slice(0, keptConditions),
-      ),
-      ...(acknowledged.cursor !== undefined && { cursor: acknowledged.cursor }),
-      ...(acknowledged.watched !== undefined && {
-        watched: acknowledged.watched,
+    withOwnerLinks(
+      withPurges({
+        ...statusRecovery,
+        ...holds.kept(),
+        ...(ownKeys.length > 0 && { ownKeys }),
+        ...keptWithdrawn(),
+        ...(outboundRetryAt !== undefined && { outboundRetryAt }),
+        ...(outbound.size > 0 && { outbound: [...outbound.values()] }),
+        ...(inbound.length > 0 && { inbound }),
+        state: vendorState,
+        conditions: Object.fromEntries(
+          [
+            ...[
+              ...Object.entries(acknowledged.conditions),
+              ...[...raised].map(
+                ([key, message]) =>
+                  [
+                    logger.redact(key),
+                    cap(logger.redact(message), conditionCap),
+                  ] as const,
+              ),
+            ]
+              .reduce(
+                (map, [key, message]) => map.set(key, message),
+                new Map<string, string>(),
+              )
+              .entries(),
+          ].slice(0, keptConditions),
+        ),
+        ...(acknowledged.cursor !== undefined && {
+          cursor: acknowledged.cursor,
+        }),
+        ...(acknowledged.watched !== undefined && {
+          watched: acknowledged.watched,
+        }),
+        ...(keptMapping !== undefined && { mapping: keptMapping }),
+        ...(keptLanded !== undefined && { landed: keptLanded }),
+        ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
+        ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+        ...(acknowledged.carried !== undefined && {
+          carried: acknowledged.carried,
+        }),
+        ...((relinked.size > 0 || overflowed) && {
+          relinked: {
+            rows: Object.fromEntries(relinked),
+            ...(overflowed && { overflowed: true as const }),
+          },
+        }),
       }),
-      ...(keptMapping !== undefined && { mapping: keptMapping }),
-      ...(keptLanded !== undefined && { landed: keptLanded }),
-      ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
-      ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-      ...(acknowledged.carried !== undefined && {
-        carried: acknowledged.carried,
-      }),
-      ...((relinked.size > 0 || overflowed) && {
-        relinked: {
-          rows: Object.fromEntries(relinked),
-          ...(overflowed && { overflowed: true as const }),
-        },
-      }),
-    });
+    );
   const saveOutbound = async (): Promise<string> => {
     check();
     if (outboundBusy)
@@ -3853,6 +3852,58 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...(agreement.link !== undefined && { link: agreement.link }),
       type: kind.type,
     });
+  };
+  const keepsProperties = (kind: Spec): boolean =>
+    kind.policy !== undefined || connector.preflight !== undefined;
+  const readLoggedPurges = async (): Promise<void> => {
+    const reading = unreadPurges.filter(
+      ({ type }) => specs.get(type)?.twoWay === true,
+    );
+    if (reading.length === 0) return;
+    const groups = reading.map((group) => ({
+      ...group,
+      positions: unpackPositions(group.at),
+    }));
+    const { items, incomplete } = await new Watch(
+      setup.marfa,
+      [...new Set(reading.map(({ type }) => type))],
+      undefined,
+      setup.signal,
+    ).purgesAt(groups.flatMap(({ positions }) => positions));
+    if (incomplete !== undefined)
+      throw new Error(
+        `the purges that wait could not be read again from the log: ${incomplete}`,
+      );
+    let lost = 0;
+    for (const { type, positions, refused, links } of groups) {
+      const { spec, rows } = lane(type);
+      for (const position of positions) {
+        const item = items.get(position);
+        const named = links?.[String(position)];
+        const own = item && rows.linkOf(item.properties);
+        if (item === undefined || (named === undefined && own === undefined)) {
+          lost += 1;
+          continue;
+        }
+        const kind = forRow(spec, item);
+        logged.set(item.id, { position, own });
+        purged.set(item.id, {
+          ...purgeOf(
+            item,
+            kind.link,
+            named === undefined ? own : (named ?? undefined),
+            keepsProperties(kind),
+          ),
+          ...(refused !== undefined && { refused }),
+        });
+      }
+    }
+    unreadPurges = unreadPurges.filter((group) => !reading.includes(group));
+    if (lost > 0)
+      raised.set(
+        "purges-unread",
+        `${String(lost)} ${lost === 1 ? "purge that waited is" : "purges that waited are"} no longer in Marfa's log, so ${lost === 1 ? "it is" : "they are"} not sent and the vendor may still hold ${lost === 1 ? "that row" : "those rows"}`,
+      );
   };
   const unagreedOf = (
     kind: Spec,
@@ -4806,6 +4857,17 @@ export async function runOnce<E extends SettingsDeclaration>(
         });
     }
   };
+  // Keeps on the instance everything read from the log, and moves the cursor
+  // past it with the next save of the state.
+  const passLog = async (cursor: string | undefined): Promise<void> => {
+    await keepTagsDue();
+    await store.flush(undefined, check);
+    acknowledged = {
+      ...acknowledged,
+      ...(cursor !== undefined && { cursor, watched }),
+      carried: carriedKinds,
+    };
+  };
   // Last, once every field write has landed: each row the vendor sent this
   // run, and each whose tags were written in Marfa since the last.
   const settleTags = async (): Promise<void> => {
@@ -5658,6 +5720,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (!read.rows.has(id)) relinked.delete(id);
       }
     }
+    await readLoggedPurges();
     waitingIds = await store.waiting(setup.signal);
     await store.fetch([
       ...read.rows.keys(),
@@ -5727,6 +5790,10 @@ export async function runOnce<E extends SettingsDeclaration>(
         const agreed = relinked.get(id);
         relinked.delete(id);
         const own = rows.linkOf(last.properties);
+        if (seen.position !== undefined)
+          logged.set(id, { position: seen.position, own });
+        // A run that went no further read it before and settled its link.
+        if (purged.has(id)) continue;
         if (ownersItem(spec, last) && own !== undefined) {
           if (await rows.heldElsewhere(id, own)) continue;
           // Kept the newest, so the vendor's copy is known as the owner's
@@ -5749,17 +5816,15 @@ export async function runOnce<E extends SettingsDeclaration>(
             last.trashed_at ?? last.updated_at,
             carriedKinds[last.type],
           );
-        const keep =
-          kind.policy !== undefined || connector.preflight !== undefined;
+        const keep = keepsProperties(kind);
         if (kind.twoWay && making(pending)) {
           // Remembered beside the unanswered create or remake it overtakes,
           // so that write can be settled, by the link its journal agreed:
           // the row's own may be one a person typed.
-          const refused = purged.get(id)?.refused;
-          purged.set(id, {
-            ...purgeOf(last, kind.link, pending?.agreement?.link, keep),
-            ...(refused !== undefined && { refused }),
-          });
+          purged.set(
+            id,
+            purgeOf(last, kind.link, pending?.agreement?.link, keep),
+          );
         } else if (before) {
           purgedBefore.add(id);
         } else if (
@@ -5780,11 +5845,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               `the purge of ${id} is not carried, since its link may have been changed in Marfa since the vendor last had it`,
             );
           } else {
-            const refused = purged.get(id)?.refused;
-            purged.set(id, {
-              ...purgeOf(last, kind.link, link, keep),
-              ...(refused !== undefined && { refused }),
-            });
+            purged.set(id, purgeOf(last, kind.link, link, keep));
           }
         }
         continue;
@@ -5894,13 +5955,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (settledKinds.size > 0) {
       // Kept before anything that may fail, so the next run does not settle
       // again what a person changes from now on. The tags are read again there.
-      await keepTagsDue();
-      await store.flush(undefined, check);
-      acknowledged = {
-        ...acknowledged,
-        ...(read.cursor !== undefined && { cursor: read.cursor, watched }),
-        carried: carriedKinds,
-      };
+      await passLog(read.cursor);
       await saveOutbound();
     }
     // Everything the log named is noted; the cursor passes it once the final
@@ -5917,6 +5972,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (
           seen.purged &&
           item !== undefined &&
+          !purged.has(id) &&
           !ownPurges.has(id) &&
           !purgedBefore.has(id)
         )
@@ -5995,8 +6051,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       check();
       holds.preflighted();
-      await saveOutbound();
     }
+    // Before a purge is sent, so no later run reads one this run settled from
+    // the log and sends it again.
+    if (purged.size > 0) await passLog(read.cursor);
+    if (purged.size > 0 || connector.preflight !== undefined)
+      await saveOutbound();
     recorded = true;
     // A replay the vendor declines is declined as any change is, and its
     // intent let go: nothing is sent again until the row changes again.
@@ -6591,6 +6651,18 @@ export async function runOnce<E extends SettingsDeclaration>(
           );
           continue;
         }
+        if (
+          outbound.size > 0 &&
+          !outbound.has(item.id) &&
+          Buffer.byteLength(JSON.stringify([...outbound.values()])) >
+            unansweredBytes
+        ) {
+          raised.set(
+            "purges-unsent",
+            `${String(purged.size)} purges wait for a later run, since the writes the vendor has not answered take the room the state has for them`,
+          );
+          break;
+        }
         let answered: Entry | undefined;
         try {
           const change: Change = { kind: "purged", item, changed: new Set() };
@@ -6637,8 +6709,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         pushed += 1;
         await settlePurge(lane(item.type).spec, item, answered);
         purged.delete(item.id);
-        await finishOutbound(item.id);
+        await saveOutbound();
       }
+      for (const { type } of unreadPurges)
+        raised.set(
+          `purges-pending:${type}`,
+          `purges of ${type} are retained in Marfa's log ${specs.has(type) ? `while ${specs.get(type)?.off ?? "its kind is not carried"}` : "and not carried, since the connector no longer declares it"}`,
+        );
     }
     await settleTags();
   } catch (error) {
@@ -6730,12 +6807,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (key.startsWith(journalFull) && !roomProven.has(key) && !raised.has(key))
       raised.set(key, message);
   }
-  const keptPurges = keepPurges(true);
   const landed =
     failure === undefined &&
     held === 0 &&
     (acknowledged.inbound ?? []).length === 0;
-  const closing: Kept = {
+  const closing = withPurges({
     ...statusRecovery,
     ...holds.kept(),
     ...(ownKeys.length > 0 && { ownKeys }),
@@ -6768,14 +6844,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       landedUnder: keptLandedUnder,
     }),
     ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
-    ...(keptPurges.length > 0 && { purges: keptPurges }),
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),
         ...(overflowed && { overflowed: true as const }),
       },
     }),
-  };
+  });
   const linksKept = ownerLinks.kept(stateBytes(closing));
   if (linksKept.givenUp > 0) {
     raised.set(

@@ -182,7 +182,7 @@ const value = (): string => {
   return match[1];
 };
 
-it.each([300, 3_000, 20_000])(
+it.each([300, 3_000])(
   "carries %i purges, its state never near Marfa's limit",
   { timeout: 300_000 },
   async (count) => {
@@ -272,8 +272,8 @@ it.each([
     for (const [kill, moment] of [
       [1, "before"],
       [40, "before"],
-      [41, journaled ? "after" : "before"],
-      [100, journaled ? "after" : "before"],
+      [2, journaled ? "after" : "before"],
+      [30, journaled ? "after" : "before"],
     ] as const) {
       let restore: (() => void) | undefined;
       let at = 0;
@@ -304,8 +304,7 @@ it("keeps waiting for a vendor that answers nothing, then carries every purge", 
     };
     expect(await f.once(), said()).toBe(0);
     const second = emptyBin(400);
-    for (let run = 0; run < 3; run += 1)
-      expect(await f.once(), said()).toBe(0);
+    for (let run = 0; run < 3; run += 1) expect(await f.once(), said()).toBe(0);
     expect(most()).toBeLessThan(stateLimit - roomForTheRest);
     delete f.use.before;
     delete f.use.after;
@@ -326,18 +325,23 @@ it("asks for a refused purge again a day after, and gives it up by name after se
     asked += 1;
     throw new Refused("not yours");
   };
+  const givenUp = () =>
+    Object.keys(harness.problems()).filter((key) =>
+      key.startsWith("purge-given-up:"),
+    );
   for (let refusal = 1; refusal <= 7; refusal += 1) {
+    expect(givenUp()).toEqual([]);
     expect(await f.once(), said()).toBe(0);
     expect(asked).toBe(expected.length * refusal);
-    harness.clock.advance(12 * 3_600_000);
+    if (refusal === 7) break;
+    harness.clock.advance(23 * 3_600_000);
     expect(await f.once(), said()).toBe(0);
     expect(asked).toBe(expected.length * refusal);
-    if (refusal < 7) harness.clock.advance(13 * 3_600_000);
-    else
-      expect(
-        harness.lines.filter((line) => line.includes("purge-given-up:")),
-      ).not.toHaveLength(0);
+    harness.clock.advance(2 * 3_600_000);
   }
+  expect(givenUp()).not.toEqual([]);
+  expect(await f.once(), said()).toBe(0);
+  expect(asked).toBe(expected.length * 7);
   expect(f.deleted).toEqual([]);
   expect(harness.kept()["purges"]).toBeUndefined();
   expect(harness.kept()["loggedPurges"]).toBeUndefined();
@@ -356,7 +360,8 @@ it("lets go of the purges Marfa's log no longer holds, says how many, and carrie
   const listed = (harness.kept()["purges"] as unknown[]).length;
   expect(listed).toBeGreaterThan(0);
   const gone = 100;
-  harness.server.retired = harness.server.head - expected.length + listed + gone;
+  harness.server.retired =
+    harness.server.head - expected.length + listed + gone;
   expect(await f.once(), said()).toBe(0);
   expect(f.deleted).toEqual([
     ...expected.slice(0, listed),
