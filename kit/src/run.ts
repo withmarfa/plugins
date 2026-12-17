@@ -7,6 +7,7 @@ import {
   held,
   laterThan,
   mark,
+  movedByAnswer,
   noteWaiting,
   occurredKey,
   sideOf,
@@ -394,6 +395,7 @@ export function specsOf<E extends SettingsDeclaration>(
         {
           policy: kind.policy,
           finer: kind.finer,
+          merges: kind.merges,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,
@@ -1943,6 +1945,19 @@ export async function runOnce<E extends SettingsDeclaration>(
       `${what}: ${reason ?? "its reason was too long to keep"}`,
     );
   };
+  // A refusal of a merge stands only while the vendor holds what was merged,
+  // so its marks of the merged fields are part of what was tried.
+  const tried = (change: Change, agreement: Agreement | undefined): string => {
+    const merged = (specs.get(change.item.type)?.merges ?? []).filter((field) =>
+      change.changed.has(field),
+    );
+    return merged.length === 0
+      ? sending(change)
+      : mark([
+          sending(change),
+          merged.map((field) => agreement?.vendor[field] ?? ""),
+        ]);
+  };
   // What a refusal names is kept with the row, so it stands until settled,
   // but never at the cost of the row's agreement.
   const refuse = (id: string, change: Change, error: Refused): void => {
@@ -1951,7 +1966,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const marked =
       agreement === undefined
         ? undefined
-        : withRefusal(agreement, sending(change), said);
+        : withRefusal(agreement, tried(change, agreement), said);
     refusedOf(id, change.kind, said, marked !== undefined);
     if (marked !== undefined) store.set(id, marked);
   };
@@ -1961,7 +1976,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     change: Change,
   ): boolean => {
     const refused = agreement.refused;
-    if (refused?.change !== sending(change)) return false;
+    if (refused?.change !== tried(change, agreement)) return false;
     refusedOf(id, change.kind, refused.reason);
     return true;
   };
@@ -2237,7 +2252,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   }
   const refusedOutbound = new Map<
     string,
-    { change: Change; reason?: string }
+    { change: Change; reason?: string; agreement?: Agreement }
   >();
   let narrowed: Promise<string[]> | undefined;
   const retryOwners = new Map<string, Scope>();
@@ -3817,11 +3832,13 @@ export async function runOnce<E extends SettingsDeclaration>(
       else vendor[field] = value;
     }
     if (moved.size === 0) return;
-    store.set(item.id, {
+    const next: Agreement = {
       ...agreement,
       vendor,
       ...(answer.changed_at !== undefined && { changedAt: answer.changed_at }),
-    });
+    };
+    const edited = changedInMarfa(agreement, [...moved], item.properties);
+    store.set(item.id, movedByAnswer(agreement, next, edited));
     await rows.adoptAnswer(
       item.id,
       answer,
@@ -3838,7 +3855,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     Reflect.deleteProperty(current, "was");
     if (refused.was !== undefined) Object.assign(current, { was: refused.was });
     // A confirmed create may now be an update; its link alone is no new edit.
-    return sending(current) === sending({ ...refused, changed });
+    return (
+      tried(current, store.get(change.item.id)) ===
+      tried({ ...refused, changed }, held.agreement)
+    );
   };
   const releaseRefused = async (change: Change): Promise<boolean> => {
     const held = refusedOutbound.get(change.item.id);
@@ -4735,8 +4755,8 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // Found by the agreement's marks in Marfa's history, newest first, so the
   // base survives a restart and a declined change never becomes it. The
-  // vendor's mark goes first, since Marfa's differs where the vendor reshaped
-  // what it took.
+  // vendor's mark goes first, from before it changed the field, since Marfa's
+  // differs where the vendor never held the row's value.
   const withAgreed = async (
     kind: Spec,
     agreement: Agreement,
@@ -4752,7 +4772,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const agreed: Record<string, JsonValue> = {};
     const wanted = new Map<string, string[]>();
     for (const field of change.changed) {
-      const vendor = agreement.vendor[field] ?? "";
+      const vendor = agreement.moved?.[field] ?? agreement.vendor[field] ?? "";
       const marfa = agreement.marfa[field] ?? "";
       if (vendor === "") agreed[field] = null;
       else wanted.set(field, marfa === "" ? [vendor] : [vendor, marfa]);
@@ -5782,10 +5802,14 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
-        const settled: Agreement = {
-          ...agreed,
-          ...(Object.keys(waiting).length > 0 && { waiting }),
-        };
+        const settled = movedByAnswer(
+          base,
+          {
+            ...agreed,
+            ...(Object.keys(waiting).length > 0 && { waiting }),
+          },
+          Object.keys(waiting).filter((field) => !sent.has(field)),
+        );
         store.set(
           id,
           meanwhile === undefined &&
@@ -6051,6 +6075,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         refusedOutbound.set(change.item.id, {
           change,
           reason: record.rejected,
+          ...(record.agreement !== undefined && {
+            agreement: record.agreement,
+          }),
         });
     }
     await fetchRows([

@@ -37,6 +37,41 @@ describe("the store", () => {
   });
 });
 
+it("leaves out what the vendor moved where the agreement has no room for it", async () => {
+  const bare: Agreement = {
+    vendor: { note: "1" },
+    marfa: { note: "0" },
+    state: "active",
+    link: "",
+  };
+  const moved = { note: "2" };
+  const sent: Agreement[] = [];
+  const store = new Store(
+    {
+      writeAgreements: (
+        _id: string,
+        _process: string,
+        set: { record: Agreement }[],
+      ) => {
+        sent.push(...set.map(({ record }) => record));
+        return Promise.resolve({
+          written: set.length,
+          cleared: 0,
+          skipped: [],
+        });
+      },
+    } as unknown as Marfa,
+    "connector",
+    "process",
+  );
+  const room = 16 * 1024 - Buffer.byteLength(JSON.stringify(bare));
+  const full = { ...bare, link: "x".repeat(room - 10) };
+  store.set("roomy", { ...bare, moved });
+  store.set("full", { ...full, moved });
+  await store.flush();
+  expect(sent).toEqual([{ ...bare, moved }, full]);
+});
+
 describe("a refusal kept with a row", () => {
   const sized = (bytes: number): Agreement => {
     const bare: Agreement = { vendor: {}, marfa: {}, state: "active" };
@@ -58,6 +93,14 @@ describe("a refusal kept with a row", () => {
     expect(bare?.refused).toEqual({ change: "mark" });
     expect(size(bare)).toBeLessThanOrEqual(16 * 1024);
     expect(withRefusal(sized(16 * 1024 - 10), "mark", "why")).toBeUndefined();
+  });
+
+  it("takes the room of what the vendor moved before it is given up", () => {
+    const full = { ...sized(16 * 1024 - 60), moved: { note: "0".repeat(32) } };
+    expect(withRefusal(full, "mark", "why")).toEqual({
+      ...sized(16 * 1024 - 60),
+      refused: { change: "mark" },
+    });
   });
 });
 
