@@ -33,6 +33,7 @@ const goneAfterMs = 6 * hourMs;
 const wholeSessionsEveryMs = 24 * hourMs;
 const overlapMs = 5 * 60 * 1000;
 const missingLimit = 1_000;
+const booksAtOnce = 200;
 
 const isoAt = (ms: number): string => new Date(ms).toISOString();
 
@@ -128,7 +129,7 @@ class Writer {
     private readonly account: string,
     private readonly books: ReadonlyMap<number, Item>,
     private readonly lists: readonly Item[],
-    public connected: Progress["connected"],
+    private readonly progress: Progress,
   ) {}
 
   async putLists(lists: readonly List[]): Promise<void> {
@@ -138,13 +139,18 @@ class Writer {
     );
   }
 
-  /** Writes the books that are on a shelf. `library` is every book, given only where the whole was read. */
+  /**
+   * Writes the books that are on a shelf, and answers which have their lists
+   * agreed. `library` is every book, given only where the whole was read. The
+   * kit reads a row twice to agree its lists, so a large library can meet
+   * Marfa's rate limit: each part is saved, and the next run goes on from it.
+   */
   async putBooks(
     found: readonly Book[],
     lists: readonly List[],
     library?: readonly Book[],
-  ): Promise<void> {
-    const { account, context } = this;
+  ): Promise<Progress["connected"]> {
+    const { account, context, progress } = this;
     const listRows = linked(this.lists);
     const binned = inTheBin(listRows);
     const listed = new Set(lists.map(({ id }) => listLink(account, id)));
@@ -159,80 +165,88 @@ class Writer {
       [...sourceRows.values()].filter(active),
     );
     const unknown = new Set<string>();
-    const before = this.connected;
-    const to = [
-      ...(listsOn ? ["lists"] : []),
-      ...(sourcesOn ? ["sources"] : []),
-    ].join();
-    const agreed = (row: Item | undefined): boolean =>
-      row !== undefined &&
-      before?.to === to &&
-      Date.parse(row.updated_at) <= before.changed;
-    const entries = found
+    const shelved = found
       .filter(({ status }) => status !== deletedShelf)
-      .map((book) => {
-        if (shelfPair(book.status).shelf === undefined)
-          unknown.add(book.status);
-        const row = this.books.get(book.id);
-        const entry = mapBook(account, book, row?.properties);
-        const inCollection =
-          listsOn &&
-          named(
-            row,
-            "in-collection",
-            listType.id,
-            listRows,
-            book.list_ids
-              .map((id) => listLink(account, id))
-              .filter((link) => listed.has(link) && !binned.has(link)),
-            (link) => !listed.has(link),
-            agreed(row),
-          );
-        const known = row?.properties["highlights_source"];
-        const joined = new Set(Array.isArray(known) ? known.map(String) : []);
-        const isIn =
-          sourcesOn &&
-          named(
-            row,
-            highlightsIn,
-            sourceType.id,
-            sourceRows,
-            (matches.get(book.id) ?? []).filter((link) => !joined.has(link)),
-            () => true,
-            agreed(row),
-          );
-        // Only a connection seen on the row: one named is written as the run ends, so a run cut off first would leave it looking removed.
-        for (const { to_id: id } of row?.edges?.[highlightsIn]?.data ?? []) {
-          const source = sourceRows.get(id);
-          if (source !== undefined) joined.add(linkOf(source));
-        }
-        return {
-          ...entry,
-          properties: {
-            ...entry.properties,
-            ...(joined.size > 0 && { highlights_source: [...joined].sort() }),
-          },
-          connections: {
-            ...(inCollection && { "in-collection": inCollection }),
-            ...(isIn && { [highlightsIn]: isIn }),
-          },
-        };
-      });
-    await this.scope.upsert(bookType.id, entries);
+      .sort((a, b) => a.id - b.id);
+    let connected = listsOn ? progress.connected : undefined;
+    const { changed = 0, through = 0 } = connected ?? {};
+    const entries = shelved.map((book) => {
+      if (shelfPair(book.status).shelf === undefined) unknown.add(book.status);
+      const row = this.books.get(book.id);
+      const entry = mapBook(account, book, row?.properties);
+      const inCollection =
+        listsOn &&
+        named(
+          row,
+          "in-collection",
+          listType.id,
+          listRows,
+          book.list_ids
+            .map((id) => listLink(account, id))
+            .filter((link) => listed.has(link) && !binned.has(link)),
+          (link) => !listed.has(link),
+          row !== undefined &&
+            (book.id <= through || Date.parse(row.updated_at) <= changed),
+        );
+      const known = row?.properties["highlights_source"];
+      const joined = new Set(Array.isArray(known) ? known.map(String) : []);
+      const isIn =
+        sourcesOn &&
+        named(
+          row,
+          highlightsIn,
+          sourceType.id,
+          sourceRows,
+          (matches.get(book.id) ?? []).filter((link) => !joined.has(link)),
+          () => true,
+          true,
+        );
+      // Only a connection seen on the row: one named is written as the run ends, so a run cut off first would leave it looking removed.
+      for (const { to_id: id } of row?.edges?.[highlightsIn]?.data ?? []) {
+        const source = sourceRows.get(id);
+        if (source !== undefined) joined.add(linkOf(source));
+      }
+      return {
+        ...entry,
+        properties: {
+          ...entry.properties,
+          ...(joined.size > 0 && { highlights_source: [...joined].sort() }),
+        },
+        connections: {
+          ...(inCollection && { "in-collection": inCollection }),
+          ...(isIn && { [highlightsIn]: isIn }),
+        },
+      };
+    });
+    let agreeing = false;
+    for (let at = 0; at < entries.length; at += booksAtOnce) {
+      const part = entries.slice(at, at + booksAtOnce);
+      await this.scope.upsert(bookType.id, part);
+      if (
+        library === undefined ||
+        part.every(({ connections }) => !("in-collection" in connections))
+      )
+        continue;
+      agreeing = true;
+      connected = { changed, through: shelved[at + part.length - 1]?.id };
+      await this.scope.state.checkpoint(stateKey, { ...progress, connected });
+    }
     for (const { id } of found) this.written.add(id);
-    if (library !== undefined)
-      this.connected = {
-        to,
-        changed: Math.max(
+    if (agreeing) {
+      const rows = await context.held(bookType.id, { state: "any" });
+      connected = {
+        changed: rows.reduce(
+          (latest, row) => Math.max(latest, Date.parse(row.updated_at)),
           0,
-          ...[...this.books.values()].map((row) => Date.parse(row.updated_at)),
         ),
       };
+    }
     if (unknown.size > 0)
       context.log.condition(
         "readwise:books-shelf",
         `Readwise Books has a shelf this connector does not know (${[...unknown].sort().join(", ")}), so the books on it have none in Marfa. Update the plugin`,
       );
+    return connected;
   }
 
   async putSessions(found: readonly Session[], whole: boolean): Promise<void> {
@@ -309,7 +323,7 @@ export async function syncBooks(
       account,
       books,
       listRows,
-      progress.connected,
+      progress,
     );
     const found = bring.lists(read.lists);
     await writer.putLists(found);
@@ -353,18 +367,13 @@ export async function syncBooks(
   if (read === undefined) return;
   const { library, stillThere, sessions, whole } = read;
   const everyBook = [...(library?.found ?? []), ...stillThere];
-  const writer = new Writer(
-    context,
-    scope,
-    account,
-    books,
-    listRows,
-    progress.connected,
-  );
+  const writer = new Writer(context, scope, account, books, listRows, progress);
   const broughtLists = bring.lists(read.lists);
   await writer.putLists(broughtLists);
-  if (library !== undefined)
-    await writer.putBooks(bring.books(everyBook), broughtLists, everyBook);
+  const connected =
+    library === undefined
+      ? progress.connected
+      : await writer.putBooks(bring.books(everyBook), broughtLists, everyBook);
 
   const missing: Record<string, string> = {};
   /** Notes the held rows Books lacks, and answers those it has lacked long enough. An empty answer, or none, says nothing. */
@@ -428,7 +437,7 @@ export async function syncBooks(
       ...(newest !== undefined && { after: newest }),
       wholeAt: whole || before === undefined ? isoAt(now) : before.wholeAt,
     },
-    ...(writer.connected && { connected: writer.connected }),
+    ...(connected && { connected }),
     missing,
   };
   // A run that learned nothing new writes nothing.

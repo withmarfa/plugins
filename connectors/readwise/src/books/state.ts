@@ -12,8 +12,8 @@ export interface Progress {
     after?: string;
     wholeAt: string;
   };
-  /** The kinds books were last connected to, and the newest change to a book's row then. The kit has agreed the connections of a row not changed since. */
-  connected?: { to: string; changed: number };
+  /** Which books the kit has agreed the lists of: every one whose row has not changed since `changed` and, while a pass over them all is under way, those with an ID up to `through`. */
+  connected?: { changed: number; through?: number | undefined };
   /** When each book and list Marfa holds was first missing, by its link. */
   missing: Record<string, string>;
 }
