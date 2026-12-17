@@ -531,6 +531,104 @@ describe("the position of a connection", () => {
       expect(positions("t1", "t2")).toEqual([9, 7]);
     });
 
+    it("writes a vendor's move it held back on a later run, though the vendor names the row no more", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await harness.twoWay(held);
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.duringChange = () => {
+        place(held, "t2", 7);
+      };
+      place(held, "t1", 9);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([1, 7]);
+      // As a connector that reads by a cursor: it reports t1's move once.
+      held.entries = held.entries.filter((entry) => entry.source_id !== "t1");
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(positions("t1", "t2")).toEqual([9, 7]);
+      const written = edgeWrites();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(edgeWrites()).toBe(written);
+    });
+
+    it("draws a connection that waited for the collection with the vendor's position while it holds the collection back", async () => {
+      const held = album({ t1: 1 });
+      await harness.twoWay(held);
+      const id = harness.server.row("album").id;
+      harness.server.trash(id);
+      held.entries.push(track("t2", 4));
+      expect(await harness.twoWay(held)).toBe(0);
+      held.entries = held.entries.filter((entry) => entry.source_id !== "t2");
+      harness.server.restore(id);
+      harness.server.updateEdge(edgeOf("t1").id, {
+        properties: { position: 7 },
+      });
+      held.duringChange = () => {
+        place(held, "t1", 7);
+      };
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([7, 4]);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([7, 4]);
+    });
+
+    it("holds back the vendor's positions for a new change on a row whose earlier change was refused", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await harness.twoWay(held);
+      const t2 = harness.server.row("t2").id;
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.refused = new Map([[t2, "the vendor keeps its order"]]);
+      expect(await harness.twoWay(held)).toBe(0);
+      held.refused = undefined;
+      held.changes.length = 0;
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 8 },
+      });
+      held.duringChange = () => {
+        place(held, "t2", 8);
+      };
+      place(held, "t1", 9);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(moved(held.changes[0])).toMatchObject({ moved: [["album", 8]] });
+      expect(positions("t1", "t2")).toEqual([1, 8]);
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(positions("t1", "t2")).toEqual([9, 8]);
+    });
+
+    it("says so where it holds back the vendor's positions for more than one run", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await harness.twoWay(held);
+      const t2 = harness.server.row("t2").id;
+      const album_ = harness.server.row("album").id;
+      const waited = `the vendor's positions of the in-collection connections into ${album_} have waited more than one run`;
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.unreachable = new Set([t2]);
+      place(held, "t1", 9);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.lastRun().summary).not.toContain(waited);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.lastRun().summary).toContain(waited);
+      expect(positions("t1", "t2")).toEqual([1, 7]);
+      held.unreachable = undefined;
+      held.duringChange = () => {
+        place(held, "t2", 7);
+      };
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.lastRun().summary).not.toContain(waited);
+      expect(positions("t1", "t2")).toEqual([9, 7]);
+    });
+
     it("holds back nothing for a move the vendor refused, which is not sent again", async () => {
       const held = album({ t1: 1, t2: 2 });
       await harness.twoWay(held);
