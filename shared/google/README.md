@@ -84,6 +84,15 @@ Put `account` in each `source_id`, as `<account>:<id>`, so that two accounts nev
 
 `json` calls `fetch` and returns the parsed body, or `undefined` for an empty one. For an error answer it throws a `GoogleError`.
 
+### `readForChanged`
+
+`readForChanged(look, plugin, url, options?)` reads from Google in a connector's `changed`, which has no run's state or conditions. `look` is the `changed` context, which holds `accessToken` and `signal`; `plugin` is the connector's name. It sends one GET and returns the parsed JSON, or `undefined` for an empty body.
+
+- It sends the token only to the addresses `fetch` accepts, and sends the request once more with a new token on a `401`.
+- It throws a `GoogleError` for a failure, including a refused sign-in, and the kit's own error where Marfa does not answer. A look that aborts throws the abort. `changed` lets any of them out, and the kit logs it once and starts no run.
+- It raises no condition, checks no account and reads and writes no state. A sign-in the owner must mend therefore throws, and the next run raises its condition.
+- It uses the process's token, so it costs no request to Marfa while the token lasts. A token it fetches is kept for the runs after it. A wait that Marfa asked for, which a run recorded, is honored; one that `readForChanged` met is not recorded, so the next run asks Marfa for itself.
+
 ## One account per instance
 
 A Marfa instance supports one Google account for its Google connectors. To use another Google account, use another Marfa instance.

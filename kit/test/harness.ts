@@ -173,6 +173,8 @@ export interface Vendor {
   vendorIdFor?: ((change: Change) => string | undefined) | undefined;
   gone?: Map<string, string>;
   remakes?: { change: Change; runsBefore: number }[];
+  /** Asks, in each remake, which rows hold this connection to the row. */
+  askRemake?: string;
   hints?: (ReadonlySet<string> | undefined)[];
   revive?: boolean;
   archivedWhen?:
@@ -418,6 +420,15 @@ export function twoWayConnector(held: Vendor) {
     },
     async remake(change, context) {
       (held.remakes ??= []).push({ change, runsBefore: held.runs });
+      if (held.askRemake !== undefined) {
+        const rows = await context.linked(testType.id, held.askRemake, {
+          type: change.item.type,
+          id: String(change.item.properties["vendor_id"]),
+        });
+        (held.answers ??= []).push(
+          rows.map((row) => String(row.properties["vendor_id"])).sort(),
+        );
+      }
       const intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??

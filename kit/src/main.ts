@@ -510,7 +510,7 @@ async function awaitChanges<E extends SettingsDeclaration>(
     }
     if (stopped()) return false;
     if (!waiting) {
-      const asked = await early?.asks(setup.connector, setup.values, signal);
+      const asked = await early?.asks(setup);
       if (asked === true) return !stopped();
       continue;
     }
