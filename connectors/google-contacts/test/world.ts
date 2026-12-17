@@ -13,7 +13,11 @@ import {
 import { contactsScope, groupType, personType } from "../src/config.js";
 import { connectorWith } from "../src/definition.js";
 import { Memory } from "../src/memory.js";
-import { PeopleStub, type StubGroup, type StubPerson } from "./people-stub.js";
+import {
+  PeopleStub,
+  type StubGroup,
+  type StubPerson,
+} from "../../../scripts/proof/google-contacts-stub.js";
 
 export const account = "sub-1111111111";
 

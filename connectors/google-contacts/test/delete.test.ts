@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
-import type { StubPerson } from "./people-stub.js";
+import type { StubPerson } from "../../../scripts/proof/google-contacts-stub.js";
 import { named, World } from "./world.js";
 
 let w: World;

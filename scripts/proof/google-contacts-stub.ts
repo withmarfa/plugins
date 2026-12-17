@@ -221,6 +221,8 @@ export class PeopleStub {
   readonly calls: string[] = [];
   /** Runs before a request is answered, as a person at work in the meantime. */
   onCall: ((call: string) => void) | undefined;
+  /** Answers what is not the People API's, such as a sign-in's token. */
+  other: ((path: string, body: string) => Reply) | undefined;
   /** How long a change takes to reach the feed. */
   behindMs = 0;
   /** How many requests that name a group made from now on are answered 404. */
@@ -352,13 +354,17 @@ export class PeopleStub {
         const url = new URL(request.url ?? "/", "http://stand-in");
         const method = request.method ?? "GET";
         const call = `${method} ${url.pathname}${url.search}`;
-        this.calls.push(call);
-        this.onCall?.(call);
-        const fault = this.take(`${method} ${url.pathname}`);
         const send = ({ status, body: said }: Reply): void => {
           response.writeHead(status, { "content-type": "application/json" });
           response.end(JSON.stringify(said ?? {}));
         };
+        if (!url.pathname.startsWith("/v1/")) {
+          send(this.other?.(url.pathname, body) ?? { status: 404 });
+          return;
+        }
+        this.calls.push(call);
+        this.onCall?.(call);
+        const fault = this.take(`${method} ${url.pathname}`);
         const instead = fault === undefined ? undefined : insteadOf(fault);
         if (instead !== undefined) {
           send(instead);

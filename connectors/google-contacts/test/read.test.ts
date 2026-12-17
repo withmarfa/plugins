@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType, personType } from "../src/config.js";
 import { groupsFrom } from "../src/api.js";
 import { minute, named, World } from "./world.js";
-import type { StubPerson } from "./people-stub.js";
+import type { StubPerson } from "../../../scripts/proof/google-contacts-stub.js";
 
 let w: World;
 beforeEach(async () => {
