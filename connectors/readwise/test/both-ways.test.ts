@@ -1,0 +1,549 @@
+import { describe, expect, it } from "vitest";
+import { fixture, readerOn } from "./support.js";
+
+type Run = Awaited<ReturnType<typeof fixture>>;
+
+const book = {
+  user_book_id: 2,
+  source: "kindle",
+  title: "Book",
+  author: "A. Writer",
+  category: "books",
+};
+const excerpt = "excerpt-of";
+
+async function library(
+  ...sources: Run["vendor"]["sources"]
+): Promise<Run & { highlight: (under: string, text: string) => string }> {
+  const run = await fixture();
+  run.vendor.sources.splice(0, Infinity, ...structuredClone(sources));
+  run.vendor.documents.clear();
+  return {
+    ...run,
+    highlight: (under, text) => {
+      const { id } = run.marfa.insert(
+        undefined,
+        { text, account: "primary" },
+        "readwise.highlight",
+      );
+      run.marfa.drawEdge(id, under, excerpt);
+      return id;
+    },
+  };
+}
+
+const posted = ({ vendor }: Run) =>
+  vendor.writes.filter(({ method }) => method === "POST").length;
+const under = ({ marfa }: Run, id: string) =>
+  marfa.edges
+    .filter((edge) => edge.from_id === id && edge.edge_type === excerpt)
+    .map((edge) => edge.to_id);
+const problems = ({ marfa }: Run) =>
+  Object.keys(marfa.problems.get("readwise") ?? {});
+
+describe("a highlight made in Marfa", () => {
+  it("stays under the source it was made in, which Readwise's own copy of it never joins", async () => {
+    const run = await library({ ...book, highlights: [] });
+    await run.once();
+    const source = run.marfa.row("primary:source:2").id;
+    const made = run.highlight(source, "Made in Marfa");
+    run.marfa.edit(source, { progress: "finished" });
+    await run.once();
+    await run.once();
+    await run.once({ readwise_reader: true });
+    expect(posted(run)).toBe(1);
+    expect(run.vendor.sources.map((one) => one.source)).toEqual([
+      "kindle",
+      "marfa",
+    ]);
+    expect(run.rows("readwise.highlight").map((row) => row.id)).toEqual([made]);
+    expect(run.rows("readwise.source").map((row) => row.id)).toEqual([source]);
+    expect(under(run, made)).toEqual([source]);
+    expect(run.marfa.byId(source).properties["progress"]).toBe("finished");
+    expect(problems(run)).toEqual([]);
+  });
+
+  it("is made again when it comes back from the bin, and deleted once when it goes there", async () => {
+    const run = await library({
+      ...book,
+      highlights: [{ id: 21, text: "Kindle passage", note: "Mine" }],
+    });
+    await run.once();
+    const { id } = run.marfa.row("primary:highlight:21");
+    run.marfa.trash(id);
+    await run.once();
+    await run.once();
+    expect(run.vendor.writes).toEqual([
+      { method: "DELETE", path: "/v2/highlights/21/", body: {} },
+    ]);
+    run.marfa.restore(id);
+    await run.once();
+    run.marfa.edit(id, { note: "Mine again" });
+    await run.once();
+    const [own] = run.vendor.sources.filter((one) => one.source === "marfa");
+    expect(own?.highlights).toMatchObject([
+      { text: "Kindle passage", note: "Mine again" },
+    ]);
+    const made = String(own?.highlights[0]?.id);
+    const [row] = run.rows("readwise.highlight");
+    expect(run.rows("readwise.highlight")).toHaveLength(1);
+    expect(row).toMatchObject({
+      id,
+      state: "active",
+      properties: {
+        canonical_key: `primary:highlight:${made}`,
+        readwise_id: made,
+        readwise_source: "marfa",
+      },
+    });
+    expect(under(run, id)).toEqual([run.marfa.row("primary:source:2").id]);
+    expect(posted(run)).toBe(1);
+    expect(problems(run)).toEqual([]);
+  });
+});
+
+it.each([
+  ["a source of Marfa's own", false, false],
+  ["a document, Reader off", true, false],
+  ["a document, Reader on", true, true],
+])(
+  "never brings back a highlight binned after its create in %s lost its answer",
+  async (_, onDocument, reader) => {
+    const run = await fixture({ readwise_reader: reader });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const before = run.rows("readwise.highlight").length;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one" },
+      "readwise.highlight",
+    );
+    const source = onDocument
+      ? run.marfa.row("primary:source:1").id
+      : run.marfa.insert(undefined, { title: "Letters" }, "readwise.source").id;
+    run.marfa.drawEdge(id, source, excerpt);
+    run.vendor.fail("lost", /^POST/);
+    await run.once();
+    expect(posted(run)).toBe(1);
+    run.marfa.trash(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+    expect(run.marfa.byId(id).state).toBe("trashed");
+    expect(
+      run.vendor.sources
+        .flatMap(({ highlights }) => highlights)
+        .filter((one) => one.text === "a new one" && one.is_deleted !== true),
+    ).toEqual([]);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it.each(["restored", "deleted in Reader"])(
+  "leaves a highlight in Reader that may be the person's until theirs is %s",
+  async (settled) => {
+    const run = await fixture({ readwise_reader: true });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const before = run.rows("readwise.highlight").length;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one" },
+      "readwise.highlight",
+    );
+    run.marfa.drawEdge(id, run.marfa.row("primary:source:1").id, excerpt);
+    run.vendor.fail("lost", /^POST/);
+    await run.once();
+    const [held] = [...run.vendor.documents.values()].filter(
+      ({ content }) => content === "a new one",
+    );
+    if (held === undefined) throw new Error("nothing was made");
+    held.created_at = new Date(Date.now() - 60_000).toISOString();
+    run.marfa.trash(id);
+    for (let runs = 0; runs < 2; runs++) await run.once();
+    expect(problems(run)).toContain(`unreachable:${id}`);
+    expect(run.vendor.documents.has(held.id)).toBe(true);
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+
+    if (settled === "restored") run.marfa.restore(id);
+    else {
+      run.vendor.documents.delete(held.id);
+      for (const one of run.vendor.sources[0]?.highlights ?? [])
+        if (one.external_id === held.id) one.is_deleted = true;
+    }
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    expect(problems(run)).toEqual([]);
+    expect(run.rows("readwise.highlight")).toHaveLength(before + 1);
+    expect(run.vendor.documents.has(held.id)).toBe(settled === "restored");
+    if (settled === "restored")
+      expect(run.marfa.byId(id).properties["reader_id"]).toBe(held.id);
+  },
+);
+
+it.each([
+  ["on", true, true],
+  ["off", false, true],
+  ["off and the edit never read over", false, false],
+])(
+  "makes a highlight from Reader again in Reader as the row it was, Reader %s",
+  async (_, reader, readSince) => {
+    const run = await fixture({ readwise_reader: reader }, true);
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, Export passage</p>";
+    await run.once();
+    await run.once();
+    const source = run.marfa.row("primary:source:1").id;
+    const { id } = run.marfa.row("primary:highlight:11");
+    for (const one of run.vendor.sources)
+      if (!readSince) one.updated_at = "2026-01-01T00:00:00Z";
+    run.marfa.edit(id, { text: "My own words" });
+    await run.once();
+    await run.once();
+    run.marfa.trash(id);
+    await run.once();
+    for (const one of run.vendor.sources) delete one.updated_at;
+    expect(run.vendor.documents.has("hi-1")).toBe(false);
+    run.marfa.restore(id);
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const [made] = [...run.vendor.documents.values()].filter(
+      (one) => one.category === "highlight",
+    );
+    expect(made).toMatchObject({
+      content: reader ? "Reader passage" : "Export passage",
+      notes: "Note",
+    });
+    const exported = run.vendor.sources[0]?.highlights.find(
+      (one) => one.is_deleted !== true,
+    );
+    expect(exported?.external_id).toBe(made?.id);
+    const rows = run
+      .rows("readwise.highlight")
+      .filter(({ source_id }) => source_id !== "primary:highlight:21");
+    expect(rows).toMatchObject([{ id, state: "active" }]);
+    expect(rows[0]?.properties).toMatchObject({
+      text: "My own words",
+      [reader ? "reader_id" : "external_id"]: made?.id,
+      readwise_id: String(exported?.id),
+    });
+    expect(under(run, id)).toEqual([source]);
+    expect(run.vendor.writes.map(({ method }) => method)).toEqual([
+      "DELETE",
+      "POST",
+      "PATCH",
+    ]);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it.each([false, true])(
+  "keeps a highlight made on a document under it, Reader on: %s",
+  async (reader) => {
+    const run = await fixture({ readwise_reader: reader });
+    const article = run.vendor.documents.get("doc-1");
+    if (article) article.html_content = "<p>Reader passage, a new one</p>";
+    await run.once();
+    const source = run.marfa.row("primary:source:1").id;
+    const { id } = run.marfa.insert(
+      undefined,
+      { text: "a new one", account: "primary" },
+      "readwise.highlight",
+    );
+    run.marfa.drawEdge(id, source, excerpt);
+    for (let runs = 0; runs < 3; runs++) {
+      await run.once();
+      expect(under(run, id)).toEqual([source]);
+    }
+    expect(run.marfa.byId(id).properties).toMatchObject({
+      reader_managed: true,
+      readwise_id: expect.any(String) as unknown,
+    });
+    expect(run.rows("readwise.highlight")).toHaveLength(3);
+    expect(posted(run)).toBe(1);
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it("gives a source made in Marfa its Readwise ID with its first highlight, and keeps all the person wrote on it", async () => {
+  const run = await library();
+  const written = {
+    title: "Letters",
+    author: "Seneca",
+    category: "book",
+    description: "On time",
+    notes: "Read twice",
+    image_url: "https://example.com/cover.png",
+    account: "primary",
+  };
+  await run.once();
+  const { id } = run.marfa.insert(undefined, { ...written }, "readwise.source");
+  await run.once();
+  expect(run.vendor.writes).toEqual([]);
+  expect(run.marfa.byId(id).properties["canonical_key"]).toBe(
+    `primary:unsent-source:${id}`,
+  );
+  run.highlight(id, "Life is long enough");
+  await run.once();
+  const own = String(run.vendor.sources[0]?.user_book_id);
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    ...written,
+    canonical_key: `primary:source:${own}`,
+    readwise_id: own,
+  });
+  run.marfa.edit(id, { title: "Letters on Ethics", notes: "Read again" });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources[0]?.title).toBe("Letters on Ethics");
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    title: "Letters on Ethics",
+    notes: "Read again",
+  });
+  const second = run.highlight(id, "Omnia aliena sunt");
+  await run.once();
+  await run.once();
+  expect(run.rows("readwise.source")).toHaveLength(1);
+  expect(under(run, second)).toEqual([id]);
+  expect(problems(run)).toEqual([]);
+});
+
+it.each([false, true])(
+  "sends the tags, title and category of a source made in Marfa once Readwise has it, edited first: %s",
+  async (edited) => {
+    const run = await library();
+    const { id } = run.marfa.insert(
+      undefined,
+      { title: "Letters", category: "books", account: "primary" },
+      "readwise.source",
+    );
+    run.marfa.setTags(id, ["stoic"]);
+    await run.once();
+    if (edited) {
+      run.marfa.edit(id, { title: "Essays", category: "articles" });
+      run.marfa.setTags(id, ["stoic", "late"]);
+    }
+    await run.once();
+    expect(run.vendor.writes).toEqual([]);
+    run.highlight(id, "Life is long enough");
+    // Its create reaches Readwise and loses its answer, and the person writes on.
+    run.vendor.uncertain();
+    await run.once();
+    run.marfa.edit(id, { author: "Seneca" });
+    for (let runs = 0; runs < 3; runs++) await run.once();
+    const row = run.marfa.byId(id);
+    const held = edited
+      ? { title: "Essays", category: "articles" }
+      : { title: "Letters", category: "books" };
+    const tags = edited ? ["stoic", "late"] : ["stoic"];
+    expect(row.properties).toMatchObject({ ...held, author: "Seneca" });
+    expect(run.marfa.tags.get(id)).toEqual(tags);
+    expect(run.vendor.sources).toHaveLength(1);
+    expect(run.vendor.sources[0]).toMatchObject({
+      ...held,
+      author: "Seneca",
+      book_tags: tags.map((name) => ({ name })),
+    });
+    expect(problems(run)).toEqual([]);
+  },
+);
+
+it("makes a source and a highlight whose rows name no account its own, and says so of one that names another", async () => {
+  const run = await library();
+  await run.once();
+  const source = run.marfa.insert(
+    undefined,
+    { title: "Letters" },
+    "readwise.source",
+  ).id;
+  const { id } = run.marfa.insert(
+    undefined,
+    { text: "Life is long enough" },
+    "readwise.highlight",
+  );
+  run.marfa.drawEdge(id, source, excerpt);
+  const typed = run.marfa.insert(
+    undefined,
+    { text: "Omnia aliena sunt", account: "primry" },
+    "readwise.highlight",
+  ).id;
+  run.marfa.drawEdge(typed, source, excerpt);
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources[0]?.highlights).toHaveLength(1);
+  for (const one of [source, id])
+    expect(run.marfa.byId(one).properties["account"]).toBe("primary");
+  expect(JSON.stringify(run.marfa.problems.get("readwise"))).toContain(
+    "primry",
+  );
+  run.marfa.edit(typed, { account: "primary" });
+  await run.once();
+  expect(run.vendor.sources[0]?.highlights).toHaveLength(2);
+  expect(problems(run)).toEqual([]);
+});
+
+describe("a highlight another Marfa made", () => {
+  const own = {
+    ...book,
+    user_book_id: 1,
+    source: "marfa",
+    highlights: [{ id: 11, text: "Made elsewhere" }],
+  };
+  const kindle = { ...book, highlights: [{ id: 21, text: "Theirs" }] };
+  it.each([
+    ["the one source it was made in", [own, kindle], "primary:source:2", 1],
+    ["its own source, where none matches", [own], "primary:source:1", 1],
+    [
+      "its own source, where the author differs",
+      [own, { ...kindle, author: "Another" }],
+      "primary:source:1",
+      2,
+    ],
+    [
+      "its own source, where two match",
+      [own, kindle, { ...kindle, user_book_id: 3, highlights: [] }],
+      "primary:source:1",
+      3,
+    ],
+  ])("comes in under %s", async (_, sources, expected, count) => {
+    const run = await library(...sources);
+    await run.once();
+    await run.once();
+    expect(run.rows("readwise.source")).toHaveLength(count);
+    expect(under(run, run.marfa.row("primary:highlight:11").id)).toEqual([
+      run.marfa.row(expected).id,
+    ]);
+    expect(problems(run)).toEqual([]);
+  });
+});
+
+it("lets Reader's newer reading win over a change that was interrupted, and lets the rest of it go on", async () => {
+  const run = await fixture({ readwise_reader: true }, true);
+  const doc = run.vendor.documents.get("doc-1");
+  if (doc === undefined) throw new Error("no document");
+  doc.reading_progress = 0.1;
+  doc.updated_at = "2026-09-01T00:00:00.000Z";
+  await run.once();
+  const { id } = run.marfa.row("primary:source:1");
+  run.vendor.fail("down", /PATCH/);
+  run.marfa.edit(id, {
+    reader_reading_progress: 0.4,
+    title: "Mine",
+    author: "Mine too",
+  });
+  await run.once();
+  Object.assign(doc, {
+    reading_progress: 0.97,
+    title: "Theirs",
+    updated_at: new Date().toISOString(),
+  });
+  await run.once();
+  expect(problems(run)).toEqual([`readwise:reader-kept:${id}`]);
+  await run.once();
+  expect(problems(run)).toEqual([]);
+  expect(doc).toMatchObject({
+    reading_progress: 0.97,
+    title: "Theirs",
+    author: "Mine too",
+  });
+  expect(run.marfa.byId(id).properties).toMatchObject({
+    reader_reading_progress: 0.97,
+    progress: "finished",
+    title: "Mine",
+    author: "Mine too",
+  });
+  run.marfa.edit(id, { title: "Mine again" });
+  await run.once();
+  expect(doc.title).toBe("Mine again");
+});
+
+it("says so where Readwise keeps one source for two made in Marfa, until a highlight gives the second its own", async () => {
+  const run = await library();
+  await run.once();
+  const [first = "", second = ""] = ["First", "Second"].map((notes) => {
+    const { id } = run.marfa.insert(
+      undefined,
+      { title: "Letters", author: "Seneca", notes },
+      "readwise.source",
+    );
+    run.highlight(id, `${notes} passage`);
+    return id;
+  });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources).toHaveLength(1);
+  run.marfa.edit(second, { title: "Essays" });
+  for (let runs = 0; runs < 2; runs++) {
+    await run.once();
+    expect(JSON.stringify(run.marfa.problems.get("readwise"))).toContain(
+      "same title and author",
+    );
+  }
+  expect(run.vendor.sources[0]?.title).toBe("Letters");
+  run.highlight(second, "Third passage");
+  await run.once();
+  expect(run.vendor.sources.map(({ title }) => title)).toEqual([
+    "Letters",
+    "Essays",
+  ]);
+  run.marfa.edit(second, { title: "Late essays" });
+  await run.once();
+  await run.once();
+  expect(run.vendor.sources.map(({ title }) => title)).toEqual([
+    "Letters",
+    "Late essays",
+  ]);
+  expect(problems(run)).toEqual([]);
+  expect(
+    run
+      .rows("readwise.source")
+      .map(({ id, properties: { title } }) => [id, title]),
+  ).toEqual([
+    [first, "Letters"],
+    [second, "Late essays"],
+  ]);
+});
+
+it.each([
+  ["Reader already managed", readerOn],
+  ["only the export had brought", {}],
+])(
+  "keeps what was done to a document %s while Reader was off, and never sends it",
+  async (_, before) => {
+    const { vendor, marfa, once } = await fixture();
+    const document = vendor.documents.get("doc-1");
+    if (document === undefined) throw new Error("no document");
+    vendor.documents.set("doc-2", { ...document, id: "doc-2" });
+    vendor.sources.push({
+      user_book_id: 3,
+      source: "reader",
+      external_id: "doc-2",
+      title: "Another",
+      highlights: [],
+    });
+    await once(before);
+    const row = marfa.row("primary:source:1").id;
+    const another = marfa.row("primary:source:3").id;
+    await once();
+    marfa.edit(row, { title: "Mine" });
+    marfa.setTags(row, ["mine"]);
+    marfa.trash(another);
+    marfa.purgeById(another);
+    await once();
+    document.title = "Reader title, changed";
+    for (const source of vendor.sources)
+      if (source.external_id === "doc-1") source.title = document.title;
+    await once();
+    expect(marfa.byId(row).properties["title"]).toBe("Mine");
+    expect(marfa.problems.get("readwise") ?? {}).toEqual({});
+    const on = { ...readerOn, readwise_reader_propagate_purge: true };
+    await once(on);
+    await once(on);
+    expect(vendor.writes).toEqual([]);
+    expect(marfa.byId(row).properties["title"]).toBe("Mine");
+    expect(marfa.tags.get(row)).toEqual(["mine"]);
+    marfa.edit(row, { author: "Mine too" });
+    await once(on);
+    expect(vendor.writes.map(({ body }) => body)).toEqual([
+      { author: "Mine too" },
+    ]);
+  },
+);

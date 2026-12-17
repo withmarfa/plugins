@@ -6,15 +6,10 @@ const item = (properties: Record<string, unknown>) =>
 describe("Reader ownership", () => {
   it("leaves unmanaged export rows and other accounts alone", () => {
     expect(
-      readerPolicy(
-        "readwise.source",
-        "sample",
-        item({ account: "sample", readwise_id: "1" }),
-      ),
+      readerPolicy("sample", item({ account: "sample", readwise_id: "1" })),
     ).toEqual({ owned: false });
     expect(
       readerPolicy(
-        "readwise.source",
         "sample",
         item({
           account: "other",
@@ -27,22 +22,13 @@ describe("Reader ownership", () => {
   });
   it("requires a verified canonical identity or explicit create intent", () => {
     expect(
-      readerPolicy(
-        "readwise.source",
-        "sample",
-        item({ account: "sample", reader_managed: true }),
-      ),
+      readerPolicy("sample", item({ account: "sample", reader_managed: true })),
     ).toEqual({ owned: false });
     expect(
-      readerPolicy(
-        "readwise.source",
-        "sample",
-        item({ account: "sample", reader_create: true }),
-      ),
+      readerPolicy("sample", item({ account: "sample", reader_create: true })),
     ).toMatchObject({ owned: true, firstAgreement: "hold" });
     expect(
       readerPolicy(
-        "readwise.source",
         "sample",
         item({
           account: "sample",
@@ -64,20 +50,10 @@ describe("Reader ownership", () => {
       },
     };
     expect(
-      readerPolicy(
-        "readwise.source",
-        "sample",
-        item({ account: "sample" }),
-        entry,
-      ),
+      readerPolicy("sample", item({ account: "sample" }), entry),
     ).toMatchObject({ owned: true, firstAgreement: "hold" });
-    expect(
-      readerPolicy(
-        "readwise.source",
-        "sample",
-        item({ account: "other" }),
-        entry,
-      ),
-    ).toEqual({ owned: false });
+    expect(readerPolicy("sample", item({ account: "other" }), entry)).toEqual({
+      owned: false,
+    });
   });
 });

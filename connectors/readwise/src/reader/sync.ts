@@ -33,7 +33,7 @@ import {
   readerFileType,
   readerPictureType,
   readerMutableSourceFields,
-  readerMutableHighlightFields,
+  writableHighlightFields,
   type ContentJob,
 } from "../readwise.js";
 import { parseConfig } from "./config.js";
@@ -41,6 +41,7 @@ import type { settings } from "../settings.js";
 import { ReaderIdentities } from "./identity.js";
 import { packIdentities, unpackIdentities } from "./checkpoint.js";
 import { heldRows, ProgressNotSaved } from "../held.js";
+import { refuseMoved } from "../saved-account.js";
 export const readerArchived = (
   properties: Readonly<Record<string, unknown>>,
 ): boolean => properties["reader_location"] === "archive";
@@ -138,10 +139,7 @@ function progress(
     saved.reconcile.remaining = restore(saved.reconcile.remaining);
     saved.reconcile.confirmed = restore(saved.reconcile.confirmed);
   }
-  if (saved.account !== account || saved.endpoint !== endpoint)
-    throw new Error(
-      "Reader account or endpoint changed against saved progress",
-    );
+  refuseMoved("listing", saved, account, endpoint);
   if (
     typeof saved.fingerprint !== "string" ||
     !strings(saved.pending) ||
@@ -241,10 +239,7 @@ export async function sync(
 ): Promise<void> {
   const config = parseConfig(context.env);
   const hinted = context.hints !== undefined;
-  const waiting = heldRows(
-    context.pendingOutbound(),
-    config.reader && !config.inboundOnly,
-  );
+  const waiting = heldRows(context.pendingOutbound(), config.account);
   const now = options.now ?? Date.now;
   const maxPages = options.maxPages ?? 15;
   const fingerprint = hash([
@@ -254,7 +249,7 @@ export async function sync(
     readerFileType,
     readerPictureType,
     readerMutableSourceFields,
-    readerMutableHighlightFields,
+    writableHighlightFields,
     [...context.written("readwise.source")].sort(),
     [...context.written("readwise.highlight")].sort(),
     [...context.written("readwise.file")].sort(),
@@ -431,20 +426,22 @@ export async function sync(
           document.category === "highlight"
             ? mapReaderHighlight(config.account, document, enrichment)
             : mapReaderSource(config.account, document, enrichment);
-        if (waiting.entry(mapped.entry)) {
+        if (
+          waiting.entry(mapped.entry) ||
+          (document.category === "highlight" &&
+            resolved.previousProperties === undefined &&
+            waiting.passage(document.content))
+        ) {
           pending.add(document.id);
           for (const note of notes.get(document.id) ?? []) pending.add(note.id);
           continue;
         }
         const initial = resolved.previousProperties;
-        const mutable =
-          document.category === "highlight"
-            ? readerMutableHighlightFields
-            : readerMutableSourceFields;
         if (
+          document.category !== "highlight" &&
           initial !== undefined &&
           initial["reader_managed"] !== true &&
-          mutable.some(
+          readerMutableSourceFields.some(
             (field) =>
               JSON.stringify(initial[field] ?? null) !==
               JSON.stringify(mapped.entry.properties[field] ?? null),
@@ -707,10 +704,8 @@ export async function sync(
         continue;
       }
       if (document === undefined) {
-        context.log.condition(
-          `readwise:reader-retry:${pending}`,
-          "Reader retry did not return a document; identity is retained",
-        );
+        // The full listing archives its row, if it has one.
+        saved.pending = saved.pending.filter((id) => id !== pending);
         continue;
       }
       if (!(await importDocuments([document]))) return;
@@ -872,6 +867,7 @@ export async function sync(
     for (const [type, keys] of context.hints ?? []) {
       if (!["readwise.source", "readwise.highlight"].includes(type)) continue;
       for (const key of keys) {
+        if (!key.startsWith(`${config.account}:reader-`)) continue;
         let document: ReaderDocument | undefined;
         try {
           document = await get(idFromKey(config.account, key));

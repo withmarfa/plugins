@@ -333,7 +333,14 @@ export function merge(input: MergeInput): Merged {
         readOnly(field) ||
         vendorNow !== at(agreement.vendor, field))
     ) {
-      if (marfaNow !== "") marfa[field] = marfaNow;
+      if (
+        agreement !== undefined &&
+        !observing &&
+        !readOnly(field) &&
+        marfaNow !== at(agreement.marfa, field)
+      )
+        keep(field, agreement.waiting?.[field] ?? row.updated_at);
+      else if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
     if (agreement === undefined) {

@@ -19,14 +19,22 @@ export function endpoint(value = "https://readwise.io/api/v2/"): string {
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url.href;
 }
+/** The API as messages name it, and the scope a rate limit or a refused token waits on. */
+export type Api = "Reader" | "Readwise";
 export class ReadwiseThrottleError extends Error {}
 export class RateLimited extends ReadwiseThrottleError {
-  constructor(readonly until: string) {
+  constructor(
+    readonly until: string,
+    readonly api: Api = "Readwise",
+  ) {
     super(`Readwise rate limit: retry after ${until}`);
   }
 }
 export class ReadwiseAuthorizationError extends Error {
-  constructor(readonly status: 401 | 403) {
+  constructor(
+    readonly status: 401 | 403,
+    readonly api: Api = "Readwise",
+  ) {
     super(`Readwise request failed (HTTP ${String(status)})`);
   }
 }
@@ -35,6 +43,8 @@ export class InvalidCursor extends Error {
     super("Readwise rejected the export page cursor");
   }
 }
+/** A read that gave no answer to use, which says nothing of what Readwise holds. */
+export class ReadFailed extends Error {}
 export interface ReadwiseHttpOptions {
   timeoutMs?: number;
   maxBytes?: number;
@@ -51,7 +61,7 @@ export class ReadwiseHttp {
     base: string,
     private readonly token: string,
     private readonly signal: AbortSignal,
-    budget: Budget,
+    private readonly budget: Budget,
     options: ReadwiseHttpOptions = {},
   ) {
     this.base = endpoint(base);
@@ -60,15 +70,36 @@ export class ReadwiseHttp {
     this.waitUntil = options.waitUntil;
     this.pacer = options.pacer ?? pacerFor(token, budget);
   }
-  protected async get(
+  private get api(): Api {
+    return this.budget === "export" ? "Readwise" : "Reader";
+  }
+  protected async get<T>(
     url: URL,
-    hasCursor: boolean,
-    allowMissing = false,
-  ): Promise<unknown> {
-    const waitUntil = this.waitUntil;
-    let response: Response;
+    parse: (body: unknown) => T,
+    { hasCursor = false, allowMissing = false } = {},
+  ): Promise<T> {
     try {
-      response = await this.pacer.run(() => this.send(url), {
+      const response = await this.paced(url);
+      return parse(await this.read(response, hasCursor, allowMissing));
+    } catch (error) {
+      this.signal.throwIfAborted();
+      if (
+        error instanceof ReadwiseThrottleError ||
+        error instanceof ReadwiseAuthorizationError ||
+        error instanceof InvalidCursor ||
+        error instanceof Unreachable
+      )
+        throw error;
+      throw new ReadFailed(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
+  }
+  private async paced(url: URL): Promise<Response> {
+    const waitUntil = this.waitUntil;
+    try {
+      return await this.pacer.run(() => this.send(url), {
         signal: this.signal,
         ...(waitUntil !== undefined && {
           waitUntil: async (retryAt: string): Promise<void> => {
@@ -90,10 +121,9 @@ export class ReadwiseHttp {
         error.requestNotApplied === true &&
         error.retryAt !== undefined
       )
-        throw new RateLimited(error.retryAt);
+        throw new RateLimited(error.retryAt, this.api);
       throw error;
     }
-    return this.read(response, hasCursor, allowMissing);
   }
   private send(url: URL): Promise<Response> {
     return fetch(url, {
@@ -116,7 +146,7 @@ export class ReadwiseHttp {
   ): Promise<unknown> {
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();
-      throw new ReadwiseAuthorizationError(response.status);
+      throw new ReadwiseAuthorizationError(response.status, this.api);
     }
     if (allowMissing && response.status === 404) {
       await response.body?.cancel();

@@ -1138,11 +1138,7 @@ export class Rows {
     if (!Object.hasOwn(item, "state_writer")) {
       return agreement?.stateBy === "vendor";
     }
-    const writer = item.state_writer;
-    return (
-      writer?.kind === "key" &&
-      (writer.id === this.keyId || this.ownKeys.includes(writer.id))
-    );
+    return this.isOwn(item.state_writer);
   }
 
   private revives(entry: Entry, agreement: Agreement | undefined): boolean {
@@ -1828,11 +1824,7 @@ export class Rows {
     if (kept === undefined) return item;
     if (!Object.hasOwn(item, "state_writer")) return undefined;
     const writer = item.state_writer;
-    return writer === null ||
-      (writer?.kind === "key" &&
-        (writer.id === this.keyId || this.ownKeys.includes(writer.id)))
-      ? item
-      : undefined;
+    return writer === null || this.isOwn(writer) ? item : undefined;
   }
 
   private async purgeRow(given: Item): Promise<boolean> {
@@ -1951,6 +1943,46 @@ export class Rows {
         row = fresh;
       }
     }
+  }
+
+  // Agrees on those of the fields this connector itself last wrote, as a run
+  // cut off before its agreements were saved leaves them, and answers them.
+  async agreeOwn(id: string, fields: readonly string[]): Promise<string[]> {
+    const agreement = this.store.get(id);
+    const row = await this.marfa.item(id, true);
+    if (agreement === undefined || row?.writer === undefined) return [];
+    const versions = [...(await this.marfa.versions(id))].reverse();
+    const wroteIt = (field: string): boolean => {
+      const now = mark(held(row.properties, field));
+      let at: Pick<Item, "version" | "writer"> = row;
+      for (const before of versions) {
+        if (before.version >= at.version) continue;
+        if (before.version !== at.version - 1) return false;
+        if (mark(held(before.properties, field)) !== now)
+          return this.isOwn(at.writer);
+        at = before;
+      }
+      return false;
+    };
+    const status = this.kind.fieldMap?.statusField() ?? this.kind.statusField;
+    const own = fields.filter((field) => field !== status && wroteIt(field));
+    if (own.length === 0) return [];
+    const vendor = { ...agreement.vendor };
+    const marfa = { ...agreement.marfa };
+    const waiting = { ...agreement.waiting };
+    for (const field of own) {
+      vendor[field] = marfa[field] = mark(held(row.properties, field));
+      Reflect.deleteProperty(waiting, field);
+    }
+    this.store.set(id, { ...agreement, vendor, marfa, waiting });
+    return own;
+  }
+
+  private isOwn(writer: Item["writer" | "state_writer"]): boolean {
+    return (
+      writer?.kind === "key" &&
+      (writer.id === this.keyId || this.ownKeys.includes(writer.id))
+    );
   }
 
   async putBack(

@@ -47,14 +47,32 @@ export const settings = [
   },
   {
     name: "readwise_reader_inbound_only",
-    label: "Never send edits to Reader",
+    label: "Never send changes to Readwise",
     kind: "boolean",
     default: false,
   },
   {
     name: "readwise_reader_propagate_purge",
-    label: "Delete from Reader what is purged in Marfa",
+    label:
+      "Delete documents from Reader when they are deleted for good in Marfa",
     kind: "boolean",
     default: false,
+  },
+  {
+    name: "readwise_returned_highlights",
+    label: "When a source sends a highlight again",
+    kind: "choice",
+    choices: ["Keep mine", "Take the source's copy"],
+    default: "Keep mine",
+  },
+  {
+    name: "readwise_confirm_deletes",
+    label: "Confirm a large batch of deletes",
+    kind: "text",
+  },
+  {
+    name: "readwise_confirm_archives",
+    label: "Confirm a large batch of archives",
+    kind: "text",
   },
 ] as const satisfies SettingsDeclaration;

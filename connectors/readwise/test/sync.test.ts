@@ -84,11 +84,28 @@ function fixture() {
       readwise_reader_include_feed: false,
       readwise_reader_inbound_only: false,
       readwise_reader_propagate_purge: false,
+      readwise_returned_highlights: "Keep mine",
+      readwise_confirm_deletes: undefined,
+      readwise_confirm_archives: undefined,
     },
     signal: new AbortController().signal,
     waitUntil: () => Promise.resolve(),
     hints: undefined,
-    inspect: () => Promise.resolve({ items: [], tombstones: [] }),
+    inspect: (type, { links = [] }) =>
+      Promise.resolve({
+        items: written
+          .filter((write) => write.type === type)
+          .flatMap(({ entries }) => entries)
+          .filter(({ source_id }) => links.includes(source_id))
+          .map(({ source_id, properties }) => ({
+            id: source_id,
+            type,
+            source_id,
+            state: "active",
+            properties,
+          })) as unknown as Item[],
+        tombstones: [],
+      }),
     held: () => Promise.resolve([]),
     forScope: (name) =>
       name === "reader-refresh"
@@ -280,6 +297,23 @@ describe("Readwise export checkpoints", () => {
         results: [
           {
             user_book_id: 1,
+            highlights: [
+              { id: 1, text: "Kept" },
+              { id: 2, text: "Deleted" },
+            ],
+          },
+        ],
+      }),
+    );
+    await f.run();
+    f.setNow(start + 60_000);
+    f.setAnswer(() =>
+      Promise.resolve({
+        count: 2,
+        nextPageCursor: null,
+        results: [
+          {
+            user_book_id: 1,
             is_deleted: true,
             highlights: [
               { id: 1, text: "Kept" },
@@ -355,6 +389,59 @@ describe("Readwise export checkpoints", () => {
     expect(f.conditions.has("readwise:retry-missing:primary:highlight:1")).toBe(
       true,
     );
+  });
+  it("places a highlight from a source of Marfa's own only once every other source is read, over more than one run", async () => {
+    const f = fixture();
+    const source = (id: number, service: string) => {
+      const { results } = page(id, id === 1 ? "next" : null);
+      return {
+        count: 1,
+        nextPageCursor: id === 1 ? "next" : null,
+        results: results.map((one) => ({ ...one, source: service })),
+      };
+    };
+    f.setAnswer(({ cursor, sourceId }) =>
+      Promise.resolve(
+        cursor === undefined || sourceId === 1
+          ? { ...source(1, "marfa"), ...(sourceId && { nextPageCursor: null }) }
+          : source(2, "kindle"),
+      ),
+    );
+    await f.run(1);
+    expect(f.written).toEqual([]);
+    expect(f.kept()).toMatchObject({ ownSources: [1] });
+    f.context.held = () =>
+      Promise.resolve([
+        {
+          properties: {
+            account: "primary",
+            title: "Source",
+            readwise_source: "kindle",
+            canonical_key: "primary:source:2",
+          },
+        } as unknown as Item,
+      ]);
+    await f.run(1);
+    expect(
+      f.written.flatMap(({ entries }) =>
+        entries.map(({ source_id, connections }) => [
+          source_id,
+          connections?.["excerpt-of"],
+        ]),
+      ),
+    ).toEqual([
+      ["primary:source:2", undefined],
+      [
+        "primary:highlight:2",
+        [{ type: "readwise.source", id: "primary:source:2" }],
+      ],
+      [
+        "primary:highlight:1",
+        [{ type: "readwise.source", id: "primary:source:2" }],
+      ],
+    ]);
+    expect(f.kept()).not.toHaveProperty("ownSources");
+    expect(f.kept().completed).toBeDefined();
   });
   it("does not call the vendor or alter checkpoints during watch-only runs", async () => {
     const f = fixture();

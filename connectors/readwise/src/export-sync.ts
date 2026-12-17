@@ -24,11 +24,16 @@ import type { ExportPage } from "./readwise.js";
 import { identity, ReaderClient, type ReaderReader } from "./readwise.js";
 import {
   HeldRow,
+  kinds,
+  type Kind,
   PreservationQueueFull,
   SharedRows,
   type SharedContext,
 } from "./managed.js";
 import { ProgressNotSaved, type Held } from "./held.js";
+import { ownSourceType } from "./own-source.js";
+import { Returns, type ReturnedState } from "./returned.js";
+import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
 import { highlightType, sourceType } from "./readwise.js";
 
@@ -57,19 +62,26 @@ interface Walk {
   seen: string[];
   full: boolean;
 }
-interface Progress {
+interface Progress extends ReturnedState {
   account: string;
   endpoint: string;
   shape: string;
   completed?: string;
+  // When the last walk ended, which is after everything it read was made.
+  finished?: string;
   fullAt?: string;
   retryUntil?: string;
   walk?: Walk;
   pendingSources?: number[];
+  // Sources of Marfa's own with highlights to place once every other source is read.
+  ownSources?: number[];
+  // What Readwise deleted while a row held it, archived at the end of the walk.
+  gone?: Partial<Record<Kind, number[]>>;
 }
 const stateKey = "export";
 const fullEvery = 24 * 60 * 60 * 1000;
 const overlap = 5 * 60 * 1000;
+const goneLimit = 3_000;
 const hash = (value: unknown): string =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const timestamp = (value: unknown): value is string =>
@@ -84,23 +96,21 @@ function progress(
   if (typeof value !== "object" || value === null)
     throw new Error("Readwise saved progress is invalid");
   const saved = value as Partial<Progress>;
-  if (saved.account !== account || saved.endpoint !== base)
-    throw new Error(
-      "Readwise account or endpoint changed against saved progress; restore the original configuration",
-    );
+  refuseMoved("export", saved, account, base);
   if (
     typeof saved.shape !== "string" ||
-    [saved.completed, saved.fullAt, saved.retryUntil].some(
+    [saved.completed, saved.finished, saved.fullAt, saved.retryUntil].some(
       (value) => value !== undefined && !timestamp(value),
     )
   )
     throw new Error("Readwise saved progress is invalid");
-  if (
-    saved.pendingSources !== undefined &&
-    (!Array.isArray(saved.pendingSources) ||
-      saved.pendingSources.some((id) => !Number.isSafeInteger(id) || id <= 0))
-  )
-    throw new Error("Readwise saved pending sources are invalid");
+  for (const ids of [saved.pendingSources, saved.ownSources])
+    if (
+      ids !== undefined &&
+      (!Array.isArray(ids) ||
+        ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
+    )
+      throw new Error("Readwise saved pending sources are invalid");
   const walk = saved.walk as unknown;
   if (walk !== undefined) {
     if (typeof walk !== "object" || walk === null)
@@ -127,15 +137,82 @@ async function checkpoint(scope: ReadScope, value: Progress): Promise<void> {
   if (!result.committed)
     throw new ProgressNotSaved("Readwise export progress", result.reason);
 }
+interface Reading {
+  shared: SharedRows;
+  returns: Returns;
+}
+const refusedIn = (scope: ReadScope): Set<string> =>
+  new Set(
+    scope.refusals
+      .pending()
+      .map(({ record: { identity: of } }) => of.link ?? of.sourceId),
+  );
+/** Adds what a page deletes while a row holds it; past the limit, the next whole read finds the rest. */
+async function gather(
+  { results }: ExportPage,
+  saved: Progress,
+  shared: SharedRows,
+  refused: ReadonlySet<string>,
+): Promise<void> {
+  const deleted: Record<Kind, number[]> = {
+    source: results
+      .filter((source) => source.is_deleted === true)
+      .map((source) => source.user_book_id),
+    highlight: results
+      .flatMap((source) => source.highlights)
+      .filter((highlight) => highlight.is_deleted === true)
+      .map((highlight) => highlight.id),
+  };
+  for (const kind of ["source", "highlight"] as const) {
+    const { archive, waiting } = await shared.deleted(
+      kind,
+      deleted[kind],
+      refused,
+    );
+    if (archive.length + waiting.length === 0) continue;
+    const gone = new Set([
+      ...(saved.gone?.[kind] ?? []),
+      ...archive,
+      ...waiting,
+    ]);
+    saved.gone = { ...saved.gone, [kind]: [...gone].slice(0, goneLimit) };
+  }
+}
+/** Archives what Readwise deleted, once every highlight sent again has its row. */
+async function archiveGone(
+  scope: ReadScope,
+  saved: Progress,
+  shared: SharedRows,
+): Promise<void> {
+  for (const kind of ["source", "highlight"] as const) {
+    const { archive, waiting } = await shared.deleted(
+      kind,
+      saved.gone?.[kind] ?? [],
+      refusedIn(scope),
+    );
+    if (archive.length > 0)
+      await scope.archive(
+        kinds[kind],
+        archive.map((id) => identity(saved.account, kind, id)),
+      );
+    saved.gone = { ...saved.gone, [kind]: waiting };
+  }
+}
 async function write(
   scope: ReadScope,
   page: ExportPage,
   account: string,
-  shared: SharedRows,
+  { shared, returns }: Reading,
   saved: Progress,
   context: ReadContext,
+  allRead = false,
 ): Promise<void> {
+  const scheduled = context.hints === undefined;
+  const refused = refusedIn(scope);
+  if (scheduled) await gather(page, saved, shared, refused);
+  await returns.prepare(page.results, saved, scheduled);
   const pending = new Set(saved.pendingSources ?? []);
+  const own = new Set(saved.ownSources ?? []);
   for (const source of page.results) {
     const failures: unknown[] = [];
     async function prepare<T>(
@@ -165,40 +242,46 @@ async function write(
         return undefined;
       }
     }
-    if (source.is_deleted === true) {
-      const key = await prepare(() =>
-        shared.deletion(
-          sourceType.id,
-          identity(account, "source", source.user_book_id),
-        ),
-      );
-      if (key !== undefined) await scope.archive(sourceType.id, [key]);
-    } else {
-      const entry = await prepare(() => shared.source(source));
+    const placement =
+      source.source === ownSourceType && source.is_deleted !== true
+        ? await prepare(() => shared.placement(source, allRead))
+        : { bring: true };
+    own.delete(source.user_book_id);
+    if (placement === undefined) {
+      (failures.length > 0 ? pending : own).add(source.user_book_id);
+      continue;
+    }
+    if (source.is_deleted !== true && placement.bring) {
+      const needed =
+        saved.completed === undefined ||
+        returns.needs(source) ||
+        refused.has(identity(account, "source", source.user_book_id));
+      const entry = await prepare(() => shared.source(source, needed));
       if (entry !== undefined) await scope.upsert(sourceType.id, [entry]);
     }
     for (const highlight of source.highlights) {
-      if (highlight.is_deleted === true) {
-        const key = await prepare(() =>
-          shared.deletion(
-            highlightType.id,
-            identity(account, "highlight", highlight.id),
-          ),
-        );
-        if (key !== undefined) await scope.archive(highlightType.id, [key]);
-      } else {
-        const entry = await prepare(() => shared.highlight(source, highlight));
-        if (entry !== undefined) await scope.upsert(highlightType.id, [entry]);
-      }
+      const fate = returns.fate(highlight.id);
+      if (highlight.is_deleted === true || fate === "aside") continue;
+      const entry = await prepare(() =>
+        shared.highlight(source, highlight, {
+          ...fate,
+          ...(placement.under !== undefined && { under: placement.under }),
+        }),
+      );
+      if (entry === undefined) continue;
+      await scope.upsert(highlightType.id, [entry]);
+      returns.settled(highlight.id, saved);
+      if (fate === undefined) returns.noticed(highlight.id, entry, saved);
     }
     if (failures.length > 0) pending.add(source.user_book_id);
     else pending.delete(source.user_book_id);
   }
-  if (pending.size > 1000)
+  if (pending.size > 1000 || own.size > 1000)
     throw new Error(
       "Readwise pending identity reconciliation is full; page progress is retained",
     );
   saved.pendingSources = [...pending];
+  saved.ownSources = [...own];
 }
 function nextSeen(seen: string[], cursor: string | null): string[] {
   if (cursor === null) return seen;
@@ -228,7 +311,7 @@ async function refetch(
   client: ExportClient,
   saved: Progress,
   context: ReadContext,
-  shared: SharedRows,
+  reading: Reading,
 ): Promise<void> {
   const sources = new Set<number>(saved.pendingSources ?? []);
   for (const { record, due } of scope.refusals.pending()) {
@@ -239,14 +322,20 @@ async function refetch(
       continue;
     }
     if (record.identity.sourceId.startsWith(`${saved.account}:reader-`)) {
-      await shared.retry(scope, record.identity.type, record.identity.sourceId);
+      await reading.shared.retry(scope, record.identity.type, {
+        source_ids: [record.identity.sourceId],
+      });
       continue;
     }
     if (record.identity.type === sourceType.id)
       sources.add(vendorId(saved.account, "source", record.identity.sourceId));
     else if (record.identity.type === highlightType.id) {
       const sourceId = await client.sourceForHighlight(
-        vendorId(saved.account, "highlight", record.identity.sourceId),
+        vendorId(
+          saved.account,
+          "highlight",
+          record.identity.link ?? record.identity.sourceId,
+        ),
       );
       if (sourceId === undefined) {
         context.log.condition(
@@ -256,22 +345,111 @@ async function refetch(
       } else sources.add(sourceId);
     } else throw new Error("Readwise retry record has an unknown type");
   }
-  for (const sourceId of sources) {
-    let cursor: string | undefined;
-    let seen: string[] = [];
-    do {
-      const page = await client.page({
-        sourceId,
-        ...(cursor !== undefined && { cursor }),
-      });
-      if (page.results.some((source) => source.user_book_id !== sourceId))
-        throw new Error("Readwise source refetch returned an unrelated source");
-      seen = nextSeen(seen, page.nextPageCursor);
-      await write(scope, page, saved.account, shared, saved, context);
+  await readSources(
+    [...sources],
+    false,
+    scope,
+    client,
+    saved,
+    context,
+    reading,
+  );
+}
+async function readSources(
+  ids: readonly number[],
+  allRead: boolean,
+  scope: ReadScope,
+  client: ExportClient,
+  saved: Progress,
+  context: ReadContext,
+  reading: Reading,
+): Promise<void> {
+  for (const sourceId of ids)
+    for await (const page of pagesOf(client, sourceId)) {
+      await write(scope, page, saved.account, reading, saved, context, allRead);
       await checkpoint(scope, saved);
-      cursor = page.nextPageCursor ?? undefined;
-    } while (cursor !== undefined);
-  }
+    }
+}
+async function* pagesOf(
+  client: ExportClient,
+  sourceId: number,
+): AsyncGenerator<ExportPage> {
+  let cursor: string | undefined;
+  let seen: string[] = [];
+  do {
+    const page = await client.page({
+      sourceId,
+      ...(cursor !== undefined && { cursor }),
+    });
+    if (page.results.some((source) => source.user_book_id !== sourceId))
+      throw new Error("Readwise source refetch returned an unrelated source");
+    seen = nextSeen(seen, page.nextPageCursor);
+    yield page;
+    cursor = page.nextPageCursor ?? undefined;
+  } while (cursor !== undefined);
+}
+/** Reads the rows the kit named, so a change is sent over what Readwise holds. It saves no progress, which the kit refuses here. */
+async function readNamed(
+  scope: ReadScope,
+  client: ExportClient,
+  saved: Progress,
+  context: ReadContext,
+  reading: Reading,
+  readerListing: boolean,
+): Promise<void> {
+  const { account } = saved;
+  const waits = (key: string, why: string) => {
+    context.log.condition(
+      `readwise:missing:${key}`,
+      `${why}, so a change waits for the next scheduled run`,
+    );
+  };
+  const named = new Set<string>();
+  const sources = new Set<number>();
+  for (const type of [sourceType.id, highlightType.id])
+    for (const key of context.hints?.get(type) ?? []) {
+      const [, kind = "", id = ""] = key.startsWith(`${account}:`)
+        ? key.slice(account.length).split(":")
+        : [];
+      if (kind.startsWith("reader-") && !readerListing)
+        try {
+          await reading.shared.retry(scope, type, { links: [key] });
+        } catch (error) {
+          if (
+            error instanceof ReadwiseThrottleError ||
+            error instanceof ReadwiseAuthorizationError
+          )
+            throw error;
+          context.signal.throwIfAborted();
+          waits(key, error instanceof Error ? error.message : String(error));
+        }
+      if (kind !== "source" && kind !== "highlight") continue;
+      named.add(key);
+      const sourceId =
+        kind === "source"
+          ? Number(id)
+          : await client.sourceForHighlight(Number(id));
+      if (sourceId === undefined)
+        waits(key, "Readwise did not return this highlight");
+      else sources.add(sourceId);
+    }
+  for (const sourceId of sources)
+    for await (const page of pagesOf(client, sourceId)) {
+      const results = page.results.map((source) => ({
+        ...source,
+        highlights: source.highlights.filter(({ id }) =>
+          named.has(identity(account, "highlight", id)),
+        ),
+      }));
+      await write(
+        scope,
+        { ...page, results },
+        account,
+        reading,
+        saved,
+        context,
+      );
+    }
 }
 export async function sync(
   context: ReadContext,
@@ -284,13 +462,10 @@ export async function sync(
     readerListing?: boolean;
     pictures?: PictureListing;
     held?: Held;
-    fromReader?: Set<string>;
+    keepMine?: boolean;
   } = {},
 ): Promise<void> {
-  if (context.hints !== undefined) {
-    context.log.unreached({ prefixes: ["readwise:"] });
-    return;
-  }
+  const hinted = context.hints !== undefined;
   const now = options.now ?? Date.now;
   const account = context.env.readwise_account;
   const maximumContentBytes = contentMaxBytes(
@@ -312,7 +487,7 @@ export async function sync(
     account,
     context,
     reader,
-    context.known === undefined
+    context.known === undefined || hinted
       ? undefined
       : async (job) => {
           const manifest = await context.inspect(readerFileType.id, {
@@ -326,12 +501,7 @@ export async function sync(
               "Reader preservation queue is full; metadata waits for acknowledged content work",
             );
         },
-    {
-      ...(options.held !== undefined && { held: options.held }),
-      ...(options.fromReader !== undefined && {
-        fromReader: options.fromReader,
-      }),
-    },
+    options.held,
   );
   const shape = hash([
     readerBase,
@@ -357,6 +527,31 @@ export async function sync(
     new Client(base, context.env.readwise_access_token, context.signal, {
       waitUntil: (until) => context.waitUntil(until),
     });
+  const returns = new Returns(
+    account,
+    context,
+    client,
+    options.keepMine ?? true,
+    now,
+  );
+  const reading: Reading = { shared, returns };
+  if (hinted) {
+    context.log.unreached({ prefixes: ["readwise:"] });
+    try {
+      await readNamed(
+        scope,
+        client,
+        saved,
+        context,
+        reading,
+        options.readerListing === true,
+      );
+    } catch (error) {
+      if (!(error instanceof RateLimited)) throw error;
+      context.log.condition("readwise:rate-limit", error.message);
+    }
+    return;
+  }
   const reachedContent = new Set<string>();
   const preserve = async () => {
     if (context.known !== undefined)
@@ -391,7 +586,7 @@ export async function sync(
       delete saved.retryUntil;
       await checkpoint(scope, saved);
     }
-    await refetch(scope, client, saved, context, shared);
+    await refetch(scope, client, saved, context, reading);
     if (options.readerListing !== true) {
       const refreshScope = context.forScope("reader-refresh", {
         retry: { mode: "refetch", context: hash([account, readerBase, shape]) },
@@ -452,12 +647,26 @@ export async function sync(
         continue;
       }
       const seen = nextSeen(walk.seen, page.nextPageCursor);
-      await write(scope, page, account, shared, saved, context);
+      await write(scope, page, account, reading, saved, context);
+      if (page.nextPageCursor === null) {
+        await readSources(
+          saved.ownSources ?? [],
+          true,
+          scope,
+          client,
+          saved,
+          context,
+          reading,
+        );
+        await archiveGone(scope, saved, shared);
+      }
       const next: Progress = { ...saved };
       if (page.nextPageCursor === null) {
         next.completed = walk.start;
+        next.finished = new Date(now()).toISOString();
         if (walk.full) next.fullAt = walk.start;
         delete next.walk;
+        delete next.ownSources;
       } else next.walk = { ...walk, cursor: page.nextPageCursor, seen };
       await checkpoint(scope, next);
       saved = next;
@@ -483,6 +692,7 @@ export async function sync(
     context.log.unreached({ prefixes: ["readwise:"] });
     context.log.condition("readwise:rate-limit", error.message);
   } finally {
+    returns.report(saved);
     if (context.known !== undefined)
       await drainContent(
         {

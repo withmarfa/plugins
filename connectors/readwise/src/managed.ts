@@ -1,13 +1,16 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import {
+  identity,
   isReaderManaged,
   mapSource,
   mapHighlight,
   mapReaderSource,
   mapReaderHighlight,
+  ofAnotherAccount,
+  properties,
   readerIdentity,
-  sourceFields,
-  highlightFields,
+  sourceType,
+  highlightType,
   type Source,
   type Highlight,
   type ReaderReader,
@@ -20,6 +23,7 @@ import {
   parseReaderPage,
 } from "./readwise.js";
 import { nothingHeld, ProgressNotSaved, type Held } from "./held.js";
+import { madeFrom, ownSourceType, ownSourceValues } from "./own-source.js";
 
 export interface IdentityInspection {
   items: readonly Item[];
@@ -31,60 +35,13 @@ export interface SharedContext {
     type: string,
     query: { links?: readonly string[]; source_ids?: readonly string[] },
   ): Promise<IdentityInspection>;
-  held(type: string): Promise<Item[]>;
+  held(type: string, options?: { state: "any" | "active" }): Promise<Item[]>;
   log: { condition(key: string, message: string): void };
 }
+export const kinds = { source: sourceType.id, highlight: highlightType.id };
+export type Kind = keyof typeof kinds;
 export class PreservationQueueFull extends Error {}
 export class HeldRow extends Error {}
-export function exportPolicy(
-  type: string,
-  item: Item | undefined,
-  entry?: Entry,
-): {
-  owned?: boolean;
-  fields?: Readonly<Record<string, "observe" | "mirror">>;
-  firstAgreement?: "preserve";
-} {
-  const managed = item !== undefined && isReaderManaged(type, item.properties);
-  const incoming =
-    entry !== undefined && isReaderManaged(type, entry.properties);
-  if (managed && (entry === undefined || !incoming)) return { owned: false };
-  if (!managed && !incoming) return {};
-  const fields = type === "readwise.source" ? sourceFields : highlightFields;
-  const exportFields = new Set([
-    "readwise_id",
-    "readwise_source_id",
-    "readwise_text",
-    "readwise_color",
-    "location",
-    "location_type",
-    "highlighted_at",
-    "readwise_created_at",
-    "readwise_updated_at",
-    "is_discard",
-    "external_id",
-    "asin",
-    "readwise_url",
-    "unique_url",
-    "readable_title",
-    "readwise_source",
-    "cover_image_url",
-  ]);
-  return {
-    firstAgreement: "preserve",
-    fields: Object.fromEntries(
-      fields.map((field) => [
-        field,
-        exportFields.has(field) ||
-        ["canonical_key", "account", "reader_id", "reader_managed"].includes(
-          field,
-        )
-          ? "mirror"
-          : "observe",
-      ]),
-    ),
-  };
-}
 export class SharedRows {
   private readonly fetched = new Map<
     string,
@@ -96,17 +53,11 @@ export class SharedRows {
     private readonly context: SharedContext,
     private readonly reader: ReaderReader,
     private readonly preserve?: (job: ContentJob) => Promise<void>,
-    private readonly rows: {
-      held?: Held;
-      fromReader?: Set<string>;
-    } = {},
+    private readonly held: Held = nothingHeld,
   ) {}
-  private get held(): Held {
-    return this.rows.held ?? nothingHeld;
-  }
   private check(row: Item): void {
     if (this.held.key(row.id))
-      throw new HeldRow("A Reader write for this row is not yet settled");
+      throw new HeldRow("A write of this row to Readwise is not yet settled");
   }
   private document(id: string) {
     let value = this.fetched.get(id);
@@ -183,21 +134,33 @@ export class SharedRows {
     entry: Entry,
     external?: string | null,
   ): Promise<Item | "purged" | undefined> {
+    const linked = await this.context.inspect(type, {
+      links: [
+        entry.source_id,
+        ...(external
+          ? [
+              readerIdentity(
+                this.account,
+                type === "readwise.source" ? "document" : "highlight",
+                external,
+              ),
+            ]
+          : []),
+      ],
+    });
     const natural = await this.context.inspect(type, {
       source_ids: [entry.source_id],
     });
-    const canonical = external
-      ? readerIdentity(
-          this.account,
-          type === "readwise.source" ? "document" : "highlight",
-          external,
-        )
-      : undefined;
-    const linked = canonical
-      ? await this.context.inspect(type, { links: [canonical] })
-      : { items: [], tombstones: [] };
+    // A row made again at Readwise keeps the first ID as its natural key, so only its link says what it is now.
     const items = new Map(
-      [...natural.items, ...linked.items].map((item) => [item.id, item]),
+      [
+        ...linked.items,
+        ...natural.items.filter(
+          (item) =>
+            item.properties["canonical_key"] === undefined ||
+            isReaderManaged(type, item.properties),
+        ),
+      ].map((item) => [item.id, item]),
     );
     if (
       items.size > 1 ||
@@ -210,7 +173,7 @@ export class SharedRows {
     if (natural.tombstones.length > 0 || linked.tombstones.length > 0)
       return "purged";
     const item = items.values().next().value;
-    if (item !== undefined && item.properties["account"] !== this.account)
+    if (item !== undefined && ofAnotherAccount(item, this.account))
       throw new Error("Readwise identity conflict across accounts");
     return item;
   }
@@ -288,6 +251,7 @@ export class SharedRows {
       }
     const properties = { ...current.properties };
     if (exportEntry !== undefined) {
+      delete properties["readwise_color"];
       const { original_values: refused, ...exported } = exportEntry.properties;
       Object.assign(properties, exported);
       // The export's refused values replace its earlier ones: a field it now refuses no longer holds the value it sent before.
@@ -339,6 +303,17 @@ export class SharedRows {
         ...(needsExport && { exportSourceId, exportHighlightId }),
       });
     }
+    const parent = document.parent_id;
+    if (type === "readwise.highlight" && parent) {
+      const { connections = {} } = mapped.entry;
+      const id = await this.sourceLink(parent, properties);
+      if (id === undefined) delete mapped.entry.connections;
+      else
+        mapped.entry.connections = {
+          ...connections,
+          "excerpt-of": [{ type: "readwise.source", id }],
+        };
+    }
     const result = this.result(
       mapped,
       mapped.textFiles.length ? await this.currentRow(type, current) : current,
@@ -346,16 +321,72 @@ export class SharedRows {
     this.refreshed.add(held.id);
     return result;
   }
-  async source(source: Source): Promise<Entry | undefined> {
+  /** The link of a highlight's source: until Reader manages the document, its row is linked by its Highlights ID. */
+  private async sourceLink(
+    documentId: string,
+    highlight: Readonly<Record<string, unknown>>,
+  ): Promise<string | undefined> {
+    const link = readerIdentity(this.account, "document", documentId);
+    const { items } = await this.context.inspect("readwise.source", {
+      links: [link],
+    });
+    if (
+      items.some((item) =>
+        isReaderManaged("readwise.source", item.properties, this.account),
+      )
+    )
+      return link;
+    const id = Number(highlight["readwise_source_id"]);
+    return id > 0 ? identity(this.account, "source", id) : undefined;
+  }
+  private sources: Promise<Item[]> | undefined;
+  /**
+   * Where the highlights of a source of Marfa's own go that Marfa does not
+   * know. Undefined while other sources are still to be read.
+   */
+  async placement(
+    source: Source,
+    allRead: boolean,
+  ): Promise<{ under?: string; bring: boolean } | undefined> {
+    const own = mapSource(this.account, source);
+    if ((await this.locate(sourceType.id, own)) !== undefined)
+      return { under: own.source_id, bring: true };
+    const unknown: Highlight[] = [];
+    for (const highlight of source.highlights)
+      if (
+        highlight.is_deleted !== true &&
+        !this.held.passage(highlight.text) &&
+        (await this.locate(
+          highlightType.id,
+          mapHighlight(this.account, source.user_book_id, highlight),
+        )) === undefined
+      )
+        unknown.push(highlight);
+    if (unknown.length === 0) return { bring: false };
+    if (!allRead) return undefined;
+    this.sources ??= this.context.held(sourceType.id);
+    const [from, another] = (await this.sources).filter(
+      (row) =>
+        !ofAnotherAccount(row, this.account) &&
+        row.properties["readwise_source"] !== ownSourceType &&
+        madeFrom(source, row),
+    );
+    return from !== undefined && another === undefined
+      ? { under: String(from.properties["canonical_key"]), bring: false }
+      : { under: own.source_id, bring: true };
+  }
+  /** Undefined for a source nothing in Marfa needs, where `needed` is false. */
+  async source(source: Source, needed = true): Promise<Entry | undefined> {
     const entry = mapSource(this.account, source);
-    if (source.source === "reader") this.rows.fromReader?.add(entry.source_id);
     const held = await this.locate(
       "readwise.source",
       entry,
       source.source === "reader" ? source.external_id : undefined,
     );
-    if (held === "purged") return undefined;
+    if (held === "purged" || (held === undefined && !needed)) return undefined;
     if (held !== undefined) this.check(held);
+    if (held !== undefined && source.source === ownSourceType)
+      entry.properties = ownSourceValues(source, held, entry.properties);
     return held !== undefined &&
       isReaderManaged("readwise.source", held.properties, this.account)
       ? this.managed("readwise.source", held, entry)
@@ -364,14 +395,25 @@ export class SharedRows {
   async highlight(
     source: Source,
     highlight: Highlight,
+    to: {
+      /** The source a highlight of Marfa's own source goes to where Marfa does not know it. */
+      under?: string;
+      row?: Item;
+    } = {},
   ): Promise<Entry | undefined> {
-    const entry = mapHighlight(this.account, source.user_book_id, highlight);
-    if (source.source === "reader") this.rows.fromReader?.add(entry.source_id);
-    const held = await this.locate(
-      "readwise.highlight",
-      entry,
-      source.source === "reader" ? highlight.external_id : undefined,
+    const entry = mapHighlight(
+      this.account,
+      source.user_book_id,
+      highlight,
+      source.source,
     );
+    const held =
+      to.row ??
+      (await this.locate(
+        "readwise.highlight",
+        entry,
+        source.source === "reader" ? highlight.external_id : undefined,
+      ));
     if (held === "purged") return undefined;
     if (held !== undefined) this.check(held);
     if (
@@ -379,47 +421,84 @@ export class SharedRows {
       isReaderManaged("readwise.highlight", held.properties, this.account)
     )
       return this.managed("readwise.highlight", held, entry);
-    // A non-adopted highlight can reference an already adopted parent.
-    if (source.source === "reader" && source.external_id) {
-      const parent = await this.context.inspect("readwise.source", {
-        links: [readerIdentity(this.account, "document", source.external_id)],
-      });
-      if (
-        parent.items.some((item) =>
-          isReaderManaged("readwise.source", item.properties, this.account),
-        )
-      )
-        entry.connections = {
-          "excerpt-of": [
-            {
-              type: "readwise.source",
-              id: readerIdentity(this.account, "document", source.external_id),
-            },
-          ],
-          references: [],
-        };
+    const kept = held?.properties ?? {};
+    if (held === undefined && this.held.passage(highlight.text))
+      throw new HeldRow(
+        "A highlight made in Marfa is not yet settled at Readwise",
+      );
+    const text = entry.properties["text"];
+    const link = kept["canonical_key"];
+    // A row that took another ID keeps its source, since its app can send the highlight again under a second one.
+    const placed =
+      held === undefined ||
+      (to.row === undefined &&
+        source.source !== ownSourceType &&
+        (held.source_id === link ||
+          kept["readwise_source_id"] !==
+            entry.properties["readwise_source_id"]));
+    if (held?.source_id != null) entry.source_id = held.source_id;
+    if (to.row !== undefined) {
+      entry.movedFrom = String(link);
+      // A copy can be older than the last change to what it replaces, and the kit leaves out what it takes for a late read.
+      delete entry.changed_at;
     }
+    entry.properties = properties({
+      ...entry.properties,
+      ...(to.row === undefined &&
+        link !== undefined && { canonical_key: link }),
+      readwise_replaced: kept["readwise_replaced"],
+      ...(source.source === "reader" &&
+        held !== undefined &&
+        kept["text"] !== text && { readwise_text: text }),
+    });
+    const under = placed
+      ? (to.under ??
+        (source.source === "reader" && source.external_id
+          ? await this.sourceLink(source.external_id, entry.properties)
+          : undefined))
+      : undefined;
+    const { "excerpt-of": own, ...others } = entry.connections ?? {};
+    entry.connections = {
+      ...others,
+      ...(placed && {
+        "excerpt-of":
+          under === undefined
+            ? (own ?? [])
+            : [{ type: sourceType.id, id: under }],
+      }),
+    };
     return entry;
   }
-  async deletion(type: string, natural: string): Promise<string | undefined> {
-    const found = await this.context.inspect(type, { source_ids: [natural] });
-    const row = found.items[0];
-    if (row !== undefined) this.check(row);
-    if (
-      row !== undefined &&
-      isReaderManaged(type, row.properties, this.account)
-    )
-      return undefined;
-    return typeof row?.properties["canonical_key"] === "string"
-      ? row.properties["canonical_key"]
-      : natural;
+  /** Of the IDs Readwise deleted, those an active row or a refused write still names, with those an unsettled write keeps apart. */
+  async deleted(
+    kind: Kind,
+    ids: readonly number[],
+    refused: ReadonlySet<string>,
+  ): Promise<{ archive: number[]; waiting: number[] }> {
+    if (ids.length === 0) return { archive: [], waiting: [] };
+    const linkOf = (id: number) => identity(this.account, kind, id);
+    const { items } = await this.context.inspect(kinds[kind], {
+      links: ids.map(linkOf),
+    });
+    const rows = new Map(
+      items
+        .filter(({ state }) => state === "active")
+        .map((row) => [row.properties["canonical_key"], row.id]),
+    );
+    const waits = (id: number) => this.held.key(rows.get(linkOf(id)) ?? "");
+    return {
+      archive: ids.filter(
+        (id) => !waits(id) && (rows.has(linkOf(id)) || refused.has(linkOf(id))),
+      ),
+      waiting: ids.filter(waits),
+    };
   }
   async retry(
     scope: { upsert(type: string, entries: readonly Entry[]): Promise<void> },
     type: string,
-    sourceId: string,
+    named: { links: string[] } | { source_ids: string[] },
   ): Promise<void> {
-    const found = await this.context.inspect(type, { source_ids: [sourceId] });
+    const found = await this.context.inspect(type, named);
     const row = found.items[0];
     if (
       row === undefined ||

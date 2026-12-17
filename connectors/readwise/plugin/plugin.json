@@ -1,7 +1,7 @@
 {
   "name": "readwise",
   "title": "Readwise",
-  "description": "Sources and complete highlights from one Readwise account, and, when turned on, Reader documents with supported two-way edits.",
+  "description": "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
   "mark": "lucide:highlighter",
   "maker": "WithMarfa",
   "marfa": "0.0.123",
@@ -82,16 +82,36 @@
       },
       {
         "name": "readwise_reader_inbound_only",
-        "label": "Never send edits to Reader",
+        "label": "Never send changes to Readwise",
         "kind": "boolean",
         "default": false,
         "required": false
       },
       {
         "name": "readwise_reader_propagate_purge",
-        "label": "Delete from Reader what is purged in Marfa",
+        "label": "Delete documents from Reader when they are deleted for good in Marfa",
         "kind": "boolean",
         "default": false,
+        "required": false
+      },
+      {
+        "name": "readwise_returned_highlights",
+        "label": "When a source sends a highlight again",
+        "kind": "choice",
+        "default": "Keep mine",
+        "required": false,
+        "choices": ["Keep mine", "Take the source's copy"]
+      },
+      {
+        "name": "readwise_confirm_deletes",
+        "label": "Confirm a large batch of deletes",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "readwise_confirm_archives",
+        "label": "Confirm a large batch of archives",
+        "kind": "text",
         "required": false
       }
     ],

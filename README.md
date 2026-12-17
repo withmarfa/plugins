@@ -15,7 +15,7 @@ A connector is a small process that holds a key to a Marfa instance. It register
 - [`connectors/`](./connectors): the connectors, one folder each, run and never published.
   - [`github`](./connectors/github/README.md): repositories, issues, discussions, comments, read-only pull requests and retained issue/comment files from a personal token or GitHub App, with relations, closing issues and checks; App runs carry issue, discussion and comment edits back.
   - [`todoist`](./connectors/todoist/README.md): a Todoist account's tasks, with changes carried back.
-  - [`readwise`](./connectors/readwise/README.md): sources and complete highlights from one Readwise account, read only, with resumable export checkpoints; with Reader turned on, also Reader documents, retained content, and supported two-way edits, one item per document.
+  - [`readwise`](./connectors/readwise/README.md): sources and complete highlights from one Readwise account, both ways, with resumable export checkpoints; with Reader turned on, also Reader documents both ways and their retained content, one item per document.
   - [`rss`](./connectors/rss/README.md): the entries of the feeds it is given, read only, and on request the pictures they point to, saved as files.
   - [`podcasts`](./connectors/podcasts/README.md): the podcasts it is given, read only, as shows and their episodes, from each show's RSS feed or Apple Podcasts link.
   - [`google-calendar`](./connectors/google-calendar/README.md): a Google account's calendars and events, with series, changed occurrences and cancellations, and changes to events carried back.

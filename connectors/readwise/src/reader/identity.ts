@@ -9,6 +9,7 @@ import {
   readerExportPassage,
   mapSource,
   mapHighlight,
+  ofAnotherAccount,
   parsePage,
   type ExportClient,
   type ReaderDocument,
@@ -261,7 +262,7 @@ export class ReaderIdentities {
         state: "any",
         includeUnlinked: true,
       })) {
-        if (row.properties["account"] !== account) continue;
+        if (ofAnotherAccount(row, account)) continue;
         result.addPendingCreate(row);
         const id = row.properties["reader_id"] ?? row.properties["external_id"];
         if (typeof id !== "string" || id === "") continue;
@@ -323,19 +324,9 @@ export class ReaderIdentities {
       pending.add(claim[0]);
       claims.set(...claim);
     }
-    for (const [type, kind] of [
-      ["readwise.source", "document"],
-      ["readwise.highlight", "highlight"],
-    ] as const) {
-      const links = [
-        ...new Set(
-          [...claims.values()].filter((canonical) =>
-            canonical.startsWith(`${this.account}:reader-${kind}:`),
-          ),
-        ),
-      ];
-      if (links.length === 0) continue;
-      const found = await this.context.inspect(type, { links });
+    const links = [...new Set(claims.values())];
+    if (links.length > 0) {
+      const found = await this.context.inspect("readwise.source", { links });
       const held = new Set([
         ...found.items.map((row) => String(row.properties["canonical_key"])),
         ...found.tombstones.map((tombstone) => tombstone.key),
@@ -371,7 +362,8 @@ export class ReaderIdentities {
   }
   private addPendingCreate(row: Item): void {
     if (
-      row.properties["account"] === this.account &&
+      row.type === "readwise.source" &&
+      !ofAnotherAccount(row, this.account) &&
       row.properties["reader_create"] === true &&
       row.properties["reader_id"] == null &&
       row.properties["canonical_key"] == null
@@ -554,8 +546,12 @@ export class ReaderIdentities {
             },
             highlight.is_deleted
               ? {}
-              : mapHighlight(this.account, source.user_book_id, highlight)
-                  .properties,
+              : mapHighlight(
+                  this.account,
+                  source.user_book_id,
+                  highlight,
+                  source.source,
+                ).properties,
           );
         }
       }
@@ -730,16 +726,10 @@ export class ReaderIdentities {
         enrichment: { sourceId: canonical, properties: {} },
       };
     if (
+      kind === "document" &&
+      typeof document.source_url === "string" &&
       this.pendingCreates.some(
-        (row) =>
-          row.type === type &&
-          (kind === "highlight"
-            ? typeof document.parent_id === "string" &&
-              typeof document.content === "string" &&
-              row.properties["reader_parent_id"] === document.parent_id &&
-              row.properties["text"] === document.content
-            : typeof document.source_url === "string" &&
-              row.properties["url"] === document.source_url),
+        (row) => row.properties["url"] === document.source_url,
       )
     )
       throw new Error(
@@ -807,6 +797,7 @@ export class ReaderIdentities {
               this.account,
               evidence.source.user_book_id,
               evidence.highlight,
+              evidence.source.source,
             ).properties,
           );
         }
@@ -851,9 +842,13 @@ export class ReaderIdentities {
         "Reader identity conflict across existing states or tombstones",
       );
     const row = candidates.values().next().value;
+    // A row made in Marfa has no natural key, and its link alone names it.
+    const natural =
+      row?.source_id ??
+      (row?.properties["canonical_key"] === canonical ? canonical : undefined);
     if (
       row !== undefined &&
-      (row.properties["account"] !== this.account || !row.source_id)
+      (ofAnotherAccount(row, this.account) || natural === undefined)
     )
       throw new Error(
         "Reader identity conflict: existing identity has a different account or no natural key",
@@ -861,7 +856,7 @@ export class ReaderIdentities {
     if (
       multiple &&
       row !== undefined &&
-      ((row.source_id !== alias?.natural && row.source_id !== canonical) ||
+      ((natural !== alias?.natural && natural !== canonical) ||
         (row.properties["readwise_id"] !== undefined &&
           row.properties["readwise_id"] !== alias?.readwiseId))
     )
@@ -886,7 +881,7 @@ export class ReaderIdentities {
       type,
       purged,
       ...(row ? { previousProperties: row.properties } : {}),
-      enrichment: { sourceId: row?.source_id ?? canonical, properties },
+      enrichment: { sourceId: natural ?? canonical, properties },
     };
   }
 }

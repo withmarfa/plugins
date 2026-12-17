@@ -2,16 +2,17 @@ import { thumbnailFrom } from "../../../../kit/test/picture-fixtures.js";
 import { createServer, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Unreachable } from "@withmarfa/connector";
+import { Declined, Unreachable } from "@withmarfa/connector";
 import type {
   Change,
   Entry,
   Item,
   OutboundIntent,
+  PreflightContext,
   WatchContext,
 } from "@withmarfa/connector";
 import { readerIdentity, type ReaderDocument } from "../../src/readwise.js";
-import { onChange, preflight } from "../../src/reader/outbound.js";
+import { onChange, preflight } from "../../src/outbound.js";
 import type { settings } from "../../src/settings.js";
 let server: Server;
 let base: string;
@@ -85,33 +86,16 @@ beforeEach(async () => {
         url.pathname.split("/").filter(Boolean).at(-1) ?? "",
       );
       if (request.method === "POST") {
-        if (typeof body["parent_id"] === "string") {
-          id = `highlight-${String(rows.size)}`;
+        id =
+          [...rows.values()].find((row) => row.source_url === body["url"])
+            ?.id ?? "new-doc";
+        if (!rows.has(id))
           rows.set(id, {
             id,
-            category: "highlight",
-            parent_id: body["parent_id"],
-            content: String(body["content"]),
-            notes: typeof body["notes"] === "string" ? body["notes"] : "",
-            tags: Object.fromEntries(
-              ((body["tags"] as string[] | undefined) ?? []).map((tag) => [
-                tag,
-                {},
-              ]),
-            ),
+            category: "article",
+            source_url: String(body["url"]),
+            title: "Scraped",
           });
-        } else {
-          id =
-            [...rows.values()].find((row) => row.source_url === body["url"])
-              ?.id ?? "new-doc";
-          if (!rows.has(id))
-            rows.set(id, {
-              id,
-              category: "article",
-              source_url: String(body["url"]),
-              title: "Scraped",
-            });
-        }
         if (loseCreate) {
           response.destroy();
           return;
@@ -162,14 +146,6 @@ beforeEach(async () => {
     throw new Error("no server");
   base = `http://127.0.0.1:${String(address.port)}/api/v3/`;
 });
-/** The pacer holds a token's requests to a 429's deadline by the wall
- *  clock, so a test that retries after the deadline moves the clock there. */
-const pastDeadline = (): void => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-};
-const passDeadline = (): void => {
-  vi.setSystemTime(Date.now() + 61_000);
-};
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -183,7 +159,6 @@ afterEach(async () => {
 function change(
   kind: Change["kind"] = "updated",
   props: Record<string, unknown> = {},
-  type = "readwise.source",
 ): Change {
   const values = {
     account: "primary",
@@ -200,7 +175,7 @@ function change(
     ),
     item: {
       id: "local",
-      type,
+      type: "readwise.source",
       source: "readwise",
       source_id: "local-key",
       properties: values,
@@ -231,6 +206,7 @@ function context(propagatePurge = false) {
     env: {
       readwise_account: "primary",
       readwise_access_token: token,
+      readwise_api_url: base,
       readwise_reader_api_url: base,
       readwise_reader_propagate_purge: String(propagatePurge),
       readwise_reader: true,
@@ -285,8 +261,10 @@ function context(propagatePurge = false) {
       get: (key: string) => structuredClone(state.get(key)),
       set: (key: string, entry: unknown) => state.set(key, entry),
     },
+    holdDeletes: () => undefined,
     log: { condition: () => undefined, clear: () => undefined },
-  } as unknown as WatchContext<typeof settings>;
+  } as unknown as WatchContext<typeof settings> &
+    PreflightContext<typeof settings>;
   return {
     value,
     state,
@@ -313,9 +291,7 @@ function context(propagatePurge = false) {
         ...(state.get("claims") as Record<string, string> | undefined),
         [intent.change.item.id]: readerIdentity(
           "primary",
-          intent.change.item.type === "readwise.highlight"
-            ? "highlight"
-            : "document",
+          "document",
           String(request["id"]),
         ),
       });
@@ -329,7 +305,7 @@ function context(propagatePurge = false) {
 }
 it("sends only supported changed fields, including an explicit note clear, and reads back", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   await onChange(
     change("updated", {
       notes: undefined,
@@ -348,37 +324,15 @@ it("sends only supported changed fields, including an explicit note clear, and r
   expect(c.intent()?.acknowledged).toBe(true);
   expect(c.answer()?.properties["description"]).toBe("Summary");
 });
-function tagged(
-  tags: { added: string[]; removed: string[] },
-  favorite?: boolean,
-  type = "readwise.source",
-  id = "doc",
-): Change {
-  const base = change(
-    "updated",
-    {
-      reader_id: id,
-      canonical_key: readerIdentity(
-        "primary",
-        type === "readwise.highlight" ? "highlight" : "document",
-        id,
-      ),
-    },
-    type,
-  );
-  return {
-    ...base,
-    changed: new Set<string>(),
-    tags,
-    ...(favorite === undefined ? {} : { favorite }),
-  };
+function tagged(tags: { added: string[]; removed: string[] }): Change {
+  return { ...change(), changed: new Set<string>(), tags };
 }
 it("changes Reader's tags one tag at a time, keeping a tag only Reader holds", async () => {
   const doc = rows.get("doc");
   if (doc === undefined) throw new Error("fixture document missing");
   rows.set("doc", { ...doc, tags: { old: {}, "reader-only": {} } });
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   await onChange(tagged({ added: ["new"], removed: ["old"] }), c.value);
   expect(writes).toEqual([
     {
@@ -392,7 +346,7 @@ it("changes Reader's tags one tag at a time, keeping a tag only Reader holds", a
 });
 it("sends nothing for a tag change Reader already holds, and still answers", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const given = await onChange(
     tagged({ added: ["old"], removed: ["missing"] }),
     c.value,
@@ -437,7 +391,7 @@ it("keeps the thumbnail a source holds in the answer to a tag change Reader alre
   if (doc === undefined) throw new Error("fixture document missing");
   rows.set("doc", { ...doc, image_url: cover });
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const given = await onChange(
     pictured(tagged({ added: ["old"], removed: [] })),
     c.value,
@@ -452,7 +406,7 @@ it("keeps the thumbnail a source holds in the answer to a change sent to Reader"
   if (doc === undefined) throw new Error("fixture document missing");
   rows.set("doc", { ...doc, image_url: cover });
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   await onChange(
     pictured({
       ...change("updated", { description: "Summary" }),
@@ -469,7 +423,7 @@ it("leaves the thumbnail out of the answer once Reader's picture is another one"
   if (doc === undefined) throw new Error("fixture document missing");
   rows.set("doc", { ...doc, image_url: "https://example.com/other.png" });
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const given = await onChange(
     pictured(tagged({ added: ["old"], removed: [] })),
     c.value,
@@ -477,33 +431,16 @@ it("leaves the thumbnail out of the answer once Reader's picture is another one"
   expect(given?.properties["thumbnail"]).toBeUndefined();
 });
 
-it("says Reader holds the other favorite, since Reader has none", async () => {
-  rows.set("highlight", {
-    id: "highlight",
-    category: "highlight",
-    parent_id: "doc",
-    content: "Passage",
-    notes: "",
-    tags: {},
-  });
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const given = await onChange(
-    tagged({ added: [], removed: [] }, true, "readwise.highlight", "highlight"),
-    c.value,
-  );
-  expect(writes).toEqual([]);
-  expect(given?.favorite).toBe(false);
-});
-it.each([{ readwise_reader: false }, { readwise_reader_inbound_only: true }])(
+it.each([
+  [{ readwise_reader: false }, Declined],
+  [{ readwise_reader_inbound_only: true }, Unreachable],
+])(
   "keeps a write unsent and unacknowledged while Reader may not be written (%o)",
-  async (paused) => {
+  async (paused, error) => {
     const c = context();
-    await preflight({ purges: [] }, c.value);
+    await preflight({ purges: [], trashes: [] }, c.value);
     Object.assign(c.value.env, paused);
-    await expect(onChange(change(), c.value)).rejects.toBeInstanceOf(
-      Unreachable,
-    );
+    await expect(onChange(change(), c.value)).rejects.toBeInstanceOf(error);
     expect(writes).toHaveLength(0);
     expect(c.intent()).toBeUndefined();
   },
@@ -511,14 +448,14 @@ it.each([{ readwise_reader: false }, { readwise_reader_inbound_only: true }])(
 it("never mutates before durable request storage or without preflight", async () => {
   const c = context();
   await expect(onChange(change(), c.value)).rejects.toThrow("preflight");
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   c.refuse();
   await expect(onChange(change(), c.value)).rejects.toThrow("storage refused");
   expect(writes).toHaveLength(0);
 });
 it("moves a document to Reader's archive when archived in Marfa, and to later when restored", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const archived = { ...change("archived"), changed: new Set<string>() };
   await onChange(archived, c.value);
   expect(rows.get("doc")?.location).toBe("archive");
@@ -529,7 +466,7 @@ it("moves a document to Reader's archive when archived in Marfa, and to later wh
     was: "archived" as const,
   };
   const again = context();
-  await preflight({ purges: [] }, again.value);
+  await preflight({ purges: [], trashes: [] }, again.value);
   await onChange(restored, again.value);
   expect(writes.map((write) => write.body)).toEqual([
     { location: "archive" },
@@ -537,9 +474,9 @@ it("moves a document to Reader's archive when archived in Marfa, and to later wh
   ]);
   expect(rows.get("doc")?.location).toBe("later");
 });
-it("leaves Reader alone for a restore it already moved, a restore from the bin and a highlight", async () => {
+it("leaves Reader alone for a restore it already moved, and a restore from the bin", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const restored = {
     ...change("restored"),
     changed: new Set<string>(),
@@ -547,36 +484,124 @@ it("leaves Reader alone for a restore it already moved, a restore from the bin a
   };
   await onChange(restored, c.value);
   await onChange({ ...restored, was: "trashed" }, c.value);
-  rows.set("highlight", { id: "highlight", category: "highlight" });
-  await onChange(
-    {
-      ...change(
-        "archived",
-        {
-          reader_id: "highlight",
-          canonical_key: readerIdentity("primary", "highlight", "highlight"),
-        },
-        "readwise.highlight",
-      ),
-      changed: new Set<string>(),
-    },
-    c.value,
-  );
   expect(writes).toHaveLength(0);
+});
+describe("reading progress", () => {
+  it.each<
+    [
+      string,
+      {
+        held?: number;
+        category?: string;
+        set: Record<string, unknown>;
+        sent?: number;
+        answered: { fraction: number; progress?: string };
+      },
+    ]
+  >([
+    [
+      "sends the fraction, which says the status too",
+      {
+        held: 0.2,
+        set: { reader_reading_progress: 0.97, progress: "started" },
+        sent: 0.97,
+        answered: { fraction: 0.97, progress: "finished" },
+      },
+    ],
+    [
+      "sends a cleared fraction as the start",
+      {
+        held: 0.2,
+        set: { reader_reading_progress: undefined },
+        sent: 0,
+        answered: { fraction: 0 },
+      },
+    ],
+    [
+      "sends the end for finished",
+      {
+        held: 0.2,
+        set: { progress: "finished" },
+        sent: 1,
+        answered: { fraction: 1, progress: "finished" },
+      },
+    ],
+    [
+      "sends the start for planned, and keeps planned",
+      {
+        held: 0.2,
+        set: { progress: "planned" },
+        sent: 0,
+        answered: { fraction: 0, progress: "planned" },
+      },
+    ],
+    [
+      "sends nothing for finished where the document is already there",
+      {
+        held: 0.96,
+        set: { progress: "finished" },
+        answered: { fraction: 0.96, progress: "finished" },
+      },
+    ],
+    [
+      "sends nothing for abandoned, and keeps it",
+      {
+        held: 0.4,
+        set: { progress: "abandoned" },
+        answered: { fraction: 0.4, progress: "abandoned" },
+      },
+    ],
+    [
+      "sends nothing for a PDF, and keeps the status",
+      {
+        held: 0.4,
+        category: "pdf",
+        set: { progress: "finished" },
+        answered: { fraction: 0.4, progress: "finished" },
+      },
+    ],
+  ])("%s", async (_, { held, category = "article", set, sent, answered }) => {
+    const doc = rows.get("doc");
+    if (doc === undefined) throw new Error("fixture document missing");
+    Object.assign(doc, { category, reading_progress: held });
+    const c = context();
+    await preflight({ purges: [], trashes: [] }, c.value);
+    const given = change("updated", set);
+    const said = await onChange(
+      {
+        ...given,
+        item: {
+          ...given.item,
+          properties: {
+            ...given.item.properties,
+            category,
+            reader_metadata: { reading_progress: held, progress: "started" },
+          },
+        },
+      },
+      c.value,
+    );
+    expect(writes.map((write) => write.body)).toEqual(
+      sent === undefined ? [] : [{ reading_progress: sent }],
+    );
+    expect(said?.properties["reader_reading_progress"]).toBe(answered.fraction);
+    expect(said?.properties["progress"]).toBe(answered.progress);
+  });
 });
 it("does not recreate a missing update, and trash is local", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   rows.delete("doc");
   await expect(onChange(change(), c.value)).rejects.toThrow("missing");
   await onChange(change("trashed"), c.value);
   expect(writes).toHaveLength(0);
 });
-it("reads an existing stable URL save and applies intended values", async () => {
+it("reads an existing stable URL save and applies intended values, filling in the account", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
-  await onChange(
+  await preflight({ purges: [], trashes: [] }, c.value);
+  const answer = await onChange(
     change("created", {
+      account: undefined,
       reader_id: undefined,
       canonical_key: undefined,
       reader_managed: undefined,
@@ -590,96 +615,45 @@ it("reads an existing stable URL save and applies intended values", async () => 
   expect(writes[0]?.body).toEqual({ url: "https://example.com/story" });
   expect(rows.get("doc")?.title).toBe("Intended");
   expect(c.link()).toBe(readerIdentity("primary", "document", "doc"));
+  expect(answer?.properties["account"]).toBe("primary");
 });
-it("adopts exactly one new highlight after an uncertain create, excluding old matches", async () => {
-  rows.set("old", {
-    id: "old",
-    category: "highlight",
-    parent_id: "doc",
-    content: "Passage",
-    notes: "",
-    tags: {},
-  });
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const made = change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-    },
-    "readwise.highlight",
-  );
-  loseCreate = true;
-  await expect(onChange(made, c.value)).rejects.toThrow();
-  loseCreate = false;
-  await onChange(made, c.value);
-  expect(writes).toHaveLength(1);
-  expect(c.link()).toBe(readerIdentity("primary", "highlight", "highlight-2"));
-});
-it("does not blindly retry an uncertain highlight with no new match", async () => {
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const made = change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-    },
-    "readwise.highlight",
-  );
-  loseCreate = true;
-  await expect(onChange(made, c.value)).rejects.toThrow();
-  rows.delete("highlight-1");
-  loseCreate = false;
-  await expect(onChange(made, c.value)).rejects.toBeInstanceOf(Unreachable);
-  expect(writes).toHaveLength(1);
-});
-it("blocks every mutation when purges plus vendor cascades exceed twenty", async () => {
-  for (let i = 0; i < 20; i++)
-    rows.set(`child${String(i)}`, {
-      id: `child${String(i)}`,
+it("holds a purge with everything Reader deletes with it, and reads nothing for a partial listing", async () => {
+  const held: unknown[] = [];
+  const c = context(true);
+  Object.assign(c.value, { holdDeletes: (batch: unknown) => held.push(batch) });
+  const purge = { purges: [change("purged")], trashes: [] };
+  rows.set("other", { id: "other", category: "article" });
+  for (const id of ["one", "two"])
+    rows.set(id, {
+      id,
       category: "highlight",
       parent_id: "doc",
       content: "text",
     });
-  const c = context(true);
-  await expect(
-    preflight({ purges: [change("purged")] }, c.value),
-  ).rejects.toThrow("20");
-  await expect(onChange(change(), c.value)).rejects.toThrow("preflight");
-  expect(writes).toHaveLength(0);
-});
-it("rejects an incomplete purge inventory but allows the twenty-row boundary", async () => {
-  const c = context(true);
   badCount = true;
-  await expect(
-    preflight({ purges: [change("purged")] }, c.value),
-  ).rejects.toThrow("complete");
+  await expect(preflight(purge, c.value)).rejects.toThrow("complete");
   badCount = false;
-  for (let i = 0; i < 19; i++)
-    rows.set(`child${String(i)}`, {
-      id: `child${String(i)}`,
-      category: "highlight",
-      parent_id: "doc",
-      content: "text",
-    });
-  await preflight({ purges: [change("purged")] }, c.value);
+  await preflight(purge, c.value);
+  expect(held).toEqual([
+    {
+      vendor: "Readwise",
+      things: "documents and highlights",
+      from: [
+        {
+          where: "in Reader",
+          size: 4,
+          deletes: [{ id: "document:doc", takes: ["one", "two"] }],
+        },
+      ],
+    },
+  ]);
   await onChange(change("purged"), c.value);
   expect(writes).toHaveLength(1);
-  expect(rows.size).toBe(0);
+  expect([...rows.keys()]).toEqual(["other"]);
 });
 it("refuses a malformed saved create baseline before making another request", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -697,9 +671,9 @@ it("refuses a malformed saved create baseline before making another request", as
   await expect(onChange(made, c.value)).rejects.toThrow();
   expect(writes).toHaveLength(1);
 });
-it("retains an uncertain update without overwriting a later vendor edit", async () => {
+it("settles an uncertain update without overwriting a later vendor edit", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const original = c.value.outbound.acknowledge.bind(c.value.outbound);
   Object.assign(c.value.outbound, {
     acknowledge: () => Promise.reject(new Error("lost confirmation")),
@@ -711,71 +685,16 @@ it("retains an uncertain update without overwriting a later vendor edit", async 
   if (!row) throw new Error("no row");
   row.title = "Changed at vendor";
   Object.assign(c.value.outbound, { acknowledge: original });
-  await expect(onChange(change(), c.value)).rejects.toThrow("baseline");
+  expect((await onChange(change(), c.value))?.properties["title"]).toBe(
+    "Changed at vendor",
+  );
+  expect(c.intent()?.acknowledged).toBe(true);
   expect(writes).toHaveLength(1);
   expect(row.title).toBe("Changed at vendor");
 });
-it("refuses two new matching highlights after an uncertain create", async () => {
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const made = change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-    },
-    "readwise.highlight",
-  );
-  loseCreate = true;
-  await expect(onChange(made, c.value)).rejects.toThrow();
-  rows.set("other-new", {
-    id: "other-new",
-    category: "highlight",
-    parent_id: "doc",
-    content: "Passage",
-    notes: "",
-    tags: {},
-  });
-  loseCreate = false;
-  await expect(onChange(made, c.value)).rejects.toThrow("uncertain");
-  expect(writes).toHaveLength(1);
-  expect(c.link()).toBeUndefined();
-});
-it("leaves highlight text and local trash unchanged at the vendor", async () => {
-  rows.set("highlight", {
-    id: "highlight",
-    category: "highlight",
-    parent_id: "doc",
-    content: "Original",
-    notes: "Before",
-    tags: { old: {} },
-  });
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  await onChange(
-    change(
-      "updated",
-      {
-        reader_id: "highlight",
-        canonical_key: readerIdentity("primary", "highlight", "highlight"),
-        text: "Edited local text",
-        note: "",
-        tags: [],
-      },
-      "readwise.highlight",
-    ),
-    c.value,
-  );
-  expect(writes[0]?.body).toEqual({ notes: "" });
-  expect(rows.get("highlight")?.content).toBe("Original");
-});
 it("does not recreate a known URL document deleted during create recovery", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -797,7 +716,7 @@ it.each(["baseline", "write", "readback"] as const)(
   "returns a durable retry deadline for Reader %s throttling",
   async (stage) => {
     const c = context(true);
-    await preflight({ purges: [] }, c.value);
+    await preflight({ purges: [], trashes: [] }, c.value);
     if (stage === "baseline") throttle = "GET";
     if (stage === "write") throttle = "PATCH";
     if (stage === "readback") throttleReadback = true;
@@ -817,70 +736,9 @@ it.each(["baseline", "write", "readback"] as const)(
   },
 );
 
-it("retries a highlight only after consuming proven no-apply evidence from POST429", async () => {
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const made = change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-    },
-    "readwise.highlight",
-  );
-  pastDeadline();
-  throttle = "POST";
-  const error: unknown = await onChange(made, c.value).catch(
-    (error: unknown) => error,
-  );
-  expect(error).toMatchObject({ name: "Unreachable", requestNotApplied: true });
-  expect(writes).toHaveLength(0);
-  const intent = c.intent();
-  if (!intent) throw new Error("no intent");
-  Object.assign(intent, { requestNotApplied: true });
-  throttle = undefined;
-  passDeadline();
-  await onChange(made, c.value);
-  expect(writes).toHaveLength(1);
-  expect(c.intent()?.requestNotApplied).toBeUndefined();
-});
-it("does not treat a throttled highlight readback as a rejected create", async () => {
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  const made = change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-    },
-    "readwise.highlight",
-  );
-  pastDeadline();
-  throttleReadback = true;
-  const error: unknown = await onChange(made, c.value).catch(
-    (error: unknown) => error,
-  );
-  expect(error).toMatchObject({ name: "Unreachable" });
-  expect(error).not.toHaveProperty("requestNotApplied", true);
-  expect(writes).toHaveLength(1);
-  throttle = undefined;
-  throttleReadback = false;
-  passDeadline();
-  await onChange(made, c.value);
-  expect(writes).toHaveLength(1);
-});
-
 it("recovers a lost new document save response before applying the captured update", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -899,7 +757,7 @@ it("recovers a lost new document save response before applying the captured upda
 });
 it("sends no patch after losing the phase replacement acknowledgment, then resumes the saved phase", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -925,7 +783,7 @@ it("sends no patch after losing the phase replacement acknowledgment, then resum
 
 it("recovers a source patch with a lost response without replaying either phase", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -944,7 +802,7 @@ it("recovers a source patch with a lost response without replaying either phase"
 });
 it("does not patch when phase replacement was refused and later resumes from the saved URL step", async () => {
   const c = context();
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   const made = change("created", {
     reader_id: undefined,
     canonical_key: undefined,
@@ -980,10 +838,10 @@ it.each([
     "https://example.com/newer.png",
   ],
 ])(
-  "retains the original existing URL %s baseline after a lost save response",
+  "keeps the %s Reader changed on an existing URL after a lost save response, and carries the rest",
   async (field, vendorField, intended, newer) => {
     const c = context();
-    await preflight({ purges: [] }, c.value);
+    await preflight({ purges: [], trashes: [] }, c.value);
     const made = change("created", {
       reader_id: undefined,
       canonical_key: undefined,
@@ -998,17 +856,21 @@ it.each([
     if (!row) throw new Error("no row");
     Object.assign(row, { [vendorField]: newer });
     loseCreate = false;
-    await expect(onChange(made, c.value)).rejects.toThrow("baseline");
-    expect(writes.map((write) => write.method)).toEqual(["POST"]);
+    await onChange(made, c.value);
+    expect(
+      writes.some(
+        ({ method, body }) => method === "PATCH" && vendorField in body,
+      ),
+    ).toBe(false);
     expect(row[vendorField as keyof ReaderDocument]).toEqual(newer);
-    expect(c.intent()?.acknowledged).toBe(false);
-    expect(c.link()).toBeUndefined();
+    expect(c.intent()?.acknowledged).toBe(true);
+    expect(c.link()).toBe(readerIdentity("primary", "document", "doc"));
   },
 );
 
 it("waits for durable Retry-After permission before resuming a throttled purge preflight", async () => {
   const c = context(true);
-  pastDeadline();
+  vi.useFakeTimers({ toFake: ["Date"] });
   throttle = "GET";
   const before = Date.now();
   const wait = vi.fn((until: string) => {
@@ -1020,7 +882,7 @@ it("waits for durable Retry-After permission before resuming a throttled purge p
     return Promise.resolve();
   });
   Object.assign(c.value, { waitUntil: wait });
-  await preflight({ purges: [change("purged")] }, c.value);
+  await preflight({ purges: [change("purged")], trashes: [] }, c.value);
   expect(wait).toHaveBeenCalledOnce();
   expect(writes).toHaveLength(0);
   await onChange(change("purged"), c.value);
@@ -1034,7 +896,7 @@ it("makes no mutation if the retry deadline cannot be acknowledged", async () =>
     waitUntil: () => Promise.reject(new Error("deadline ACK lost")),
   });
   await expect(
-    preflight({ purges: [change("purged")] }, c.value),
+    preflight({ purges: [change("purged")], trashes: [] }, c.value),
   ).rejects.toThrow("deadline ACK lost");
   throttle = undefined;
   await expect(onChange(change(), c.value)).rejects.toThrow("preflight");
@@ -1050,21 +912,6 @@ function sourceCreate(url = "https://example.com/new") {
     url,
     title: "Intended",
   });
-}
-function highlightCreate(props: Record<string, unknown> = {}) {
-  return change(
-    "created",
-    {
-      reader_id: undefined,
-      canonical_key: undefined,
-      reader_managed: undefined,
-      reader_create: true,
-      reader_parent_id: "doc",
-      text: "Passage",
-      ...props,
-    },
-    "readwise.highlight",
-  );
 }
 function overtaking(kind: "trashed" | "purged", of: Change): Change {
   return {
@@ -1088,7 +935,7 @@ async function lostCreate(
   c: ReturnType<typeof context>,
   made: Change,
 ): Promise<void> {
-  await preflight({ purges: [] }, c.value);
+  await preflight({ purges: [], trashes: [] }, c.value);
   loseCreate = true;
   await expect(onChange(made, c.value)).rejects.toThrow();
   loseCreate = false;
@@ -1098,18 +945,22 @@ async function claims(
   over: Change,
   id: string,
 ): Promise<void> {
-  await preflight({ purges: over.kind === "purged" ? [over] : [] }, c.value);
+  await preflight(
+    { purges: over.kind === "purged" ? [over] : [], trashes: [] },
+    c.value,
+  );
   await onChange(over, c.value);
   expect(request(c)).toMatchObject({ kind: "claim", id });
   expect(c.intent()?.acknowledged).toBe(false);
   c.sync();
-  await preflight({ purges: over.kind === "purged" ? [over] : [] }, c.value);
+  await preflight(
+    { purges: over.kind === "purged" ? [over] : [], trashes: [] },
+    c.value,
+  );
   await onChange(over, c.value);
   expect(c.intent()?.acknowledged).toBe(true);
-  const kind =
-    over.item.type === "readwise.highlight" ? "highlight" : "document";
   expect(c.state.get("claims")).toEqual({
-    local: readerIdentity("primary", kind, id),
+    local: readerIdentity("primary", "document", id),
   });
 }
 describe.each([false, true])(
@@ -1123,41 +974,17 @@ describe.each([false, true])(
       expect(writes.map((write) => write.method)).toEqual(["POST"]);
       expect(rows.has("new-doc")).toBe(true);
       c.forget();
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       await onChange(restored(made), c.value);
       expect(writes.map((write) => write.method)).toEqual(["POST", "PATCH"]);
       expect(rows.get("new-doc")?.title).toBe("Intended");
       expect(c.link()).toBe(readerIdentity("primary", "document", "new-doc"));
       expect(c.intent()?.acknowledged).toBe(true);
     });
-    it("claims the one new highlight a lost create made, keeps an older twin, and a restore takes it back", async () => {
-      rows.set("old", {
-        id: "old",
-        category: "highlight",
-        parent_id: "doc",
-        content: "Passage",
-        notes: "",
-        tags: {},
-      });
-      const c = context(propagate);
-      const made = highlightCreate();
-      await lostCreate(c, made);
-      await claims(c, overtaking("trashed", made), "highlight-2");
-      expect(writes.map((write) => write.method)).toEqual(["POST"]);
-      expect([...rows.keys()].sort()).toEqual(["doc", "highlight-2", "old"]);
-      c.forget();
-      await preflight({ purges: [] }, c.value);
-      await onChange(restored(made), c.value);
-      expect(writes.map((write) => write.method)).toEqual(["POST"]);
-      expect(c.link()).toBe(
-        readerIdentity("primary", "highlight", "highlight-2"),
-      );
-      expect(c.intent()?.acknowledged).toBe(true);
-    });
     it("claims the document of a create past its save", async () => {
       const c = context(propagate);
       const made = sourceCreate();
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       losePatch = true;
       await expect(onChange(made, c.value)).rejects.toThrow();
       losePatch = false;
@@ -1172,7 +999,7 @@ describe.each(["trashed", "purged"] as const)(
   (kind) => {
     it("keeps a document the person saved after Reader refused the create", async () => {
       const c = context(true);
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       const made = sourceCreate();
       throttle = "POST";
       await expect(onChange(made, c.value)).rejects.toBeInstanceOf(Unreachable);
@@ -1185,39 +1012,19 @@ describe.each(["trashed", "purged"] as const)(
         title: "Mine",
       });
       const over = overtaking(kind, made);
-      await preflight({ purges: kind === "purged" ? [over] : [] }, c.value);
+      await preflight(
+        { purges: kind === "purged" ? [over] : [], trashes: [] },
+        c.value,
+      );
       await onChange(over, c.value);
       expect(writes).toHaveLength(0);
       expect(rows.has("mine")).toBe(true);
       expect(c.intent()?.acknowledged).toBe(true);
       expect(c.state.get("claims")).toBeUndefined();
     });
-    it("keeps a highlight the person made after Reader refused the create", async () => {
-      const c = context(true);
-      await preflight({ purges: [] }, c.value);
-      const made = highlightCreate();
-      throttle = "POST";
-      await expect(onChange(made, c.value)).rejects.toBeInstanceOf(Unreachable);
-      throttle = undefined;
-      c.notApplied();
-      rows.set("mine", {
-        id: "mine",
-        category: "highlight",
-        parent_id: "doc",
-        content: "Passage",
-        notes: "",
-        tags: {},
-      });
-      const over = overtaking(kind, made);
-      await preflight({ purges: kind === "purged" ? [over] : [] }, c.value);
-      await onChange(over, c.value);
-      expect(writes).toHaveLength(0);
-      expect(rows.has("mine")).toBe(true);
-      expect(c.intent()?.acknowledged).toBe(true);
-    });
     it("keeps a document Reader already held before the create, past its save too", async () => {
       const c = context(true);
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       const made = sourceCreate("https://example.com/story");
       losePatch = true;
       await expect(onChange(made, c.value)).rejects.toThrow();
@@ -1227,65 +1034,20 @@ describe.each(["trashed", "purged"] as const)(
         made: false,
       });
       const over = overtaking(kind, made);
-      await preflight({ purges: kind === "purged" ? [over] : [] }, c.value);
+      await preflight(
+        { purges: kind === "purged" ? [over] : [], trashes: [] },
+        c.value,
+      );
       await onChange(over, c.value);
       expect(writes.map((write) => write.method)).toEqual(["POST", "PATCH"]);
       expect(rows.has("doc")).toBe(true);
       expect(c.intent()?.acknowledged).toBe(true);
       expect(c.state.get("claims")).toBeUndefined();
     });
-    it("keeps the intent pending when two new highlights could be the create's", async () => {
-      const c = context(true);
-      const made = highlightCreate();
-      await lostCreate(c, made);
-      rows.set("twin", {
-        id: "twin",
-        category: "highlight",
-        parent_id: "doc",
-        content: "Passage",
-        notes: "",
-        tags: {},
-      });
-      await expect(
-        onChange(overtaking(kind, made), c.value),
-      ).rejects.toBeInstanceOf(Unreachable);
-      expect(writes.map((write) => write.method)).toEqual(["POST"]);
-      expect(rows.size).toBe(3);
-      expect(c.intent()?.acknowledged).toBe(false);
-    });
-    it("keeps the intent pending when the person edited the highlight the create made", async () => {
-      const c = context(true);
-      const made = highlightCreate({ note: "Sent note" });
-      await lostCreate(c, made);
-      const highlight = rows.get("highlight-1");
-      if (highlight?.notes !== "Sent note") throw new Error("no highlight");
-      highlight.notes = "Edited in Reader";
-      const over = overtaking(kind, made);
-      await preflight({ purges: kind === "purged" ? [over] : [] }, c.value);
-      await expect(onChange(over, c.value)).rejects.toBeInstanceOf(Unreachable);
-      expect(writes.map((write) => write.method)).toEqual(["POST"]);
-      expect(rows.has("highlight-1")).toBe(true);
-      expect(c.intent()?.acknowledged).toBe(false);
-      expect(c.state.get("claims")).toBeUndefined();
-    });
-    it("acknowledges a highlight create that left nothing at Reader", async () => {
-      const c = context(true);
-      const made = highlightCreate();
-      await preflight({ purges: [] }, c.value);
-      dropCreate = true;
-      await expect(onChange(made, c.value)).rejects.toBeInstanceOf(Unreachable);
-      dropCreate = false;
-      const over = overtaking(kind, made);
-      await preflight({ purges: kind === "purged" ? [over] : [] }, c.value);
-      await onChange(over, c.value);
-      expect(writes).toHaveLength(0);
-      expect(c.intent()?.acknowledged).toBe(true);
-      expect(c.state.get("claims")).toBeUndefined();
-    });
     it("deletes nothing when the person saved the URL after a create that never reached Reader", async () => {
       const c = context(true);
       const made = sourceCreate();
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       dropCreate = true;
       await expect(onChange(made, c.value)).rejects.toBeInstanceOf(Unreachable);
       dropCreate = false;
@@ -1325,22 +1087,6 @@ describe.each([false, true])(
       expect(writes.map((write) => write.method)).toEqual(["POST"]);
       expect(rows.has("new-doc")).toBe(true);
     });
-    it("claims the one new highlight a lost create made and keeps an older twin", async () => {
-      rows.set("old", {
-        id: "old",
-        category: "highlight",
-        parent_id: "doc",
-        content: "Passage",
-        notes: "",
-        tags: {},
-      });
-      const c = context(propagate);
-      const made = highlightCreate();
-      await lostCreate(c, made);
-      await claims(c, overtaking("purged", made), "highlight-2");
-      expect(writes.map((write) => write.method)).toEqual(["POST"]);
-      expect([...rows.keys()].sort()).toEqual(["doc", "highlight-2", "old"]);
-    });
     it("claims the document when the person added a highlight to it", async () => {
       const c = context(propagate);
       const made = sourceCreate();
@@ -1361,7 +1107,7 @@ describe.each([false, true])(
     it("claims the document of a create past its save, notes the person edited included", async () => {
       const c = context(propagate);
       const made = sourceCreate();
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       losePatch = true;
       await expect(onChange(made, c.value)).rejects.toThrow();
       losePatch = false;
@@ -1388,7 +1134,7 @@ describe.each([false, true])(
         changed: new Set<string>(),
         item: { ...made.item, state: "trashed" },
       } satisfies Change;
-      await preflight({ purges: [purge] }, c.value);
+      await preflight({ purges: [purge], trashes: [] }, c.value);
       await onChange(purge, c.value);
       expect(writes.map((write) => write.method)).toEqual(["POST"]);
       expect(rows.has("new-doc")).toBe(true);
@@ -1396,12 +1142,12 @@ describe.each([false, true])(
     });
     it("changes nothing when the row is purged after its trash settled with no claim", async () => {
       const c = context(propagate);
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       const made = sourceCreate("https://example.com/story");
       losePatch = true;
       await expect(onChange(made, c.value)).rejects.toThrow();
       losePatch = false;
-      await preflight({ purges: [] }, c.value);
+      await preflight({ purges: [], trashes: [] }, c.value);
       await onChange(overtaking("trashed", made), c.value);
       expect(c.intent()?.acknowledged).toBe(true);
       c.forget();
@@ -1411,42 +1157,10 @@ describe.each([false, true])(
         changed: new Set<string>(),
         item: { ...made.item, state: "trashed" },
       } satisfies Change;
-      await preflight({ purges: [purge] }, c.value);
+      await preflight({ purges: [purge], trashes: [] }, c.value);
       await onChange(purge, c.value);
       expect(writes.map((write) => write.method)).toEqual(["POST", "PATCH"]);
       expect(rows.has("doc")).toBe(true);
     });
   },
 );
-it("takes back the highlight a lost create made when the row is restored before its trash settles", async () => {
-  const c = context(true);
-  const made = highlightCreate();
-  await lostCreate(c, made);
-  const create = c.intent();
-  if (create === undefined) throw new Error("no create intent");
-  const over = overtaking("trashed", made);
-  await preflight({ purges: [] }, c.value);
-  await onChange(over, c.value);
-  expect(request(c)).toMatchObject({ kind: "claim", id: "highlight-1" });
-  c.sync();
-  c.rewind(create);
-  await preflight({ purges: [] }, c.value);
-  await onChange(made, c.value);
-  expect(writes.map((write) => write.method)).toEqual(["POST"]);
-  expect(rows.has("highlight-1")).toBe(true);
-  expect(c.link()).toBe(readerIdentity("primary", "highlight", "highlight-1"));
-  expect(c.intent()?.acknowledged).toBe(true);
-});
-it("journals the highlight a create made before reading it back", async () => {
-  const c = context();
-  await preflight({ purges: [] }, c.value);
-  throttleReadback = true;
-  const made = highlightCreate();
-  await expect(onChange(made, c.value)).rejects.toThrow();
-  throttleReadback = false;
-  throttle = undefined;
-  expect(request(c)).toMatchObject({
-    kind: "highlight-create",
-    id: "highlight-1",
-  });
-});

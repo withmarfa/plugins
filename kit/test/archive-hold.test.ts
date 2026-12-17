@@ -28,7 +28,12 @@ const names = (from: number, to: number): string[] =>
 // A vendor holding entries of a kind that holds its archives, and of one that
 // does not, which names `gone` as deleted on each run.
 function fixture(
-  options: { hold?: boolean; linked?: boolean; name?: string } = {},
+  options: {
+    hold?: boolean;
+    linked?: boolean;
+    name?: string;
+    archived?: (properties: Readonly<Record<string, unknown>>) => boolean;
+  } = {},
 ) {
   const kind = options.linked === true ? linkedType : testType;
   const entry = (name: string) => ({
@@ -51,6 +56,7 @@ function fixture(
         ...(options.name !== undefined && { name: options.name }),
         fields: ["title", "vendor_id"],
         ...(options.hold !== false && { holdArchives: true }),
+        ...(options.archived !== undefined && { archived: options.archived }),
       },
     ],
     run: (context) => read(context),
@@ -951,4 +957,74 @@ it("archives the connector's rows when the owner's linked rows are not a connect
   );
   expect(row("e100")?.state).toBe("active");
   expect(held()).toBeUndefined();
+});
+
+it.each([false, true])(
+  "archives at once what the vendor sends as archived, and holds only what is gone, linked=%s",
+  async (linked) => {
+    const { kind, entry, reads, once, state, active, vendor } = fixture({
+      linked,
+      archived: ({ title }) => title === "put away",
+    });
+    const all = names(0, 500);
+    vendor({ held: all });
+    expect(await once()).toBe(0);
+
+    const gone = names(0, 150);
+    let away: string[] = [];
+    reads(async (context) => {
+      for (const name of away) {
+        const { source_id, properties } = entry(name);
+        await context.upsert(kind.id, [
+          { source_id, properties: { ...properties, title: "put away" } },
+        ]);
+        await context.archive(kind.id, [name]);
+      }
+      await context.archive(kind.id, gone);
+    });
+    const values = new Set<string>();
+    // As a listing that takes several runs puts more away in each.
+    for (const to of [270, 300, 300]) {
+      away = names(150, to);
+      expect(await once()).toBe(0);
+      expect(active(away)).toBe(0);
+      expect(active(gone)).toBe(150);
+      values.add(value());
+    }
+    expect(values.size).toBe(1);
+
+    expect(await once({ [confirm]: [...values][0] })).toBe(0);
+    expect(active(gone)).toBe(0);
+    expect(held()).toBeUndefined();
+
+    reads((context) => context.upsert(kind.id, [entry("e200")]));
+    expect(await once()).toBe(0);
+    expect(state("e200")).toBe("active");
+    reads((context) => context.archive(kind.id, names(200, 201)));
+    expect(await once()).toBe(0);
+    expect(state("e200")).toBe("archived");
+  },
+);
+
+it("counts an archive of a row the vendor sent as archived in an earlier run and then deleted", async () => {
+  const { kind, reads, once, active, vendor, entry } = fixture({
+    archived: ({ title }) => title === "put away",
+  });
+  const gone = names(0, 150);
+  vendor({ held: names(0, 400) });
+  expect(await once()).toBe(0);
+  reads((context) =>
+    context.upsert(
+      kind.id,
+      gone.map((name) => ({
+        ...entry(name),
+        properties: { title: "put away", vendor_id: name },
+      })),
+    ),
+  );
+  expect(await once()).toBe(0);
+  reads((context) => context.archive(kind.id, gone));
+  expect(await once()).toBe(0);
+  expect(active(gone)).toBe(150);
+  expect(held()).toContain("150 of the 400");
 });
