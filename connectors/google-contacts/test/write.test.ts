@@ -20,7 +20,7 @@ const rowEmails = (person: StubPerson): unknown[] =>
     (one) => one["value"],
   );
 const addresses = (...names: string[]): Form[] =>
-  names.map((one) => ({ value: `${one}@test.marfa.so` }));
+  names.map((one) => ({ value: `${one}@example.com` }));
 const valuesOf = (all: readonly Form[]): unknown[] =>
   all.map((one) => one["value"]);
 
@@ -28,9 +28,9 @@ test("an edit changes what it names and leaves everything else of the contact's"
   const person = w.people.add({
     ...named("Ada King"),
     emailAddresses: [
-      { value: "ada@test.marfa.so", type: "home", displayName: "Ada at home" },
+      { value: "ada@example.com", type: "home", displayName: "Ada at home" },
       { value: "not an address" },
-      { value: "work@test.marfa.so", type: "work" },
+      { value: "work@example.com", type: "work" },
     ],
     organizations: [{ name: "Analytical", title: "Analyst", location: "B2" }],
     birthdays: [{ date: { year: 1990, month: 12, day: 10 } }],
@@ -44,17 +44,17 @@ test("an edit changes what it names and leaves everything else of the contact's"
     job_title: "Countess",
     birthday: "1990-12-11",
     emails: [
-      { value: "ada@test.marfa.so", label: "main" },
-      { value: "work@test.marfa.so", label: "work" },
+      { value: "ada@example.com", label: "main" },
+      { value: "work@example.com", label: "work" },
     ],
   });
   await w.settled();
   expect(person.fields).toMatchObject({
     names: [{ displayName: "Ada Lovelace", familyName: "Lovelace" }],
     emailAddresses: [
-      { value: "ada@test.marfa.so", type: "main", displayName: "Ada at home" },
+      { value: "ada@example.com", type: "main", displayName: "Ada at home" },
       { value: "not an address" },
-      { value: "work@test.marfa.so", type: "work" },
+      { value: "work@example.com", type: "work" },
     ],
     organizations: [{ name: "Analytical", title: "Countess", location: "B2" }],
     birthdays: [{ date: { year: 1990, month: 12, day: 11 } }],
@@ -403,17 +403,17 @@ test("a contact whose row Marfa refused is not written over", async () => {
 
 test("a contact with no name gets none from an edit or a restore", async () => {
   const person = w.people.add({
-    emailAddresses: [{ value: "ada@test.marfa.so" }],
+    emailAddresses: [{ value: "ada@example.com" }],
   });
   w.people.add(named("Grace"));
   await w.once();
   w.soon();
   const row = w.row(person);
-  expect(row.properties["name"]).toBe("ada@test.marfa.so");
+  expect(row.properties["name"]).toBe("ada@example.com");
   w.marfa.edit(row.id, { notes: "Mine" });
   await w.settled();
   expect(person.fields).toEqual({
-    emailAddresses: [{ value: "ada@test.marfa.so" }],
+    emailAddresses: [{ value: "ada@example.com" }],
     biographies: [{ value: "Mine" }],
   });
   w.marfa.trash(row.id);

@@ -122,7 +122,10 @@ export function kept(fields: Fields): Fields {
   if (Buffer.byteLength(JSON.stringify(fields)) > 128 * 1024) throw tooLarge();
   return Object.fromEntries(
     Object.entries(fields).flatMap(([field, all]) => {
-      const left = all.flatMap((one) => keptEntry(field, one) ?? []);
+      const left = all.flatMap((one): Form[] => {
+        const entry = keptEntry(field, one);
+        return entry === undefined ? [] : [entry];
+      });
       return left.length === 0 ? [] : [[field, left] as const];
     }),
   );
@@ -709,7 +712,7 @@ export class PeopleStub {
         person.photo === undefined
           ? {
               metadata: { source: contact },
-              url: "https://photos.test.marfa.so/letter",
+              url: "https://photos.example.com/letter",
               default: true,
             }
           : { metadata: { source: contact }, url: person.photo },

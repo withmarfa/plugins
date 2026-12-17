@@ -9,16 +9,16 @@ if (emails === undefined) throw new Error("emails are gone");
 const list = emails;
 
 const mail = (value: string, label?: string): RowEntry => ({
-  value: `${value}@test.marfa.so`,
+  value: `${value}@example.com`,
   ...(label !== undefined && { label }),
 });
 const raw = (value: string, type?: string, more: Json = {}): Json => ({
-  value: `${value}@test.marfa.so`,
+  value: `${value}@example.com`,
   ...(type !== undefined && { type }),
   ...more,
 });
 const shown = (all: readonly Json[]): RowEntry[] =>
-  all.flatMap((one) => showEntry(list, one) ?? []);
+  all.map((one) => showEntry(list, one)).filter((one) => one !== undefined);
 
 interface Case {
   readonly agreed: readonly RowEntry[];

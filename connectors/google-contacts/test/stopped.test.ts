@@ -13,7 +13,7 @@ async function busy(): Promise<{ w: World; held: () => unknown }> {
   const ada = people.add(named("Ada"), [club]);
   const bea = people.add({
     ...named("Bea"),
-    emailAddresses: [{ value: "bea@test.marfa.so", displayName: "Hidden" }],
+    emailAddresses: [{ value: "bea@example.com", displayName: "Hidden" }],
   });
   people.leave(ada, people.group("myContacts"));
   const grace = people.add(named("Grace"), [back]);
@@ -32,7 +32,7 @@ async function busy(): Promise<{ w: World; held: () => unknown }> {
   w.marfa.trash(w.row(leaving).id);
   w.marfa.trash(w.row(club).id);
   w.marfa.edit(w.row(bea).id, {
-    emails: [{ value: "bea@test.marfa.so" }, { value: "b2@test.marfa.so" }],
+    emails: [{ value: "bea@example.com" }, { value: "b2@example.com" }],
   });
   w.into(w.row(bea), w.row(other));
   w.star(w.row(grace));
@@ -74,7 +74,7 @@ test("a stop before any write to Google or Marfa ends in the same place", async 
     {
       "google": [
         "["Ada",["myContacts"],null]",
-        "["Bea",["Renamed","myContacts"],[{"value":"bea@test.marfa.so","displayName":"Hidden"},{"value":"b2@test.marfa.so"}]]",
+        "["Bea",["Renamed","myContacts"],[{"value":"bea@example.com","displayName":"Hidden"},{"value":"b2@example.com"}]]",
         "["Gone",["Renamed","myContacts"],null]",
         "["Grace",["Back","myContacts","starred"],null]",
         "["New",["Renamed","myContacts"],null]",
@@ -85,7 +85,7 @@ test("a stop before any write to Google or Marfa ends in the same place", async 
       "marfa": [
         "["Ada",["Club"],null,false]",
         "["Back",[],null,false]",
-        "["Bea",["Renamed"],[{"value":"bea@test.marfa.so"},{"value":"b2@test.marfa.so"}],false]",
+        "["Bea",["Renamed"],[{"value":"bea@example.com"},{"value":"b2@example.com"}],false]",
         "["Gone",["Renamed"],null,false]",
         "["Grace",["Back"],null,true]",
         "["New",["Renamed"],null,false]",

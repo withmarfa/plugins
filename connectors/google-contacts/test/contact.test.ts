@@ -30,8 +30,8 @@ const entries: Readonly<Record<string, readonly Form[]>> = {
     { startDate: date, type: "work" },
   ],
   emailAddresses: [
-    { value: "ann@test.marfa.so", type: "home" },
-    { value: "ann@test.marfa.so", displayName: "Ann", ...primary },
+    { value: "ann@example.com", type: "home" },
+    { value: "ann@example.com", displayName: "Ann", ...primary },
     { value: "not an email", type: "work" },
   ],
   phoneNumbers: [
@@ -69,7 +69,7 @@ const entries: Readonly<Record<string, readonly Form[]>> = {
   ],
   genders: [{ value: "female", addressMeAs: "she/her" }, { value: "Own word" }],
   imClients: [{ username: "ann", protocol: "jabber" }],
-  sipAddresses: [{ value: "sip:ann@test.marfa.so" }],
+  sipAddresses: [{ value: "sip:ann@example.com" }],
   clientData: [{ key: "other-app", value: "1" }],
   occupations: [{ value: "Cook" }],
 };

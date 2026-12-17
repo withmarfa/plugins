@@ -29,18 +29,18 @@ test("a contact comes in with its details, labels, star and photo, and nothing o
   const ada = w.people.add(
     {
       ...named("Ada King"),
-      emailAddresses: [{ value: "ada@test.marfa.so", type: "home" }],
+      emailAddresses: [{ value: "ada@example.com", type: "home" }],
       birthdays: [{ date: { month: 12, day: 10 } }],
       imClients: [{ username: "ada", protocol: "jabber" }],
     },
     [climbing, w.people.group("starred"), w.people.group("family")],
   );
-  ada.photo = "https://photos.test.marfa.so/ada";
+  ada.photo = "https://photos.example.com/ada";
   ada.profile = { name: "Someone Else" };
   const linked = w.people.add(named("Linked"));
   linked.profile = {
     name: "Someone Else",
-    photo: "https://photos.test.marfa.so/profile",
+    photo: "https://photos.example.com/profile",
   };
   const plain = w.people.add(named("Plain"));
   await w.once();
@@ -51,7 +51,7 @@ test("a contact comes in with its details, labels, star and photo, and nothing o
       name: "Ada King",
       given_name: "Ada",
       family_name: "King",
-      emails: [{ value: "ada@test.marfa.so", label: "home" }],
+      emails: [{ value: "ada@example.com", label: "home" }],
       birthday_without_year: "--12-10",
       image_url: ada.photo,
       original_values: { imClients: [{ username: "ada", protocol: "jabber" }] },
@@ -61,7 +61,7 @@ test("a contact comes in with its details, labels, star and photo, and nothing o
   expect(w.row(ada).properties["thumbnail"]).toMatch(/^data:image\//);
   expect(w.row(linked).properties).toMatchObject({
     name: "Linked",
-    image_url: "https://photos.test.marfa.so/profile",
+    image_url: "https://photos.example.com/profile",
   });
   expect(w.row(plain).properties["image_url"]).toBeUndefined();
   expect(w.groupsOf(w.row(ada))).toEqual(["Climbing", "Family"]);
@@ -87,7 +87,7 @@ test("a contact comes in with its details, labels, star and photo, and nothing o
 
 test("more than 100 emails and phones come in whole, and none is lost by an edit", async () => {
   const emailAddresses = Array.from({ length: 130 }, (_, at) => ({
-    value: `n${String(at)}@test.marfa.so`,
+    value: `n${String(at)}@example.com`,
   }));
   const person = w.people.add({ ...named("Many"), emailAddresses });
   await w.once();
@@ -95,12 +95,12 @@ test("more than 100 emails and phones come in whole, and none is lost by an edit
   expect(emails).toHaveLength(130);
   w.soon();
   w.marfa.edit(w.row(person).id, {
-    emails: [...emails.slice(1), { value: "new@test.marfa.so" }],
+    emails: [...emails.slice(1), { value: "new@example.com" }],
   });
   await w.settled();
   expect(person.fields["emailAddresses"]?.map((one) => one["value"])).toEqual([
     ...emailAddresses.slice(1).map((one) => one.value),
-    "new@test.marfa.so",
+    "new@example.com",
   ]);
 });
 

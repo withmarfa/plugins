@@ -13,7 +13,7 @@ const create = /^POST .*:createContact$/;
 
 const full = {
   names: [{ givenName: "Ada", familyName: "King", honorificPrefix: "Lady" }],
-  emailAddresses: [{ value: "ada@test.marfa.so", displayName: "Ada" }],
+  emailAddresses: [{ value: "ada@example.com", displayName: "Ada" }],
   imClients: [{ username: "ada", protocol: "jabber" }],
   clientData: [{ key: "another-app", value: "1" }],
 };
