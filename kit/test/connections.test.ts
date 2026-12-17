@@ -572,7 +572,7 @@ describe("connections made in Marfa", () => {
     expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
   });
 
-  it("wait, as an edit does, while the row is in the bin, and are carried once it is restored", async () => {
+  it("wait while the row is in the bin, and are carried once it is restored", async () => {
     const held = connected([entry(1), entry(2)]);
     await harness.twoWay(held);
     const one = harness.server.row("a:1");
@@ -580,8 +580,6 @@ describe("connections made in Marfa", () => {
     harness.server.drawEdge(one.id, two.id, "test.blocks");
     harness.server.trash(one.id);
     held.entries = [entry(2)];
-    expect(await harness.twoWay(held)).toBe(0);
-    harness.server.edit(one.id, { note: "edited" });
     expect(await harness.twoWay(held)).toBe(0);
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes.map((change) => change.kind)).toEqual(["trashed"]);
@@ -591,10 +589,9 @@ describe("connections made in Marfa", () => {
     expect(
       held.changes.map((change) => [
         change.kind,
-        [...change.changed],
         change.connections?.["test.blocks"]?.added.map((row) => row.id),
       ]),
-    ).toEqual([["restored", ["note"], [two.id]]]);
+    ).toEqual([["restored", [two.id]]]);
   });
 
   it("are carried as one change when a person moves a row to another list, as an event to another calendar", async () => {

@@ -5310,12 +5310,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     const carriable = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, current.properties),
     );
-    // A change to a row in the bin waits for its restore.
-    const binned = current.state === "trashed";
-    let changed = binned
-      ? []
-      : changedInMarfa(agreement, carriable, current.properties);
-    if (!binned) {
+    let changed =
+      changeKind === "trashed"
+        ? []
+        : changedInMarfa(agreement, carriable, current.properties);
+    if (changeKind !== "trashed") {
       const status = authorisedStatus(kind, current, agreement, changed);
       changed = status.changed;
       if (status.agreement !== agreement) {
@@ -5323,6 +5322,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         store.set(current.id, agreement);
       }
     }
+    // A connection of a row in the bin waits for its restore.
+    const binned = current.state === "trashed";
     const moved =
       !binned &&
       kind.connections.size > 0 &&
@@ -5353,9 +5354,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       const left = Object.fromEntries(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
-            binned ||
             key === connectKey ||
-            mirrors(kind, key, current.properties),
+            mirrors(kind, key, current.properties) ||
+            (binned && key === connectionsKey),
         ),
       );
       const next = withoutWaiting(agreement);
