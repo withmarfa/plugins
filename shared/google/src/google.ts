@@ -174,10 +174,8 @@ export type GoogleLook = Pick<GoogleContext, "accessToken" | "signal">;
 
 /**
  * The JSON Google answered to a GET from a look between runs, `undefined` for
- * an empty body. Sends the token only to Google's own hosts, and sends once
- * more with a new token on a 401. Throws a `GoogleError` for a non-success, and
- * raises no condition, keeps no account and reads no state, so it checks nothing
- * a run checks.
+ * an empty body. Throws a `GoogleError` for a non-success, raises no condition,
+ * and does not check which account the grant belongs to, as a run does.
  */
 export async function readForChanged(
   look: GoogleLook,
