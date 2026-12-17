@@ -245,6 +245,49 @@ describe("a finer value", () => {
     ).toBe(mark("high"));
   });
 
+  it("stays where an answer leaves the field out", async () => {
+    const given = held("low");
+    given.answer = (change) => ({
+      source_id: "a:1",
+      properties: { title: change.item.properties["title"], vendor_id: "v1" },
+    });
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { note: "urgent" });
+    expect(await quiet(given)).toBe(0);
+    given.entries = [entry("high")];
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("urgent");
+
+    harness.server.edit(id, { title: "Mine" });
+    expect(await quiet(given)).toBe(0);
+    given.entries = [entry("high", "Mine")];
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("urgent");
+
+    given.entries = [entry("medium", "Mine")];
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("medium");
+  });
+
+  it("is judged by the whole answer to a change of tags", async () => {
+    const given = held("low");
+    given.tagKind = { tags: true };
+    given.finer = (row, said) =>
+      said["title"] === undefined ? [] : fine(row, said);
+    given.entries = [{ ...entry("low"), tags: [] }];
+    expect(await harness.twoWay(given)).toBe(0);
+    const { id } = harness.server.row("a:1");
+    harness.server.edit(id, { note: "urgent" });
+    expect(await quiet(given)).toBe(0);
+
+    given.entries = [{ ...entry("urgent"), tags: [] }];
+    given.answer = () => ({ ...entry("high"), tags: ["work"] });
+    harness.server.setTags(id, ["work"]);
+    expect(await quiet(given)).toBe(0);
+    expect(noteOf()).toBe("urgent");
+  });
+
   it("is open to a kind at an end of child-of, which a policy is refused for", () => {
     const connector = defineConnector({
       name: "test",
