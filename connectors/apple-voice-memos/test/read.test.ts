@@ -308,6 +308,47 @@ describe("a recording or folder that leaves the library", () => {
     expect(recordingRow(one.id).state).toBe("archived");
   });
 
+  it("reads three times when every snapshot expires, then fails and changes nothing", async () => {
+    const folder = w.bridge.folder("Home");
+    const all = Array.from({ length: 6 }, (_, at) =>
+      w.bridge.recording(folder, `Recording ${String(at)}`),
+    );
+    await ok();
+    const before = JSON.stringify(w.marfa.rows);
+    w.bridge.trash(all[0]?.id ?? "");
+    w.bridge.pageSize = 2;
+    w.bridge.expireEveryPage = true;
+    w.bridge.libraryReads = 0;
+    expect(await w.once()).not.toBe(0);
+    expect(w.bridge.libraryReads).toBe(3);
+    expect(JSON.stringify(w.marfa.rows)).toBe(before);
+  });
+
+  it.each(["unavailable", "malformed"] as const)(
+    "archives and writes nothing when a page after the first is %s",
+    async (failure) => {
+      const folder = w.bridge.folder("Home");
+      const all = Array.from({ length: 6 }, (_, at) =>
+        w.bridge.recording(folder, `Recording ${String(at)}`),
+      );
+      await ok();
+      const before = JSON.stringify(w.marfa.rows);
+      w.bridge.trash(all[0]?.id ?? "");
+      w.bridge.edit(all[1]?.id ?? "", { title: "Renamed" });
+      w.bridge.pageSize = 2;
+      w.bridge.failLaterPages = failure;
+      expect(await w.once()).not.toBe(0);
+      expect(JSON.stringify(w.marfa.rows)).toBe(before);
+
+      w.bridge.failLaterPages = undefined;
+      await ok();
+      expect(recordingRow(all[0]?.id ?? "").state).toBe("archived");
+      expect(recordingRow(all[1]?.id ?? "").properties["title"]).toBe(
+        "Renamed",
+      );
+    },
+  );
+
   it("waits out a busy answer and reads the library again", async () => {
     const one = w.bridge.recording(null, "Busy");
     w.bridge.busyReads = 1;
@@ -346,6 +387,26 @@ describe("a recording or folder that leaves the library", () => {
       expect(recordingRow(one.id).state).toBe(at < 30 ? "archived" : "active");
   });
 
+  it("holds a large batch of folder archives until the owner confirms it", async () => {
+    const all = Array.from({ length: 40 }, (_, at) =>
+      w.bridge.folder(`Folder ${String(at)}`),
+    );
+    await ok();
+    for (const one of all.slice(0, 30)) w.bridge.folders.delete(one.id);
+    await ok();
+    const held = problems()["archives-held"] ?? "";
+    expect(held).toContain("apple_voice_memos_confirm_archives");
+    for (const one of all) expect(folderRow(one.id).state).toBe("active");
+
+    const value = /apple_voice_memos_confirm_archives=(\S+) for one run/.exec(
+      held,
+    )?.[1];
+    expect(value).toBeDefined();
+    await ok({ apple_voice_memos_confirm_archives: value });
+    for (const [at, one] of all.entries())
+      expect(folderRow(one.id).state).toBe(at < 30 ? "archived" : "active");
+  });
+
   it("archives a small batch at once", async () => {
     const folder = w.bridge.folder("Home");
     const all = Array.from({ length: 40 }, (_, at) =>
@@ -374,10 +435,7 @@ describe("a change made in Marfa", () => {
     expect(problems()[`put-back:${id}`]).toContain("title");
 
     w.marfa.edit(id, { body: "My own notes" });
-    w.bridge.edit(one.id, {
-      transcript: "Words, and more",
-      changed: "2999-01-01T00:00:00.000Z",
-    });
+    w.bridge.edit(one.id, { transcript: "Words, and more" });
     await ok();
     expect(recordingRow(one.id).properties["body"]).toBe("Words, and more");
     expect(copies()).toEqual([]);

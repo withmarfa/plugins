@@ -1,5 +1,6 @@
 import {
   checkBridgeEnv,
+  BridgeSnapshotExpired,
   BridgeUnavailable,
   connectBridge,
   type Bridge,
@@ -43,7 +44,9 @@ async function readWhole(
     try {
       return await readLibrary(bridge);
     } catch (error) {
+      // `readLibrary` has already read again for an expired snapshot.
       if (
+        error instanceof BridgeSnapshotExpired ||
         !(error instanceof BridgeUnavailable) ||
         !error.retry ||
         attempt >= busyTries

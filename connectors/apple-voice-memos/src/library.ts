@@ -24,7 +24,6 @@ export interface Recording {
   readonly locale: string | null;
   readonly transcriptState: TranscriptState;
   readonly changed: string | null;
-  readonly etag: string;
 }
 
 export interface Library {
@@ -99,7 +98,6 @@ export function recordingOf(value: unknown): Recording {
     locale: maybeText(one["locale"], what),
     transcriptState: state as TranscriptState,
     changed: maybeText(one["changed"], what),
-    etag: text(one["etag"], what),
   };
 }
 

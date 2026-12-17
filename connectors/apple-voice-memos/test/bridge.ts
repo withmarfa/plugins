@@ -62,6 +62,10 @@ export class VoiceMemosStub {
   busyReads = 0;
   /** The next page asked for answers `409 snapshot_expired`. */
   expireNextPage = false;
+  /** Every page after the first answers `409 snapshot_expired` while set. */
+  expireEveryPage = false;
+  /** Every page after the first fails this way while set. */
+  failLaterPages: "unavailable" | "malformed" | undefined;
   libraryReads = 0;
   revisionReads = 0;
 
@@ -292,6 +296,7 @@ export class VoiceMemosStub {
     if (
       page !== null &&
       (this.expireNextPage ||
+        this.expireEveryPage ||
         snapshot === undefined ||
         page.split(".")[0] !== snapshot.token ||
         !Number.isInteger(at))
@@ -302,6 +307,14 @@ export class VoiceMemosStub {
         message: "The bridge no longer holds that read.",
       });
     }
+    if (page !== null && this.failLaterPages === "unavailable")
+      throw new Refusal(503, {
+        error: "unavailable",
+        message: "The bridge can't read Voice Memos (full_disk_access).",
+        reason: "full_disk_access",
+      });
+    if (page !== null && this.failLaterPages === "malformed")
+      return { revision: snapshot?.pages[0]?.["revision"], recordings: "?" };
     const pages = snapshot?.pages ?? [];
     return {
       ...(pages[at] ?? {}),
