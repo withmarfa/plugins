@@ -196,6 +196,37 @@ describe("a library an earlier sending doubled", () => {
     expect(linkedId(marfa.byId(kept).properties)).toBe(live[1]);
   });
 
+  it.each(["archived", "trashed"] as const)(
+    "gives a reworded passage its own copy where another at its place and time was %s",
+    async (state) => {
+      const run = await few({ addresses: false });
+      const { marfa } = run;
+      const [one, other] = run.source().highlights;
+      if (!one || !other) throw new Error("no highlights");
+      Object.assign(other, {
+        location: one.location,
+        highlighted_at: one.highlighted_at,
+      });
+      // The stub remembers what the app first sent from here on, and deletes nothing yet.
+      run.vendor.deleteSent();
+      run.nextDay();
+      await run.walk();
+      const reworded = run.row(other.id).id;
+      const put = run.row(one.id).id;
+      if (state === "trashed") marfa.trash(put);
+      else marfa.transition(put, "archived");
+      Object.assign(other, {
+        text: "Cleaned at Readwise",
+        updated_at: new Date().toISOString(),
+      });
+      run.nextDay();
+      await run.walk();
+      const [, copy] = await run.returns();
+      expect(linkedId(marfa.byId(reworded).properties)).toBe(copy);
+      expect(marfa.byId(put).state).toBe(state);
+    },
+  );
+
   it("loses no edit where this version doubled it when its wait ended", async () => {
     const run = await few();
     const { marfa, vendor } = run;

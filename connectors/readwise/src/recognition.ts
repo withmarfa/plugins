@@ -234,11 +234,21 @@ export class Recognition {
         one.id !== sent.id &&
         top.some((first) => sameMark(first, one)) &&
         !this.surelyOther(one, sent) &&
-        !this.rivaled(one, sent, this.score(one, sent)),
+        !this.rivaled(one, sent, this.score(one, sent)) &&
+        !this.unheld.near(one).some((other) => this.unworded(other, one, sent)),
     );
     // Two passages can be marked at one place and time, and one still standing can be the other of them.
     const replaced = later.filter(({ standing }) => !standing);
     return replaced.length > 0 ? replaced : later;
+  }
+
+  // Another copy at the same mark, whose words no row holds, is the likelier copy of a reworded row.
+  private unworded(other: Looks, one: Known, sent: Looks): boolean {
+    return (
+      other.id !== sent.id &&
+      sameMark(one, other) &&
+      !this.known.near(other).some((held) => shared(held, other).text)
+    );
   }
 
   private free({ id, standing, marfa }: Known): boolean {
