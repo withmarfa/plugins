@@ -2459,3 +2459,100 @@ describe("a row made again at the vendor", () => {
     ).toEqual([["updated", [two.id]]]);
   });
 });
+
+describe("a connection to a target in the bin", () => {
+  const edgeWrites = () =>
+    harness.server.requests.filter(
+      (request) =>
+        request.method !== "GET" &&
+        (request.path === "/edges/bulk" || request.path.startsWith("/edges/")),
+    ).length;
+  const pending = () =>
+    harness.agreement(harness.server.row("a:1").id)?.["pending"];
+
+  it.each([false, true])(
+    "stays while the vendor names it, and is not drawn again on the restore (read only: %s)",
+    async (readOnly) => {
+      const held = connected([entry(1, [2]), entry(2)]);
+      if (readOnly) held.readOnly = ["test.blocks"];
+      await harness.twoWay(held);
+      const [drawn] = harness.server.edges;
+      const two = harness.server.row("a:2");
+      harness.server.trash(two.id);
+      held.entries = [entry(1, [2])];
+      held.changes.length = 0;
+      const writes = edgeWrites();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.edges).toEqual([drawn]);
+      expect(pending()).toBeUndefined();
+      expect(edgeWrites()).toBe(writes);
+      expect(held.changes.map((change) => change.item.id)).toEqual([two.id]);
+      expect(harness.lastRun().summary).not.toContain("put back");
+      harness.server.restore(two.id);
+      held.changes.length = 0;
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.edges).toEqual([drawn]);
+      expect(edgeWrites()).toBe(writes);
+      expect(held.changes.map((change) => change.kind)).toEqual(["restored"]);
+    },
+  );
+
+  it("stays through a run that names nothing for the row", async () => {
+    const held = connected([entry(1, [2]), entry(2)]);
+    await harness.twoWay(held);
+    const [drawn] = harness.server.edges;
+    harness.server.trash(harness.server.row("a:2").id);
+    held.entries = [];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.edges).toEqual([drawn]);
+  });
+
+  it("is removed when the vendor stops naming the target, in the bin or not", async () => {
+    const held = connected([entry(1, [2, 3]), entry(2), entry(3)]);
+    await harness.twoWay(held);
+    expect(targets(1)).toEqual(["a:2", "a:3"]);
+    harness.server.trash(harness.server.row("a:2").id);
+    held.entries = [entry(1, [2, 3])];
+    await harness.twoWay(held);
+    held.entries = [entry(1, [])];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual([]);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual([]);
+  });
+
+  it("is still waited for where the row holds no edge to it, and drawn when the target is back", async () => {
+    const held = connected([entry(1), entry(2)]);
+    await harness.twoWay(held);
+    const two = harness.server.row("a:2");
+    harness.server.trash(two.id);
+    held.entries = [entry(1, [2])];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual([]);
+    expect(pending()).toEqual({ "test.blocks": ["test.entry v2"] });
+    harness.server.restore(two.id);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual(["a:2"]);
+    expect(pending()).toBeUndefined();
+  });
+
+  it("is carried to the vendor as no change to the row's connections", async () => {
+    const held = connected([entry(1, [2]), entry(2)]);
+    await harness.twoWay(held);
+    harness.server.trash(harness.server.row("a:2").id);
+    held.entries = [];
+    held.changes.length = 0;
+    harness.server.edit(harness.server.row("a:1").id, { note: "edited" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual(["a:2"]);
+    expect(held.changes.map((change) => change.kind)).toContain("updated");
+    expect(
+      held.changes.flatMap(
+        (change) => change.connections?.["test.blocks"] ?? [],
+      ),
+    ).toEqual([]);
+  });
+});

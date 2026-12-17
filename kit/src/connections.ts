@@ -459,19 +459,25 @@ export class Connections {
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
-    const resolved = await this.resolve(named);
+    const held = [...(await this.resolve(named))];
+    const live = held.filter(([, row]) => row.state !== "trashed");
+    const binned = held.filter(([, row]) => row.state === "trashed");
     const wanted = new Set([
       ...(said === undefined ? agreed : []),
-      ...[...resolved.values()].map((row) => row.id),
+      ...live.map(([, row]) => row.id),
     ]);
-    const unresolved = named
-      .map((target) => keyOf(target))
-      .filter((key) => !resolved.has(key));
     const current = await this.own(
       edges,
       kind,
-      new Set([...agreed, ...wanted]),
+      new Set([...agreed, ...wanted, ...binned.map(([, row]) => row.id)]),
     );
+    // No edge is drawn to a row in the bin, so only one the row already holds stays.
+    const standing = binned.filter(([, row]) => current.has(row.id));
+    for (const [, row] of standing) wanted.add(row.id);
+    const resolved = new Map([...live, ...standing]);
+    const unresolved = named
+      .map((target) => keyOf(target))
+      .filter((key) => !resolved.has(key));
     const mirror =
       !this.isRetired(spec.type, type) &&
       (this.mirrored(spec, type) || seeding);
@@ -1141,10 +1147,7 @@ export class Connections {
       const held = await rows.named(named.map((target) => target.id));
       for (const target of named) {
         const row = held.get(target.id);
-        // The server refuses an edge to a row in the bin: it waits instead.
-        if (row !== undefined && row.state !== "trashed") {
-          found.set(keyOf(target), row);
-        }
+        if (row !== undefined) found.set(keyOf(target), row);
       }
     }
     return found;
