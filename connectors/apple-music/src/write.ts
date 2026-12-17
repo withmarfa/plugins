@@ -252,7 +252,7 @@ async function carriedSong(
 
   const now = session.song(link) ?? song;
   if (refused.length > 0) {
-    const reason = `Marfa doesn't change ${refused.join("; ")}.`;
+    const reason = `Marfa can't change ${refused.join("; ")}.`;
     if (!wrote)
       throw new Declined(
         `Music doesn't take this change to ${named(item)}: ${reason}`,
@@ -708,7 +708,6 @@ async function carriedPlaylist(
       ? overtaken(held, context, session)
       : (await settle(held, context, session)).entry;
   }
-  if (deleting && item.trashed_by_cascade === true) return undefined;
   if (kind === "archived" || (kind === "restored" && change.was === "archived"))
     return undefined;
   const link = linkOf(item);
@@ -898,7 +897,6 @@ export async function preflight(
   const trashes = inventory.trashes.filter(
     ({ item }) =>
       item.type === playlistType.id &&
-      item.trashed_by_cascade !== true &&
       context.outbound.get(item.id) === undefined,
   );
   if (trashes.length === 0) return;
