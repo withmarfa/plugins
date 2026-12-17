@@ -53,7 +53,7 @@ const refusedModules = new Set([
 const nativeAddOns =
   /\bprocess\.dlopen\b|\/node_modules\/(?:\.pnpm\/[^/]+\/node_modules\/)?(?:bindings|node-gyp-build|prebuild-install|node-pre-gyp)\//;
 
-function minijinja(): Plugin {
+export function minijinja(): Plugin {
   return {
     name: "minijinja-wasm",
     setup(esbuild) {
@@ -76,7 +76,7 @@ function minijinja(): Plugin {
   };
 }
 
-function codecWasm(): Plugin {
+export function codecWasm(): Plugin {
   const carried = [
     ["webpDecoderWasm", "@jsquash/webp/codec/dec/webp_dec.wasm"],
     ["jpegDecoderWasm", "@jsquash/jpeg/codec/dec/mozjpeg_dec.wasm"],
@@ -110,7 +110,7 @@ function codecWasm(): Plugin {
   };
 }
 
-function noAddOns(): Plugin {
+export function noAddOns(): Plugin {
   return {
     name: "no-native-add-ons",
     setup(esbuild) {
