@@ -31,7 +31,7 @@ export interface StubGroup {
   readonly system: boolean;
   clientData: Form[];
   updated: string;
-  /** How many more requests that name it Google answers with a 404. */
+  /** How many more requests that name it Google answers as before it was made or deleted. */
   unsettled: number;
 }
 
@@ -223,6 +223,8 @@ function keptEntry(field: string, sent: Form): Form | undefined {
 export class PeopleStub {
   readonly people = new Map<string, StubPerson>();
   readonly groups = new Map<string, StubGroup>();
+  // Deleted, though for a moment a read of one can still answer it.
+  private readonly lingering = new Map<string, StubGroup>();
   /** Every request answered, as `METHOD /path?query`. */
   readonly calls: string[] = [];
   /** Runs before a request is answered, as a person at work in the meantime. */
@@ -231,7 +233,10 @@ export class PeopleStub {
   other: ((path: string, body: string) => Reply) | undefined;
   /** How long a change takes to reach the feed. */
   behindMs = 0;
-  /** How many requests that name a group made from now on are answered 404. */
+  /**
+   * How many requests that name a group made from now on are answered 404, and
+   * how many reads of one deleted from now on still answer it.
+   */
   settling = 0;
   /** What any sync token is refused with. */
   refuseToken: number | undefined;
@@ -323,6 +328,7 @@ export class PeopleStub {
   /** Google deletes for good, and not into Trash, every contact left in no group. */
   dropGroup(group: StubGroup): void {
     this.groups.delete(group.id);
+    this.lingering.set(group.id, { ...group, unsettled: this.settling });
     for (const person of this.people.values()) {
       if (!person.groups.delete(group.id)) continue;
       if (![...person.groups].some((id) => id !== "starred"))
@@ -457,9 +463,12 @@ export class PeopleStub {
     body: Form,
   ): unknown {
     if (path === "/me/connections") return this.connections(query);
-    if (path === ":batchGet")
+    if (path === ":batchGet") {
+      const names = query.getAll("resourceNames");
+      if (names.length > 200)
+        throw invalid("The request has more than 200 resource names.");
       return {
-        responses: query.getAll("resourceNames").flatMap((name) => {
+        responses: names.flatMap((name) => {
           const id = name.slice("people/".length);
           const found = this.people.get(id);
           const said = this.inBatch?.(id);
@@ -479,6 +488,7 @@ export class PeopleStub {
               };
         }),
       };
+    }
     if (path === ":createContact") {
       const groups = this.groupsIn(body);
       const person = this.add(fieldsIn(body));
@@ -538,6 +548,14 @@ export class PeopleStub {
       group.unsettled -= 1;
       throw missing();
     }
+    return group;
+  }
+
+  private lingers(id: string): StubGroup | undefined {
+    const group = this.lingering.get(id);
+    if (group === undefined || this.settling === 0 || group.unsettled === 0)
+      return undefined;
+    group.unsettled -= 1;
     return group;
   }
 
@@ -615,7 +633,8 @@ export class PeopleStub {
     }
     const [id = "", act] = path.slice(1).split("/");
     if (act === "members:modify") return this.modify(this.named(id), body);
-    const group = this.groups.get(id);
+    const group =
+      this.groups.get(id) ?? (method === "GET" ? this.lingers(id) : undefined);
     if (group === undefined) throw missing();
     if (method === "DELETE") {
       if (group.system) throw invalid("System groups can't be deleted.");
