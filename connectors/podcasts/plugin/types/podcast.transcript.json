@@ -1,0 +1,13 @@
+{
+  "id": "podcast.transcript",
+  "label": "Podcast Transcript",
+  "description": "An episode's transcript, as the Podcasts connector reads it from the address the episode's feed names and keeps as WebVTT, derived from the episode.",
+  "parent": "core.file",
+  "fields": {
+    "source_url": {
+      "type": "url",
+      "required": true,
+      "description": "The address the transcript was read from, as the feed gives it."
+    }
+  }
+}

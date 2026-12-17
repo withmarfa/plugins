@@ -4,6 +4,13 @@ import { createHash } from "node:crypto";
 export const maxRewritesPerFeed = 500;
 export const maxRewritesPerRun = 2_000;
 
+// What each of `waiting` feeds still to come may write again of the `room` left in the run, so the room a feed leaves goes to those after it.
+export const shareOf = (room: number, waiting: number): number =>
+  Math.min(
+    maxRewritesPerFeed,
+    Math.max(1, Math.floor(room / Math.max(1, waiting))),
+  );
+
 const maxDepth = 9;
 const perBucket = 32;
 const width = 8;
@@ -88,11 +95,12 @@ export function judged(
   };
 }
 
-// The known episodes of dirty buckets, whole buckets in the order of their newest episode, while they fit `allowance`.
+// The known episodes of dirty buckets, whole buckets in the order of their newest episode, while they fit `allowance`. The first bucket is taken whatever the allowance, if it fits `room`, so a share below one bucket still settles.
 export function rewrites<T extends Mark>(
   { depth, clean }: Judged,
   newestFirst: readonly T[],
   allowance: number,
+  room: number,
 ): T[] {
   const buckets = new Map<number, T[]>();
   for (const one of newestFirst) {
@@ -104,7 +112,11 @@ export function rewrites<T extends Mark>(
   }
   const chosen: T[] = [];
   for (const list of buckets.values()) {
-    if (chosen.length + list.length > allowance) break;
+    const fits =
+      chosen.length === 0
+        ? list.length <= room
+        : chosen.length + list.length <= Math.min(allowance, room);
+    if (!fits) break;
     chosen.push(...list);
   }
   return chosen;

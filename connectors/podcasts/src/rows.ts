@@ -13,6 +13,14 @@ export interface Row {
   readonly guid?: string;
   readonly chaptersUrl?: string;
   readonly chapters?: unknown;
+  readonly id?: string;
+  readonly tier?: string;
+  // Held only for an episode in the library, which is the one whose audio may be saved.
+  readonly media?: string;
+  readonly mime?: string;
+  readonly duration?: number;
+  readonly transcript?: string;
+  readonly language?: string;
 }
 
 const text = (value: unknown): string | undefined =>
@@ -21,6 +29,7 @@ const text = (value: unknown): string | undefined =>
 export function rowOf(
   properties: Readonly<Record<string, unknown>>,
   state: string,
+  item?: { id?: string | undefined; tier?: string | undefined },
 ): Row {
   const image = text(properties["image_url"]);
   const chapters = properties["chapters"];
@@ -35,6 +44,16 @@ export function rowOf(
     guid: text(properties["show_guid"]),
     chaptersUrl: text(properties["chapters_url"]),
     chapters: Array.isArray(chapters) ? chapters : undefined,
+    id: item?.id,
+    tier: item?.tier,
+    media: item?.tier === "library" ? text(properties["media_url"]) : undefined,
+    mime: item?.tier === "library" ? text(properties["mime_type"]) : undefined,
+    duration:
+      typeof properties["duration"] === "number"
+        ? properties["duration"]
+        : undefined,
+    transcript: text(properties["transcript_url"]),
+    language: text(properties["language"]),
   };
   return {
     state,
@@ -50,7 +69,7 @@ export function rowsOf(items: readonly Item[]): Map<string, Row> {
   const thumbnails = new Map<string, string>();
   for (const item of items) {
     if (item.source_id === undefined) continue;
-    const row = rowOf(item.properties, item.state);
+    const row = rowOf(item.properties, item.state, item);
     if (row.thumbnail !== undefined) {
       const one = thumbnails.get(row.thumbnail) ?? row.thumbnail;
       thumbnails.set(one, one);

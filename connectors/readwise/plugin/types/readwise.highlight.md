@@ -1,5 +1,7 @@
-**Use for:** a Readwise highlight with its complete passage and annotation. With Reader off, the rows come from Readwise's export and are read only. With Reader on, a highlight made in Reader is the same row, `readwise_text` holds the export's passage when it differs from Reader's, and edits to `note` and `tags` go back to Reader unless that is turned off.
+**Use for:** a Readwise highlight with its complete passage and annotation. Edits to `note`, `color`, `text` and tags go back to Readwise, and one put in the bin is deleted there. For a highlight from Reader, an edit to `text` stays in Marfa. When an app deletes its highlights and sends them again, each one recognized stays the same row with your edits, unless the owner chose the source's copy.
 
-**Text:** the whole passage as Markdown, pictures included, as the export holds it. With Reader on, `text` holds Reader's passage where the export has none or Readwise cut it at its limit. Marfa names a highlight after its source through `excerpt-of`, never after its passage. `note` is the separate annotation. `title` and `body` are no longer written.
+**Making one:** set `text` and connect it to its source by `excerpt-of`; without a source it is not sent. Leave `account` out: the connector fills it in.
+
+**Text:** the whole passage as Markdown, pictures included, as the export holds it, or Reader's where the export has none or Readwise cut it. `readwise_text` and `reader_passage` hold the export's and Reader's passage where they differ from `text`. Marfa names a highlight after its source, never after its passage. `note` is the separate annotation.
 
 **Edges:** `excerpt-of` runs to its source, a passage taken from it, not a mention.

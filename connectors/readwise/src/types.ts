@@ -15,12 +15,14 @@ export const sourceFields = [
   "notes",
   "url",
   "image_url",
-  "language",
-  "published_at",
+  "progress",
   ...Object.keys(source.fields).filter(
     (field) => !retiredSourceFields.includes(field),
   ),
 ];
+/** What Readwise takes for a source outside Reader. */
+export const writableSourceFields = ["title", "author", "category"] as const;
+export const writableHighlightFields = ["text", "note", "color"] as const;
 export const highlightFields = [
   "text",
   "note",

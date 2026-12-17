@@ -11,6 +11,7 @@ import {
   mapReaderHighlight,
   mapReaderSource,
   mapSource,
+  plainPassage,
   readwisePassageLimit,
   sourceKinds,
   sourceType,
@@ -249,3 +250,23 @@ describe("field kinds", () => {
     expect(highlight.occurred_at).toBeUndefined();
   });
 });
+
+it.each([
+  ["a [link](https://example.com/a_(b)) here", "a link here"],
+  ["![a picture](https://example.com/1.png) after", "after"],
+  ["[one](https://a.example) and [two](https://b.example)", "one and two"],
+  ["**Bold**, _slanted_ and `code`", "Bold, slanted and code"],
+  ["an [unclosed](https://example.com", "an [unclosed](https://example.com"],
+])("reads %s without its Markdown", (markdown, plain) => {
+  expect(plainPassage(markdown)).toBe(plain);
+});
+
+it.each(["![", "![](", "[](", "[]((a)"])(
+  "reads a passage that repeats %s in one pass",
+  (piece) => {
+    const passage = piece.repeat(100_000);
+    const began = performance.now();
+    plainPassage(passage);
+    expect(performance.now() - began).toBeLessThan(2_000);
+  },
+);

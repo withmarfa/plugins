@@ -52,11 +52,13 @@ export interface Pass {
   ): Promise<void>;
   // True once the pass can fetch nothing more this run.
   readonly spent: boolean;
+  readonly done: Tally;
 }
 
-interface Tally {
+export interface Tally {
   made: number;
   refused: number;
+  // Those the pass had no budget left for.
   left: number;
 }
 
@@ -79,6 +81,17 @@ export function thumbnailPass(
   let fetched = 0;
   const spent = (): boolean =>
     fetched >= maxThumbnailsPerRun || now() - started >= maxExtrasMs;
+  const makeFrom = options.make ?? thumbnailFromAddress;
+  // An address refused without a request costs none of the run's share.
+  const making: typeof thumbnailFromAddress = async (address, picture) => {
+    const got = await makeFrom(address, picture);
+    if (
+      !got.ok &&
+      (got.reason === "not_https" || got.reason === "invalid_address")
+    )
+      fetched -= 1;
+    return got;
+  };
   // Kept for a row in the bin or archived too, which brings no new look when it comes back.
   const make = async (
     id: string,
@@ -104,7 +117,7 @@ export function thumbnailPass(
       thumbnail: row.thumbnail,
       refusals,
       now,
-      ...(options.make !== undefined && { make: options.make }),
+      make: making,
       picture: {
         privateHosts: privateHostsFor(options.privateHosts, origin, image),
         signal: context.signal,
@@ -326,7 +339,11 @@ export const maxSweptEpisodes = 5_000;
 // Visits shows with each pass, one show's episodes at a time: the show after
 // `cursor` first, so every show has its turn, then those named in `first`, then
 // the rest in turn. Stops once every pass is spent or `maxSweptEpisodes` are
-// read, and says where the next run goes on.
+// read, and says where the next run goes on. When every pass is spent, or the
+// sweep was whole, that is the first show a pass left work in. When the
+// episodes read ran out first it is the last show read, since a pass that
+// leaves work in the same show every run would otherwise keep the shows beyond
+// the limit from ever being visited.
 export async function sweep(
   context: Swept,
   shows: ReadonlyMap<string, Row>,
@@ -342,13 +359,33 @@ export async function sweep(
     ...[...first].filter((id) => shows.has(id)),
     ...rest,
   ];
+  const left = (): number =>
+    passes.reduce((sum, pass) => sum + pass.done.left, 0);
+  let starved: string | undefined;
+  const resume = (
+    whole: boolean,
+    last: string | undefined,
+    anchored = true,
+  ) => {
+    const from = anchored ? starved : undefined;
+    const at =
+      from === undefined
+        ? last
+        : thumbnailTurns(shows.keys())
+            .filter((id) => id < from)
+            .at(-1);
+    return { whole, ...(at !== undefined && { cursor: at }) };
+  };
   let read = 0;
   for (const [at, id] of turns.entries()) {
-    if (passes.every((pass) => pass.spent) || read >= maxSweptEpisodes) {
-      const last =
+    const spent = passes.every((pass) => pass.spent);
+    if (spent || read >= maxSweptEpisodes) {
+      return resume(
+        false,
         turns.slice(0, at).findLast((one) => !first.has(one)) ??
-        (typeof cursor === "string" ? cursor : undefined);
-      return { whole: false, ...(last !== undefined && { cursor: last }) };
+          (typeof cursor === "string" ? cursor : undefined),
+        spent,
+      );
     }
     const prefix = `${showIdOfRow(id)}:`;
     const episodes = rowsOf(
@@ -362,8 +399,10 @@ export async function sweep(
       ).filter((item) => item.source_id?.startsWith(prefix) === true),
     );
     read += episodes.size;
+    const before = left();
     for (const pass of passes)
       await pass.visit({ id, row: shows.get(id) }, episodes);
+    if (starved === undefined && left() > before) starved = id;
   }
-  return { whole: true };
+  return resume(true, undefined);
 }

@@ -1,0 +1,671 @@
+import { describe, expect, it } from "vitest";
+import {
+  day,
+  few,
+  first,
+  highlightType,
+  library,
+  linkedId,
+  problems,
+  seen,
+  sendings,
+  type Library,
+  type Run,
+  type Shape,
+} from "./returned-library.js";
+
+/** How a person cleans highlights up in Marfa, by the way each is dealt with, in steps a run carries without waiting on Readwise's limits. */
+const cleaning: ((
+  marfa: Run["marfa"],
+  id: string,
+  text: string,
+) => Record<number, () => unknown>)[] = [
+  (marfa, id, text) => ({
+    1: () => marfa.edit(id, { text }),
+    2: () => marfa.edit(id, { note: "My note" }),
+    10: () => marfa.edit(id, { text }),
+  }),
+  (marfa, id, text) => ({
+    3: () => marfa.edit(id, { color: "blue" }),
+    9: () => marfa.edit(id, { text }),
+    13: () => marfa.edit(id, { text }),
+  }),
+  (marfa, id, text) => ({
+    4: () => {
+      marfa.setTags(id, ["mine", "kept"]);
+    },
+    5: () => {
+      marfa.edit(id, { text });
+      marfa.setTags(id, ["mine"]);
+    },
+  }),
+  (marfa, id, text) => ({
+    6: () => marfa.transition(id, "archived"),
+    7: () => {
+      marfa.trash(id);
+    },
+    10: () => marfa.transition(id, "archived"),
+    11: () => marfa.edit(id, { text }),
+  }),
+  (marfa, id, text) => ({
+    8: () => {
+      marfa.trash(id);
+    },
+    11: () => marfa.edit(id, { text: `${text} twice` }),
+  }),
+  (marfa, id) => ({
+    8: () => {
+      marfa.purgeById(id);
+    },
+    9: () => {
+      marfa.trash(id);
+    },
+  }),
+  (marfa, id) => ({
+    13: () => {
+      marfa.trash(id);
+    },
+  }),
+  (marfa, id) => ({
+    13: () => {
+      marfa.purgeById(id);
+    },
+  }),
+];
+const ways = 25;
+
+async function cleanUp(run: Library): Promise<void> {
+  const { marfa } = run;
+  const rows = marfa.rows
+    .filter(
+      ({ type, properties }) =>
+        type === highlightType && linkedId(properties) >= 1_000,
+    )
+    .map(({ id, properties }) => ({ id, highlight: linkedId(properties) }));
+  for (const step of cleaning) {
+    for (const { id, highlight } of rows)
+      step(marfa, id, `Cleaned ${String(highlight)}`)[highlight % ways]?.();
+    await run.once();
+  }
+  await run.walk();
+}
+
+/** Edits, bins and restores one highlight of each kind, and expects each to reach the copy its source last sent. */
+async function reachesLive(run: Library, live: readonly number[]) {
+  const { marfa, vendor } = run;
+  const at = (way: number, state: string) => {
+    const found = marfa.rows.find((row) => {
+      const first = Number(row.source_id?.split(":").at(-1));
+      return (
+        row.type === highlightType &&
+        row.state === state &&
+        row.properties["readwise_source"] !== "marfa" &&
+        first >= 1_000 &&
+        first % ways === way
+      );
+    });
+    if (found === undefined) throw new Error(`no row ${String(way)} ${state}`);
+    return found;
+  };
+  const edited = at(1, "active");
+  const binned = at(2, "active");
+  const restored = at(7, "trashed");
+  const archived = at(6, "archived");
+  expect(live).toContain(linkedId(edited.properties));
+  expect(live).toContain(linkedId(archived.properties));
+  const posts = vendor.writes.filter(({ method }) => method === "POST").length;
+  marfa.edit(edited.id, { text: "Edited after the return" });
+  marfa.trash(binned.id);
+  marfa.restore(restored.id);
+  await run.once();
+  marfa.edit(restored.id, { note: "Back again" });
+  await run.once();
+  expect(run.live(linkedId(edited.properties))?.text).toBe(
+    "Edited after the return",
+  );
+  expect(run.live(linkedId(binned.properties))).toBeUndefined();
+  const back = marfa.byId(restored.id);
+  expect(live).toContain(linkedId(back.properties));
+  expect(run.live(linkedId(back.properties))?.note).toBe("Back again");
+  expect(back).toMatchObject({ state: "active" });
+  expect(vendor.writes.filter(({ method }) => method === "POST")).toHaveLength(
+    posts,
+  );
+}
+
+const atSize = { sources: 20, each: 20 };
+const manySources = { sources: 10, each: 15 };
+const retitled = (index: number) => index % 50 === 0;
+
+describe("every highlight of an app, deleted and sent again", () => {
+  it.each<[string, Shape & typeof atSize, (run: Library) => Promise<number[]>]>(
+    [
+      [
+        "with every deletion listed before the copies",
+        { ...atSize, pageSize: 40 },
+        async ({ vendor, walk, nextDay }) => {
+          vendor.deleteSent(true);
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "with every copy listed before the deletions",
+        { ...manySources, pageSize: 40 },
+        async ({ vendor, walk, nextDay }) => {
+          const live = vendor.sendAgain(retitled);
+          vendor.deleteSent();
+          for (const { highlights } of vendor.sources) highlights.reverse();
+          vendor.sources.reverse();
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "split across runs, with a restart in the middle",
+        { ...manySources, pageSize: 3 },
+        async ({ vendor, walk, nextDay, once, restart }) => {
+          vendor.deleteSent(true);
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          vendor.fail("down", /^GET \/v2\/export\//, 110);
+          await expect(once()).rejects.toThrow();
+          restart();
+          expect(await walk()).toBeGreaterThan(1);
+          return live;
+        },
+      ],
+      [
+        "deleted in one run and sent again in a later one",
+        { ...manySources, pageSize: 40 },
+        async ({ vendor, walk, nextDay }) => {
+          vendor.deleteSent(true);
+          nextDay();
+          await walk();
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "sent again in one run and deleted in a later one",
+        { ...manySources, pageSize: 40 },
+        async ({ vendor, walk, nextDay }) => {
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          await walk();
+          vendor.deleteSent();
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "in a read of only what changed",
+        { ...manySources, pageSize: 40, incremental: true },
+        async ({ vendor, walk, nextDay }) => {
+          vendor.deleteSent(true);
+          const live = vendor.sendAgain(retitled);
+          await walk();
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "with Reader on",
+        {
+          ...manySources,
+          pageSize: 200,
+          settings: { readwise_reader: true },
+        },
+        async ({ vendor, walk, nextDay }) => {
+          vendor.deleteSent(true);
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+      [
+        "with no address, as Kindle's",
+        { ...manySources, pageSize: 40, addresses: false },
+        async ({ vendor, walk, nextDay }) => {
+          vendor.deleteSent(true);
+          const live = vendor.sendAgain(retitled);
+          nextDay();
+          await walk();
+          return live;
+        },
+      ],
+    ],
+  )(
+    "changes nothing %s, twice over",
+    async (_, shape, happens) => {
+      const run = await library(shape);
+      await run.walk();
+      await cleanUp(run);
+      const before = seen(run);
+      expect(before.filter(({ state }) => state === "archived")).toHaveLength(
+        (2 * shape.sources * shape.each) / ways,
+      );
+      const sent = run.vendor.writes.length;
+      let live: number[] = [];
+      for (let times = 0; times < 2; times++) {
+        live = await happens(run);
+        expect(seen(run)).toEqual(before);
+        expect(run.vendor.writes).toHaveLength(sent);
+        expect(problems(run)).toEqual(["readwise:returned"]);
+      }
+      await reachesLive(run, live);
+      const after = seen(run);
+      run.nextDay();
+      await run.walk();
+      expect(seen(run)).toEqual(after);
+    },
+    300_000,
+  );
+});
+
+describe("one highlight at a time", () => {
+  it("brings in a highlight that only resembles one Marfa holds or binned", async () => {
+    const run = await few();
+    const { marfa, vendor, id } = run;
+    marfa.trash(id(1_001));
+    await run.once();
+    const source = run.source();
+    const [, two, three] = source.highlights;
+    if (!two || !three) throw new Error("no highlights");
+    three.is_deleted = true;
+    const old = "2026-07-01T09:00:00Z";
+    const created = new Date().toISOString();
+    source.highlights.push(
+      // The same passage at another address.
+      {
+        ...two,
+        id: 5_002,
+        url: "https://app.example/snip/other",
+        is_deleted: false,
+      },
+      // The passage the person binned, marked again since the last read.
+      {
+        ...two,
+        id: 5_003,
+        highlighted_at: new Date().toISOString(),
+        created_at: created,
+        is_deleted: false,
+      },
+      // The same place in the same source at another time, in other words.
+      {
+        ...three,
+        id: 5_004,
+        url: null,
+        text: "Longer",
+        highlighted_at: old,
+        is_deleted: false,
+      },
+    );
+    run.nextDay();
+    await run.walk();
+    for (const sent of [5_002, 5_003, 5_004])
+      expect(run.row(sent)).toMatchObject({ state: "active" });
+    expect(run.held(1_001).state).toBe("trashed");
+    expect(run.held(1_002).state).toBe("archived");
+    expect(sendings(vendor)).toEqual(["DELETE /v2/highlights/1001/"]);
+    expect(problems(run)).toEqual([]);
+  });
+
+  it("takes an edit a person makes at Readwise after a return", async () => {
+    const run = await few();
+    const { marfa, id, held } = run;
+    marfa.edit(id(1_000), { text: "Cleaned", note: "Mine" });
+    marfa.setTags(id(1_000), ["kept"]);
+    await run.once();
+    const [live = 0] = await run.returns();
+    expect(held(1_000).properties).toMatchObject({
+      text: "Cleaned",
+      note: "Mine",
+    });
+    const there = run.live(live);
+    if (there === undefined) throw new Error("no live copy");
+    Object.assign(there, {
+      text: "Edited at Readwise",
+      updated_at: new Date().toISOString(),
+      tags: [{ name: "theirs" }],
+    });
+    run.nextDay();
+    await run.walk();
+    expect(held(1_000).properties).toMatchObject({
+      text: "Edited at Readwise",
+      note: "Mine",
+    });
+    expect([...(marfa.tags.get(id(1_000)) ?? [])].sort()).toEqual([
+      "kept",
+      "theirs",
+    ]);
+  });
+
+  it("keeps the person's words where the same highlight holds again what Marfa replaced", async () => {
+    const run = await few();
+    const { marfa, id, held } = run;
+    marfa.edit(id(1_000), { text: "Cleaned", color: "blue" });
+    marfa.edit(id(1_001), { text: "Cleaned" });
+    await run.once();
+    for (const [highlight, text] of [
+      [1_000, first(1_000)],
+      [1_001, "Edited at Readwise"],
+    ] as const)
+      Object.assign(run.live(highlight) ?? {}, {
+        text,
+        color: "yellow",
+        updated_at: new Date().toISOString(),
+      });
+    const sent = run.vendor.writes.length;
+    for (let days = 0; days < 2; days++) {
+      run.nextDay();
+      await run.walk();
+      expect(held(1_000).properties).toMatchObject({
+        text: "Cleaned",
+        color: "blue",
+      });
+      expect(held(1_001).properties["text"]).toBe("Edited at Readwise");
+      expect(problems(run)).toEqual(["readwise:returned"]);
+      expect(marfa.problems.get("readwise")?.["readwise:returned"]).toMatch(
+        /^1 highlight /,
+      );
+      expect(run.vendor.writes).toHaveLength(sent);
+      expect(run.rows(highlightType)).toHaveLength(4);
+    }
+    marfa.edit(id(1_000), { text: "Cleaned again" });
+    await run.once();
+    expect(run.live(1_000)?.text).toBe("Cleaned again");
+  });
+
+  it("does not bring in a highlight Marfa already made again after a restore", async () => {
+    const run = await few();
+    const { marfa, vendor, id } = run;
+    marfa.edit(id(1_000), { text: "Cleaned" });
+    await run.once();
+    marfa.trash(id(1_000));
+    await run.once();
+    vendor.deleteSent(true);
+    marfa.restore(id(1_000));
+    await run.once();
+    const made = linkedId(run.held(1_000).properties);
+    expect(run.live(made)?.text).toBe("Cleaned");
+    await run.walk();
+    const before = seen(run);
+    const sent = vendor.writes.length;
+    for (let times = 0; times < 2; times++) {
+      vendor.deleteSent(true);
+      vendor.sendAgain();
+      run.nextDay();
+      await run.walk();
+      expect(seen(run)).toEqual(
+        before.map((row) => ({ ...row, state: "active" })),
+      );
+    }
+    expect(vendor.writes).toHaveLength(sent);
+    marfa.edit(id(1_000), { text: "Cleaned twice" });
+    await run.once();
+    expect(run.live(made)?.text).toBe("Cleaned twice");
+  });
+
+  it("gives a row one copy where two rows or two copies fit, and still brings back nothing deleted", async () => {
+    const run = await few({ addresses: false, each: 6 });
+    const source = run.source();
+    const same = { text: "Said twice", location: 5 };
+    for (const one of source.highlights.slice(0, 2)) {
+      Object.assign(one, same);
+      one.highlighted_at = "2026-08-01T09:00:00Z";
+    }
+    run.nextDay();
+    await run.walk();
+    run.marfa.trash(run.id(1_003));
+    await run.once();
+    const [one, , three, binned] = source.highlights;
+    if (!one || !three || !binned) throw new Error("no highlights");
+    run.vendor.deleteSent(true);
+    source.highlights.push(
+      { ...one, id: 5_001, is_deleted: false },
+      { ...three, id: 5_002, is_deleted: false },
+      { ...three, id: 5_003, is_deleted: false },
+      { ...binned, id: 5_004, is_deleted: false },
+      { ...binned, id: 5_005, is_deleted: false },
+    );
+    run.nextDay();
+    await run.walk();
+    const twins = [run.held(1_000), run.held(1_001)];
+    expect(twins.map(({ state }) => state).sort()).toEqual([
+      "active",
+      "archived",
+    ]);
+    expect(
+      twins
+        .filter(({ state }) => state === "active")
+        .map(({ properties }) => linkedId(properties)),
+    ).toEqual([5_001]);
+    expect(linkedId(run.held(1_002).properties)).toBe(5_002);
+    expect(run.row(5_003)).toMatchObject({ state: "active" });
+    for (const sent of [5_004, 5_005]) expect(() => run.row(sent)).toThrow();
+    expect(run.held(1_003).state).toBe("trashed");
+  });
+
+  it("holds a copy back while the highlight it doubles still stands, then brings it in", async () => {
+    const run = await few();
+    run.vendor.sendAgain();
+    const [copy] = run.source().highlights.slice(4);
+    run.nextDay();
+    await run.walk();
+    expect(run.rows(highlightType)).toHaveLength(4);
+    expect(problems(run)).toEqual([]);
+    if (copy === undefined) throw new Error("no copy");
+    copy.created_at = new Date(Date.now() - 3 * day).toISOString();
+    run.nextDay();
+    await run.walk();
+    expect(run.rows(highlightType)).toHaveLength(5);
+    expect(run.row(copy.id)).toMatchObject({ state: "active" });
+  });
+
+  it("keeps the row of a Reader highlight that Highlights deleted and Reader sent back", async () => {
+    const run = await few();
+    run.vendor.sources.push({
+      user_book_id: 300,
+      source: "reader",
+      external_id: "doc-9",
+      title: "Article",
+      highlights: [
+        {
+          id: 3_001,
+          external_id: "hi-9",
+          text: "Marked in Reader",
+          url: "https://read.readwise.io/read/hi-9",
+          highlighted_at: "2026-08-01T09:00:00Z",
+        },
+      ],
+    });
+    await run.walk();
+    const { id } = run.row(3_001);
+    run.marfa.edit(id, { text: "Mine" });
+    await run.walk();
+    const [marked] = run.vendor.sources.at(-1)?.highlights ?? [];
+    if (marked === undefined) throw new Error("no highlight");
+    const back = { ...marked, id: 3_002 };
+    marked.is_deleted = true;
+    run.vendor.sources.at(-1)?.highlights.push(back);
+    run.nextDay();
+    await run.walk();
+    expect(run.marfa.byId(id)).toMatchObject({
+      state: "active",
+      properties: { canonical_key: "primary:highlight:3002", text: "Mine" },
+    });
+  });
+});
+
+describe("a run that stops or fails", () => {
+  it.each<[string, (run: Awaited<ReturnType<typeof few>>) => string]>([
+    ["a highlight", ({ id }) => `PATCH /items/${id(1_005)}`],
+    ["its state", () => "PUT /connectors/connector-1/state"],
+    ["what both sides agreed", () => "POST /connectors/connector-1/agreements"],
+    ["a lookup", () => "POST /items/lookup"],
+  ])(
+    "knows every returned highlight again after Marfa refuses %s",
+    async (_, routeOf) => {
+      const run = await few({ each: 12 });
+      const { marfa, vendor, id } = run;
+      marfa.edit(id(1_000), { text: "Cleaned", note: "Mine" });
+      marfa.setTags(id(1_000), ["kept"]);
+      marfa.setTags(id(1_001), ["kept"]);
+      await run.once();
+      marfa.trash(id(1_002));
+      await run.walk();
+      const before = seen(run);
+      vendor.deleteSent(true);
+      vendor.sendAgain(retitled);
+      run.nextDay();
+      let failed = 0;
+      for (let allowed = 0; allowed < 12; allowed++) {
+        let left = allowed;
+        marfa.refuseWhere(routeOf(run), () => left-- <= 0, 400, "refused");
+        await run.once().catch(() => failed++);
+        marfa.stopRefusing();
+        expect(seen(run)).toEqual(before);
+      }
+      expect(failed).toBeGreaterThan(0);
+      run.nextDay();
+      await run.walk();
+      expect(seen(run)).toEqual(before);
+      expect(problems(run)).toEqual(["readwise:returned"]);
+    },
+    120_000,
+  );
+});
+
+describe("what Readwise deletes", () => {
+  it("archives a row whose highlight is deleted while it was edited in Marfa, with the edit", async () => {
+    const run = await few();
+    run.marfa.edit(run.id(1_000), { text: "Edited" });
+    const [one] = run.source().highlights;
+    if (one === undefined) throw new Error("no highlight");
+    one.is_deleted = true;
+    run.nextDay();
+    await run.walk();
+    run.nextDay();
+    await run.walk();
+    expect(run.held(1_000)).toMatchObject({
+      state: "archived",
+      properties: { text: "Edited" },
+    });
+  });
+
+  it("archives nothing until it has read every copy", async () => {
+    const run = await few({ each: 60, pageSize: 1 });
+    const { held } = run;
+    const [one] = run.source().highlights;
+    if (one === undefined) throw new Error("no highlight");
+    run.source().highlights.push({ ...one, id: 5_001 });
+    one.is_deleted = true;
+    run.nextDay();
+    await run.once();
+    expect(run.progress()?.["walk"]).toBeDefined();
+    expect(held(1_000)).toMatchObject({ state: "active" });
+    await run.walk();
+    expect(held(1_000)).toMatchObject({
+      state: "active",
+      properties: { canonical_key: "primary:highlight:5001" },
+    });
+  });
+
+  it("holds a mass deletion until it is confirmed", async () => {
+    const run = await few({ each: 30 });
+    run.vendor.deleteSent(true);
+    run.nextDay();
+    await run.walk();
+    expect(
+      run.rows(highlightType).every(({ state }) => state === "active"),
+    ).toBe(true);
+    expect(problems(run)).toHaveLength(1);
+    expect(problems(run)[0]).toContain("archives");
+  });
+});
+
+it.each([
+  ["that only read", { on: false }],
+  ["that sent Reader's", { on: true }],
+])(
+  "sends nothing from before the update of a version %s, and keeps it through a return",
+  async (_, carried) => {
+    const run = await few({ each: 8 });
+    const { marfa, vendor, id } = run;
+    const state = marfa.connectorState;
+    if (state === undefined) throw new Error("no state");
+    state["carried"] = { [highlightType]: carried, "readwise.source": carried };
+    Reflect.deleteProperty(run.progress() ?? {}, "finished");
+    marfa.edit(id(1_000), { text: "Cleaned", note: "Mine" });
+    marfa.setTags(id(1_001), ["kept"]);
+    marfa.transition(id(1_002), "archived");
+    marfa.trash(id(1_003));
+    marfa.trash(id(1_004));
+    marfa.edit(marfa.row("primary:source:100").id, { title: "My title" });
+    const before = seen(run);
+    await run.walk();
+    expect(vendor.writes).toEqual([]);
+    expect(seen(run)).toEqual(before);
+    marfa.purgeById(id(1_004));
+    await run.walk();
+    const live = await run.returns();
+    expect(vendor.writes).toEqual([]);
+    expect(seen(run)).toEqual(before.filter((row) => row.id !== id(1_004)));
+    marfa.edit(id(1_000), { text: "Cleaned again" });
+    await run.once();
+    expect(run.live(live[0] ?? 0)?.text).toBe("Cleaned again");
+  },
+);
+
+it("reads Readwise no more on a quiet day than its pages", async () => {
+  const run = await library({ sources: 2, each: 20, pageSize: 10 });
+  await run.walk();
+  await run.walk();
+  const reads = async () => {
+    run.vendor.requests.length = 0;
+    await run.walk();
+    return run.vendor.requests.length;
+  };
+  run.nextDay();
+  expect(await reads()).toBe(4);
+  const { vendor, marfa } = run;
+  for (const { id } of run.rows(highlightType).slice(0, 5)) marfa.trash(id);
+  await run.walk();
+  vendor.deleteSent(true);
+  vendor.sendAgain();
+  run.nextDay();
+  expect(await reads()).toBe(16);
+  run.nextDay();
+  expect(await reads()).toBe(8);
+});
+
+it("keeps its notes of returned highlights within a bound and still brings back nothing deleted", async () => {
+  const run = await few();
+  run.marfa.trash(run.id(1_000));
+  await run.walk();
+  const saved = run.progress();
+  if (saved === undefined) throw new Error("no progress");
+  saved["returned"] = Array.from({ length: 3_000 }, (_, at) => [
+    50_000 + at,
+    60_000 + at,
+  ]);
+  const [live] = await run.returns();
+  const returned = run.progress()?.["returned"] as number[][];
+  expect(returned.length).toBeLessThanOrEqual(3_000);
+  expect(returned.at(-1)).toEqual([live, 1_000]);
+  expect(run.rows(highlightType)).toHaveLength(4);
+  // As where the note of it was the one dropped.
+  returned.pop();
+  run.nextDay();
+  await run.walk();
+  expect(run.rows(highlightType)).toHaveLength(4);
+});

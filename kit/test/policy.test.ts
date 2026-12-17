@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   defineConnector,
   type Change,
@@ -341,7 +341,6 @@ it.each<[true | undefined, unknown[], string]>([
 
 it.each<[string, true | string[], boolean, boolean]>([
   ["by name, where the row stands as agreed", ["title", "tags"], false, true],
-  ["by name, where the row differs", ["title", "tags"], true, true],
   ["whole, where the row differs", true, true, true],
   ["by name, where the kind is never sent", ["title", "tags"], false, false],
 ])(
@@ -399,6 +398,58 @@ it.each<[string, true | string[], boolean, boolean]>([
   },
 );
 
+it("sends an edit not yet carried when the vendor puts back a part it names to adopt", async () => {
+  const given = (title: string, tags: string[], favorite: boolean): Entry => ({
+    ...entry(title),
+    tags,
+    favorite,
+  });
+  const held = vendor([given("Old", ["a", "b"], true)]);
+  held.tagKind = { tags: true, favorite: true };
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  harness.server.edit(id, { title: "Mine" });
+  harness.server.setTags(id, ["a", "mine"]);
+
+  held.entries = [given("Theirs", ["b", "c"], true)];
+  held.policy = (_item, one) =>
+    one === undefined ? {} : { adopt: ["title", "tags", "favorite"] };
+  for (let run = 0; run < 3; run += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties["title"]).toBe("Mine");
+    expect([...(harness.server.tags.get(id) ?? [])].sort()).toEqual([
+      "a",
+      "mine",
+    ]);
+  }
+  expect(
+    held.changes.flatMap(({ changed, tags, favorite }) => [
+      ...changed,
+      ...(tags === undefined ? [] : [tags]),
+      ...(favorite === undefined ? [] : [favorite]),
+    ]),
+  ).toEqual(["title", { added: ["mine"], removed: ["b"] }, false]);
+});
+
+it("keeps tags edited where the kind is never sent when adopting them by name", async () => {
+  const held = vendor([{ ...entry("Old"), tags: ["a", "b"] }]);
+  held.tagKind = { tags: true };
+  held.carries = [];
+  expect(await harness.twoWay(held)).toBe(0);
+  const { id } = harness.server.row("one");
+  harness.server.setTags(id, ["a", "mine"]);
+  held.entries = [{ ...entry("Old"), tags: ["b", "c"] }];
+  held.policy = () => ({ adopt: ["tags"] });
+  for (let run = 0; run < 3; run += 1) {
+    expect(await harness.twoWay(held)).toBe(0);
+    expect([...(harness.server.tags.get(id) ?? [])].sort()).toEqual([
+      "a",
+      "mine",
+    ]);
+  }
+  expect(held.changes).toEqual([]);
+});
+
 it("sends an edit to a part it names to adopt while the vendor says what was agreed", async () => {
   const held = vendor([{ ...entry("Old"), tags: ["a"], favorite: false }]);
   held.tagKind = { tags: true, favorite: true };
@@ -426,4 +477,66 @@ it("refuses to adopt a field the kind does not declare", async () => {
   held.policy = () => ({ adopt: ["tittle"] });
   expect(await harness.twoWay(held)).not.toBe(0);
   expect(harness.lines.join("\n")).toContain("undeclared policy field tittle");
+});
+
+describe("a read-only field whose agreement a run could not save", () => {
+  const cutOff = async () => {
+    const held = vendor([entry("Old", "First")]);
+    held.readOnly = ["note"];
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [entry("Old", "Second")];
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => harness.server.row("one").properties["note"] === "Second",
+      400,
+      "refused",
+    );
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    expect(harness.server.row("one").properties["note"]).toBe("Second");
+    return held;
+  };
+  const putBack = () => {
+    const { id } = harness.server.row("one");
+    return harness.server.problems.get("test")?.[`put-back:${id}`];
+  };
+
+  it.each(["Second", "First", "Third"])(
+    "is the connector's own write, not a change made in Marfa, where the vendor then says %s",
+    async (now) => {
+      const held = await cutOff();
+      const { version } = harness.server.row("one");
+      held.entries = [entry("Old", now)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(putBack()).toBeUndefined();
+      const row = harness.server.row("one");
+      expect(row.properties["note"]).toBe(now);
+      expect(row.version).toBe(now === "Second" ? version : version + 1);
+    },
+  );
+
+  it("is put back where a person changed it, before or after the run was cut off", async () => {
+    const held = await cutOff();
+    const { id } = harness.server.row("one");
+    harness.server.edit(id, { note: "Mine" });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties["note"]).toBe("Second");
+    expect(putBack()).toContain("was changed in Marfa and put back");
+
+    harness.server.edit(id, { note: "Mine" });
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => harness.server.row("one").properties["title"] === "New",
+      400,
+      "refused",
+    );
+    held.entries = [entry("New", "Second")];
+    expect(await harness.twoWay(held)).not.toBe(0);
+    harness.server.stopRefusing();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.row("one").properties).toMatchObject({
+      title: "New",
+      note: "Second",
+    });
+  });
 });

@@ -22,10 +22,6 @@ export function readClaims(value: unknown): Map<string, string> {
   return new Map(Object.entries(value as Record<string, string>));
 }
 
-export function claimKind(type: string): "document" | "highlight" {
-  return type === "readwise.highlight" ? "highlight" : "document";
-}
-
 export function pendingClaim(
   intent: OutboundIntent,
   account: string,
@@ -46,16 +42,15 @@ export function pendingClaim(
     return undefined;
   return [
     intent.change.item.id,
-    readerIdentity(account, claimKind(intent.change.item.type), request["id"]),
+    readerIdentity(account, "document", request["id"]),
   ];
 }
 
 export function claimedId(
   canonical: string | undefined,
   account: string,
-  kind: "document" | "highlight",
 ): string | undefined {
-  const prefix = `${account}:reader-${kind}:`;
+  const prefix = `${account}:reader-document:`;
   return canonical?.startsWith(prefix)
     ? canonical.slice(prefix.length)
     : undefined;

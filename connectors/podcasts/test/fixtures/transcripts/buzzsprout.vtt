@@ -1,0 +1,121 @@
+WEBVTT
+
+00:00:00.080 --> 00:00:02.080
+<v SPEAKER_00>I saw a brilliant exchange on Blue Sky.
+
+00:00:02.319 --> 00:00:03.919
+<v SPEAKER_00>People sort of shit posting a bit.
+
+00:00:04.000 --> 00:00:07.759
+<v SPEAKER_00>And it was like someone was like, email doesn't work, but email's inside computer.
+
+00:00:07.919 --> 00:00:12.000
+<v SPEAKER_00>And someone responded saying, these days, all computer, not inside computer.
+
+00:00:12.160 --> 00:00:12.960
+<v SPEAKER_00>Like, you know what I mean?
+
+00:00:13.039 --> 00:00:14.960
+<v SPEAKER_00>And I was like, but it's true, right?
+
+00:00:15.039 --> 00:00:22.079
+<v SPEAKER_00>Like, you know, it's too expensive to build a computer at home or even buy a high-end laptop now because of component prices.
+
+00:00:22.239 --> 00:00:27.760
+<v SPEAKER_00>So we're constantly, you know, expected to run everything from the cloud.
+
+00:00:45.840 --> 00:00:47.359
+<v SPEAKER_01>Made in partnership with The Nation magazine.
+
+00:00:47.439 --> 00:00:50.079
+<v SPEAKER_01>I'm your host, Paris Marks, and this week my guest is Tim Mond.
+
+00:00:50.399 --> 00:00:54.799
+<v SPEAKER_01>Tim is the author of the novel Infinite Detail, which you should definitely read.
+
+00:00:54.880 --> 00:01:03.119
+<v SPEAKER_01>And I've interviewed him on the show about it in the past, though it was a number of years ago now, because it's almost shocking how long this show has been going on.
+
+00:01:03.520 --> 00:01:08.400
+<v SPEAKER_01>He's also a writer who's written for a bunch of different publications, including for film and television.
+
+00:01:08.560 --> 00:01:18.799
+<v SPEAKER_01>And I thought that he was the perfect person to have on to discuss, you know, all of these outages and hacks and things like that that we've been seeing over the past, what, month, couple months at this point?
+
+00:01:18.959 --> 00:01:30.959
+<v SPEAKER_01>And what that tells us about the state of the internet, you know, the state of the infrastructures that we have dependent on all of this technology and what it means for our society more broadly, you know, uh, with how fragile things seem to feel right now.
+
+00:01:31.120 --> 00:01:42.719
+<v SPEAKER_01>I think Tim gives us a great insight into the degree to which we should be worried about AI, um, which is not to say not at all, but also not kind of in the ways that the tech industry wants us to sort of feel about it.
+
+00:01:42.799 --> 00:01:56.719
+<v SPEAKER_01>Um, but also kind of paired with that, I guess, is, you know, kind of the deeper concerns, kind of the infrastructural concerns, the systemic concerns that we have created because virtually everything is so dependent on the internet and linked up to the internet today.
+
+00:01:56.879 --> 00:02:10.319
+<v SPEAKER_01>So I think this is a really fascinating conversation, a really insightful conversation uh to start to, you know, end off our year, especially as there has been so much discussion of these things uh in the media, in the discourse generally recently.
+
+00:02:10.400 --> 00:02:15.680
+<v SPEAKER_01>You know, we did have a show talking about whether the AIs are going to take over and all this kind of stuff.
+
+00:02:15.759 --> 00:02:23.360
+<v SPEAKER_01>But I do think that this is an important kind of uh conversation to have as well uh to get the further insight on what is actually going on here.
+
+00:02:23.520 --> 00:02:27.039
+<v SPEAKER_01>Why does it feel like the internet seems more fragile than it has in a long time?
+
+00:02:27.199 --> 00:02:28.719
+<v SPEAKER_01>And can we do anything about that?
+
+00:02:28.800 --> 00:02:31.520
+<v SPEAKER_01>Um, so yeah, I was really happy to have Tim on the show.
+
+00:02:31.680 --> 00:02:35.599
+<v SPEAKER_01>By the time you hear this, the book tour will basically be wrapping up.
+
+00:02:35.680 --> 00:02:40.080
+<v SPEAKER_01>Uh, I'll just be doing a couple events in Amsterdam uh, you know, at the time that this is published.
+
+00:02:40.159 --> 00:02:47.120
+<v SPEAKER_01>So if you are in Amsterdam, you know, feel free to look up the details on my website and uh, you know, come out to one of the events.
+
+00:02:47.280 --> 00:02:57.439
+<v SPEAKER_01>I'll have some news about other things in the new year, of course, but right now I'm just looking forward to taking a bit of a break over the holidays because it has been an intense couple months of travel.
+
+00:02:57.599 --> 00:03:08.319
+<v SPEAKER_01>It's been great to meet so many different people and certainly, you know, kind of data center and AI activists in uh, you know, the different parts of the world, uh, you know, North America and Europe that I've been in so far.
+
+00:03:08.560 --> 00:03:14.000
+<v SPEAKER_01>But yeah, it's also been a lot of travel and uh I'm quite tired and looking forward to a break.
+
+00:03:14.159 --> 00:03:22.240
+<v SPEAKER_01>Now, I also want to say before uh we get to this week's episode that uh I'm gonna finally do a mailbag episode and answer some of your questions.
+
+00:03:22.400 --> 00:03:26.960
+<v SPEAKER_01>So I'll be making a post about this on Patreon for Patreon supporters that put questions there.
+
+00:03:27.039 --> 00:03:34.879
+<v SPEAKER_01>Uh, you can also email questions to mailbag at techwon'save.us or dot us, you know, whatever way you want to think about that.
+
+00:03:34.960 --> 00:03:41.039
+<v SPEAKER_01>Uh we'll put that in the show notes and also be making some posts on social media platforms where people can submit questions as well.
+
+00:03:41.199 --> 00:03:48.639
+<v SPEAKER_01>And then uh, you know, me and Kyla, uh, you know, my producer for the show, we'll be picking out some questions and, you know, I'll be uh answering some of them.
+
+00:03:48.719 --> 00:03:52.560
+<v SPEAKER_01>Uh you'll be able to listen to that over the the holidays as well, I guess.
+
+00:03:52.719 --> 00:03:53.919
+<v SPEAKER_01>So yeah, that's about all.
+
+00:03:54.080 --> 00:04:08.879
+<v SPEAKER_01>This is not the the last you'll hear of me in uh 2026, but I think that this will be our final kind of proper uh original interview uh until we get to January of next year, you know, again, so I can take a little bit of a break uh through the holidays.
+
+00:04:08.960 --> 00:04:11.280
+<v SPEAKER_01>But that doesn't mean that things won't still be in your feed.
+
+00:04:11.360 --> 00:04:15.759
+<v SPEAKER_01>I'll still be publishing things every Thursday as we go through the holidays.
+
+00:04:15.840 --> 00:04:17.120
+<v SPEAKER_01>Uh so stay tuned for that.

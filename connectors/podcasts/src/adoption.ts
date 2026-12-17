@@ -4,6 +4,7 @@ import type {
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
+import { byKey } from "./files.js";
 import { folded } from "./identity.js";
 
 export interface Dated {
@@ -85,10 +86,15 @@ export function adoptions(
 }
 
 // A kind keyed by its episode's key and a suffix, which moves with the episode.
+// `episode` is what the episode holds under its new key, when known.
 export interface Follower {
   readonly type: string;
   readonly suffix: string;
-  readonly entry: (episodeId: string, held: Item) => Entry;
+  readonly entry: (
+    episodeId: string,
+    held: Item,
+    episode: Readonly<Record<string, unknown>> | undefined,
+  ) => Entry;
 }
 
 // Moves each follower of an adopted episode onto its new key, and returns the
@@ -97,6 +103,7 @@ export async function carryFollowers(
   context: Pick<RunContext<SettingsDeclaration>, "inspect" | "upsert">,
   adopted: ReadonlyMap<string, string>,
   followers: readonly Follower[],
+  episodeOf: (id: string) => Readonly<Record<string, unknown>> | undefined,
 ): Promise<Set<string>> {
   const removed = new Set<string>();
   if (adopted.size === 0) return removed;
@@ -104,9 +111,9 @@ export async function carryFollowers(
     const fromOld = new Map(
       [...adopted].map(([now, old]) => [`${old}${follower.suffix}`, now]),
     );
-    const { items, tombstones } = await context.inspect(follower.type, {
-      source_ids: [...fromOld.keys()],
-    });
+    const { items, tombstones } = await byKey(context, follower.type, [
+      ...fromOld.keys(),
+    ]);
     const entries: Entry[] = [];
     for (const item of items) {
       const now = fromOld.get(item.source_id ?? "");
@@ -116,7 +123,7 @@ export async function carryFollowers(
         continue;
       }
       entries.push({
-        ...follower.entry(now, item),
+        ...follower.entry(now, item, episodeOf(now)),
         movedFrom: item.source_id ?? "",
       });
     }

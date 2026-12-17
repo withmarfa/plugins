@@ -1,4 +1,4 @@
-import type { Entry } from "@withmarfa/connector";
+import type { Entry, Item } from "@withmarfa/connector";
 import type { Highlight, Source, Tag } from "./export.js";
 import { fitKinds, kindsOf } from "./kinds.js";
 import { highlightType, sourceType } from "./types.js";
@@ -29,6 +29,13 @@ export function identity(
   if (!Number.isSafeInteger(id) || id <= 0)
     throw new Error("Readwise ID must be a positive safe integer");
   return `${account}:${kind}:${String(id)}`;
+}
+/** Whether a row names another account; one that names none, as a row made by hand may, is this connector's own. */
+export function ofAnotherAccount(
+  { properties: { account: held } }: Pick<Item, "properties">,
+  account: string | undefined,
+): boolean {
+  return held !== undefined && held !== null && held !== "" && held !== account;
 }
 export function normalizedTags(tags: Tag[] | undefined): string[] {
   return [
@@ -96,6 +103,16 @@ export function mapSource(account: string, source: Source): Entry {
   };
 }
 const colors = new Set(["yellow", "blue", "green", "pink", "orange", "purple"]);
+/** Readwise's color as the two fields that hold it; `color` takes only what core.highlight can. */
+export function colorFields(color: string | null | undefined): {
+  color: string | undefined;
+  readwise_color: string | undefined;
+} {
+  return {
+    color: color && colors.has(color) ? color : undefined,
+    readwise_color: color === "" ? undefined : (color ?? undefined),
+  };
+}
 const locators = new Map([
   ["offset", "offset"],
   ["page", "page"],
@@ -108,6 +125,7 @@ export function mapHighlight(
   account: string,
   sourceId: number,
   highlight: Highlight,
+  service?: string | null,
 ): Entry {
   if (highlight.is_deleted === true || typeof highlight.text !== "string")
     throw new Error(
@@ -118,13 +136,10 @@ export function mapHighlight(
     readwise_id: String(highlight.id),
     account,
     readwise_source_id: String(sourceId),
+    readwise_source: service,
     text: highlight.text,
     note: highlight.note,
-    color:
-      highlight.color && colors.has(highlight.color)
-        ? highlight.color
-        : undefined,
-    readwise_color: highlight.color,
+    ...colorFields(highlight.color),
     locator_type: highlight.location_type
       ? locators.get(highlight.location_type)
       : undefined,

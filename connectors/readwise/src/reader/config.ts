@@ -8,6 +8,7 @@ export interface ReaderConfig {
   exportBase: string;
   includeFeed: boolean;
   inboundOnly: boolean;
+  keepMine: boolean;
   propagatePurge: boolean;
   contentMaxBytes: number;
 }
@@ -23,6 +24,7 @@ export function parseConfig(
     exportBase: endpoint(values.readwise_api_url),
     includeFeed: values.readwise_reader_include_feed,
     inboundOnly: values.readwise_reader_inbound_only,
+    keepMine: values.readwise_returned_highlights === "Keep mine",
     propagatePurge: values.readwise_reader_propagate_purge,
   };
 }

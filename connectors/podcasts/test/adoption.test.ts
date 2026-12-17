@@ -183,12 +183,16 @@ describe("carrying an adopted episode's followers", () => {
         {
           type: "podcast.stub",
           suffix: "#stub",
-          entry: (episode, held) => ({
+          entry: (episode, held, properties) => ({
             source_id: `${episode}#stub`,
-            properties: { title: held.properties["title"] },
+            properties: {
+              title: held.properties["title"],
+              at: properties?.["at"],
+            },
           }),
         },
       ],
+      (id) => ({ at: `${id} now` }),
     );
     expect(upserts).toEqual([
       {
@@ -196,7 +200,7 @@ describe("carrying an adopted episode's followers", () => {
         entries: [
           {
             source_id: "s:new-1#stub",
-            properties: { title: "Kept" },
+            properties: { title: "Kept", at: "s:new-1 now" },
             movedFrom: "s:old-1#stub",
           },
         ],
@@ -214,14 +218,19 @@ describe("carrying an adopted episode's followers", () => {
       },
       upsert: () => Promise.resolve(),
     };
-    await carryFollowers(context, new Map(), [
-      {
-        type: "podcast.stub",
-        suffix: "#stub",
-        entry: () => ({ source_id: "x", properties: {} }),
-      },
-    ]);
-    await carryFollowers(context, new Map([["a", "b"]]), []);
+    await carryFollowers(
+      context,
+      new Map(),
+      [
+        {
+          type: "podcast.stub",
+          suffix: "#stub",
+          entry: () => ({ source_id: "x", properties: {} }),
+        },
+      ],
+      () => undefined,
+    );
+    await carryFollowers(context, new Map([["a", "b"]]), [], () => undefined);
     expect(asked).toBe(0);
   });
 });

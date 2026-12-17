@@ -366,7 +366,7 @@ describe("an exact status", () => {
   });
 
   it.each([false, true])(
-    "keeps the row's word where the policy adopts status by name, edited=%s, and sends a later one",
+    "keeps the row's word where the policy adopts status by name, edited=%s, and sends what is not yet carried",
     async (edited) => {
       mapFields(plain);
       const given = held(identityOwn, [entry("open")]);
@@ -378,9 +378,9 @@ describe("an exact status", () => {
       given.policy = (_item, one) =>
         one === undefined ? {} : { adopt: ["status"] };
       expect(await quiet(given)).toBe(0);
-      expect(await quiet(given)).toBe(0);
+      expect(await harness.twoWay(given)).toBe(0);
       expect(harness.server.row("a:1").properties["status"]).toBe(status);
-      expect(given.changes).toEqual([]);
+      expect(sent(given)).toEqual(edited ? [["status"]] : []);
 
       const later = edited ? "open" : "done";
       harness.server.edit(id, { status: later });

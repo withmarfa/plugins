@@ -376,13 +376,15 @@ function settled(tags: AgreedTags): AgreedTags {
 }
 
 // Each side as it stands, agreed to differ: what one side alone holds is marked
-// as a change the vendor did not take, so it is neither sent nor removed. A tag
-// agreed by mark alone that Marfa lacks has no name to mark, so it is let go.
+// as a change the vendor did not take, so it is neither sent nor removed. What
+// Marfa changed after `since` is not marked. A tag agreed by mark alone that
+// Marfa lacks has no name to mark, so it is let go.
 export function apartTags(
   choice: TagChoice,
   agreed: AgreedTags | undefined,
   marfa: { readonly tags: ReadonlySet<string>; readonly favorite: boolean },
   parts: readonly TagPart[] = ["tags", "favorite"],
+  since?: AgreedTags,
 ): AgreedTags {
   const epoch = epochOf(choice);
   const known: AgreedTags = agreed?.epoch === epoch ? agreed : { epoch };
@@ -405,14 +407,33 @@ export function apartTags(
       next.marks = marks.filter((held) => inMarfa.has(held));
     }
     const test = agreedTest(next);
-    for (const tag of marfa.tags) if (!test(tag)) untaken.add(mark(`+${tag}`));
+    const was =
+      since?.held === undefined && since?.marks === undefined
+        ? undefined
+        : agreedTest(since);
+    const apart = (tag: string, held: boolean): void => {
+      const difference = mark(`${held ? "+" : "-"}${tag}`);
+      if (
+        was === undefined ||
+        was(tag) === held ||
+        since?.untaken?.includes(difference) === true
+      )
+        untaken.add(difference);
+    };
+    for (const tag of marfa.tags) if (!test(tag)) apart(tag, true);
     for (const tag of next.held ?? [])
-      if (!marfa.tags.has(tag)) untaken.add(mark(`-${tag}`));
+      if (!marfa.tags.has(tag)) apart(tag, false);
   }
   if (choice.favorite && parts.includes("favorite")) {
     next.favorite = known.favorite ?? false;
-    if (marfa.favorite !== next.favorite)
-      untaken.add(mark(`favorite:${String(marfa.favorite)}`));
+    const difference = mark(`favorite:${String(marfa.favorite)}`);
+    if (
+      marfa.favorite !== next.favorite &&
+      (since?.favorite === undefined ||
+        since.favorite === marfa.favorite ||
+        since.untaken?.includes(difference) === true)
+    )
+      untaken.add(difference);
   }
   if (untaken.size > 0) next.untaken = [...untaken].sort();
   return next;
@@ -672,6 +693,9 @@ export class TagSync {
         if (before?.due === true) this.put(id, settled(before));
         return;
       }
+      const carried = choice.sends
+        ? this.host.carries(spec, read.item, row.entry)
+        : "never";
       if (before?.adopt !== undefined) {
         const { parts, changed } = before.adopt;
         const whole = (part: TagPart) => !changed && parts.includes(part);
@@ -686,13 +710,11 @@ export class TagSync {
           },
           side,
           parts,
+          changed || carried === "never" ? undefined : agreed,
         );
         test = agreedTest(agreed);
         kept = agreed;
       }
-      const carried = choice.sends
-        ? this.host.carries(spec, read.item, row.entry)
-        : "never";
       const keepVendor = carried === "never";
       // The vendor's tags, or where only marks are agreed and it said
       // nothing, those of Marfa's it is known to hold.

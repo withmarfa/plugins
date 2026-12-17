@@ -9,6 +9,9 @@ const values = (maximum = 268435456) => ({
   readwise_reader_include_feed: false,
   readwise_reader_inbound_only: false,
   readwise_reader_propagate_purge: false,
+  readwise_returned_highlights: "Keep mine",
+  readwise_confirm_deletes: undefined,
+  readwise_confirm_archives: undefined,
   readwise_content_max_bytes: maximum,
   readwise_reader: false,
 });

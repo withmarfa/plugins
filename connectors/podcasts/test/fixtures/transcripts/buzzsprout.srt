@@ -1,0 +1,190 @@
+  1
+00:00:00,080 --> 00:00:02,080
+SPEAKER_00: I saw a brilliant
+exchange on Blue Sky.
+
+2
+00:00:02,319 --> 00:00:03,919
+People sort of shit posting a
+bit.
+
+3
+00:00:04,000 --> 00:00:06,400
+And it was like someone was
+like, email doesn't work, but
+
+4
+00:00:06,559 --> 00:00:07,759
+email's inside computer.
+
+5
+00:00:07,919 --> 00:00:11,199
+And someone responded saying,
+these days, all computer, not
+
+6
+00:00:11,199 --> 00:00:12,000
+inside computer.
+
+7
+00:00:12,160 --> 00:00:12,960
+Like, you know what I mean?
+
+8
+00:00:13,039 --> 00:00:14,960
+And I was like, but it's true,
+right?
+
+9
+00:00:15,039 --> 00:00:18,079
+Like, you know, it's too
+expensive to build a computer at
+
+10
+00:00:18,079 --> 00:00:21,519
+home or even buy a high-end
+laptop now because of component
+
+11
+00:00:21,519 --> 00:00:22,079
+prices.
+
+12
+00:00:22,239 --> 00:00:26,800
+So we're constantly, you know,
+expected to run everything from
+
+13
+00:00:26,800 --> 00:00:27,760
+the cloud.
+
+14
+00:00:45,840 --> 00:00:47,359
+SPEAKER_01: Made in partnership
+with The Nation magazine.
+
+15
+00:00:47,439 --> 00:00:50,079
+I'm your host, Paris Marks, and
+this week my guest is Tim Mond.
+
+16
+00:00:50,399 --> 00:00:53,920
+Tim is the author of the novel
+Infinite Detail, which you
+
+17
+00:00:53,920 --> 00:00:54,799
+should definitely read.
+
+18
+00:00:54,880 --> 00:00:57,280
+And I've interviewed him on the
+show about it in the past,
+
+19
+00:00:57,359 --> 00:01:00,240
+though it was a number of years
+ago now, because it's almost
+
+20
+00:01:00,240 --> 00:01:03,119
+shocking how long this show has
+been going on.
+
+21
+00:01:03,520 --> 00:01:05,840
+He's also a writer who's written
+for a bunch of different
+
+22
+00:01:05,840 --> 00:01:08,400
+publications, including for film
+and television.
+
+23
+00:01:08,560 --> 00:01:11,359
+And I thought that he was the
+perfect person to have on to
+
+24
+00:01:11,519 --> 00:01:14,799
+discuss, you know, all of these
+outages and hacks and things
+
+25
+00:01:14,799 --> 00:01:17,599
+like that that we've been seeing
+over the past, what, month,
+
+26
+00:01:17,840 --> 00:01:18,799
+couple months at this point?
+
+27
+00:01:18,959 --> 00:01:22,000
+And what that tells us about the
+state of the internet, you know,
+
+28
+00:01:22,079 --> 00:01:25,040
+the state of the infrastructures
+that we have dependent on all of
+
+29
+00:01:25,040 --> 00:01:27,680
+this technology and what it
+means for our society more
+
+30
+00:01:27,680 --> 00:01:30,640
+broadly, you know, uh, with how
+fragile things seem to feel
+
+31
+00:01:30,640 --> 00:01:30,959
+right now.
+
+32
+00:01:31,120 --> 00:01:34,719
+I think Tim gives us a great
+insight into the degree to which
+
+33
+00:01:34,719 --> 00:01:38,079
+we should be worried about AI,
+um, which is not to say not at
+
+34
+00:01:38,079 --> 00:01:40,799
+all, but also not kind of in the
+ways that the tech industry
+
+35
+00:01:40,799 --> 00:01:42,719
+wants us to sort of feel about
+it.
+
+36
+00:01:42,799 --> 00:01:46,000
+Um, but also kind of paired with
+that, I guess, is, you know,
+
+37
+00:01:46,079 --> 00:01:49,200
+kind of the deeper concerns,
+kind of the infrastructural
+
+38
+00:01:49,200 --> 00:01:52,400
+concerns, the systemic concerns
+that we have created because
+
+39
+00:01:52,400 --> 00:01:55,280
+virtually everything is so
+dependent on the internet and
+
+40
+00:01:55,280 --> 00:01:56,719
+linked up to the internet today.

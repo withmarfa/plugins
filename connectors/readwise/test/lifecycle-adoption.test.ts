@@ -4,21 +4,29 @@ import { start } from "../../../kit/test/installed.js";
 import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { ReaderIdentities } from "../src/reader/identity.js";
-import { readerPolicy } from "../src/reader/policy.js";
+import { rowPolicy } from "../src/policy.js";
 import { mapHighlight, mapSource } from "../src/mapping.js";
 import {
   mapReaderHighlight,
   mapReaderSource,
   readerMutableSourceFields,
-  readerMutableHighlightFields,
 } from "../src/reader.js";
 import {
   sourceFields,
   sourceType,
   highlightFields,
   highlightType,
+  writableHighlightFields,
 } from "../src/types.js";
 import type { Source } from "../src/export.js";
+
+const production = {
+  account: "sample",
+  reader: true,
+  inboundOnly: true,
+  keepMine: true,
+  adopting: new Set<string>(),
+};
 
 it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
   "adopts only a safe active highlight identity with production policy; lone holder=%s",
@@ -118,7 +126,7 @@ it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
             ),
             policy: (item, entry) =>
               reader
-                ? readerPolicy(sourceType.id, "sample", item, entry, true)
+                ? rowPolicy(sourceType.id, production, item, entry)
                 : { owned: true },
           },
           {
@@ -126,13 +134,11 @@ it.each(["safe", "lone-holder", "unknown-parent", "reactivated"])(
             fields: highlightFields,
             readOnly: highlightFields.filter(
               (field) =>
-                !(readerMutableHighlightFields as readonly string[]).includes(
-                  field,
-                ),
+                !(writableHighlightFields as readonly string[]).includes(field),
             ),
             policy: (item, entry) =>
               reader
-                ? readerPolicy(highlightType.id, "sample", item, entry, true)
+                ? rowPolicy(highlightType.id, production, item, entry)
                 : { owned: true },
           },
         ],

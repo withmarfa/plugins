@@ -7,7 +7,7 @@ import {
   retiredSourceFields,
   retiredHighlightFields,
   readerMutableSourceFields,
-  readerMutableHighlightFields,
+  writableHighlightFields,
   readerFileType,
   readerFileFields,
   readerFilePolicy,
@@ -17,14 +17,16 @@ import {
 import { settings } from "./settings.js";
 import { parseConfig } from "./reader/config.js";
 import { readerArchived } from "./reader/sync.js";
-import { onChange, preflight } from "./reader/outbound.js";
+import { onChange, preflight, remake } from "./outbound.js";
 import { rowPolicy, type PolicyConfig } from "./policy.js";
 import { sync } from "./sync.js";
 import { thumbnailField } from "./thumbnails.js";
 
+// Changing this settles every row again as it stands, with nothing done before then sent.
+const carriesFrom = "highlights-both-ways";
+
 export function connector() {
   let config: PolicyConfig | undefined;
-  const fromReader = new Set<string>();
   return defineConnector({
     name: "readwise",
     title: "Readwise",
@@ -33,7 +35,7 @@ export function connector() {
     source: "readwise",
     sourceName: "Readwise",
     description:
-      "Sources and complete highlights from one Readwise account, and, when turned on, Reader documents with supported two-way edits.",
+      "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
     readme: "connectors/readwise/README.md",
     settings,
     checkEnv(values) {
@@ -42,6 +44,7 @@ export function connector() {
         account: parsed.account,
         reader: parsed.reader,
         inboundOnly: parsed.inboundOnly,
+        keepMine: parsed.keepMine,
       };
     },
     types: [
@@ -61,8 +64,15 @@ export function connector() {
         ],
         derived: [thumbnailField],
         policy: (item, entry, archiving) =>
-          rowPolicy(sourceType.id, config, item, entry, archiving, fromReader),
+          rowPolicy(sourceType.id, config, item, entry, archiving),
         archived: readerArchived,
+        holdArchives: true,
+        // A Reader document is carried only with Reader on, so turning it on settles the sources first.
+        get carriesFrom() {
+          return config?.reader === true
+            ? `${carriesFrom}-with-reader`
+            : carriesFrom;
+        },
       },
       {
         name: "highlight",
@@ -72,21 +82,17 @@ export function connector() {
         retired: retiredHighlightFields,
         tags: true,
         favorite: true,
-        readOnly: highlightFields.filter(
-          (field) =>
-            !(readerMutableHighlightFields as readonly string[]).includes(
-              field,
-            ),
-        ),
-        policy: (item, entry, archiving) =>
-          rowPolicy(
-            highlightType.id,
-            config,
-            item,
-            entry,
-            archiving,
-            fromReader,
+        holdArchives: true,
+        carriesFrom,
+        readOnly: [
+          ...highlightFields.filter(
+            (field) =>
+              !(writableHighlightFields as readonly string[]).includes(field),
           ),
+          "excerpt-of",
+        ],
+        policy: (item, entry, archiving) =>
+          rowPolicy(highlightType.id, config, item, entry, archiving),
       },
       {
         name: "file",
@@ -129,14 +135,11 @@ export function connector() {
         to_type_constraints: [sourceType.id, highlightType.id],
       },
     ],
-    carries: (values) => {
-      const parsed = parseConfig(values);
-      return parsed.reader && !parsed.inboundOnly
-        ? [sourceType.id, highlightType.id]
-        : [];
-    },
-    run: (context) => sync(context, fromReader),
+    carries: (values) =>
+      parseConfig(values).inboundOnly ? [] : [sourceType.id, highlightType.id],
+    run: sync,
     preflight,
     onChange,
+    remake,
   });
 }

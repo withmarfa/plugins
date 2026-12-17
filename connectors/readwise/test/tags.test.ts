@@ -80,8 +80,10 @@ describe("tags and favorites from the export", () => {
     expect(vendor.writes).toEqual([]);
   });
 
-  it("keeps a tag set in Marfa when Reader is off, and sends nothing, since no tag is ever carried", async () => {
-    const { marfa, vendor, once } = await fixture();
+  it("keeps a tag set in Marfa while nothing may be sent", async () => {
+    const { marfa, vendor, once } = await fixture({
+      readwise_reader_inbound_only: true,
+    });
     const { highlight } = readerBook(vendor);
     highlight.tags = [{ name: "a" }];
     await once();
@@ -239,14 +241,17 @@ describe("tags and favorites of rows Reader manages", () => {
     ]);
   });
 
-  it("refuses, with a condition, a tag set on a row the export alone holds, and keeps it", async () => {
+  it("sends a tag set on a row the export alone holds once", async () => {
     const { marfa, vendor, once } = await managed();
     marfa.setTags(marfa.row("primary:highlight:21").id, ["mine"]);
+    marfa.setTags(marfa.row("primary:source:2").id, ["mine"]);
     await once(readerOn);
-    expect(vendor.writes).toEqual([]);
-    expect(raised(marfa, "tags-change-refused:")).toHaveLength(1);
     await once(readerOn);
-    expect(vendor.writes).toEqual([]);
+    expect(vendor.writes.map(({ path, body }) => [path, body]).sort()).toEqual([
+      ["/v2/books/2/tags/", { name: "mine" }],
+      ["/v2/highlights/21/tags/", { name: "mine" }],
+    ]);
+    expect(raised(marfa, "tags-")).toEqual([]);
     expect(tagsOf(marfa, "primary:highlight:21")).toEqual(["mine"]);
   });
 });
