@@ -1958,7 +1958,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const purgeRefusedOf = (id: string, reason: string | undefined): void => {
     raised.set(
       `change-refused:${id}`,
-      `the purge of ${id} was refused, so it is asked again a day after: ${reason ?? "its reason was too long to keep"}`,
+      `the purge of ${id} was refused, so it is asked again a day after: ${reason ?? "its reason was not kept"}`,
     );
   };
   const startedAt = clock.now();
