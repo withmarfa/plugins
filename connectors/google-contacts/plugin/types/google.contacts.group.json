@@ -1,0 +1,18 @@
+{
+  "id": "google.contacts.group",
+  "label": "Google Contacts Group",
+  "description": "A label in Google Contacts. The people who have it join it with in-collection.",
+  "parent": "core.collection",
+  "link_field": "group_id",
+  "fields": {
+    "group_id": {
+      "type": "string",
+      "description": "Google's own ID for the label. A row without one has not been made in Google Contacts yet."
+    },
+    "built_in": {
+      "type": "boolean",
+      "description": "Whether this is one of Google's own groups, Friends, Family or Coworkers, which Google doesn't let anyone rename or delete."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}
