@@ -390,6 +390,7 @@ export function withRefusal(
   };
   if (fits(full)) return full;
   const bare: Agreement = { ...agreement, [as]: { change } };
+  if (!fits(bare)) Reflect.deleteProperty(bare, "moved");
   return fits(bare) ? bare : undefined;
 }
 
@@ -581,6 +582,9 @@ export class Store {
     );
     Reflect.deleteProperty(next, "moved");
     if (moved.length > 0) next.moved = Object.fromEntries(moved);
+    for (const key of ["theirs", "moved"] as const)
+      if (next[key] !== undefined && !fits(next))
+        Reflect.deleteProperty(next, key);
     this.pending.set(id, next);
   }
 
