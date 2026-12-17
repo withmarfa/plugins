@@ -1,6 +1,6 @@
 # Readwise
 
-Brings the sources and complete highlights of one Readwise account into Marfa, with their annotations, tags and favorites, and carries the changes you make to them in Marfa back to Readwise. With Readwise Reader turned on, it also brings Reader's documents and their content, and carries changes to those back too.
+Brings the sources and complete highlights of one Readwise account into Marfa, with their annotations, tags and favorites, and carries the changes you make to them in Marfa back to Readwise. With Readwise Reader turned on, it also brings Reader's documents and their content, and carries changes to those back too. With Readwise Books turned on, it brings your books, lists and reading sessions, and carries your changes to the books and lists back.
 
 **The connector changes and deletes highlights in your Readwise account.** A highlight you put in the bin in Marfa is deleted in Readwise. The first run that can send changes sends none of those made before it, and a highlight already in the bin by then is never deleted in Readwise. To bring everything in and send nothing, turn on `readwise_reader_inbound_only` before you add the connector to a host.
 
@@ -10,12 +10,16 @@ Brings the sources and complete highlights of one Readwise account into Marfa, w
 | ----------- | -------------------- | -------------------- | --------------------- |
 | `source`    | `readwise.source`    | Yes                  | On                    |
 | `highlight` | `readwise.highlight` | Yes                  | On                    |
+| `book`      | `readwise.book`      | Yes                  | On                    |
+| `list`      | `readwise.list`      | Yes                  | On                    |
 | `file`      | `readwise.file`      | No                   | On                    |
 | `picture`   | `readwise.picture`   | No                   | Off, until you enable |
 
+The `book` and `list` kinds stay empty until you turn on `readwise_books`. See [Readwise Books](#readwise-books).
+
 ## What it carries back
 
-Readwise has two parts with their own APIs: Readwise Highlights, which holds every highlight, and Readwise Reader, which holds documents and passes the highlights made in them on to Readwise Highlights. The connector sends each change to the part the highlight came from, with Reader on or off, since Reader puts its own note and text back over a change made only in Readwise Highlights.
+Highlights live in two parts of Readwise that have their own APIs: Readwise Highlights, which holds every highlight, and Readwise Reader, which holds documents and passes the highlights made in them on to Readwise Highlights. The connector sends each change to the part the highlight came from, with Reader on or off, since Reader puts its own note and text back over a change made only in Readwise Highlights.
 
 | In Marfa                                          | A highlight from Reader                                                       | Any other highlight                                           |
 | ------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -76,7 +80,71 @@ Neither choice writes over anything of yours. If you change the setting later, n
 - **Very large returns.** The connector keeps note of up to 3,000 returned highlights that have no active row, and of up to 3,000 deletions at a time. Past that, it works the rest out again from Readwise on each full read, which takes more requests and brings back nothing you deleted.
 - **Lengths.** Readwise takes a text or note of up to 8,191 characters and a tag of up to 127. The connector refuses a longer one, or an empty text, rather than cutting it. The change stays in Marfa, with a condition that says so.
 - **Colors.** Readwise adds a tag with the name of the color to a highlight whose color is set to anything but yellow, and that tag then comes into Marfa.
-- **Send nothing.** With `readwise_reader_inbound_only` on, nothing goes to Readwise Highlights or to Reader. A change you make in Marfa stays there.
+- **Send nothing.** With `readwise_reader_inbound_only` on, nothing goes to Readwise Highlights, Reader or Readwise Books. A change you make in Marfa stays there.
+
+## Readwise Books
+
+Readwise Books is the part of Readwise that keeps your shelves, ratings, reviews and reading sessions. Its API is marked experimental. If it doesn't answer, or answers in a way the connector can't read, the condition `readwise:books` says so, your books stay as they are, and highlights and Reader documents still come in.
+
+### Turn it on
+
+Run `marfa plugins settings readwise --set readwise_books=true`. The default is `false`: the connector then asks Readwise Books for nothing, and leaves the books and lists already in Marfa as they are. Nothing that you did in Marfa while it was off is sent when you turn it on. A book or list that you made while it was off goes to Readwise when you next edit it.
+
+### What comes in
+
+- **Books.** Each book on a shelf, with its details, shelf, dates, rating, review, private note and progress. A book that you delete in Readwise is archived in Marfa, and comes back when you put it on a shelf again.
+- **Reading sessions.** Each session is a row in the `reading_sessions` table of its book.
+- **Lists.** Each list, with its books connected to it by `in-collection`. If you delete a list in Readwise, it's archived in Marfa and keeps its books.
+- **The highlights of a book.** A book is connected to the source that holds its highlights by `readwise.highlights-in`. The connector makes the connection where the two have the same ASIN. For a book you uploaded, it also makes it where the title and author are the same and no other book or source has both. It never goes by the title alone. If you remove the connection, it isn't made again.
+
+### What goes back
+
+| In Marfa                                                  | In Readwise                                                                              |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| You change the shelf, dates, rating or review             | Changed                                                                                  |
+| You change `manual_total_pages` or `manual_total_seconds` | Changed. Readwise can't clear them                                                       |
+| You edit the private note (`notes`)                       | Stays in Marfa. From then on, `readwise_note` holds Readwise's note where the two differ |
+| You put a book in the bin, or delete it for good          | Moved to the deleted shelf                                                               |
+| You restore a book from the bin                           | Put back on its shelf, with its rating, dates and lists                                  |
+| You make a book                                           | Added, or connected to the one already there                                             |
+| You make, rename or describe a list                       | The same                                                                                 |
+| You connect a book to a list, or remove it                | Put on the list, or taken off it                                                         |
+| You put a list in the bin, or delete it for good          | Deleted for good. Its books stay                                                         |
+| You restore a list from the bin                           | Made again as a new list, with the books connected to it in Marfa                        |
+| You archive a book or a list                              | Nothing is sent                                                                          |
+
+To make a book, add a `readwise.book` with an `isbn`, an `asin`, or a `title` and an `author`. To make a list, add a `readwise.list` with a `title`. Leave `account` empty, and the connector fills in its own. If Readwise has several books like the one you make, the book stays in Marfa, with a condition that asks for the `isbn` or the `asin`.
+
+**Some changes reach further than Readwise Books:**
+
+- **Reader.** When a book you uploaded moves to Finished or Did Not Finish, Readwise archives its document in Reader.
+- **Goodreads.** If **Cross-post deletes** is on in Readwise, a book that you put in the bin in Marfa is also removed from Goodreads, for good.
+- **Your public page.** A review can be public on the book's page in Readwise. Keep private words in `notes`.
+
+### Two pairs of fields
+
+A shelf and a rating each have two fields in Marfa: an exact one that's the same as in Readwise, and a common one that other apps understand.
+
+| `shelf`                       | `progress`  |
+| ----------------------------- | ----------- |
+| `unsorted`, `interested`      | Empty       |
+| `want_to_read`                | `planned`   |
+| `currently_reading`, `paused` | `started`   |
+| `finished`                    | `finished`  |
+| `did_not_finish`              | `abandoned` |
+
+- **Shelf.** You can change either field. A change to `progress` moves the book only if its shelf doesn't already mean the same, so a paused book that you set to `started` stays paused.
+- **Rating.** `readwise_rating` goes from 0.25 to 5 in steps of 0.25, and `rating` is the same in whole stars. A change to `rating` is sent only if it differs from the rating as shown, so a 4.5 that shows as 5 stays 4.5 when you set 5.
+- **Both at once.** The exact field wins.
+
+### Limits of Readwise Books
+
+- **Refused fields.** If Readwise refuses one field of a change, the connector sends the rest, and a condition says which field and why. Readwise takes `interested` and `paused` only if you turned that shelf on in its app, and never takes `unsorted`.
+- **Lengths.** A review takes up to 10,000 characters, a list's title 60, and its description 300.
+- **Books that disappear.** Merging two books, or disconnecting Kindle, Audible or Goodreads, removes books from Readwise without a record. The connector archives a book or list only when it's still missing six hours or more after the first read without it, and an empty answer archives nothing. `readwise_confirm_archives` and `readwise_confirm_deletes` hold large batches as they do for highlights.
+- **A list in the bin.** While a list is in Marfa's bin, changes to its books in Readwise don't come in.
+- **Large libraries.** A library of more than 1,000 books is read at most once an hour. If the first read of several thousand books meets Marfa's own request limit, the run stops with an error and the next one goes on from there.
+- **What isn't brought in.** The files you uploaded, your statistics and goals, and your public profile. Reading sessions aren't sent.
 
 ## Add it
 
@@ -85,8 +153,9 @@ Neither choice writes over anything of yours. If you change the setting later, n
 3. Set the account label, a stable name of your choice such as `primary`: `marfa plugins settings readwise --set readwise_account=primary`.
 4. Store your Readwise access token: `marfa plugins secret readwise readwise_access_token`.
 5. To bring Reader documents too, turn Reader on: `marfa plugins settings readwise --set readwise_reader=true`. Default: `false`, which brings highlights and their sources only. Nothing you did in Marfa before you turn on sending, by turning Reader on for its documents or by clearing `readwise_reader_inbound_only`, is sent.
-6. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show readwise`, then `marfa plugins mapping set readwise <file>`.
-7. Optionally save the pictures that Reader documents draw from other websites: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
+6. To bring your books, lists and reading sessions too, turn on [Readwise Books](#turn-it-on).
+7. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show readwise`, then `marfa plugins mapping set readwise <file>`.
+8. Optionally save the pictures that Reader documents draw from other websites: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
 
 ## Tags and favorites
 
@@ -98,7 +167,7 @@ A tag you add or remove in Marfa goes back to Readwise, except for a Reader docu
 
 ## Thumbnails
 
-Each source's `thumbnail` is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes, including a change made in Marfa, and it is written only while the source still holds the image it was made from. A source whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few sources that keep failing do not hold back the rest. A run makes at most 50 thumbnails, so an account read for the first time fills in over a few runs. Only public hosts are fetched.
+The `thumbnail` of each source and book is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes, including a change made in Marfa, and it is written only while the source or book still holds the image it was made from. One whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few that keep failing do not hold back the rest. A run makes at most 50 thumbnails for sources and 50 for books, so an account read for the first time fills in over a few runs. Only public hosts are fetched.
 
 ## Pictures
 
