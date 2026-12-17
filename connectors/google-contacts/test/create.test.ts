@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { groupType } from "../src/config.js";
 import { markerKey } from "../src/contact.js";
+import type { Fault } from "./people-stub.js";
 import { named, World } from "./world.js";
 
 let w: World;
@@ -27,7 +28,8 @@ const faults = [
 /** A run in which this goes wrong, as a process that ends there where it hangs. */
 async function faulty(
   on: RegExp,
-  [kind, when]: (typeof faults)[number],
+  kind: Fault["kind"],
+  when: "before" | "after",
 ): Promise<void> {
   if (kind === "hung") {
     expect(await w.killedAt(on, when)).toBe("killed");
@@ -91,9 +93,9 @@ test.each(faults)(
     const ada = w.make({ name: "Ada", notes: "Mine" });
     const club = w.make({ title: "Club" }, groupType);
     w.into(ada, club);
-    await faulty(create, [kind, when]);
+    await faulty(create, kind, when);
     w.soon();
-    await faulty(createGroup, [kind, when]);
+    await faulty(createGroup, kind, when);
     w.soon();
     await w.settled();
     expect(w.called("Ada")).toHaveLength(2);
