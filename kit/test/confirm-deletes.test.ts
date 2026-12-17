@@ -810,13 +810,19 @@ it("sends no journaled delete whose row is restored in the run that would send i
 });
 
 it.each([
-  ["offers a restored row to remake where its unanswered delete landed", 0],
-  ["makes it again once the vendor answers the remake", 1],
-] as const)("%s", async (_, silent) => {
+  [
+    "offers a restored row to remake where its unanswered delete landed",
+    0,
+    true,
+  ],
+  ["makes it again once the vendor answers the remake", 1, true],
+  ["offers it to remake where the delete was not journaled", 0, false],
+  ["makes it again later where the delete was not journaled", 1, false],
+] as const)("%s", async (_, silent, journal) => {
   // The connector names the row though the vendor has lost it, as one that
   // reads the vendor from a cache would.
   const f = await seeded({
-    journal: true,
+    journal,
     preflight: (trashes, context) => {
       context.confirmDeletes({
         vendor: "Test Tasks",
