@@ -539,6 +539,12 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly secret: Secret;
   /** Writes the vendor's id onto the link property at the change's version, retrying once if the row moved. A value another row carries is refused, naming both. */
   readonly setLink: (item: Item, value: string) => Promise<void>;
+  /**
+   * As `RunContext.linked` does, for the rows whose connection ends at the one
+   * being carried, which `change.connections` does not name, such as a list's
+   * members. Ask under the link the row holds now, before `setLink` gives it another.
+   */
+  readonly linked: RunContext<E>["linked"];
 }
 
 export interface PreflightContext<

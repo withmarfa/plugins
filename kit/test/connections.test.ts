@@ -2268,6 +2268,30 @@ describe("a read-only connection type on a two-way kind", () => {
     ).toEqual([harness.server.row("a:3").id]);
   });
 
+  it("tells a remake which active rows connect to the restored row", async () => {
+    const relatesTo = (id: number) => ({
+      ...entry(id),
+      connections: { "test.relates": [{ type: "test.entry", id: "v1" }] },
+    });
+    const held = mirrored([entry(1), relatesTo(2), relatesTo(3), entry(4)]);
+    held.connections = [blocks, relates];
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write" },
+      edge_permissions: { "test.blocks": "write", "test.relates": "write" },
+    };
+    await harness.twoWay(held);
+    const one = harness.server.row("a:1");
+    harness.server.trash(one.id);
+    harness.server.trash(harness.server.row("a:3").id);
+    held.entries = [];
+    await harness.twoWay(held);
+    harness.server.restore(one.id);
+    held.gone = new Map([[one.id, "v1-again"]]);
+    held.askRemake = "test.relates";
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.answers).toEqual([["v2"]]);
+  });
+
   it("names no put-back where a placement's target was purged meanwhile", async () => {
     const held = mirrored([entry(1, [2]), entry(2)]);
     await harness.twoWay(held);
