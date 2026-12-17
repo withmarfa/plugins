@@ -113,7 +113,7 @@ export async function upsertAlbums(
       thumbnail:
         written.properties[thumbnailField] === undefined
           ? null
-          : (album.artwork?.sha256 ?? null),
+          : album.artwork,
     });
   const present = new Set(albums.map((one) => one.id));
   for (const id of memo.keys()) if (!present.has(id)) memo.delete(id);
@@ -128,27 +128,9 @@ function refusalsIn(value: unknown): ThumbnailRefusals {
     : {};
 }
 
-// An address that stands for the artwork's bytes, so the kit's refusal
-// bookkeeping holds a refusal until the artwork changes.
-const artworkAddress = (sha256: string): string => `apple-music:${sha256}`;
-
-async function artworkBytes(
-  bridge: Bridge,
-  album: string,
-  artwork: NonNullable<Album["artwork"]>,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  const reader = bridge
-    .readFile(artworkRoute(album), artwork, { signal })
-    .getReader();
-  for (;;) {
-    const next = await reader.read();
-    if (next.done) break;
-    chunks.push(next.value);
-  }
-  return Buffer.concat(chunks);
-}
+// An address that stands for the artwork, so the kit's refusal bookkeeping
+// holds a refusal until the album's artwork comes from another song.
+const artworkAddress = (song: string): string => `apple-music:${song}`;
 
 function maker(
   bridge: Bridge,
@@ -156,12 +138,11 @@ function maker(
   signal: AbortSignal,
 ): (address: string) => Promise<ThumbnailFromAddress> {
   return async (address) => {
-    const artwork = album.artwork;
-    if (artwork === null)
+    if (album.artwork === null)
       return { ok: false, reason: "bad_status", status: 404 };
     let bytes: Uint8Array;
     try {
-      bytes = await artworkBytes(bridge, album.id, artwork, signal);
+      bytes = await bridge.getBytes(artworkRoute(album.id));
     } catch (error) {
       if (
         error instanceof BridgeRefused ||
@@ -200,7 +181,7 @@ export async function makeThumbnails(
     .filter(
       (one) =>
         one.artwork !== null &&
-        memo.get(one.id)?.thumbnail !== one.artwork.sha256,
+        memo.get(one.id)?.thumbnail !== one.artwork,
     )
     .map((one) => one.id);
   const refusals = refusalsIn(context.state.get(refusalsKey));
@@ -209,7 +190,7 @@ export async function makeThumbnails(
   for (const id of thumbnailTurns(wanting, cursor)) {
     const album = byId.get(id);
     if (album?.artwork === null || album === undefined) continue;
-    const address = artworkAddress(album.artwork.sha256);
+    const address = artworkAddress(album.artwork);
     if (thumbnailRefused(id, address, refusals)) continue;
     if (tried >= maxThumbnailsPerRun) break;
     tried += 1;
@@ -223,11 +204,11 @@ export async function makeThumbnails(
       albumType.id,
       [id],
       { [thumbnailField]: got.uri },
-      { when: { artwork_key: album.artwork.sha256 } },
+      { when: { artwork_key: album.artwork } },
     );
     const was = memo.get(id);
     if (was !== undefined)
-      memo.set(id, { ...was, thumbnail: album.artwork.sha256 });
+      memo.set(id, { ...was, thumbnail: album.artwork });
   }
   forgetRefusals(refusals, new Set(wanting));
   context.state.set(refusalsKey, refusals);

@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -41,6 +41,8 @@ export interface StubAlbum {
   discCount: number | null;
   compilation: boolean;
   artwork: Uint8Array | null;
+  // The song whose picture the bridge serves for the album.
+  artworkSong: string;
 }
 
 export interface StubSong {
@@ -112,6 +114,9 @@ export class MusicStub {
   readonly refuseToAdd = new Set<string>();
   libraryReads = 0;
   artworkReads = 0;
+  artworkMisses = 0;
+  // Albums whose artwork the bridge lists but can't serve, as one over 8 MiB.
+  readonly missingArtwork = new Set<string>();
 
   private server: Server | undefined;
   private portNumber = 0;
@@ -175,6 +180,7 @@ export class MusicStub {
       discCount: 1,
       compilation: false,
       artwork: null,
+      artworkSong: persistentId(),
       ...options,
     };
     this.albums.set(album.id, album);
@@ -273,17 +279,8 @@ export class MusicStub {
     return { ...served, etag: hash(served) };
   }
 
-  private servedAlbum(one: StubAlbum): Json {
-    return {
-      ...one,
-      artwork:
-        one.artwork === null
-          ? null
-          : {
-              size: one.artwork.byteLength,
-              sha256: createHash("sha256").update(one.artwork).digest("hex"),
-            },
-    };
+  private servedAlbum({ artworkSong, ...one }: StubAlbum): Json {
+    return { ...one, artwork: one.artwork === null ? null : artworkSong };
   }
 
   private sections(): [string, Json][] {
@@ -421,18 +418,17 @@ export class MusicStub {
     };
   }
 
+  // The bridge serves an album's artwork whole, and reads a query as part of the id.
   private artwork(target: string): Buffer | undefined {
-    const [path, query] = target.split("?");
-    const id = /^\/v1\/music\/artwork\/([0-9A-F]{16})$/.exec(path ?? "")?.[1];
-    if (id === undefined) return undefined;
-    const art = this.albums.get(id)?.artwork;
-    if (art === undefined || art === null)
+    if (!target.startsWith("/v1/music/artwork/")) return undefined;
+    const id = /^\/v1\/music\/artwork\/([0-9A-F]{16})$/.exec(target)?.[1];
+    const art = id === undefined ? undefined : this.albums.get(id)?.artwork;
+    if (art === undefined || art === null || this.missingArtwork.has(id ?? "")) {
+      this.artworkMisses += 1;
       throw new Refusal(404, { error: "not_found" });
+    }
     this.artworkReads += 1;
-    const params = new URLSearchParams(query);
-    const offset = Number(params.get("offset"));
-    const length = Number(params.get("length"));
-    return Buffer.from(art.subarray(offset, offset + length));
+    return Buffer.from(art);
   }
 
   private read(target: string): unknown {

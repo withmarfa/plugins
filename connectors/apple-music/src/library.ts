@@ -1,7 +1,6 @@
 import {
   BridgeSnapshotExpired,
   type Bridge,
-  type BridgeFile,
 } from "@withmarfa/apple-bridge";
 
 export interface Folder {
@@ -31,7 +30,8 @@ export interface Album {
   readonly trackCount: number | null;
   readonly discCount: number | null;
   readonly compilation: boolean;
-  readonly artwork: BridgeFile | null;
+  // The song whose picture the bridge serves as the album's artwork.
+  readonly artwork: string | null;
 }
 
 export interface Song {
@@ -161,17 +161,6 @@ export function playlistOf(value: unknown): Playlist {
   };
 }
 
-function artworkOf(value: unknown, what: string): BridgeFile | null {
-  if (value === null || value === undefined) return null;
-  const one = object(value, what);
-  const size = maybeNumber(one["size"], what);
-  const sha256 = text(one["sha256"], what);
-  if (size === null || !Number.isInteger(size) || size <= 0)
-    throw new Malformed(what);
-  if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Malformed(what);
-  return { size, sha256 };
-}
-
 export function albumOf(value: unknown): Album {
   const what = "an album";
   const one = object(value, what);
@@ -183,7 +172,7 @@ export function albumOf(value: unknown): Album {
     trackCount: maybeNumber(one["trackCount"], what),
     discCount: maybeNumber(one["discCount"], what),
     compilation: maybeFlag(one["compilation"], what) ?? false,
-    artwork: artworkOf(one["artwork"], what),
+    artwork: maybeText(one["artwork"], what),
   };
 }
 

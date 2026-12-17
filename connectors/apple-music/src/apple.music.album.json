@@ -23,7 +23,7 @@
     },
     "artwork_key": {
       "type": "string",
-      "description": "The SHA-256 of the artwork the thumbnail was made from, so the thumbnail is made again only when the artwork changes."
+      "description": "The Music library id of the song whose artwork the thumbnail was made from, so the thumbnail is made again only when the album's artwork comes from another song."
     }
   },
   "display_hints": { "title_field": "title" }

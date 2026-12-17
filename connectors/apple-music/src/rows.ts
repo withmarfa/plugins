@@ -152,7 +152,7 @@ export function albumEntry(album: Album): Entry {
       num_tracks: album.trackCount,
       disc_count: album.discCount,
       compilation: album.compilation,
-      artwork_key: album.artwork?.sha256 ?? null,
+      artwork_key: album.artwork,
     },
   };
 }
