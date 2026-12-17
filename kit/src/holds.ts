@@ -240,13 +240,12 @@ function takenBy(takes: Deleting["takes"]): string {
 
 // The delete itself, and each thing it takes by name, so one whose cascade has
 // shrunk is still what was released and one whose cascade has grown is not.
-function hashesOf(one: Deleting): string[] {
-  const { id, takes, trashed, operation, count } = one;
-  const digest = typeof takes === "string" ? takes : undefined;
-  return [
-    [id, digest, trashed === true, operation, count],
-    ...(Array.isArray(takes) ? takes : []),
-  ].map((member) => releasedHash(JSON.stringify(member)));
+function hashesOf({ id, takes = [], trashed, operation, count }: Deleting) {
+  const [digest, names] =
+    typeof takes === "string" ? [takes, []] : [undefined, takes];
+  return [[id, digest, trashed === true, operation, count], ...names].map(
+    (member) => releasedHash(JSON.stringify(member)),
+  );
 }
 
 interface HoldOptions {

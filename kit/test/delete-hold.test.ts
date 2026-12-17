@@ -4,7 +4,14 @@ import {
   type Change,
   type SettingsDeclaration,
 } from "../src/define.js";
-import { confirmationOf, confirmSetting, overHold } from "../src/holds.js";
+import {
+  confirmationOf,
+  confirmSetting,
+  Holds,
+  overHold,
+  type Deleting,
+  type KeptHolds,
+} from "../src/holds.js";
 import { start } from "./installed.js";
 import { Harness, linkedType } from "./harness.js";
 
@@ -41,6 +48,74 @@ describe("confirmationOf", () => {
     [101, 100_000, true],
   ])("holds %i of %i: %s", (count, size, holds) => {
     expect(overHold(count, size)).toBe(holds);
+  });
+});
+
+describe("a released batch", () => {
+  const setting = "test_confirm_deletes";
+  // One run's preflight: what it keeps, or the value the hold asks for.
+  const preflight = (
+    deletes: readonly Deleting[],
+    stored: KeptHolds,
+    given?: string,
+  ): KeptHolds | string => {
+    const holds = new Holds({
+      connector: "test",
+      vendor: "Test Vendor",
+      settings: [{ name: setting, label: "Confirm deletes", kind: "text" }],
+      env: { [setting]: given },
+      archiving: new Map(),
+      stored,
+      info: () => undefined,
+      condition: () => undefined,
+    });
+    try {
+      holds.holdDeletes({
+        vendor: "Test Vendor",
+        things: "bookmarks",
+        from: [{ where: "in the library", size: 60, deletes }],
+      });
+    } catch (error) {
+      return /=(\S+) for/.exec((error as Error).message)?.[1] ?? "";
+    }
+    holds.preflighted();
+    return holds.kept();
+  };
+  const bookmarks = (count: number) =>
+    Array.from({ length: count }, (_, at) => `bookmark:${String(at)}`);
+  const folder = (takes: readonly string[]): Deleting => ({
+    id: "folder:1",
+    takes,
+  });
+  const release = (batch: readonly Deleting[]): KeptHolds => {
+    const value = preflight(batch, {});
+    if (typeof value !== "string") throw new Error("nothing was held");
+    const kept = preflight(batch, {}, value);
+    if (typeof kept === "string") throw new Error("the value released nothing");
+    return kept;
+  };
+
+  it("covers a delete whose cascade has shrunk, and not one whose cascade has grown", () => {
+    const released = release([folder(bookmarks(40))]);
+    expect(preflight([folder(bookmarks(30))], released)).toBeTypeOf("object");
+    expect(preflight([folder(bookmarks(41))], released)).toMatch(/^42:/);
+  });
+
+  it("covers no purge of what was confirmed as a trash", () => {
+    const of = (trashed: boolean): Deleting[] =>
+      bookmarks(30).map((id) => ({ id, trashed }));
+    const released = release(of(true));
+    expect(preflight(of(true), released)).toBeTypeOf("object");
+    expect(preflight(of(false), released)).toMatch(/^30:/);
+  });
+
+  it("is over for each delete once a run no longer names it", () => {
+    const batch = bookmarks(60).map((id) => ({ id }));
+    const released = release(batch);
+    const rest = preflight(batch.slice(30), released) as KeptHolds;
+    expect(preflight(batch.slice(30), rest)).toBeTypeOf("object");
+    expect(preflight(batch, rest)).toMatch(/^30:/);
+    expect(preflight([], rest)).not.toHaveProperty("releasedDeletes");
   });
 });
 

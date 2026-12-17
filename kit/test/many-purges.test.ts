@@ -27,8 +27,8 @@ const roomForTheRest = 128 * 1024;
 interface Options {
   hold?: boolean;
   journaled?: boolean;
-  before?: (change: Change, at: number) => void;
-  after?: (change: Change, at: number) => void;
+  before?: ((change: Change, at: number) => void) | undefined;
+  after?: ((change: Change, at: number) => void) | undefined;
   seed?: number;
 }
 
@@ -100,8 +100,9 @@ function fixture(options: Options = {}) {
           request: { delete: idOf(change) },
           baseline: null,
         }));
-      // As a connector whose vendor says what it has already deleted.
-      if (!deleted.includes(idOf(change))) deleted.push(idOf(change));
+      // A kept intent says the delete may have landed, so the vendor is asked.
+      if (held === undefined || !deleted.includes(idOf(change)))
+        deleted.push(idOf(change));
       use.after?.(change, at);
       await context.outbound.acknowledge(change.item.id, intent.token);
     },
@@ -121,7 +122,7 @@ let purged = 0;
 function emptyBin(count: number): string[] {
   const made = Array.from({ length: count }, () => {
     purged += 1;
-    const name = `${String(purged)}`;
+    const name = String(purged);
     const at = "2026-09-25T08:00:00.000Z";
     harness.server.log.push({
       id: harness.server.head + 1,
@@ -286,7 +287,7 @@ it.each([
       expect(await f.once()).toBe(1);
       expect(restore).toBeDefined();
       restore?.();
-      delete f.use[moment];
+      f.use[moment] = undefined;
     }
     expect(await f.once(), said()).toBe(0);
     expect(f.deleted).toEqual(expected);
@@ -426,4 +427,26 @@ it("deletes by the agreed link after several runs, not the one a person typed", 
   expect(f.deleted).toHaveLength(60);
   expect(f.deleted).toContain("vendor-seed-59");
   expect(f.deleted).not.toContain("vendor-typed");
+});
+
+it("holds and deletes by the agreed link however often the batch is held", async () => {
+  const f = fixture({ hold: true });
+  expect(await f.once(), said()).toBe(0);
+  const row = harness.server.row("seed-0");
+  harness.server.edit(row.id, { vendor_id: "vendor-typed" });
+  harness.server.trash(row.id);
+  f.use.before = () => {
+    throw new Unreachable("down", { scope: "vendor" });
+  };
+  expect(await f.once(), said()).toBe(0);
+  f.use.before = undefined;
+  harness.server.purge("seed-0");
+  const others = emptyBin(150);
+  for (let run = 0; run < 3; run += 1) {
+    expect(await f.once()).toBe(1);
+    expect(f.seen.at(-1)).toContain("vendor-seed-0");
+    expect(f.seen.at(-1)).not.toContain("vendor-typed");
+  }
+  expect(await f.once(value()), said()).toBe(0);
+  expect([...f.deleted].sort()).toEqual(["vendor-seed-0", ...others].sort());
 });

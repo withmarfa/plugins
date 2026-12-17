@@ -358,7 +358,7 @@ describe("a purge the vendor refuses", () => {
     expect(held.changes).toEqual([]);
   });
 
-  it("is never so many that the rest of the state cannot be kept", async () => {
+  it("is kept however many wait, past what the state holds of them", async () => {
     // Long links, so a few purges fill the budget and each condition fits.
     const entries = Array.from({ length: 150 }, (_, at) => ({
       source_id: `a:${String(at)}`,
@@ -383,13 +383,18 @@ describe("a purge the vendor refuses", () => {
     expect(purges.length).toBeLessThan(entries.length);
     expect(Buffer.byteLength(JSON.stringify(kept))).toBeLessThan(512 * 1024);
     expect(kept["cursor"]).toBeDefined();
-    expect(conditions()["purges-given-up"]).toMatch(
-      /^\d+ purges were given up, since the state keeps at most 128 KiB of them/,
-    );
     expect(harness.lastRun().outcome).toBe("succeeded");
+
+    held.refused = undefined;
+    held.changes.length = 0;
+    harness.clock.advance(25 * 3_600_000);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.item.source_id)).toEqual(
+      entries.map((entry) => entry.source_id),
+    );
   });
 
-  it("is not given up by a checkpoint taken before the vendor is asked", async () => {
+  it("is asked for once where a checkpoint was taken before", async () => {
     const entries = Array.from({ length: 150 }, (_, at) => ({
       source_id: `a:${String(at)}`,
       properties: {
@@ -414,6 +419,5 @@ describe("a purge the vendor refuses", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes).toHaveLength(entries.length);
     expect(harness.kept()["purges"]).toBeUndefined();
-    expect(conditions()["purges-given-up"]).toBeUndefined();
   });
 });

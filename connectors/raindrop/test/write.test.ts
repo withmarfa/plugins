@@ -728,6 +728,35 @@ describe("a large batch of deletes", () => {
   });
 });
 
+describe("a bin of 300 bookmarks emptied at once", () => {
+  it("is confirmed once and deleted over two runs", async () => {
+    const all = Array.from({ length: 300 }, (_, at) =>
+      w.raindrop.bookmark(`B ${String(at)}`, { note: "n".repeat(3_000) }),
+    );
+    await ok({ raindrop_requests_per_minute: 100_000 });
+    for (const one of all) {
+      const { id } = bookmarkRow(one._id);
+      w.marfa.trash(id);
+      w.marfa.purgeById(id);
+    }
+    expect(await run()).not.toBe(0);
+    const value = confirmation();
+    expect(value).toMatch(/^300:/);
+    const last = all.slice(100).map((one) => String(one._id));
+    for (const id of last)
+      w.raindrop.refuse(new RegExp(`^PUT raindrop/${id}$`), 503);
+    await ok({ raindrop_confirm_deletes: value });
+    expect(w.harness.kept()["loggedPurges"]).toBeDefined();
+    await ok();
+    expect(
+      all.filter(
+        (one) => w.raindrop.bookmarks.get(one._id)?.collection.$id !== -99,
+      ),
+    ).toEqual([]);
+    expect(w.harness.kept()["loggedPurges"]).toBeUndefined();
+  });
+});
+
 describe("a run started by a change in Marfa", () => {
   it("reads only the rows it carried", async () => {
     const one = w.raindrop.bookmark("One");
