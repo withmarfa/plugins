@@ -54,6 +54,15 @@ importers:
         specifier: workspace:*
         version: link:../../kit
 
+  connectors/apple-voice-memos:
+    dependencies:
+      '@withmarfa/apple-bridge':
+        specifier: workspace:*
+        version: link:../../shared/apple-bridge
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../../kit
+
   connectors/github:
     dependencies:
       '@octokit/auth-app':

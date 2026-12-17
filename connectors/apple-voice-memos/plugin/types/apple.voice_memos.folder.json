@@ -1,0 +1,14 @@
+{
+  "id": "apple.voice_memos.folder",
+  "label": "Apple Voice Memos Folder",
+  "description": "A folder in Apple Voice Memos on a Mac, read through the Apple bridge. Its recordings join it with in-collection.",
+  "parent": "core.collection",
+  "link_field": "folder_id",
+  "fields": {
+    "folder_id": {
+      "type": "string",
+      "description": "Voice Memos' own identifier for the folder, an uppercase UUID."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

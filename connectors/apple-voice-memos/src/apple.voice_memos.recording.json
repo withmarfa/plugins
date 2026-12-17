@@ -1,0 +1,38 @@
+{
+  "id": "apple.voice_memos.recording",
+  "label": "Apple Voice Memos Recording",
+  "description": "A recording in Apple Voice Memos on a Mac, read through the Apple bridge: its title is the recording's name and its body is Apple's transcript, when Voice Memos has made one.",
+  "parent": "core.note",
+  "link_field": "recording_id",
+  "fields": {
+    "recording_id": {
+      "type": "string",
+      "description": "Voice Memos' own identifier for the recording, an uppercase UUID that is the same on every device."
+    },
+    "recorded_at": {
+      "type": "datetime",
+      "description": "When the recording was made."
+    },
+    "duration_seconds": {
+      "type": "number",
+      "description": "The length of the recording, in seconds."
+    },
+    "folder_id": {
+      "type": "string",
+      "description": "Voice Memos' identifier for the folder that holds the recording."
+    },
+    "folder": {
+      "type": "string",
+      "description": "The name of that folder."
+    },
+    "transcript_state": {
+      "type": "string",
+      "description": "Whether Marfa has the transcript: present, none (the audio holds no transcript), unknown (the audio is not on this Mac or not settled, so Marfa keeps the body it holds) or unreadable (the transcript could not be decoded, so Marfa keeps the body it holds)."
+    },
+    "transcript_language": {
+      "type": "string",
+      "description": "The locale of the transcript, such as en-GB."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}

@@ -47,6 +47,9 @@
       "path": "connectors/apple-notes"
     },
     {
+      "path": "connectors/apple-voice-memos"
+    },
+    {
       "path": "scripts"
     }
   ]
