@@ -1,5 +1,6 @@
 import type {
   Entry,
+  Item,
   RunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
@@ -13,7 +14,6 @@ import {
   withHeldThumbnail,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
-import { sourceType } from "./types.js";
 
 export const thumbnailField = "thumbnail";
 
@@ -31,7 +31,7 @@ export interface Thumbnailed {
   cursor?: string;
 }
 
-export interface SourceRow {
+export interface ThumbnailRow {
   readonly id: string;
   readonly canonical?: string;
   readonly state: string;
@@ -39,23 +39,22 @@ export interface SourceRow {
   readonly thumbnail?: string;
 }
 
-export type SourceRows = Map<string, SourceRow>;
+export type ThumbnailRows = Map<string, ThumbnailRow>;
 
-function keep(rows: SourceRows, row: SourceRow): void {
+function keep(rows: ThumbnailRows, row: ThumbnailRow): void {
   rows.set(row.id, row);
   if (row.canonical !== undefined) rows.set(row.canonical, row);
 }
 
-function forget(rows: SourceRows, row: SourceRow): void {
+function forget(rows: ThumbnailRows, row: ThumbnailRow): void {
   rows.delete(row.id);
   if (row.canonical !== undefined) rows.delete(row.canonical);
 }
 
-export async function heldSources(
-  context: Pick<RunContext<SettingsDeclaration>, "held">,
-): Promise<SourceRows> {
-  const rows: SourceRows = new Map();
-  for (const row of await context.held(sourceType.id, { state: "any" })) {
+/** The rows of one type as they hold their pictures, each under its natural key and its link. */
+export function thumbnailRows(held: readonly Item[]): ThumbnailRows {
+  const rows: ThumbnailRows = new Map();
+  for (const row of held) {
     if (row.source_id === undefined) continue;
     const image = row.properties["image_url"];
     const thumbnail = row.properties[thumbnailField];
@@ -72,7 +71,7 @@ export async function heldSources(
 }
 
 // A write clears what it leaves out, so a row has the image and thumbnail its entry carried. A row in the bin stays there; one archived is restored by a write of its entry.
-function wrote(rows: SourceRows, written: readonly Entry[]): void {
+function wrote(rows: ThumbnailRows, written: readonly Entry[]): void {
   for (const entry of written) {
     const canonical = entry.properties["canonical_key"];
     const keys = [
@@ -99,7 +98,7 @@ function wrote(rows: SourceRows, written: readonly Entry[]): void {
   }
 }
 
-function archived(rows: SourceRows, keys: readonly string[]): void {
+function archived(rows: ThumbnailRows, keys: readonly string[]): void {
   for (const key of keys) {
     const row = rows.get(key);
     if (row?.state === "active") keep(rows, { ...row, state: "archived" });
@@ -109,7 +108,7 @@ function archived(rows: SourceRows, keys: readonly string[]): void {
 // Another address, or none, leaves it out, so the write clears it and the pass makes a new one.
 export function withThumbnail<
   T extends { source_id?: string; properties: Record<string, unknown> },
->(entry: T, rows: SourceRows): T {
+>(entry: T, rows: ThumbnailRows): T {
   const held = [entry.source_id, entry.properties["canonical_key"]]
     .map((key) => (typeof key === "string" ? rows.get(key) : undefined))
     .find((one) => one !== undefined);
@@ -126,13 +125,13 @@ export function carrying<
       archive(type: string, keys: readonly string[]): Promise<void>;
     };
   },
->(context: C, rows: SourceRows): C {
+>(context: C, of: string, rows: ThumbnailRows): C {
   const forScope = ((name: string, options?: never) => {
     const scope = context.forScope(name, options);
     return {
       ...scope,
       upsert: async (type: string, entries: readonly Entry[]) => {
-        if (type !== sourceType.id) {
+        if (type !== of) {
           await scope.upsert(type, entries);
           return;
         }
@@ -142,18 +141,19 @@ export function carrying<
       },
       archive: async (type: string, keys: readonly string[]) => {
         await scope.archive(type, keys);
-        if (type === sourceType.id) archived(rows, keys);
+        if (type === of) archived(rows, keys);
       },
     };
   }) as C["forScope"];
   return { ...context, forScope };
 }
 
-// A refusal that will come again is kept until the source's image changes (a host's answer a week, a failure that may pass half an hour). Pictures are fetched from public hosts only.
+// A refusal that will come again is kept until the row's image changes (a host's answer a week, a failure that may pass half an hour). Pictures are fetched from public hosts only.
 export async function makeThumbnails(
   context: Context,
   options: {
-    rows: SourceRows;
+    type: string;
+    rows: ThumbnailRows;
     refusals: Readonly<ThumbnailRefusals>;
     cursor?: unknown;
     now?: () => number;
@@ -168,16 +168,16 @@ export async function makeThumbnails(
   const seen = new Set<string>();
   let attempted = 0;
   // Each row is held under two keys.
-  const byId = new Map<string, SourceRow>();
+  const byId = new Map<string, ThumbnailRow>();
   for (const row of options.rows.values()) byId.set(row.id, row);
-  // Each run starts after the source the last one ended on, so sources behind many refused still have their turn.
+  // Each run starts after the row the last one ended on, so rows behind many refused still have their turn.
   for (const id of thumbnailTurns(byId.keys(), options.cursor)) {
     const row = byId.get(id);
     if (row?.image === undefined) continue;
     const { image, thumbnail } = row;
     if (heldThumbnail(image, thumbnail) !== undefined) continue;
     seen.add(id);
-    // A refusal is kept for a source in the bin or archived too, which brings no new look when it comes back.
+    // A refusal is kept for a row in the bin or archived too, which brings no new look when it comes back.
     if (thumbnailRefused(id, image, refusals, now)) {
       result.refused += 1;
       continue;
@@ -201,7 +201,7 @@ export async function makeThumbnails(
     if (got.state !== "made") continue;
     // A person may have changed the image while the picture was fetched.
     await context.derive(
-      sourceType.id,
+      options.type,
       [id],
       { [thumbnailField]: got.uri },
       { when: { image_url: image } },

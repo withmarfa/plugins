@@ -1,0 +1,582 @@
+import {
+  holdLimit,
+  LinkTaken,
+  Refused,
+  Unreachable,
+  type Change,
+  type Deleting,
+  type DeletingFrom,
+  type Entry,
+  type Item,
+} from "@withmarfa/connector";
+import { remember, remembered } from "../highlight-memory.js";
+import { RateLimited, ReadFailed } from "../http.js";
+import { identity } from "../mapping.js";
+import { text, type OutboundContext } from "../outbound-vendor.js";
+import { parseConfig } from "../reader/config.js";
+import { bookType, listType, writableBookFields } from "../types.js";
+import { BooksClient, BooksRefused, type Book, type List } from "./client.js";
+import { asked, held, marfaFieldOf, type Asked } from "./fields.js";
+import { booksLike, identityOf } from "./join.js";
+import { listsMadeBy, makingOf, type Making } from "./journal.js";
+import { bookId, deletedShelf, listId, listLink } from "./mapping.js";
+import { moved, movedMessage, stateKey } from "./state.js";
+
+const scope = "Readwise Books";
+
+/** What holds back Books holds back nothing else: the kit would pause Highlights and Reader too for a deadline it was told of. */
+async function alone<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (
+      error instanceof RateLimited ||
+      error instanceof ReadFailed ||
+      (error instanceof Unreachable && error.retryAt !== undefined)
+    )
+      throw new Unreachable(
+        `Readwise Books did not answer, so this is tried again next run: ${error.message}`,
+        { scope },
+      );
+    throw error;
+  }
+}
+
+/** Books as one run's changes see it, each part read once. */
+class Session {
+  readonly account: string;
+  readonly client: BooksClient;
+  readonly moved: boolean;
+  /** Set where the run's deletes could not be counted, so none of them is sent. */
+  uncounted = false;
+  private books: Promise<Book[]> | undefined;
+  private listed: Promise<List[]> | undefined;
+
+  constructor({ env, signal, state }: OutboundContext) {
+    const config = parseConfig(env);
+    this.account = config.account;
+    this.client = new BooksClient(
+      config.booksBase,
+      env.readwise_access_token,
+      signal,
+    );
+    this.moved = moved(state.get(stateKey), config);
+  }
+
+  readonly library = (): Promise<Book[]> =>
+    (this.books ??= this.client.library().then(({ found }) => found));
+
+  readonly lists = (): Promise<List[]> => (this.listed ??= this.client.lists());
+}
+
+// The kit hands every callback of a run one context.
+const sessions = new WeakMap<OutboundContext, Session>();
+function sessionOf(context: OutboundContext): Session {
+  const session = sessions.get(context) ?? new Session(context);
+  sessions.set(context, session);
+  return session;
+}
+
+function pendingMaking(
+  { item }: Change,
+  { outbound }: OutboundContext,
+): Making | undefined {
+  const pending = outbound.get(item.id);
+  return pending?.acknowledged === false
+    ? makingOf(pending.request)
+    : undefined;
+}
+
+/** Every way out of a journaled change that did what it asked. */
+async function settle(
+  { item }: Change,
+  { outbound }: OutboundContext,
+  answer?: Entry,
+): Promise<Entry | undefined> {
+  const pending = outbound.get(item.id);
+  if (pending?.acknowledged === false)
+    await outbound.acknowledge(item.id, pending.token, answer);
+  return answer;
+}
+
+async function link(
+  item: Item,
+  value: string,
+  context: OutboundContext,
+): Promise<void> {
+  try {
+    await context.setLink(item, value);
+  } catch (error) {
+    if (error instanceof LinkTaken)
+      throw new Refused(
+        `Another item in Marfa already holds this one of Readwise Books: ${error.message}`,
+      );
+    throw error;
+  }
+}
+
+const unsure = (what: string) =>
+  new Unreachable(
+    `Readwise Books has more than one ${what} that this one may have made. Delete there those you don't want, and it is settled next run`,
+  );
+
+/** The shelf that brings a book back, since nothing can be put on none or back to unsorted. */
+function shelfBack(row: Item["properties"]): string {
+  const shelf = row["shelf"];
+  return typeof shelf === "string" && shelf !== "" && shelf !== "unsorted"
+    ? shelf
+    : "want_to_read";
+}
+
+/** Sends what Books takes. One field refused refuses the whole, so the rest goes again without it. */
+async function sendFields(
+  id: number,
+  { fields, refused }: Asked,
+  changed: ReadonlySet<string>,
+  client: BooksClient,
+): Promise<void> {
+  while (Object.keys(fields).length > 0)
+    try {
+      await client.update(id, fields);
+      return;
+    } catch (error) {
+      if (!(error instanceof BooksRefused)) throw error;
+      const named = [...error.fields].filter(([field]) => field in fields);
+      if (named.length === 0) throw error;
+      for (const [field, why] of named) {
+        Reflect.deleteProperty(fields, field);
+        refused.set(marfaFieldOf(field, changed), why);
+      }
+    }
+}
+
+async function sendMemberships(
+  { connections }: Change,
+  id: number,
+  refused: Map<string, string>,
+  { account, client }: Session,
+): Promise<void> {
+  const { added = [], removed = [] } = connections?.["in-collection"] ?? {};
+  for (const list of [...added, ...removed]) {
+    const target = listId(list, account);
+    if (target === undefined) continue;
+    const named = `in-collection "${text(list, "title")}"`;
+    try {
+      if (removed.includes(list)) await client.leave(target, id);
+      else if ((await client.join(target, [id])) > 0)
+        refused.set(named, "Readwise did not put the book on this list");
+    } catch (error) {
+      if (!(error instanceof BooksRefused)) throw error;
+      refused.set(
+        named,
+        error.missing ? "Readwise no longer has this list" : error.message,
+      );
+    }
+  }
+}
+
+function reasons(refused: ReadonlyMap<string, string>): string {
+  return `Readwise Books did not take ${[...refused].map(([field, why]) => `${field} (${why})`).join(", ")}`;
+}
+
+/** Finds the row's book, or makes it, and links the row to it. */
+async function takeBook(
+  change: Change,
+  context: OutboundContext,
+  { account, client }: Session,
+  library: readonly Book[],
+): Promise<Pick<Book, "id" | "status">> {
+  const { item } = change;
+  const standing = library.find(({ id }) => id === bookId(item, account));
+  if (standing !== undefined) return standing;
+  const take = async (id: number) => {
+    await link(item, identity(account, "book", id), context);
+    remember("taken", `book:${String(id)}`, context);
+  };
+  const like = booksLike(item.properties, library);
+  if (like.length > 1)
+    throw new Refused(
+      "Readwise Books has several books like this one, so it stays in Marfa. Give it the `isbn` or the `asin` of the one you mean",
+    );
+  const [found] = like;
+  if (found !== undefined) {
+    await take(found.id);
+    return found;
+  }
+  const product = identityOf(item.properties);
+  if (product === undefined)
+    throw new Refused(
+      "Readwise Books needs an `isbn`, an `asin`, or a `title` and an `author` to make a book",
+    );
+  if (pendingMaking(change, context) === undefined)
+    await context.outbound.save(change, {
+      request: { op: "create-book" },
+      baseline: null,
+    });
+  const id = await client.create(product);
+  try {
+    await take(id);
+  } catch (error) {
+    // Books puts a deleted book it is asked for back on a shelf.
+    const before = library.find((book) => book.id === id);
+    if (error instanceof Refused && before?.status === deletedShelf)
+      await client.remove(id);
+    throw error;
+  }
+  return { id, status: "want_to_read" };
+}
+
+/** Makes the row's book, or takes the one already there, then sends what the row says of it. */
+async function createBook(
+  change: Change,
+  context: OutboundContext,
+  session: Session,
+  remake = false,
+): Promise<Entry | undefined> {
+  const { item } = change;
+  const { properties: row } = item;
+  const library = await session.library();
+  const own = new Set<string>(
+    writableBookFields.filter(
+      (field) =>
+        (row[field] ?? "") !== "" &&
+        // A shelf Books gave the row can be one it does not take.
+        !(remake && (field === "shelf" || field === "progress")),
+    ),
+  );
+  const { refused: wrong } = asked(item, own);
+  if (wrong.size > 0) throw new Refused(reasons(wrong));
+  const { id, status } = await takeBook(change, context, session, library);
+  const wanted = asked(item, own, status);
+  if (remake || status === deletedShelf)
+    wanted.fields.status ??= shelfBack(row);
+  await sendFields(id, wanted, own, session.client);
+  if (!remake) await sendMemberships(change, id, wanted.refused, session);
+  if (wanted.refused.size > 0)
+    throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
+  const { account } = session;
+  const source_id = identity(account, "book", id);
+  return settle(change, context, {
+    source_id,
+    // The kit writes nothing of a remake's answer to the row, so that says what the row still holds.
+    properties: remake
+      ? { ...row }
+      : {
+          ...held(item, own, wanted.fields),
+          canonical_key: source_id,
+          readwise_id: String(id),
+          account,
+        },
+  });
+}
+
+async function updateBook(
+  change: Change,
+  context: OutboundContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { item, changed, kind } = change;
+  const id = bookId(item, session.account);
+  if (id === undefined)
+    throw new Refused("It names no book of this Readwise account");
+  const wanted = asked(item, changed);
+  if (kind === "restored" && !wanted.refused.has("shelf"))
+    wanted.fields.status ??= shelfBack(item.properties);
+  await sendFields(id, wanted, changed, session.client);
+  await sendMemberships(change, id, wanted.refused, session);
+  if (wanted.refused.size > 0)
+    throw new Refused(`${reasons(wanted.refused)}. The rest was sent`);
+  return settle(change, context, {
+    source_id: identity(session.account, "book", id),
+    properties: held(item, changed, wanted.fields),
+  });
+}
+
+async function removeBook(
+  change: Change,
+  context: OutboundContext,
+  session: Session,
+): Promise<Entry | undefined> {
+  const { item, kind } = change;
+  const id = bookId(item, session.account);
+  if (id !== undefined) await session.client.remove(id);
+  else if (pendingMaking(change, context) !== undefined) {
+    // What the create with no answer may have made: not one a person added, nor one another row holds.
+    const taken = new Set(remembered("taken", context));
+    const made = booksLike(item.properties, await session.library()).filter(
+      (book) =>
+        book.creation_origin === "api" &&
+        book.status !== deletedShelf &&
+        !taken.has(`book:${String(book.id)}`),
+    );
+    if (made.length > 1) throw unsure("book");
+    for (const book of made) await session.client.remove(book.id);
+  }
+  return settle(
+    change,
+    context,
+    // Without the book as it was, the kit could not tell that a person put it back on a shelf.
+    kind === "trashed" && id !== undefined
+      ? {
+          source_id: identity(session.account, "book", id),
+          properties: { ...item.properties },
+        }
+      : undefined,
+  );
+}
+
+function listFieldsOf({ properties: row }: Item): {
+  name: string;
+  description: string;
+} {
+  const said = (field: string) => {
+    const value = row[field];
+    return typeof value === "string" ? value.trim() : "";
+  };
+  const [name, description] = [said("title"), said("description")];
+  if (name === "" || name.length > 60)
+    throw new Refused("a list's title takes 1 to 60 characters");
+  if (description.length > 300)
+    throw new Refused("a list's description takes at most 300 characters");
+  return { name, description };
+}
+
+/** The lists a create with no answer may have made, those another row has taken left out. */
+function madeBy(
+  making: Making | undefined,
+  lists: readonly List[],
+  context: OutboundContext,
+): List[] {
+  if (making?.op !== "create-list") return [];
+  const taken = new Set(remembered("taken", context));
+  return listsMadeBy(making, lists).filter(
+    ({ id }) => !taken.has(`list:${id}`),
+  );
+}
+
+async function createList(
+  change: Change,
+  context: OutboundContext,
+  { account, client, lists: read }: Session,
+): Promise<string> {
+  const { item } = change;
+  const { name, description } = listFieldsOf(item);
+  const lists = await read();
+  const standing = lists.find(({ id }) => id === listId(item, account));
+  if (standing !== undefined) return standing.id;
+  const pending = pendingMaking(change, context);
+  const made = madeBy(pending, lists, context);
+  if (made.length > 1) throw unsure("list");
+  let [list] = made;
+  if (list === undefined) {
+    if (pending === undefined)
+      await context.outbound.save(change, {
+        request: {
+          op: "create-list",
+          name,
+          before: lists.filter((one) => one.name === name).map(({ id }) => id),
+        },
+        baseline: null,
+      });
+    list = await client.createList({ name, description });
+    lists.push(list);
+  }
+  await link(item, listLink(account, list.id), context);
+  remember("taken", `list:${list.id}`, context);
+  return list.id;
+}
+
+async function updateList(
+  { item, changed }: Change,
+  { account, client }: Session,
+): Promise<void> {
+  const id = listId(item, account);
+  if (id === undefined)
+    throw new Refused("It names no list of this Readwise account");
+  const { name, description } = listFieldsOf(item);
+  const fields = {
+    ...(changed.has("title") && { name }),
+    ...(changed.has("description") && { description }),
+  };
+  if (Object.keys(fields).length > 0) await client.updateList(id, fields);
+}
+
+async function removeList(
+  change: Change,
+  context: OutboundContext,
+  { account, client, lists }: Session,
+): Promise<void> {
+  const id = listId(change.item, account);
+  if (id !== undefined) {
+    await client.removeList(id);
+    return;
+  }
+  const making = pendingMaking(change, context);
+  if (making === undefined) return;
+  const made = madeBy(making, await lists(), context);
+  if (made.length > 1) throw unsure("list");
+  for (const list of made) await client.removeList(list.id);
+}
+
+/** Puts back on a list made again the books that are still connected to it. */
+async function refill(
+  item: Item,
+  id: string,
+  context: OutboundContext,
+  session: Session,
+): Promise<void> {
+  const { account, client } = session;
+  const members = await context.linked(
+    bookType.id,
+    "in-collection",
+    { type: listType.id, id: listLink(account, id) },
+    { rows: "all" },
+  );
+  if (members.length === 0) return;
+  const rows = new Map(members.map((row) => [bookId(row, account), row]));
+  const books: number[] = [];
+  for (const {
+    id: book,
+    status,
+    status_changed_at: at,
+  } of await session.library()) {
+    const row = rows.get(book);
+    if (row === undefined) continue;
+    // A book on the deleted shelf joins no list, and one restored with its list waits for its own change.
+    const restored =
+      Date.parse(row.restored_at ?? "") > Date.parse(at ?? "1970-01-01");
+    if (status === deletedShelf) {
+      if (!restored) continue;
+      await client.update(book, { status: shelfBack(row.properties) });
+    }
+    books.push(book);
+  }
+  const left = rows.size - books.length + (await client.join(id, books));
+  if (left > 0)
+    context.log.condition(
+      `readwise:books-members:${item.id}`,
+      `"${text(item, "title")}" was made again in Readwise Books without ${String(left)} of its books, which Readwise does not have on a shelf`,
+    );
+}
+
+const isGone = ({ kind }: Change) => kind === "trashed" || kind === "purged";
+
+export const inBooks = ({ item: { type } }: Change): boolean =>
+  type === bookType.id || type === listType.id;
+
+export function onChange(
+  change: Change,
+  context: OutboundContext,
+): Promise<Entry | undefined> {
+  return alone(async () => {
+    const session = sessionOf(context);
+    if (session.moved) throw new Unreachable(movedMessage, { scope });
+    const gone = isGone(change);
+    if (gone && session.uncounted)
+      throw new Unreachable(
+        "Readwise Books could not be read to count what would be deleted there, so nothing is deleted this run",
+        { scope },
+      );
+    if (change.item.type === bookType.id) {
+      if (gone) return removeBook(change, context, session);
+      return change.kind === "created"
+        ? createBook(change, context, session)
+        : updateBook(change, context, session);
+    }
+    if (gone) await removeList(change, context, session);
+    else if (change.kind === "created")
+      await createList(change, context, session);
+    else await updateList(change, session);
+    return settle(change, context);
+  });
+}
+
+/** False where Books still has it: a deleted book stays there, so its change puts it back on a shelf. */
+export function remake(
+  change: Change,
+  context: OutboundContext,
+): Promise<boolean> {
+  return alone(async () => {
+    const { item } = change;
+    const session = sessionOf(context);
+    const { account } = session;
+    if (session.moved) throw new Unreachable(movedMessage, { scope });
+    const isNew = pendingMaking(change, context) === undefined;
+    if (item.type === bookType.id) {
+      const library = await session.library();
+      if (isNew && library.some(({ id }) => id === bookId(item, account)))
+        return false;
+      await createBook(change, context, session, true);
+      return true;
+    }
+    const lists = await session.lists();
+    if (isNew && lists.some(({ id }) => id === listId(item, account)))
+      return false;
+    const id = await createList(change, context, session);
+    await refill(item, id, context, session);
+    await settle(change, context, {
+      source_id: listLink(account, id),
+      properties: { ...item.properties },
+    });
+    return true;
+  });
+}
+
+/** What the run would delete in Books, where that can be counted. Where it cannot, Highlights and Reader go on and nothing is deleted here. */
+export async function deletesFrom(
+  changes: readonly Change[],
+  context: OutboundContext,
+): Promise<DeletingFrom[]> {
+  const session = sessionOf(context);
+  if (session.moved) return [];
+  const { account } = session;
+  const wholes = [
+    {
+      where: "in Readwise Books",
+      mark: "book",
+      idOf: bookId,
+      type: bookType.id,
+      standing: async () =>
+        (await session.library())
+          .filter(({ status }) => status !== deletedShelf)
+          .map(({ id }) => String(id)),
+    },
+    {
+      where: "among your lists",
+      mark: "list",
+      idOf: listId,
+      type: listType.id,
+      standing: async () => (await session.lists()).map(({ id }) => id),
+    },
+  ];
+  const from: DeletingFrom[] = [];
+  for (const { where, mark, idOf, type, standing } of wholes) {
+    const doomed = new Map<string, Deleting>();
+    for (const { item, kind } of changes) {
+      const id = item.type === type ? idOf(item, account) : undefined;
+      if (id !== undefined && item.trashed_by_cascade !== true)
+        doomed.set(String(id), {
+          id: `${mark}:${String(id)}`,
+          trashed: kind === "trashed",
+        });
+    }
+    if (doomed.size === 0) continue;
+    if (doomed.size <= holdLimit) {
+      // No whole can be over the limit, so nothing is read.
+      from.push({ where, size: doomed.size, deletes: [...doomed.values()] });
+      continue;
+    }
+    try {
+      const there = await alone(standing);
+      const deletes = there.flatMap((id) => doomed.get(id) ?? []);
+      if (deletes.length > 0) from.push({ where, size: there.length, deletes });
+    } catch (error) {
+      context.signal.throwIfAborted();
+      context.log.info(
+        `Readwise Books was not read, so nothing is deleted there this run: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      session.uncounted = true;
+    }
+  }
+  return from;
+}

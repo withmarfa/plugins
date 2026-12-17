@@ -19,7 +19,7 @@ export function sourceTitle(source: Source): string | undefined {
 
 export function identity(
   account: string,
-  kind: "source" | "highlight",
+  kind: "source" | "highlight" | "book",
   id: number,
 ): string {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(account))

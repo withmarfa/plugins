@@ -6,6 +6,8 @@ export interface ReaderConfig {
   reader: boolean;
   readerBase: string;
   exportBase: string;
+  books: boolean;
+  booksBase: string;
   includeFeed: boolean;
   inboundOnly: boolean;
   keepMine: boolean;
@@ -22,6 +24,8 @@ export function parseConfig(
     contentMaxBytes: contentMaxBytes(values.readwise_content_max_bytes),
     readerBase: endpoint(values.readwise_reader_api_url),
     exportBase: endpoint(values.readwise_api_url),
+    books: values.readwise_books,
+    booksBase: endpoint(values.readwise_books_api_url),
     includeFeed: values.readwise_reader_include_feed,
     inboundOnly: values.readwise_reader_inbound_only,
     keepMine: values.readwise_returned_highlights === "Keep mine",

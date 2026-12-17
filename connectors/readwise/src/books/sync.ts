@@ -1,0 +1,393 @@
+import type { Item, RunContext, Target } from "@withmarfa/connector";
+import { ReadwiseAuthorizationError } from "../http.js";
+import { identity } from "../mapping.js";
+import type { ReaderConfig } from "../reader/config.js";
+import type { settings } from "../settings.js";
+import { bookType, highlightsIn, listType, sourceType } from "../types.js";
+import { BooksClient, type Book, type List, type Session } from "./client.js";
+import { joinSources } from "./join.js";
+import { unclaimed } from "./journal.js";
+import {
+  bookId,
+  deletedShelf,
+  listId,
+  listLink,
+  mapBook,
+  mapList,
+  sessionRow,
+  shelfPair,
+} from "./mapping.js";
+import {
+  moved,
+  movedMessage,
+  progressOf,
+  stateKey,
+  type Progress,
+} from "./state.js";
+
+export type BooksContext = RunContext<typeof settings>;
+type Scope = ReturnType<BooksContext["forScope"]>;
+
+const hourMs = 60 * 60 * 1000;
+const goneAfterMs = 6 * hourMs;
+const wholeSessionsEveryMs = 24 * hourMs;
+const overlapMs = 5 * 60 * 1000;
+const missingLimit = 1_000;
+
+const isoAt = (ms: number): string => new Date(ms).toISOString();
+
+function reasonOf(error: unknown): string {
+  if (error instanceof ReadwiseAuthorizationError)
+    return error.status === 403
+      ? "Readwise answered HTTP 403, as it does for an account that has no Readwise Books"
+      : "Readwise refused the access token (HTTP 401)";
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Everything a run asks of Books, read whole before anything is written; none where any of it failed. */
+async function answered<T>(
+  { signal, log }: BooksContext,
+  read: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await read();
+  } catch (error) {
+    signal.throwIfAborted();
+    log.unreached({ prefixes: ["readwise:books-"] });
+    log.condition(
+      "readwise:books",
+      `Readwise Books could not be read, so nothing of it changed in this run: ${reasonOf(error)}. Highlights and Reader are unaffected`,
+    );
+    return undefined;
+  }
+}
+
+const active = ({ state }: Item): boolean => state === "active";
+const linkOf = (row: Item): string => String(row.properties["canonical_key"]);
+
+function byId<Id>(
+  rows: readonly Item[],
+  idOf: (row: Item) => Id | undefined,
+): Map<Id, Item> {
+  return new Map(
+    rows.flatMap((row) => {
+      const id = idOf(row);
+      return id === undefined ? [] : [[id, row] as const];
+    }),
+  );
+}
+
+/** What an entry names of one connection: the links wanted, and those the row holds that `keep` says to leave. None where the row holds one to a target in the bin, since the kit would take it for gone. */
+function named(
+  row: Item | undefined,
+  connection: string,
+  type: string,
+  targets: ReadonlyMap<string, Item>,
+  wanted: readonly string[],
+  keep: (link: string) => boolean,
+): readonly Target[] | undefined {
+  const held = row?.edges?.[connection];
+  if (held !== undefined && held.next_cursor !== null) return undefined;
+  const links = new Set(wanted);
+  for (const { to_id: id } of held?.data ?? []) {
+    const target = targets.get(id);
+    if (target === undefined || target.state === "trashed") return undefined;
+    if (keep(linkOf(target))) links.add(linkOf(target));
+  }
+  return [...links].sort().map((id) => ({ type, id }));
+}
+
+const inTheBin = (targets: ReadonlyMap<string, Item>): Set<string> =>
+  new Set(
+    [...targets.values()]
+      .filter(({ state }) => state === "trashed")
+      .map(linkOf),
+  );
+
+const linked = (rows: readonly Item[]): Map<string, Item> =>
+  new Map(
+    rows
+      .filter((row) => typeof row.properties["canonical_key"] === "string")
+      .map((row) => [row.id, row]),
+  );
+
+class Writer {
+  private readonly written = new Set<number>();
+  constructor(
+    private readonly context: BooksContext,
+    private readonly scope: Scope,
+    private readonly account: string,
+    private readonly books: ReadonlyMap<number, Item>,
+    private readonly lists: readonly Item[],
+  ) {}
+
+  async putLists(lists: readonly List[]): Promise<void> {
+    await this.scope.upsert(
+      listType.id,
+      lists.map((list) => mapList(this.account, list)),
+    );
+  }
+
+  /** Writes the books that are on a shelf. `library` is every book, given only where the whole was read. */
+  async putBooks(
+    found: readonly Book[],
+    lists: readonly List[],
+    library?: readonly Book[],
+  ): Promise<void> {
+    const { account, context } = this;
+    const listRows = linked(this.lists);
+    const binned = inTheBin(listRows);
+    const listed = new Set(lists.map(({ id }) => listLink(account, id)));
+    const listsOn = context.written(listType.id).length > 0;
+    const sourcesOn = context.written(sourceType.id).length > 0;
+    const sources = sourcesOn
+      ? await context.held(sourceType.id, { state: "any" })
+      : [];
+    const sourceRows = linked(sources);
+    const matches = joinSources(
+      (library ?? []).filter(({ status }) => status !== deletedShelf),
+      [...sourceRows.values()].filter(active),
+    );
+    const unknown = new Set<string>();
+    const entries = found
+      .filter(({ status }) => status !== deletedShelf)
+      .map((book) => {
+        if (shelfPair(book.status).shelf === undefined)
+          unknown.add(book.status);
+        const row = this.books.get(book.id);
+        const entry = mapBook(account, book, row?.properties);
+        const inCollection =
+          listsOn &&
+          named(
+            row,
+            "in-collection",
+            listType.id,
+            listRows,
+            book.list_ids
+              .map((id) => listLink(account, id))
+              .filter((link) => listed.has(link) && !binned.has(link)),
+            (link) => !listed.has(link),
+          );
+        const before = row?.properties["highlights_source"];
+        const joined = new Set(Array.isArray(before) ? before.map(String) : []);
+        const isIn =
+          sourcesOn &&
+          named(
+            row,
+            highlightsIn,
+            sourceType.id,
+            sourceRows,
+            (matches.get(book.id) ?? []).filter((link) => !joined.has(link)),
+            () => true,
+          );
+        // Only a connection seen on the row: one named is written as the run ends, so a run cut off first would leave it looking removed.
+        for (const { to_id: id } of row?.edges?.[highlightsIn]?.data ?? []) {
+          const source = sourceRows.get(id);
+          if (source !== undefined) joined.add(linkOf(source));
+        }
+        return {
+          ...entry,
+          properties: {
+            ...entry.properties,
+            ...(joined.size > 0 && { highlights_source: [...joined].sort() }),
+          },
+          connections: {
+            ...(inCollection && { "in-collection": inCollection }),
+            ...(isIn && { [highlightsIn]: isIn }),
+          },
+        };
+      });
+    await this.scope.upsert(bookType.id, entries);
+    for (const { id } of found) this.written.add(id);
+    if (unknown.size > 0)
+      context.log.condition(
+        "readwise:books-shelf",
+        `Readwise Books has a shelf this connector does not know (${[...unknown].sort().join(", ")}), so the books on it have none in Marfa. Update the plugin`,
+      );
+  }
+
+  async putSessions(found: readonly Session[], whole: boolean): Promise<void> {
+    const byBook = new Map<number, Session[]>();
+    for (const session of found) {
+      const id = session.book_id;
+      const state = this.books.get(id)?.state ?? "trashed";
+      if (state === "trashed" && !this.written.has(id)) continue;
+      byBook.set(id, [...(byBook.get(id) ?? []), session]);
+    }
+    const { tables } = this.scope;
+    for (const [id, sessions] of byBook) {
+      const at = [
+        bookType.id,
+        identity(this.account, "book", id),
+        "reading_sessions",
+      ] as const;
+      const rows = sessions
+        .filter((session) => !session.is_deleted)
+        .map(sessionRow);
+      if (whole) {
+        await tables.replace(...at, rows);
+        continue;
+      }
+      if (rows.length > 0) await tables.put(...at, rows);
+      const gone = sessions
+        .filter((session) => session.is_deleted)
+        .map(({ id }) => String(id));
+      if (gone.length > 0) await tables.remove(...at, gone);
+    }
+  }
+}
+
+/** Reads Readwise Books into Marfa. What goes wrong at Readwise ends it with a condition and no error, so Highlights and Reader go on. */
+export async function syncBooks(
+  context: BooksContext,
+  config: ReaderConfig,
+  held: readonly Item[],
+): Promise<void> {
+  const { hints, log, signal } = context;
+  const { account, booksBase } = config;
+  const now = Date.now();
+  const scope = context.forScope("books");
+  const saved = scope.state.get(stateKey);
+  if (moved(saved, config)) {
+    log.unreached({ prefixes: ["readwise:books"] });
+    log.condition("readwise:books-moved", movedMessage);
+    return;
+  }
+  const progress = progressOf(saved, config);
+  const client = new BooksClient(
+    booksBase,
+    context.env.readwise_access_token,
+    signal,
+  );
+  const books = byId(held, (row) => bookId(row, account));
+  const listRows = await context.held(listType.id, { state: "any" });
+  const lists = byId(listRows, (row) => listId(row, account));
+  const bring = unclaimed(context.pendingOutbound());
+  if (hints !== undefined) {
+    log.unreached({ prefixes: ["readwise:books"] });
+    const asked = hints.get(bookType.id);
+    const ids = [...books].flatMap(([id, row]) =>
+      asked?.has(linkOf(row)) === true ? [id] : [],
+    );
+    const read = await answered(context, async () => ({
+      lists: await client.lists(),
+      stillThere: ids.length === 0 ? [] : await client.books(ids),
+    }));
+    if (read === undefined) return;
+    const writer = new Writer(context, scope, account, books, listRows);
+    const found = bring.lists(read.lists);
+    await writer.putLists(found);
+    await writer.putBooks(read.stillThere, found);
+    return;
+  }
+
+  const { sessions: before } = progress;
+  const rested =
+    progress.readAt !== undefined && now - Date.parse(progress.readAt) < hourMs;
+  const read = await answered(context, async () => {
+    const found = await client.lists();
+    const library = rested ? undefined : await client.library();
+    const present = new Set(library?.found.map(({ id }) => id));
+    const absent =
+      present.size === 0
+        ? []
+        : [...books].flatMap(([id, row]) =>
+            active(row) && !present.has(id) ? [id] : [],
+          );
+    const isNew = library?.found.some(
+      ({ id, status }) => status !== deletedShelf && !books.has(id),
+    );
+    const whole =
+      before === undefined ||
+      isNew === true ||
+      now - Date.parse(before.wholeAt) >= wholeSessionsEveryMs;
+    return {
+      library,
+      lists: found,
+      // Those the library lacks that Books still knows by ID.
+      stillThere: await client.books(absent.slice(0, missingLimit)),
+      whole,
+      sessions: await client.sessions(
+        whole || before.after === undefined
+          ? undefined
+          : isoAt(Date.parse(before.after) - overlapMs),
+      ),
+    };
+  });
+  if (read === undefined) return;
+  const { library, stillThere, sessions, whole } = read;
+  const everyBook = [...(library?.found ?? []), ...stillThere];
+  const writer = new Writer(context, scope, account, books, listRows);
+  const broughtLists = bring.lists(read.lists);
+  await writer.putLists(broughtLists);
+  if (library !== undefined)
+    await writer.putBooks(bring.books(everyBook), broughtLists, everyBook);
+
+  const missing: Record<string, string> = {};
+  /** Notes the held rows Books lacks, and answers those it has lacked long enough. An empty answer, or none, says nothing. */
+  const gone = <Id>(
+    rows: ReadonlyMap<Id, Item>,
+    present: ReadonlySet<Id> | undefined,
+  ): string[] => {
+    const links = [...rows].flatMap(([id, row]) =>
+      active(row) && present?.has(id) !== true ? [linkOf(row)] : [],
+    );
+    const tells = present !== undefined && present.size > 0;
+    for (const link of links) {
+      const since = progress.missing[link] ?? (tells ? isoAt(now) : undefined);
+      if (since !== undefined && Object.keys(missing).length < missingLimit)
+        missing[link] = since;
+    }
+    return tells
+      ? links.filter(
+          (link) =>
+            now - Date.parse(missing[link] ?? isoAt(now)) >= goneAfterMs,
+        )
+      : [];
+  };
+  const onDeletedShelf = everyBook.flatMap(({ id, status }) => {
+    const row = books.get(id);
+    return status === deletedShelf && row !== undefined && active(row)
+      ? [linkOf(row)]
+      : [];
+  });
+  await scope.archive(bookType.id, [
+    ...onDeletedShelf,
+    ...gone(books, library && new Set(everyBook.map(({ id }) => id))),
+  ]);
+  await scope.archive(
+    listType.id,
+    gone(lists, new Set(read.lists.map(({ id }) => id))),
+  );
+  await writer.putSessions(sessions, whole);
+
+  const newest = [
+    before?.after,
+    ...sessions.flatMap(({ updated, deleted_at: deleted }) => [
+      updated,
+      deleted ?? undefined,
+    ]),
+  ].reduce(
+    (latest, at) =>
+      at !== undefined && (latest === undefined || at > latest) ? at : latest,
+    undefined,
+  );
+  const readAt = rested
+    ? progress.readAt
+    : (library?.pages ?? 0) > 1
+      ? isoAt(now)
+      : undefined;
+  const next: Progress = {
+    account,
+    endpoint: booksBase,
+    ...(readAt !== undefined && { readAt }),
+    sessions: {
+      ...(newest !== undefined && { after: newest }),
+      wholeAt: whole || before === undefined ? isoAt(now) : before.wholeAt,
+    },
+    missing,
+  };
+  // A run that learned nothing new writes nothing.
+  if (JSON.stringify(next) !== JSON.stringify(saved))
+    await scope.state.checkpoint(stateKey, next);
+}

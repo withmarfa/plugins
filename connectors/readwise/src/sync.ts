@@ -1,4 +1,4 @@
-import type { RunContext } from "@withmarfa/connector";
+import type { Item, RunContext } from "@withmarfa/connector";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import { readerPictureType } from "./content-types.js";
 import { pictureListing } from "./readwise.js";
@@ -9,59 +9,115 @@ import {
   type Held,
 } from "./held.js";
 import { settings } from "./settings.js";
-import { sourceType } from "./types.js";
+import { bookType, listType, sourceType } from "./types.js";
 import {
   carrying,
-  heldSources,
   makeThumbnails,
   thumbnailField,
-  type SourceRows,
+  thumbnailRows,
+  type ThumbnailRows,
 } from "./thumbnails.js";
+import { bookId } from "./books/mapping.js";
+import { syncBooks } from "./books/sync.js";
 import { parseConfig } from "./reader/config.js";
 import { sync as exportSync, type ReadContext } from "./export-sync.js";
 import { sync as readerSync, type ReaderContext } from "./reader/sync.js";
 
 type Context = RunContext<typeof settings> & ReadContext & ReaderContext;
 
-// Reader reads even when the export fails, since the two answer from separate APIs; the first failure is the run's.
+/** Runs each in turn, the rest even when one fails, since they answer from separate APIs; the first failure is the run's. */
+async function inTurn(
+  signal: AbortSignal,
+  ...works: (() => Promise<void>)[]
+): Promise<void> {
+  let failure: { error: unknown } | undefined;
+  for (const work of works)
+    try {
+      await work();
+    } catch (error) {
+      signal.throwIfAborted();
+      failure ??= { error };
+    }
+  if (failure !== undefined) throw failure.error;
+}
+
 export async function sync(context: Context): Promise<void> {
   const config = parseConfig(context.env);
   const held = heldRows(context.pendingOutbound(), config.account);
-  // A write of a source clears a property it leaves out, so each carries the
-  // thumbnail its row holds while the image is the one it was made from.
-  const thumbnails = context.written(sourceType.id).includes(thumbnailField);
-  const rows = thumbnails ? await heldSources(context) : undefined;
-  const reading = rows === undefined ? context : carrying(context, rows);
-  try {
-    await read(reading, held, config);
-  } catch (error) {
-    throw explained(context, held, error);
-  }
-  if (rows !== undefined) await thumbnailPass(context, rows);
+  await inTurn(
+    context.signal,
+    async () => {
+      const rows = context.written(sourceType.id).includes(thumbnailField)
+        ? await context.held(sourceType.id, { state: "any" })
+        : [];
+      await withThumbnails(context, sourceType.id, "thumbnail", rows, (inner) =>
+        read(inner, held, config).catch((error: unknown) => {
+          throw explained(context, held, error);
+        }),
+      );
+    },
+    async () => {
+      if (!config.books || context.written(bookType.id).length === 0) return;
+      const { hints } = context;
+      if (hints && !hints.has(bookType.id) && !hints.has(listType.id)) return;
+      const rows = await context.held(bookType.id, {
+        state: "any",
+        edges: true,
+      });
+      const own = rows.filter((row) => bookId(row, config.account));
+      await withThumbnails(
+        context,
+        bookType.id,
+        "book_thumbnail",
+        own,
+        (inner) => syncBooks(inner, config, own),
+      );
+    },
+  );
 }
 
-// A thumbnail that cannot be made leaves the source as it was and is no condition.
+/** Reads with the thumbnail each row holds carried onto its entry, since a write clears what it leaves out, then makes those still wanted. */
+async function withThumbnails(
+  context: Context,
+  type: string,
+  key: string,
+  held: readonly Item[],
+  work: (context: Context) => Promise<void>,
+): Promise<void> {
+  if (!context.written(type).includes(thumbnailField)) {
+    await work(context);
+    return;
+  }
+  const rows = thumbnailRows(held);
+  await work(carrying(context, type, rows));
+  await thumbnailPass(context, type, key, rows);
+}
+
+// A thumbnail that cannot be made leaves the row as it was and is no condition.
 async function thumbnailPass(
   context: Context,
-  rows: SourceRows,
+  type: string,
+  key: string,
+  rows: ThumbnailRows,
 ): Promise<void> {
   try {
     const done = await makeThumbnails(context, {
+      type,
       rows,
-      refusals: (context.state.get("thumbnail_refusals") ??
+      refusals: (context.state.get(`${key}_refusals`) ??
         {}) as ThumbnailRefusals,
-      cursor: context.state.get("thumbnail_cursor"),
+      cursor: context.state.get(`${key}_cursor`),
     });
-    context.state.set("thumbnail_refusals", done.refusals);
+    context.state.set(`${key}_refusals`, done.refusals);
     if (done.cursor !== undefined)
-      context.state.set("thumbnail_cursor", done.cursor);
+      context.state.set(`${key}_cursor`, done.cursor);
     context.log.info(
-      `thumbnails: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
+      `${key.replaceAll("_", " ")}s: ${String(done.made)} made, ${String(done.refused)} refused, ${String(done.left)} left for the next run`,
     );
   } catch (error) {
     if (context.signal.aborted) throw error;
     context.log.info(
-      `thumbnails: not made this run: ${error instanceof Error ? error.message : String(error)}`,
+      `${key.replaceAll("_", " ")}s: not made this run: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -91,21 +147,14 @@ async function read(
     context.written(readerPictureType.id).length > 0
       ? pictureListing(context.forScope("reader-pictures").state)
       : undefined;
-  let failure: { error: unknown } | undefined;
-  try {
-    await exportSync(context, {
-      ...options,
-      readerListing: true,
-      ...(pictures !== undefined && { pictures }),
-    });
-  } catch (error) {
-    context.signal.throwIfAborted();
-    failure = { error };
-  }
-  try {
-    await readerSync(context);
-  } catch (error) {
-    throw failure === undefined ? error : failure.error;
-  }
-  if (failure !== undefined) throw failure.error;
+  await inTurn(
+    context.signal,
+    () =>
+      exportSync(context, {
+        ...options,
+        readerListing: true,
+        ...(pictures !== undefined && { pictures }),
+      }),
+    () => readerSync(context),
+  );
 }

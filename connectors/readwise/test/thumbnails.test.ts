@@ -8,16 +8,17 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   carrying,
-  heldSources,
   makeThumbnails,
   maxThumbnailsPerRun,
+  thumbnailRows,
   withThumbnail,
 } from "../src/thumbnails.js";
 import { thumbnailFrom } from "../../../kit/test/picture-fixtures.js";
+import { sourceType } from "../src/types.js";
 import { fixture, readerOn } from "./support.js";
 
 type Make = NonNullable<Parameters<typeof makeThumbnails>[1]["make"]>;
-type Held = Awaited<ReturnType<Parameters<typeof heldSources>[0]["held"]>>;
+type Held = Parameters<typeof thumbnailRows>[0];
 
 const uri = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64")}`;
 
@@ -59,7 +60,7 @@ async function pass(rows: Held, make: Make) {
     },
     signal: new AbortController().signal,
   };
-  const sources = await heldSources({ held: () => Promise.resolve(rows) });
+  const sources = thumbnailRows(rows);
   return { context, derived, make, sources };
 }
 
@@ -97,6 +98,7 @@ describe("the thumbnail pass", () => {
       make,
     );
     const done = await makeThumbnails(context, {
+      type: sourceType.id,
       rows: sources,
       refusals: {},
       make,
@@ -136,6 +138,7 @@ describe("the thumbnail pass", () => {
     const first = await pass(rows, make);
     const clock = Date.parse("2026-12-01T10:00:00Z");
     const done = await makeThumbnails(first.context, {
+      type: sourceType.id,
       rows: first.sources,
       refusals: {},
       make,
@@ -166,6 +169,7 @@ describe("the thumbnail pass", () => {
     asked.length = 0;
     const second = await pass(rows, make);
     const next = await makeThumbnails(second.context, {
+      type: sourceType.id,
       rows: second.sources,
       refusals: done.refusals,
       make,
@@ -177,6 +181,7 @@ describe("the thumbnail pass", () => {
     // After the wait it asks again only for those that may pass.
     const third = await pass(rows, make);
     await makeThumbnails(third.context, {
+      type: sourceType.id,
       rows: third.sources,
       refusals: done.refusals,
       make,
@@ -193,6 +198,7 @@ describe("the thumbnail pass", () => {
       make,
     );
     await makeThumbnails(other.context, {
+      type: sourceType.id,
       rows: other.sources,
       refusals: done.refusals,
       make,
@@ -230,6 +236,7 @@ describe("the thumbnail pass", () => {
     const clock = Date.parse("2026-12-01T10:00:00Z");
     const first = await pass(rows, make);
     const done = await makeThumbnails(first.context, {
+      type: sourceType.id,
       rows: first.sources,
       refusals: {},
       make,
@@ -239,6 +246,7 @@ describe("the thumbnail pass", () => {
     expect(done.left).toBe(1);
     const second = await pass(rows, make);
     const next = await makeThumbnails(second.context, {
+      type: sourceType.id,
       rows: second.sources,
       refusals: done.refusals,
       make,
@@ -262,6 +270,7 @@ describe("the thumbnail pass", () => {
       clock += 1000;
       const run = await pass(rows, make);
       const done = await makeThumbnails(run.context, {
+        type: sourceType.id,
         rows: run.sources,
         refusals,
         make,
@@ -287,6 +296,7 @@ describe("the thumbnail pass", () => {
       make,
     );
     const done = await makeThumbnails(run.context, {
+      type: sourceType.id,
       rows: run.sources,
       refusals: {
         "primary:source:1": { key: thumbnailKey("https://a.test/1.jpg") },
@@ -315,6 +325,7 @@ describe("the thumbnail pass", () => {
     );
     const { context, derived, sources } = await pass(rows, make);
     const done = await makeThumbnails(context, {
+      type: sourceType.id,
       rows: sources,
       refusals: {},
       make,
@@ -339,13 +350,13 @@ describe("carrying a thumbnail in a write of the source", () => {
     row("3", { image_url: "https://a.test/3.jpg" }),
   ];
   const write = (
-    kept: Awaited<ReturnType<typeof heldSources>>,
+    kept: ReturnType<typeof thumbnailRows>,
     sourceId: string,
     properties: Record<string, unknown>,
   ): Record<string, unknown> =>
     withThumbnail({ source_id: sourceId, properties }, kept).properties;
   it("carries it only while the image is the address it was made from", async () => {
-    const kept = await heldSources({ held: () => Promise.resolve(rows) });
+    const kept = thumbnailRows(rows);
     expect(
       write(kept, "primary:source:1", { image_url: "https://a.test/1.jpg" })[
         "thumbnail"
@@ -360,7 +371,7 @@ describe("carrying a thumbnail in a write of the source", () => {
     ).not.toHaveProperty("thumbnail");
   });
   it("finds the row by its canonical key too", async () => {
-    const kept = await heldSources({ held: () => Promise.resolve(rows) });
+    const kept = thumbnailRows(rows);
     expect(
       write(kept, "primary:reader-document:other", {
         canonical_key: "primary:reader-document:doc",
@@ -404,8 +415,8 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
 
   it("makes the thumbnail of a source the run wrote, with no second read of the rows", async () => {
     const { context, written } = scoped();
-    const rows = await heldSources({ held: () => Promise.resolve([]) });
-    await carrying(context, rows)
+    const rows = thumbnailRows([]);
+    await carrying(context, sourceType.id, rows)
       .forScope("export")
       .upsert("readwise.source", [
         {
@@ -420,6 +431,7 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
     expect(written).toHaveLength(1);
     const run = await pass([], make);
     const done = await makeThumbnails(run.context, {
+      type: sourceType.id,
       rows,
       refusals: {},
       make,
@@ -443,8 +455,8 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
       }),
     ];
     const { context } = scoped();
-    const rows = await heldSources({ held: () => Promise.resolve(held) });
-    const scope = carrying(context, rows).forScope("export");
+    const rows = thumbnailRows(held);
+    const scope = carrying(context, sourceType.id, rows).forScope("export");
     await scope.archive("readwise.source", ["primary:source:old"]);
     await scope.upsert("readwise.source", [
       {
@@ -460,6 +472,7 @@ describe("the rows a run keeps true for the thumbnail pass", () => {
     ]);
     const run = await pass([], make);
     const done = await makeThumbnails(run.context, {
+      type: sourceType.id,
       rows,
       refusals: {},
       make,
@@ -616,6 +629,7 @@ describe("the turns of the thumbnail pass", () => {
       clock += 60_000;
       const now = clock;
       const done = await makeThumbnails(context, {
+        type: sourceType.id,
         rows: sources,
         refusals: state.refusals,
         cursor: state.cursor,
@@ -668,10 +682,13 @@ describe("a thumbnail and the picture it was made from", () => {
         width: 4,
         height: 3,
       });
-    const sources = await heldSources({
-      held: () => Promise.resolve([row("1", { image_url: now })]),
+    const sources = thumbnailRows([row("1", { image_url: now })]);
+    await makeThumbnails(context, {
+      type: sourceType.id,
+      rows: sources,
+      refusals: {},
+      make,
     });
-    await makeThumbnails(context, { rows: sources, refusals: {}, make });
     expect(asked).toEqual([{ when: { image_url: now } }]);
   });
 
@@ -703,6 +720,7 @@ describe("a thumbnail and the picture it was made from", () => {
     };
     expect(withThumbnail(entry, sources)).toBe(entry);
     const done = await makeThumbnails(context, {
+      type: sourceType.id,
       rows: sources,
       refusals: {},
       make,

@@ -20,7 +20,7 @@ export function endpoint(value = "https://readwise.io/api/v2/"): string {
   return url.href;
 }
 /** The API as messages name it, and the scope a rate limit or a refused token waits on. */
-export type Api = "Reader" | "Readwise";
+export type Api = "Reader" | "Readwise" | "Readwise Books";
 export class ReadwiseThrottleError extends Error {}
 export class RateLimited extends ReadwiseThrottleError {
   constructor(
@@ -71,6 +71,7 @@ export class ReadwiseHttp {
     this.pacer = options.pacer ?? pacerFor(token, budget);
   }
   private get api(): Api {
+    if (this.budget.endsWith("-read")) return "Readwise Books";
     return this.budget === "export" ? "Readwise" : "Reader";
   }
   protected async get<T>(
