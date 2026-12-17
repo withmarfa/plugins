@@ -45,6 +45,7 @@ A change you make in Marfa reaches Google Contacts at the next run, which starts
 | A new `name` alone                       | Google works out the name's parts again.                                                                      |
 | A birthday with or without its year      | The one you changed replaces the other.                                                                       |
 | A list edit, such as `emails`            | Merged with Google's list: what you added, changed or took out is done, and what changed there since stays.   |
+| Another organization, beside no main one | Added. Google takes it as the main one, and the next run shows it as that in Marfa.                           |
 | A label or favorite added or removed     | Added or removed. A contact taken out of its last label stays in your contacts.                               |
 | A label made or renamed                  | Made or renamed. Google takes each name once, so a second label of the same name is refused with a condition. |
 | A contact or label trashed or purged     | Deleted. See [Deleting](#deleting).                                                                           |

@@ -51,6 +51,18 @@ interface Placed {
   readonly row?: number;
 }
 
+function without(
+  all: readonly RowEntry[],
+  those: readonly RowEntry[],
+): RowEntry[] {
+  const left = those.map(canonical);
+  return all.filter((one) => {
+    const at = left.indexOf(canonical(one));
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  });
+}
+
 /**
  * Google's list with what the row changed in it since the two agreed. With no
  * agreed list nothing of Google's goes. Where both changed one value of one
@@ -58,11 +70,18 @@ interface Placed {
  */
 export function mergeList(
   list: ListField,
-  agreed: readonly RowEntry[],
+  before: readonly RowEntry[],
   row: readonly RowEntry[],
   google: readonly Json[],
 ): Json[] {
   const shown = google.map((raw) => showEntry(list, raw));
+  // What both hold by now they agree on, such as a change that landed unheard.
+  const mine = without(row, before);
+  const theirs = without(
+    shown.filter((one) => one !== undefined),
+    before,
+  );
+  const agreed = [...before, ...without(mine, without(mine, theirs))];
   const visible = shown.flatMap((one, at) => (one === undefined ? [] : [at]));
   const inGoogle = pair(
     list,
@@ -84,36 +103,24 @@ export function mergeList(
 
   row.forEach((entry, at) => {
     const was = inRow[at];
-    const before = was === undefined ? undefined : agreed[was];
+    const base = was === undefined ? undefined : agreed[was];
     const held = was === undefined ? undefined : agreedAt.get(was);
-    if (before === undefined) {
-      const same = [...fresh].find(
-        (one) => canonical(shown[one]) === canonical(entry),
-      );
-      if (same === undefined)
-        placed.push({ raw: newEntry(list, entry), row: at });
-      else {
-        fresh.delete(same);
-        placed.push({ raw: google[same] ?? {}, google: same, row: at });
-      }
-      return;
-    }
-    if (held === undefined) {
-      if (canonical(before) !== canonical(entry))
+    if (base === undefined || held === undefined) {
+      if (base === undefined || canonical(base) !== canonical(entry))
         placed.push({ raw: newEntry(list, entry), row: at });
       return;
     }
     settled.add(held);
     const raw = google[held] ?? {};
     const now = shown[held] ?? {};
-    if (clash(list, before, entry, now)) {
+    if (clash(list, base, entry, now)) {
       placed.push({ raw, google: held });
       placed.push({ raw: newEntry(list, entry), row: at });
       return;
     }
     const merged = { ...now };
     for (const name of Object.keys(list.members))
-      if (before[name] !== entry[name]) {
+      if (base[name] !== entry[name]) {
         const to = entry[name];
         if (to === undefined) Reflect.deleteProperty(merged, name);
         else merged[name] = to;
@@ -151,7 +158,9 @@ export function mergeList(
       placed.push({ raw: google[at] ?? {}, google: at });
     }
   }
-  const kept = inRow.filter((was) => was !== undefined);
+  const kept = inRow
+    .filter((was) => was !== undefined)
+    .filter((was) => was < before.length);
   const moved = kept.some((was, at) => at > 0 && was < (kept[at - 1] ?? 0));
   return weave(placed, moved ? "row" : "google");
 }

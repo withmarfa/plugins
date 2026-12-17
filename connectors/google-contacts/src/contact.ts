@@ -6,6 +6,7 @@ import {
   rowEntries,
   showEntry,
   type ListField,
+  type RowEntry,
 } from "./lists.js";
 import { mergeList } from "./merge.js";
 import { dateOf, dateText, isText, Unsendable } from "./values.js";
@@ -36,6 +37,9 @@ export function finerFields(row: Properties, entry: Properties): string[] {
     ? ["pronouns"]
     : [];
 }
+
+/** The fields that show Google's one list of organizations. */
+export const organizationFields = [...Object.keys(work), organizations.field];
 
 /** The fields that show one member of the first entry of one of Google's. */
 const singles: Readonly<Record<string, Readonly<Record<string, string>>>> = {
@@ -219,45 +223,83 @@ function editBirthdays(
   return [{ date }, ...others];
 }
 
+interface Organizations {
+  readonly main: RowEntry | undefined;
+  readonly others: readonly RowEntry[];
+}
+
+function organizationsIn(row: Properties): Organizations {
+  const { organization: name, job_title, department } = row;
+  return {
+    main: rowEntries(organizations, [{ name, job_title, department }])[0],
+    others: rowEntries(organizations, row["other_organizations"]),
+  };
+}
+
+const isSameWork = (a: RowEntry | undefined, b: RowEntry | undefined) =>
+  isSame({ ...a, label: undefined }, { ...b, label: undefined });
+
+/** The main organization and the others as one list, as Google keeps them. */
+function oneList(
+  { main, others }: Organizations,
+  like: readonly RowEntry[],
+  label: string | undefined,
+): RowEntry[] {
+  if (main === undefined) return [...others];
+  // The row doesn't show the main one's label.
+  const found = like.find((one) => isSameWork(one, main)) ?? { label };
+  return rowEntries(organizations, [
+    { ...main, label: found.label },
+    ...others,
+  ]);
+}
+
 function editOrganizations(
   google: Json,
   row: Properties,
-  wanted: ReadonlySet<string>,
+  changed: ReadonlySet<string>,
   agreed: Properties | undefined,
 ): Json[] {
   const all = items(google, "organizations");
-  const [first = {}, ...others] = all;
-  // Another organization may have been put first in Google since, so where both
-  // changed the same member, Google's stays beside Marfa's.
-  const replaced = Object.entries(work).some(([field, key]) => {
-    const now = text(first, key);
-    return (
-      wanted.has(field) &&
-      now !== undefined &&
-      agreed?.[field] !== undefined &&
-      !isSame(agreed[field], now)
-    );
+  const held = all
+    .map((raw) => showEntry(organizations, raw))
+    .filter((one) => one !== undefined);
+  const shown = showContact(google);
+  const before = organizationsIn({
+    ...row,
+    ...Object.fromEntries(
+      organizationFields
+        .filter((field) => changed.has(field))
+        .map((field) => [
+          field,
+          agreed !== undefined && field in agreed
+            ? agreed[field]
+            : field in work
+              ? shown[field]
+              : undefined,
+        ]),
+    ),
   });
-  const next = setMembers(
-    replaced ? {} : first,
-    work,
-    row,
-    replaced ? new Set(Object.keys(work)) : wanted,
+  const now = organizationsIn(row);
+  // Google's first is its main one, so another sent with no main one beside it
+  // is read back as that, and the row shows it twice until it is told.
+  const isTwice = ({ main, others }: Organizations): boolean =>
+    others.some((one) => isSameWork(one, main)) &&
+    held.filter((one) => isSameWork(one, main)).length === 1;
+  const wasTwice = isTwice(before);
+  const was = oneList(
+    wasTwice ? { ...before, main: undefined } : before,
+    held,
+    text(all[0], "type"),
   );
-  const rest = wanted.has("other_organizations")
-    ? mergeList(
-        organizations,
-        rowEntries(organizations, agreed?.["other_organizations"]),
-        rowEntries(organizations, row["other_organizations"]),
-        replaced ? all : others,
-      )
-    : replaced
-      ? all
-      : others;
-  const left = Object.keys(next).some(
-    (key) => !["metadata", "type", "formattedType", "current"].includes(key),
+  const isEcho =
+    isTwice(now) || (wasTwice && isSameWork(now.main, before.main));
+  const next = oneList(
+    isEcho ? { ...now, main: undefined } : now,
+    was,
+    before.main && was[0]?.["label"],
   );
-  return left || isSame(next, first) ? [next, ...rest] : rest;
+  return mergeList(organizations, was, next, all);
 }
 
 /**
@@ -287,8 +329,9 @@ function edited(
   agreed?: Properties,
 ): Record<string, Json[]> {
   const shown = showContact(google);
+  const all = new Set(changed);
   const wanted = new Set(
-    [...changed].filter((field) => !isSame(row[field], shown[field])),
+    [...all].filter((field) => !isSame(row[field], shown[field])),
   );
   const next: Record<string, Json[]> = {};
   const any = (...fields: readonly string[]): boolean =>
@@ -297,8 +340,8 @@ function edited(
     next["names"] = editNames(google, row, wanted);
   if (any("birthday", "birthday_without_year"))
     next["birthdays"] = editBirthdays(google, row, wanted);
-  if (any("other_organizations", ...Object.keys(work)))
-    next["organizations"] = editOrganizations(google, row, wanted, agreed);
+  if (any(...organizationFields))
+    next["organizations"] = editOrganizations(google, row, all, agreed);
   for (const field of ["nicknames", "genders", "biographies"]) {
     const members = singles[field] ?? {};
     if (!any(...Object.keys(members))) continue;

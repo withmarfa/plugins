@@ -1,6 +1,11 @@
 import type { Entry, Item } from "@withmarfa/connector";
 import type { Contact, Group } from "./api.js";
-import { isSame, originalOf, showContact } from "./contact.js";
+import {
+  isSame,
+  organizationFields,
+  originalOf,
+  showContact,
+} from "./contact.js";
 import type { Session } from "./session.js";
 
 export function personEntry(account: string, contact: Contact): Entry {
@@ -47,6 +52,9 @@ export function answerOf(
     (field) => !isSame(item.properties[field], entry.properties[field]),
   );
   if (changed.length === 0) return entry;
+  // One sent as another organization may be Google's main one.
+  if (changed.some((field) => organizationFields.includes(field)))
+    changed.push(...organizationFields);
   session.askAgain(contact.id);
   const properties = {
     ...entry.properties,

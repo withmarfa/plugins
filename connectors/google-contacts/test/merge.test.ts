@@ -120,6 +120,13 @@ describe("a merged list", () => {
       [raw("a"), raw("b", undefined, { displayName: "B" })],
     ],
     [
+      "a change that landed unheard, beside an entry Google added",
+      [mail("a", "home")],
+      [mail("m", "work")],
+      [raw("g"), raw("m", "work", { displayName: "M" })],
+      [raw("g"), raw("m", "work", { displayName: "M" })],
+    ],
+    [
       "an entry changed on one side, its hidden name kept",
       [mail("a", "home"), mail("b")],
       [mail("z", "home"), mail("b")],
