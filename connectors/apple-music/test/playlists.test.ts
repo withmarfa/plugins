@@ -377,6 +377,43 @@ describe("a playlist made or changed in Marfa", () => {
     expect(w.bridge.titles(list)).toEqual(["A", "X"]);
   });
 
+  it("adds back no song Music took out after the run read it, when Music changed the playlist since", async () => {
+    const [a, b, y, c, x] = songs("A", "B", "Y", "C", "X");
+    if (!a || !b || !y || !c || !x) throw new Error("no songs");
+    const list = w.bridge.playlist("Trimmed", [a, b, y, c]);
+    await ok(w);
+    join(x, playlistRow(w, list.id), 5);
+    w.bridge.meanwhile.push({
+      target: /\/change$/,
+      then: () => {
+        list.entries = [a.id, b.id, c.id];
+      },
+    });
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "B", "C", "X"]);
+    expect(writes(w, /\/change$/)).toHaveLength(2);
+  });
+
+  it("keeps a removal made in Music during the run in every playlist the run reads again", async () => {
+    const [a, y, x, d, z, v] = songs("A", "Y", "X", "D", "Z", "V");
+    if (!a || !y || !x || !d || !z || !v) throw new Error("no songs");
+    const first = w.bridge.playlist("First", [a, y]);
+    const second = w.bridge.playlist("Second", [d, z]);
+    await ok(w);
+    join(x, playlistRow(w, first.id), 3);
+    join(v, playlistRow(w, second.id), 3);
+    w.bridge.meanwhile.push({
+      target: /\/change$/,
+      then: () => {
+        first.entries = [a.id];
+        second.entries = [d.id];
+      },
+    });
+    await ok(w);
+    expect(w.bridge.titles(first)).toEqual(["A", "X"]);
+    expect(w.bridge.titles(second)).toEqual(["D", "V"]);
+  });
+
   it("removes a song, and says what Music wouldn't add", async () => {
     const [a, b, gone] = songs("A", "B", "Gone");
     if (!a || !b || !gone) throw new Error("no songs");

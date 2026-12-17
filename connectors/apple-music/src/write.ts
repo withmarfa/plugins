@@ -436,16 +436,19 @@ async function playlistStep(
 // The songs Marfa added to the playlist that Music doesn't hold yet, so one
 // change takes them all. On a run a change in Marfa started, only those with a
 // change waiting: the run read no other song, so Music may have taken it out since.
+// Never one Music held at the run's first read, which Music took out since.
 function waitingAdds(
   playlist: Playlist,
   membership: Membership,
   session: Session,
 ): string[] {
   const held = new Set(playlist.entries);
+  const mirrored = session.mirrored?.get(playlist.id);
   const { waiting } = session;
   return [...membership.places.keys()].filter(
     (one) =>
       !held.has(one) &&
+      mirrored?.has(one) !== true &&
       !membership.asked.has(one) &&
       (waiting === undefined || waiting.has(one)) &&
       session.song(one)?.inLibrary === true,

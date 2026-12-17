@@ -76,6 +76,8 @@ export class Session {
   readonly removals = new Map<string, Unreachable | null>();
   // Each playlist's songs in Marfa, read once a run, with its change's failure.
   readonly memberships = new Map<string, Promise<Membership>>();
+  // Each playlist's songs as the run's first read held them, kept as the run reads Music again.
+  mirrored: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   // The songs with a change waiting in Marfa, on a run such a change started;
   // `undefined` on a whole run, whose read put every other song's playlists in step.
   waiting: ReadonlySet<string> | undefined;
@@ -107,6 +109,9 @@ export class Session {
       name,
     );
     this.read = library;
+    this.mirrored ??= new Map(
+      library.playlists.map((one) => [one.id, new Set(one.entries)]),
+    );
     this.songs.clear();
     this.playlists.clear();
     for (const one of library.songs) this.songs.set(one.id, one);
