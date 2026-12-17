@@ -4,10 +4,10 @@ Keeps the tasks and lists of one Google account in step with Marfa both ways. It
 
 ## What it brings
 
-| Kind   | Type                | What it is                                      |
-| ------ | ------------------- | ----------------------------------------------- |
-| `task` | `google.tasks.task` | A task, from every list of the account. A task. |
-| `list` | `google.tasks.list` | A list of tasks. A collection its tasks join.   |
+| Kind   | Type                | What it is                                    |
+| ------ | ------------------- | --------------------------------------------- |
+| `task` | `google.tasks.task` | A task, from every list of the account.       |
+| `list` | `google.tasks.list` | A list of tasks. A collection its tasks join. |
 
 | In Google Tasks                        | In Marfa                                                                                                         |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -25,33 +25,33 @@ Keeps the tasks and lists of one Google account in step with Marfa both ways. It
 
 A task deleted in Google Tasks is archived in Marfa. **Delete all completed tasks** in Google's app deletes them, so they're archived too.
 
-Google sends no notice of a change, so between runs the connector asks for the account's lists once a minute and starts a run when one changed. Each run reads only the lists that changed. Once a day, and before it deletes what you put in the bin, it reads every list whole.
+Google sends no notice of a change, and an edit to a task's title, details or date doesn't show on its list. So each run asks every list what changed in it, and between runs the connector asks the same and starts a run when someone changed something in Google. It asks once a minute, or less often for an account with more than 12 lists, so a day of asking stays near 20,000 requests: about every 4 minutes with 50 lists. With more than about 200 lists, changes in Google arrive at the next scheduled run. Once a day, and before it deletes tasks you put in the bin, the connector reads every list whole.
 
 ## What goes back
 
 A change you make in Marfa reaches Google Tasks at the next run, which starts within seconds of the change. A task or list you make by hand in Marfa, with one of the types above, is made in Google Tasks. Something meant to stay in Marfa belongs in a `core.task` or a `core.collection` instead.
 
-| In Marfa                                  | In Google Tasks                                                                                                                                                                                            |
-| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A task made                               | Made once, in the list it is in, under its parent. One with a parent goes to the parent's list, and one in no list goes to the default list. Google completes a subtask made under a completed task.       |
-| A title, body or deadline edit            | Sent. A title over 1,024 characters or a body over 8,192 is refused with a condition, never cut. A task that repeats takes no deadline.                                                                    |
-| A date edit                               | Sent as a day. See [Dates and times](#dates-and-times).                                                                                                                                                    |
-| `completed` or `not_started`              | Completed, with `completed_at`, or opened. Google completes a task's subtasks with it.                                                                                                                     |
-| `canceled`                                | Completed, so a canceled task isn't left open on your phone. The row keeps `canceled`.                                                                                                                     |
-| `in_progress`                             | Nothing: the task stays open, and the row keeps `in_progress`.                                                                                                                                             |
-| A move to another list                    | The task moves with its subtasks and keeps its ID. A task is in one list, so it leaves the one it was in. Where you add several, it goes to one of them, with a condition.                                 |
-| A parent set or cleared                   | The task goes under the parent, in the parent's list, or to the top level. Google puts nothing under a task that repeats, nor a repeating task under another: the connection is put back with a condition. |
-| A subtask moved to another list by itself | It leaves its parent, since Google keeps a subtask in its parent's list.                                                                                                                                   |
-| A task trashed or purged                  | Deleted, with the subtasks that went to the bin with it. A subtask that isn't in the bin is first taken out to the top level.                                                                              |
-| A task restored                           | The same task, brought back and put under its parent again. Only one Google no longer has at all is made again.                                                                                            |
-| A task that was assigned to you, trashed  | Nothing, with a condition. Google would delete the original in Google Docs or Google Chat with it.                                                                                                         |
-| A list made or renamed                    | Made or renamed.                                                                                                                                                                                           |
-| A list trashed                            | Deleted once you confirm it. See [Deleting a list](#deleting-a-list).                                                                                                                                      |
-| Anything archived                         | Nothing.                                                                                                                                                                                                   |
+| In Marfa                                  | In Google Tasks                                                                                                                                                                                                                                                |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A task made                               | Made once, in the list it is in, under its parent. One with a parent goes to the parent's list, and one in no list goes to the default list. Google completes a subtask made under a completed task.                                                           |
+| A title, body or deadline edit            | Sent. A title over 1,024 characters or a body over 8,192 is refused with a condition, never cut. A task that repeats takes no deadline.                                                                                                                        |
+| A date edit                               | Sent as a day. See [Dates and times](#dates-and-times).                                                                                                                                                                                                        |
+| `completed` or `not_started`              | Completed, with `completed_at`, or opened. Google completes a task's subtasks with it.                                                                                                                                                                         |
+| `canceled`                                | Completed, so a canceled task isn't left open on your phone. The row keeps `canceled`.                                                                                                                                                                         |
+| `in_progress`                             | Nothing: the task stays open, and the row keeps `in_progress`.                                                                                                                                                                                                 |
+| A move to another list                    | The task moves with its subtasks and keeps its ID. A task is in one list, so it leaves the one it was in. Where you add several, it goes to one of them, with a condition.                                                                                     |
+| A parent set or cleared                   | The task goes under the parent, in the parent's list, or to the top level. Google puts nothing under a task that repeats, nor a repeating task under another, nor anything under a task completed in its own app: the connection is put back with a condition. |
+| A subtask moved to another list by itself | It leaves its parent, since Google keeps a subtask in its parent's list.                                                                                                                                                                                       |
+| A task trashed or purged                  | Deleted, with the subtasks that went to the bin with it. A subtask that isn't in the bin is first taken out to the top level.                                                                                                                                  |
+| A task restored                           | The same task, brought back and put under its parent again. Only one Google no longer has at all is made again.                                                                                                                                                |
+| A task that was assigned to you, trashed  | Nothing, with a condition. Google would delete the original in Google Docs or Google Chat with it.                                                                                                                                                             |
+| A list made or renamed                    | Made or renamed.                                                                                                                                                                                                                                               |
+| A list trashed                            | Deleted once you confirm it. See [Deleting a list](#deleting-a-list).                                                                                                                                                                                          |
+| Anything archived                         | Nothing.                                                                                                                                                                                                                                                       |
 
 ### Dates and times
 
-Google's API gives and takes a day for a task, never a time, even where Google's app shows one. When you set a time in Marfa, Google gets that day, by the clock of the row's `timezone`, or UTC without one. The time stays in Marfa. When you then move the task to another day in Google, the row moves to that day and keeps its time. If both change before the next run, the later change wins.
+Google's API gives and takes a day for a task, never a time, even where Google's app shows one. When you set a time in Marfa, Google gets that day, by the clock of the row's `timezone`, or UTC without one. The time stays in Marfa. When you then move the task to another day in Google, the row moves to that day and keeps its time. If both change before the next run, the later change wins. Where Google's is later, the row takes Google's day and keeps the time you set.
 
 ### Deleting a list
 
@@ -67,7 +67,7 @@ Google deletes every task in a list with it, the completed ones included, and ca
 - **A write whose answer is lost.** An edit, a move and a delete are checked against Google and sent again only where they didn't land. Google has no field for a mark of the connector's own, so a create is looked up by what it holds: the connector looks in the list for a new task with the same content, or one new task with the same title, and links it. Until it has looked, nothing is read in, so the task never shows twice. A task or list you move to the bin before then isn't deleted in Google; it comes back to Marfa with a condition, since it could be one you typed yourself.
 - **A conflict.** When a task changes in Google after the run read it, nothing is written, and the next run reads it again. When the same field changed on both sides, the later change wins. Where Google's is later, your change is kept as a conflicted copy in Marfa, with a condition that names it. The copy is never made in Google Tasks.
 - **Large batches.** A run that would archive more than 20 tasks and more than a quarter of them, or more than 100, holds the batch until you set `google_tasks_confirm_archives` to the value its condition names. Trashes and purges that would delete as many, counted for each list and for the account, hold until you set `google_tasks_confirm_deletes` the same way.
-- **Google turns requests away.** The run ends, keeps what it read, and goes on from there at the time Google gives. A Google project has 50,000 Tasks requests a day.
+- **Google turns requests away.** The run ends, keeps what it read, and goes on from there at the time Google gives. A Google project has 50,000 Tasks requests a day. Each run takes one request for each list, so for an account of 500 lists or more, [have the connector run less often](https://docs.marfa.so/use/set-how-often-a-connector-runs).
 - **Access ended, or another account.** The connector reads and writes nothing and stops with exit code `4` until you sign in again with the account it started with. What you changed meanwhile then goes.
 - **Read only.** Turn on `google_tasks_read_only` to send Google nothing. When you turn it off again, nothing you did in Marfa before that is sent.
 
