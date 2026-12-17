@@ -118,8 +118,9 @@ export function purgeRoom(rest: number): number {
   return stateCap - rest - spareBytes;
 }
 
-// How the purges are kept in `free` bytes: those journaled or that the log does
-// not place first, whatever they take, then as many as fit, and where the log holds the others.
+// How the purges are kept in `free` bytes: first those journaled or with no
+// place in the log, whatever they take, then as many as fit, and where the log
+// holds the others.
 export function keptPurges(
   purged: ReadonlyMap<string, Purge>,
   options: {

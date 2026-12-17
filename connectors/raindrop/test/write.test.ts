@@ -730,6 +730,8 @@ describe("a large batch of deletes", () => {
 
 describe("a bin of 300 bookmarks emptied at once", () => {
   it("is confirmed, then confirmed again for the large rest a stopped vendor left", async () => {
+    // One changed after its row was purged would come back as a new row.
+    w.raindrop.setClock("2026-09-01T00:00:00.000Z");
     const all = Array.from({ length: 300 }, (_, at) =>
       w.raindrop.bookmark(`B ${String(at)}`, { note: "n".repeat(3_000) }),
     );

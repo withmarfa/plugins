@@ -73,7 +73,7 @@ function fixture(options: Options = {}) {
         : []),
     ],
     async run(context) {
-      const entries = Array.from({ length: seed }, (_, at) => ({
+      const entries: Entry[] = Array.from({ length: seed }, (_, at) => ({
         source_id: `seed-${String(at)}`,
         properties: {
           title: "Seed",
