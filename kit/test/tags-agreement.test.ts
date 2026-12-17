@@ -449,7 +449,7 @@ it("keeps the left-out tags in original_values through an answer that states it"
   };
   held.kindFields = [...testFields, "original_values"];
   const originals = { cover: "//bad cover" };
-  thing(held, "one").properties["original_values"] = originals;
+  Object.assign(thing(held, "one").properties, { original_values: originals });
   expect(await harness.twoWay(held)).toBe(0);
   const row = harness.server.row("one");
   const kept = { ...originals, tags: ["favorite"] };
