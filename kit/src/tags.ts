@@ -181,6 +181,26 @@ function heldLeft(item: Item): string[] {
     : [];
 }
 
+// An answer says nothing of the tags kept out of Marfa, so those the row keeps stay.
+export function withHeldTags(answer: Entry, item: Item, spec: Spec): Entry {
+  const left = heldLeft(item);
+  if (
+    left.length === 0 ||
+    spec.tags === undefined ||
+    !keepsLeft(spec, spec.tags) ||
+    !Object.hasOwn(answer.properties, "original_values")
+  )
+    return answer;
+  const held = answer.properties["original_values"];
+  return {
+    ...answer,
+    properties: {
+      ...answer.properties,
+      original_values: { ...(isRecord(held) ? held : {}), tags: left },
+    },
+  };
+}
+
 export function withOriginalTags(entry: Entry, spec: Spec): Entry {
   const choice = spec.tags;
   if (
