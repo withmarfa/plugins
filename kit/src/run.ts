@@ -164,6 +164,7 @@ import {
   favoriteTag,
   fitTags,
   remadeTags,
+  withHeldTags,
 } from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
@@ -3125,6 +3126,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       wireOf(connection).edge,
       [...keyOf.keys()],
       wireOf(connection).inbound,
+      options?.state,
     );
     const every = [...found.values()].flat();
     const told =
@@ -3865,10 +3867,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // other than as agreed is one the vendor changed as it took the tags. Only
   // those move: an agreed field can read back in a form Marfa keeps another
   // way, such as a priority the vendor holds more coarsely.
-  const tagAnswer = async (item: Item, answer: Entry): Promise<void> => {
+  const tagAnswer = async (item: Item, answered: Entry): Promise<void> => {
     const agreement = store.get(item.id);
     if (agreement === undefined || item.state === "trashed") return;
     const { spec, rows } = lane(item.type);
+    const answer = withHeldTags(answered, item, spec);
     const kind = forRow(spec, item, answer);
     const status = kind.fieldMap?.statusField() ?? kind.statusField;
     const said = cleaned(answer.properties);
@@ -3895,6 +3898,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     const edited = changedInMarfa(agreement, [...moved], item.properties);
     store.set(item.id, movedByAnswer(agreement, next, edited));
+    rows.adopt(item);
     await rows.adoptAnswer(
       item.id,
       answer,
@@ -5903,6 +5907,26 @@ export async function runOnce<E extends SettingsDeclaration>(
           base.vendor = { ...base.vendor, [kind.link]: mark(linked) };
           base.marfa = { ...base.marfa, [kind.link]: mark(linked) };
         }
+        const edges =
+          kind.connections.size > 0 &&
+          (recovered.has(id) || record.operation === "remake")
+            ? ((await connections.edgesOf([id])).get(id)?.edges ?? [])
+            : undefined;
+        if (edges !== undefined && record.operation === "remake") {
+          // The vendor may hold each connection the remake was handed, so one
+          // that left the row since is still to be removed there.
+          const handed = Object.fromEntries(
+            Object.entries(change.connections ?? {}).map(
+              ([type, { added }]) => [type, added.map((row) => row.id)],
+            ),
+          );
+          const left = await connections.removed(live, kind, handed, edges);
+          const agreed = { ...base.connections };
+          for (const [type, ids] of Object.entries(left))
+            if (ids.length > 0)
+              agreed[type] = [...new Set([...(agreed[type] ?? []), ...ids])];
+          base.connections = agreed;
+        }
         const sent =
           record.operation === "remake"
             ? new Set(
@@ -5938,6 +5962,17 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
+        for (const key of [connectKey, connectionsKey]) {
+          const since = agreed.waiting?.[key];
+          if (since !== undefined) waiting[key] = since;
+        }
+        // The log was compared with what was agreed before the write, so it
+        // marks no connection changed since the write was sent.
+        if (
+          edges !== undefined &&
+          (await connections.differ(live, agreed, edges))
+        )
+          waiting[connectionsKey] ??= live.updated_at;
         const settled = movedByAnswer(
           base,
           {

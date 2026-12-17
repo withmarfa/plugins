@@ -1141,6 +1141,7 @@ export class Connections {
         agreedPosition(agreement, type, target)?.marfa;
       const added = [...now].filter((target) => !was.has(target));
       const removed = [...was].filter((target) => !now.has(target));
+      if (created) agreed[type] = [];
       const moved = [...now].filter((target) => {
         const position = before(target);
         return (

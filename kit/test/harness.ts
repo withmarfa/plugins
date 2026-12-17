@@ -192,13 +192,20 @@ export interface Vendor {
   // Runs just before the two-way connector's derive, as a person's edit.
   beforeDerive?: () => void;
   ask?:
-    { connection: string; target: Target; rows?: "told" | "all" } | undefined;
+    | {
+        connection: string;
+        target: Target;
+        rows?: "told" | "all";
+        state?: "active" | "any";
+      }
+    | undefined;
   answers?: string[][];
   askEach?:
     | {
         connection: string;
         targets: { type: string; ids: string[] };
         rows?: "told" | "all";
+        state?: "active" | "any";
       }
     | undefined;
   eachAnswers?: Record<string, string[]>[];
@@ -350,7 +357,7 @@ export function twoWayConnector(held: Vendor) {
           testType.id,
           held.ask.connection,
           held.ask.target,
-          held.ask.rows === undefined ? undefined : { rows: held.ask.rows },
+          held.ask,
         );
         (held.answers ??= []).push(
           rows.map((row) => String(row.properties["vendor_id"])),
@@ -361,9 +368,7 @@ export function twoWayConnector(held: Vendor) {
           testType.id,
           held.askEach.connection,
           held.askEach.targets,
-          held.askEach.rows === undefined
-            ? undefined
-            : { rows: held.askEach.rows },
+          held.askEach,
         );
         (held.eachAnswers ??= []).push(
           Object.fromEntries(

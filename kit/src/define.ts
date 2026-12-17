@@ -335,6 +335,8 @@ export interface RunContext<E extends SettingsDeclaration> {
    * answers every active connected row, whoever wrote it and whether or not this
    * process holds an agreement for it.
    *
+   * `state: "any"` adds archived and trashed rows.
+   *
    * Connections a run names are written when it ends, so they show from the
    * next run, and a row this run moves elsewhere is left out now.
    */
@@ -342,14 +344,14 @@ export interface RunContext<E extends SettingsDeclaration> {
     type: string,
     connection: string,
     target: Target,
-    options?: { rows?: "told" | "all" },
+    options?: { rows?: "told" | "all"; state?: "active" | "any" },
   ) => Promise<Item[]>;
   /** `linked` for many targets of one type, keyed by id (empty where none), in a few requests. */
   readonly linkedEach: (
     type: string,
     connection: string,
     targets: { type: string; ids: readonly string[] },
-    options?: { rows?: "told" | "all" },
+    options?: { rows?: "told" | "all"; state?: "active" | "any" },
   ) => Promise<ReadonlyMap<string, Item[]>>;
   /**
    * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
