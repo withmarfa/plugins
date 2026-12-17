@@ -403,6 +403,37 @@ describe("a field the vendor changed while an edit of it waited", () => {
     expect(without.agreement.moved).toEqual(waited.moved);
   });
 
+  it("isn't noted for a create whose answer was lost, where nothing was agreed", () => {
+    const made: Agreement = {
+      vendor: {},
+      marfa: {},
+      state: "active",
+      made: "2026-09-28T10:00:00.000Z",
+      waiting: { title: "2026-09-28T10:05:00.000Z" },
+    };
+    const input = {
+      fields,
+      readOnly: never,
+      entry: {
+        source_id: "a:1",
+        properties: { title: "One" },
+        changed_at: "2026-09-28T10:01:00.000Z",
+      },
+    };
+    const edited = merge({
+      ...input,
+      agreement: made,
+      row: row({ title: "One, edited" }),
+    });
+    expect(edited.agreement.moved).toBeUndefined();
+    const cleared = merge({
+      ...input,
+      agreement: { ...edited.agreement, made: made.made ?? "" },
+      row: row({}),
+    });
+    expect(cleared.properties).not.toHaveProperty("title");
+  });
+
   it("doesn't land where the vendor went back, or nothing says it moved", () => {
     expect(read({}, { ...base, body: "First" }).properties["body"]).toBe(
       "Plain",

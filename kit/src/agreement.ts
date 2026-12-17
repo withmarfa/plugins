@@ -321,7 +321,10 @@ export function merge(input: MergeInput): Merged {
     if (mark(held(properties, field)) !== agreed && since !== undefined) {
       waiting[field] = since;
       const last = at(agreement.vendor, field);
-      if (mark(held(theirs, field)) !== last) moved[field] ??= last;
+      // Nothing was agreed for the fields of a create whose answer was lost.
+      const agreedNone = last === "" && agreement.made !== undefined;
+      if (mark(held(theirs, field)) !== last && !agreedNone)
+        moved[field] ??= last;
     }
   };
 
