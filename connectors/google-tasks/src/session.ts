@@ -81,8 +81,10 @@ export function textOf(
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+/** A row's title for a condition, cut where it is long. */
 export function named(item: Item): string {
-  return `"${textOf(item, "title") ?? item.id}"`;
+  const title = [...(textOf(item, "title") ?? item.id)];
+  return `"${title.slice(0, 60).join("")}${title.length > 60 ? "\u2026" : ""}"`;
 }
 
 export class Session {

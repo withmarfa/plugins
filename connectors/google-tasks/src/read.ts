@@ -2,7 +2,7 @@ import type { Entry, Item, RunContext } from "@withmarfa/connector";
 import type { Task, TaskList } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
 import type { Session } from "./session.js";
-import { textOf } from "./session.js";
+import { named, textOf } from "./session.js";
 import { connectionsOf, listEntry, taskEntry } from "./tasks.js";
 
 type Context = RunContext<Settings>;
@@ -65,13 +65,12 @@ function unanswered(context: Context): boolean {
     .filter((one) => !one.acknowledged && one.requestNotApplied !== true);
   const first = waiting[0];
   if (first === undefined) return false;
-  const row = first.change.item;
-  const title = textOf(row, "title") ?? row.id;
+  const title = named(first.change.item);
   context.log.condition(
     "google-tasks-unanswered",
     first.suspended === true
-      ? `Google never said whether it made "${title}", so nothing is read from Google Tasks while that can't be settled. If "${title}" is in the bin, restore it or delete it for good.`
-      : `Google never said whether it made "${title}", so nothing is read from Google Tasks until the next run finds out.`,
+      ? `Google never said whether it made ${title}, so nothing is read from Google Tasks while that can't be settled. If ${title} is in the bin, restore it or delete it for good.`
+      : `Google never said whether it made ${title}, so nothing is read from Google Tasks until the next run finds out.`,
   );
   return true;
 }

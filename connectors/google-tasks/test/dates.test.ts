@@ -1,0 +1,142 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { StubTask } from "../../../scripts/proof/google-tasks-stub.js";
+import { ownDay, plain, Times } from "../src/dates.js";
+import { World } from "./world.js";
+
+let w: World;
+beforeEach(async () => {
+  w = await World.open();
+});
+afterEach(() => w.close());
+
+const dated = (task: StubTask) => {
+  const { due_at, precision, timezone } = w.row(task).properties;
+  return { due_at, precision, timezone };
+};
+const google = (day: string): string => `${day}T00:00:00.000Z`;
+
+// Each clock time falls on another day in UTC than in its own zone.
+describe.each([
+  [
+    "east of UTC",
+    "Pacific/Auckland",
+    "2026-12-23T20:30:00.000Z",
+    "2026-12-26T20:30:00.000Z",
+  ],
+  [
+    "west of UTC",
+    "America/Los_Angeles",
+    "2026-12-25T06:30:00.000Z",
+    "2026-12-28T06:30:00.000Z",
+  ],
+])("a time set in Marfa, %s", (_, timezone, at, after) => {
+  const set = { due_at: at, precision: "time", timezone };
+  let task: StubTask;
+  beforeEach(async () => {
+    task = w.tasks.add("Task", { due: google("2026-12-20") });
+    await w.once();
+    w.marfa.edit(w.row(task).id, set);
+    await w.settled();
+  });
+
+  test("reaches Google as its own day and stays in Marfa, its state lost too", async () => {
+    expect(task.due).toBe(google("2026-12-24"));
+    expect(dated(task)).toEqual(set);
+    w.tasks.edit(task, { notes: "Edited" });
+    await w.settled();
+    w.marfa.states.clear();
+    w.marfa.agreements.clear();
+    await w.settled();
+    expect(dated(task)).toEqual(set);
+    expect(task.due).toBe(google("2026-12-24"));
+  });
+
+  test("keeps its clock time where Google moves the day", async () => {
+    w.tasks.edit(task, { due: google("2026-12-27") });
+    await w.settled();
+    expect(dated(task)).toEqual({ ...set, due_at: after });
+    w.tasks.edit(task, { due: undefined });
+    await w.settled();
+    expect(w.row(task).properties).not.toHaveProperty("due_at");
+    expect(task.due).toBeUndefined();
+  });
+
+  test("moved in Marfa while Google changed something else, goes to Google", async () => {
+    w.marfa.edit(w.row(task).id, { due_at: after });
+    w.later();
+    w.tasks.edit(task, { notes: "Edited later" });
+    await w.settled();
+    expect(task).toMatchObject({
+      notes: "Edited later",
+      due: google("2026-12-27"),
+    });
+    expect(dated(task)).toEqual({ ...set, due_at: after });
+  });
+
+  test("cleared in Marfa while Google changed something else, is cleared in Google", async () => {
+    w.marfa.edit(w.row(task).id, {
+      due_at: null,
+      precision: null,
+      timezone: null,
+    });
+    w.later();
+    w.tasks.edit(task, { notes: "Edited later" });
+    await w.settled();
+    expect(task.due).toBeUndefined();
+    expect(w.row(task).properties).not.toHaveProperty("due_at");
+  });
+
+  test("with an edit to it waiting, gives way to a day Google set later", async () => {
+    const hour = 3_600_000;
+    const moved = new Date(Date.parse(at) + hour).toISOString();
+    w.marfa.edit(w.row(task).id, { due_at: moved });
+    w.later();
+    w.tasks.edit(task, { due: google("2026-12-27") });
+    await w.settled();
+    expect(task.due).toBe(google("2026-12-27"));
+    expect(dated(task)).toEqual({
+      ...set,
+      due_at: new Date(Date.parse(after) + hour).toISOString(),
+    });
+  });
+});
+
+test("a date Google can't hold is refused and named", async () => {
+  const task = w.tasks.add("Task", { due: google("2026-12-20") });
+  await w.once();
+  for (const [properties, said] of [
+    [{ due_at: "9999-12-31" }, "Invalid Value"],
+    [
+      { due_at: "2026-12-24T10:00:00Z", timezone: "Nowhere/None" },
+      "Nowhere/None is not a time zone",
+    ],
+  ] as const) {
+    w.marfa.edit(w.row(task).id, properties);
+    await w.once();
+    expect(task.due).toBe(google("2026-12-20"));
+    expect(w.problems).toContain(said);
+  }
+});
+
+test("the day a row says is its own zone's, at any precision", () => {
+  const day = (due_at: string, timezone: string | null, precision = "time") =>
+    ownDay({ due_at, timezone, precision });
+  expect(day("2026-12-24", null, "day")).toBe("2026-12-24");
+  expect(day("2026-12-24", "Pacific/Auckland", "day")).toBe("2026-12-24");
+  expect(day("2026-12-24T23:30:00Z", null)).toBe("2026-12-24");
+  expect(day("2026-12-24T23:30:00Z", "Europe/Paris")).toBe("2026-12-25");
+  expect(day("2026-12-24T23:30:00+10:00", null)).toBe("2026-12-24");
+});
+
+test("the dates remembered are bounded, the oldest going first", () => {
+  const times = new Times(undefined);
+  for (let at = 0; at < 2_001; at += 1)
+    times.agreed(String(at), "2026-12-24", {
+      due_at: "2026-12-24T10:00:00.000Z",
+    });
+  const kept = new Times(JSON.parse(JSON.stringify(times.value())));
+  expect(Object.keys(kept.value())).toHaveLength(2_000);
+  expect(kept.value()).not.toHaveProperty("0");
+  expect(new Times({ broken: 1, worse: [2] }).value()).toEqual({});
+  expect(plain(undefined).due_at).toBeNull();
+});

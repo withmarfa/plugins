@@ -51,17 +51,14 @@ function coreTypes(marfa: ScriptedServer): void {
 export const later = 25 * 3_600_000;
 
 export class World {
-  readonly harness: Harness;
   private connector = this.fresh();
 
   private constructor(
     readonly marfa: ScriptedServer,
+    readonly harness: Harness,
     readonly google: GoogleStub,
     readonly tasks: GoogleTasksStub,
   ) {
-    this.harness = new Harness(marfa);
-    tasks.wall = () => this.harness.clock.now().getTime();
-    google.now = tasks.wall;
     marfa.install(this.connector());
   }
 
@@ -76,7 +73,10 @@ export class World {
     google.scope = `openid ${tasksScope}`;
     google.sub = account;
     marfa.accessToken = () => google.door();
-    return new World(marfa, google, await new GoogleTasksStub().start());
+    const harness = new Harness(marfa);
+    google.now = () => harness.clock.now().getTime();
+    const tasks = await new GoogleTasksStub(google.now).start();
+    return new World(marfa, harness, google, tasks);
   }
 
   async close(): Promise<void> {
@@ -92,7 +92,7 @@ export class World {
       connectorWith(
         {
           endpoints: { ...this.google.endpoints, api: this.tasks.url },
-          now: () => this.harness.clock.now().getTime(),
+          now: this.google.now,
         },
         memory,
       );

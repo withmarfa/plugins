@@ -92,7 +92,6 @@ export class GoogleTasksStub {
   /** Every request answered, as `METHOD /path?query`. */
   readonly calls: string[] = [];
   readonly home: StubList;
-  wall: () => number = Date.now;
   /** Runs before a request is answered, as a person at work in the meantime. */
   onCall: ((call: string) => void) | undefined;
   /** Answers what is not the Tasks API's, such as a sign-in's token. */
@@ -106,7 +105,7 @@ export class GoogleTasksStub {
   private made = 0;
   private last = 0;
 
-  constructor() {
+  constructor(private readonly wall: () => number = Date.now) {
     this.home = this.addList("My Tasks");
   }
 
