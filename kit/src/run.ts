@@ -6975,7 +6975,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       const now = await currentItem(binned.type, id);
       if (now?.state !== "trashed" || now.trashed_at !== binned.trashed_at)
         continue;
-      lane(now.type).rows.adopt(now);
       recovered.delete(id);
       suspendedOutbound.delete(id);
       const record = outbound.get(id);

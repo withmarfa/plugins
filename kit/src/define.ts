@@ -574,6 +574,9 @@ export interface PreflightContext<
    * for exactly these deletes and what each takes. Once confirmed they go after
    * every other change, and not while a row `takes` names has one unsettled.
    *
+   * Read what it takes again in `onChange`, and throw `Unreachable` where the
+   * owner was not shown all of it.
+   *
    * Name each on every run it is among the trashes, and leave it out of
    * `holdDeletes`. Throws for a row that is not, one named twice, or a `type`
    * with no link. Only from `preflight`.

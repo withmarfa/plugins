@@ -149,7 +149,7 @@ function fixture(
           : undefined;
       if (down.has(link)) throw new Unreachable(`${link} got no answer`);
       if (refused.has(link)) throw new Refused(`${link} may not change`);
-          if (kind === "created") {
+      if (kind === "created") {
         const made = `made-${item.id}`;
         calls.push(`create ${String(item.properties["title"])}`);
         if (list) lists.set(made, item.properties["title"] as string);
@@ -376,22 +376,20 @@ it("keeps a confirmed delete waiting while an edit to a task in the list is unre
   expect(waits()).toContain(row("t1").id);
 });
 
-// The vendor holds the task in the list and Marfa no longer does, though the
-// two agree on where it was before both moves.
-it("keeps a confirmed delete waiting while a task moved into the list and back is unanswered", async () => {
+// Marfa again holds what the two agreed, so the journal alone says it.
+it("keeps a confirmed delete waiting while a task's unanswered change was taken back", async () => {
   const f = await seeded({ journal: true });
   f.lost.add("change");
-  move("t3", "work");
+  harness.server.edit(row("t1").id, { title: "One again" });
   expect(await f.once(), output()).toBe(0);
-  expect(f.tasks.get("t3")?.list).toBe("work");
-  move("t3", "home");
+  expect(f.calls()).toEqual(["update t1"]);
+  harness.server.edit(row("t1").id, { title: "One" });
   trash("work");
-  f.down.add("t3");
+  f.down.add("t1");
   expect(await f.once(), output()).toBe(0);
-  f.calls();
   expect(await f.once(value()), output()).toBe(0);
   expect(f.calls()).toEqual([]);
-  expect(waits()).toContain(row("t3").id);
+  expect(waits()).toContain(row("t1").id);
 });
 
 it("is not held back by a task in the bin whose own delete waits", async () => {
