@@ -1344,10 +1344,11 @@ export class Rows {
         }),
       ...(was?.copy !== undefined && { copy: was.copy }),
     });
-    const stored = this.store.get(id);
-    if (stored?.theirs !== undefined && !fits(stored)) {
+    for (const key of ["theirs", "moved"] as const) {
+      const stored = this.store.get(id);
+      if (stored?.[key] === undefined || fits(stored)) continue;
       const next = { ...stored };
-      Reflect.deleteProperty(next, "theirs");
+      Reflect.deleteProperty(next, key);
       this.store.set(id, next);
     }
     if (carriable(agreement.waiting)) this.marked.add(id);

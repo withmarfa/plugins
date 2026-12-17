@@ -71,13 +71,13 @@ function materiallyChanged(
 }
 
 function dropWaiting(agreement: Agreement, field: string): Agreement {
-  if (agreement.waiting?.[field] === undefined) return agreement;
-  const waiting = { ...agreement.waiting };
-  Reflect.deleteProperty(waiting, field);
   const next: Agreement = { ...agreement };
-  if (Object.keys(waiting).length === 0)
-    Reflect.deleteProperty(next, "waiting");
-  else next.waiting = waiting;
+  for (const key of ["waiting", "moved"] as const) {
+    const left = { ...next[key] };
+    Reflect.deleteProperty(left, field);
+    if (Object.keys(left).length === 0) Reflect.deleteProperty(next, key);
+    else next[key] = left;
+  }
   return next;
 }
 
@@ -166,6 +166,8 @@ export function settleInbound(input: {
       !input.merged.seeded.includes(field));
   const localEdit = previous !== undefined && physical !== previous.base;
   const repeat = previous?.vendor === vendorWord;
+  // The vendor's word moved while an edit, since undone, waited.
+  const undone = !localEdit && input.agreement?.moved?.[field] !== undefined;
   const keepEdit =
     localEdit &&
     (input.preserveLocal === true ||
@@ -180,7 +182,9 @@ export function settleInbound(input: {
     landing !== undefined &&
     (previous === undefined
       ? !keepFirst
-      : input.merged.putBack.includes(field) || (!repeat && !keepEdit));
+      : undone
+        ? input.merged.taken.includes(field)
+        : input.merged.putBack.includes(field) || (!repeat && !keepEdit));
 
   const literal = take ? landing : physical;
   const baseline = take

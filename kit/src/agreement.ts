@@ -71,6 +71,11 @@ export interface Agreement {
   // row does not hold, so a decline can put them back. Kept only within
   // `theirsBytes`; a decline then leaves the next read to write the rest.
   theirs?: Record<string, JsonValue>;
+  // The vendor's mark of a field from before it first moved while an edit of
+  // the field waited, `""` for none. Only this says the vendor changed a field:
+  // the two sides also differ where a row was settled as it stood, or the
+  // vendor reshaped what it took.
+  moved?: Record<string, string>;
   // A conflicted copy a kind never creates at the vendor, kept so removing its
   // tag does not have it created.
   copy?: true;
@@ -165,7 +170,10 @@ export function mark(value: unknown): string {
     : fingerprint(value).slice(0, 16);
 }
 
-function at(side: Readonly<Record<string, string>>, key: string): string {
+export function at(
+  side: Readonly<Record<string, string>>,
+  key: string,
+): string {
   return Object.hasOwn(side, key) ? (side[key] ?? "") : "";
 }
 
@@ -280,6 +288,8 @@ export interface Merged {
   readonly putBack: readonly string[];
   readonly seeded: readonly string[];
   readonly finerKept: readonly string[];
+  // Written from the entry.
+  readonly taken: readonly string[];
 }
 
 export function merge(input: MergeInput): Merged {
@@ -288,13 +298,16 @@ export function merge(input: MergeInput): Merged {
   const properties: Record<string, unknown> = { ...cleaned(row.properties) };
   const marfa: Record<string, string> = {};
   const waiting: Record<string, string> = {};
+  const moved: Record<string, string> = {};
   const lost: string[] = [];
   const kept: string[] = [];
   const merging: string[] = [];
   const putBack: string[] = [];
   const seeded: string[] = [];
   const finerKept: string[] = [];
+  const taken: string[] = [];
   const take = (field: string): void => {
+    taken.push(field);
     const value = held(theirs, field);
     if (value === undefined) Reflect.deleteProperty(properties, field);
     else properties[field] = value;
@@ -303,8 +316,12 @@ export function merge(input: MergeInput): Merged {
     if (agreement === undefined) return;
     const agreed = at(agreement.marfa, field);
     if (agreed !== "") marfa[field] = agreed;
+    const from = agreement.moved?.[field];
+    if (from !== undefined) moved[field] = from;
     if (mark(held(properties, field)) !== agreed && since !== undefined) {
       waiting[field] = since;
+      const last = at(agreement.vendor, field);
+      if (mark(held(theirs, field)) !== last) moved[field] ??= last;
     }
   };
 
@@ -313,10 +330,7 @@ export function merge(input: MergeInput): Merged {
   for (const field of fields) {
     if (unwritten.has(field)) {
       // The row keeps what it holds, and the agreement what it held.
-      if (agreement !== undefined) {
-        const agreed = at(agreement.marfa, field);
-        if (agreed !== "") marfa[field] = agreed;
-      }
+      keep(field, undefined);
       continue;
     }
     const vendorNow = mark(held(theirs, field));
@@ -324,6 +338,10 @@ export function merge(input: MergeInput): Merged {
       unread.has(field) && agreement !== undefined
         ? at(agreement.marfa, field)
         : mark(held(properties, field));
+    // What the vendor last held before it changed the field, if it has.
+    const before =
+      (unread.has(field) ? undefined : agreement?.moved?.[field]) ??
+      at(agreement?.vendor ?? {}, field);
     const observing = input.observe?.(field) === true;
     if (
       input.adopt === true &&
@@ -339,9 +357,7 @@ export function merge(input: MergeInput): Merged {
     if (
       input.adopt instanceof Set &&
       input.adopt.has(field) &&
-      (agreement === undefined ||
-        readOnly(field) ||
-        vendorNow !== at(agreement.vendor, field))
+      (agreement === undefined || readOnly(field) || vendorNow !== before)
     ) {
       if (
         agreement !== undefined &&
@@ -358,9 +374,9 @@ export function merge(input: MergeInput): Merged {
     if (
       input.finer?.has(field) === true &&
       (agreement === undefined ||
-        (vendorNow !== at(agreement.vendor, field) &&
+        (vendorNow !== before &&
           marfaNow === at(agreement.marfa, field) &&
-          ["", marfaNow].includes(at(agreement.vendor, field))))
+          ["", marfaNow].includes(before)))
     ) {
       finerKept.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;
@@ -403,11 +419,8 @@ export function merge(input: MergeInput): Merged {
     const vendorChanged = vendorNow !== at(agreement.vendor, field);
     const marfaChanged = marfaNow !== at(agreement.marfa, field);
     const since = agreement.waiting?.[field] ?? row.updated_at;
-    const merges = input.merges?.includes(field) === true;
     if (!marfaChanged) {
-      // An edit put back while it waited leaves the vendor's change to land.
-      const left = merges && Object.hasOwn(agreement.theirs ?? {}, field);
-      if (!vendorChanged && !left && input.unreadable?.(field) !== true) {
+      if (vendorNow === before && input.unreadable?.(field) !== true) {
         keep(field, undefined);
         continue;
       }
@@ -429,7 +442,7 @@ export function merge(input: MergeInput): Merged {
       keep(field, since);
       continue;
     }
-    if (merges) {
+    if (input.merges?.includes(field) === true) {
       merging.push(field);
       keep(field, since);
       continue;
@@ -492,6 +505,7 @@ export function merge(input: MergeInput): Merged {
     ...(agreement?.link !== undefined && { link: agreement.link }),
     ...(changedAt !== undefined && { changedAt }),
     ...(Object.keys(waiting).length > 0 && { waiting }),
+    ...(Object.keys(moved).length > 0 && { moved }),
   };
   const write =
     occurredAt !== undefined ||
@@ -513,7 +527,21 @@ export function merge(input: MergeInput): Merged {
     putBack,
     seeded,
     finerKept,
+    taken,
   };
+}
+
+// An answer that moved the vendor's side of these fields, which an edit it did
+// not answer waits on: `was` is the agreement from before it. `Store.set` drops
+// those that did not move.
+export function movedByAnswer(
+  was: Agreement,
+  next: Agreement,
+  fields: readonly string[],
+): Agreement {
+  const moved: Record<string, string> = {};
+  for (const field of fields) moved[field] = at(was.vendor, field);
+  return { ...next, moved: { ...moved, ...next.moved } };
 }
 
 export interface CarriedInput {
@@ -546,10 +574,16 @@ export function carried(input: CarriedInput): Agreement {
     Object.assign(vendor, answeredSide);
   }
   const changedAt = answered?.changed_at ?? agreement?.changedAt;
+  const moved = Object.fromEntries(
+    Object.entries(agreement?.moved ?? {}).filter(
+      ([field]) => !changed.includes(field),
+    ),
+  );
   return {
     vendor,
     marfa,
     state,
+    ...(Object.keys(moved).length > 0 && { moved }),
     ...(agreement?.link !== undefined && { link: agreement.link }),
     ...(changedAt !== undefined && { changedAt }),
   };
