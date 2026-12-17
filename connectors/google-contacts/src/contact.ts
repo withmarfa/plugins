@@ -317,16 +317,19 @@ function edited(
   return Object.fromEntries(
     Object.entries(next)
       .filter(([field, all]) => !isSame(all, google[field]))
-      .map(([field, all]) => [field, all.map(withoutMetadata)]),
+      .map(([field, all]) => [field, firstIsMain(all)]),
   );
 }
 
-// Google puts an entry sent with the mark of the primary one first again,
-// whatever the order (People API, live check 2026-12-17).
-function withoutMetadata(raw: Json): Json {
-  const left: Record<string, unknown> = { ...raw };
-  Reflect.deleteProperty(left, "metadata");
-  return left;
+// Google keeps the entry that was the main one first, whatever the order sent,
+// unless another is marked (People API, live check 2026-12-17).
+function firstIsMain(all: readonly Json[]): Json[] {
+  return all.map((raw, at) => {
+    const left: Record<string, unknown> = { ...raw };
+    Reflect.deleteProperty(left, "metadata");
+    if (at === 0 && all.length > 1) left["metadata"] = { sourcePrimary: true };
+    return left;
+  });
 }
 
 // What Google works out itself, or puts there where nothing was sent.

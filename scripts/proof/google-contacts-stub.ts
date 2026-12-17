@@ -508,7 +508,10 @@ export class PeopleStub {
       this.edit(
         person,
         Object.fromEntries(
-          named.map((field) => [field, primaryFirst(sent[field] ?? [])]),
+          named.map((field) => [
+            field,
+            primaryFirst(sent[field] ?? [], person.fields[field]?.[0]),
+          ]),
         ),
       );
       return this.view(person, query);
@@ -790,11 +793,27 @@ function cut(person: Form): Form {
   return person;
 }
 
-// An entry sent back with the mark of the primary one stays first.
-function primaryFirst(all: readonly Form[]): Form[] {
-  const isPrimary = (one: Form): boolean =>
-    (one["metadata"] as Form | undefined)?.["primary"] === true;
-  return [...all.filter(isPrimary), ...all.filter((one) => !isPrimary(one))];
+// The main entry stays first while it is sent at all, unless another is marked.
+function primaryFirst(all: readonly Form[], main: Form | undefined): Form[] {
+  const plain = (one: Form): Form =>
+    Object.fromEntries(
+      Object.entries(one).filter(([key]) => key !== "metadata"),
+    );
+  const marked = all.findIndex(
+    (one) => (one["metadata"] as Form | undefined)?.["sourcePrimary"] === true,
+  );
+  const key = (one: Form | undefined): unknown =>
+    one?.["value"] ?? one?.["name"] ?? one?.["streetAddress"];
+  const at =
+    marked >= 0
+      ? marked
+      : all.findIndex(
+          (one) => key(one) !== undefined && key(one) === key(main),
+        );
+  return [
+    ...all.filter((_, index) => index === at),
+    ...all.filter((_, index) => index !== at),
+  ].map(plain);
 }
 
 function fieldsIn(body: Form): Fields {
