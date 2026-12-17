@@ -25,6 +25,18 @@ export function shippedConnection(id: string): Shipped | undefined {
   return shipped.get(id);
 }
 
+const positioned: ReadonlySet<string> = new Set([
+  "attached-to",
+  "in-collection",
+  "in-thread",
+]);
+
+export function takesPosition(kind: ConnectionDefinition): boolean {
+  return shipped.has(kind.id)
+    ? positioned.has(kind.id)
+    : kind.property_schema?.["position"]?.type === "number";
+}
+
 export function wireOf(id: string): Shipped {
   return shipped.get(id) ?? { edge: id, inbound: false };
 }

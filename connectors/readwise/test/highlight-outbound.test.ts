@@ -379,7 +379,13 @@ function made(
       { id },
     ),
     {
-      connections: { "excerpt-of": { added: [source], removed: [] } },
+      connections: {
+        "excerpt-of": {
+          added: [{ ...source, position: null }],
+          removed: [],
+          moved: [],
+        },
+      },
       tags: { added: ["mine"], removed: [] },
       ...more,
     },
@@ -817,7 +823,13 @@ describe("a restore from the bin", () => {
   const back = (item: Item, source: Item): Change =>
     changeOf("restored", item, {
       was: "trashed",
-      connections: { "excerpt-of": { added: [source], removed: [] } },
+      connections: {
+        "excerpt-of": {
+          added: [{ ...source, position: null }],
+          removed: [],
+          moved: [],
+        },
+      },
       tags: { added: ["mine"], removed: [] },
     });
 

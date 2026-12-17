@@ -202,6 +202,8 @@ export interface Vendor {
       }
     | undefined;
   eachAnswers?: Record<string, string[]>[];
+  askMembers?: { connection: string; target: Target } | undefined;
+  memberAnswers?: [string, number | null][][];
   askHeld?: boolean;
   heldAnswers?: string[][];
   kindType?: TypeDefinition;
@@ -383,6 +385,20 @@ export function twoWayConnector(held: Vendor) {
     async onChange(change, context) {
       held.changes.push(change);
       held.duringChange?.(change);
+      if (held.askMembers !== undefined) {
+        const found = await context.members(
+          held.askMembers.connection,
+          held.askMembers.target,
+        );
+        (held.memberAnswers ??= []).push(
+          found
+            .map(({ item, position }): [string, number | null] => [
+              String(item.properties["vendor_id"] ?? item.properties["title"]),
+              position,
+            ])
+            .sort(([one], [other]) => one.localeCompare(other)),
+        );
+      }
       const intent =
         held.journaled === true
           ? (context.outbound.get(change.item.id) ??

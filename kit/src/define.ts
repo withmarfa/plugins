@@ -50,6 +50,13 @@ export interface Target {
   readonly type: string;
   /** The row's link, or its natural key where the type names none. */
   readonly id: string;
+  /**
+   * Where the row comes among the target's members, as the edge's `position`;
+   * left out, the edge keeps its own. Only where the edge type has a `position`
+   * number, such as `in-collection`; otherwise, or when not a finite number,
+   * the entry is not written and a condition names it.
+   */
+  readonly position?: number;
 }
 
 export interface FileSource {
@@ -61,9 +68,22 @@ export interface FileSource {
   }>;
 }
 
+/** A row at the other end of a connection, with the edge's `position`: `null` where it has none. */
+export type Placed = Item & { readonly position: number | null };
+
 export interface Connected {
-  readonly added: readonly Item[];
+  readonly added: readonly Placed[];
   readonly removed: readonly Item[];
+  /**
+   * Connections whose `position` changed in Marfa since the vendor last had
+   * it, with the new one, never added and removed. A position here or in
+   * `added` orders the row only against the target's current order in Marfa,
+   * so read that whole with `context.members`.
+   */
+  readonly moved: readonly {
+    readonly item: Item;
+    readonly position: number | null;
+  }[];
 }
 
 export type SettingKind = "text" | "number" | "boolean" | "choice";
@@ -460,7 +480,7 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
-  /** Connections made or removed in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
+  /** Connections made, removed or moved in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
   readonly connections?: Readonly<Record<string, Connected>>;
   /**
    * While the vendor's refusal of an earlier change stands, a mark of it. A
@@ -549,6 +569,16 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * members. Ask under the link the row holds now, before `setLink` gives it another.
    */
   readonly linked: RunContext<E>["linked"];
+  /**
+   * Every active row connected that way to the row `target` names, whoever
+   * wrote it, with its `position` (`null` if none), in no set order: a list's
+   * whole order in Marfa. Empty where Marfa lacks the target; a row of a type
+   * the key cannot read is left out, since Marfa hides its connection.
+   */
+  readonly members: (
+    connection: string,
+    target: Target,
+  ) => Promise<{ readonly item: Item; readonly position: number | null }[]>;
   /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
   readonly inspect: RunContext<E>["inspect"];
 }
