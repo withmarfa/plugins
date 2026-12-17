@@ -122,7 +122,7 @@ export interface DeleteBatch {
 }
 
 export interface ConfirmedDelete {
-  /** The trashed row, as `change.item.id` names it. */
+  /** The trashed or purged row, as `change.item.id` names it. */
   readonly item: string;
   /** What goes, as the owner reads it after "delete", such as `the list "Work" and its 12 tasks`. */
   readonly what: string;
@@ -137,6 +137,14 @@ export interface ConfirmedDelete {
 export interface ConfirmedDeletes {
   readonly vendor: string;
   readonly deletes: readonly ConfirmedDelete[];
+}
+
+export interface DeletesWaiting {
+  readonly why?: string;
+  /** The rows a delete would take whose changes have not reached the vendor. */
+  readonly blocked?: readonly string[];
+  /** The types not read while a delete waits. */
+  readonly unread: readonly string[];
 }
 
 interface AskedDelete extends ConfirmedDelete {
@@ -475,7 +483,7 @@ export class Holds {
     )
       ? ` To keep the ${batch.things}, restore the trashed rows in Marfa.`
       : "";
-    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}, so nothing is carried and the connector stops.${operations}${stale(setting, given, this.confirmed.deletes)}${undo}`;
+    const message = `Set ${setting}=${value} for one run to delete them. Rows trashed or purged in Marfa would delete ${listed.join(" and ")} in ${batch.vendor}, more than ${String(limit)} ${batch.things} and a quarter of what holds them, or more than ${String(holdCeiling)} ${batch.things}, so nothing is carried and the connector stops.${operations}${stale(setting, given, undefined)}${undo}`;
     this.options.condition("deletes-held", message);
     throw new Error(message);
   }
@@ -491,11 +499,8 @@ export class Holds {
     if (problem !== undefined)
       throw new Error(`confirmDeletes needs ${problem}`);
     this.asking = vendor;
-    for (const one of deletes) {
-      if (this.asked.has(one.item))
-        throw new Error(`confirmDeletes names ${one.item} twice`);
+    for (const one of deletes)
       this.asked.set(one.item, { ...one, trashedAt: trashedAt(one.item) });
-    }
   }
 
   asksFor(item: string): boolean {
@@ -531,27 +536,66 @@ export class Holds {
   }
 
   // Says the named deletes still wait, and what for where they are confirmed.
-  deletesWait(waiting: (item: string) => boolean, why: string): void {
+  // Ids go before the words that say what to do are cut.
+  deletesWait(
+    waiting: (item: string) => boolean,
+    { why, blocked = [], unread }: DeletesWaiting,
+  ): void {
     const deletes = [...this.asked.values()].filter(({ item }) =>
       waiting(item),
     );
     if (deletes.length === 0) return;
     const setting = confirmSetting(this.options.connector, "deletes");
     const value = this.valueOf(deletes);
-    const [start, end] = this.confirms(deletes)
-      ? [
-          `${setting}=${value} confirms deleting `,
-          ` from ${this.asking}. Leave it set until this condition clears: ${why}. To keep one, restore it in Marfa.`,
-        ]
-      : [
-          `Set ${setting}=${value} until this condition clears to delete `,
-          ` from ${this.asking}. To keep one, restore it in Marfa. Nothing else waits for it.${stale(setting, this.options.env[setting], undefined)}`,
-        ];
-    const what = listing(
-      deletes.map((one) => one.what),
-      this.options.conditionCap - start.length - end.length,
+    const keep = "To keep one, restore it in Marfa.";
+    const meanwhile =
+      unread.length > 0
+        ? `Meanwhile nothing of ${unread.join(" or ")} is read from ${this.asking}, since what an unanswered create made there can't be told apart.`
+        : undefined;
+    const whats = deletes.map((one) => one.what);
+    const said = (ids: number): { text: string; room: number } => {
+      const [start, end] = this.confirms(deletes)
+        ? [
+            `${setting}=${value} confirms deleting `,
+            [
+              ` from ${this.asking}. Leave it set until this condition clears. ${keep}`,
+              meanwhile,
+              why,
+              blocked.length > 0 &&
+                `Changes in Marfa to ${String(blocked.length)} ${blocked.length === 1 ? "row" : "rows"} it would take have not reached the vendor${ids === 0 ? "" : `${ids < blocked.length ? ", such as" : ":"} ${blocked.slice(0, ids).join(", ")}`}.`,
+            ],
+          ]
+        : [
+            `Set ${setting}=${value} until this condition clears to delete `,
+            [
+              ` from ${this.asking}. ${keep}`,
+              `${meanwhile ?? "Nothing else waits for it."}${stale(setting, this.options.env[setting], undefined)}`,
+            ],
+          ];
+      const rest = end.filter(Boolean).join(" ");
+      const room = this.options.conditionCap - start.length - rest.length;
+      return { text: `${start}${listing(whats, room)}${rest}`, room };
+    };
+    const enough = Math.min(100, whats.join(" and ").length);
+    let ids = Math.min(3, blocked.length);
+    while (ids > 0 && said(ids).room < enough) ids -= 1;
+    this.options.condition("deletes-waiting", said(ids).text);
+  }
+
+  // Says the vendor keeps what these purges would have deleted.
+  purgesUnconfirmed(purges: readonly ConfirmedDelete[]): void {
+    if (purges.length === 0) return;
+    const whats = purges.map(({ what }) => what);
+    const start = `${this.asking} keeps `;
+    const end =
+      purges.length === 1
+        ? ", since its row was purged in Marfa before the delete was confirmed and done. If it is no longer wanted, delete it there."
+        : ", since their rows were purged in Marfa before the deletes were confirmed and done. If they are no longer wanted, delete them there.";
+    this.options.info(`${start}${whats.join(" and ")}${end}`);
+    this.options.condition(
+      "purges-unconfirmed",
+      `${start}${listing(whats, this.options.conditionCap - start.length - end.length)}${end}`,
     );
-    this.options.condition("deletes-waiting", `${start}${what}${end}`);
   }
 
   // Called once preflight returns, when every holdDeletes of the run has been

@@ -108,7 +108,12 @@ function fixture(
       );
     },
     preflight({ trashes, purges }, context) {
-      const asked = trashes.filter(({ item }) => item.type === linkedType.id);
+      // One the vendor no longer has takes nothing, so nobody is asked.
+      const asked = [...trashes, ...purges].filter(
+        (change) =>
+          change.item.type === linkedType.id &&
+          lists.has(linkOf(change, context)),
+      );
       const ask = () => {
         context.confirmDeletes({
           vendor: "Test Tasks",
@@ -131,6 +136,16 @@ function fixture(
       if (options.preflight === undefined) ask();
       else options.preflight(trashes, context, ask);
       return Promise.resolve();
+    },
+    async remake({ item }, context) {
+      const link = String(item.properties["vendor_id"]);
+      if (down.has(link)) throw new Unreachable(`${link} got no answer`);
+      if (item.type !== linkedType.id || lists.has(link)) return false;
+      const made = `again-${link}`;
+      lists.set(made, String(item.properties["title"]));
+      calls.push(`remake list ${link}`);
+      await context.setLink(item, made);
+      return true;
     },
     async onChange(change, context) {
       const { item, kind } = change;
@@ -177,7 +192,13 @@ function fixture(
           if (to !== undefined)
             task.list = to.properties["vendor_id"] as string;
         } else lists.set(link, item.properties["title"] as string);
-        calls.push(to === undefined ? `update ${name}` : `move ${name}`);
+        calls.push(
+          kind === "restored"
+            ? `restore ${name}`
+            : to === undefined
+              ? `update ${name}`
+              : `move ${name}`,
+        );
         if (lost.delete("change")) throw new Unreachable("the answer was lost");
       }
       if (intent !== undefined)
@@ -542,16 +563,146 @@ it("ends the wait in a run that fails once the row is restored", async () => {
   expect(waits()).toBeUndefined();
 });
 
-it("hands a row purged while it waits to onChange as any purge", async () => {
+const kept = (): string | undefined => harness.problems()["purges-unconfirmed"];
+
+it.each([
+  ["no value is set", false],
+  ["the value shown is set", true],
+] as const)(
+  "never sends the purge of a row purged while it waits, where %s",
+  async (_, set) => {
+    const f = await seeded();
+    trash("work");
+    expect(await f.once(), output()).toBe(0);
+    const first = value();
+    harness.server.purge("work");
+    trash("t3");
+    harness.server.purge("t3");
+
+    expect(await f.once(set ? first : undefined), output()).toBe(0);
+    expect(f.seen).toEqual(["purged work", "purged t3"]);
+    // An unnamed purge goes by the same path.
+    expect(f.calls()).toEqual(["purge t3"]);
+    expect(waits()).toBeUndefined();
+    expect(kept()).toMatch(
+      /^Test Tasks keeps the list "Work" and its 2 tasks, since its row was purged in Marfa before the delete was confirmed and done\./,
+    );
+    expect(kept()).toContain("delete it there");
+
+    f.seen.length = 0;
+    expect(await f.once(set ? first : undefined), output()).toBe(0);
+    expect(f.seen).toEqual([]);
+    expect(f.calls()).toEqual([]);
+    expect(kept()).toBeUndefined();
+    expect([...f.tasks.keys()]).toEqual(["t1", "t2"]);
+  },
+);
+
+it("never sends the purges of rows binned and purged between two runs, and names each", async () => {
   const f = await seeded();
+  trash("work", "home");
+  harness.server.purge("work");
+  harness.server.purge("home");
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(kept()).toContain('the list "Work" and its 2 tasks');
+  expect(kept()).toContain('the list "Home" and its 1 tasks');
+  expect(kept()).toContain("delete them there");
+  expect([...f.lists.keys()]).toEqual(["work", "home"]);
+});
+
+it("never sends a purge that overtakes an unanswered create", async () => {
+  const f = await seeded({ journal: true });
+  const made = harness.server.insert("made", { title: "New" }, linkedType.id);
+  f.lost.add("create");
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual(["create New"]);
+  harness.server.trash(made.id);
+  harness.server.purge("made");
+  expect(await f.once(), output()).toBe(0);
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(f.lists.has(`made-${made.id}`)).toBe(true);
+  expect(harness.kept()["outbound"]).toBeUndefined();
+});
+
+it("never sends again a journaled purge that got no answer", async () => {
+  let asking = false;
+  const f = await seeded({
+    journal: true,
+    preflight: (_, _context, ask) => {
+      if (asking) ask();
+    },
+  });
+  trash("work");
+  harness.server.purge("work");
+  f.down.add("work");
+  expect(await f.once(), output()).toBe(0);
+  expect(harness.kept()["outbound"]).toHaveLength(1);
+  f.down.clear();
+  asking = true;
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(kept()).toContain('the list "Work"');
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(f.lists.has("work")).toBe(true);
+});
+
+it("lets go of a journaled delete that got no answer once its row is purged", async () => {
+  const f = await seeded({ journal: true });
   trash("work");
   expect(await f.once(), output()).toBe(0);
+  const first = value();
+  f.down.add("work");
+  expect(await f.once(first), output()).toBe(0);
+  f.down.clear();
   harness.server.purge("work");
-  expect(await f.once(), output()).toBe(0);
-  expect(f.seen).toEqual(["purged work"]);
-  expect(f.calls()).toEqual(["purge list work"]);
-  expect(waits()).toBeUndefined();
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(kept()).toContain('the list "Work"');
+  expect(Object.keys(harness.problems())).not.toContain("deletes-waiting");
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(await f.once(first), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
 });
+
+it("sends no purge where the run that names it fails, and names it on the next", async () => {
+  const f = await seeded();
+  trash("work");
+  harness.server.purge("work");
+  f.reading(() => {
+    throw new Error("the vendor broke off");
+  });
+  expect(await f.once()).toBe(1);
+  expect(kept()).toContain('the list "Work"');
+  f.reading(undefined);
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(f.lists.has("work")).toBe(true);
+});
+
+it.each([false, true])(
+  "settles a delete that landed without an answer, and asks nothing (journal %s)",
+  async (journal) => {
+    const f = await seeded({ journal });
+    trash("work");
+    expect(await f.once(), output()).toBe(0);
+    const first = value();
+    f.lost.add("delete");
+    expect(await f.once(first), output()).toBe(0);
+    expect(f.calls()).toEqual(["delete list work"]);
+    expect(waits()).toContain("The vendor has not taken it");
+
+    expect(await f.once(), output()).toBe(0);
+    expect(f.calls()).toEqual(["delete list work"]);
+    expect(harness.problems()).toEqual({});
+    expect(harness.kept()["outbound"]).toBeUndefined();
+    expect(await f.once(), output()).toBe(0);
+    expect(f.calls()).toEqual([]);
+  },
+);
 
 it("sends a confirmed delete on the next run where the run stopped before it", async () => {
   const f = await seeded();
@@ -579,7 +730,7 @@ it("keeps a confirmation the vendor did not answer, and sends it again", async (
   const first = value();
   f.down.add("work");
   expect(await f.once(first), output()).toBe(0);
-  expect(waits()).toContain("the vendor has not taken it");
+  expect(waits()).toContain("The vendor has not taken it");
   expect(value()).toBe(first);
   f.down.clear();
   expect(await f.once(first), output()).toBe(0);
@@ -633,7 +784,7 @@ it("lets a journaled delete go once its row is restored", async () => {
 
   expect(await f.once(), output()).toBe(0);
   expect(await f.once(), output()).toBe(0);
-  expect(f.calls()).toEqual(["update list work"]);
+  expect(f.calls()).toEqual(["restore list work"]);
   expect(f.lists.get("work")).toBe("Works");
   expect(harness.kept()["outbound"]).toBeUndefined();
   expect(harness.problems()).toEqual({});
@@ -652,16 +803,100 @@ it("sends no journaled delete whose row is restored in the run that would send i
   });
   expect(await f.once(first), output()).toBe(0);
   expect(await f.once(first), output()).toBe(0);
-  expect(f.calls()).toEqual([]);
+  expect(f.calls()).toEqual(["restore list work"]);
   expect(f.lists.has("work")).toBe(true);
   expect(harness.kept()["outbound"]).toBeUndefined();
   expect(harness.problems()).toEqual({});
 });
 
-it("holds a trash that overtakes an unanswered create, and sends it once confirmed", async () => {
+it.each([
+  ["offers a restored row to remake where its unanswered delete landed", 0],
+  ["makes it again once the vendor answers the remake", 1],
+] as const)("%s", async (_, silent) => {
+  // The connector names the row though the vendor has lost it, as one that
+  // reads the vendor from a cache would.
+  const f = await seeded({
+    journal: true,
+    preflight: (trashes, context) => {
+      context.confirmDeletes({
+        vendor: "Test Tasks",
+        deletes: trashes.map(({ item }) => ({
+          item: item.id,
+          what: "the list",
+          id: "work",
+          takes: [],
+          type: noteType.id,
+        })),
+      });
+    },
+  });
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  f.lost.add("delete");
+  expect(await f.once(value()), output()).toBe(0);
+  expect(f.calls()).toEqual(["delete list work"]);
+  harness.server.restore(row("work").id);
+
+  for (let run = 0; run < silent; run += 1) {
+    f.down.add("work");
+    expect(await f.once(), output()).toBe(0);
+    expect(f.calls()).toEqual([]);
+  }
+  f.down.clear();
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual(["remake list work"]);
+  expect(row("work").state).toBe("active");
+  expect(row("work").properties["vendor_id"]).toBe("again-work");
+  expect(harness.kept()["outbound"]).toBeUndefined();
+  expect(waits()).toBeUndefined();
+});
+
+it("asks again for a row trashed anew before the vendor answered its restore", async () => {
+  const f = await seeded({ journal: true });
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  f.down.add("work");
+  expect(await f.once(value()), output()).toBe(0);
+  harness.server.restore(row("work").id);
+  expect(await f.once(), output()).toBe(0);
+  expect(waits()).toBeUndefined();
+  f.down.clear();
+  trash("work");
+
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual([]);
+  expect(waits()).toContain('the list "Work"');
+  expect(await f.once(value()), output()).toBe(0);
+  expect(f.calls()).toEqual(["delete list work"]);
+  expect(harness.agreement(row("work").id)).not.toHaveProperty("doubted");
+});
+
+it("still offers the row to remake where it was trashed anew and restored again", async () => {
+  const f = await seeded({ journal: true });
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  f.down.add("work");
+  expect(await f.once(value()), output()).toBe(0);
+  harness.server.restore(row("work").id);
+  expect(await f.once(), output()).toBe(0);
+  trash("work");
+  expect(await f.once(), output()).toBe(0);
+  expect(waits()).toContain('the list "Work"');
+
+  harness.server.restore(row("work").id);
+  f.lists.delete("work");
+  f.down.clear();
+  expect(await f.once(), output()).toBe(0);
+  expect(f.calls()).toEqual(["remake list work"]);
+  expect(harness.agreement(row("work").id)).not.toHaveProperty("doubted");
+  expect(waits()).toBeUndefined();
+});
+
+it("holds a trash that overtakes an unanswered create, and says its type is not read meanwhile", async () => {
   const f = await seeded({ journal: true });
   const made = harness.server.insert("made", { title: "New" }, linkedType.id);
   f.lost.add("create");
+  const unread = `nothing of ${linkedType.id} is read from Test Tasks`;
   expect(await f.once(), output()).toBe(0);
   expect(f.calls()).toEqual(["create New"]);
   harness.server.trash(made.id);
@@ -670,11 +905,26 @@ it("holds a trash that overtakes an unanswered create, and sends it once confirm
   expect(f.calls()).toEqual([]);
   expect(Object.keys(harness.problems())).toEqual(["deletes-waiting"]);
   expect(waits()).toContain('the list "New" and its 0 tasks');
+  expect(waits()).toContain(unread);
+  expect(waits()).not.toContain("Nothing else waits");
   const first = value();
   expect(first).toMatch(/^1:/);
+  f.lists.set("garden", "Garden");
+  expect(await f.once(), output()).toBe(0);
+  expect(harness.server.rows.some((one) => one.source_id === "garden")).toBe(
+    false,
+  );
+
+  f.down.add(`made-${made.id}`);
+  expect(await f.once(first), output()).toBe(0);
+  expect(waits()).toContain(`test_confirm_deletes=${first} confirms`);
+  expect(waits()).toContain(unread);
+  f.down.clear();
 
   expect(await f.once(first), output()).toBe(0);
   expect(f.calls()).toEqual([`delete list made-${made.id}`]);
+  expect(await f.once(), output()).toBe(0);
+  expect(row("garden").state).toBe("active");
   expect(harness.kept()["outbound"]).toBeUndefined();
   expect(harness.problems()).toEqual({});
 });
@@ -710,6 +960,9 @@ it("shares the setting with holdDeletes, neither spending the other's value", as
     "";
   const batch = heldValue();
   expect(batch).toMatch(/^2:/);
+  expect(harness.problems()["deletes-held"]).toContain(
+    `test_confirm_deletes is ${list}, which names another batch.`,
+  );
   expect(await f.once("2:mistyped")).toBe(1);
   expect(heldValue()).toBe(batch);
 
@@ -738,6 +991,35 @@ it("keeps every condition within the room one has, value first", async () => {
   expect(f.calls()).toHaveLength(12);
 });
 
+it("names each delete and three rows in all where two wait for three rows each", async () => {
+  const f = await seeded();
+  const long = (name: string): string =>
+    `${name} ${"of a long name ".repeat(6)}`;
+  for (const list of ["a", "b"]) {
+    f.lists.set(list, long(`List ${list}`));
+    for (const at of [1, 2, 3])
+      f.tasks.set(`${list}${String(at)}`, { title: "Task", list });
+  }
+  expect(await f.once(), output()).toBe(0);
+  trash("a", "b");
+  expect(await f.once(), output()).toBe(0);
+  const first = value();
+  const moved = ["a1", "a2", "a3", "b1", "b2", "b3"];
+  for (const id of moved) {
+    harness.server.edit(row(id).id, { title: "Edited" });
+    f.down.add(id);
+  }
+  expect(await f.once(first), output()).toBe(0);
+  const said = waits() ?? "";
+  expect(said.length).toBeLessThanOrEqual(500);
+  expect(said).toContain(`test_confirm_deletes=${first} confirms deleting`);
+  expect(said).toContain('the list "List a of a long name');
+  expect(said).toContain("To keep one, restore it in Marfa.");
+  expect(said).toMatch(/\.$/);
+  expect(moved.filter((id) => said.includes(row(id).id))).toHaveLength(3);
+  expect(said).toContain("Changes in Marfa to 6 rows it would take");
+});
+
 it.each([
   [
     "a row that is not among the trashes",
@@ -749,7 +1031,7 @@ it.each([
         ],
       });
     },
-    "confirmDeletes names other, which is not among the trashes of this run",
+    "confirmDeletes names other, which is not among the trashes or purges of this run",
   ],
   [
     "a row twice",
