@@ -346,13 +346,14 @@ export function merge(input: MergeInput): Merged {
       else if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
-    // Not a change of its own: the vendor reading back a coarser word of what it was sent.
+    // Not a change of its own: the vendor reading back a coarser word of what it
+    // was sent, or of what its answer left out.
     if (
       input.finer?.has(field) === true &&
       (agreement === undefined ||
         (vendorNow !== at(agreement.vendor, field) &&
           marfaNow === at(agreement.marfa, field) &&
-          at(agreement.vendor, field) === at(agreement.marfa, field)))
+          ["", marfaNow].includes(at(agreement.vendor, field))))
     ) {
       finerKept.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;
