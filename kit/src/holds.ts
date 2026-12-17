@@ -130,28 +130,12 @@ export interface KeptHolds {
   // Archives a run released and has not yet all written, which the next run
   // finishes first: the value that confirmed them, if one did, and the keys.
   releasing?: { value?: string; hashes: Record<string, string> };
-  // What a spent value released that the connector still names, so a batch
-  // carried over several runs is confirmed once.
-  releasedDeletes?: string;
   // A spent value confirms nothing again, so the owner may leave it set or
   // clear it.
   confirmed?: { deletes?: string; archives?: string };
 }
 
 const hashBytes = 8;
-
-// A released delete is kept as 5 bytes, so one it does not name passes for one
-// of 24,000 about once in 45 million; more would leave the purges no room.
-const releasedBytes = 5;
-const releasedLimit = 24_000;
-
-function releasedHash(member: string): string {
-  return createHash("sha256")
-    .update(member)
-    .digest()
-    .subarray(0, releasedBytes)
-    .toString("hex");
-}
 
 export function keyHash(type: string, key: string): string {
   return createHash("sha256")
@@ -167,17 +151,14 @@ export function packed(hashes: Iterable<string>): string {
   ).toString("base64");
 }
 
-export function unpacked(
-  value: unknown,
-  each = hashBytes,
-): Set<string> | undefined {
+export function unpacked(value: unknown): Set<string> | undefined {
   if (typeof value !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     return undefined;
   const bytes = Buffer.from(value, "base64");
-  if (bytes.length === 0 || bytes.length % each !== 0) return undefined;
+  if (bytes.length === 0 || bytes.length % hashBytes !== 0) return undefined;
   const hashes = new Set<string>();
-  for (let at = 0; at < bytes.length; at += each)
-    hashes.add(bytes.subarray(at, at + each).toString("hex"));
+  for (let at = 0; at < bytes.length; at += hashBytes)
+    hashes.add(bytes.subarray(at, at + hashBytes).toString("hex"));
   return hashes;
 }
 
@@ -210,9 +191,7 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
       };
   }
   const gathered = packedByType(kept["gathered"]);
-  const releasedDeletes = kept["releasedDeletes"];
   return {
-    ...(typeof releasedDeletes === "string" && { releasedDeletes }),
     ...(gathered !== undefined && { gathered }),
     ...(releasing !== undefined && { releasing }),
     ...(Object.keys(confirmed).length > 0 && { confirmed }),
@@ -236,16 +215,6 @@ function takenBy(takes: Deleting["takes"]): string {
   return createHash("sha256")
     .update(JSON.stringify([...new Set(takes)].sort()))
     .digest("hex");
-}
-
-// The delete itself, and each thing it takes by name, so one whose cascade has
-// shrunk is still what was released and one whose cascade has grown is not.
-function hashesOf({ id, takes = [], trashed, operation, count }: Deleting) {
-  const [digest, names] =
-    typeof takes === "string" ? [takes, []] : [undefined, takes];
-  return [[id, digest, trashed === true, operation, count], ...names].map(
-    (member) => releasedHash(JSON.stringify(member)),
-  );
 }
 
 interface HoldOptions {
@@ -286,9 +255,6 @@ export class Holds {
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
   private deletesMatched = false;
-  private released: string | undefined;
-  // Every delete the connector named to `holdDeletes` this run.
-  private readonly named = new Set<string>();
 
   constructor(private readonly options: HoldOptions) {
     const kept = options.stored.releasing;
@@ -314,7 +280,6 @@ export class Holds {
         );
     }
     this.confirmed = { ...options.stored.confirmed };
-    this.released = options.stored.releasedDeletes;
   }
 
   holdsArchives(type: string): boolean {
@@ -356,7 +321,6 @@ export class Holds {
       gathered[type] = packed(hashes);
     }
     return {
-      ...(this.released !== undefined && { releasedDeletes: this.released }),
       ...(Object.keys(gathered).length > 0 && { gathered }),
       ...(releasing !== undefined && {
         releasing: {
@@ -380,8 +344,6 @@ export class Holds {
     const problem = confirmSettingProblem(this.options.settings, setting);
     if (problem !== undefined) throw new Error(`holdDeletes needs ${problem}`);
     const limit = batch.limit ?? holdLimit;
-    const released =
-      unpacked(this.released, releasedBytes) ?? new Set<string>();
     const wholes = batch.from.map((whole) => {
       const byId = new Map<
         string,
@@ -390,7 +352,6 @@ export class Holds {
           takes: string;
           trashed: boolean;
           operations: readonly string[];
-          hashes: readonly string[];
         }
       >();
       for (const one of whole.deletes) {
@@ -417,12 +378,7 @@ export class Holds {
               ...(one.operation === undefined ? [] : [one.operation]),
             ]),
           ].sort(),
-          hashes: [...(was?.hashes ?? []), ...hashesOf(one)],
         });
-      }
-      for (const [id, { hashes }] of byId) {
-        for (const hash of hashes) this.named.add(hash);
-        if (hashes.every((hash) => released.has(hash))) byId.delete(id);
       }
       const count = [...byId.values()].reduce((sum, one) => sum + one.count, 0);
       return { whole, byId, count };
@@ -449,10 +405,6 @@ export class Holds {
     if (given === value) {
       this.deletesMatched = true;
       this.confirmed.deletes = value;
-      for (const { byId } of wholes)
-        for (const { hashes } of byId.values())
-          for (const hash of hashes) released.add(hash);
-      this.released = packed(released);
       this.options.info(
         `${setting} confirms deleting ${String(count)} ${batch.things} from ${batch.vendor}`,
       );
@@ -491,14 +443,7 @@ export class Holds {
   // Called once preflight returns, when every holdDeletes of the run has been
   // made: a value none of them used was set for a batch that has gone, and is
   // spent, so it cannot release the same rows if they are trashed again.
-  // A released delete the connector named no more is done with, so the same one
-  // made again needs a new value.
   preflighted(): void {
-    const standing = [
-      ...(unpacked(this.released, releasedBytes) ?? new Set<string>()),
-    ].filter((hash) => this.named.has(hash));
-    this.released =
-      standing.length > 0 ? packed(standing.slice(-releasedLimit)) : undefined;
     if (this.deletesMatched) return;
     const given =
       this.options.env[confirmSetting(this.options.connector, "deletes")];

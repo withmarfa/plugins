@@ -119,11 +119,12 @@ function fixture(options: Options = {}) {
 let purged = 0;
 // Straight into the log: a row at a time would cost the scripted server the
 // square of their number.
-function emptyBin(count: number): string[] {
-  const made = Array.from({ length: count }, () => {
+function emptyBin(count: number, ids: readonly string[] = []): string[] {
+  const made = Array.from({ length: count }, (_, at) => {
     purged += 1;
     const name = String(purged);
-    const at = "2026-09-25T08:00:00.000Z";
+    const vendorId = ids[at] ?? `vendor-${name}`;
+    const when = "2026-09-25T08:00:00.000Z";
     harness.server.log.push({
       id: harness.server.head + 1,
       event: "item.purged",
@@ -132,17 +133,17 @@ function emptyBin(count: number): string[] {
         type: linkedType.id,
         source: "test",
         source_id: `row-${name}`,
-        properties: { title: `Row ${name}`, note, vendor_id: `vendor-${name}` },
+        properties: { title: `Row ${name}`, note, vendor_id: vendorId },
         state: "trashed",
         tier: "feed",
         version: 2,
-        occurred_at: at,
-        created_at: at,
-        updated_at: at,
-        trashed_at: at,
+        occurred_at: when,
+        created_at: when,
+        updated_at: when,
+        trashed_at: when,
       },
     });
-    return `vendor-${name}`;
+    return vendorId;
   });
   return made;
 }
@@ -203,7 +204,7 @@ it.each([300, 3_000])(
 );
 
 it.each([300, 3_000, 20_000])(
-  "holds %i purges whole under one code, then deletes exactly them over several runs",
+  "holds %i purges whole under one code, and what a stopped run leaves of them under another",
   { timeout: 300_000 },
   async (count) => {
     const f = fixture({ hold: true });
@@ -227,38 +228,66 @@ it.each([300, 3_000, 20_000])(
     expect(await f.once(code), said()).toBe(0);
     expect(f.deleted).toEqual(expected.slice(0, third));
     expect(held()).toBeUndefined();
+    delete f.use.before;
 
-    // Made after the confirmation, so it does not cover them.
     const later = emptyBin(150);
     expect(await f.once(code)).toBe(1);
-    expect(f.deleted).toHaveLength(third);
     const next = value();
-    expect(next).toMatch(/^150:/);
+    expect(next).toMatch(new RegExp(`^${String(count - third + 150)}:`));
     expect(await f.once()).toBe(1);
     expect(value()).toBe(next);
+    expect(f.deleted).toHaveLength(third);
 
-    delete f.use.before;
     expect(await f.once(next), said()).toBe(0);
     expect(f.deleted).toEqual([...expected, ...later]);
     expect(most()).toBeLessThan(stateLimit - roomForTheRest);
   },
 );
 
-it("keeps a confirmation for the batch it named once its value is cleared", async () => {
+it.each([
+  ["asks again for a large rest", 50, 250],
+  ["sends a small rest", 250, 50],
+])(
+  "%s of a confirmed batch once the run that sent it was killed",
+  async (_, sent, rest) => {
+    const f = fixture({ hold: true });
+    expect(await f.once(), said()).toBe(0);
+    const expected = emptyBin(300);
+    expect(await f.once()).toBe(1);
+    const code = value();
+    let restore: (() => void) | undefined;
+    f.use.before = (_change, at) => {
+      if (at <= sent) return;
+      restore = snapshot();
+      throw new Error("killed");
+    };
+    expect(await f.once(code)).toBe(1);
+    expect(restore).toBeDefined();
+    restore?.();
+    delete f.use.before;
+    if (rest > 100) {
+      expect(await f.once(code)).toBe(1);
+      expect(f.deleted).toEqual(expected.slice(0, sent));
+      expect(value()).toMatch(new RegExp(`^${String(rest)}:`));
+      expect(await f.once(value()), said()).toBe(0);
+    } else expect(await f.once(), said()).toBe(0);
+    expect(f.deleted).toEqual(expected);
+  },
+);
+
+it("never releases a vendor ID used again by the value its first delete was confirmed with", async () => {
   const f = fixture({ hold: true });
   expect(await f.once(), said()).toBe(0);
-  const expected = emptyBin(300);
+  const ids = emptyBin(150);
   expect(await f.once()).toBe(1);
   const code = value();
-  f.use.before = (_, at) => {
-    if (at > 50) throw new Unreachable("down", { scope: "vendor" });
-  };
   expect(await f.once(code), said()).toBe(0);
-  delete f.use.before;
-  expect(await f.once(), said()).toBe(0);
-  expect(f.deleted).toEqual(expected);
-  expect(await f.once(), said()).toBe(0);
-  expect(harness.kept()["releasedDeletes"]).toBeUndefined();
+  expect(f.deleted.splice(0)).toEqual(ids);
+  emptyBin(150, ids);
+  expect(await f.once(code)).toBe(1);
+  expect(await f.once()).toBe(1);
+  expect(value()).not.toBe(code);
+  expect(f.deleted).toEqual([]);
 });
 
 it.each([

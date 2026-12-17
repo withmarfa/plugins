@@ -3265,7 +3265,7 @@ describe("the safety stop", () => {
     expect(writes("DELETE")).toHaveLength(11);
   });
 
-  it("deletes a confirmed purge of 300 events over two runs", async () => {
+  it("asks again for the large rest of a confirmed purge of 300 events", async () => {
     await many(300, me, { description: "n".repeat(3_000) });
     purgeFirst(300);
     expect(await once()).toBe(1);
@@ -3280,7 +3280,10 @@ describe("the safety stop", () => {
       );
     await landed({ google_calendar_confirm_deletes: value });
     expect(server.connectorState?.["loggedPurges"]).toBeDefined();
-    await landed();
+    expect(await once({ google_calendar_confirm_deletes: value })).toBe(1);
+    const rest = confirmation();
+    expect(rest).toMatch(/^200:/);
+    await landed({ google_calendar_confirm_deletes: rest });
     for (let n = 0; n < 300; n += 1)
       expect(calendar.event(me, `e${String(n)}`)?.["status"]).toBe("cancelled");
     expect(server.connectorState?.["loggedPurges"]).toBeUndefined();

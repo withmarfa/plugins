@@ -4,14 +4,8 @@ import {
   type Change,
   type SettingsDeclaration,
 } from "../src/define.js";
-import {
-  confirmationOf,
-  confirmSetting,
-  Holds,
-  overHold,
-  type Deleting,
-  type KeptHolds,
-} from "../src/holds.js";
+import { confirmationOf, confirmSetting, overHold } from "../src/holds.js";
+import { Unreachable } from "../src/rows.js";
 import { start } from "./installed.js";
 import { Harness, linkedType } from "./harness.js";
 
@@ -51,74 +45,6 @@ describe("confirmationOf", () => {
   });
 });
 
-describe("a released batch", () => {
-  const setting = "test_confirm_deletes";
-  // One run's preflight: what it keeps, or the value the hold asks for.
-  const preflight = (
-    deletes: readonly Deleting[],
-    stored: KeptHolds,
-    given?: string,
-  ): KeptHolds | string => {
-    const holds = new Holds({
-      connector: "test",
-      vendor: "Test Vendor",
-      settings: [{ name: setting, label: "Confirm deletes", kind: "text" }],
-      env: { [setting]: given },
-      archiving: new Map(),
-      stored,
-      info: () => undefined,
-      condition: () => undefined,
-    });
-    try {
-      holds.holdDeletes({
-        vendor: "Test Vendor",
-        things: "bookmarks",
-        from: [{ where: "in the library", size: 60, deletes }],
-      });
-    } catch (error) {
-      return /=(\S+) for/.exec((error as Error).message)?.[1] ?? "";
-    }
-    holds.preflighted();
-    return holds.kept();
-  };
-  const bookmarks = (count: number) =>
-    Array.from({ length: count }, (_, at) => `bookmark:${String(at)}`);
-  const folder = (takes: readonly string[]): Deleting => ({
-    id: "folder:1",
-    takes,
-  });
-  const release = (batch: readonly Deleting[]): KeptHolds => {
-    const value = preflight(batch, {});
-    if (typeof value !== "string") throw new Error("nothing was held");
-    const kept = preflight(batch, {}, value);
-    if (typeof kept === "string") throw new Error("the value released nothing");
-    return kept;
-  };
-
-  it("covers a delete whose cascade has shrunk, and not one whose cascade has grown", () => {
-    const released = release([folder(bookmarks(40))]);
-    expect(preflight([folder(bookmarks(30))], released)).toBeTypeOf("object");
-    expect(preflight([folder(bookmarks(41))], released)).toMatch(/^42:/);
-  });
-
-  it("covers no purge of what was confirmed as a trash", () => {
-    const of = (trashed: boolean): Deleting[] =>
-      bookmarks(30).map((id) => ({ id, trashed }));
-    const released = release(of(true));
-    expect(preflight(of(true), released)).toBeTypeOf("object");
-    expect(preflight(of(false), released)).toMatch(/^30:/);
-  });
-
-  it("is over for each delete once a run no longer names it", () => {
-    const batch = bookmarks(60).map((id) => ({ id }));
-    const released = release(batch);
-    const rest = preflight(batch.slice(30), released) as KeptHolds;
-    expect(preflight(batch.slice(30), rest)).toBeTypeOf("object");
-    expect(preflight(batch, rest)).toMatch(/^30:/);
-    expect(preflight([], rest)).not.toHaveProperty("releasedDeletes");
-  });
-});
-
 let harness: Harness;
 beforeEach(async () => {
   harness = await Harness.create();
@@ -141,6 +67,7 @@ function fixture(
 ) {
   let size = options.size ?? 40;
   let reads = 0;
+  let down = false;
   const deleted: string[] = [];
   const connector = defineConnector({
     name: "test",
@@ -184,6 +111,7 @@ function fixture(
       return Promise.resolve();
     },
     onChange(change) {
+      if (down) throw new Unreachable("down", { scope: "vendor" });
       if (change.kind === "trashed" || change.kind === "purged")
         deleted.push(change.item.source_id ?? change.item.id);
       return Promise.resolve(undefined);
@@ -194,6 +122,9 @@ function fixture(
     reads: () => reads,
     size: (next: number) => {
       size = next;
+    },
+    down: (next: boolean) => {
+      down = next;
     },
     once: (values: Record<string, unknown> = { [confirm]: undefined }) =>
       start(connector, harness.runtime(["--once"], values)),
@@ -324,6 +255,31 @@ it("releases the batch a value was set for in the run that holds it, and spends 
   expect(await f.once({ [confirm]: second }), harness.lines.join("\n")).toBe(0);
   expect(f.deleted).toHaveLength(60);
   expect(harness.kept()["confirmed"]).toEqual({ deletes: second });
+});
+
+it("asks again for a confirmed batch nothing was sent of, once another was held and it was trashed again", async () => {
+  const f = fixture({ size: 100 });
+  expect(await f.once()).toBe(0);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  const first = value();
+  f.down(true);
+  await f.once({ [confirm]: first });
+  f.down(false);
+  trash(30, 60);
+  expect(await f.once()).toBe(1);
+  expect(held()).toContain("60 of the 100 entries");
+  for (let at = 0; at < 60; at += 1)
+    harness.server.restore(harness.server.row(`e${String(at)}`).id);
+  trash(0, 30);
+  expect(await f.once()).toBe(1);
+  expect(await f.once({ [confirm]: first })).toBe(1);
+  expect(value()).not.toBe(first);
+  expect(f.deleted).toEqual([]);
+  expect(await f.once({ [confirm]: value() }), harness.lines.join("\n")).toBe(
+    0,
+  );
+  expect(f.deleted).toHaveLength(30);
 });
 
 it("lets a value for a batch of trashes release no purge of the same rows", async () => {

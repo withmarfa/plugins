@@ -137,9 +137,6 @@ export function stateOf(kept: Kept): Record<string, unknown> {
     ...(kept.carried !== undefined && { carried: kept.carried }),
     ...(kept.ownerLinks !== undefined && { ownerLinks: kept.ownerLinks }),
     ...(kept.releasing !== undefined && { releasing: kept.releasing }),
-    ...(kept.releasedDeletes !== undefined && {
-      releasedDeletes: kept.releasedDeletes,
-    }),
     ...(kept.confirmed !== undefined && { confirmed: kept.confirmed }),
     ...(kept.withdrawn?.length && { withdrawn: kept.withdrawn }),
     ...(kept.trashing !== undefined &&

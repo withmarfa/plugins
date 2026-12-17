@@ -550,9 +550,8 @@ export interface PreflightContext<
    * cascades counted, unless `<connector>_confirm_deletes` names exactly that
    * batch: every delete of every whole and what each cascade takes.
    *
-   * A confirmation passes one batch, however many runs it takes, while each
-   * delete keeps its `id`; the kit spends it before anything is sent. Only from
-   * `preflight`.
+   * A confirmation passes one batch; the kit spends it before anything is sent.
+   * Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
 }

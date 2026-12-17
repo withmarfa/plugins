@@ -729,7 +729,7 @@ describe("a large batch of deletes", () => {
 });
 
 describe("a bin of 300 bookmarks emptied at once", () => {
-  it("is confirmed once and deleted over two runs", async () => {
+  it("is confirmed, then confirmed again for the large rest a stopped vendor left", async () => {
     const all = Array.from({ length: 300 }, (_, at) =>
       w.raindrop.bookmark(`B ${String(at)}`, { note: "n".repeat(3_000) }),
     );
@@ -747,7 +747,10 @@ describe("a bin of 300 bookmarks emptied at once", () => {
       w.raindrop.refuse(new RegExp(`^PUT raindrop/${id}$`), 503);
     await ok({ raindrop_confirm_deletes: value });
     expect(w.harness.kept()["loggedPurges"]).toBeDefined();
-    await ok();
+    expect(await run({ raindrop_confirm_deletes: value })).not.toBe(0);
+    const rest = confirmation();
+    expect(rest).toMatch(/^200:/);
+    await ok({ raindrop_confirm_deletes: rest });
     expect(
       all.filter(
         (one) => w.raindrop.bookmarks.get(one._id)?.collection.$id !== -99,
