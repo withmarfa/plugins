@@ -201,6 +201,11 @@ export class World {
 
   once(settings: Record<string, unknown> = {}): Promise<number> {
     this.connector = this.fresh();
+    return this.again(settings);
+  }
+
+  /** Another run of the process that ran last. */
+  again(settings: Record<string, unknown> = {}): Promise<number> {
     return start(
       this.connector,
       this.harness.runtime(["--once"], { ...clientSettings, ...settings }),
