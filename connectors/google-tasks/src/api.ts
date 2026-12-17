@@ -238,13 +238,15 @@ export class TasksApi {
 
   /** `undefined` where Google no longer has it. */
   list(id: string): Promise<TaskList | undefined> {
-    return orGone(
-      this.send("GET", listPath(id)).then((body) => read(body, listOf)),
-    );
+    return this.listAt(listPath(id));
   }
 
   defaultList(): Promise<TaskList | undefined> {
-    return this.list("@default");
+    return this.listAt("/users/@me/lists/@default");
+  }
+
+  private listAt(path: string): Promise<TaskList | undefined> {
+    return orGone(this.send("GET", path).then((body) => read(body, listOf)));
   }
 
   async createList(title: string): Promise<TaskList> {
