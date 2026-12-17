@@ -151,6 +151,7 @@ class Reader {
       if (tasks === undefined) continue;
       if (everything || kept === undefined) whole += 1;
       await this.hand(context.forScope(`list:${list.id}`), list, tasks);
+      if (tasks.some((one) => session.seen.returning.has(one.id))) continue;
       const next = new Map(progress).set(list.id, {
         updated: list.updated,
         shape,
@@ -234,10 +235,12 @@ class Reader {
   }
 
   private async entries(
-    found: readonly { task: Task; list: string }[],
+    read: readonly { task: Task; list: string }[],
   ): Promise<Entry[]> {
-    if (found.length === 0) return [];
     const { context, session } = this;
+    const { returning, times } = session.seen;
+    const found = read.filter(({ task }) => !returning.has(task.id));
+    if (found.length === 0) return [];
     const ids = new Set(
       found.flatMap(({ task }) => [
         task.id,
@@ -258,7 +261,7 @@ class Reader {
         list,
         row === undefined
           ? undefined
-          : session.seen.times.state(task.id, task.due, row.properties),
+          : times.state(task.id, task.due, row.properties),
       );
       const { parent } = task;
       const above = parent === undefined ? undefined : rows.get(parent);

@@ -51,6 +51,7 @@ function coreTypes(marfa: ScriptedServer): void {
 export const later = 25 * 3_600_000;
 
 export class World {
+  private processes = 0;
   private connector = this.fresh();
 
   private constructor(
@@ -88,10 +89,15 @@ export class World {
   /** What another process would start with: nothing but what Marfa holds. */
   private fresh() {
     const memory = newMemory();
+    const process = String((this.processes += 1));
     return () =>
       connectorWith(
         {
-          endpoints: { ...this.google.endpoints, api: this.tasks.url },
+          endpoints: {
+            // The shared package keeps one grant a process, told apart by this.
+            userinfo: `${this.google.endpoints.userinfo}?${process}`,
+            api: this.tasks.url,
+          },
           now: this.google.now,
         },
         memory,

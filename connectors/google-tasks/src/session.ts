@@ -37,6 +37,8 @@ class Seen {
   readonly deleting = new Set<string>();
   /** For each list the owner is asked about, the tasks named to them. */
   readonly asked = new Map<string, ReadonlySet<string>>();
+  /** On their way back from the bin, not yet known to be in their place. */
+  readonly returning = new Set<string>();
   /** Moved to another list without the parent it was under. */
   readonly left = new Map<string, { parent: string; list: string }>();
 

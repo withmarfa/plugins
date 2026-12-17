@@ -217,10 +217,6 @@ export class GoogleTasksStub {
     this.armed.length = 0;
   }
 
-  get faultsLeft(): number {
-    return this.armed.length;
-  }
-
   /** Resolves once a request hangs. */
   async hung(): Promise<void> {
     await new Promise<void>((done) => this.waiters.push(done));

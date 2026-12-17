@@ -18,6 +18,7 @@ import {
   named,
   sessionFor,
   textOf,
+  type Held,
   type Session,
   type WriteContext,
   type Writing,
@@ -207,21 +208,37 @@ export function remake(
     const found = await session.find(link, textOf(item, "list_id"));
     if (found === undefined)
       return (await create(change, context, session)).live;
-    const { list } = found;
-    let { task } = found;
-    if (task.deleted) {
-      task = await session.api.changeTask(list, task, { deleted: false });
-      session.took(task, list);
-    }
-    // Google brings a task back without its place under another.
-    const parent = parentAfter(change, undefined);
-    if (parent !== undefined && task.parent === undefined) {
-      const above = await session.find(parent, list);
-      if (above?.task.deleted === false && above.list === list)
-        session.took(await session.api.moveTask(list, task, { parent }), list);
-    }
+    await bringBack(change, found, session);
     return false;
   });
+}
+
+async function bringBack(
+  change: Change,
+  { task, list }: Held,
+  session: Session,
+): Promise<void> {
+  const { api, seen } = session;
+  // Google brings a task back without its place under another, and a read in
+  // between would take that place from the row.
+  seen.returning.add(task.id);
+  let held = task;
+  try {
+    if (held.deleted) {
+      held = await api.changeTask(list, held, { deleted: false });
+      session.took(held, list);
+    }
+    const parent = parentAfter(change, undefined);
+    if (parent !== undefined && held.parent === undefined) {
+      const above = await session.find(parent, list);
+      if (above?.task.deleted === false && above.list === list)
+        session.took(await api.moveTask(list, held, { parent }), list);
+    }
+  } catch (error) {
+    if (isRefusal(error)) seen.returning.delete(task.id);
+    throw error;
+  }
+  seen.returning.delete(task.id);
 }
 
 export async function preflight(
