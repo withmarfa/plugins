@@ -1,6 +1,8 @@
 import {
+  agreedPosition,
   vendorConnections,
   withConnections,
+  withPosition,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -20,7 +22,8 @@ import {
   type Rows,
   type Spec,
 } from "./rows.js";
-import { wireOf } from "./shipped.js";
+import type { JournaledCarried } from "./outbound.js";
+import { takesPosition, wireOf } from "./shipped.js";
 import type { Store } from "./store.js";
 import type { Updated } from "./watch.js";
 
@@ -33,6 +36,17 @@ function keyOf(target: Target): string {
 function targetOf(key: string): Target {
   const at = key.indexOf(" ");
   return { type: key.slice(0, at), id: key.slice(at + 1) };
+}
+
+function carriedKey(type: string, target: string): string {
+  return `${type} ${target}`;
+}
+
+export function positionOn(edge: Edge): number | null {
+  const position = edge.properties["position"];
+  return typeof position === "number" && Number.isFinite(position)
+    ? position
+    : null;
 }
 
 const sharedWithPeople: ReadonlySet<string> = new Set([
@@ -182,27 +196,41 @@ export function mayHaveLeft(
 export interface Carried {
   readonly connections: Record<string, Connected>;
   readonly agreed: Record<string, string[]>;
+  // Marfa's agreed position of each target moved or removed, which a decline
+  // puts back.
+  readonly restore?: Record<string, Record<string, number | null>>;
   readonly deferred: boolean;
   readonly unplaced: boolean;
 }
 
 export type Undo = Readonly<
-  Record<string, { readonly remove: string[]; readonly redraw: string[] }>
+  Record<
+    string,
+    {
+      readonly remove: string[];
+      readonly redraw: string[];
+      readonly place: Readonly<Record<string, number | null>>;
+    }
+  >
 >;
 
-export function undoOf(moved: Carried): Undo {
+export function undoOf(moved: JournaledCarried): Undo {
   return Object.fromEntries(
     Object.entries(moved.connections).map(([type, carried]) => [
       type,
       {
         remove: carried.added.map((row) => row.id),
         redraw: carried.removed.map((row) => row.id),
+        place: moved.restore?.[type] ?? {},
       },
     ]),
   );
 }
 
 export class Connections {
+  // The vendor's positions first held back in this run, by row, type and target.
+  private readonly heldThisRun = new Set<string>();
+
   constructor(
     private readonly marfa: Marfa,
     private readonly kinds: ReadonlyMap<string, ConnectionDefinition>,
@@ -305,14 +333,17 @@ export class Connections {
     named: ReadonlyMap<string, Readonly<Record<string, readonly Target[]>>>,
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
+    carrying: readonly string[] = [],
   ): Promise<void> {
     const ids = [...new Set([...named.keys(), ...retry])].filter(
       (id) =>
         this.rowOf(id)?.item.state !== "trashed" &&
         (Object.keys(named.get(id) ?? {}).length > 0 ||
-          Object.keys(this.store.get(id)?.pending ?? {}).length > 0),
+          Object.keys(this.store.get(id)?.pending ?? {}).length > 0 ||
+          Object.keys(this.store.get(id)?.pendingAt ?? {}).length > 0),
     );
     const edges = await this.edgesOf(ids);
+    const carried = await this.carriedInto(carrying);
     const plans: Plan[] = [];
     for (const id of ids) {
       const agreement = this.store.get(id);
@@ -321,6 +352,7 @@ export class Connections {
       for (const type of new Set([
         ...Object.keys(said),
         ...Object.keys(agreement.pending ?? {}),
+        ...Object.keys(agreement.pendingAt ?? {}),
       ])) {
         const candidate = incoming.get(id);
         const entry =
@@ -337,6 +369,7 @@ export class Connections {
           said[type],
           edges.get(id)?.edges ?? [],
           entry,
+          carried,
         );
         if (plan !== undefined) plans.push(plan);
       }
@@ -365,6 +398,7 @@ export class Connections {
         item: plan.item,
         type: plan.type,
         target,
+        position: plan.placed.get(target),
         ...(plan.entry !== undefined && { entry: plan.entry }),
       })),
     )) {
@@ -373,8 +407,22 @@ export class Connections {
       );
       plan?.kept.delete(refused.target);
       plan?.vendor?.delete(refused.target);
+      plan?.placed.delete(refused.target);
     }
+    const missed = await this.reposition(
+      plans.flatMap((plan) =>
+        plan.place.map((edge) => ({
+          item: plan.item,
+          type: plan.type,
+          edge,
+          position: plan.placed.get(edge.to_id) ?? null,
+          ...(plan.entry !== undefined && { entry: plan.entry }),
+        })),
+      ),
+    );
     for (const plan of plans) {
+      for (const edge of plan.place)
+        if (missed.has(edge.id)) plan.placed.delete(edge.to_id);
       if ((await this.freshOwned(plan.item.id, plan.entry)) === undefined)
         continue;
       const agreement = this.store.get(plan.item.id);
@@ -385,6 +433,7 @@ export class Connections {
         plan.kept,
         plan.unresolved,
         plan.vendor,
+        { at: plan.placed, pending: plan.pendingAt },
       );
       if (JSON.stringify(next) !== JSON.stringify(agreement)) {
         this.store.set(plan.item.id, next);
@@ -405,7 +454,8 @@ export class Connections {
     type: string,
     said: readonly Target[] | undefined,
     edges: readonly Edge[],
-    entry?: Entry,
+    entry: Entry | undefined,
+    carried: ReadonlySet<string>,
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
@@ -423,7 +473,20 @@ export class Connections {
     const agreed = new Set(agreedList ?? []);
     const seeding = said !== undefined && agreedList === undefined;
     const named = said ?? (agreement.pending?.[type] ?? []).map(targetOf);
-    const held = [...(await this.resolve(named))];
+    const waitedAt = agreement.pendingAt?.[type] ?? {};
+    // Held back from an earlier run while Marfa's change to the target was
+    // carried: written once it is not, whether or not the vendor names it again.
+    const owed =
+      said === undefined
+        ? Object.keys(waitedAt)
+            .filter((key) => !named.some((target) => keyOf(target) === key))
+            .map(targetOf)
+        : [];
+    const known = await this.resolve([...named, ...owed]);
+    const held = named.flatMap((target): [string, Item][] => {
+      const row = known.get(keyOf(target));
+      return row === undefined ? [] : [[keyOf(target), row]];
+    });
     const live = held.filter(([, row]) => row.state !== "trashed");
     const binned = held.filter(([, row]) => row.state === "trashed");
     const wanted = new Set([
@@ -438,7 +501,7 @@ export class Connections {
     // No edge is drawn to a row in the bin, so only one the row already holds stays.
     const standing = binned.filter(([, row]) => current.has(row.id));
     for (const [, row] of standing) wanted.add(row.id);
-    const resolved = new Set([...live, ...standing].map(([key]) => key));
+    const resolved = new Map([...live, ...standing]);
     const unresolved = named
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
@@ -448,10 +511,69 @@ export class Connections {
     const add = [...wanted].filter(
       (target) => !current.has(target) && (mirror || !agreed.has(target)),
     );
-    const remove = [...current].filter(
-      ([target]) => !wanted.has(target) && (mirror || agreed.has(target)),
-    );
+    const remove = [...current]
+      .filter(
+        ([target]) => !wanted.has(target) && (mirror || agreed.has(target)),
+      )
+      .map(([target, edge]): [string, string] => [target, edge.id]);
+    const told = new Map<string, { key: string; position: number }>();
+    const pendingAt: Record<string, number> = {};
+    for (const target of named) {
+      const key = keyOf(target);
+      const position = said === undefined ? waitedAt[key] : target.position;
+      if (position === undefined || !takesPosition(kind)) continue;
+      const row = resolved.get(key);
+      if (row === undefined) pendingAt[key] = position;
+      else told.set(row.id, { key, position });
+    }
+    for (const target of owed) {
+      const key = keyOf(target);
+      const row = known.get(key);
+      const position = waitedAt[key];
+      if (row !== undefined && position !== undefined && wanted.has(row.id))
+        told.set(row.id, { key, position });
+    }
+    const placed = new Map<string, number>();
+    const place: Edge[] = [];
+    let moved = false;
+    for (const [target, { key, position }] of told) {
+      const edge = current.get(target);
+      // A connection the vendor adds is drawn with its position, held or not.
+      if (edge === undefined) {
+        if (add.includes(target)) placed.set(target, position);
+        continue;
+      }
+      const now = positionOn(edge);
+      const waits = carried.has(carriedKey(type, target));
+      if (now === position && waits) continue;
+      const was = agreedPosition(agreement, type, target);
+      const changed = was?.vendor !== position;
+      if (now !== position) {
+        // Unchanged at the vendor, Marfa's own move is carried; changed on
+        // both sides since they agreed, Marfa's stands and is carried.
+        if (!mirror && (!changed || (was !== undefined && now !== was.marfa)))
+          continue;
+        if (waits) {
+          pendingAt[key] = position;
+          const owedBefore =
+            waitedAt[key] !== undefined &&
+            agreement.pending?.[type]?.includes(key) !== true;
+          const heldKey = `${item.id} ${type} ${key}`;
+          if (owedBefore && !this.heldThisRun.has(heldKey))
+            this.hooks.condition(
+              `positions-held:${type}:${target}`,
+              `the vendor's positions of the ${type} connections into ${target} have waited more than one run behind a change made in Marfa that is not yet carried`,
+            );
+          else this.heldThisRun.add(heldKey);
+          continue;
+        }
+        place.push(edge);
+        moved ||= !changed;
+      }
+      placed.set(target, position);
+    }
     const diverged =
+      moved ||
       [...current.keys()].some(
         (target) => !agreed.has(target) && !wanted.has(target),
       ) ||
@@ -478,6 +600,9 @@ export class Connections {
       ),
       ...(settledApart && { vendor: new Set(wanted) }),
       unresolved,
+      placed,
+      place,
+      pendingAt,
       putBack: this.mirrored(spec, type) && !seeding && diverged,
       seeded: seeding && remove.length > 0,
     };
@@ -489,7 +614,7 @@ export class Connections {
     kind: ConnectionDefinition,
     known: ReadonlySet<string>,
     placing = false,
-  ): Promise<Map<string, string>> {
+  ): Promise<Map<string, Edge>> {
     // References, excerpts, notes about a row and what a row was derived from
     // are shared with links people make themselves, even between the
     // connector's own types. Only its agreed or requested targets belong to
@@ -514,7 +639,7 @@ export class Connections {
             kind.to_type_constraints?.includes(row.type) === true
           );
         })
-        .map((edge) => [edge.to_id, edge.id]),
+        .map((edge) => [edge.to_id, edge]),
     );
   }
 
@@ -523,8 +648,8 @@ export class Connections {
     spec: Spec,
     agreement: Agreement,
     edges: readonly Edge[],
-  ): Promise<Record<string, string[]>> {
-    const standing: Record<string, string[]> = {};
+  ): Promise<Record<string, Record<string, number | null>>> {
+    const standing: Record<string, Record<string, number | null>> = {};
     for (const type of this.typesFrom(item.type)) {
       const kind = this.kinds.get(type);
       const agreed = agreement.connections?.[type];
@@ -535,9 +660,59 @@ export class Connections {
       )
         continue;
       const own = await this.own(edges, kind, new Set(agreed));
-      standing[type] = [...own.keys()].sort();
+      standing[type] = Object.fromEntries(
+        [...own].map(([target, edge]) => [target, positionOn(edge)]),
+      );
     }
     return standing;
+  }
+
+  // The targets that a connection carried from Marfa in this run reaches,
+  // leaves or moves within. The vendor's positions into them wait until it is
+  // carried, so a connector places Marfa's moves against Marfa's order alone.
+  // A row in the bin carries none until its restore.
+  private async carriedInto(ids: readonly string[]): Promise<Set<string>> {
+    const held = new Set<string>();
+    const waiting = ids.filter(
+      (id) => this.store.get(id)?.waiting?.[connectionsKey] !== undefined,
+    );
+    if (waiting.length === 0 || ![...this.kinds.values()].some(takesPosition))
+      return held;
+    for (const [id, { item, edges }] of await this.edgesOf(waiting)) {
+      const agreement = this.store.get(id);
+      const spec = this.lanes.get(item.type)?.spec;
+      if (
+        agreement === undefined ||
+        spec === undefined ||
+        item.state === "trashed"
+      )
+        continue;
+      const row = forRow(spec, item);
+      for (const type of this.typesFrom(item.type)) {
+        const kind = this.kinds.get(type);
+        const agreedList = agreement.connections?.[type];
+        if (
+          kind === undefined ||
+          agreedList === undefined ||
+          !takesPosition(kind) ||
+          this.mirrored(row, type)
+        )
+          continue;
+        const agreed = new Set(agreedList);
+        const current = await this.own(edges, kind, agreed);
+        for (const target of agreed)
+          if (!current.has(target)) held.add(carriedKey(type, target));
+        for (const [target, edge] of current) {
+          const was = agreedPosition(agreement, type, target);
+          if (
+            !agreed.has(target) ||
+            (was !== undefined && positionOn(edge) !== was.marfa)
+          )
+            held.add(carriedKey(type, target));
+        }
+      }
+    }
+    return held;
   }
 
   // Those of the two-way connections agreed that the row no longer holds.
@@ -571,7 +746,11 @@ export class Connections {
       const current = await this.own(edges, kind, agreed);
       if (
         current.size !== agreed.size ||
-        [...agreed].some((target) => !current.has(target))
+        [...agreed].some((target) => !current.has(target)) ||
+        [...current].some(([target, edge]) => {
+          const was = agreedPosition(agreement, type, target);
+          return was !== undefined && positionOn(edge) !== was.marfa;
+        })
       ) {
         return true;
       }
@@ -593,8 +772,10 @@ export class Connections {
     const plans: {
       item: Item;
       type: string;
+      agreement: Agreement;
       add: string[];
       remove: [string, string][];
+      place: Edge[];
       kept: Set<string>;
       landed: boolean;
     }[] = [];
@@ -610,13 +791,24 @@ export class Connections {
         const agreed = new Set(agreedList ?? []);
         const current = await this.own(edges, kind, agreed);
         const add = [...agreed].filter((target) => !current.has(target));
-        const remove = [...current].filter(([target]) => !agreed.has(target));
-        if (add.length === 0 && remove.length === 0) continue;
+        const remove = [...current]
+          .filter(([target]) => !agreed.has(target))
+          .map(([target, edge]): [string, string] => [target, edge.id]);
+        const place = [...current].flatMap(([target, edge]) => {
+          const was = agreedPosition(agreement, type, target);
+          return was === undefined || positionOn(edge) === was.marfa
+            ? []
+            : [edge];
+        });
+        if (add.length === 0 && remove.length === 0 && place.length === 0)
+          continue;
         plans.push({
           item,
           type,
+          agreement,
           add,
           remove,
+          place,
           kept: new Set(agreed),
           landed: false,
         });
@@ -638,11 +830,14 @@ export class Connections {
         .filter((target) => !gone.has(target))
         .map((target) => ({ plan, target })),
     );
+    const at = (plan: (typeof plans)[number], target: string) =>
+      agreedPosition(plan.agreement, plan.type, target)?.marfa ?? undefined;
     const refused = await this.link(
       adds.map(({ plan, target }) => ({
         item: plan.item,
         type: plan.type,
         target,
+        position: at(plan, target),
       })),
     );
     for (const { plan, target } of adds) {
@@ -656,6 +851,19 @@ export class Connections {
       )
         plan.kept.delete(target);
       else plan.landed = true;
+    }
+    const missed = await this.reposition(
+      plans.flatMap((plan) =>
+        plan.place.map((edge) => ({
+          item: plan.item,
+          type: plan.type,
+          edge,
+          position: at(plan, edge.to_id) ?? null,
+        })),
+      ),
+    );
+    for (const plan of plans) {
+      if (plan.place.some((edge) => !missed.has(edge.id))) plan.landed = true;
     }
     for (const plan of plans) {
       for (const target of plan.add)
@@ -701,7 +909,7 @@ export class Connections {
   ): Promise<{ landed: string[]; waits: string[] }> {
     const landed: string[] = [];
     const waits: string[] = [];
-    for (const [type, { remove, redraw }] of Object.entries(undo)) {
+    for (const [type, { remove, redraw, place }] of Object.entries(undo)) {
       const kind = this.kinds.get(type);
       if (kind === undefined) continue;
       const current = await this.own(
@@ -715,16 +923,27 @@ export class Connections {
       const absent = redraw.filter((target) => !current.has(target));
       const gone = await this.absent(absent);
       const drawing = absent.filter((target) => !gone.has(target));
-      if (removing.length === 0 && drawing.length === 0) continue;
-      const done = await this.undoOnce(
-        item,
-        kind,
-        edges,
-        current,
-        removing,
-        drawing,
-      );
-      (done ? landed : waits).push(type);
+      let done =
+        removing.length === 0 && drawing.length === 0
+          ? undefined
+          : await this.undoOnce(item, kind, edges, current, removing, drawing);
+      if (done !== false && Object.keys(place).length > 0) {
+        // Read again: a redrawn edge holds no position until it is given one.
+        const now = await this.own(
+          (await this.edgesOf([item.id])).get(item.id)?.edges ?? [],
+          kind,
+          new Set(Object.keys(place)),
+        );
+        const writes = Object.entries(place).flatMap(([target, position]) => {
+          const edge = now.get(target);
+          return edge === undefined || positionOn(edge) === position
+            ? []
+            : [{ item, type, edge, position }];
+        });
+        if (writes.length > 0)
+          done = (await this.reposition(writes)).size === 0;
+      }
+      if (done !== undefined) (done ? landed : waits).push(type);
     }
     return { landed, waits };
   }
@@ -733,7 +952,7 @@ export class Connections {
     item: Item,
     kind: ConnectionDefinition,
     edges: readonly Edge[],
-    current: ReadonlyMap<string, string>,
+    current: ReadonlyMap<string, Edge>,
     removing: readonly string[],
     drawing: readonly string[],
   ): Promise<boolean> {
@@ -743,7 +962,7 @@ export class Connections {
       const edge = current.get(taken);
       return (
         edge !== undefined &&
-        (await this.disconnect(edge, item, kind.id, taken))
+        (await this.disconnect(edge.id, item, kind.id, taken))
       );
     }
     if (removing.length === 0 && drawing.length === 1 && drawn !== undefined) {
@@ -757,7 +976,7 @@ export class Connections {
       kind.cardinality === "many-to-one" || kind.cardinality === "one-to-one";
     const moved =
       removing.length === 1 && drawing.length === 1 && movable
-        ? edges.find((edge) => edge.id === current.get(taken ?? ""))
+        ? current.get(taken ?? "")
         : undefined;
     if (moved === undefined && wire.inbound) {
       // Several edges into the row are held by the rows at their other
@@ -892,6 +1111,7 @@ export class Connections {
   ): Promise<Carried> {
     const connections: Record<string, Connected> = {};
     const agreed: Record<string, string[]> = { ...agreement.connections };
+    const restore: Record<string, Record<string, number | null>> = {};
     let deferred = false;
     let unplaced = false;
     for (const type of this.typesFrom(item.type)) {
@@ -906,30 +1126,54 @@ export class Connections {
       }
       // The vendor holds none of a create's, whatever an earlier try agreed.
       const was = new Set(created ? [] : (agreedList ?? []));
-      const now = new Set(
-        (
-          await this.own(
-            edges,
-            kind,
-            new Set(agreedList ?? []),
-            created && this.mirrored(spec, type),
-          )
-        ).keys(),
+      const current = await this.own(
+        edges,
+        kind,
+        new Set(agreedList ?? []),
+        created && this.mirrored(spec, type),
       );
+      const now = new Set(current.keys());
+      const at = (target: string) => {
+        const edge = current.get(target);
+        return edge === undefined ? null : positionOn(edge);
+      };
+      const before = (target: string) =>
+        agreedPosition(agreement, type, target)?.marfa;
       const added = [...now].filter((target) => !was.has(target));
       const removed = [...was].filter((target) => !now.has(target));
       if (created) agreed[type] = [];
-      if (added.length === 0 && removed.length === 0) continue;
-      const rows = await this.rows([...added, ...removed]);
+      const moved = [...now].filter((target) => {
+        const position = before(target);
+        return (
+          was.has(target) && position !== undefined && at(target) !== position
+        );
+      });
+      if (added.length === 0 && removed.length === 0 && moved.length === 0)
+        continue;
+      const rows = await this.rows([...added, ...removed, ...moved]);
       const atVendor = await this.told([...rows.values()]);
       const told = (target: string): Item | undefined => {
         const row = rows.get(target);
         return row !== undefined && atVendor.has(target) ? row : undefined;
       };
       const carried: Connected = {
-        added: added.flatMap((target) => told(target) ?? []),
+        added: added.flatMap((target) => {
+          const row = told(target);
+          return row === undefined ? [] : [{ ...row, position: at(target) }];
+        }),
         removed: removed.flatMap((target) => told(target) ?? []),
+        moved: moved.flatMap((target) => {
+          const item = told(target);
+          return item === undefined ? [] : [{ item, position: at(target) }];
+        }),
       };
+      const places = Object.fromEntries(
+        [...removed, ...moved].flatMap((target) => {
+          const position = before(target);
+          return position === undefined ? [] : [[target, position]];
+        }),
+      );
+      if (Object.keys(places).length > 0) restore[type] = places;
       // Added to a target not yet at the vendor: carried once it is, and
       // a create a mirrored one places waits for it.
       const untold = added.some((target) => told(target) === undefined);
@@ -939,11 +1183,21 @@ export class Connections {
       for (const row of carried.added) next.add(row.id);
       for (const target of removed) next.delete(target);
       agreed[type] = [...next].sort();
-      if (carried.added.length > 0 || carried.removed.length > 0) {
+      if (
+        carried.added.length > 0 ||
+        carried.removed.length > 0 ||
+        carried.moved.length > 0
+      ) {
         connections[type] = carried;
       }
     }
-    return { connections, agreed, deferred, unplaced };
+    return {
+      connections,
+      agreed,
+      ...(Object.keys(restore).length > 0 && { restore }),
+      deferred,
+      unplaced,
+    };
   }
 
   private putBackCondition(id: string, type: string): void {
@@ -959,19 +1213,35 @@ export class Connections {
     targets: ReadonlySet<string>,
     unresolved: readonly string[],
     vendor = targets,
+    placed: {
+      at: ReadonlyMap<string, number>;
+      pending: Readonly<Record<string, number>>;
+    } = { at: new Map(), pending: agreement.pendingAt?.[type] ?? {} },
   ): Agreement {
     const pending = { ...agreement.pending };
     if (unresolved.length > 0) pending[type] = [...unresolved].sort();
     else Reflect.deleteProperty(pending, type);
+    const pendingAt = { ...agreement.pendingAt };
+    if (Object.keys(placed.pending).length > 0)
+      pendingAt[type] = { ...placed.pending };
+    else Reflect.deleteProperty(pendingAt, type);
     const waiting = { ...agreement.waiting };
-    if (Object.keys(pending).length > 0) {
+    if (Object.keys(pending).length > 0 || Object.keys(pendingAt).length > 0) {
       waiting[connectKey] ??= new Date().toISOString();
     } else Reflect.deleteProperty(waiting, connectKey);
-    const next = withConnections(agreement, type, targets, vendor);
+    let next = withConnections(agreement, type, targets, vendor);
     Reflect.deleteProperty(next, "pending");
     Reflect.deleteProperty(next, "waiting");
     if (Object.keys(pending).length > 0) next.pending = pending;
     if (Object.keys(waiting).length > 0) next.waiting = waiting;
+    const held = new Set([...targets, ...vendor]);
+    for (const target of Object.keys(agreement.positions?.[type] ?? {}))
+      if (!held.has(target))
+        next = withPosition(next, type, target, null, null);
+    for (const [target, position] of placed.at)
+      next = withPosition(next, type, target, position, position);
+    Reflect.deleteProperty(next, "pendingAt");
+    if (Object.keys(pendingAt).length > 0) next.pendingAt = pendingAt;
     return next;
   }
 
@@ -1132,6 +1402,7 @@ export class Connections {
       item: Item;
       type: string;
       target: string;
+      position?: number | undefined;
       entry?: Entry;
     }[],
   ): Promise<{ id: string; type: string; target: string }[]> {
@@ -1154,7 +1425,15 @@ export class Connections {
         if (
           await this.guarded(
             add.item,
-            (fresh) => this.marfa.connectExact(fresh, add.type, add.target),
+            (fresh) =>
+              this.marfa.connectExact(
+                fresh,
+                add.type,
+                add.target,
+                add.position === undefined
+                  ? undefined
+                  : { position: add.position },
+              ),
             add.entry,
           )
         )
@@ -1172,11 +1451,15 @@ export class Connections {
       refused.push({ id: add.item.id, type: add.type, target: add.target });
     }
     const results = await this.marfa.connect(
-      plain.map(({ item, type, target }) => {
+      plain.map(({ item, type, target, position }) => {
         const wire = wireOf(type);
-        return wire.inbound
-          ? { from_id: target, to_id: item.id, edge_type: wire.edge }
-          : { from_id: item.id, to_id: target, edge_type: wire.edge };
+        return {
+          ...(wire.inbound
+            ? { from_id: target, to_id: item.id }
+            : { from_id: item.id, to_id: target }),
+          edge_type: wire.edge,
+          ...(position !== undefined && { properties: { position } }),
+        };
       }),
     );
     for (const result of results) {
@@ -1191,6 +1474,61 @@ export class Connections {
       );
     }
     return refused;
+  }
+
+  // Each write names the edge's version as read, so one a person changed or
+  // removed since is left as it is; the edges not written are returned. Never
+  // `/edges/bulk`, which draws a new edge where the one read is gone.
+  private async reposition(
+    writes: readonly {
+      item: Item;
+      type: string;
+      edge: Edge;
+      position: number | null;
+      entry?: Entry;
+    }[],
+  ): Promise<Set<string>> {
+    const missed = new Set<string>();
+    for (const write of writes) {
+      if (this.hooks.fenced() || this.signal.aborted) throw new Stopped();
+      const found = this.rowOf(write.item.id);
+      if (
+        found !== undefined &&
+        suspended(found.spec, found.item, write.entry)
+      ) {
+        this.hooks.omitted?.();
+        missed.add(write.edge.id);
+        continue;
+      }
+      try {
+        if (
+          found?.spec.policy === undefined ||
+          (await this.freshOwned(write.item.id, write.entry)) !== undefined
+        ) {
+          await this.marfa.placeEdge(
+            write.edge.id,
+            write.edge.version,
+            write.position,
+          );
+          continue;
+        }
+      } catch (error) {
+        if (!(error instanceof Refusal) || causeOf(error) !== "refused")
+          throw error;
+        if (
+          error.code !== "version_conflict" &&
+          error.code !== "edge_not_found"
+        )
+          this.refused(
+            write.item,
+            write.type,
+            write.edge.to_id,
+            `${error.code}, ${error.detail}`,
+          );
+      }
+      missed.add(write.edge.id);
+    }
+    return missed;
   }
 
   private refused(item: Item, type: string, target: string, why: string) {
@@ -1211,6 +1549,11 @@ interface Plan {
   // What the vendor holds, where it is agreed to differ from `kept`.
   readonly vendor?: Set<string>;
   readonly unresolved: readonly string[];
+  // The position to agree for each target, once its edge holds it.
+  readonly placed: Map<string, number>;
+  // The edges to give the position `placed` names.
+  readonly place: readonly Edge[];
+  readonly pendingAt: Readonly<Record<string, number>>;
   readonly putBack: boolean;
   readonly seeded: boolean;
 }
