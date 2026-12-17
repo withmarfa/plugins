@@ -311,7 +311,9 @@ export class ScriptedServer {
         from_type_constraints: ["*"],
         to_type_constraints: ["*"],
         cascade_on_delete: "with-hosts",
-        property_schema: {},
+        property_schema: {
+          position: { type: "number", description: "Ordering." },
+        },
         reverse_name: "has-attachment",
         written_from: "from",
         shipped: true,
@@ -2535,7 +2537,7 @@ export class ScriptedServer {
         refuse(409, "version_conflict");
         return;
       }
-      const result = this.upsertEdge(input as Record<string, string>, 0);
+      const result = this.upsertEdge(input, 0);
       if (result.outcome === "errored") {
         refuse(400, result.error?.code ?? "unknown");
         return;
@@ -2544,7 +2546,7 @@ export class ScriptedServer {
       return;
     }
     if (method === "POST" && url.pathname === "/edges/bulk") {
-      const entries = (input["edges"] ?? []) as Record<string, string>[];
+      const entries = (input["edges"] ?? []) as Record<string, unknown>[];
       const results = entries.map((entry, index) =>
         this.upsertEdge(entry, index),
       );
@@ -2575,6 +2577,10 @@ export class ScriptedServer {
             from_id: input["from_id"],
           }),
           ...(typeof input["to_id"] === "string" && { to_id: input["to_id"] }),
+          ...(typeof input["properties"] === "object" &&
+            input["properties"] !== null && {
+              properties: input["properties"] as Record<string, unknown>,
+            }),
         });
         send(200, { edge: moved });
       } catch (error) {
@@ -3176,8 +3182,10 @@ export class ScriptedServer {
     });
   }
 
+  /** One bulk entry, as the server upserts on `(from_id, to_id, edge_type)`:
+   *  `properties` merge into a held edge, and a stale `version` errors it. */
   private upsertEdge(
-    entry: Record<string, string>,
+    entry: Record<string, unknown>,
     index: number,
   ): {
     index: number;
@@ -3223,7 +3231,21 @@ export class ScriptedServer {
         edge.to_id === target.id &&
         edge.edge_type === entry["edge_type"],
     );
-    if (held !== undefined) return { index, outcome: "updated", id: held.id };
+    const properties =
+      typeof entry["properties"] === "object" && entry["properties"] !== null
+        ? (entry["properties"] as Record<string, unknown>)
+        : undefined;
+    if (held !== undefined) {
+      if (entry["version"] !== undefined && entry["version"] !== held.version) {
+        return {
+          index,
+          outcome: "errored",
+          error: { code: "version_conflict", message: "the edge has moved on" },
+        };
+      }
+      if (properties !== undefined) this.updateEdge(held.id, { properties });
+      return { index, outcome: "updated", id: held.id };
+    }
     // As the server counts them: one-to-many or one-to-one caps a
     // target at one inbound edge, many-to-one or one-to-one a source.
     const cardinality = String(kind["cardinality"]);
@@ -3249,6 +3271,7 @@ export class ScriptedServer {
       source.id,
       target.id,
       String(entry["edge_type"]),
+      properties,
     );
     return { index, outcome: "created", id: made.id };
   }
