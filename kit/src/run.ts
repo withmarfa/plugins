@@ -4562,27 +4562,46 @@ export async function runOnce<E extends SettingsDeclaration>(
   // connector's own, agreed as `setLink` would have, however the run that
   // wrote it ended.
   const vouch = (kind: Spec, item: Item, agreement: Agreement): Agreement => {
-    const wrote = agreement.linking;
+    const { attempted, linking } = agreement;
     if (
-      wrote === undefined ||
-      agreement.link !== undefined ||
+      linking === undefined ||
       kind.link === undefined ||
-      lane(kind.type).rows.linkOf(item.properties) !== wrote
+      lane(kind.type).rows.linkOf(item.properties) !== linking
     )
       return agreement;
-    const marked = mark(wrote);
+    const marked = mark(linking);
     const next: Agreement = {
       ...agreement,
       vendor: { ...agreement.vendor, [kind.link]: marked },
       marfa: { ...agreement.marfa, [kind.link]: marked },
-      link: wrote,
+      link: linking,
     };
     Reflect.deleteProperty(next, "linking");
-    if (agreement.attempted !== undefined) {
-      next.made = agreement.attempted;
-      Reflect.deleteProperty(next, "attempted");
-    }
-    return next;
+    Reflect.deleteProperty(next, "attempted");
+    if (attempted === undefined) return next;
+    if (agreement.link === undefined) return { ...next, made: attempted };
+    // A remake's object is live at the vendor, and which two-way connections
+    // it was made with is unknown, so each is carried again.
+    for (const key of ["stateBy", "stateAt", "doubted", "apart"] as const)
+      Reflect.deleteProperty(next, key);
+    return {
+      ...next,
+      state: "active",
+      ...(kind.connections.size > 0 && {
+        connections: Object.fromEntries(
+          [...kind.connections].map((type) => [
+            type,
+            connections.mirrored(kind, type)
+              ? (agreement.connections?.[type] ?? [])
+              : [],
+          ]),
+        ),
+        waiting: {
+          ...agreement.waiting,
+          [connectionsKey]: clock.now().toISOString(),
+        },
+      }),
+    };
   };
   // Settling marks Marfa's side of a row whose create is still unanswered, so a
   // create the vendor never took has to unsay it. A field with the vendor's own
@@ -6076,7 +6095,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const { spec, rows } = lane(last.type);
       const kind = forRow(spec, last);
       if (kind.owned === false) continue;
-      const agreement = store.get(id);
+      let agreement = store.get(id);
       if (seen.purged) {
         // The instance drops a purged row's agreement and keeps its
         // keys as tombstones, named as the log last showed the row.
@@ -6179,6 +6198,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         continue;
       }
+      // A link that replaced another is looked for in every frame, since a
+      // person may have typed over it.
+      if (agreement.link !== undefined)
+        for (const { item } of seen.frames)
+          agreement = vouch(kind, item, agreement);
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
       if (kind.twoWay && rows.linkOf(last.properties) !== agreement.link) {

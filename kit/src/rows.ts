@@ -2655,8 +2655,11 @@ export class Rows {
       state: agreement?.state ?? "active",
       link: value,
     };
-    Reflect.deleteProperty(next, "attempted");
-    Reflect.deleteProperty(next, "linking");
+    // The agreed link put back answers no write that still waits for its own.
+    if (before?.link !== value) {
+      Reflect.deleteProperty(next, "attempted");
+      Reflect.deleteProperty(next, "linking");
+    }
     // A create's link says the vendor made the row, not that the fields it
     // took were agreed, which the carry settles once the connector returns.
     if (agreement?.attempted !== undefined && agreement.link === undefined) {
