@@ -62,7 +62,7 @@ function label(...types: readonly string[]): Member {
 }
 
 const streetLines = ["streetAddress", "extendedAddress", "poBox"] as const;
-export const addressParts = [
+const addressParts = [
   ...streetLines,
   "city",
   "region",

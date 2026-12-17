@@ -220,7 +220,7 @@ test("a run looks for changes between runs, and takes none of its own writes for
     };
     expect(await still()).toBe(0);
     w.marfa.edit(w.row(person).id, { notes: "Mine" });
-    await still();
+    expect(await still()).toBe(1);
     expect(person.fields["biographies"]).toEqual([{ value: "Mine" }]);
     expect(await still()).toBe(0);
     w.people.edit(person, named("Two"));

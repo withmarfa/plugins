@@ -28,7 +28,7 @@ import {
 
 // How often a contact may join a group that is being deleted before it waits.
 const mostRounds = 3;
-export const longestTitle = 1_000;
+const longestTitle = 1_000;
 
 type Connections = NonNullable<Entry["connections"]>;
 

@@ -49,7 +49,7 @@ const ownGroups: Readonly<Record<string, string>> = {
 const mostPages = 10_000;
 const atOnce = 200;
 // Where `connections.list` cuts a contact's emails and phones.
-export const cutAt = 100;
+const cutAt = 100;
 const membersAtOnce = 1_000;
 
 const contactData = {

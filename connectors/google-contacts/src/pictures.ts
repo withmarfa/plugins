@@ -17,7 +17,7 @@ type Context = RunContext<Settings>;
 const picturesKey = "pictures";
 const atOnce = 4;
 // So a first read of a full address book shares its time with the rest.
-export const picturesPerRun = 500;
+const picturesPerRun = 500;
 // Failures that may pass, in one run, before the rest wait for another.
 const mostFailures = 3;
 
