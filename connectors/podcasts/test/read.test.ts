@@ -140,19 +140,29 @@ describe("reading a podcast feed", () => {
     expect(read("pc20.xml").episodes[0]?.fields["transcript_url"]).toBe(
       "https://files.curry.com/PC20-280-Captions.srt",
     );
-    expect(read("transistor.xml").episodes[0]?.fields).not.toHaveProperty(
-      "transcript_url",
-      expect.anything(),
-    );
+    expect(
+      read("transistor.xml").episodes[0]?.fields["transcript_url"],
+    ).toBeUndefined();
     const json = readPodcast(
       feed(
-        `<item><guid>a</guid><title>A</title><podcast:transcript url="https://t.example/a.html" type="text/html"/><podcast:transcript url="https://t.example/a.json" type="application/json"/></item>`,
+        `<item><guid>a</guid><title>A</title><podcast:transcript url="https://t.example/a.txt" type="text/plain"/><podcast:transcript url="https://t.example/a.html" type="text/html"/><podcast:transcript url="https://t.example/a.json" type="application/json"/></item>`,
       ),
       "https://feeds.example/f",
       now,
     );
     expect(json.episodes[0]?.fields["transcript_url"]).toBe(
       "https://t.example/a.json",
+    );
+    const html = readPodcast(
+      feed(
+        `<item><guid>a</guid><title>A</title><podcast:transcript url="https://t.example/a.html" type="text/html"/></item>`,
+      ),
+      "https://feeds.example/f",
+      now,
+    );
+    expect(html.episodes[0]?.fields).not.toHaveProperty(
+      "transcript_url",
+      expect.anything(),
     );
   });
 

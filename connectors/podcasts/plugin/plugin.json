@@ -11,9 +11,16 @@
     "source_mark": "lucide:mic",
     "kinds": [
       { "name": "show", "type": "podcast.show", "direction": "in" },
-      { "name": "episode", "type": "podcast.episode", "direction": "in" }
+      { "name": "episode", "type": "podcast.episode", "direction": "in" },
+      { "name": "transcript", "type": "podcast.transcript", "direction": "in" },
+      {
+        "name": "audio",
+        "type": "podcast.audio",
+        "direction": "in",
+        "default_mapping": { "enabled": false }
+      }
     ],
-    "edge_types": ["in-collection"],
+    "edge_types": ["in-collection", "derived-from", "attached-to"],
     "settings": [
       {
         "name": "podcasts_feeds",
@@ -34,6 +41,13 @@
         "name": "podcasts_private_hosts",
         "label": "Private hosts",
         "kind": "text",
+        "required": false
+      },
+      {
+        "name": "podcasts_audio_max_mb",
+        "label": "Largest audio file to save, in megabytes",
+        "kind": "number",
+        "default": 500,
         "required": false
       },
       {

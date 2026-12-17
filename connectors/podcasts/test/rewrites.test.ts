@@ -234,6 +234,56 @@ describe("writing again the episodes a feed changed", () => {
     ).toBe(true);
   }, 120_000);
 
+  it("shares the room to write again among the feeds waiting, so a feed behind others that change on every read still settles", async () => {
+    const prefixes = ["a", "b", "c", "d", "e"];
+    const list = prefixes
+      .map((prefix) => `${feeds.base}/${prefix}.xml`)
+      .join("\n");
+    // Titled apart, since episodes of one title and date are the same show's.
+    const serveAll = (versions: Record<string, number>) => {
+      for (const prefix of prefixes) {
+        const version = versions[prefix] ?? 0;
+        fetches += 1;
+        feeds.served[`/${prefix}.xml`] = {
+          body: feedOf(
+            {
+              title: `Show ${prefix}`,
+              built: new Date(Date.UTC(2026, 11, 10, 0, fetches)).toUTCString(),
+            },
+            noted(520, {}, prefix).map((one) => ({
+              ...one,
+              title: `${prefix} ${one.title}`,
+              ...(version > 0 && {
+                audio: `https://track.example/${prefix}/${one.title}.mp3?v=${String(version)}`,
+              }),
+            })),
+          ),
+          etag: `"v${String(fetches)}"`,
+        };
+      }
+    };
+    serveAll({});
+    do await once(back, list);
+    while (counts().created > 0);
+    expect(
+      marfa.rows.filter((row) => row.type === "podcast.episode"),
+    ).toHaveLength(2_600);
+    // The first four change on every read, and the last once, though together they ask for more than a run may write again.
+    for (let version = 1; version <= 5; version += 1) {
+      serveAll({ a: version, b: version, c: version, d: version, e: 1 });
+      await once(back, list);
+    }
+    const last = marfa.rows.filter(
+      (row) =>
+        row.type === "podcast.episode" &&
+        String(row.properties["title"]).startsWith("e "),
+    );
+    expect(last).toHaveLength(520);
+    expect(
+      last.every((row) => String(row.properties["media_url"]).includes("?v=1")),
+    ).toBe(true);
+  }, 240_000);
+
   it("redoes a bucket that changes again after it settled, and leaves the others", async () => {
     await writeAll(noted(200));
     churn(noted(200, { "Episode 50": "Once" }));

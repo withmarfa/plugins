@@ -119,6 +119,7 @@ function mimeTypeOf(
   return extension === undefined ? undefined : extensions[extension];
 }
 
+// Plain text is never chosen: hosts that list only text/plain serve untimed prose, which is never saved.
 const transcriptTypes: readonly (readonly string[])[] = [
   ["text/vtt"],
   ["application/x-subrip", "application/srt", "text/srt"],

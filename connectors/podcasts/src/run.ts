@@ -20,7 +20,9 @@ import {
 } from "@withmarfa/feeds";
 import { createHash } from "node:crypto";
 import { adoptions, carryFollowers, type Follower } from "./adoption.js";
+import { maxRemovals, refusalsIn } from "./files.js";
 import { resolveApple, type AppleCache } from "./apple.js";
+import { audioEntry, audioPass, waitingText } from "./audio.js";
 import type { settings } from "./definition.js";
 import {
   chaptersPass,
@@ -33,6 +35,14 @@ import {
 import { showIdOf } from "./identity.js";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
+import audioType from "./podcast.audio.json" with { type: "json" };
+import transcriptType from "./podcast.transcript.json" with { type: "json" };
+import {
+  audioSuffix,
+  transcriptEntry,
+  transcriptsPass,
+  transcriptSuffix,
+} from "./transcripts.js";
 import {
   episodeProperties,
   maxPodcastAttributes,
@@ -61,7 +71,7 @@ import {
   digestOf,
   hash48,
   judged,
-  maxRewritesPerFeed,
+  shareOf,
   maxRewritesPerRun,
   rewrites,
   settled,
@@ -79,9 +89,10 @@ import {
 type Context = RunContext<typeof settings>;
 
 // Raise it when a parsed episode would be written differently, including by a change to the Markdown conversion in the kit or `@withmarfa/feeds`: an episode is written again only when its hash, which holds this, changes.
-const renderVersion = 1;
+export const renderVersion = 1;
 
-const day = 86_400_000;
+const hour = 3_600_000;
+const day = 24 * hour;
 const goneRetryMs = day;
 const noMoveMs = 7 * day;
 const departedMs = 30 * day;
@@ -114,6 +125,8 @@ interface FeedState extends Counted {
   floor?: Floor;
   complete?: true;
   pending?: string[];
+  // New episodes were cut for want of room to keep them waiting, so the feed is read again to find them.
+  cut?: true;
   // Runs left in which a newcomer is paired on its own with a row the feed no longer lists, since a run found the show's keys changed.
   rekeyed?: number;
   // Hashes of what the feed lists, and of the episodes written before by bucket; `rewrite` while a bucket waits.
@@ -131,8 +144,25 @@ interface Departed {
   archived?: 1;
 }
 
-// Kinds keyed by their episode's key and a suffix, carried when an episode is adopted.
-export const followers: readonly Follower[] = [];
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+// Kinds keyed by their episode's key and a suffix, carried when an episode is
+// adopted.
+const followers: readonly Follower[] = [
+  {
+    type: transcriptType.id,
+    suffix: transcriptSuffix,
+    entry: (episode, held, properties) =>
+      transcriptEntry(episode, held, text(properties?.["transcript_url"])),
+  },
+  {
+    type: audioType.id,
+    suffix: audioSuffix,
+    entry: (episode, held, properties) =>
+      audioEntry(episode, held, text(properties?.["media_url"])),
+  },
+];
 
 function refusal(error: unknown): string | undefined {
   if (error instanceof TooLarge) {
@@ -338,6 +368,8 @@ export async function readFeeds(context: Context): Promise<void> {
 
   const saved = (state.get("feeds") ?? {}) as Record<string, FeedState>;
   let departed = (state.get("departed") ?? []) as Departed[];
+  // Hashes of the keys of files a person purged, or removed under an episode's old key before it was adopted.
+  const ledger = new Set((state.get("removed") ?? []) as string[]);
   const configured = new Set(feeds.map((feed) => feed.key));
   for (const [key, held] of Object.entries(saved)) {
     if (configured.has(key) || held.show === undefined) continue;
@@ -425,7 +457,7 @@ export async function readFeeds(context: Context): Promise<void> {
     .reduce((sum, [, held]) => sum + (held.pending?.length ?? 0), 0);
   let read = 0;
   let tried = 0;
-  for (const feed of feeds) {
+  for (const [turnOf, feed] of feeds.entries()) {
     const name = feedName(feed);
     let held: FeedState = { ...saved[feed.key] };
     kept[feed.key] = held;
@@ -464,6 +496,7 @@ export async function readFeeds(context: Context): Promise<void> {
     const pending =
       (back && held.complete !== true) ||
       waiting.length > 0 ||
+      held.cut === true ||
       held.rewrite === true;
     const usable = !pending && held.ctx === ctx;
     // The address a first permanent redirect named, kept unless the owner's address carries credentials or a move was given up lately.
@@ -770,7 +803,12 @@ export async function readFeeds(context: Context): Promise<void> {
     const rewriting = rewrites(
       buckets,
       knownMarks,
-      Math.min(maxRewritesPerFeed, rewriteRoom),
+      shareOf(
+        rewriteRoom,
+        feeds.slice(turnOf).filter((one) => saved[one.key]?.rewrite === true)
+          .length,
+      ),
+      rewriteRoom,
     );
     const order = [
       ...unwritten.filter((position) => waitingKeys.has(keys[position] ?? "")),
@@ -847,7 +885,27 @@ export async function readFeeds(context: Context): Promise<void> {
     podcast = undefined;
     const writing = new Set(entries.map((entry) => entry.source_id));
     const moved = new Map([...adopted].filter(([id]) => writing.has(id)));
-    await carryFollowers(context, moved, followers);
+    const adoptedEpisodes = new Map(
+      entries.flatMap((entry) =>
+        adopted.has(entry.source_id)
+          ? [[entry.source_id, entry.properties] as const]
+          : [],
+      ),
+    );
+    for (const id of await carryFollowers(
+      context,
+      moved,
+      followers.filter(({ type }) => context.written(type).length > 0),
+      (id) => adoptedEpisodes.get(id),
+    ))
+      ledger.add(hashed(id));
+    // A file a person removed stays removed under the episode's new key, whether or not its kind is on.
+    for (const { suffix } of followers)
+      for (const [now, old] of moved)
+        if (ledger.has(hashed(`${old}${suffix}`)))
+          ledger.add(hashed(`${now}${suffix}`));
+    // A feed read after this one may fail the run, and its checkpoint commits the state as it stands.
+    state.setFromRead("removed", [...ledger].slice(-maxRemovals));
     const showEntry = carried(
       { source_id: showKey, properties: shown.properties },
       shows.get(showKey),
@@ -899,6 +957,7 @@ export async function readFeeds(context: Context): Promise<void> {
       ...(nextPending.length > 0 && {
         pending: nextPending.map((position) => keys[position] ?? ""),
       }),
+      ...(cut.length > 0 && { cut: true as const }),
       ...(rekeyed > 0 &&
         (deferredNew.length > 0 || (back && !after.complete)) && { rekeyed }),
       ...(dropped > 0 && { dropped }),
@@ -976,10 +1035,17 @@ export async function readFeeds(context: Context): Promise<void> {
     now,
     kinds: { shows: showThumbnails, episodes: episodeThumbnails },
     chapters,
+    files: {
+      transcripts: context.written(transcriptType.id).length > 0,
+      audio: context.written(audioType.id).length > 0,
+      capMb: env.podcasts_audio_max_mb,
+      removed: ledger,
+    },
   });
+  state.setFromRead("removed", [...ledger].slice(-maxRemovals));
 }
 
-// Thumbnails and chapters are made after the feeds are read, a show's episodes at a time.
+// Thumbnails, chapters, transcripts and audio are made after the feeds are read, a show's episodes at a time.
 async function extras(
   context: Context,
   {
@@ -989,6 +1055,7 @@ async function extras(
     now,
     kinds,
     chapters,
+    files,
   }: {
     shows: ReadonlyMap<string, Row>;
     written: ReadonlySet<string>;
@@ -996,6 +1063,12 @@ async function extras(
     now: number;
     kinds: { shows: boolean; episodes: boolean };
     chapters: boolean;
+    files: {
+      transcripts: boolean;
+      audio: boolean;
+      capMb: number;
+      removed: Set<string>;
+    };
   },
 ): Promise<void> {
   const { state, log, signal, forScope } = context;
@@ -1003,9 +1076,50 @@ async function extras(
     at?: number;
     left?: true;
     cursor?: string;
+    kinds?: string;
+    large?: number;
+    short?: number;
+    waiting?: number;
+    partial?: true;
   };
-  if (written.size === 0 && held.left !== true && now - (held.at ?? 0) < day)
+  const report = ({
+    large = 0,
+    short = 0,
+    waiting = 0,
+    partial,
+  }: typeof held): void => {
+    if (large > 0)
+      log.condition(
+        "audio:too-large",
+        plural(
+          large,
+          `an episode's audio is larger than podcasts_audio_max_mb (${String(files.capMb)} MB), so it is not saved; raise the setting to save it`,
+          `# episodes' audio is larger than podcasts_audio_max_mb (${String(files.capMb)} MB), so it is not saved; raise the setting to save it`,
+        ),
+      );
+    if (short > 0)
+      log.condition(
+        "audio:too-short",
+        plural(
+          short,
+          "an episode's audio is far shorter than its feed says, so it is not saved; the feed may overstate the duration",
+          "# episodes' audio is far shorter than their feeds say, so it is not saved; a feed may overstate the duration",
+        ),
+      );
+    if (waiting > 0)
+      log.condition("audio:waiting", waitingText(waiting, partial === true));
+  };
+  // A person moves an episode to the library at any time, so while audio is saved the sweep comes round every hour, else every day.
+  const fileKinds = `${files.audio ? `a${String(files.capMb)}` : ""}${files.transcripts ? "t" : ""}`;
+  if (
+    written.size === 0 &&
+    held.left !== true &&
+    (held.kinds ?? "") === fileKinds &&
+    now - (held.at ?? 0) < (files.audio ? hour : day)
+  ) {
+    report(held);
     return;
+  }
   const thumbnailRefusals = (state.get("thumbnail_refusals") ??
     {}) as ThumbnailRefusals;
   const thumbnails =
@@ -1027,9 +1141,33 @@ async function extras(
           )?.refusals ?? {},
       })
     : undefined;
-  const passes: Pass[] = [thumbnails, chapterPass].filter(
-    (pass): pass is NonNullable<typeof pass> => pass !== undefined,
-  );
+  // Files are written through the run itself, not a scope, so a file that
+  // cannot be fetched raises the kit's file-unloaded condition and holds back
+  // no checkpoint. What the pass learned from hosts and from Marfa is kept with
+  // setFromRead, so a refused row elsewhere in the run costs it nothing.
+  const audio = files.audio
+    ? audioPass(context, {
+        privateHosts: allowed,
+        refusals: refusalsIn(state.get("audio_refusals")),
+        removed: files.removed,
+        capMb: files.capMb,
+      })
+    : undefined;
+  const transcriptPass = files.transcripts
+    ? transcriptsPass(context, {
+        privateHosts: allowed,
+        refusals: refusalsIn(state.get("transcript_refusals")),
+        removed: files.removed,
+        audio: files.audio,
+      })
+    : undefined;
+  // Audio first, so a transcript saved with it derives from it.
+  const passes: Pass[] = [
+    thumbnails,
+    chapterPass,
+    audio,
+    transcriptPass,
+  ].filter((pass): pass is NonNullable<typeof pass> => pass !== undefined);
   if (passes.length === 0) return;
   // A thumbnail or chapters that cannot be made leave the row as it was and are no condition.
   let swept: { whole: boolean; cursor?: string } = { whole: false };
@@ -1043,7 +1181,7 @@ async function extras(
   } catch (error) {
     if (signal.aborted) throw error;
     log.info(
-      `thumbnails and chapters: not all made this run: ${failureOf(error)}`,
+      `thumbnails, chapters, transcripts and audio: not all done this run: ${failureOf(error)}`,
     );
   }
   if (thumbnails !== undefined) {
@@ -1054,22 +1192,49 @@ async function extras(
     );
   }
   if (chapterPass !== undefined) {
-    await chapterScope.state.checkpoint("chapters", {
+    const saved = await chapterScope.state.checkpoint("chapters", {
       refusals: chapterPass.refusals(),
     });
+    if (!saved.committed)
+      log.condition(
+        "progress:chapters",
+        `chapters files that could not be read are asked for again next run, since when to ask was not saved (${saved.reason})`,
+      );
     const { made, refused, left } = chapterPass.done;
     log.info(
       `chapters: ${String(made)} read, ${String(refused)} refused, ${String(left)} left for the next run`,
     );
   }
-  const left =
-    !swept.whole ||
-    (thumbnails?.done.left ?? 0) > 0 ||
-    (chapterPass?.done.left ?? 0) > 0;
-  state.set("extras", {
+  for (const [pass, name, refusals] of [
+    [transcriptPass, "transcripts", "transcript_refusals"],
+    [audio, "audio", "audio_refusals"],
+  ] as const) {
+    if (pass === undefined) continue;
+    state.setFromRead(refusals, pass.refusals());
+    const { made, refused, left } = pass.done;
+    log.info(
+      `${name}: ${String(made)} saved, ${String(refused)} refused, ${String(left)} left for the next run`,
+    );
+  }
+  const counts = {
+    ...(audio !== undefined &&
+      audio.done.large > 0 && { large: audio.done.large }),
+    ...(audio !== undefined &&
+      audio.done.short > 0 && { short: audio.done.short }),
+    ...(audio !== undefined &&
+      audio.done.left > 0 && {
+        waiting: audio.done.left,
+        ...(!swept.whole && { partial: true as const }),
+      }),
+  };
+  report(counts);
+  const left = !swept.whole || passes.some((pass) => pass.done.left > 0);
+  state.setFromRead("extras", {
     at: now,
+    kinds: fileKinds,
     ...(left && { left: true }),
     ...(swept.cursor !== undefined && { cursor: swept.cursor }),
+    ...counts,
   });
 }
 

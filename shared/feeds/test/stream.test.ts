@@ -151,6 +151,29 @@ describe("streaming a download", () => {
     ).rejects.toMatchObject({ name: "TooManyRedirects" });
   });
 
+  it("follows as many redirects as the caller allows", async () => {
+    answer = ({ url }, res) => {
+      const hop = Number(url.slice(1) || "0");
+      if (hop < 8)
+        res.writeHead(302, { Location: `/${String(hop + 1)}` }).end();
+      else res.writeHead(200).end("ok");
+    };
+    await expect(
+      streamFrom(`${base}/0`, {}, listed, signal(), limits),
+    ).rejects.toMatchObject({ name: "TooManyRedirects" });
+    const got = await streamFrom(`${base}/0`, {}, listed, signal(), {
+      ...limits,
+      maxRedirects: 8,
+    });
+    expect((await drain(got.body)).toString()).toBe("ok");
+    await expect(
+      streamFrom(`${base}/0`, {}, listed, signal(), {
+        ...limits,
+        maxRedirects: 7,
+      }),
+    ).rejects.toMatchObject({ name: "TooManyRedirects" });
+  });
+
   it("refuses a body whose declared length is past the cap, before reading it", async () => {
     answer = (_, res) => {
       res.writeHead(200, { "Content-Length": "4096" });
