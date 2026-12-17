@@ -918,6 +918,7 @@ export class Connections {
       );
       const added = [...now].filter((target) => !was.has(target));
       const removed = [...was].filter((target) => !now.has(target));
+      if (created) agreed[type] = [];
       if (added.length === 0 && removed.length === 0) continue;
       const rows = await this.rows([...added, ...removed]);
       const atVendor = await this.told([...rows.values()]);

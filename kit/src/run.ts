@@ -5766,6 +5766,26 @@ export async function runOnce<E extends SettingsDeclaration>(
           base.vendor = { ...base.vendor, [kind.link]: mark(linked) };
           base.marfa = { ...base.marfa, [kind.link]: mark(linked) };
         }
+        const edges =
+          kind.connections.size > 0 &&
+          (recovered.has(id) || record.operation === "remake")
+            ? ((await connections.edgesOf([id])).get(id)?.edges ?? [])
+            : undefined;
+        if (edges !== undefined && record.operation === "remake") {
+          // The vendor may hold each connection the remake was handed, so one
+          // that left the row since is still to be removed there.
+          const handed = Object.fromEntries(
+            Object.entries(change.connections ?? {}).map(
+              ([type, { added }]) => [type, added.map((row) => row.id)],
+            ),
+          );
+          const left = await connections.removed(live, kind, handed, edges);
+          const agreed = { ...base.connections };
+          for (const [type, ids] of Object.entries(left))
+            if (ids.length > 0)
+              agreed[type] = [...new Set([...(agreed[type] ?? []), ...ids])];
+          base.connections = agreed;
+        }
         const sent =
           record.operation === "remake"
             ? new Set(
@@ -5801,6 +5821,17 @@ export async function runOnce<E extends SettingsDeclaration>(
             live.updated_at,
           ) ?? {};
         if (live.state !== agreed.state) waiting[stateKey] = live.updated_at;
+        for (const key of [connectKey, connectionsKey]) {
+          const since = agreed.waiting?.[key];
+          if (since !== undefined) waiting[key] = since;
+        }
+        // The log was compared with what was agreed before the write, so it
+        // marks no connection changed since the write was sent.
+        if (
+          edges !== undefined &&
+          (await connections.differ(live, agreed, edges))
+        )
+          waiting[connectionsKey] ??= live.updated_at;
         const settled = movedByAnswer(
           base,
           {
