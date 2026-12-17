@@ -418,9 +418,14 @@ export function twoWayConnector(held: Vendor) {
         held.failAfterLink = undefined;
         throw error;
       }
+      const answer = held.answer?.(change);
       if (intent !== undefined)
-        await context.outbound.acknowledge(change.item.id, intent.token);
-      return held.answer?.(change);
+        await context.outbound.acknowledge(
+          change.item.id,
+          intent.token,
+          answer,
+        );
+      return answer;
     },
     async remake(change, context) {
       (held.remakes ??= []).push({ change, runsBefore: held.runs });

@@ -774,7 +774,7 @@ describe("the agreed base a change carries", () => {
     };
   }
 
-  it("is what the row held, where the vendor reshaped a value it took", async () => {
+  it("is the vendor's own form of a value it took, where Marfa's history holds it", async () => {
     const held = vendor([
       { ...one, properties: { ...one.properties, title: "Two" } },
     ]);
@@ -792,7 +792,7 @@ describe("the agreed base a change carries", () => {
     expect(await harness.twoWay(held)).toBe(0);
 
     expect(held.changes.map((change) => change.agreed)).toEqual([
-      { title: "  Two  " },
+      { title: "Two" },
     ]);
   });
 

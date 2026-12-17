@@ -432,13 +432,13 @@ export interface Change {
   /** Fields changed in Marfa and not yet carried, read-only fields and the link excluded; empty for a trash or purge. */
   readonly changed: ReadonlySet<string>;
   /**
-   * For each field in `changed`, the value the vendor and Marfa last agreed
-   * on, as the row held it, `null` for none: diff the person's edit against
-   * it, and compare it with the vendor's object to see whether the vendor
-   * moved since. Where the vendor reshaped what it took, its form differs.
+   * For each field in `changed`, the value the vendor held when the two sides
+   * last agreed, or the row's where Marfa's history doesn't hold that, `null`
+   * for none: diff the person's edit against it, and compare it with the
+   * vendor's object to see whether the vendor moved since.
    *
    * Set only on a kind with `agreedBase`. A field is left out where Marfa's
-   * version history no longer holds the value. Absent for a create, where
+   * version history holds neither value. Absent for a create, where
    * `made` is set, and where `changed` is empty.
    */
   readonly agreed?: Readonly<Record<string, JsonValue>>;
@@ -755,9 +755,10 @@ export interface Kind<K extends string = string> {
    * Marfa and at the vendor is carried whichever side was later, and is no
    * conflict: merge `change.agreed`, `change.item` and the vendor's object.
    *
-   * Answer with the value Marfa sent, not the merge, so the next read writes
-   * the merge to the row. Needs `agreedBase`, `direction: "both"` and
-   * `onChange`.
+   * Answer with the value Marfa sent, neither the merge nor an entry without
+   * the field, so the next read writes the merge to the row.
+   *
+   * Needs `agreedBase`, `direction: "both"` and `onChange`.
    */
   readonly merges?: readonly string[];
   /**
