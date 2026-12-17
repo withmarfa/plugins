@@ -28,6 +28,7 @@ function holds(
       stored,
       info: () => undefined,
       condition: (key, message) => conditions.set(key, message),
+      conditionCap: 500,
     }),
   };
 }

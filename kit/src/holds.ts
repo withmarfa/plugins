@@ -343,10 +343,6 @@ export class Holds {
     const purging = this.purging.get(type);
     for (const key of keys) purging?.delete(key);
     if (purging?.size === 0) this.purging.delete(type);
-    this.archived(type, keys);
-  }
-
-  archived(type: string, keys: readonly string[]): void {
     const held = this.pending.get(type);
     if (held === undefined) return;
     for (const key of keys) held.delete(keyHash(type, key));
@@ -563,15 +559,8 @@ export class Holds {
   // spent, so it cannot release the same rows if they are trashed again.
   preflighted(): void {
     if (this.deletesMatched) return;
-    const setting = confirmSetting(this.options.connector, "deletes");
-    const confirmed = this.confirmedDeletes();
-    if (confirmed.length > 0) {
-      this.options.info(
-        `${setting} confirms deleting ${confirmed.map(({ what }) => what).join(" and ")} from ${this.asking}`,
-      );
-      return;
-    }
-    const given = this.options.env[setting];
+    const given =
+      this.options.env[confirmSetting(this.options.connector, "deletes")];
     if (typeof given === "string" && given !== "")
       this.confirmed.deletes = given;
   }

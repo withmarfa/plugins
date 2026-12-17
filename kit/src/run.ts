@@ -2972,16 +2972,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     options?: ArchiveOptions,
   ) => {
     const { rows, spec } = lane(type);
-    if (!holds.holdsArchives(type)) return rows.archive(keys);
-    if (options?.confirmed === true) {
-      await rows.archive(keys);
-      // One a run for deliveries did not read is refused, so still counted.
-      holds.archived(
-        type,
-        keys.filter((key) => rows.archivable?.has(key) !== false),
-      );
-      return;
-    }
+    if (!holds.holdsArchives(type) || options?.confirmed === true)
+      return rows.archive(keys);
     const named = [...new Set(keys)];
     const covered = named.filter(
       (key) =>
@@ -6985,7 +6977,6 @@ export async function runOnce<E extends SettingsDeclaration>(
       const now = await currentItem(binned.type, id);
       if (now?.state !== "trashed" || now.trashed_at !== binned.trashed_at)
         continue;
-      lane(now.type).rows.adopt(now);
       recovered.delete(id);
       suspendedOutbound.delete(id);
       const record = outbound.get(id);

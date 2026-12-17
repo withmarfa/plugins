@@ -298,6 +298,65 @@ it("holds a small kind that would lose every row, then archives it once confirme
   expect(harness.kept()["confirmed"]).toEqual({ archives: first });
 });
 
+it.each([true, false])(
+  "archives confirmed deletes at once, whatever their number (holds %s)",
+  async (hold) => {
+    const f = fixture({ hold });
+    f.vendor({ held: names(0, 40) });
+    expect(await f.once()).toBe(0);
+    let during = -1;
+    f.reads(async (context) => {
+      await context.archive(testType.id, names(0, 40), { confirmed: true });
+      during = f.active(names(0, 40));
+    });
+    expect(await f.once(), harness.lines.join("\n")).toBe(0);
+    expect(during).toBe(0);
+    expect(held()).toBeUndefined();
+    expect(harness.kept()["confirmed"]).toBeUndefined();
+  },
+);
+
+it("still holds and counts the archives beside confirmed ones", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 60) });
+  expect(await f.once()).toBe(0);
+  f.reads(async (context) => {
+    await context.archive(testType.id, names(0, 30));
+    await context.forScope("A").archive(testType.id, names(25, 40), {
+      confirmed: true,
+    });
+  });
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(25, 40))).toBe(0);
+  expect(f.active(names(0, 25))).toBe(25);
+  expect(held()).toContain("25 of the 45 active Entry rows");
+});
+
+it("takes a confirmed archive out of what an earlier run gathered", async () => {
+  const f = fixture();
+  f.vendor({ held: names(0, 40) });
+  expect(await f.once()).toBe(0);
+  f.reads((context) => context.archive(testType.id, names(0, 30)));
+  expect(await f.once()).toBe(0);
+  expect(held()).toContain("30 of the 40 active Entry rows");
+  const first = value();
+
+  f.reads((context) =>
+    context.archive(testType.id, names(0, 5), { confirmed: true }),
+  );
+  expect(await f.once(), harness.lines.join("\n")).toBe(0);
+  expect(f.active(names(0, 40))).toBe(35);
+  expect(held()).toContain("25 of the 35 active Entry rows");
+  expect(value()).not.toBe(first);
+
+  // Restored, one that was confirmed is not archived with those still held.
+  harness.server.transition(harness.server.row("e0").id, "active");
+  f.reads(() => Promise.resolve());
+  expect(await f.once({ [confirm]: value() })).toBe(0);
+  expect(f.state("e0")).toBe("active");
+  expect(f.active(names(5, 30))).toBe(0);
+});
+
 it("archives some of a small kind at once, and holds the last of it", async () => {
   const f = fixture();
   f.vendor({ held: names(0, 6) });
