@@ -548,11 +548,14 @@ export async function readwiseVendor({
               delete value.html_content;
             return value;
           });
+        // A page counts what is left to list, itself included.
+        const start = Number(url.searchParams.get("pageCursor") ?? 0);
+        const left = results.length - start;
         response.end(
           JSON.stringify({
-            count: results.length,
-            nextPageCursor: null,
-            results,
+            count: left,
+            nextPageCursor: left > 100 ? String(start + 100) : null,
+            results: results.slice(start, start + 100),
           }),
         );
         return;
