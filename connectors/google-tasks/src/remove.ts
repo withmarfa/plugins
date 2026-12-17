@@ -98,8 +98,9 @@ export async function deleteList(
     throw new Unreachable(
       `The list ${named(item)} holds something its owner wasn't asked about, so the next run asks again`,
     );
-  // Kept before it is sent, so a lost answer still tells this delete from one
-  // made in Google. A list that is still there at the next read drops it.
+  // Set before it is sent, so a lost answer still tells this delete from one
+  // made in Google. It is kept when the run ends, so a process killed before
+  // then loses it and a large archive waits for the owner.
   const deleted = context.state.get("deleted");
   context.state.setFromRead("deleted", {
     ...(typeof deleted === "object" ? deleted : {}),

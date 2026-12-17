@@ -25,7 +25,7 @@ Keeps the tasks and lists of one Google account in step with Marfa both ways. It
 
 A task deleted in Google Tasks is archived in Marfa. **Delete all completed tasks** in Google's app deletes them, so they're archived too.
 
-Google sends no notice of a change, so between runs the connector asks for the account's lists once a minute and starts a run when one changed. Each run reads only the lists that changed, and once a day it reads every list whole.
+Google sends no notice of a change, so between runs the connector asks for the account's lists once a minute and starts a run when one changed. Each run reads only the lists that changed. Once a day, and before it deletes what you put in the bin, it reads every list whole.
 
 ## What goes back
 
@@ -33,10 +33,10 @@ A change you make in Marfa reaches Google Tasks at the next run, which starts wi
 
 | In Marfa                                  | In Google Tasks                                                                                                                                                                                            |
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A task made                               | Made once, in the list it is in, under its parent. One with a parent goes to the parent's list, and one in no list goes to the default list.                                                               |
+| A task made                               | Made once, in the list it is in, under its parent. One with a parent goes to the parent's list, and one in no list goes to the default list. Google completes a subtask made under a completed task.       |
 | A title, body or deadline edit            | Sent. A title over 1,024 characters or a body over 8,192 is refused with a condition, never cut. A task that repeats takes no deadline.                                                                    |
 | A date edit                               | Sent as a day. See [Dates and times](#dates-and-times).                                                                                                                                                    |
-| `completed` or `not_started`              | Completed, with `completed_at`, or opened.                                                                                                                                                                 |
+| `completed` or `not_started`              | Completed, with `completed_at`, or opened. Google completes a task's subtasks with it.                                                                                                                     |
 | `canceled`                                | Completed, so a canceled task isn't left open on your phone. The row keeps `canceled`.                                                                                                                     |
 | `in_progress`                             | Nothing: the task stays open, and the row keeps `in_progress`.                                                                                                                                             |
 | A move to another list                    | The task moves with its subtasks and keeps its ID. A task is in one list, so it leaves the one it was in. Where you add several, it goes to one of them, with a condition.                                 |
