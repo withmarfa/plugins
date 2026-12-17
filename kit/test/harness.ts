@@ -216,7 +216,6 @@ export interface Vendor {
     fields?: Readonly<Record<string, "mirror" | "sync" | "observe">>;
     firstAgreement?: "preserve" | "hold";
     adopt?: true | readonly string[];
-    take?: readonly string[];
   };
   // The types the two-way connector carries back; every one where unset.
   carries?: string[] | undefined;

@@ -258,7 +258,6 @@ export interface MergeInput {
   readonly preserveFirst?: boolean;
   readonly firstHold?: boolean;
   readonly adopt?: Adopt | undefined;
-  readonly take?: ReadonlySet<string> | undefined;
   readonly agreement: Agreement | undefined;
   readonly row: Row;
   readonly entry: Entry;
@@ -315,11 +314,6 @@ export function merge(input: MergeInput): Merged {
       unread.has(field) && agreement !== undefined
         ? at(agreement.marfa, field)
         : mark(held(properties, field));
-    if (input.take?.has(field)) {
-      take(field);
-      if (vendorNow !== "") marfa[field] = vendorNow;
-      continue;
-    }
     const observing = input.observe?.(field) === true;
     if (
       input.adopt === true &&
