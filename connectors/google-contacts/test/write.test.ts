@@ -1,0 +1,379 @@
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { TypeDefinition } from "@withmarfa/connector";
+import { personFields } from "../src/config.js";
+import personDefinition from "../src/google.contacts.person.json" with { type: "json" };
+import type { Form, StubPerson } from "./people-stub.js";
+import { minute, named, World } from "./world.js";
+
+let w: World;
+beforeEach(async () => {
+  w = await World.open();
+});
+afterEach(() => w.close());
+
+const edit = /^PATCH .*:updateContact$/;
+
+const emails = (person: StubPerson): unknown[] =>
+  (person.fields["emailAddresses"] ?? []).map((one) => one["value"]);
+const rowEmails = (person: StubPerson): unknown[] =>
+  ((w.row(person).properties["emails"] ?? []) as Form[]).map(
+    (one) => one["value"],
+  );
+const addresses = (...names: string[]): Form[] =>
+  names.map((one) => ({ value: `${one}@test.marfa.so` }));
+const valuesOf = (all: readonly Form[]): unknown[] =>
+  all.map((one) => one["value"]);
+
+test("an edit changes what it names and leaves everything else of the contact's", async () => {
+  const person = w.people.add({
+    ...named("Ada King"),
+    emailAddresses: [
+      { value: "ada@test.marfa.so", type: "home", displayName: "Ada at home" },
+      { value: "not an address" },
+      { value: "work@test.marfa.so", type: "work" },
+    ],
+    organizations: [{ name: "Analytical", title: "Analyst", location: "B2" }],
+    birthdays: [{ date: { year: 1990, month: 12, day: 10 } }],
+    sipAddresses: [{ value: "sip:ada" }],
+    clientData: [{ key: "another-app", value: "1" }],
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, {
+    family_name: "Lovelace",
+    job_title: "Countess",
+    birthday: "1990-12-11",
+    emails: [
+      { value: "ada@test.marfa.so", label: "main" },
+      { value: "work@test.marfa.so", label: "work" },
+    ],
+  });
+  await w.settled();
+  expect(person.fields).toMatchObject({
+    names: [{ displayName: "Ada Lovelace", familyName: "Lovelace" }],
+    emailAddresses: [
+      { value: "ada@test.marfa.so", type: "main", displayName: "Ada at home" },
+      { value: "not an address" },
+      { value: "work@test.marfa.so", type: "work" },
+    ],
+    organizations: [{ name: "Analytical", title: "Countess", location: "B2" }],
+    birthdays: [{ date: { year: 1990, month: 12, day: 11 } }],
+    sipAddresses: [{ value: "sip:ada" }],
+    clientData: [{ key: "another-app", value: "1" }],
+  });
+  expect(w.row(person).properties["name"]).toBe("Ada Lovelace");
+
+  // Google makes the parts of a name sent whole.
+  w.soon();
+  w.marfa.edit(w.row(person).id, { name: "Grace Hopper", notes: "Navy" });
+  await w.settled();
+  expect(w.row(person).properties).toMatchObject({
+    name: "Grace Hopper",
+    given_name: "Grace",
+    family_name: "Hopper",
+  });
+  expect(w.harness.problems()).toEqual({});
+});
+
+// Who changed it later must make no difference to a list.
+describe.each(["Marfa", "Google"])("with the later change in %s", (last) => {
+  async function both(marfa: () => void, google: () => void): Promise<void> {
+    const order = last === "Marfa" ? [google, marfa] : [marfa, google];
+    for (const change of order) {
+      w.soon();
+      change();
+    }
+    await w.settled();
+  }
+
+  test("an entry added, changed and removed on each side all stand", async () => {
+    const person = w.people.add({
+      ...named("Ada"),
+      emailAddresses: addresses("a", "b", "c", "d", "e"),
+    });
+    await w.once();
+    await both(
+      () => {
+        w.marfa.edit(w.row(person).id, {
+          emails: addresses("a2", "c", "d", "e", "mine"),
+        });
+      },
+      () => {
+        w.people.edit(person, {
+          emailAddresses: addresses("a", "b", "c2", "e", "theirs"),
+        });
+      },
+    );
+    const wanted = valuesOf(addresses("a2", "c2", "e", "mine", "theirs"));
+    expect([...emails(person)].sort()).toEqual([...wanted].sort());
+    expect(rowEmails(person)).toEqual(emails(person));
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("another field each stands, and so does the later change of one", async () => {
+    const person = w.people.add({
+      ...named("Ada"),
+      nicknames: [{ value: "A" }],
+    });
+    await w.once();
+    await both(
+      () => {
+        w.marfa.edit(w.row(person).id, { notes: "Mine", nickname: "Marfa" });
+      },
+      () => {
+        w.people.edit(person, {
+          organizations: [{ name: "Theirs" }],
+          nicknames: [{ value: "Google" }],
+        });
+      },
+    );
+    expect(person.fields).toMatchObject({
+      biographies: [{ value: "Mine" }],
+      organizations: [{ name: "Theirs" }],
+      nicknames: [{ value: last }],
+    });
+    expect(w.row(person).properties).toMatchObject({
+      notes: "Mine",
+      organization: "Theirs",
+      nickname: last,
+    });
+  });
+});
+
+test("the same addition on both sides counts once, and reaches the row", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a"),
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("a", "new") });
+  w.people.edit(person, { emailAddresses: addresses("a", "new", "more") });
+  await w.settled();
+  expect(emails(person)).toEqual(valuesOf(addresses("a", "new", "more")));
+  expect(rowEmails(person)).toEqual(emails(person));
+});
+
+test("a second edit of a list before Google's comes back takes nothing of Google's out", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a", "b"),
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("a", "b", "one") });
+  w.people.edit(person, { emailAddresses: addresses("a", "b", "theirs") });
+  await w.once();
+  w.soon();
+  // Made from what the row showed, whether or not the merge had reached it.
+  const shown = w.row(person).properties["emails"] as Form[];
+  w.marfa.edit(w.row(person).id, { emails: [...shown, ...addresses("two")] });
+  await w.settled();
+  expect([...emails(person)].sort()).toEqual(
+    valuesOf(addresses("a", "b", "one", "theirs", "two")),
+  );
+  expect(rowEmails(person)).toEqual(emails(person));
+});
+
+test("a list emptied in Google while Marfa added to it keeps only the addition", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a"),
+  });
+  await w.once();
+  w.soon();
+  w.people.edit(person, { emailAddresses: [] });
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("a", "new") });
+  await w.settled();
+  expect(emails(person)).toEqual(valuesOf(addresses("new")));
+  expect(rowEmails(person)).toEqual(emails(person));
+});
+
+test("a contact that Google changed since the read waits, whatever the feed says", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { notes: "Mine" });
+  let once = true;
+  w.people.onCall = (call) => {
+    // As the write reads the contact again.
+    if (!once || !call.startsWith(`GET /v1/people/${person.id}`)) return;
+    once = false;
+    w.people.behindMs = 60 * minute;
+    w.soon();
+    w.people.edit(person, { biographies: [{ value: "Theirs" }] });
+  };
+  await w.once();
+  expect(person.fields["biographies"]).toEqual([{ value: "Theirs" }]);
+  w.soon();
+  await w.settled();
+  // Google's was the later, and Marfa's is kept in a copy.
+  expect(w.row(person).properties["notes"]).toBe("Theirs");
+  expect(w.marfa.rows.map((one) => one.properties["notes"]).sort()).toEqual([
+    "Mine",
+    "Theirs",
+  ]);
+  expect(w.people.live).toHaveLength(1);
+});
+
+test("a contact changed between the write's read and the write itself is not written over", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a"),
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("a", "mine") });
+  let once = true;
+  w.people.onCall = (call) => {
+    if (!once || !call.startsWith("PATCH")) return;
+    once = false;
+    w.people.edit(person, { emailAddresses: addresses("a", "theirs") });
+  };
+  await w.once();
+  expect(emails(person)).toEqual(valuesOf(addresses("a", "theirs")));
+  await w.settled();
+  expect([...emails(person)].sort()).toEqual(
+    valuesOf(addresses("a", "mine", "theirs")),
+  );
+});
+
+test.each([
+  ["lost", () => w.once()],
+  ["garbled", () => w.once()],
+  ["down", () => w.once()],
+  ["throttled", () => w.once()],
+  ["hung", () => w.killedAt(edit)],
+  ["hung after", () => w.killedAt(edit, "after")],
+] as const)("an edit %s lands once and for good", async (kind, run) => {
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a"),
+  });
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, {
+    notes: "Mine",
+    emails: addresses("a", "mine"),
+  });
+  if (!kind.startsWith("hung"))
+    w.people.arm(edit, { kind: kind as "lost" | "down" });
+  await run();
+  w.soon();
+  await w.settled();
+  expect(person.fields).toMatchObject({
+    biographies: [{ value: "Mine" }],
+    emailAddresses: addresses("a", "mine"),
+  });
+  expect(w.row(person).properties["notes"]).toBe("Mine");
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("what Google can't take is refused, and says why", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    birthdays: [{ text: "in the spring" }],
+  });
+  const large = w.people.add(named("Large"));
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { birthday: "1990-12-10" });
+  w.marfa.edit(w.row(large).id, { notes: "x".repeat(99_000), gender: "y" });
+  w.marfa.edit(w.row(large).id, {
+    custom_fields: [{ label: "More", value: "x".repeat(99_000) }],
+  });
+  await w.once();
+  expect(w.problems).toContain("that Marfa can't show");
+  expect(w.problems).toContain("128 KB");
+  expect(person.fields["birthdays"]).toEqual([{ text: "in the spring" }]);
+});
+
+test("a contact deleted in Google is archived with the edit it never took", async () => {
+  const person = w.people.add(named("Ada"));
+  w.people.add(named("Grace"));
+  await w.once();
+  w.soon();
+  w.marfa.edit(w.row(person).id, { notes: "Mine" });
+  w.people.bin(person);
+  await w.settled();
+  expect(w.row(person)).toMatchObject({
+    state: "archived",
+    properties: { notes: "Mine" },
+  });
+  expect(w.harness.problems()).toEqual({});
+});
+
+test("a star goes both ways", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once();
+  w.soon();
+  w.star(w.row(person));
+  await w.settled();
+  expect(person.groups.has("starred")).toBe(true);
+  w.soon();
+  w.people.leave(person, w.people.group("starred"));
+  await w.settled();
+  expect(w.starred(w.row(person))).toBe(false);
+  w.people.join(person, w.people.group("starred"));
+  await w.settled();
+  w.soon();
+  w.star(w.row(person), false);
+  await w.settled();
+  expect(person.groups.has("starred")).toBe(false);
+});
+
+test("a mapping onto another type that drops what the connector leans on still writes, and loses nothing", async () => {
+  const kept = personFields.filter(
+    (one) => !["updated_in_google_at", "original_values"].includes(one),
+  );
+  const type = personDefinition as TypeDefinition;
+  const target = "owner.person";
+  w.marfa.types.set(target, {
+    id: target,
+    parent: "core.entity.person",
+    link_field: "contact_id",
+    fields: Object.fromEntries(
+      Object.entries(type.fields).filter(([one]) =>
+        (kept as readonly string[]).includes(one),
+      ),
+    ),
+  });
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["person"] = {
+    enabled: true,
+    target_type: target,
+    fields: Object.fromEntries(kept.map((one) => [one, { from: one }])),
+  };
+  const person = w.people.add({
+    ...named("Ada"),
+    emailAddresses: addresses("a"),
+    sipAddresses: [{ value: "sip:ada" }],
+  });
+  const plain = w.people.add(named("Plain"));
+  await w.once();
+  expect(w.row(person).type).toBe(target);
+  w.soon();
+  w.marfa.edit(w.row(person).id, { emails: addresses("a", "mine") });
+  w.people.edit(person, { emailAddresses: addresses("a", "theirs") });
+  await w.settled();
+  expect([...emails(person)].sort()).toEqual(
+    valuesOf(addresses("a", "mine", "theirs")),
+  );
+  w.marfa.trash(w.row(person).id);
+  w.marfa.trash(w.row(plain).id);
+  await w.once();
+  // The row can't bring back the one, and can the other.
+  expect([person.gone, plain.gone]).toEqual([undefined, "binned"]);
+  expect(w.problems).toContain("couldn't bring it back whole");
+});
+
+test("read only changes nothing in Google", async () => {
+  const person = w.people.add(named("Ada"));
+  await w.once({ google_contacts_read_only: true });
+  w.soon();
+  w.marfa.edit(w.row(person).id, { notes: "Mine" });
+  w.make({ name: "New" });
+  await w.once({ google_contacts_read_only: true });
+  expect(w.people.calls.filter((one) => !one.startsWith("GET"))).toEqual([]);
+});

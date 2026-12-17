@@ -129,7 +129,7 @@ export class Pictures {
     context.state.setFromRead(picturesKey, {
       refusals,
       ...(this.cursor !== undefined && { cursor: this.cursor }),
-      ...((next < turns.length || failures > 0) && { left: true }),
+      ...(next < turns.length && { left: true }),
     });
   }
 }

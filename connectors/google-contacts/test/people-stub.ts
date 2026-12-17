@@ -21,6 +21,8 @@ export interface StubPerson {
   photo?: string;
   /** What the linked Google account says of itself. */
   profile?: { name: string; photo?: string };
+  /** The ids it had before. */
+  previous?: string[];
 }
 
 export interface StubGroup {
@@ -211,6 +213,10 @@ export class PeopleStub {
   behindMs = 0;
   /** How many requests that name a group made from now on are answered 404. */
   settling = 0;
+  /** What any sync token is refused with. */
+  refuseToken: number | undefined;
+  /** Contacts and groups that Google leaves out of its lists, though it has them. */
+  hidden: ReadonlySet<string> = new Set();
   url = "";
   private readonly armed: Armed[] = [];
   private readonly waiters: (() => void)[] = [];
@@ -508,6 +514,8 @@ export class PeopleStub {
     let since = -1;
     let whole = this.wall();
     if (token !== null) {
+      if (this.refuseToken !== undefined)
+        throw refused(this.refuseToken, "INVALID_ARGUMENT", "Bad sync token.");
       const found = /^sync-(\d+)-(\d+)$/.exec(token);
       if (found === null) throw invalid("Sync token is invalid.");
       since = Number(found[1]);
@@ -521,7 +529,7 @@ export class PeopleStub {
     const all = [...this.people.values()]
       .filter((one) =>
         token === null
-          ? one.gone === undefined
+          ? one.gone === undefined && !this.hidden.has(one.id)
           : one.at > since && one.at <= reached,
       )
       .sort((a, b) => a.at - b.at);
@@ -564,9 +572,9 @@ export class PeopleStub {
         );
       }
       return {
-        contactGroups: [...this.groups.values()].map((one) =>
-          this.groupView(one),
-        ),
+        contactGroups: [...this.groups.values()]
+          .filter((one) => !this.hidden.has(one.id))
+          .map((one) => this.groupView(one)),
       };
     }
     const [id = "", act] = path.slice(1).split("/");
@@ -703,6 +711,9 @@ export class PeopleStub {
       ...(fields.includes("metadata") && {
         metadata: {
           objectType: "PERSON",
+          ...(person.previous !== undefined && {
+            previousResourceNames: person.previous.map((id) => `people/${id}`),
+          }),
           sources: [
             {
               ...contact,
