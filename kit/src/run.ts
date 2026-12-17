@@ -3107,6 +3107,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       wireOf(connection).edge,
       [...keyOf.keys()],
       wireOf(connection).inbound,
+      options?.state,
     );
     const every = [...found.values()].flat();
     const told =
