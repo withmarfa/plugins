@@ -567,6 +567,8 @@ export class ScriptedServer {
   edgeListCap = 500;
   listCap = 500;
   tooOld = false;
+  /** The log no longer holds the events up to this one. */
+  retired = 0;
   // The cursor asked for is past the head, as after a restore.
   cursorAhead = false;
   incompleteAfter: number | undefined;
@@ -3062,10 +3064,10 @@ export class ScriptedServer {
     };
     res.write(": connected\n\n");
     const cursor = lastEventId === undefined ? undefined : Number(lastEventId);
-    if (cursor !== undefined && this.tooOld) {
+    if (cursor !== undefined && (this.tooOld || cursor < this.retired)) {
       frame("catchup_too_old", {
         event_type: "catchup_too_old",
-        min_retained_id: String(this.head + 1),
+        min_retained_id: String((this.tooOld ? this.head : this.retired) + 1),
         requested: String(cursor),
       });
       res.end();
