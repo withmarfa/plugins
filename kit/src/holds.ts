@@ -121,6 +121,28 @@ export interface DeleteBatch {
   readonly from: readonly DeletingFrom[];
 }
 
+export interface ConfirmedDelete {
+  /** The trashed row, as `change.item.id` names it. */
+  readonly item: string;
+  /** What goes, as the owner reads it after "delete", such as `the list "Work" and its 12 tasks`. */
+  readonly what: string;
+  /** The vendor's id of what is deleted. */
+  readonly id: string;
+  /** The vendor's id of everything the delete takes with it, whether or not Marfa holds it. */
+  readonly takes: readonly string[];
+  /** The type of the rows `takes` names by their link. */
+  readonly type: string;
+}
+
+export interface ConfirmedDeletes {
+  readonly vendor: string;
+  readonly deletes: readonly ConfirmedDelete[];
+}
+
+interface AskedDelete extends ConfirmedDelete {
+  readonly trashedAt: string | null;
+}
+
 // Each key is kept as the first 8 bytes of its SHA-256, packed in base64 by
 // type, and matched against the type's active rows.
 export interface KeptHolds {
@@ -198,6 +220,20 @@ export function readHolds(kept: Record<string, unknown>): KeptHolds {
   };
 }
 
+// As many as fit in `room`, the first always in part.
+function listing(all: readonly string[], room: number): string {
+  for (let shown = all.length; shown > 0; shown -= 1) {
+    const rest = all.length - shown;
+    const text = [
+      ...all.slice(0, shown),
+      ...(rest > 0 ? [`${String(rest)} more`] : []),
+    ].join(" and ");
+    if (text.length <= room) return text;
+    if (shown === 1) return `${text.slice(0, Math.max(0, room - 3))}...`;
+  }
+  return "";
+}
+
 function stale(
   setting: string,
   given: unknown,
@@ -226,6 +262,8 @@ interface HoldOptions {
   readonly stored: KeptHolds;
   readonly info: (message: string) => void;
   readonly condition: (key: string, message: string) => void;
+  // The longest condition kept.
+  readonly conditionCap: number;
 }
 
 export interface Settling {
@@ -255,6 +293,8 @@ export class Holds {
     { value?: string; hashes: Map<string, Set<string>> } | undefined;
   private readonly confirmed: { deletes?: string; archives?: string };
   private deletesMatched = false;
+  private asking = "";
+  private readonly asked = new Map<string, AskedDelete>();
 
   constructor(private readonly options: HoldOptions) {
     const kept = options.stored.releasing;
@@ -303,6 +343,10 @@ export class Holds {
     const purging = this.purging.get(type);
     for (const key of keys) purging?.delete(key);
     if (purging?.size === 0) this.purging.delete(type);
+    this.archived(type, keys);
+  }
+
+  archived(type: string, keys: readonly string[]): void {
     const held = this.pending.get(type);
     if (held === undefined) return;
     for (const key of keys) held.delete(keyHash(type, key));
@@ -440,13 +484,94 @@ export class Holds {
     throw new Error(message);
   }
 
+  confirmDeletes(
+    { vendor, deletes }: ConfirmedDeletes,
+    trashedAt: (item: string) => string | null,
+  ): void {
+    const problem = confirmSettingProblem(
+      this.options.settings,
+      confirmSetting(this.options.connector, "deletes"),
+    );
+    if (problem !== undefined)
+      throw new Error(`confirmDeletes needs ${problem}`);
+    this.asking = vendor;
+    for (const one of deletes) {
+      if (this.asked.has(one.item))
+        throw new Error(`confirmDeletes names ${one.item} twice`);
+      this.asked.set(one.item, { ...one, trashedAt: trashedAt(one.item) });
+    }
+  }
+
+  asksFor(item: string): boolean {
+    return this.asked.has(item);
+  }
+
+  // The named deletes the setting confirms: all of them or none.
+  confirmedDeletes(): readonly ConfirmedDelete[] {
+    const all = [...this.asked.values()];
+    return this.confirms(all) ? all : [];
+  }
+
+  // From the deletes alone, never the value last spent: one setting serves this
+  // and holdDeletes, and a value spent there must not change the one shown here.
+  // When each row was trashed is what makes a value good for one batch, since a
+  // row restored and trashed again has another.
+  private valueOf(deletes: readonly AskedDelete[]): string {
+    const members = deletes.map(({ item, id, type, takes, trashedAt }) => {
+      const taken = [...new Set(takes)].sort();
+      return { size: 1 + taken.length, of: [item, id, type, taken, trashedAt] };
+    });
+    return confirmationOf(
+      members.reduce((sum, { size }) => sum + size, 0),
+      members.map(({ of }) => JSON.stringify(of)),
+      undefined,
+    );
+  }
+
+  private confirms(deletes: readonly AskedDelete[]): boolean {
+    const given =
+      this.options.env[confirmSetting(this.options.connector, "deletes")];
+    return deletes.length > 0 && given === this.valueOf(deletes);
+  }
+
+  // Says the named deletes still wait, and what for where they are confirmed.
+  deletesWait(waiting: (item: string) => boolean, why: string): void {
+    const deletes = [...this.asked.values()].filter(({ item }) =>
+      waiting(item),
+    );
+    if (deletes.length === 0) return;
+    const setting = confirmSetting(this.options.connector, "deletes");
+    const value = this.valueOf(deletes);
+    const [start, end] = this.confirms(deletes)
+      ? [
+          `${setting}=${value} confirms deleting `,
+          ` from ${this.asking}. Leave it set until this condition clears: ${why}. To keep one, restore it in Marfa.`,
+        ]
+      : [
+          `Set ${setting}=${value} until this condition clears to delete `,
+          ` from ${this.asking}. To keep one, restore it in Marfa. Nothing else waits for it.${stale(setting, this.options.env[setting], undefined)}`,
+        ];
+    const what = listing(
+      deletes.map((one) => one.what),
+      this.options.conditionCap - start.length - end.length,
+    );
+    this.options.condition("deletes-waiting", `${start}${what}${end}`);
+  }
+
   // Called once preflight returns, when every holdDeletes of the run has been
   // made: a value none of them used was set for a batch that has gone, and is
   // spent, so it cannot release the same rows if they are trashed again.
   preflighted(): void {
     if (this.deletesMatched) return;
-    const given =
-      this.options.env[confirmSetting(this.options.connector, "deletes")];
+    const setting = confirmSetting(this.options.connector, "deletes");
+    const confirmed = this.confirmedDeletes();
+    if (confirmed.length > 0) {
+      this.options.info(
+        `${setting} confirms deleting ${confirmed.map(({ what }) => what).join(" and ")} from ${this.asking}`,
+      );
+      return;
+    }
+    const given = this.options.env[setting];
     if (typeof given === "string" && given !== "")
       this.confirmed.deletes = given;
   }
