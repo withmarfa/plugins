@@ -464,7 +464,7 @@ it("recovers a connector the purges had already stopped", async () => {
   // The rest of the state had taken all but a little of what was left.
   harness.server.states.set("test", {
     ...kept,
-    state: { progress: "p".repeat(stateLimit - size - 600) },
+    state: { progress: "p".repeat(stateLimit - size - 50) },
   });
   expect(await f.once(), said()).toBe(0);
   expect(f.deleted).toEqual([...queued, ...more]);
@@ -824,6 +824,7 @@ describe("the purges of a kind turned off the vendor was asked for", () => {
     delete f.use.refuse;
     turn(false);
     expect(await f.once(), said()).toBe(0);
+    expect(f.seen.at(-1)).toEqual([]);
     expect(harness.problems()["purges-let-go"]).toBeUndefined();
     turn(true);
     harness.clock.advance(25 * 3_600_000);

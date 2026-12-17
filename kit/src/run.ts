@@ -6141,8 +6141,11 @@ export async function runOnce<E extends SettingsDeclaration>(
     // flush keeps that on the instance.
     if (connector.preflight !== undefined) {
       const inventory = new Map<string, Change>();
+      // One refused before its kind was turned off is not sent until it is on
+      // again, and may be in the log only, so no batch counts it.
       for (const purge of purged.values())
-        inventory.set(purge.id, purgeChange(purge));
+        if (outbound.has(purge.id) || !turnedOff(purge.type))
+          inventory.set(purge.id, purgeChange(purge));
       for (const [id, seen] of read.rows) {
         const item = seen.frames.at(-1)?.item;
         if (
