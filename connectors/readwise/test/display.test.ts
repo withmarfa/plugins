@@ -264,9 +264,8 @@ it.each([
 it.each(["![", "![](", "[](", "[]((a)"])(
   "reads a passage that repeats %s in one pass",
   (piece) => {
-    const passage = piece.repeat(100_000);
-    const began = performance.now();
-    plainPassage(passage);
-    expect(performance.now() - began).toBeLessThan(2_000);
+    // Read again from each piece, this many would outlast the test's time limit.
+    const passage = piece.repeat(200_000);
+    expect(plainPassage(passage)).toBe(passage);
   },
 );
