@@ -312,6 +312,80 @@ describe("the position of a connection", () => {
     expect(positions("t1", "t2")).toEqual([1, 2]);
   });
 
+  describe("on a connection kept to a collection in the bin", () => {
+    async function binned(held: Vendor): Promise<string> {
+      await harness.twoWay(held);
+      const id = harness.server.row("album").id;
+      harness.server.trash(id);
+      held.changes.length = 0;
+      return id;
+    }
+
+    it("takes the vendor's move, and keeps it agreed when the collection comes back", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      const id = await binned(held);
+      const edges = harness.server.edges.map((edge) => edge.id);
+      place(held, "t2", 5);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([1, 5]);
+      expect(harness.server.edges.map((edge) => edge.id)).toEqual(edges);
+      harness.server.restore(id);
+      held.changes.length = 0;
+      const written = edgeWrites();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(edgeWrites()).toBe(written);
+      expect(positions("t1", "t2")).toEqual([1, 5]);
+      expect(held.changes.map((change) => change.kind)).toEqual(["restored"]);
+    });
+
+    it("puts back a move made in Marfa on a read-only kind", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      held.readOnly = ["in-collection"];
+      await binned(held);
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([1, 2]);
+      const written = edgeWrites();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(edgeWrites()).toBe(written);
+    });
+
+    it("carries a move made in Marfa on a two-way kind", async () => {
+      const held = album({ t1: 1, t2: 2 });
+      await binned(held);
+      harness.server.updateEdge(edgeOf("t2").id, {
+        properties: { position: 7 },
+      });
+      held.duringChange = () => {
+        place(held, "t2", 7);
+      };
+      expect(await harness.twoWay(held)).toBe(0);
+      const t2 = harness.server.row("t2").id;
+      expect(
+        moved(held.changes.find((change) => change.item.id === t2)),
+      ).toEqual({ added: [], removed: [], moved: [["album", 7]] });
+      expect(positions("t1", "t2")).toEqual([1, 7]);
+      held.changes.length = 0;
+      const written = edgeWrites();
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(edgeWrites()).toBe(written);
+    });
+
+    it("draws a connection it waited for with the vendor's position once the collection is back", async () => {
+      const held = album({ t1: 1 });
+      const id = await binned(held);
+      held.entries.push(track("t2", 4));
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1")).toEqual([1]);
+      harness.server.restore(id);
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(positions("t1", "t2")).toEqual([1, 4]);
+    });
+  });
+
   it("is refused on a connection whose edge type has none", async () => {
     const held = album({});
     held.entries.push(
