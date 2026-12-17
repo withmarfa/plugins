@@ -461,7 +461,8 @@ async function sent(
       ),
     );
   } catch (error) {
-    membership.failed = error;
+    membership.failed =
+      error instanceof Error ? error : new Error(String(error));
     throw error;
   }
   session.took(answer);

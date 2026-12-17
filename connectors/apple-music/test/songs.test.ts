@@ -66,9 +66,9 @@ describe("a song's love, dislike and rating", () => {
       favorite: true,
       disliked: false,
     });
-    expect(writes(w, /\/songs\//).map((one) => one.body)).toEqual([
-      expect.not.objectContaining({ disliked: expect.anything() }),
-    ]);
+    const bodies = writes(w, /\/songs\//).map((one) => one.body);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toHaveProperty("disliked");
     expect(w.marfa.byId(row.id).properties["disliked"]).toBe(false);
     expect(tagsOf(row.id)).toContain("favorite");
     expect(problems(w)).toEqual({});

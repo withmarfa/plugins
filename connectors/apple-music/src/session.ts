@@ -22,7 +22,7 @@ export interface Membership {
   // Each song Marfa holds in the playlist, by its link, at its position.
   readonly places: ReadonlyMap<string, number | null>;
   // What this run's change to the playlist met, which every later change to it meets too.
-  failed?: unknown;
+  failed?: Error;
 }
 
 // What the connector keeps between runs in its process. `main` builds the
