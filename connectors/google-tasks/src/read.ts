@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Entry, Item, RunContext } from "@withmarfa/connector";
 import type { Task, TaskList } from "./api.js";
-import { inCollection, listType, taskType, type Settings } from "./config.js";
+import { listType, taskType, type Settings } from "./config.js";
 import { progressOf, since, type Progress } from "./memory.js";
 import { named, record, textOf, type Session } from "./session.js";
 import { connectionsOf, finerFields, listEntry, taskEntry } from "./tasks.js";
@@ -326,10 +326,6 @@ class Reader {
         (this.live.has(parent) ||
           (above !== undefined && above.state !== "archived"));
       const connections = connectionsOf(list, placed ? parent : undefined);
-      // Marfa takes no connection to a row in the bin and drops the one named,
-      // so a task would leave a list that is restored.
-      if (deleting.has(list) && textOf(row, "list_id") === list)
-        Reflect.deleteProperty(connections, inCollection);
       return {
         ...entry,
         properties: {
