@@ -801,4 +801,23 @@ describe("the position of a connection", () => {
     expect(await harness.twoWay(held)).toBe(0);
     expect(held.changes).toEqual([]);
   });
+
+  it("lets a refusal of a change with a merged field hold nothing back", async () => {
+    const held = album({ t1: 1, t2: 2 });
+    held.merges = ["note"];
+    held.agreedBase = true;
+    held.direction = "both";
+    await harness.twoWay(held);
+    const t2 = harness.server.row("t2").id;
+    harness.server.edit(t2, { note: "mine" });
+    harness.server.updateEdge(edgeOf("t2").id, { properties: { position: 7 } });
+    held.refused = new Map([[t2, "the vendor keeps its order"]]);
+    await harness.twoWay(held);
+    held.refused = undefined;
+    held.changes.length = 0;
+    place(held, "t1", 9);
+    await harness.twoWay(held);
+    await harness.twoWay(held);
+    expect(positions("t1", "t2")).toEqual([9, 7]);
+  });
 });

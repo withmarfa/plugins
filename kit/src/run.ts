@@ -4931,7 +4931,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const marked = sending(change);
     return (
       refusalStands(change) ||
-      agreement.refused?.change === marked ||
+      agreement.refused?.change === tried(change, agreement) ||
       agreement.declined?.change === marked
     );
   };
