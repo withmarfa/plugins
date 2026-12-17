@@ -1,5 +1,5 @@
 import type { Item } from "./define.js";
-import { MarfaUnreachable, type Edge, type Marfa } from "./marfa.js";
+import { MarfaUnreachable, Refusal, type Edge, type Marfa } from "./marfa.js";
 import { frames } from "./sse.js";
 
 export interface Frame {
@@ -10,8 +10,8 @@ export interface Frame {
 export interface Seen {
   readonly frames: Frame[];
   readonly purged: boolean;
-  // Where the log holds the last frame.
-  readonly position?: number;
+  // Where the log holds the last frame, and the type it names there.
+  readonly logged?: { readonly position: number; readonly as: string };
 }
 
 export interface Updated {
@@ -213,38 +213,51 @@ export class Watch {
     };
   }
 
-  // The rows purged at these positions of the log, as it last showed them. One
-  // the log no longer holds is left out.
+  // The rows of `type` purged at these positions of the log, which names them
+  // `as`. One the log no longer holds is left out, and nothing is answered
+  // where Marfa does not let the connector read `as`.
   async purgesAt(
+    type: string,
+    as: string,
     positions: readonly number[],
-  ): Promise<{ items: Map<number, Item>; incomplete: string | undefined }> {
+  ): Promise<Map<number, Item> | undefined> {
     const items = new Map<number, Item>();
     const wanted = new Set(positions);
-    const ordered = [...wanted].sort((a, b) => a - b);
-    const [first] = ordered;
-    const bound = ordered.at(-1);
-    if (first === undefined || bound === undefined)
-      return { items, incomplete: undefined };
-    for (const types of this.groups()) {
-      for (let from: string | undefined = String(first - 1); from;) {
-        const part: Part = await this.stream(types, false, String(bound), from);
-        if (part.incomplete !== undefined)
-          return { items, incomplete: part.incomplete };
-        for (const { id, event, data } of part.frames) {
-          if (event !== "item.purged" || !wanted.has(Number(id))) continue;
-          const read = parse(data)["item"] as Item | undefined;
-          const item = read === undefined ? undefined : this.marfa.seen(read);
-          if (item !== undefined && this.types.has(item.type))
-            items.set(Number(id), item);
-        }
-        const before: string | undefined =
-          part.retained === undefined
-            ? undefined
-            : String(BigInt(part.retained) - 1n);
-        from = before !== undefined && above(before, from) ? before : undefined;
+    const bound = String(positions.at(-1) ?? 0);
+    for (
+      let from: string | undefined = String((positions[0] ?? 1) - 1);
+      from;
+    ) {
+      let part: Part;
+      try {
+        part = await this.stream([as], false, bound, from);
+      } catch (error) {
+        if (
+          error instanceof Refusal &&
+          (error.code === "type_not_permitted" || error.code === "unknown_type")
+        )
+          return undefined;
+        throw error;
       }
+      if (part.incomplete !== undefined)
+        throw new Error(
+          `the purges that wait could not be read again from the log: ${part.incomplete}`,
+        );
+      for (const { id, event, data } of part.frames) {
+        if (event !== "item.purged" || !wanted.has(Number(id))) continue;
+        const read = parse(data)["item"] as Item | undefined;
+        if (read === undefined) continue;
+        const item = this.marfa.seen(read);
+        // Another kind may be mapped onto that type now.
+        items.set(Number(id), item.type === type ? item : { ...read, type });
+      }
+      const before: string | undefined =
+        part.retained === undefined
+          ? undefined
+          : String(BigInt(part.retained) - 1n);
+      from = before !== undefined && above(before, from) ? before : undefined;
     }
-    return { items, incomplete: undefined };
+    return items;
   }
 
   private groups(): string[][] {
@@ -377,7 +390,8 @@ export class Watch {
     const item = read === undefined ? undefined : this.marfa.seen(read);
     // The filter admits each type's subtree; a row of a subtype is not
     // this connector's.
-    if (item === undefined || !this.types.has(item.type)) return;
+    if (read === undefined || item === undefined || !this.types.has(item.type))
+      return;
     const seen = rows.get(item.id) ?? { frames: [], purged: false };
     seen.frames.push({ item, event: frame.event });
     const position = Number(frame.id);
@@ -385,7 +399,9 @@ export class Watch {
     rows.set(item.id, {
       frames: seen.frames,
       purged: frame.event === "item.purged",
-      ...(Number.isSafeInteger(position) && { position }),
+      ...(Number.isSafeInteger(position) && {
+        logged: { position, as: read.type },
+      }),
     });
   }
 

@@ -12,14 +12,18 @@ const stateCap = 512 * 1024;
 
 const hourMs = 3_600_000;
 
-// Where the log holds a purge, and the row's own link there.
+// Where the log holds a purge, the type it names the row as there, which is
+// another than the kind's own while the kind is mapped onto one, and the row's
+// own link there.
 export interface LoggedAt {
   readonly position: number;
-  readonly own: string | undefined;
+  readonly as: string;
+  readonly own?: string;
 }
 
 export interface LoggedPurges {
   type: string;
+  as: string;
   refused?: { at: string; count: number };
   at: string;
   // By position, the link a purge goes by where the log shows another; `null`
@@ -73,6 +77,7 @@ export function readLoggedPurges(value: unknown): LoggedPurges[] {
     if (
       !isRecord(one) ||
       typeof one["type"] !== "string" ||
+      typeof one["as"] !== "string" ||
       typeof one["at"] !== "string" ||
       (one["links"] !== undefined && !isRecord(one["links"])) ||
       (one["refused"] !== undefined &&
@@ -109,34 +114,35 @@ function withoutLongText(purge: Purge, link: string | undefined): Purge {
   };
 }
 
-// How the purges are kept in what `rest` bytes of the state leave: those the
-// log does not place first, whatever they take, then as many as fit, and where
-// the log holds the others.
+// What the rest of the state leaves for purges.
+export function purgeRoom(rest: number): number {
+  return stateCap - rest - spareBytes;
+}
+
+// How the purges are kept in `free` bytes: those the log does not place first,
+// whatever they take, then as many as fit, and where the log holds the others.
 export function keptPurges(
   purged: ReadonlyMap<string, Purge>,
-  logged: ReadonlyMap<string, LoggedAt>,
   options: {
-    readonly rest: number;
-    readonly journaled: (id: string) => boolean;
+    readonly free: number;
+    readonly journaled: (id: string) => "purge" | "write" | undefined;
     readonly linkField: (type: string) => string | undefined;
   },
 ): { purges?: Purge[]; loggedPurges?: LoggedPurges[] } {
-  const linkOf = (purge: Purge): string | undefined => {
-    const field = options.linkField(purge.type);
-    const link = field === undefined ? undefined : purge.properties[field];
-    return typeof link === "string" ? link : undefined;
-  };
-  const free = stateCap - options.rest - spareBytes;
+  const { free } = options;
   let taken = 0;
   let purges: Purge[] = [];
-  const others: Purge[] = [];
+  const others: { purge: Purge; logged: LoggedAt }[] = [];
   for (const purge of purged.values()) {
-    if (logged.has(purge.id) && !options.journaled(purge.id)) {
-      others.push(purge);
+    const journaled = options.journaled(purge.id);
+    if (purge.logged !== undefined && journaled === undefined) {
+      others.push({ purge, logged: purge.logged });
       continue;
     }
-    purges.push(purge);
-    taken += sizeOf(purge);
+    // A journaled purge holds the row itself.
+    const kept = journaled === "purge" ? { ...purge, properties: {} } : purge;
+    purges.push(kept);
+    taken += sizeOf(kept);
   }
   if (taken > free)
     purges = purges.map((purge) =>
@@ -147,9 +153,7 @@ export function keptPurges(
     string,
     { group: Omit<LoggedPurges, "at">; positions: number[] }
   >();
-  for (const purge of others) {
-    const at = logged.get(purge.id);
-    if (at === undefined) continue;
+  for (const { purge, logged } of others) {
     if (room >= 0) room -= sizeOf(purge);
     if (room >= 0) {
       purges.push(purge);
@@ -167,22 +171,23 @@ export function keptPurges(
             ).toISOString(),
             count: refused.count ?? 1,
           };
-    const key =
-      since === undefined
-        ? purge.type
-        : `${purge.type} ${since.at} ${String(since.count)}`;
+    const { type } = purge;
+    const { as, position, own } = logged;
+    const key = [type, as, since?.at, since?.count].join(" ");
     let held = groups.get(key);
     if (held === undefined) {
       held = {
-        group: { type: purge.type, ...(since && { refused: since }) },
+        group: { type, as, ...(since && { refused: since }) },
         positions: [],
       };
       groups.set(key, held);
     }
-    held.positions.push(at.position);
-    const link = linkOf(purge);
-    if (link !== at.own)
-      (held.group.links ??= {})[String(at.position)] = link ?? null;
+    held.positions.push(position);
+    const field = options.linkField(type);
+    const link = field === undefined ? undefined : purge.properties[field];
+    if (link !== own)
+      (held.group.links ??= {})[String(position)] =
+        typeof link === "string" ? link : null;
   }
   return {
     ...(purges.length > 0 && { purges }),

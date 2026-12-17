@@ -2,7 +2,11 @@ import type { Agreement } from "./agreement.js";
 import { readStatusReturn, type StatusReturn } from "./status-return.js";
 import { readHolds, unpacked, type KeptHolds } from "./holds.js";
 import { readJournal } from "./inbound-retry.js";
-import { readLoggedPurges, type LoggedPurges } from "./purges.js";
+import {
+  readLoggedPurges,
+  type LoggedAt,
+  type LoggedPurges,
+} from "./purges.js";
 import {
   readOutbound,
   retryDeadline,
@@ -15,6 +19,7 @@ import type { ChoiceSeen } from "./tags.js";
 
 export type Purge = Item & {
   refused?: { at: string; reason?: string; count?: number };
+  logged?: LoggedAt;
 };
 
 // A refused purge is asked again a day later, so this is about a week.
