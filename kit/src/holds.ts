@@ -141,9 +141,7 @@ export interface ConfirmedDeletes {
 
 export interface DeletesWaiting {
   readonly why?: string;
-  /** The rows a delete would take whose changes have not reached the vendor. */
   readonly blocked?: readonly string[];
-  /** The types not read while a delete waits. */
   readonly unread: readonly string[];
 }
 
