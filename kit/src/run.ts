@@ -161,6 +161,7 @@ import {
   favoriteTag,
   fitTags,
   remadeTags,
+  withHeldTags,
 } from "./tags.js";
 import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
@@ -3810,10 +3811,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // other than as agreed is one the vendor changed as it took the tags. Only
   // those move: an agreed field can read back in a form Marfa keeps another
   // way, such as a priority the vendor holds more coarsely.
-  const tagAnswer = async (item: Item, answer: Entry): Promise<void> => {
+  const tagAnswer = async (item: Item, answered: Entry): Promise<void> => {
     const agreement = store.get(item.id);
     if (agreement === undefined || item.state === "trashed") return;
     const { spec, rows } = lane(item.type);
+    const answer = withHeldTags(answered, item, spec);
     const kind = forRow(spec, item, answer);
     const status = kind.fieldMap?.statusField() ?? kind.statusField;
     const said = cleaned(answer.properties);
