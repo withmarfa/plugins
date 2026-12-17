@@ -62,17 +62,27 @@ function ratingAsked(
     : Number(whole);
 }
 
-function timeAsked(row: Row, field: string): string | null {
-  const value = given(row, field);
-  return value === undefined ? null : booksTime(String(value));
-}
-
-function finishedAsked(row: Row): string | null {
-  const started = timeAsked(row, "started_reading_at");
-  const finished = timeAsked(row, "finished_reading_at");
-  if (started !== null && finished !== null && finished < started)
+/** Of two dates out of order the one changed is refused, and the finish where both were. */
+function dateAsked(
+  row: Row,
+  field: "started_reading_at" | "finished_reading_at",
+  changed: ReadonlySet<string>,
+): string | null {
+  const at = (name: string) => {
+    const value = given(row, name);
+    return value === undefined ? null : booksTime(String(value));
+  };
+  const started = at("started_reading_at");
+  const finished = at("finished_reading_at");
+  const starts = field === "started_reading_at";
+  if (
+    started !== null &&
+    finished !== null &&
+    finished < started &&
+    !(starts && changed.has("finished_reading_at"))
+  )
     throw new Refused("a book can't be finished before it was started");
-  return finished;
+  return starts ? started : finished;
 }
 
 const reviewLimit = 10_000;
@@ -122,8 +132,8 @@ export function asked(
   const ask: { [Field in keyof BookFields]-?: () => BookFields[Field] } = {
     status: () =>
       shelfAsked(row, changed, shelf === undefined ? shelf : String(shelf)),
-    started_reading_at: () => timeAsked(row, "started_reading_at"),
-    finished_reading_at: () => finishedAsked(row),
+    started_reading_at: () => dateAsked(row, "started_reading_at", changed),
+    finished_reading_at: () => dateAsked(row, "finished_reading_at", changed),
     rating: () => ratingAsked(row, changed),
     review: () => reviewAsked(row),
     manual_total_pages: () => totalAsked(row, "manual_total_pages", 5_000),

@@ -273,9 +273,7 @@ export class BooksRefused extends Refused {
       typeof message === "string" && message !== ""
         ? message
         : "no reason given";
-    super(`Readwise Books refused it: ${said}`);
-    this.missing = code === "not_found";
-    this.fields = new Map(
+    const fields = new Map(
       (Array.isArray(details) ? details : []).flatMap((detail: unknown) => {
         const { field, message: why } = (detail ?? {}) as Row;
         const name =
@@ -285,6 +283,10 @@ export class BooksRefused extends Refused {
           : [[name, typeof why === "string" ? why : said] as const];
       }),
     );
+    const each = [...fields].map(([name, why]) => `${name}: ${why}`).join(", ");
+    super(`Readwise Books refused it: ${said}${each && ` (${each})`}`);
+    this.missing = code === "not_found";
+    this.fields = fields;
   }
 }
 
