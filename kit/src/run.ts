@@ -3154,6 +3154,41 @@ export async function runOnce<E extends SettingsDeclaration>(
         options,
       )
     ).get(target.id) ?? [];
+  const members: PreflightContext<E>["members"] = async (
+    connection,
+    target,
+  ) => {
+    if (!connector.connections?.some((kind) => kind.id === connection))
+      throw new Error(`the connector declares no connection ${connection}`);
+    if (off(target.type)) return [];
+    const host = (await lane(target.type).rows.named([target.id])).get(
+      target.id,
+    );
+    if (host === undefined) return [];
+    const wire = wireOf(connection);
+    const edges = wire.inbound
+      ? ((
+          await setup.marfa.edgesFrom(
+            host.type,
+            [host.id],
+            new Set([wire.edge]),
+          )
+        ).get(host.id)?.edges ?? [])
+      : await setup.marfa.edgesInto(host.id, wire.edge);
+    const placed = new Map(
+      edges.map((edge) => [
+        wire.inbound ? edge.to_id : edge.from_id,
+        positionOn(edge),
+      ]),
+    );
+    const rows = await setup.marfa.taggedMany([...placed.keys()]);
+    return [...rows.values()]
+      .filter(({ item }) => item.state === "active")
+      .map(({ item }) => ({
+        item: structuredClone(item),
+        position: placed.get(item.id) ?? null,
+      }));
+  };
   let connectorSources: Promise<ReadonlySet<string> | "unlisted"> | undefined;
   const sourcesConnectorsHold = () =>
     (connectorSources ??= setup.marfa.connectorSources(
@@ -3277,6 +3312,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     waitUntil,
     accessToken,
     linked,
+    members,
     inspect,
     outbound: {
       get: (id) => {
