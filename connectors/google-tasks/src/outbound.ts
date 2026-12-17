@@ -9,7 +9,7 @@ import {
   type OutboundIntent,
 } from "@withmarfa/connector";
 import { GoogleError } from "@withmarfa/google";
-import { isGone, type Task, type TaskList } from "./api.js";
+import { isGone, type Task } from "./api.js";
 import { taskFields, listType } from "./config.js";
 import {
   isRefusal,
@@ -245,7 +245,8 @@ async function send(
     }
   } catch (error) {
     if (making.parent !== undefined && (isRefusal(error) || isGone(error))) {
-      const { parent: _, ...alone } = making;
+      const alone = { ...making };
+      Reflect.deleteProperty(alone, "parent");
       context.log.condition(
         `google-tasks-place:${item.id}`,
         `Google doesn't put ${named(item)} under the task it is under in Marfa, so it is made by itself in the same list`,

@@ -96,7 +96,7 @@ export async function deleteList(
   const asked = seen.asked.get(link);
   if (asked === undefined || tasks.some((one) => !asked.has(one.id)))
     throw new Unreachable(
-      `The list ${named(item)} holds tasks that weren't in it when its delete was confirmed, so the next run asks again`,
+      `The list ${named(item)} holds something its owner wasn't asked about, so the next run asks again`,
     );
   // Kept before it is sent, so a lost answer still tells this delete from one
   // made in Google. A list that is still there at the next read drops it.
@@ -153,13 +153,13 @@ export async function holdDeletes(
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
       const link = textOf(item, "list_id");
-      if (
-        kind !== "trashed" ||
-        link === undefined ||
-        !lists.has(link) ||
-        link === (await session.defaultList())
-      )
+      if (link === undefined) continue;
+      // The kit sends what is not named here without a question, so only
+      // Google's own answer that the list is gone leaves it out.
+      const list = lists.get(link) ?? (await session.api.list(link));
+      if (list === undefined || link === (await session.defaultList()))
         continue;
+      lists.set(link, list);
       const tasks = live(await session.inList(link));
       if (tasks.some((one) => one.assigned !== undefined)) continue;
       const takes = tasks.map((one) => one.id);

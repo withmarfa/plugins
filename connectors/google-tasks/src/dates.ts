@@ -131,7 +131,7 @@ export class Times {
       return said;
     }
     if (kept?.day === day) return kept.stated;
-    if (!/T/.test(held.due_at ?? "")) return said;
+    if (held.due_at?.includes("T") !== true) return said;
     const stated =
       kept === undefined ? said : own === day ? held : onDay(held, day);
     this.keep(id, day, stated);

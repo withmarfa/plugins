@@ -337,7 +337,7 @@ export class GoogleTasksStub {
   ): unknown {
     if (id === undefined) {
       if (method === "POST")
-        return this.listView(this.addList(String(body["title"] ?? "")));
+        return this.listView(this.addList(textIn(body, "title") ?? ""));
       return this.page([...this.lists.values()], query, 1_000, 1_000, (one) =>
         this.listView(one),
       );

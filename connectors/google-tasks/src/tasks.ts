@@ -103,11 +103,11 @@ function text(row: Properties, field: string, most: number): string {
   return value;
 }
 
-function deadlineFor(value: unknown): Json | null {
-  if (typeof value !== "string" || value === "") return null;
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+function deadlineFor(date: string): Json | null {
+  if (date === "") return null;
+  const [year, month, day] = date.split("-").map(Number);
   if (!year || !month || !day)
-    throw new UnsendableDate(`${value} is not a date`);
+    throw new UnsendableDate(`${date} is not a date`);
   return { date: { year, month, day } };
 }
 
@@ -146,9 +146,9 @@ export function bodyFor(
       body["due"] = day === undefined ? null : `${day}T00:00:00.000Z`;
   }
   if (fields.has("deadline")) {
-    const deadline = deadlineFor(row["deadline"]);
-    if (String(row["deadline"] ?? "").slice(0, 10) !== (held?.deadline ?? ""))
-      body["deadline"] = deadline;
+    const value = row["deadline"];
+    const day = typeof value === "string" ? value.slice(0, 10) : "";
+    if (day !== (held?.deadline ?? "")) body["deadline"] = deadlineFor(day);
   }
   if (fields.has("status") || fields.has("completed_at")) {
     const done = isDone(row);

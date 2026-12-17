@@ -85,7 +85,7 @@ export function textOf(
 
 /** A row's title for a condition, cut where it is long. */
 export function named(item: Item): string {
-  const title = [...(textOf(item, "title") ?? item.id)];
+  const title = Array.from(textOf(item, "title") ?? item.id);
   return `"${title.slice(0, 60).join("")}${title.length > 60 ? "\u2026" : ""}"`;
 }
 

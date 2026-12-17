@@ -182,3 +182,20 @@ test("a task under one that can't take it is made beside it, with a condition", 
   await w.settled();
   expect(w.placeOf(made).parents).toEqual([]);
 });
+
+test("a lost list binned before it was found is left in Google with a task added there, and comes back", async () => {
+  const made = w.make("Trip", {}, listType);
+  w.tasks.arm(insertList, { kind: "lost" });
+  await w.once();
+  const trip = [...w.tasks.lists.values()].find((one) => one.title === "Trip");
+  if (trip === undefined) throw new Error("not made");
+  const added = w.tasks.add("Added", { list: trip.id });
+  w.marfa.trash(made.id);
+  await w.once();
+  expect(w.problems).toContain("before Google said it had been made");
+  expect(w.problems).not.toContain("google_tasks_confirm_deletes");
+  await w.settled();
+  expect(w.tasks.lists.has(trip.id)).toBe(true);
+  expect(w.row(trip).state).toBe("active");
+  expect(w.placeOf(w.row(added)).lists).toEqual(["Trip"]);
+});

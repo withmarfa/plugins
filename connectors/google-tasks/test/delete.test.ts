@@ -139,10 +139,13 @@ describe("a list in the bin", () => {
   test("purged before it was confirmed, stays in Google", async () => {
     bin();
     await w.once();
+    const value = settings();
     w.marfa.purgeById(w.row(work).id);
-    await w.once();
+    await w.once(value);
     expect(there()).toBe(true);
-    expect(w.problems).toContain("it is still there");
+    expect(w.problems).toContain("purges-unconfirmed");
+    await w.settled(value);
+    expect(there()).toBe(true);
     expect(held.map(state)).toEqual(["active", "active"]);
   });
 
@@ -256,6 +259,37 @@ describe("a list in the bin", () => {
       expect(state(work)).toBe("trashed");
     },
   );
+
+  test("already deleted in Google, goes without a question, once Google says so", async () => {
+    bin();
+    w.tasks.dropList(work);
+    const on = new RegExp(`^GET .*/lists/${work.id}$`);
+    w.tasks.arm(on, { kind: "down" });
+    expect(await w.once()).not.toBe(0);
+    expect(w.problems).not.toContain("google_tasks_confirm_deletes");
+    await w.settled();
+    expect(state(work)).toBe("trashed");
+    expect(held.map(state)).toEqual(["archived", "archived"]);
+    expect(w.harness.problems()).toEqual({});
+  });
+
+  test("that Google did not hold when asked, and then does, is never deleted unasked", async () => {
+    bin();
+    w.tasks.lists.delete(work.id);
+    let reads = 0;
+    w.tasks.onCall = (call) => {
+      if (call !== `GET /tasks/v1/users/@me/lists/${work.id}`) return;
+      reads += 1;
+      if (reads === 2) w.tasks.lists.set(work.id, work);
+    };
+    await w.once();
+    w.tasks.onCall = undefined;
+    expect(reads).toBeGreaterThan(1);
+    await w.once();
+    expect(there()).toBe(true);
+    expect(w.tasks.calls.filter((one) => one.startsWith("DELETE"))).toEqual([]);
+    expect(w.problems).toContain('the list \\"Work\\" and its 2 tasks');
+  });
 
   test("the default one is never deleted or asked about", async () => {
     bin(w.tasks.home);
