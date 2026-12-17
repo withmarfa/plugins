@@ -10,6 +10,8 @@ export interface Frame {
 export interface Seen {
   readonly frames: Frame[];
   readonly purged: boolean;
+  // Where the log holds the last frame.
+  readonly position?: number;
 }
 
 export interface Updated {
@@ -92,6 +94,9 @@ interface Part {
   // is in `frames`.
   readonly reached: string;
   readonly resync: boolean;
+  // The oldest event the log still holds, where it no longer reaches the
+  // cursor.
+  readonly retained: number | undefined;
   readonly incomplete: string | undefined;
 }
 
@@ -208,6 +213,39 @@ export class Watch {
     };
   }
 
+  // The rows purged at these positions, in order, of the log, and the position
+  // the log holds every event after, where it still reaches any. One it holds
+  // and leaves out is of a type this watch does not read.
+  async purgesAt(
+    positions: readonly number[],
+  ): Promise<{ items: Map<number, Item>; after?: number }> {
+    const items = new Map<number, Item>();
+    const wanted = new Set(positions);
+    const bound = String(positions.at(-1) ?? 0);
+    const types = this.marfa.eventTypes([...this.types]);
+    for (let after = (positions[0] ?? 1) - 1; ;) {
+      const part = await this.stream(types, false, bound, String(after));
+      if (part.incomplete !== undefined)
+        throw new Error(
+          `the purges that wait could not be read again from the log: ${part.incomplete}`,
+        );
+      if (part.resync) {
+        if (part.retained === undefined || part.retained - 1 <= after)
+          return { items };
+        after = part.retained - 1;
+        continue;
+      }
+      for (const { id, event, data } of part.frames) {
+        if (event !== "item.purged" || !wanted.has(Number(id))) continue;
+        const read = parse(data)["item"] as Item | undefined;
+        const item = read === undefined ? undefined : this.marfa.seen(read);
+        if (item !== undefined && this.types.has(item.type))
+          items.set(Number(id), item);
+      }
+      return { items, after };
+    }
+  }
+
   private groups(): string[][] {
     const types = this.marfa.eventTypes([...this.types]);
     const groups: string[][] = [];
@@ -216,15 +254,17 @@ export class Watch {
     return groups;
   }
 
-  // Reads one group from the cursor to the marker, or, given a bound, to the
+  // Reads one group from a cursor to the marker, or, given a bound, to the
   // first frame past it.
   private async stream(
     types: readonly string[],
     edges: boolean,
     bound?: string,
+    from = this.cursor,
   ): Promise<Part> {
     const taken: Read[] = [];
-    let last = this.cursor ?? "0";
+    let last = from ?? "0";
+    let retained: number | undefined;
     let live: string | undefined;
     let passed = false;
     let resync = false;
@@ -234,7 +274,7 @@ export class Watch {
     const closing = new AbortController();
     const signal = AbortSignal.any([this.signal, closing.signal]);
     try {
-      const body = await this.marfa.events(types, this.cursor, signal, edges);
+      const body = await this.marfa.events(types, from, signal, edges);
       for await (const frame of frames(body)) {
         if (frame.event === "stream_cursor") continue;
         if (frame.event === "stream_live") {
@@ -247,6 +287,9 @@ export class Watch {
           frame.event === "cursor_ahead"
         ) {
           resync = true;
+          const oldest = parse(frame.data)["min_retained_id"];
+          if (typeof oldest === "string" && /^\d+$/.test(oldest))
+            retained = Number(oldest);
           break;
         }
         if (frame.event === "stream_incomplete") {
@@ -284,7 +327,7 @@ export class Watch {
     else if (passed || (live !== undefined && !above(bound, live)))
       reached = bound;
     else if (live !== undefined) reached = live;
-    return { frames: taken, reached, resync, incomplete };
+    return { frames: taken, reached, resync, retained, incomplete };
   }
 
   private take(
@@ -336,10 +379,12 @@ export class Watch {
     if (item === undefined || !this.types.has(item.type)) return;
     const seen = rows.get(item.id) ?? { frames: [], purged: false };
     seen.frames.push({ item, event: frame.event });
+    const position = Number(frame.id);
     rows.delete(item.id);
     rows.set(item.id, {
       frames: seen.frames,
       purged: frame.event === "item.purged",
+      ...(Number.isSafeInteger(position) && { position }),
     });
   }
 

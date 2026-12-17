@@ -228,15 +228,14 @@ it("keeps a missing pending target and its purge without recreating or writing i
   await f.once();
   harness.server.edit(harness.server.row("one").id, { title: "Captured" });
   await f.once();
-  const intent = structuredClone(harness.kept()["outbound"]);
+  const [intent] = structuredClone(harness.kept()["outbound"]) as object[];
   harness.server.purge("one");
   harness.server.edit(harness.server.row("two").id, { title: "Healthy edit" });
   f.recover();
   expect(await f.once()).toBe(0);
   expect(f.attempts).toHaveLength(1);
   expect(f.healthy).toEqual(["Healthy edit"]);
-  expect(harness.kept()["outbound"]).toEqual(intent);
-  expect(harness.kept()["purges"]).toHaveLength(1);
+  expect(harness.kept()["outbound"]).toEqual([{ ...intent, purged: {} }]);
   expect(
     harness.server.rows.filter((row) => row.type === linkedType.id),
   ).toEqual([]);

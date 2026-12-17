@@ -1,6 +1,7 @@
 import type { Agreement } from "./agreement.js";
 import type { Carried } from "./connections.js";
 import type { Change, Entry, JsonValue, OutboundIntent } from "./define.js";
+import type { RefusedPurge } from "./store.js";
 import { checkedJson, digest } from "./inbound-retry.js";
 
 type CapturedChange = Omit<Change, "changed" | "unagreed"> & {
@@ -26,6 +27,15 @@ export interface OutboundRecord {
   // that overtook it advanced the intent, and handed back if the row is
   // restored first.
   original?: OriginalStep;
+  // The purge of the row that waits, made again from this record.
+  purged?: PurgeMark;
+}
+
+export interface PurgeMark {
+  // The link the purge goes by where the record names another, `null` where it
+  // goes by none.
+  link?: string | null;
+  refused?: RefusedPurge;
 }
 
 export interface OriginalStep {
@@ -77,6 +87,7 @@ export function outboundToken(
     | "requestNotApplied"
     | "superseding"
     | "original"
+    | "purged"
   >,
 ): string {
   return digest(record);
@@ -99,6 +110,17 @@ function overtakes(value: unknown, change: CapturedChange): boolean {
     Reflect.get(item as object, "type") === change.item.type &&
     Array.isArray(changed) &&
     changed.length === 0
+  );
+}
+
+function isPurgeMark(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const { link, refused } = value as Record<string, unknown>;
+  return (
+    (link === undefined || link === null || typeof link === "string") &&
+    (refused === undefined ||
+      (isObject(refused) &&
+        typeof Reflect.get(refused as object, "at") === "string"))
   );
 }
 
@@ -165,7 +187,9 @@ export function readOutbound(value: unknown): OutboundRecord[] {
             Reflect.get(original as object, "requestNotApplied") as
               true | undefined,
           ) ||
-          (record.change.kind !== "created" && record.operation !== "remake")))
+          (record.change.kind !== "created" &&
+            record.operation !== "remake"))) ||
+      (record.purged !== undefined && !isPurgeMark(record.purged))
     )
       throw new Error("invalid outbound journal record");
     const intent = { ...record };
@@ -178,6 +202,7 @@ export function readOutbound(value: unknown): OutboundRecord[] {
       "requestNotApplied",
       "superseding",
       "original",
+      "purged",
     ])
       Reflect.deleteProperty(intent, field);
     if (

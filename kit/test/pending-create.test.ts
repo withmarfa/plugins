@@ -224,8 +224,7 @@ it("keeps the purge and its pending create until the vendor answers", async () =
 
   expect(await f.once()).toBe(0);
   expect(f.seen().map((change) => change.kind)).toEqual(["purged"]);
-  expect(harness.kept()["outbound"]).toHaveLength(1);
-  expect(harness.kept()["purges"]).toHaveLength(1);
+  expect(harness.kept()["outbound"]).toMatchObject([{ purged: {} }]);
   expect(harness.problems()[`unreachable:${row.id}`]).toContain(
     "did not answer",
   );
