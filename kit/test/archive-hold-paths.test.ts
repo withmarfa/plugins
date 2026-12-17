@@ -153,3 +153,38 @@ it("gathers in a run for deliveries only the archives of rows they named", async
   expect(f.runs()).toBe(3);
   expect(state("other")).toBe("active");
 });
+
+it("keeps an earlier archive that a run for deliveries confirms without reading its row", async () => {
+  const f = fixture(async (context) => {
+    if (context.hints === undefined) return;
+    await context.archive(testType.id, ["e0"], { confirmed: true });
+  });
+  let seed = true;
+  const g = fixture(async (context) => {
+    if (seed)
+      await context.upsert(
+        testType.id,
+        names(0, 40).map((name) => entry(name)),
+      );
+    else await context.archive(testType.id, names(0, 30));
+  });
+  expect(await g.start(["--once"]), harness.lines.join("\n")).toBe(0);
+  seed = false;
+  expect(await g.start(["--once"])).toBe(0);
+  const held = harness.problems()["archives-held"];
+  expect(held).toContain("30 of the 40 active Entry rows");
+
+  const exit = f.start(["--every", "15m"]);
+  await harness.clock.sleeping(10_000);
+  const said = signed({ ids: ["e39"] });
+  harness.server.deliver(said.body, said.headers);
+  await harness.clock.wake(10_000);
+  await until(() => f.runs() === 2);
+  await harness.clock.sleeping(10_000);
+  harness.stop();
+  expect(await exit).toBe(0);
+  expect(harness.problems()["unhinted:e0"]).toBeDefined();
+  expect(state("e0")).toBe("active");
+  expect(await f.start(["--once"]), harness.lines.join("\n")).toBe(0);
+  expect(harness.problems()["archives-held"]).toBe(held);
+});
