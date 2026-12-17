@@ -1,7 +1,7 @@
 {
   "id": "apple.music.folder",
   "label": "Apple Music Folder",
-  "description": "A playlist folder in the Music app's library on a Mac, read through the Apple bridge. Its playlists and folders join it with child-of. Marfa doesn't change folders in Music.",
+  "description": "A playlist folder in the Music app's library on a Mac, read through the Apple bridge.",
   "parent": "core.collection",
   "link_field": "folder_id",
   "fields": {

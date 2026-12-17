@@ -1,7 +1,7 @@
 {
   "id": "apple.music.playlist",
   "label": "Apple Music Playlist",
-  "description": "A playlist in the Music app's library on a Mac, kept in step both ways through the Apple bridge. Its songs join it with in-collection, at their place in it, and it joins its folder with child-of. Smart Playlists, Apple Music playlists and playlists you published are read only.",
+  "description": "A playlist in the Music app's library on a Mac, kept in step both ways through the Apple bridge.",
   "parent": "core.collection",
   "link_field": "playlist_id",
   "fields": {

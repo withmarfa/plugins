@@ -1,7 +1,7 @@
 {
   "id": "apple.music.album",
   "label": "Apple Music Album",
-  "description": "An album of songs in the Music app's library on a Mac, read through the Apple bridge, with its artwork as the thumbnail. Its songs join it with in-collection, at disc × 1000 + track number.",
+  "description": "An album in the Music app's library on a Mac, read through the Apple bridge, with its artwork as the thumbnail.",
   "parent": "core.media.album",
   "link_field": "album_id",
   "fields": {

@@ -1,7 +1,7 @@
 {
   "id": "apple.music.song",
   "label": "Apple Music Song",
-  "description": "A song in the Music app's library on a Mac, read through the Apple bridge. It joins its album and each playlist that holds it with in-collection, at its place there. Its love is the favorite tag, and its love, dislike and star rating go back to Music.",
+  "description": "A song in the Music app's library or one of your playlists on a Mac, with its love, dislike and star rating kept in step through the Apple bridge.",
   "parent": "core.media.song",
   "link_field": "song_id",
   "fields": {
