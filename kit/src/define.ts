@@ -76,9 +76,9 @@ export interface Connected {
   readonly removed: readonly Item[];
   /**
    * Connections whose `position` changed in Marfa since the vendor last had
-   * it, with the new one. A connection whose only change is its position is
-   * here, never added and removed. A position here or in `added` orders the
-   * row only against the target's current order in Marfa, so read that whole.
+   * it, with the new one, never added and removed. A position here or in
+   * `added` orders the row only against the target's current order in Marfa,
+   * so read that whole with `context.members`.
    */
   readonly moved: readonly {
     readonly item: Item;

@@ -89,7 +89,8 @@ export interface Agreement {
   // target: one number both sides hold, or Marfa's and the vendor's where they
   // were settled apart.
   positions?: Record<string, Record<string, Placement>>;
-  // The vendor's position for each pending target, by type and target key.
+  // The vendor's position not yet written, by type and target key: a pending
+  // target's, or one held back while a change from Marfa to it is carried.
   pendingAt?: Record<string, Record<string, number>>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };

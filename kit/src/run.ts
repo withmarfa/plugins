@@ -3990,7 +3990,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         captured.push({ rows, id, entry });
       }
     }
-    await connections.connect(named, [], incoming, carrying);
+    await connections.connect(named, [], incoming, await carriedNow());
     const connectionRefusal = blocked(scope);
     if (connectionRefusal !== undefined) return connectionRefusal;
     if (overlaps(scope)) return { committed: false, reason: "scope-overlap" };
@@ -4874,6 +4874,73 @@ export async function runOnce<E extends SettingsDeclaration>(
       return undefined;
     return change;
   };
+  // Whether the change `carry` would send for a row this run is one the vendor
+  // refused or declined that still stands, built as `carry` builds it.
+  const refusedStill = async (id: string): Promise<boolean> => {
+    const stored = store.get(id);
+    if (
+      stored === undefined ||
+      (stored.refused === undefined &&
+        stored.declined === undefined &&
+        !refusedOutbound.has(id))
+    )
+      return false;
+    const found = await find(id);
+    if (found === undefined) return false;
+    const vouched = vouch(forRow(found.spec, found.item), found.item, stored);
+    const plan = planOf(found.spec, found.item, vouched);
+    if (plan.skip !== undefined) return false;
+    const { kind, current, changeKind } = plan;
+    const agreement =
+      changeKind === "created" ? withoutFields(kind, vouched) : vouched;
+    const changed =
+      changeKind === "trashed"
+        ? []
+        : authorisedStatus(
+            kind,
+            current,
+            agreement,
+            changedInMarfa(
+              agreement,
+              watchedFields(kind).filter(
+                (field) => !mirrors(kind, field, current.properties),
+              ),
+              current.properties,
+            ),
+          ).changed;
+    const moved =
+      current.state !== "trashed" &&
+      kind.connections.size > 0 &&
+      (changeKind === "created" ||
+        agreement.waiting?.[connectionsKey] !== undefined)
+        ? await connections.changes(
+            current,
+            kind,
+            agreement,
+            (await connections.edgesOf([current.id])).get(current.id)?.edges ??
+              [],
+            changeKind === "created",
+          )
+        : undefined;
+    const change = await changeOf(
+      plan,
+      agreement,
+      changed,
+      Object.keys(moved?.connections ?? {}).length > 0 ? moved : undefined,
+    );
+    const marked = sending(change);
+    return (
+      refusalStands(change) ||
+      agreement.refused?.change === tried(change, agreement) ||
+      agreement.declined?.change === marked
+    );
+  };
+  // The rows this run carries a change of, less those whose refusal stands.
+  const carriedNow = async (): Promise<string[]> => {
+    const sent: string[] = [];
+    for (const id of carrying) if (!(await refusedStill(id))) sent.push(id);
+    return sent;
+  };
   const replayHeld = (record: OutboundRecord): string | undefined => {
     const { item } = record.change;
     const declared = specs.get(item.type);
@@ -5620,7 +5687,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (answeredConnections.size === 0) return;
     const answers = new Map(answeredConnections);
     answeredConnections.clear();
-    await connections.connect(answers, [], new Map(), carrying);
+    await connections.connect(answers, [], new Map(), await carriedNow());
   };
   const settle = (
     kind: Spec,
@@ -7106,7 +7173,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         (id) => store.get(id)?.waiting?.[connectKey] !== undefined,
       ),
       incoming,
-      carrying,
+      await carriedNow(),
     );
     if (twoWay) {
       const awaitingCopy = new Set<string>();
