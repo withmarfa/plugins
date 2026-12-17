@@ -155,15 +155,21 @@ export class GoogleTasksStub {
   }
 
   edit(task: StubTask, fields: Partial<StubTask>): void {
+    const { status, hidden, deleted } = task;
     Object.assign(task, fields);
-    this.touch(task);
+    this.touch(
+      task,
+      status !== task.status ||
+        hidden !== task.hidden ||
+        deleted !== task.deleted,
+    );
   }
 
   /** Ticks a task as Google's own app does, which hides it at once. */
   tick(task: StubTask): void {
     for (const one of [task, ...this.below(task)]) {
-      one.hidden = true;
       this.complete(one);
+      one.hidden = true;
     }
   }
 
@@ -173,6 +179,10 @@ export class GoogleTasksStub {
   ): void {
     const { parent } = to;
     if (parent !== undefined) {
+      if (task.hidden)
+        throw invalid(
+          "tasks that are completed and hidden cannot be moved under a parent",
+        );
       if (parent === task || this.below(task).includes(parent))
         throw invalid("Invalid Value");
       if (parent.repeats)
@@ -202,7 +212,7 @@ export class GoogleTasksStub {
     for (const one of [task, ...this.below(task)]) {
       if (one.deleted) continue;
       one.deleted = true;
-      this.touch(one);
+      this.touch(one, true);
     }
   }
 
@@ -456,11 +466,13 @@ export class GoogleTasksStub {
     const { status, ...fields } = fieldsOf(body);
     if (fields.deadline !== undefined && task.repeats)
       throw refused(400, "Request contains an invalid argument.", "badRequest");
-    if (body["deleted"] === false && task.deleted) {
+    const restored = body["deleted"] === false && task.deleted;
+    if (restored) {
       task.deleted = false;
       task.parent = undefined;
     }
     Object.assign(task, fields);
+    const reopened = status === "needsAction" && task.status === "completed";
     if (status === "needsAction") {
       task.status = "needsAction";
       task.completed = undefined;
@@ -470,11 +482,11 @@ export class GoogleTasksStub {
       for (const one of this.below(task))
         if (one.status !== "completed") this.complete(one);
       this.complete(task, fields.completed);
-    } else this.touch(task);
+    } else this.touch(task, restored || reopened);
   }
 
   private complete(task: StubTask, at?: string): void {
-    this.touch(task);
+    this.touch(task, task.status !== "completed");
     task.status = "completed";
     task.completed = at ?? task.completed ?? task.updated;
   }
@@ -490,10 +502,12 @@ export class GoogleTasksStub {
     );
   }
 
-  private touch(task: StubTask): void {
+  // A list's `updated` stays as it was where a task's words or dates change, so
+  // a task's is often the later of the two.
+  private touch(task: StubTask, moves = false): void {
     task.updated = this.stamp();
     task.edition += 1;
-    this.touchList(task.list);
+    if (moves) this.touchList(task.list);
   }
 
   private touchList(id: string): void {
@@ -506,10 +520,11 @@ export class GoogleTasksStub {
     return new Date(this.last).toISOString();
   }
 
-  private id(what: string): string {
+  // As long as Google's own: 36 characters for a list and 22 for a task.
+  private id(what: "list" | "task"): string {
     this.made += 1;
     return Buffer.from(
-      `${what}-${String(this.made).padStart(6, "0")}`,
+      `${what}-${String(this.made).padStart(what === "list" ? 22 : 11, "0")}`,
     ).toString("base64url");
   }
 
