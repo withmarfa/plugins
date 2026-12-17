@@ -260,11 +260,8 @@ describe("a list in the bin", () => {
     },
   );
 
-  test.each([
-    ["lost", "made again"],
-    ["down", "still there"],
-  ] as const)(
-    "restored after Google was %s for its delete, is %s, once",
+  test.each(["lost", "down"] as const)(
+    "restored after its delete ended %s, is there once",
     async (kind) => {
       const row = w.row(work);
       bin();
