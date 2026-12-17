@@ -1,5 +1,5 @@
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import type { Purge } from "./store.js";
+import type { Purge, RefusedPurge } from "./store.js";
 
 // The most the state spends on purges kept as whole rows. The rest are kept as
 // where Marfa's log holds them and read from there again.
@@ -21,7 +21,7 @@ export interface LoggedAt {
 
 export interface LoggedPurges {
   type: string;
-  refused?: { at: string; count: number };
+  refused?: RefusedPurge;
   at: string;
   // By position, as `LoggedAt` has it.
   links?: Record<string, string | null>;
@@ -162,11 +162,11 @@ export function keptPurges(
               Math.ceil(Date.parse(refused.at) / hourMs) * hourMs,
             ).toISOString(),
             count: refused.count ?? 1,
+            ...(refused.journaled === true && { journaled: true as const }),
           };
     const { type } = purge;
     const { position, link } = logged;
-    const key =
-      since === undefined ? type : `${type} ${since.at} ${String(since.count)}`;
+    const key = JSON.stringify([type, since]);
     let held = groups.get(key);
     if (held === undefined) {
       held = {

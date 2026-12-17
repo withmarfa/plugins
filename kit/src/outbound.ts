@@ -1,7 +1,7 @@
 import type { Agreement } from "./agreement.js";
 import type { Carried } from "./connections.js";
 import type { Change, Entry, JsonValue, OutboundIntent } from "./define.js";
-import type { Purge } from "./store.js";
+import type { RefusedPurge } from "./store.js";
 import { checkedJson, digest } from "./inbound-retry.js";
 
 type CapturedChange = Omit<Change, "changed" | "unagreed"> & {
@@ -35,7 +35,7 @@ export interface PurgeMark {
   // The link the purge goes by where the record names another, `null` where it
   // goes by none.
   link?: string | null;
-  refused?: Purge["refused"];
+  refused?: RefusedPurge;
 }
 
 export interface OriginalStep {

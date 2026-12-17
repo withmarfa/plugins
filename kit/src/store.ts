@@ -17,8 +17,17 @@ import type { Marfa } from "./marfa.js";
 import { isMapping, type KindMapping, type Mapping } from "./mapping.js";
 import type { ChoiceSeen } from "./tags.js";
 
+export interface RefusedPurge {
+  at: string;
+  reason?: string;
+  count?: number;
+  // The vendor refused what the journal held, so the purge outlives its kind
+  // being turned off, as one still in the journal does.
+  journaled?: true;
+}
+
 export type Purge = Item & {
-  refused?: { at: string; reason?: string; count?: number };
+  refused?: RefusedPurge;
   logged?: LoggedAt;
 };
 

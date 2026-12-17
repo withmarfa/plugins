@@ -753,8 +753,7 @@ describe("the purge of a row the journal holds waits there", () => {
     f.use.moveTo = ({ properties }) => `${String(properties["vendor_id"])}-b`;
     for (const id of ids) harness.server.edit(id, { title: "Typed" });
     // The second run reads the link back, so the purge is vouched for.
-    for (let run = 0; run < 2; run += 1)
-      expect(await f.once(), said()).toBe(0);
+    for (let run = 0; run < 2; run += 1) expect(await f.once(), said()).toBe(0);
     expect(outbound()).toHaveLength(2);
     for (const id of ids) {
       harness.server.trash(id);
@@ -776,7 +775,7 @@ describe("the purge of a row the journal holds waits there", () => {
   });
 });
 
-describe("the unanswered purges of a kind turned off", () => {
+describe("the purges of a kind turned off the vendor was asked for", () => {
   const both = async () => {
     harness.server.types.set(noteType.id, { ...noteType });
     harness.server.grants = {
@@ -813,6 +812,23 @@ describe("the unanswered purges of a kind turned off", () => {
     expect(await f.once(), said()).toBe(0);
     expect(f.deleted).toHaveLength(30);
     expect(outbound()).toEqual([]);
+  });
+
+  it("are sent once it is on again where the vendor refused them", async () => {
+    const f = await both();
+    const expected = emptyBin(100);
+    f.use.refuse = () => true;
+    expect(await f.once(), said()).toBe(0);
+    expect(outbound()).toEqual([]);
+    expect(harness.kept()["loggedPurges"]).toHaveLength(1);
+    delete f.use.refuse;
+    turn(false);
+    expect(await f.once(), said()).toBe(0);
+    expect(harness.problems()["purges-let-go"]).toBeUndefined();
+    turn(true);
+    harness.clock.advance(25 * 3_600_000);
+    expect(await f.once(), said()).toBe(0);
+    expect(f.deleted.sort()).toEqual([...expected].sort());
   });
 
   it("leave the state under Marfa's limit beside a full journal", async () => {

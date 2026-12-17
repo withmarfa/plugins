@@ -3480,14 +3480,15 @@ export async function runOnce<E extends SettingsDeclaration>(
   const turnedOff = (type: string): boolean =>
     specs.get(type)?.twoWay === false && !faulted.has(type);
   let letGo = 0;
-  for (const { id, type } of [...purged.values()]) {
-    if (!turnedOff(type) || outbound.has(id)) continue;
+  for (const { id, type, refused } of [...purged.values()]) {
+    if (!turnedOff(type) || refused?.journaled || outbound.has(id)) continue;
     purged.delete(id);
     letGo += 1;
   }
   // Kept as they are until this run has read them from the log again.
-  let unreadPurges = (stored.loggedPurges ?? []).filter(({ type, at }) => {
-    if (!turnedOff(type)) return true;
+  let unreadPurges = (stored.loggedPurges ?? []).filter((group) => {
+    const { type, at, refused } = group;
+    if (!turnedOff(type) || refused?.journaled) return true;
     letGo += unpackPositions(at).length;
     return false;
   });
@@ -4798,6 +4799,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           at: clock.now().toISOString(),
           reason: capBytes(said, reasonBytes),
           count,
+          ...(outbound.has(id) && { journaled: true }),
         },
       });
     }
