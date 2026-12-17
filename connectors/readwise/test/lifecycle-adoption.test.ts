@@ -24,6 +24,7 @@ const production = {
   account: "sample",
   reader: true,
   inboundOnly: true,
+  books: false,
   keepMine: true,
   adopting: new Set<string>(),
 };

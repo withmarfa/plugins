@@ -18,7 +18,7 @@ import type { settings } from "../src/settings.js";
 type Vendor = Awaited<ReturnType<typeof readwiseVendor>>;
 
 export function rowOf(
-  type: "source" | "highlight",
+  type: "source" | "highlight" | "book" | "list",
   properties: Record<string, unknown>,
   more: Partial<Item> = {},
 ): Item {
@@ -63,6 +63,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
   const state = new Map<string, unknown>();
   const conditions = new Map<string, string>();
   const held: DeleteBatch[] = [];
+  const members: Item[] = [];
   let stopAt: "journal" | "link" | "acknowledge" | undefined;
   let tokens = 0;
   const stopping = (at: typeof stopAt) => {
@@ -81,6 +82,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
       readwise_access_token: token,
       readwise_api_url: `${vendor.base}/v2/`,
       readwise_reader_api_url: `${vendor.base}/v3/`,
+      readwise_books_api_url: `${vendor.base}/books/api/v1/`,
       ...env,
     },
     signal: new AbortController().signal,
@@ -130,6 +132,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
       links.set(link, item.id);
       return Promise.resolve();
     },
+    linked: () => Promise.resolve(members),
     holdDeletes: (batch: DeleteBatch) => held.push(batch),
     state: {
       get: (key: string) => structuredClone(state.get(key)),
@@ -138,6 +141,7 @@ export async function carrying(env: Record<string, unknown> = {}) {
     log: {
       condition: (key: string, message: string) => conditions.set(key, message),
       clear: () => undefined,
+      info: () => undefined,
     },
   } as unknown as WatchContext<typeof settings> &
     PreflightContext<typeof settings>;
@@ -167,6 +171,8 @@ export async function carrying(env: Record<string, unknown> = {}) {
     state,
     conditions,
     held,
+    /** The rows connected to whatever is asked about. */
+    members,
     change: (change: Change): Promise<Entry | undefined> =>
       settled(change.item.id, () => onChange(change, context)),
     remake: (change: Change): Promise<boolean> =>

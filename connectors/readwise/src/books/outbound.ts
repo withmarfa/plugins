@@ -362,27 +362,36 @@ async function createList(
   const { item } = change;
   const { name, description } = listFieldsOf(item);
   const lists = await read();
-  const standing = lists.find(({ id }) => id === listId(item, account));
-  if (standing !== undefined) return standing.id;
   const pending = pendingMaking(change, context);
-  const made = madeBy(pending, lists, context);
-  if (made.length > 1) throw unsure("list");
-  let [list] = made;
+  let list = lists.find(({ id }) => id === listId(item, account));
   if (list === undefined) {
-    if (pending === undefined)
-      await context.outbound.save(change, {
-        request: {
-          op: "create-list",
-          name,
-          before: lists.filter((one) => one.name === name).map(({ id }) => id),
-        },
-        baseline: null,
+    const made = madeBy(pending, lists, context);
+    if (made.length > 1) throw unsure("list");
+    [list] = made;
+    if (list === undefined) {
+      if (pending === undefined)
+        await context.outbound.save(change, {
+          request: {
+            op: "create-list",
+            name,
+            before: lists
+              .filter((one) => one.name === name)
+              .map(({ id }) => id),
+          },
+          baseline: null,
+        });
+      // The journal finds a list by the name it was sent under, so a row renamed since is renamed after.
+      list = await client.createList({
+        name: pending?.op === "create-list" ? pending.name : name,
+        description,
       });
-    list = await client.createList({ name, description });
-    lists.push(list);
+      lists.push(list);
+    }
+    await link(item, listLink(account, list.id), context);
+    remember("taken", `list:${list.id}`, context);
   }
-  await link(item, listLink(account, list.id), context);
-  remember("taken", `list:${list.id}`, context);
+  if (list.name !== name || (list.description ?? "") !== description)
+    await client.updateList(list.id, { name, description });
   return list.id;
 }
 

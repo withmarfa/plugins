@@ -6,6 +6,8 @@ const values = (maximum = 268435456) => ({
   readwise_access_token: "fixture",
   readwise_api_url: "https://readwise.io/api/v2/",
   readwise_reader_api_url: "https://readwise.io/api/v3/",
+  readwise_books: false,
+  readwise_books_api_url: "https://readwise.io/books/api/v1/",
   readwise_reader_include_feed: false,
   readwise_reader_inbound_only: false,
   readwise_reader_propagate_purge: false,

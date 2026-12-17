@@ -1,0 +1,30 @@
+{
+  "id": "readwise.list",
+  "label": "Readwise List",
+  "description": "A list of books in Readwise Books. Each book is connected to its lists by in-collection.",
+  "parent": "core.collection",
+  "fields": {
+    "canonical_key": {
+      "type": "string",
+      "description": "The list's identity within one Readwise account."
+    },
+    "readwise_id": {
+      "type": "string",
+      "description": "The list's ID in Readwise Books."
+    },
+    "account": {
+      "type": "string",
+      "description": "The connector's account label. It fills this in on a row made without one, and leaves alone a row that names another."
+    },
+    "readwise_updated_at": {
+      "type": "datetime",
+      "description": "When Readwise last recorded a change to the list."
+    },
+    "original_values": {
+      "type": "object",
+      "description": "Values Readwise sent in a shape their field's kind refuses, kept as sent, by field name."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "description" },
+  "link_field": "canonical_key"
+}

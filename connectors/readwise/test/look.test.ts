@@ -7,6 +7,7 @@ import { Harness } from "../../../kit/test/harness.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { readwiseVendor } from "../../../scripts/proof/readwise-vendor.js";
 import { connector } from "../src/definition.js";
+import { granted } from "./support.js";
 
 let server: ScriptedServer;
 let harness: Harness;
@@ -22,15 +23,7 @@ let tokens = 0;
 
 beforeEach(async () => {
   token = `reader-fixture-token-${String(++tokens)}`;
-  server = await new ScriptedServer("readwise", {
-    types: [
-      "readwise.source",
-      "readwise.highlight",
-      "readwise.file",
-      "readwise.picture",
-    ],
-    edges: ["excerpt-of", "references", "attached-to"],
-  }).start();
+  server = await new ScriptedServer("readwise", granted).start();
   harness = new Harness(server);
   vendor = await readwiseVendor({ token });
   vendor.sources.push({

@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { booksVendor } from "./readwise-books-vendor.js";
 export interface ReaderFixtureDocument {
   id: string;
   category: string;
@@ -54,7 +55,12 @@ export interface ReaderFixtureSource {
   updated_at?: string;
   highlights: ReaderFixtureHighlight[];
 }
-const failures = { down: 503, forbidden: 403, missing: 404 };
+const failures = {
+  down: 503,
+  unauthorized: 401,
+  forbidden: 403,
+  missing: 404,
+};
 export type Fault = "lost" | "throttled" | "garbled" | keyof typeof failures;
 interface Answer {
   status: number;
@@ -79,6 +85,7 @@ export async function readwiseVendor({
   pageSize = Infinity,
 } = {}) {
   const documents = new Map<string, ReaderFixtureDocument>();
+  const { answer: booksApi, ...books } = booksVendor();
   const sources: ReaderFixtureSource[] = [];
   const writes: {
     method: string;
@@ -568,10 +575,15 @@ export async function readwiseVendor({
         writes.push({ method: request.method ?? "", path: url.pathname, body });
       }
       const answer =
+        booksApi(
+          request.method ?? "",
+          new URL(request.url ?? "/", base),
+          body,
+        ) ??
         highlightsApi(request.method ?? "", url.pathname, body) ??
         readerApi(request.method ?? "", url.pathname, body);
       if (answer !== undefined) {
-        await hooks.landed?.(line);
+        if (request.method !== "GET") await hooks.landed?.(line);
         if (fault === "lost") {
           request.socket.destroy();
           return;
@@ -595,6 +607,8 @@ export async function readwiseVendor({
   return {
     documents,
     sources,
+    /** Readwise Books, where `readwise_books_api_url` is `<base>/books/api/v1/`. */
+    books,
     writes,
     requests,
     /** `landed` runs once a write has landed, before its answer is sent. */

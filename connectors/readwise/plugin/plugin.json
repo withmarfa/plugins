@@ -1,7 +1,7 @@
 {
   "name": "readwise",
   "title": "Readwise",
-  "description": "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents.",
+  "description": "Sources and complete highlights from one Readwise account, with changes carried both ways, and, when turned on, Reader documents and Readwise Books.",
   "mark": "lucide:highlighter",
   "maker": "WithMarfa",
   "marfa": "0.0.123",
@@ -22,6 +22,8 @@
         "tags": true,
         "favorite": true
       },
+      { "name": "book", "type": "readwise.book", "direction": "both" },
+      { "name": "list", "type": "readwise.list", "direction": "both" },
       { "name": "file", "type": "readwise.file", "direction": "in" },
       {
         "name": "picture",
@@ -30,7 +32,13 @@
         "default_mapping": { "enabled": false }
       }
     ],
-    "edge_types": ["excerpt-of", "references", "attached-to"],
+    "edge_types": [
+      "excerpt-of",
+      "references",
+      "in-collection",
+      "readwise.highlights-in",
+      "attached-to"
+    ],
     "settings": [
       {
         "name": "readwise_account",
@@ -92,6 +100,20 @@
         "label": "Delete documents from Reader when they are deleted for good in Marfa",
         "kind": "boolean",
         "default": false,
+        "required": false
+      },
+      {
+        "name": "readwise_books",
+        "label": "Include Readwise Books",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "readwise_books_api_url",
+        "label": "Books API address",
+        "kind": "text",
+        "default": "https://readwise.io/books/api/v1/",
         "required": false
       },
       {
