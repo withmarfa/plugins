@@ -217,6 +217,7 @@ export interface Vendor {
     firstAgreement?: "preserve" | "hold";
     adopt?: true | readonly string[];
   };
+  finer?: Kind["finer"];
   // The types the two-way connector carries back; every one where unset.
   carries?: string[] | undefined;
   carriesFrom?: string | undefined;
@@ -284,6 +285,7 @@ export function twoWayConnector(held: Vendor) {
         ...(held.unreadable !== undefined && { unreadable: held.unreadable }),
         ...(held.derived !== undefined && { derived: held.derived }),
         ...(held.policy !== undefined && { policy: held.policy }),
+        ...(held.finer !== undefined && { finer: held.finer }),
         ...(held.conflictedCopy !== undefined && {
           conflictedCopy: held.conflictedCopy,
         }),

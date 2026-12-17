@@ -219,6 +219,30 @@ describe("statuses and priorities Reminders can't hold", () => {
     expect(reminderRow(w, b.id).properties["status"]).toBe("canceled");
     expect(reminderRow(w, c.id).properties["priority"]).toBe("urgent");
   });
+
+  it("keeps in_progress, canceled and urgent after the connector's state is cleared", async () => {
+    const a = w.bridge.reminder("Doing", w.inbox);
+    const b = w.bridge.reminder("Dropped", w.inbox);
+    const c = w.bridge.reminder("Now", w.inbox);
+    await ok(w);
+    w.marfa.edit(reminderRow(w, a.id).id, { status: "in_progress" });
+    w.marfa.edit(reminderRow(w, b.id).id, { status: "canceled" });
+    w.marfa.edit(reminderRow(w, c.id).id, { priority: "urgent" });
+    await ok(w);
+    const sent = writes(w).length;
+    w.marfa.states.clear();
+    w.marfa.agreements.clear();
+    await ok(w);
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("in_progress");
+    expect(reminderRow(w, b.id).properties["status"]).toBe("canceled");
+    expect(reminderRow(w, c.id).properties["priority"]).toBe("urgent");
+
+    w.bridge.completeOnPhone(a.id);
+    await ok(w);
+    expect(reminderRow(w, a.id).properties["status"]).toBe("completed");
+  });
 });
 
 describe("tags and the flag", () => {

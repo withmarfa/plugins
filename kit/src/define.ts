@@ -690,6 +690,21 @@ export interface Kind<K extends string = string> {
       ) => RowPolicy)
     | undefined;
   /**
+   * The fields where the row says what the entry says in more detail, such as
+   * `in_progress` where the vendor holds only open. Given the properties of the
+   * row and the entry as `policy` is given them, and asked only for a row and
+   * an entry. Each is kept as `adopt` keeps a field and the vendor's next
+   * change lands. It changes no ownership, direction or read-only field, so a
+   * kind a `policy` is refused for may name it. A name the kind doesn't declare
+   * fails the run; one the owner's mapping drops is ignored.
+   */
+  readonly finer?:
+    | ((
+        row: Readonly<Record<string, unknown>>,
+        entry: Readonly<Record<string, unknown>>,
+      ) => readonly string[])
+    | undefined;
+  /**
    * A `link_field` holds the vendor's id: every row of the type is then the
    * connector's, found by link first and natural key second, and one without a
    * value is untold.

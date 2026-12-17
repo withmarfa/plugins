@@ -387,6 +387,7 @@ export function specsOf<E extends SettingsDeclaration>(
         kind.type.id,
         {
           policy: kind.policy,
+          finer: kind.finer,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,

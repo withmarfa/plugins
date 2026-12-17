@@ -122,6 +122,7 @@ export class Declined extends Error {
 
 export interface Spec {
   readonly policy?: import("./define.js").Kind["policy"];
+  readonly finer?: import("./define.js").Kind["finer"];
   readonly unreadable?: import("./define.js").Kind["unreadable"];
   // Runtime admission for an identity whose durable write cannot yet recover.
   readonly suspended?: (
@@ -222,7 +223,18 @@ function forRowOf(
   if (suspended(kind, item, entry))
     return { ...kind, owned: false, twoWay: false };
   const policy = kind.policy?.(item, entry, archiving);
-  if (policy === undefined) return kind;
+  const adopt =
+    entry === undefined
+      ? undefined
+      : adoptOf(
+          kind,
+          policy?.adopt,
+          item === undefined
+            ? undefined
+            : kind.finer?.(item.properties, entry.properties),
+        );
+  if (policy === undefined)
+    return adopt === undefined ? kind : { ...kind, adopt };
   const readOnly = new Set(kind.readOnly);
   const observed = new Set<string>();
   for (const [field, mode] of Object.entries(policy.fields ?? {})) {
@@ -246,23 +258,31 @@ function forRowOf(
     ...(policy.firstAgreement !== undefined && {
       firstAgreement: policy.firstAgreement,
     }),
-    ...(policy.adopt !== undefined &&
-      entry !== undefined && { adopt: adoptOf(kind, policy.adopt) }),
+    ...(adopt !== undefined && { adopt }),
     twoWay: kind.twoWay && policy.owned !== false,
   };
 }
 
-function adoptOf(kind: Spec, adopt: true | readonly string[]): Adopt {
+function declared(kind: Spec, name: string): boolean {
+  return kind.fields.includes(name) || kind.omitted.has(name);
+}
+
+function adoptOf(
+  kind: Spec,
+  adopt: true | readonly string[] | undefined,
+  finer: readonly string[] = [],
+): Adopt | undefined {
   if (adopt === true) return true;
-  for (const name of adopt)
-    if (
-      name !== "tags" &&
-      name !== "favorite" &&
-      !kind.fields.includes(name) &&
-      !kind.omitted.has(name)
-    )
+  for (const name of adopt ?? [])
+    if (name !== "tags" && name !== "favorite" && !declared(kind, name))
       throw new Error(`undeclared policy field ${name}`);
-  return new Set(adopt.filter((name) => name !== kind.link));
+  for (const name of finer)
+    if (!declared(kind, name))
+      throw new Error(`undeclared finer field ${name}`);
+  if (adopt === undefined && finer.length === 0) return undefined;
+  return new Set(
+    [...(adopt ?? []), ...finer].filter((name) => name !== kind.link),
+  );
 }
 
 export function unreadableIn(
@@ -1081,6 +1101,7 @@ export class Rows {
           rekey,
           writesStatus ||
             this.kind.policy !== undefined ||
+            this.kind.finer !== undefined ||
             this.kind.fieldMap?.statusField() !== undefined,
           mark,
         );

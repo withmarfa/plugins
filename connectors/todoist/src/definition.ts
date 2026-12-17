@@ -17,6 +17,7 @@ import {
   accountOf,
   completed,
   entryOf,
+  finerFields,
   firstSync,
   getTask,
   langOf,
@@ -64,6 +65,7 @@ export function connector() {
         retired: ["labels"],
         // A second task in Todoist would be a duplicate nobody asked for.
         conflictedCopy: { create: false, condition: copyCondition },
+        finer: finerFields,
         tags: true,
         readOnly: ["url", "parent_id", "child_order", "recurrence"],
       },

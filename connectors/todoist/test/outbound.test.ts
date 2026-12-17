@@ -614,6 +614,26 @@ describe("a row Todoist knows", () => {
     expect(todoist.commands("item_update")).toEqual([]);
   });
 
+  it("keeps in_progress and canceled while the task is open, after the connector's state is cleared", async () => {
+    const doing = await synced("a");
+    const dropped = await synced("b");
+    marfa.edit(doing.id, { status: "in_progress" });
+    marfa.edit(dropped.id, { status: "canceled" });
+    await landed();
+    const sent = todoist.commands().length;
+    marfa.states.clear();
+    marfa.agreements.clear();
+    await landed();
+    await landed();
+    expect(todoist.commands()).toHaveLength(sent);
+    expect(marfa.byId(doing.id).properties["status"]).toBe("in_progress");
+    expect(marfa.byId(dropped.id).properties["status"]).toBe("canceled");
+
+    todoist.put(todoist.task("a", { checked: true }));
+    await landed();
+    expect(marfa.byId(doing.id).properties["status"]).toBe("completed");
+  });
+
   it("does not close or reopen a task when a title edit is the only change", async () => {
     const row = await synced("a");
     const record = marfa.agreements.get(row.id)?.record as {
