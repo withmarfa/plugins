@@ -142,7 +142,7 @@ A shelf and a rating each have two fields in Marfa: an exact one that's the same
 - **Refused fields.** If Readwise refuses one field of a change, the connector sends the rest, and a condition says which field and why. Readwise takes `interested` and `paused` only if you turned that shelf on in its app, and never takes `unsorted`.
 - **Lengths.** A review takes up to 10,000 characters, a list's title 60, and its description 300.
 - **Books that disappear.** Merging two books, or disconnecting Kindle, Audible or Goodreads, removes books from Readwise without a record. The connector archives a book or list only when it's still missing six hours or more after the first read without it, and an empty answer archives nothing. `readwise_confirm_archives` and `readwise_confirm_deletes` hold large batches as they do for highlights.
-- **A list in the bin.** While a list is in Marfa's bin, changes to its books in Readwise don't come in.
+- **A list in the bin.** While a list is in Marfa's bin, a change in Readwise to which lists its books are on doesn't come in. It does once you restore the list or delete it for good. Everything else about those books still comes in.
 - **Large libraries.** A library of more than 1,000 books is read at most once an hour. If the first read of several thousand books meets Marfa's own request limit, the run stops with an error and the next one goes on from there.
 - **What isn't brought in.** The files you uploaded, your statistics and goals, and your public profile. Reading sessions aren't sent.
 

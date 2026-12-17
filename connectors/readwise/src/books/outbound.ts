@@ -69,7 +69,6 @@ class Session {
 
   readonly lists = (): Promise<List[]> => (this.listed ??= this.client.lists());
 
-  /** The book rows connected to a list in Marfa. */
   members(list: string, { linked }: OutboundContext): Promise<Item[]> {
     const members =
       this.connected.get(list) ??

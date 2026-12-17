@@ -8,7 +8,6 @@ function plain(value: unknown): string {
     : "";
 }
 
-/** One work by its title and author, or nothing where either is missing. */
 function workOf(title: unknown, author: unknown): string | undefined {
   const named = [plain(title), plain(author)];
   return named.includes("") ? undefined : named.join("\n");

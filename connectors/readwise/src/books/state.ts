@@ -20,7 +20,6 @@ export interface Progress {
 
 type Where = Pick<ReaderConfig, "account" | "booksBase">;
 
-/** What the last read kept, or nothing yet. */
 export function progressOf(
   saved: unknown,
   { account, booksBase }: Where,
@@ -33,7 +32,6 @@ export function progressOf(
 export const movedMessage =
   "Readwise Books has saved progress under another account label or address, so nothing of it is read or sent; restore the original configuration";
 
-/** Whether the progress was saved under another account or address. */
 export const moved = (
   saved: unknown,
   { account, booksBase }: Where,
