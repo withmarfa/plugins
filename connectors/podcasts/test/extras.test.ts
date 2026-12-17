@@ -13,6 +13,7 @@ import {
   type GetChapters,
   type Pass,
 } from "../src/extras.js";
+import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import type { ChapterRefusals } from "../src/extras.js";
 import type { Row } from "../src/rows.js";
 
@@ -148,6 +149,26 @@ describe("making thumbnails", () => {
     expect(fetched).toBe(maxThumbnailsPerRun);
     expect(pass.done.left).toBe(3);
     expect(pass.spent).toBe(true);
+  });
+
+  it("spends none of its share on an address refused for its form", async () => {
+    const episodes = new Map<string, Row>(
+      Array.from({ length: maxThumbnailsPerRun + 3 }, (_, at) => [
+        `abc:${String(at).padStart(3, "0")}`,
+        { state: "active", image: `http://cdn.example/${String(at)}.jpg` },
+      ]),
+    );
+    const refusals: ThumbnailRefusals = {};
+    const pass = thumbnailPass(recording().context, {
+      kinds: { shows: true, episodes: true },
+      privateHosts: new Set(),
+      refusals,
+      make: () => Promise.resolve({ ok: false, reason: "not_https" }),
+    });
+    await pass.visit({ id: "show:abc", row: undefined }, episodes);
+    expect(pass.done.refused).toBe(maxThumbnailsPerRun + 3);
+    expect(pass.done.left).toBe(0);
+    expect(pass.spent).toBe(false);
   });
 });
 
@@ -430,6 +451,66 @@ describe("sweeping the shows", () => {
       cursor: swept.cursor,
     });
     expect(next.asked).toEqual(["show:c", "show:d", "show:a", "show:b"]);
+  });
+
+  it("reaches a library episode in every show while another pass leaves work in the same show every run", async () => {
+    const ids = ["show:a", "show:b", "show:c", "show:d", "show:e"];
+    const all = new Map<string, Row>(
+      ids.map((id) => [id, { state: "active" }]),
+    );
+    // The shape the server answers: each episode carries its tier and its media address.
+    const answer = (target: { id: string }): Item[] => {
+      const show = target.id.slice("show:".length);
+      return Array.from(
+        { length: maxSweptEpisodes / 2 },
+        (_, at) =>
+          ({
+            id: `${show}-${String(at)}`,
+            type: "podcast.episode",
+            state: "active",
+            tier: at === 0 && show === "e" ? "library" : "feed",
+            source_id: `${show}:${String(at)}`,
+            properties: {
+              media_url: `https://cdn.example/${show}-${String(at)}.mp3`,
+            },
+          }) as unknown as Item,
+      );
+    };
+    const context = {
+      linked: (
+        _type: string,
+        _connection: string,
+        target: { type: string; id: string },
+      ) => Promise.resolve(answer(target)),
+    };
+    const saving: string[] = [];
+    const audio: Pass = {
+      spent: false,
+      done: { made: 0, refused: 0, left: 0 },
+      visit: (_show, episodes) => {
+        for (const [key, row] of episodes)
+          if (row.media !== undefined) saving.push(key);
+        return Promise.resolve();
+      },
+    };
+    const stuck = { made: 0, refused: 0, left: 0 };
+    const thumbnails: Pass = {
+      spent: true,
+      done: stuck,
+      visit: (show) => {
+        if (show.id === "show:c") stuck.left += 1;
+        return Promise.resolve();
+      },
+    };
+    let cursor: string | undefined;
+    for (let run = 0; run < 3; run += 1)
+      cursor = (
+        await sweep(context, all, [thumbnails, audio], {
+          first: new Set(),
+          cursor,
+        })
+      ).cursor;
+    expect(saving).toContain("e:0");
   });
 
   it("stops once every pass is spent", async () => {
