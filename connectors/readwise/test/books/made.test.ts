@@ -221,6 +221,25 @@ describe("a book made in Marfa", () => {
     expect(run.problems()).toEqual({});
   });
 
+  it("waiting for its answer holds back no book that has a row of its own", async () => {
+    const run = await shelves();
+    await run.once();
+    const lost = run.made("book", { isbn: "9780306406157" });
+    run.vendor.fail("lost", /^POST .*books$/);
+    await run.once();
+    run.marfa.trash(lost.id);
+    const { id } = run.made("book", { isbn: "9780140328721" });
+    await run.once();
+    const other = run.books.books.at(-1);
+    if (other === undefined) throw new Error("no book was made");
+    other.rating = 4;
+    await run.once();
+    expect(run.row(other.id)).toMatchObject({
+      id,
+      properties: { readwise_rating: 4 },
+    });
+  });
+
   it("refused a field, is linked and then settled by a later edit", async () => {
     const run = await shelves();
     await run.once();
@@ -471,6 +490,27 @@ describe("a book and its highlights", () => {
       expect(run.joined(run.row(id).id, highlightsIn)).toEqual([]);
     },
   );
+
+  it("are joined where the document of the upload is in Reader's archive", async () => {
+    const run = await shelves({ readwise_reader: true });
+    run.vendor.documents.set("doc-9", {
+      id: "doc-9",
+      category: "epub",
+      ...work,
+      location: "archive",
+    });
+    const { id } = run.books.book({
+      ...work,
+      status: "finished",
+      creation_origin: "uploaded_ebook",
+    });
+    for (let runs = 0; runs < 3; runs += 1) await run.once();
+    const document = run
+      .rows("readwise.source")
+      .find((row) => row.properties["title"] === work.title);
+    expect(document?.state).toBe("archived");
+    expect(run.joined(run.row(id).id, highlightsIn)).toEqual([document?.id]);
+  });
 
   it("stay apart where the connection is removed before the next run, and nothing more is written", async () => {
     const run = await shelves();

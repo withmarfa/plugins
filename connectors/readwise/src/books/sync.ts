@@ -2,6 +2,7 @@ import type { Item, RunContext, Target } from "@withmarfa/connector";
 import { ReadwiseAuthorizationError } from "../http.js";
 import { identity } from "../mapping.js";
 import type { ReaderConfig } from "../reader/config.js";
+import { readerArchived } from "../reader/sync.js";
 import type { settings } from "../settings.js";
 import { bookType, highlightsIn, listType, sourceType } from "../types.js";
 import { BooksClient, type Book, type List, type Session } from "./client.js";
@@ -179,7 +180,10 @@ class Writer {
     );
     const matches = joinSources(
       (library ?? []).filter(({ status }) => status !== deletedShelf),
-      [...this.sources.values()].filter(active),
+      // Readwise archives the document of a book that is finished.
+      [...this.sources.values()].filter(
+        (row) => active(row) || readerArchived(row.properties),
+      ),
     );
     const unknown = new Set<string>();
     const shelved = found
@@ -412,7 +416,11 @@ export async function syncBooks(
   const connected =
     library === undefined
       ? progress.connected
-      : await writer.putBooks(bring.books(everyBook), broughtLists, everyBook);
+      : await writer.putBooks(
+          bring.books(everyBook, books),
+          broughtLists,
+          everyBook,
+        );
 
   const missing: Record<string, string> = {};
   /** Notes the held rows Books lacks, and answers those it has lacked long enough. An empty answer, or none, says nothing. */

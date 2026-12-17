@@ -1,4 +1,4 @@
-import type { JsonValue, OutboundIntent } from "@withmarfa/connector";
+import type { Item, JsonValue, OutboundIntent } from "@withmarfa/connector";
 import type { Book, Identity, List } from "./client.js";
 import { booksLike } from "./join.js";
 import { deletedShelf } from "./mapping.js";
@@ -74,32 +74,35 @@ export const listsMadeBy = (
 ): List[] =>
   lists.filter((list) => list.name === name && !before.includes(list.id));
 
-/** Leaves out what a create still without its answer may have made, since the create links its own row to it. */
+/** Leaves out what a create still without its answer may have made, since the create links its own row to it. A book another row holds is none of those. */
 export function unclaimed(intents: readonly OutboundIntent[]): {
-  books(found: readonly Book[]): Book[];
+  books(found: readonly Book[], rows: ReadonlyMap<number, Item>): Book[];
   lists(found: readonly List[]): List[];
 } {
-  const pending = intents
-    .filter(({ acknowledged }) => !acknowledged)
-    .map(({ request }) => makingOf(request));
+  const waiting = intents.filter(({ acknowledged }) => !acknowledged);
+  const pending = waiting.map(({ request }) => makingOf(request));
+  const making = new Set(waiting.map(({ change }) => change.item.id));
   return {
-    books(found) {
+    books(found, rows) {
       const made = new Set(
-        pending.flatMap((making) =>
-          making?.op === "create-book"
+        pending.flatMap((one) =>
+          one?.op === "create-book"
             ? [
-                ...booksLike(making.product, found),
-                ...booksMadeBy(making, found).untitled,
+                ...booksLike(one.product, found),
+                ...booksMadeBy(one, found).untitled,
               ]
             : [],
         ),
       );
-      return found.filter((book) => !made.has(book));
+      return found.filter((book) => {
+        const row = rows.get(book.id);
+        return !made.has(book) || (row !== undefined && !making.has(row.id));
+      });
     },
     lists(found) {
       const made = new Set(
-        pending.flatMap((making) =>
-          making?.op === "create-list" ? listsMadeBy(making, found) : [],
+        pending.flatMap((one) =>
+          one?.op === "create-list" ? listsMadeBy(one, found) : [],
         ),
       );
       return found.filter((list) => !made.has(list));

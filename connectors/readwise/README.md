@@ -115,7 +115,7 @@ Run `marfa plugins settings readwise --set readwise_books=true`. The default is 
 
 To make a book, add a `readwise.book` with an `isbn`, an `asin`, or a `title` and an `author`. To make a list, add a `readwise.list` with a `title`. Leave `account` empty, and the connector fills in its own. If Readwise has several books like the one you make, the book stays in Marfa, with a condition that asks for the `isbn` or the `asin`.
 
-Readwise looks a new book up and can take a few minutes to fill in its details. Until then, the book keeps the details you gave it in Marfa. After that, it has Readwise's, and keeps yours only where Readwise has none. Its `isbn` becomes that of the edition Readwise matched, which might not be the one you gave.
+Readwise looks a new book up and can take a few minutes to fill in its details. Until then, the book keeps the details you gave it in Marfa. After that, it has Readwise's, and keeps yours only where Readwise has none. If Readwise then matches another edition, the book takes that edition's details, and one that the edition lacks is cleared, even if you typed it. A detail that Readwise only removes stays in Marfa until then. The `isbn` becomes that of the edition Readwise matched, which might not be the one you gave.
 
 **Some changes reach further than Readwise Books:**
 
