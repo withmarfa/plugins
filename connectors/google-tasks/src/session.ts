@@ -129,6 +129,16 @@ export function named(item: Item): string {
   return `"${title.slice(0, 60).join("")}${title.length > 60 ? "\u2026" : ""}"`;
 }
 
+// Completing or moving the task above changes none of these, so another value is a person's.
+function sameWords(a: Task, b: Task): boolean {
+  return (
+    a.title === b.title &&
+    a.notes === b.notes &&
+    a.due === b.due &&
+    a.deadline === b.deadline
+  );
+}
+
 export class Session {
   constructor(
     readonly api: TasksApi,
@@ -217,7 +227,8 @@ export class Session {
       const task = await this.api.task(list, id);
       if (task === undefined) continue;
       const found: Held = { task, list };
-      if (held !== undefined) this.seen.handed.set(id, task.updated);
+      if (held !== undefined && sameWords(held.task, task))
+        this.seen.handed.set(id, task.updated);
       tasks.set(id, found);
       return found;
     }

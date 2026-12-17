@@ -55,7 +55,7 @@ Google's API gives and takes a day for a task, never a time, even where Google's
 
 ### Deleting a list
 
-Google deletes every task in a list with it, the completed ones included, and can bring neither back. So a list you move to the bin stays in Google Tasks, with a condition that names it and the number of its tasks, until you set `google_tasks_confirm_deletes` to the value the condition gives. Everything else carries on meanwhile. If the list gains a task before the delete is sent, the connector asks again.
+Google deletes every task in a list with it, the completed ones included, and can bring neither back. So a list you move to the bin stays in Google Tasks, with a condition that names it and the number of its tasks, until you set `google_tasks_confirm_deletes` to the value the condition gives. The delete goes at the next scheduled run, or at once with `marfa plugins run google-tasks`. Everything else carries on meanwhile. If the list gains a task before the delete is sent, the connector asks again.
 
 - The list's tasks are archived in Marfa.
 - Restore the list before you confirm, and nothing is deleted. Restore it after, and it's made again, empty, with a condition. Restore the archived tasks you want back, and each is made again in it.

@@ -389,6 +389,25 @@ test("a task edited in Google while the run is on its way to it is not written o
   expect(w.row(task).properties["title"]).toBe("Google");
 });
 
+test("a subtask edited in Google while its parent is completed is not written over", async () => {
+  const parent = w.tasks.add("Parent");
+  const child = w.tasks.add("Child", { parent: parent.id });
+  await w.once();
+  w.marfa.edit(w.row(parent).id, { status: "completed" });
+  w.marfa.edit(w.row(child).id, { title: "Marfa" });
+  w.later();
+  w.tasks.onCall = (call) => {
+    if (!call.startsWith("PATCH")) return;
+    w.tasks.onCall = undefined;
+    w.tasks.edit(child, { title: "Google" });
+  };
+  await w.settled();
+  expect(w.tasks.onCall).toBeUndefined();
+  expect(parent.status).toBe("completed");
+  expect(child).toMatchObject({ title: "Google", status: "completed" });
+  expect(w.row(child).properties["title"]).toBe("Google");
+});
+
 test("an edit to a task deleted in Google is not sent, and the task is archived", async () => {
   const task = w.tasks.add("Task");
   w.tasks.add("Kept");
