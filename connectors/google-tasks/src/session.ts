@@ -33,7 +33,7 @@ class Seen {
   defaultList: string | undefined;
   readonly tasks = new Map<string, Held>();
   readonly whole = new Set<string>();
-  /** The tasks this run's trashes and purges name. */
+  /** The tasks this run's trashes and purges name, and those that go with them. */
   readonly deleting = new Set<string>();
   /** For each list the owner is asked about, the tasks named to them. */
   readonly asked = new Map<string, ReadonlySet<string>>();
@@ -205,18 +205,24 @@ export class Session {
     return held;
   }
 
-  /** The visible tasks right under this one: Google leaves hidden ones out of a move and a delete. */
+  /** The tasks right under this one, with hidden ones a move left in another list. */
   under(id: string): Held[] {
-    const list = this.seen.tasks.get(id)?.list;
     return [...this.seen.tasks.values()].filter(
-      ({ task, list: at }) =>
-        task.parent === id && at === list && !task.hidden && !task.deleted,
+      ({ task }) => task.parent === id && !task.deleted,
+    );
+  }
+
+  /** The ones of those that Google moves or deletes with it. */
+  follow(id: string): Held[] {
+    const list = this.seen.tasks.get(id)?.list;
+    return this.under(id).filter(
+      (one) => one.list === list && !one.task.hidden,
     );
   }
 
   /** What is under this task went with it, to `list` where it moved. */
   moveUnder(id: string, list?: string): void {
-    for (const held of this.under(id)) {
+    for (const held of this.follow(id)) {
       this.moveUnder(held.task.id, list);
       this.seen.tasks.set(held.task.id, {
         task: held.task,

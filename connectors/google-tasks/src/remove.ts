@@ -4,12 +4,19 @@ import {
   Unreachable,
   type Change,
   type ConfirmedDelete,
+  type Deleting,
   type Item,
   type PreflightContext,
 } from "@withmarfa/connector";
 import type { Task } from "./api.js";
 import { listType, taskType, type Settings } from "./config.js";
-import { named, textOf, type Session, type WriteContext } from "./session.js";
+import {
+  named,
+  textOf,
+  type Held,
+  type Session,
+  type WriteContext,
+} from "./session.js";
 import { untitledList } from "./tasks.js";
 
 const live = (tasks: readonly Task[]): Task[] =>
@@ -38,19 +45,28 @@ export async function deleteTask(
       item,
       "it was assigned to you, and deleting it would delete it where it came from, in Google Docs or Google Chat.",
     );
-  await session.inList(found.list);
   // Google deletes the visible tasks under this one with it, so one that is not
-  // going too is first taken out from under it.
+  // going too is first taken out from under it. A hidden one it leaves alone.
   const going = [link];
-  for (const id of going)
+  const apart: Held[] = [];
+  for (const id of going) {
+    const follow = session.follow(id).map((one) => one.task.id);
     for (const below of session.under(id)) {
-      if (seen.deleting.has(below.task.id)) going.push(below.task.id);
-      else
+      const follows = follow.includes(below.task.id);
+      if (
+        seen.deleting.has(below.task.id) &&
+        below.task.assigned === undefined
+      ) {
+        going.push(below.task.id);
+        if (!follows) apart.push(below);
+      } else if (follows)
         session.took(
           await api.moveTask(below.list, below.task, {}),
           below.list,
         );
     }
+  }
+  for (const { list, task } of apart) await api.deleteTask(list, task);
   await api.deleteTask(found.list, found.task);
   for (const id of going) {
     const gone = seen.tasks.get(id);
@@ -95,9 +111,27 @@ export async function deleteList(
   return undefined;
 }
 
-interface Deleting {
-  readonly id: string;
-  readonly trashed: boolean;
+/** The tasks under these, at any depth, that the bin or a purge took with them. */
+async function takenWith(
+  ids: readonly string[],
+  context: PreflightContext<Settings>,
+  session: Session,
+): Promise<string[]> {
+  const below = new Set(
+    ids.flatMap((id) => session.under(id).map((one) => one.task.id)),
+  );
+  const links = [...below].filter((id) => !session.seen.deleting.has(id));
+  if (links.length === 0) return [];
+  const { items, tombstones } = await context.inspect(taskType, { links });
+  const gone = new Set([
+    ...items.flatMap((item) =>
+      item.state === "trashed" ? (textOf(item, "task_id") ?? []) : [],
+    ),
+    ...tombstones.map((one) => one.key),
+  ]);
+  const taken = links.filter((id) => gone.has(id));
+  for (const id of taken) session.seen.deleting.add(id);
+  return [...taken, ...(await takenWith(taken, context, session))];
 }
 
 export async function holdDeletes(
@@ -114,7 +148,7 @@ export async function holdDeletes(
     return `the list "${title === "" ? untitledList : title}"`;
   };
   const asking: ConfirmedDelete[] = [];
-  const byList = new Map<string, Deleting[]>();
+  const trashed = new Map<string, boolean>();
   for (const { item, kind } of changes) {
     if (context.outbound.get(item.id) !== undefined) continue;
     if (item.type === listType) {
@@ -145,7 +179,16 @@ export async function holdDeletes(
     const link = textOf(item, "task_id");
     if (link === undefined || seen.deleting.has(link)) continue;
     seen.deleting.add(link);
-    const held = seen.tasks.get(link);
+    trashed.set(link, kind === "trashed");
+  }
+  if (asking.length > 0)
+    context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
+  const byList = new Map<string, Deleting[]>();
+  for (const [link, inBin] of [...trashed])
+    for (const id of await takenWith([link], context, session))
+      trashed.set(id, inBin);
+  for (const [id, inBin] of trashed) {
+    const held = seen.tasks.get(id);
     if (
       held === undefined ||
       held.task.deleted ||
@@ -153,11 +196,9 @@ export async function holdDeletes(
     )
       continue;
     const inList = byList.get(held.list) ?? [];
-    inList.push({ id: link, trashed: kind === "trashed" });
+    inList.push({ id, trashed: inBin });
     byList.set(held.list, inList);
   }
-  if (asking.length > 0)
-    context.confirmDeletes({ vendor: "Google Tasks", deletes: asking });
   if (byList.size === 0) return;
   const deletes = [...byList.values()].flat();
   const size = live([...seen.tasks.values()].map((one) => one.task)).length;
