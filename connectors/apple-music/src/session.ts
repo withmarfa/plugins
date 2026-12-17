@@ -18,6 +18,13 @@ import {
 import { placesOf, type Places } from "./rows.js";
 import { name, type Settings } from "./settings.js";
 
+export interface Membership {
+  // Each song Marfa holds in the playlist, by its link, at its position.
+  readonly places: ReadonlyMap<string, number | null>;
+  // What this run's change to the playlist met, which every later change to it meets too.
+  failed?: unknown;
+}
+
 // What the connector keeps between runs in its process. `main` builds the
 // definition again at every run start, so this lives outside it.
 export interface Memory {
@@ -61,11 +68,10 @@ export class Session {
   private reading: Promise<Library> | undefined;
   private readonly songs = new Map<string, Song>();
   private readonly playlists = new Map<string, Playlist>();
-  // Each playlist's songs at the place Marfa holds them: as the read wrote
-  // them, then as each change this run carried placed them.
-  private readonly marfaPlaces = new Map<string, Map<string, number>>();
   // Each playlist's hold on removals, once this run worked it out: `null` where none holds.
   readonly removals = new Map<string, Unreachable | null>();
+  // Each playlist's songs in Marfa, read once a run, with its change's failure.
+  readonly memberships = new Map<string, Promise<Membership>>();
 
   constructor(private readonly context: SessionContext) {
     this.bridge = connectBridge({
@@ -96,7 +102,6 @@ export class Session {
     this.read = library;
     this.songs.clear();
     this.playlists.clear();
-    this.marfaPlaces.clear();
     for (const one of library.songs) this.songs.set(one.id, one);
     for (const one of library.playlists) this.playlists.set(one.id, one);
     return this.current();
@@ -149,23 +154,6 @@ export class Session {
 
   places(): Places {
     return placesOf([...this.playlists.values()]);
-  }
-
-  // Where Marfa holds `song` in `playlist`, as far as this run knows.
-  marfaPlace(playlist: string, song: string): number | undefined {
-    const kept = this.marfaPlaces.get(playlist)?.get(song);
-    if (kept !== undefined) return kept;
-    const entries = this.read?.playlists.find(
-      (one) => one.id === playlist,
-    )?.entries;
-    const at = entries?.indexOf(song) ?? -1;
-    return at < 0 ? undefined : at + 1;
-  }
-
-  placed(playlist: string, song: string, position: number): void {
-    const kept = this.marfaPlaces.get(playlist) ?? new Map<string, number>();
-    kept.set(song, position);
-    this.marfaPlaces.set(playlist, kept);
   }
 
   took(answer: Pick<Answer, "song" | "playlist">): void {

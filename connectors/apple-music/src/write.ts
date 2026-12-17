@@ -45,7 +45,7 @@ import {
   songType,
   untitledPlaylist,
 } from "./rows.js";
-import { sessionFor, type Session } from "./session.js";
+import { sessionFor, type Membership, type Session } from "./session.js";
 import type { Settings } from "./settings.js";
 
 export type WriteContext = WatchContext<Settings>;
@@ -226,28 +226,16 @@ async function carriedSong(
         await session.bridge.send(`/v1/music/songs/${link}/change`, body),
       );
       session.took(answer);
-      if (!answer.applied) throw notKept(item);
-      wrote = true;
+      if (answer.applied) wrote = true;
+      else
+        refused.push(
+          "its love, dislike and rating, which Music didn't keep when the Apple bridge read them back",
+        );
     }
   }
 
-  for (const step of plan) {
-    const answer = answerOf(
-      await session.bridge.send(
-        `/v1/music/playlists/${step.playlist.id}/change`,
-        step.body,
-      ),
-    );
-    session.took(answer);
-    if (!answer.applied) throw notKept(item);
-    if (answer.notAdded.includes(link))
-      refused.push(
-        `its place in ${playlistNamed(step.playlist)}, which Music didn't add it to`,
-      );
-    else wrote = true;
-    for (const [song, position] of step.placed)
-      session.placed(step.playlist.id, song, position);
-  }
+  for (const step of plan)
+    if (await sent(step, link, session, refused)) wrote = true;
 
   const now = session.song(link) ?? song;
   if (refused.length > 0) {
@@ -266,13 +254,15 @@ async function carriedSong(
 
 interface Step {
   readonly playlist: Playlist;
+  readonly membership: Membership;
   readonly body: Record<string, JsonValue>;
-  readonly placed: readonly (readonly [string, number])[];
+  // The playlist's entries as the change leaves them.
+  readonly entries: readonly string[];
 }
 
-// One change a playlist, built from Music's entries as this run holds them,
-// with only what Marfa added, removed or moved applied: a song Music holds that
-// Marfa doesn't show is left where it is.
+// One change a playlist, built from Music's entries as this run holds them:
+// what Marfa removed or added for `song`, then the songs Marfa holds put in
+// Marfa's order, so a song Music holds that Marfa doesn't keeps its slot.
 async function membership(
   change: Change,
   song: string,
@@ -333,14 +323,13 @@ async function membership(
       refused.push(`the playlist ${playlistNamed(playlist)}: ${readOnly}`);
       continue;
     }
-    const step = playlistStep(
-      playlist,
-      song,
-      wanted,
-      inLibrary,
-      session,
-      refused,
-    );
+    const held = await membershipOf(playlist, context, session);
+    if (held.failed instanceof Declined) {
+      refused.push(held.failed.message);
+      continue;
+    }
+    if (held.failed !== undefined) throw held.failed;
+    const step = playlistStep(playlist, held, song, wanted, inLibrary, refused);
     if (step === undefined) continue;
     if (step.body["remove"] !== undefined)
       await holdRemovals(playlist, context, session);
@@ -349,28 +338,48 @@ async function membership(
   return steps;
 }
 
+function membershipOf(
+  playlist: Playlist,
+  context: WriteContext,
+  session: Session,
+): Promise<Membership> {
+  const known = session.memberships.get(playlist.id);
+  if (known !== undefined) return known;
+  const reading = context
+    .members(inCollection, { type: playlistType.id, id: playlist.id })
+    .then((rows) => {
+      const places = new Map<string, number | null>();
+      const others: string[] = [];
+      for (const { item, position } of rows) {
+        const link = linkOf(item);
+        if (item.type === songType.id && link !== undefined)
+          places.set(link, position);
+        else others.push(named(item));
+      }
+      if (others.length > 0) {
+        const one = others.length === 1;
+        context.log.condition(
+          `apple-music-not-carried:${playlist.id}`,
+          `The playlist ${playlistNamed(playlist)} holds ${others.slice(0, 3).join(", ")}${others.length > 3 ? ` and ${String(others.length - 3)} more` : ""} in Marfa, which ${one ? "isn't a song" : "aren't songs"} from Music, so Music doesn't get ${one ? "it" : "them"}.`,
+        );
+      }
+      return { places };
+    });
+  session.memberships.set(playlist.id, reading);
+  return reading;
+}
+
 function playlistStep(
   playlist: Playlist,
+  membership: Membership,
   song: string,
   wanted: { remove: boolean; add: boolean; position: number | null },
   inLibrary: boolean,
-  session: Session,
   refused: string[],
 ): Step | undefined {
   const { entries } = playlist;
   const holds = entries.includes(song);
-  if (wanted.remove) {
-    if (!holds) return undefined;
-    return {
-      playlist,
-      body: {
-        request: uuidFor(playlist.id, "remove", playlist.etag, song),
-        etag: playlist.etag,
-        remove: [song],
-      },
-      placed: [],
-    };
-  }
+  const removing = wanted.remove && holds;
   const adding = wanted.add && !holds;
   if (adding && !inLibrary) {
     refused.push(
@@ -378,32 +387,29 @@ function playlistStep(
     );
     return undefined;
   }
-  const distinct = [...new Set(entries)];
-  const twice = distinct.length !== entries.length;
+  const kept = removing ? entries.filter((one) => one !== song) : entries;
+  const after = adding ? [...kept, song] : kept;
   let order: string[] | undefined;
-  if (wanted.position !== null) {
-    if (twice) {
-      if (!adding) {
-        refused.push(
-          `its place in ${playlistNamed(playlist)}, which holds a song more than once, so a move could take away a copy`,
-        );
-        return undefined;
-      }
-    } else {
-      const after = adding ? [...distinct, song] : distinct;
-      const wantedOrder = anchored(after, song, wanted.position, (one) =>
-        session.marfaPlace(playlist.id, one),
+  if (new Set(entries).size !== entries.length) {
+    if (wanted.position !== null && !adding) {
+      refused.push(
+        `its place in ${playlistNamed(playlist)}, which holds a song more than once, so a move could take away a copy`,
       );
-      if (wantedOrder.join() !== after.join()) order = wantedOrder;
+      return undefined;
     }
+  } else {
+    const inOrder = marfaOrder(after, membership.places);
+    if (inOrder.join() !== after.join()) order = inOrder;
   }
-  if (!adding && order === undefined) return undefined;
+  if (!removing && !adding && order === undefined) return undefined;
   const parts = {
+    ...(removing && { remove: [song] }),
     ...(adding && { add: [song] }),
     ...(order !== undefined && { order }),
   };
   return {
     playlist,
+    membership,
     body: {
       request: uuidFor(
         playlist.id,
@@ -414,29 +420,67 @@ function playlistStep(
       etag: playlist.etag,
       ...parts,
     },
-    placed: wanted.position === null ? [] : [[song, wanted.position] as const],
+    entries: order ?? after,
   };
 }
 
-// `songs` with `song` put right after the closest song before `position` in
-// Marfa's order, or first where none is.
-function anchored(
+// `songs` with those Marfa holds put in its order, a song with no position
+// last and a tie in `songs`' order, each in one of their slots.
+function marfaOrder(
   songs: readonly string[],
-  song: string,
-  position: number,
-  placeOf: (song: string) => number | undefined,
+  places: ReadonlyMap<string, number | null>,
 ): string[] {
-  const others = songs.filter((one) => one !== song);
-  let after = -1;
-  let best = -Infinity;
-  others.forEach((one, at) => {
-    const place = placeOf(one);
-    if (place !== undefined && place < position && place >= best) {
-      best = place;
-      after = at;
-    }
+  const held = songs
+    .map((song, at) => ({ song, at, place: places.get(song) }))
+    .filter((one) => one.place !== undefined);
+  const sorted = [...held].sort(
+    (a, b) => (a.place ?? Infinity) - (b.place ?? Infinity) || a.at - b.at,
+  );
+  const order = [...songs];
+  held.forEach((one, at) => {
+    order[one.at] = sorted[at]?.song ?? one.song;
   });
-  return [...others.slice(0, after + 1), song, ...others.slice(after + 1)];
+  return order;
+}
+
+// Whether Music took `song`'s part of the change. Music not showing the whole
+// change when read back declines it for every song the run carries to the playlist.
+async function sent(
+  step: Step,
+  song: string,
+  session: Session,
+  refused: string[],
+): Promise<boolean> {
+  const { playlist, membership } = step;
+  let answer: Answer;
+  try {
+    answer = answerOf(
+      await session.bridge.send(
+        `/v1/music/playlists/${playlist.id}/change`,
+        step.body,
+      ),
+    );
+  } catch (error) {
+    membership.failed = error;
+    throw error;
+  }
+  session.took(answer);
+  const asked = step.entries.filter((one) => !answer.notAdded.includes(one));
+  if (!answer.applied || answer.playlist?.entries.join() !== asked.join()) {
+    const undone = new Declined(
+      `its place in ${playlistNamed(playlist)}, which Music didn't keep when the Apple bridge read it back`,
+    );
+    membership.failed = undone;
+    refused.push(undone.message);
+    return false;
+  }
+  if (answer.notAdded.includes(song)) {
+    refused.push(
+      `its place in ${playlistNamed(playlist)}, which Music didn't add it to`,
+    );
+    return false;
+  }
+  return true;
 }
 
 const removalsKey = "removals_confirmed";
@@ -633,10 +677,11 @@ async function settle(
     await context.outbound.acknowledge(item.id, held.token);
     return { entry: undefined, held: false };
   }
-  if (!answer.applied) {
-    await link(answer.id);
-    throw notKept(item);
-  }
+  if (!answer.applied)
+    context.log.condition(
+      `apple-music-not-kept:${item.id}`,
+      `Music made ${named(item)}, but holds it otherwise than Marfa asked, as when it changed in Music meanwhile. Marfa and Music each keep what they hold until it changes again.`,
+    );
   if (answer.notAdded.length > 0)
     context.log.condition(
       `apple-music-not-added:${item.id}`,
@@ -770,7 +815,10 @@ async function carriedPlaylist(
     }),
   );
   session.took(answer);
-  if (!answer.applied) throw notKept(item);
+  if (!answer.applied)
+    throw new Declined(
+      `Music didn't keep the change to ${named(item)} when the Apple bridge read it back`,
+    );
   if (leaving)
     context.log.condition(`apple-music-declined:${item.id}`, leftFolder);
   return answer.playlist === null ? undefined : playlistEntry(answer.playlist);

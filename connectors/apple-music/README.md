@@ -41,27 +41,29 @@ Between scheduled runs the connector asks the bridge for a cheap revision of the
 
 ## What goes back
 
-A change you make in Marfa reaches Music at the next run, which starts within seconds of the change. The bridge reads each write back from Music before it answers, so a write Music didn't keep is read again and sent again.
+A change you make in Marfa reaches Music at the next run, which starts within seconds of the change. The bridge reads each write back from Music before it answers, so a change Music didn't keep is put back in Marfa, with a condition.
 
 | In Marfa                                      | In Music                                                                                                                                                                   |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A playlist made                               | Made once, with its description, in its folder. The songs connected to it are then added in Marfa's order.                                                                 |
 | A playlist renamed, or its description edited | Sent. A value equal to what Music holds isn't sent.                                                                                                                        |
 | A playlist moved into a folder                | Moved. A folder Music no longer holds is declined. A move out of a folder to the top of the library is declined and put back, since Music can't make it; move it in Music. |
-| A song connected to a playlist                | Added, at its place: right after the closest song before it in Marfa's order. A song that isn't in your library is declined, since Music adds only songs in the library.   |
-| A song's connection to a playlist removed     | Removed from the playlist, every copy of it. A song Music holds that Marfa doesn't show, such as one you put in the bin, stays where it is.                                |
-| A song's connection moved                     | Moved to its new place, after the closest song before it in Marfa's order. In a playlist that holds a song twice, a move is declined, since Music could take away a copy.  |
+| A song connected to a playlist                | Added, and put in Marfa's order: see below. A song that isn't in your library is declined, since Music adds only songs in the library.                                     |
+| A song's connection to a playlist removed     | Removed from the playlist, every copy of it.                                                                                                                               |
+| A song's connection moved                     | Put in Marfa's order: see below. In a playlist that holds a song twice, a move is declined, since Music could take away a copy.                                            |
 | A playlist trashed                            | Deleted, once you confirm it: see [Holds](#holds). The bridge keeps a copy for 30 days.                                                                                    |
 | A playlist restored                           | Brought back from the bridge's copy, with its songs in order. Where the bridge kept no copy, made again, empty, with a condition.                                          |
 | A song's `favorite` tag added or removed      | Loved, or the love taken off.                                                                                                                                              |
 | `disliked` set or cleared                     | Marked Suggest Less, or the mark taken off. Music keeps only one of love and dislike, so setting one clears the other. When you set both before a run, the love stands.    |
 | `rating` set or cleared                       | The star rating set, or cleared.                                                                                                                                           |
 
+- **A playlist's order.** For each playlist a run changes, the connector reads the playlist's songs and their positions in Marfa once. Its first change to the playlist puts the songs Marfa holds in Marfa's order, each in one of their places in Music, so moving or renumbering any number of songs sends one change. A song Music holds that Marfa doesn't show, such as one you put in the bin, keeps its place. Each song you add or remove is a change of its own.
+- **What isn't a song from Music.** Something in a playlist in Marfa that isn't a song from Music, such as an album, isn't sent, and the condition `apple-music-not-carried:<playlist>` names it.
 - **What Marfa declines.** A song made in Marfa is declined: songs come from the Music library, and the connector can't add one. A song trashed in Marfa is never deleted from the library; it stays in Marfa's bin with a condition. A change to any other field of a song, and any change to an album or a folder, is put back at the next run. Something meant to stay in Marfa belongs in a `core.media.song` or a `core.collection` instead.
 - **Read only.** Marfa never changes a Smart Playlist, an Apple Music playlist, a playlist you published to Apple Music (shared by link, on your profile or collaborative), a playlist the bridge can't classify, a folder, or a song that is only in a playlist and not in the library. A change to one is declined and put back, with a condition giving the reason. A trash isn't put back: the row stays in Marfa's bin and Music keeps the playlist.
 - **A change that half lands.** Where Music takes part of a change to a song and refuses the rest, such as a rating and a place in a published playlist, the part it took stays, and only the refused part is put back, with a condition naming it.
 - **A conflict.** When Music changes a playlist or a song after the run read it, the bridge writes nothing, and the next run reads it again and sends what still differs.
-- **A write whose answer is lost.** The bridge makes a playlist once for each request, so a create whose answer was lost is asked again with the same request at the next run and linked to what it made, never made twice.
+- **A write whose answer is lost.** The bridge makes a playlist once for each request, so a create whose answer was lost is asked again with the same request at the next run and linked to what it made, never made twice. Where Music holds that playlist otherwise than Marfa asked, as when it changed in Music meanwhile, the condition `apple-music-not-kept:<row>` says so, and Marfa and Music each keep what they hold until it changes again.
 - **Music not answering.** A write the bridge can't make now, because Music is closed, busy or signed out, is sent again at the next run. Nothing is put back.
 
 ## Holds
@@ -76,7 +78,7 @@ A change you make in Marfa reaches Music at the next run, which starts within se
 
 - **Only the library.** There's no Apple Music catalog search, and a song that isn't in the library can't be added. Recently played, recommendations and each song's Apple Music link aren't read. Listening shows only as plays, skips and their last times.
 - **No artist kind.** A song's artist is its `author`.
-- **A reorder** sends one change for each song moved, so reordering a long playlist from Marfa takes many writes.
+- **What Marfa doesn't show the connector.** Marfa shows the connector only its own rows, so a note or another connector's song in a playlist in Marfa is left out of the order sent to Music, with no condition.
 - **A love that a dislike cleared** leaves Marfa at the next run. A dislike that a love cleared leaves at once.
 
 ## Add it

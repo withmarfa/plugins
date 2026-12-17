@@ -125,6 +125,8 @@ export class MusicStub {
   libraryReads = 0;
   // The next write to a matching target is made, and its answer lost.
   readonly lostAnswers: RegExp[] = [];
+  // The next playlist change to a matching target, which Music undoes before the read-back.
+  readonly undone: RegExp[] = [];
   artworkReads = 0;
   artworkMisses = 0;
   // Albums whose artwork iTunesLibrary doesn't load at the moment.
@@ -533,17 +535,25 @@ export class MusicStub {
     throw new Refusal(404, { error: "not_found" });
   }
 
-  private earlier(request: unknown): Json | undefined {
+  // `asked` is the request's name, description and songs, or for a restore the copy's.
+  private earlier(
+    request: unknown,
+    asked: () => Pick<StubPlaylist, "name" | "description" | "entries">,
+  ): Json | undefined {
     if (typeof request !== "string") return undefined;
     const id = this.made.get(request);
     if (id === undefined) return undefined;
     const playlist = this.playlists.get(id);
     if (playlist === undefined) return { id, made: "deleted", playlist: null };
+    const { name, description, entries } = asked();
+    const notAdded = entries.filter((one) => !playlist.entries.includes(one));
     return {
-      applied: true,
+      applied:
+        playlist.name === name &&
+        (description === null || playlist.description === description),
       id,
       made: "earlier",
-      notAdded: [],
+      notAdded,
       playlist: this.servedPlaylist(playlist),
     };
   }
@@ -567,7 +577,12 @@ export class MusicStub {
   }
 
   private create(body: Json): unknown {
-    const done = this.earlier(body["request"]);
+    const done = this.earlier(body["request"], () => ({
+      name: String(body["name"]),
+      description:
+        typeof body["description"] === "string" ? body["description"] : null,
+      entries: Array.isArray(body["songs"]) ? (body["songs"] as string[]) : [],
+    }));
     if (done !== undefined) return done;
     const name = body["name"];
     if (typeof name !== "string" || name === "" || name.includes("\n"))
@@ -665,9 +680,23 @@ export class MusicStub {
       playlist.description = body["description"];
     if (folder !== undefined)
       playlist.folder = typeof folder === "string" ? folder : null;
+    const before = playlist.entries;
     playlist.entries = (
       Array.isArray(order) ? (order as string[]) : result
     ).filter((one) => !notAdded.includes(one));
+    const undone = this.undone.findIndex((one) =>
+      one.test(`/v1/music/playlists/${id}/change`),
+    );
+    if (undone >= 0) {
+      this.undone.splice(undone, 1);
+      playlist.entries = before;
+      return {
+        applied: false,
+        id,
+        notAdded,
+        playlist: this.servedPlaylist(playlist),
+      };
+    }
     return {
       applied: true,
       id,
@@ -686,7 +715,16 @@ export class MusicStub {
   }
 
   private restore(id: string, body: Json): unknown {
-    const done = this.earlier(body["request"]);
+    const done = this.earlier(body["request"], () => {
+      const made = this.playlists.get(
+        this.made.get(String(body["request"])) ?? "",
+      );
+      return {
+        name: made?.name ?? "",
+        description: made?.description ?? null,
+        entries: [],
+      };
+    });
     if (done !== undefined) return done;
     const copy = this.deleted.get(id);
     if (copy === undefined)

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Row } from "../../../kit/test/scripted-server.js";
 import type { StubSong } from "./bridge.js";
 import {
+  albumRow,
   edgeBetween,
   folderRow,
   members,
@@ -161,10 +162,93 @@ describe("a playlist made or changed in Marfa", () => {
     w.marfa.trash(songRow(w, b.id).id);
     join(d, row, 1.5);
     await ok(w);
-    expect(w.bridge.titles(list)).toEqual(["A", "D", "B", "C"]);
+    // B keeps its slot; D goes between A and C, as Marfa orders them.
+    expect(w.bridge.titles(list)).toEqual(["A", "B", "D", "C"]);
     expect(writes(w, /\/change$/).some((one) => one.body["remove"])).toBe(
       false,
     );
+  });
+
+  it("keeps a song Music holds and Marfa doesn't in its slot as the others move", async () => {
+    const [a, b, c, d] = songs("A", "B", "C", "D");
+    if (!a || !b || !c || !d) throw new Error("no songs");
+    const list = w.bridge.playlist("Slots", [a, b, c, d]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    w.marfa.trash(songRow(w, b.id).id);
+    move(d, row, 0.5);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["D", "B", "A", "C"]);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
+  it("takes an agent's renumbering of the whole playlist as Marfa's order, in one change", async () => {
+    const all = songs("A", "B", "C", "D", "E");
+    const list = w.bridge.playlist("Renumbered", all);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    // B keeps its number, 2, but now follows E rather than A.
+    const wanted = ["E", "B", "D", "A", "C"];
+    for (const one of all) move(one, row, wanted.indexOf(one.title) + 1);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(wanted);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+    expect(problems(w)).toEqual({});
+    await ok(w);
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
+  it("sends a batch of moves in one playlist as one change", async () => {
+    const all = songs(
+      ...Array.from({ length: 12 }, (_, at) => `Song ${String(at + 1)}`),
+    );
+    const list = w.bridge.playlist("Reversed", all);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    all.forEach((one, at) => {
+      move(one, row, all.length - at);
+    });
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(
+      [...all].reverse().map((one) => one.title),
+    );
+    expect(writes(w, /\/change$/)).toHaveLength(1);
+  });
+
+  it("puts Marfa's order back when Music doesn't keep it", async () => {
+    const [a, b, c] = songs("A", "B", "C");
+    if (!a || !b || !c) throw new Error("no songs");
+    const list = w.bridge.playlist("Undone", [a, b, c]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    w.bridge.undone.push(/\/change$/);
+    move(c, row, 0.5);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["A", "B", "C"]);
+    expect(problem(w, "declined:")).toContain("didn't keep");
+    await ok(w);
+    expect(members(w, row).map((one) => one.song)).toEqual([a.id, b.id, c.id]);
+    const sent = writes(w).length;
+    await ok(w);
+    expect(writes(w)).toHaveLength(sent);
+  });
+
+  it("names a playlist that holds what isn't a song from Music, and carries the rest", async () => {
+    const [a, b] = songs("A", "B");
+    if (!a || !b) throw new Error("no songs");
+    const album = w.bridge.album("An album");
+    w.bridge.song("On the album", album);
+    const list = w.bridge.playlist("Mixed bag", [a, b]);
+    await ok(w);
+    const row = playlistRow(w, list.id);
+    w.marfa.drawEdge(albumRow(w, album.id).id, row.id, "in-collection", {
+      position: 1.5,
+    });
+    move(b, row, 0.5);
+    await ok(w);
+    expect(w.bridge.titles(list)).toEqual(["B", "A"]);
+    expect(problem(w, "apple-music-not-carried:")).toContain('"Mixed bag"');
+    expect(problem(w, "apple-music-not-carried:")).toContain('"An album"');
   });
 
   it("refuses to reorder a playlist that holds a song twice, but adds to it", async () => {
@@ -226,6 +310,28 @@ describe("a write whose answer is lost", () => {
       ),
     ).toHaveLength(1);
     await ok(w);
+    expect(
+      w.marfa.rows.filter((one) => one.type === playlistType),
+    ).toHaveLength(1);
+  });
+});
+
+describe("a create Music didn't keep whole", () => {
+  it("links what it made, says so, and doesn't ask again", async () => {
+    await ok(w);
+    const row = made("Half made");
+    w.bridge.lostAnswers.push(/^\/v1\/music\/playlists$/);
+    await ok(w);
+    const [list] = [...w.bridge.playlists.values()];
+    if (list === undefined) throw new Error("no playlist");
+    list.name = "Renamed in Music";
+    await ok(w);
+    expect(w.marfa.byId(row.id).properties["playlist_id"]).toBe(list.id);
+    expect(problem(w, "apple-music-not-kept:")).toContain('"Half made"');
+    await ok(w);
+    await ok(w);
+    expect(writes(w, /^\/v1\/music\/playlists$/)).toHaveLength(2);
+    expect(w.marfa.byId(row.id).properties["title"]).toBe("Half made");
     expect(
       w.marfa.rows.filter((one) => one.type === playlistType),
     ).toHaveLength(1);
