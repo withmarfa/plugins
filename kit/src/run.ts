@@ -7081,6 +7081,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       ) {
         unsent.add(id);
         untaken = true;
+        if (pending === undefined && left !== undefined)
+          store.set(id, { ...left, doubted: true });
       }
     }
     if (confirmed.length > 0) {
