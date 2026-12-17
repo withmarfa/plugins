@@ -270,6 +270,12 @@ export class MusicStub {
     };
   }
 
+  // A song write's answer holds only what a song change writes.
+  private songAnswer(one: StubSong): Json {
+    const { id, favorite, disliked, rating, etag } = this.servedSong(one);
+    return { id, favorite, disliked, rating, etag };
+  }
+
   private servedPlaylist(one: StubPlaylist): Json {
     const served = {
       ...one,
@@ -697,7 +703,7 @@ export class MusicStub {
       throw new Refusal(409, {
         error: "conflict",
         message: "The song changed since it was read.",
-        song: this.servedSong(song),
+        song: this.songAnswer(song),
       });
     // Love and dislike exclude each other in Music.
     if (body["favorite"] === true) song.disliked = false;
@@ -705,6 +711,6 @@ export class MusicStub {
     if (typeof body["favorite"] === "boolean") song.favorite = body["favorite"];
     if (typeof body["disliked"] === "boolean") song.disliked = body["disliked"];
     if (typeof rating === "number") song.rating = rating === 0 ? null : rating;
-    return { applied: true, song: this.servedSong(song) };
+    return { applied: true, song: this.songAnswer(song) };
   }
 }

@@ -41,7 +41,7 @@ describe("a song's love, dislike and rating", () => {
       favorite: false,
       disliked: true,
     });
-    // The answer is the vendor's side of the agreement, so the next read takes the cleared love.
+    // A favorite is a tag, which the kit takes from the next read, not from an answer.
     await ok(w);
     expect(tagsOf(songRow(w, other.id).id)).not.toContain("favorite");
     expect(writes(w, /\/songs\//)).toHaveLength(3);
@@ -53,6 +53,50 @@ describe("a song's love, dislike and rating", () => {
     expect(tagsOf(row.id)).not.toContain("favorite");
     expect(songRow(w, song.id).properties["rating"]).toBe(5);
     expect(writes(w, /\/songs\//)).toHaveLength(3);
+  });
+
+  it("takes back the dislike Music clears when Marfa loves the song", async () => {
+    const song = w.bridge.song("Forgiven", null, { disliked: true });
+    await ok(w);
+    const row = songRow(w, song.id);
+    expect(row.properties["disliked"]).toBe(true);
+    w.marfa.setTags(row.id, ["favorite"]);
+    await ok(w);
+    expect(w.bridge.songs.get(song.id)).toMatchObject({
+      favorite: true,
+      disliked: false,
+    });
+    expect(writes(w, /\/songs\//).map((one) => one.body)).toEqual([
+      expect.not.objectContaining({ disliked: expect.anything() }),
+    ]);
+    expect(w.marfa.byId(row.id).properties["disliked"]).toBe(false);
+    expect(tagsOf(row.id)).toContain("favorite");
+    expect(problems(w)).toEqual({});
+  });
+
+  it("sends love and dislike apart, so the later one stands on both sides", async () => {
+    const song = w.bridge.song("Torn", null);
+    await ok(w);
+    const row = songRow(w, song.id);
+    w.marfa.setTags(row.id, ["favorite"]);
+    w.marfa.edit(row.id, { disliked: true });
+    await ok(w);
+    const sent = writes(w, /\/songs\//).map((one) => one.body);
+    expect(sent).toEqual([
+      expect.objectContaining({ disliked: true }),
+      expect.objectContaining({ favorite: true }),
+    ]);
+    for (const body of sent)
+      expect("favorite" in body && "disliked" in body).toBe(false);
+    expect(w.bridge.songs.get(song.id)).toMatchObject({
+      favorite: true,
+      disliked: false,
+    });
+    expect(w.marfa.byId(row.id).properties["disliked"]).toBe(false);
+    expect(tagsOf(row.id)).toContain("favorite");
+    await ok(w);
+    expect(writes(w, /\/songs\//)).toHaveLength(2);
+    expect(problems(w)).toEqual({});
   });
 
   it("clears a rating in Music when Marfa's is cleared", async () => {

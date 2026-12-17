@@ -63,6 +63,12 @@ export interface Song {
   readonly etag: string;
 }
 
+// What a song change answers: the fields it writes, as Music holds them after.
+export type SongState = Pick<
+  Song,
+  "id" | "favorite" | "disliked" | "rating" | "etag"
+>;
+
 export interface Library {
   readonly account: string;
   readonly folders: readonly Folder[];
@@ -81,7 +87,7 @@ export interface Answer {
   readonly made: string | undefined;
   readonly deleted: boolean;
   readonly playlist: Playlist | null;
-  readonly song: Song | null;
+  readonly song: SongState | null;
   readonly notAdded: readonly string[];
 }
 
@@ -220,6 +226,18 @@ export function songOf(value: unknown): Song {
   };
 }
 
+function songStateOf(value: unknown): SongState {
+  const what = "a song";
+  const one = object(value, what);
+  return {
+    id: text(one["id"], what),
+    favorite: maybeFlag(one["favorite"], what),
+    disliked: maybeFlag(one["disliked"], what),
+    rating: maybeNumber(one["rating"], what),
+    etag: text(one["etag"], what),
+  };
+}
+
 export function answerOf(value: unknown): Answer {
   const what = "a write";
   const body = object(value, what);
@@ -235,7 +253,7 @@ export function answerOf(value: unknown): Answer {
     song:
       body["song"] === undefined || body["song"] === null
         ? null
-        : songOf(body["song"]),
+        : songStateOf(body["song"]),
     notAdded: (body["notAdded"] === undefined
       ? []
       : array(body["notAdded"], what)

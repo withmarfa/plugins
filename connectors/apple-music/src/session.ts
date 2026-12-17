@@ -9,6 +9,7 @@ import type { SettingValues, State, Unreachable } from "@withmarfa/connector";
 import {
   readLibrary,
   type Album,
+  type Answer,
   type Folder,
   type Library,
   type Playlist,
@@ -167,10 +168,12 @@ export class Session {
     this.marfaPlaces.set(playlist, kept);
   }
 
-  took(answer: { song?: Song | null; playlist?: Playlist | null }): void {
-    if (answer.song !== undefined && answer.song !== null)
-      this.songs.set(answer.song.id, answer.song);
-    if (answer.playlist !== undefined && answer.playlist !== null)
+  took(answer: Pick<Answer, "song" | "playlist">): void {
+    const { song } = answer;
+    const known = song === null ? undefined : this.songs.get(song.id);
+    if (song !== null && known !== undefined)
+      this.songs.set(song.id, { ...known, ...song });
+    if (answer.playlist !== null)
       this.playlists.set(answer.playlist.id, answer.playlist);
   }
 

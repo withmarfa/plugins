@@ -54,7 +54,7 @@ A change you make in Marfa reaches Music at the next run, which starts within se
 | A playlist trashed                            | Deleted, once you confirm it: see [Holds](#holds). The bridge keeps a copy for 30 days.                                                                                    |
 | A playlist restored                           | Brought back from the bridge's copy, with its songs in order. Where the bridge kept no copy, made again, empty, with a condition.                                          |
 | A song's `favorite` tag added or removed      | Loved, or the love taken off.                                                                                                                                              |
-| `disliked` set or cleared                     | Marked Suggest Less, or the mark taken off. Music keeps only one of love and dislike, so setting one clears the other at the next read. Setting both at once is declined.  |
+| `disliked` set or cleared                     | Marked Suggest Less, or the mark taken off. Music keeps only one of love and dislike, so setting one clears the other. When you set both before a run, the love stands.    |
 | `rating` set or cleared                       | The star rating set, or cleared.                                                                                                                                           |
 
 - **What Marfa declines.** A song made in Marfa is declined: songs come from the Music library, and the connector can't add one. A song trashed in Marfa is never deleted from the library; it stays in Marfa's bin with a condition. A change to any other field of a song, and any change to an album or a folder, is put back at the next run. Something meant to stay in Marfa belongs in a `core.media.song` or a `core.collection` instead.
@@ -77,7 +77,7 @@ A change you make in Marfa reaches Music at the next run, which starts within se
 - **Only the library.** There's no Apple Music catalog search, and a song that isn't in the library can't be added. Recently played, recommendations and each song's Apple Music link aren't read. Listening shows only as plays, skips and their last times.
 - **No artist kind.** A song's artist is its `author`.
 - **A reorder** sends one change for each song moved, so reordering a long playlist from Marfa takes many writes.
-- **Love cleared by a dislike** shows in Marfa only at the next read.
+- **A love that a dislike cleared** leaves Marfa at the next run. A dislike that a love cleared leaves at once.
 
 ## Add it
 
