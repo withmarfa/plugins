@@ -50,6 +50,13 @@ export interface Target {
   readonly type: string;
   /** The row's link, or its natural key where the type names none. */
   readonly id: string;
+  /**
+   * Where the row comes among the target's members, as the edge's `position`;
+   * left out, the edge keeps its own. Only where the edge type has a `position`
+   * number, such as `in-collection`; otherwise, or when not a finite number,
+   * the entry is not written and a condition names it.
+   */
+  readonly position?: number;
 }
 
 export interface FileSource {
@@ -61,9 +68,21 @@ export interface FileSource {
   }>;
 }
 
+/** A row at the other end of a connection, with the edge's `position`: `null` where it has none. */
+export type Placed = Item & { readonly position: number | null };
+
 export interface Connected {
-  readonly added: readonly Item[];
+  readonly added: readonly Placed[];
   readonly removed: readonly Item[];
+  /**
+   * Connections whose `position` changed in Marfa since the vendor last had
+   * it, with the new one. A connection whose only change is its position is
+   * here, never added and removed.
+   */
+  readonly moved: readonly {
+    readonly item: Item;
+    readonly position: number | null;
+  }[];
 }
 
 export type SettingKind = "text" | "number" | "boolean" | "choice";
@@ -460,7 +479,7 @@ export interface Change {
    */
   readonly made?: string;
   readonly was?: "trashed" | "archived";
-  /** Connections made or removed in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
+  /** Connections made, removed or moved in Marfa since the vendor last had them, by type, each target with its agreed link. An untold target waits; a purged one is never carried. */
   readonly connections?: Readonly<Record<string, Connected>>;
   /**
    * While the vendor's refusal of an earlier change stands, a mark of it. A

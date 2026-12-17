@@ -397,7 +397,7 @@ export function checkDefinition<E extends SettingsDeclaration>(
       )
     ) {
       problems.push(
-        `${kind.id} to require no property, since the kit writes none`,
+        `${kind.id} to require no property, since the kit writes only a position, and only where an entry gives one`,
       );
     }
   }

@@ -80,6 +80,12 @@ export interface Agreement {
   // Naming a target on both sides would pass the cap at half the connections.
   apart?: Record<string, (string | number)[]>;
   pending?: Record<string, string[]>;
+  // The `position` agreed for each connection that holds one, by type and
+  // target: one number both sides hold, or Marfa's and the vendor's where they
+  // were settled apart.
+  positions?: Record<string, Record<string, Placement>>;
+  // The vendor's position for each pending target, by type and target key.
+  pendingAt?: Record<string, Record<string, number>>;
   file?: { key: string; ref: string; mime: string };
   refused?: { change: string; reason?: string };
   // A change nothing of which was agreed, which the vendor declined: it is
@@ -135,6 +141,39 @@ export function withConnections(
     apart,
   };
   if (Object.keys(apart).length === 0) Reflect.deleteProperty(next, "apart");
+  return next;
+}
+
+export type Placement = number | [number | null, number | null];
+
+export function agreedPosition(
+  agreement: Agreement,
+  type: string,
+  target: string,
+): { marfa: number | null; vendor: number | null } | undefined {
+  const held = agreement.positions?.[type]?.[target];
+  if (held === undefined) return undefined;
+  return typeof held === "number"
+    ? { marfa: held, vendor: held }
+    : { marfa: held[0], vendor: held[1] };
+}
+
+export function withPosition(
+  agreement: Agreement,
+  type: string,
+  target: string,
+  marfa: number | null,
+  vendor: number | null,
+): Agreement {
+  const of = { ...agreement.positions?.[type] };
+  if (marfa === null && vendor === null) Reflect.deleteProperty(of, target);
+  else if (marfa !== null && marfa === vendor) of[target] = marfa;
+  else of[target] = [marfa, vendor];
+  const positions = { ...agreement.positions, [type]: of };
+  if (Object.keys(of).length === 0) Reflect.deleteProperty(positions, type);
+  const next: Agreement = { ...agreement, positions };
+  if (Object.keys(positions).length === 0)
+    Reflect.deleteProperty(next, "positions");
   return next;
 }
 

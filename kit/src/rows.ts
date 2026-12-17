@@ -150,6 +150,8 @@ export interface Spec {
   readonly copies?: import("./define.js").Kind["conflictedCopy"];
   readonly archived?: import("./define.js").Kind["archived"];
   readonly connections: ReadonlySet<string>;
+  // Connections whose edges hold a `position`.
+  readonly positioned?: ReadonlySet<string>;
   readonly unfit?: ReadonlySet<string>;
   readonly off?: string;
   readonly fieldMap?: FieldMap;
@@ -718,6 +720,26 @@ export class Rows {
         this.hooks.condition(
           `undeclared:${entry.source_id}`,
           `the entry ${entry.source_id} carries ${stray.join(", ")}, which the connector does not declare among its fields or its type's connections, so it is not written`,
+        );
+        continue;
+      }
+      const misplaced = Object.entries(entry.connections ?? {}).flatMap(
+        ([type, targets]) =>
+          targets.some(
+            ({ position }) =>
+              position !== undefined &&
+              (this.kind.positioned?.has(type) !== true ||
+                !Number.isFinite(position)),
+          )
+            ? [type]
+            : [],
+      );
+      if (misplaced.length > 0) {
+        this.counts.skipped += 1;
+        this.hooks.omitted?.();
+        this.hooks.condition(
+          `connection-position:${entry.source_id}`,
+          `the entry ${entry.source_id} gives a position on ${misplaced.join(", ")} that is not a finite number or that its edge type does not hold, so it is not written`,
         );
         continue;
       }
@@ -1327,6 +1349,8 @@ export class Rows {
       ...(was?.connections !== undefined && { connections: was.connections }),
       ...(was?.apart !== undefined && { apart: was.apart }),
       ...(was?.pending !== undefined && { pending: was.pending }),
+      ...(was?.positions !== undefined && { positions: was.positions }),
+      ...(was?.pendingAt !== undefined && { pendingAt: was.pendingAt }),
       ...(file !== undefined && { file }),
       ...(was?.refused !== undefined &&
         carriable(agreement.waiting) && { refused: was.refused }),

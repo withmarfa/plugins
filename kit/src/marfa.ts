@@ -1001,6 +1001,8 @@ export class Marfa {
       from_id: string;
       to_id: string;
       edge_type: string;
+      properties?: Record<string, unknown>;
+      version?: number;
     }[],
   ): Promise<BulkResult[]> {
     const results: BulkResult[] = [];
@@ -1021,9 +1023,19 @@ export class Marfa {
     return results;
   }
 
-  async connectExact(item: Item, type: string, target: string): Promise<void> {
+  async connectExact(
+    item: Item,
+    type: string,
+    target: string,
+    properties?: Record<string, unknown>,
+  ): Promise<void> {
     const { data, error, response } = await this.client.POST("/edges", {
-      body: { from_id: item.id, to_id: target, edge_type: type },
+      body: {
+        from_id: item.id,
+        to_id: target,
+        edge_type: type,
+        ...(properties !== undefined && { properties }),
+      },
       querySerializer: () => `from_version=${String(item.version)}`,
     });
     if (data === undefined) {
@@ -1105,6 +1117,19 @@ export class Marfa {
         version_match: "exact",
         edges: { [edgeType]: [...targets] },
       },
+    });
+    if (!response.ok) throw refusal(response, error);
+    this.landed.writes += 1;
+  }
+
+  async placeEdge(
+    id: string,
+    version: number,
+    position: number | null,
+  ): Promise<void> {
+    const { error, response } = await this.client.PATCH("/edges/{id}", {
+      params: { path: { id } },
+      body: { version, properties: { position } },
     });
     if (!response.ok) throw refusal(response, error);
     this.landed.writes += 1;

@@ -87,8 +87,7 @@ function edgeWrites(): number {
     .requestsTo("POST", "/edges/bulk")
     .flatMap(
       (request) =>
-        ((request.body as { edges?: unknown[] } | undefined)?.edges ??
-          []) as unknown[],
+        (request.body as { edges?: unknown[] } | undefined)?.edges ?? [],
     ).length;
   return (
     bulk +
@@ -146,6 +145,23 @@ describe("the position of a connection", () => {
     expect(held.changes).toEqual([]);
     expect(await harness.twoWay(held)).toBe(0);
     expect(edgeWrites()).toBe(written + 1);
+  });
+
+  it("is written and rewritten one edge at a time on rows a policy owns", async () => {
+    const held = album({ t1: 1, t2: 2 });
+    held.policy = () => ({});
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(positions("t1", "t2")).toEqual([1, 2]);
+    expect(harness.server.requestsTo("POST", "/edges/bulk")).toEqual([]);
+    place(held, "t2", 5);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(positions("t1", "t2")).toEqual([1, 5]);
+    expect(
+      harness.server.requestsTo("PATCH", `/edges/${edgeOf("t2").id}`),
+    ).toHaveLength(1);
+    const written = edgeWrites();
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(edgeWrites()).toBe(written);
   });
 
   it("is left alone where the entry names its target without one", async () => {
@@ -246,7 +262,7 @@ describe("the position of a connection", () => {
 
   it("comes with a connection made in Marfa", async () => {
     const held = album({ t1: 1 });
-    held.entries.push(row("t2"));
+    held.entries.push(row("t2", { "in-collection": [] }));
     await harness.twoWay(held);
     harness.server.drawEdge(
       harness.server.row("t2").id,
@@ -270,6 +286,22 @@ describe("the position of a connection", () => {
     expect(edgeWrites()).toBe(written);
   });
 
+  it("changed in Marfa before the kind was carried stays there unsent, until the vendor moves it", async () => {
+    const held = album({ t1: 1, t2: 2 });
+    await harness.twoWay(held);
+    harness.server.updateEdge(edgeOf("t2").id, { properties: { position: 7 } });
+    held.carriesFrom = "second";
+    for (let run = 0; run < 2; run += 1) {
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(held.changes).toEqual([]);
+      expect(positions("t1", "t2")).toEqual([1, 7]);
+    }
+    place(held, "t2", 3);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes).toEqual([]);
+    expect(positions("t1", "t2")).toEqual([1, 3]);
+  });
+
   it("is the vendor's once the agreements are cleared, and nothing is carried", async () => {
     const held = album({ t1: 1, t2: 2 });
     await harness.twoWay(held);
@@ -283,7 +315,9 @@ describe("the position of a connection", () => {
   it("is refused on a connection whose edge type has none", async () => {
     const held = album({});
     held.entries.push(
-      row("t1", { "test.blocks": [{ type: "test.entry", id: "album", position: 1 }] }),
+      row("t1", {
+        "test.blocks": [{ type: "test.entry", id: "album", position: 1 }],
+      }),
     );
     expect(await harness.twoWay(held)).toBe(0);
     expect(harness.lastRun().summary).toContain(

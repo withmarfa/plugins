@@ -32,6 +32,7 @@ export {
   type HmacEncoding,
   type SecretSettingName,
   type Item,
+  type Placed,
   type Kind,
   type Archiving,
   type RowPolicy,

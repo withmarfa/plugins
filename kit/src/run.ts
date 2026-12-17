@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  agreedPosition,
   agreedState,
   carried,
   changedInMarfa,
@@ -14,6 +15,7 @@ import {
   unreadKey,
   vendorConnections,
   withConnections,
+  withPosition,
   type Agreement,
 } from "./agreement.js";
 import type {
@@ -41,6 +43,7 @@ import {
   Connections,
   connectionsKey,
   mayHaveLeft,
+  positionOn,
   readEdges,
   undoOf,
   type Carried,
@@ -144,7 +147,7 @@ import {
   fitsJournal,
   type UpsertAttempt,
 } from "./inbound-retry.js";
-import { edgeTypesOf, endsOf, wireOf } from "./shipped.js";
+import { edgeTypesOf, endsOf, takesPosition, wireOf } from "./shipped.js";
 import { Tables } from "./tables.js";
 import { Watch, type LogRead, type Seen } from "./watch.js";
 import {
@@ -317,7 +320,13 @@ function sending(change: Change): string {
     connections: Object.fromEntries(
       Object.entries(change.connections ?? {}).map(([type, connected]) => [
         type,
-        { added: ids(connected.added), removed: ids(connected.removed) },
+        {
+          added: ids(connected.added),
+          removed: ids(connected.removed),
+          moved: connected.moved
+            .map(({ item, position }) => [item.id, position])
+            .sort(),
+        },
       ]),
     ),
   });
@@ -417,6 +426,11 @@ export function specsOf<E extends SettingsDeclaration>(
                   connection.from_type_constraints?.includes(kind.type.id) ===
                     true && !unfit.has(connection.id),
               )
+              .map((connection) => connection.id),
+          ),
+          positioned: new Set(
+            (connector.connections ?? [])
+              .filter(takesPosition)
               .map((connection) => connection.id),
           ),
           ...(unfit.size > 0 && { unfit }),
@@ -5484,12 +5498,14 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     holds.deletesWait(waiting, { ...reason, unread: [...new Set(unread)] });
   };
+  // `keep` holds Marfa's side as the agreement has it, and moves the vendor's.
   const settledConnections = (
     agreement: Agreement,
     moved: Carried | undefined,
-    targets = moved?.agreed,
+    keep = false,
   ): Agreement => {
     if (moved === undefined) return agreement;
+    const targets = keep ? agreement.connections : moved.agreed;
     let next: Agreement = { ...agreement, connections: { ...targets } };
     for (const type of Object.keys(agreement.apart ?? {})) {
       const vendor = new Set(vendorConnections(agreement, type));
@@ -5497,6 +5513,17 @@ export async function runOnce<E extends SettingsDeclaration>(
       for (const { id } of moved.connections[type]?.removed ?? [])
         vendor.delete(id);
       next = withConnections(next, type, targets?.[type] ?? [], vendor);
+    }
+    for (const [type, carried] of Object.entries(moved.connections)) {
+      const place = (target: string, position: number | null): void => {
+        const marfa = keep
+          ? (agreedPosition(agreement, type, target)?.marfa ?? null)
+          : position;
+        next = withPosition(next, type, target, marfa, position);
+      };
+      for (const { id, position } of carried.added) place(id, position);
+      for (const { item, position } of carried.moved) place(item.id, position);
+      for (const { id } of carried.removed) place(id, null);
     }
     if (moved.deferred) {
       next.waiting = {
@@ -5625,6 +5652,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           }),
           ...(base?.apart !== undefined && { apart: base.apart }),
           ...(base?.pending !== undefined && { pending: base.pending }),
+          ...(base?.positions !== undefined && { positions: base.positions }),
+          ...(base?.pendingAt !== undefined && { pendingAt: base.pendingAt }),
           ...(base?.file !== undefined && { file: base.file }),
           ...(Object.keys(waiting).length > 0 && { waiting }),
         },
@@ -5670,7 +5699,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (meanwhile === undefined || agreed === undefined) return;
       const { link } = agreed;
       const next: Agreement = {
-        ...settledConnections(meanwhile, record.moved, meanwhile.connections),
+        ...settledConnections(meanwhile, record.moved, true),
         vendor: agreed.vendor,
         ...(agreed.paired !== undefined &&
           meanwhile.paired !== undefined && {
@@ -7474,25 +7503,33 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
   );
   const added: [string, string][] = [];
   const removed: string[] = [];
+  let moved = false;
   for (const { item, edges } of connected.values()) {
     const declared = specs.get(item.type);
     const spec = declared === undefined ? undefined : forRow(declared, item);
     if (spec?.twoWay !== true) continue;
-    const agreed = store.get(item.id)?.connections ?? {};
+    const agreement = store.get(item.id);
+    const agreed = agreement?.connections ?? {};
     for (const type of spec.connections) {
       const list = agreed[type];
-      if (list === undefined) continue;
+      if (list === undefined || agreement === undefined) continue;
       const was = new Set(list);
-      const now = new Set(
-        edges
-          .filter((edge) => edge.edge_type === type)
-          .map((edge) => edge.to_id),
-      );
+      const ofType = edges.filter((edge) => edge.edge_type === type);
+      const now = new Set(ofType.map((edge) => edge.to_id));
       for (const target of now)
         if (!was.has(target)) added.push([type, target]);
       for (const target of was) if (!now.has(target)) removed.push(target);
+      moved ||= ofType.some((edge) => {
+        const position = agreedPosition(agreement, type, edge.to_id);
+        return (
+          was.has(edge.to_id) &&
+          position !== undefined &&
+          positionOn(edge) !== position.marfa
+        );
+      });
     }
   }
+  if (moved) return { waiting: true, cursor: read.cursor };
   const named = [
     ...new Set([...added.map(([, target]) => target), ...removed]),
   ];
