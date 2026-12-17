@@ -2598,6 +2598,12 @@ export class Rows {
       if (!(error instanceof Refusal) || error.code !== "link_taken") {
         return error;
       }
+      const refused = this.store.get(item.id);
+      if (refused?.linking === value) {
+        const next = { ...refused };
+        Reflect.deleteProperty(next, "linking");
+        this.store.set(item.id, next);
+      }
       const holder = error.details["existing_id"];
       return new LinkTaken(
         `the link ${value} is already carried by ${typeof holder === "string" ? holder : "another row"}, so it is not written onto ${item.id}`,

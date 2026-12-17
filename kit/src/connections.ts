@@ -540,6 +540,25 @@ export class Connections {
     return standing;
   }
 
+  // Those of the two-way connections agreed that the row no longer holds.
+  async removed(
+    item: Item,
+    spec: Spec,
+    agreed: Readonly<Record<string, readonly string[]>>,
+    edges: readonly Edge[],
+  ): Promise<Record<string, string[]>> {
+    const removed: Record<string, string[]> = {};
+    for (const type of this.typesFrom(item.type)) {
+      const kind = this.kinds.get(type);
+      const was = agreed[type];
+      if (kind === undefined || was === undefined || this.mirrored(spec, type))
+        continue;
+      const own = await this.own(edges, kind, new Set(was));
+      removed[type] = was.filter((target) => !own.has(target));
+    }
+    return removed;
+  }
+
   async differ(
     item: Item,
     agreement: Agreement,

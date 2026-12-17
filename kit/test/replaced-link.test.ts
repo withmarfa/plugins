@@ -44,7 +44,7 @@ async function stopAt(stop: Stop, held: Vendor, id: string): Promise<void> {
   await harness.twoWay(held);
   harness.server.beforeAnswer = undefined;
   expect(gone).toBe(true);
-  expect(harness.agreement(id)).toMatchObject({ link: "v1", linking: "v2" });
+  expect(harness.agreement(id)).toMatchObject({ linking: "v2" });
   held.changes.length = 0;
   held.entries = [entry(2)];
 }
@@ -179,40 +179,146 @@ describe("a journaled remake whose replay goes unanswered after a stop", () => {
   });
 });
 
-describe("a two-way connection of a row whose remake stopped", () => {
-  it("is carried to the new object, not taken from the row", async () => {
-    const blocks: ConnectionDefinition = {
-      id: "test.blocks",
-      cardinality: "many-to-many",
-      from_type_constraints: ["test.entry"],
-      to_type_constraints: ["test.entry"],
-    };
+describe("a row with two-way connections whose remake stopped", () => {
+  const blocks: ConnectionDefinition = {
+    id: "test.blocks",
+    cardinality: "many-to-many",
+    from_type_constraints: ["test.entry"],
+    to_type_constraints: ["test.entry"],
+  };
+  const blocking = (number: number, ...ids: string[]) => ({
+    ...entry(number),
+    connections: {
+      "test.blocks": ids.map((id) => ({ type: "test.entry", id })),
+    },
+  });
+
+  async function connected() {
     harness.server.grants = {
       type_permissions: { "test.entry": "write" },
       edge_permissions: { "test.blocks": "write" },
     };
     const { held, id } = await remade("once the link is written", false, {
       connections: [blocks],
-      entries: [
-        {
-          ...entry(1),
-          connections: { "test.blocks": [{ type: "test.entry", id: "v5" }] },
-        },
-        entry(5),
-      ],
+      entries: [blocking(1, "v5", "v6"), entry(5), entry(6)],
     });
-    held.entries = [
-      { ...entry(2), connections: { "test.blocks": [] } },
-      entry(5),
-    ];
-    expect(await harness.twoWay(held)).toBe(0);
     const five = harness.server.row("a:5").id;
-    expect(harness.server.targetsOf(id, "test.blocks")).toEqual([five]);
-    expect(
-      held.changes.map((change) =>
-        change.connections?.["test.blocks"]?.added.map((row) => row.id),
-      ),
-    ).toEqual([[five]]);
+    const six = harness.server.row("a:6").id;
+    const targets = () => harness.server.targetsOf(id, "test.blocks").sort();
+    const carried = () =>
+      held.changes.map(({ kind, connections }) => [
+        kind,
+        connections?.["test.blocks"]?.added.map((row) => row.id).sort(),
+        connections?.["test.blocks"]?.removed.map((row) => row.id),
+      ]);
+    return { held, id, five, six, targets, carried };
+  }
+
+  it("has them carried to the new object, not taken from the row", async () => {
+    const { held, five, six, targets, carried } = await connected();
+    held.entries = [blocking(2), entry(5), entry(6)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets()).toEqual([five, six]);
+    expect(carried()).toEqual([["updated", [five, six], []]]);
+  });
+
+  it("has one a person removed since stay removed", async () => {
+    const { held, id, five, six, targets, carried } = await connected();
+    for (const edge of harness.server.edges)
+      if (edge.from_id === id && edge.to_id === five)
+        harness.server.removeEdge(edge.id);
+    held.entries = [blocking(2, "v5", "v6"), entry(5), entry(6)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets()).toEqual([six]);
+    expect(carried()).toEqual([["updated", [], [five]]]);
+  });
+
+  it("sends nothing after its trash", async () => {
+    const { held, id, carried } = await connected();
+    harness.server.trash(id);
+    held.entries = [entry(5), entry(6)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(carried()).toEqual([["trashed", undefined, undefined]]);
+  });
+});
+
+describe("an edit made after a run stopped", () => {
+  const read = (note: string, changed_at: string) => ({
+    ...entry(2),
+    changed_at,
+    properties: { ...entry(2).properties, note },
+  });
+
+  it("is kept over the older edit a remake sent", async () => {
+    const { held, id } = await linked(false);
+    harness.server.trash(id);
+    await harness.twoWay(held);
+    held.entries = [];
+    harness.server.edit(id, { note: "sent" });
+    harness.server.restore(id);
+    held.gone = new Map([[id, "v2"]]);
+    await stopAt("once the link is written", held, id);
+    const made = harness.server.byId(id).updated_at;
+    harness.server.advance(60_000);
+    harness.server.edit(id, { note: "later" });
+    held.entries = [read("sent", made)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(id).properties["note"]).toBe("later");
+  });
+
+  it("is kept over the older edit an update sent", async () => {
+    const { held, id } = await linked(false);
+    harness.server.edit(id, { note: "sent" });
+    held.vendorIdFor = () => "v2";
+    await stopAt("once the link is written", held, id);
+    held.vendorIdFor = undefined;
+    const made = harness.server.byId(id).updated_at;
+    harness.server.advance(60_000);
+    harness.server.edit(id, { note: "later" });
+    held.entries = [read("sent", made)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(id).properties["note"]).toBe("later");
+  });
+
+  it("is kept over the older edit a create sent, while the vendor takes no change", async () => {
+    const held = vendor();
+    await harness.twoWay(held);
+    const { id } = harness.server.insert(
+      undefined,
+      { title: "One", note: "sent" },
+      "test.entry",
+      "person",
+    );
+    held.vendorIdFor = () => "v2";
+    await stopAt("once the link is written", held, id);
+    held.vendorIdFor = undefined;
+    const made = harness.server.byId(id).updated_at;
+    harness.server.advance(60_000);
+    harness.server.edit(id, { note: "later" });
+    held.unreachable = new Set([id]);
+    held.entries = [read("sent", made)];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.byId(id).properties["note"]).toBe("later");
+  });
+});
+
+describe("a link refused since another row holds it", () => {
+  it("is put back when a person types it once it is free", async () => {
+    const held = vendor([entry(1), entry(2)]);
+    await harness.twoWay(held);
+    const id = harness.server.row("a:1").id;
+    harness.server.edit(id, { note: "moved" });
+    held.vendorIdFor = () => "v2";
+    expect(await harness.twoWay(held)).toBe(1);
+    held.vendorIdFor = undefined;
+    harness.server.purgeById(harness.server.row("a:2").id);
+    harness.server.edit(id, { vendor_id: "v2" });
+    held.entries = [entry(1)];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(link(id)).toBe("v1");
+    expect(sent(held, "updated")).toEqual(["v1"]);
   });
 });
 

@@ -5310,11 +5310,12 @@ export async function runOnce<E extends SettingsDeclaration>(
     const carriable = watchedFields(kind).filter(
       (field) => !mirrors(kind, field, current.properties),
     );
-    let changed =
-      changeKind === "trashed"
-        ? []
-        : changedInMarfa(agreement, carriable, current.properties);
-    if (changeKind !== "trashed") {
+    // A change to a row in the bin waits for its restore.
+    const binned = current.state === "trashed";
+    let changed = binned
+      ? []
+      : changedInMarfa(agreement, carriable, current.properties);
+    if (!binned) {
       const status = authorisedStatus(kind, current, agreement, changed);
       changed = status.changed;
       if (status.agreement !== agreement) {
@@ -5323,7 +5324,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
     }
     const moved =
-      changeKind !== "trashed" &&
+      !binned &&
       kind.connections.size > 0 &&
       (changeKind === "created" ||
         agreement.waiting?.[connectionsKey] !== undefined)
@@ -5349,17 +5350,12 @@ export async function runOnce<E extends SettingsDeclaration>(
         }))
       )
         return;
-      const binned =
-        current.state === "trashed" &&
-        connections
-          .typesFrom(kind.type)
-          .some((type) => connections.mirrored(kind, type));
       const left = Object.fromEntries(
         Object.entries(agreement.waiting ?? {}).filter(
           ([key]) =>
+            binned ||
             key === connectKey ||
-            mirrors(kind, key, current.properties) ||
-            (binned && key === connectionsKey),
+            mirrors(kind, key, current.properties),
         ),
       );
       const next = withoutWaiting(agreement);
@@ -6086,6 +6082,8 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
     ]);
     const order = new Set<string>();
+    // What was agreed of the rows whose remake a stopped run left.
+    const remade = new Map<string, Record<string, string[]>>();
     const copying = copyingOf([
       ...read.rows.keys(),
       ...read.connected.keys(),
@@ -6225,11 +6223,35 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         continue;
       }
-      // A link that replaced another is looked for in every frame, since a
-      // person may have typed over it.
-      if (agreement.link !== undefined)
-        for (const { item } of seen.frames)
-          agreement = vouch(kind, item, agreement);
+      let { frames } = seen;
+      // The link a stopped run wrote is looked for in every frame, since a
+      // person may have typed over it. An edit from before it went with the
+      // vendor's write, so what waits is counted from it.
+      for (const [at, { item }] of seen.frames.entries()) {
+        const agreed = vouch(kind, item, agreement);
+        if (agreed === agreement) continue;
+        // A create's is agreed only where the row still holds it, in `carry`.
+        const replaced = agreement.link !== undefined;
+        const next = replaced ? agreed : agreement;
+        if (
+          replaced &&
+          agreement.attempted !== undefined &&
+          agreement.connections !== undefined
+        ) {
+          remade.set(id, agreement.connections);
+          connected.set(id, item.updated_at);
+        }
+        agreement = {
+          ...next,
+          waiting: Object.fromEntries(
+            Object.entries(next.waiting ?? {}).filter(([key]) =>
+              key.startsWith("@"),
+            ),
+          ),
+        };
+        frames = seen.frames.slice(at);
+        break;
+      }
       // Kept before the cursor passes the frames, so a put-back that fails
       // later in the run loses nothing a purge needs.
       if (kind.twoWay && rows.linkOf(last.properties) !== agreement.link) {
@@ -6239,8 +6261,8 @@ export async function runOnce<E extends SettingsDeclaration>(
         spec,
         // Only how the row stands now can differ from what it was settled to.
         settledKinds.has(last.type)
-          ? { frames: seen.frames.slice(-1), purged: false }
-          : seen,
+          ? { frames: frames.slice(-1), purged: false }
+          : { frames, purged: false },
         agreement,
       );
       own += observed.own;
@@ -6261,9 +6283,23 @@ export async function runOnce<E extends SettingsDeclaration>(
       [...connected.keys()].filter((id) => store.get(id) !== undefined),
     );
     for (const [id, since] of connected) {
-      const agreement = store.get(id);
+      let agreement = store.get(id);
       if (agreement === undefined) continue;
       const found = edges.get(id);
+      const before = remade.get(id);
+      if (found !== undefined && before !== undefined) {
+        const removed = await connections.removed(
+          found.item,
+          lane(found.item.type).spec,
+          before,
+          found.edges,
+        );
+        agreement = {
+          ...agreement,
+          connections: { ...agreement.connections, ...removed },
+        };
+        store.set(id, agreement);
+      }
       if (
         found !== undefined &&
         forRow(lane(found.item.type).spec, found.item).owned === false
