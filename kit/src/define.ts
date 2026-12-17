@@ -1,6 +1,6 @@
 import type { components } from "@withmarfa/client";
 import type { AccessToken } from "./access-token.js";
-import type { DeleteBatch } from "./holds.js";
+import type { ConfirmedDeletes, DeleteBatch } from "./holds.js";
 import type { TableReport, TableRow, TableRowRead } from "./tables.js";
 
 /**
@@ -283,7 +283,11 @@ export interface RunContext<E extends SettingsDeclaration> {
   readonly hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   readonly upsert: (type: string, entries: readonly Entry[]) => Promise<void>;
   /** A trashed row is left alone; one archived here returns when the vendor sends it again. */
-  readonly archive: (type: string, keys: readonly string[]) => Promise<void>;
+  readonly archive: (
+    type: string,
+    keys: readonly string[],
+    options?: ArchiveOptions,
+  ) => Promise<void>;
   /**
    * Trashes, then purges, the rows under these keys, only for content the vendor withdrew, never for what it no longer lists.
    * A row someone else changed in Marfa stays in the bin and raises a condition; one whose state a person or another app moved is put in the bin as well, and its purge is refused; one a person restored from the kit's own trash is left.
@@ -547,6 +551,14 @@ export interface WatchContext<E extends SettingsDeclaration> {
   readonly linked: RunContext<E>["linked"];
 }
 
+export interface ArchiveOptions {
+  /**
+   * The owner confirmed deleting these at the vendor, as `confirmDeletes` asks,
+   * so a kind with `holdArchives` archives them at once and does not count them.
+   */
+  readonly confirmed?: true;
+}
+
 export interface PreflightContext<
   E extends SettingsDeclaration,
 > extends WatchContext<E> {
@@ -560,6 +572,25 @@ export interface PreflightContext<
    * Only from `preflight`.
    */
   readonly holdDeletes: (batch: DeleteBatch) => void;
+  /**
+   * Asks the owner before each named trash is sent, whatever its size: only
+   * those wait, and the rest of the run goes on. A named purge is never sent.
+   *
+   * Raises `deletes-waiting` with the value `<connector>_confirm_deletes` takes
+   * for exactly these deletes and what each takes. Once confirmed they go after
+   * every other change, and not while a row `takes` names has one unsettled.
+   *
+   * Read what it takes again in `onChange`, and throw `Unreachable` where the
+   * owner was not shown all of it.
+   *
+   * Name each on every run it is among the trashes or purges, except one the
+   * vendor says is already gone: left out, it is sent again and settled. Throw
+   * where the vendor can't say.
+   *
+   * Leave each out of `holdDeletes`. Throws for a row that is in neither, one
+   * named twice, or a `type` with no link. Only from `preflight`.
+   */
+  readonly confirmDeletes: (batch: ConfirmedDeletes) => void;
 }
 
 export interface ChangedContext<E extends SettingsDeclaration> {
@@ -696,6 +727,18 @@ export interface Kind<K extends string = string> {
         entry?: Entry,
         archiving?: Archiving,
       ) => RowPolicy)
+    | undefined;
+  /**
+   * Fields where the row says in more detail what the entry says, such as
+   * `in_progress` for open. The row's value stays where nothing is agreed, or
+   * where Marfa has no change waiting and the vendor reads back a coarser word
+   * of what it was sent. A name the kind doesn't declare fails the run.
+   */
+  readonly finer?:
+    | ((
+        row: Readonly<Record<string, unknown>>,
+        entry: Readonly<Record<string, unknown>>,
+      ) => readonly string[])
     | undefined;
   /**
    * A `link_field` holds the vendor's id: every row of the type is then the
@@ -874,8 +917,10 @@ export interface Connector<
    *
    * Throw to hold the whole batch: the run fails before the vendor is read,
    * nothing is carried, and it is offered again next run; `context.holdDeletes`
-   * holds a large one. A trash the hook did not see is not sent. An incomplete
-   * watch never enters it. It must not mutate the vendor.
+   * holds a large one, and `context.confirmDeletes` holds named trashes alone.
+   *
+   * A trash the hook did not see is not sent. An incomplete watch never enters
+   * it. It must not mutate the vendor.
    */
   preflight?(
     inventory: {

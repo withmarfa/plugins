@@ -17,6 +17,7 @@ import {
   type Agreement,
 } from "./agreement.js";
 import type {
+  ArchiveOptions,
   PendingInbound,
   InboundRetryCapability,
   CheckpointResult,
@@ -80,7 +81,12 @@ import {
   type Spec,
 } from "./rows.js";
 import { cleaned, instant } from "./values.js";
-import { Holds, type Settling } from "./holds.js";
+import {
+  Holds,
+  type ConfirmedDelete,
+  type DeletesWaiting,
+  type Settling,
+} from "./holds.js";
 import { OwnerLinks } from "./owner-links.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
@@ -332,7 +338,7 @@ function lossesFirst(
   conditions: readonly (readonly [string, string])[],
 ): Record<string, string> {
   const lost = ([key]: readonly [string, string]): boolean =>
-    /^purges?-(given-up|let-go|unread)/.test(key);
+    /^purges?-(given-up|let-go|unread|unconfirmed)/.test(key);
   return Object.fromEntries(
     [
       ...conditions.filter(lost),
@@ -387,6 +393,7 @@ export function specsOf<E extends SettingsDeclaration>(
         kind.type.id,
         {
           policy: kind.policy,
+          finer: kind.finer,
           unreadable: kind.unreadable,
           type: kind.type.id,
           source: connector.source,
@@ -524,11 +531,28 @@ export function observe(
   }
   if (stateBy === "cascade" && state === "active")
     stateSince ??= stateAt ?? agreement.stateAt;
+  // Whichever way the row moved since, the vendor may stand at the other.
+  const last = seen.frames.at(-1)?.item;
+  const since = agreement.waiting?.[stateKey];
+  if (
+    agreement.doubted === true &&
+    last !== undefined &&
+    !cascaded(last) &&
+    last.state === state &&
+    stateBy === undefined &&
+    since !== undefined &&
+    !laterThan(since, last.updated_at) &&
+    forRow(kind, last).twoWay
+  ) {
+    state = state === "trashed" ? "active" : "trashed";
+    stateSince = last.updated_at;
+  }
   if (stateSince !== undefined) waiting[stateKey] = stateSince;
   const next: Agreement = { ...agreement, state };
   Reflect.deleteProperty(next, "waiting");
   Reflect.deleteProperty(next, "stateBy");
   Reflect.deleteProperty(next, "stateAt");
+  if (stateSince === undefined) Reflect.deleteProperty(next, "doubted");
   if (stateBy !== undefined) next.stateBy = stateBy;
   if (stateBy !== undefined && stateAt !== undefined) next.stateAt = stateAt;
   if (Object.keys(waiting).length > 0) next.waiting = waiting;
@@ -2167,6 +2191,16 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   const recovered = new Set<string>();
   const suspendedOutbound = new Set<string>();
+  const linkSent = (
+    { link }: Spec,
+    { agreement, change }: OutboundRecord,
+  ): unknown =>
+    link === undefined
+      ? undefined
+      : (agreement?.link ?? change.item.properties[link]);
+  // While one is unanswered, any entry of its type may be what it made.
+  const unidentified = (kind: Spec, record: OutboundRecord): boolean =>
+    record.change.kind === "created" && linkSent(kind, record) === undefined;
   // An uncertain write must keep its local row until it can be recovered.
   // Reuse ownership admission so mirrors, inbound writes and connections
   // cannot replace it while another kind continues to sync.
@@ -2185,10 +2219,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             return false;
           if (item?.id === captured.id) return true;
           if (entry === undefined) return false;
-          const link =
-            original.link === undefined
-              ? undefined
-              : (one.agreement?.link ?? captured.properties[original.link]);
+          const link = linkSent(original, one);
           return (
             entry.source_id === captured.source_id ||
             (typeof link === "string" && earlier.includes(link)) ||
@@ -2198,7 +2229,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             (original.link !== undefined &&
               typeof link === "string" &&
               entry.properties[original.link] === link) ||
-            (one.change.kind === "created" && link === undefined)
+            unidentified(original, one)
           );
         });
       },
@@ -2718,6 +2749,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       logger.info(message);
     },
     condition: (key, message) => raised.set(key, message),
+    conditionCap,
   });
   let hints: ReadonlyMap<string, ReadonlySet<string>> | undefined;
   const secret = (value: string): void => {
@@ -2891,10 +2923,10 @@ export async function runOnce<E extends SettingsDeclaration>(
           off(type)
             ? Promise.resolve()
             : serial(scope, () => upsertRows(type, entries)),
-        archive: (type, keys) =>
+        archive: (type, keys, options) =>
           off(type)
             ? Promise.resolve()
-            : serial(scope, () => archiveRows(type, keys)),
+            : serial(scope, () => archiveRows(type, keys, options)),
         purge: (type, keys) =>
           off(type)
             ? Promise.resolve()
@@ -2917,8 +2949,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     },
     upsert: (type, entries) =>
       off(type) ? Promise.resolve() : unscoped(() => upsertRows(type, entries)),
-    archive: (type, keys) =>
-      off(type) ? Promise.resolve() : unscoped(() => archiveRows(type, keys)),
+    archive: (type, keys, options) =>
+      off(type)
+        ? Promise.resolve()
+        : unscoped(() => archiveRows(type, keys, options)),
     purge: (type, keys) =>
       off(type) ? Promise.resolve() : unscoped(() => purgeRows(type, keys)),
     derive: (type, keys, values, options) =>
@@ -2961,9 +2995,14 @@ export async function runOnce<E extends SettingsDeclaration>(
   // `archive` at once is an archive the vendor keeps itself, or writes none: a
   // key that run did not read, which it refuses, or a retry whose row is no
   // longer active, which it settles in its scope.
-  const archiveRows = async (type: string, keys: readonly string[]) => {
+  const archiveRows = async (
+    type: string,
+    keys: readonly string[],
+    options?: ArchiveOptions,
+  ) => {
     const { rows, spec } = lane(type);
-    if (!holds.holdsArchives(type)) return rows.archive(keys);
+    if (!holds.holdsArchives(type) || options?.confirmed === true)
+      return rows.archive(keys);
     const named = [...new Set(keys)];
     const covered = named.filter(
       (key) =>
@@ -3208,6 +3247,11 @@ export async function runOnce<E extends SettingsDeclaration>(
   // One object for preflight and every outbound callback, since a connector
   // keys what preflight approved by it.
   let preflighting = false;
+  // The trashes preflight was shown, by row, as each row stands in Marfa now.
+  const offered = new Map<string, Item>();
+  const offeredPurges = new Set<string>();
+  const confirming = new Map<string, ConfirmedDelete>();
+  let sendingConfirmed = false;
   const watchContext: PreflightContext<E> = {
     env,
     signal: setup.signal,
@@ -3391,6 +3435,34 @@ export async function runOnce<E extends SettingsDeclaration>(
         throw new Error("holdDeletes is called only from preflight");
       holds.holdDeletes(batch);
     },
+    confirmDeletes: (batch) => {
+      if (!preflighting)
+        throw new Error("confirmDeletes is called only from preflight");
+      for (const one of batch.deletes) {
+        const { item, type } = one;
+        if (!offered.has(item) && !offeredPurges.has(item))
+          throw new Error(
+            `confirmDeletes names ${item}, which is not among the trashes or purges of this run`,
+          );
+        if (confirming.has(item))
+          throw new Error(`confirmDeletes names ${item} twice`);
+        if (specs.get(type)?.link === undefined)
+          throw new Error(
+            `confirmDeletes needs the type of what ${item} takes to be one the connector declares with a link, not ${type}`,
+          );
+        confirming.set(item, one);
+      }
+      // A journaled trash outlives its row's restore.
+      holds.confirmDeletes(
+        {
+          ...batch,
+          deletes: batch.deletes.filter(
+            ({ item }) => offered.get(item)?.state === "trashed",
+          ),
+        },
+        (item) => offered.get(item)?.trashed_at ?? null,
+      );
+    },
   };
 
   let read: LogRead | undefined;
@@ -3403,6 +3475,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   let collected: Collected | undefined;
   const whole = trigger === "schedule";
   const noEndpoint = "no-endpoint";
+  const deletesWaiting = "deletes-waiting";
   // Conditions a run for deliveries found no longer true.
   const found = new Set<string>();
   const bookkeeping = async <T>(
@@ -3728,7 +3801,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const status = kind.fieldMap?.statusField() ?? kind.statusField;
     const said = cleaned(answer.properties);
     const vendor = { ...agreement.vendor };
-    const moved: Record<string, unknown> = {};
+    const moved = new Set<string>();
     for (const field of kind.fields) {
       if (
         field === kind.link ||
@@ -3738,11 +3811,11 @@ export async function runOnce<E extends SettingsDeclaration>(
         continue;
       const value = sideOf([field], said)[field];
       if (value === (agreement.vendor[field] ?? undefined)) continue;
-      moved[field] = answer.properties[field];
+      moved.add(field);
       if (value === undefined) Reflect.deleteProperty(vendor, field);
       else vendor[field] = value;
     }
-    if (Object.keys(moved).length === 0) return;
+    if (moved.size === 0) return;
     store.set(item.id, {
       ...agreement,
       vendor,
@@ -3750,8 +3823,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     });
     await rows.adoptAnswer(
       item.id,
-      { ...answer, properties: moved },
-      new Set(),
+      answer,
+      new Set(kind.fields.filter((field) => !moved.has(field))),
       item,
     );
   };
@@ -5138,6 +5211,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     agreement: Agreement,
   ): Promise<"unplaced" | undefined> => {
     if (recovered.has(item.id)) return;
+    if (holds.asksFor(item.id) && !sendingConfirmed) return;
     if (setup.fenced?.() === true || setup.signal.aborted) throw new Stopped();
     const { spec, rows } = lane(item.type);
     if (spec.policy !== undefined || refusedOutbound.has(item.id)) {
@@ -5356,6 +5430,58 @@ export async function runOnce<E extends SettingsDeclaration>(
       await rows.adoptAnswer(current.id, answered, new Set(changed), current);
     }
     await finishOutbound(current.id);
+  };
+  // The rows under these links with a change the vendor has not settled, which
+  // may be moving out of what a delete takes. Read again from Marfa, since a
+  // person may have changed one after this run read the log.
+  const unsettledUnder = async (
+    type: string,
+    links: ReadonlySet<string>,
+  ): Promise<string[]> => {
+    const ids = await store.holding(
+      ({ link }) => link !== undefined && links.has(link),
+      setup.signal,
+    );
+    const unsettled: string[] = [];
+    for (const [id, { item, edges }] of await connections.edgesOf(ids)) {
+      const agreement = store.get(id);
+      // One in the bin is going too.
+      if (
+        item.type !== type ||
+        item.state === "trashed" ||
+        agreement === undefined
+      )
+        continue;
+      const kind = forRow(lane(type).spec, item);
+      const { next } = observe(
+        kind,
+        { frames: [{ item }], purged: false },
+        agreement,
+      );
+      if (
+        outbound.has(id) ||
+        ((kind.twoWay || kind.off !== undefined) && carriable(next.waiting)) ||
+        (kind.twoWay && (await connections.differ(item, agreement, edges)))
+      )
+        unsettled.push(id);
+    }
+    return unsettled;
+  };
+  const deletesWait = (
+    waiting: (item: string) => boolean,
+    reason: Pick<DeletesWaiting, "why" | "blocked">,
+  ): void => {
+    const unread = [...outbound.values()].flatMap((record) => {
+      const { id, type } = record.change.item;
+      const spec = specs.get(type);
+      return waiting(id) &&
+        holds.asksFor(id) &&
+        spec !== undefined &&
+        unidentified(spec, record)
+        ? [type]
+        : [];
+    });
+    holds.deletesWait(waiting, { ...reason, unread: [...new Set(unread)] });
   };
   const settledConnections = (
     agreement: Agreement,
@@ -6192,6 +6318,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         if (making(record) && store.get(id)?.refused?.change === sending(over))
           continue;
         trashes.set(id, over);
+        offered.set(id, found ?? over.item);
       }
       // A journaled change is replayed, not carried, unless it was refused
       // and its replay is not held.
@@ -6207,9 +6334,12 @@ export async function runOnce<E extends SettingsDeclaration>(
       });
       for (const id of carried) {
         const trash = await trashOf(id);
-        if (trash !== undefined) trashes.set(id, trash);
+        if (trash === undefined) continue;
+        trashes.set(id, trash);
+        offered.set(id, trash.item);
       }
       previewed = new Set(trashes.keys());
+      for (const id of inventory.keys()) offeredPurges.add(id);
       check();
       preflighting = true;
       try {
@@ -6228,10 +6358,30 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       check();
       holds.preflighted();
+      found.add(deletesWaiting);
+      deletesWait(() => true, {
+        why: "It goes once every other change of the run has.",
+      });
     }
     // Before a purge is sent, so no later run reads one this run settled from
     // the log and sends it again.
     if (purged.size > 0) await passLog(read.cursor);
+    // Let go with the condition that says so, in the one save below. What the
+    // vendor already answered is settled instead.
+    const unconfirmed = [...confirming.values()].filter(({ item }) => {
+      const record = outbound.get(item);
+      return (
+        offeredPurges.has(item) &&
+        record?.acknowledged !== true &&
+        (purged.has(item) || record?.change.kind === "purged")
+      );
+    });
+    for (const { item } of unconfirmed) {
+      purged.delete(item);
+      outbound.delete(item);
+      refusedOutbound.delete(item);
+    }
+    holds.purgesUnconfirmed(unconfirmed);
     if (purged.size > 0 || connector.preflight !== undefined)
       await saveOutbound();
     recorded = true;
@@ -6265,7 +6415,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       }
       await finishOutbound(id);
     };
-    for (const record of [...outbound.values()]) {
+    const replay = async (record: OutboundRecord): Promise<void> => {
       const captured = restoreChange(record.change);
       const id = captured.item.id;
       recovered.add(id);
@@ -6279,7 +6429,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       const held = replayHeld(record);
       if (held !== undefined) {
         suspend(held);
-        continue;
+        return;
       }
       const live = record.acknowledged
         ? undefined
@@ -6289,7 +6439,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         : await overtaken(record, live);
       if (typeof over === "string") {
         suspend(over);
-        continue;
+        return;
       }
       if (over === undefined) await madeAgain(record, live);
       // The person's trash or purge since, sent in the create's place.
@@ -6300,7 +6450,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           recovered.delete(id);
           order.add(id);
         } else if (purged.has(id)) recovered.delete(id);
-        continue;
+        return;
       }
       const refusal = purged.get(id)?.refused;
       if (
@@ -6310,7 +6460,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         clock.now().getTime() - Date.parse(refusal.at) < purgeAgainMs
       ) {
         purgeRefusedOf(id, refusal.reason);
-        continue;
+        return;
       }
       const agreement = store.get(id);
       if (
@@ -6318,13 +6468,13 @@ export async function runOnce<E extends SettingsDeclaration>(
         agreement !== undefined &&
         refusedBefore(id, agreement, over)
       )
-        continue;
+        return;
       try {
         if (!record.acknowledged) {
           const unproven = replayUnproven(change, live);
           if (unproven !== undefined) {
             suspend(unproven);
-            continue;
+            return;
           }
           // Its row may have changed since preflight left it out.
           if (
@@ -6333,7 +6483,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             !previewed.has(id)
           ) {
             suspend("preflight has not seen it");
-            continue;
+            return;
           }
           if (over !== undefined) {
             await invoke(
@@ -6347,7 +6497,7 @@ export async function runOnce<E extends SettingsDeclaration>(
               suspend(
                 `onChange did not acknowledge it under the ${over.kind === "purged" ? "purge" : "trash"} that overtook it`,
               );
-              continue;
+              return;
             }
           } else {
             const remake = record.operation === "remake";
@@ -6387,7 +6537,7 @@ export async function runOnce<E extends SettingsDeclaration>(
                 }
                 current = fresh;
               }
-              if (suspendedOutbound.has(id)) continue;
+              if (suspendedOutbound.has(id)) return;
             }
             if (remake)
               await invoke(sending, "remake", () => callRemake(sending));
@@ -6404,7 +6554,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         check();
         if (error instanceof Unreachable) {
           unreached(id, error);
-          continue;
+          return;
         }
         if (
           over === undefined &&
@@ -6417,16 +6567,16 @@ export async function runOnce<E extends SettingsDeclaration>(
         }
         if (error instanceof Refused && change.kind === "purged") {
           await refusedPurge(change.item, error);
-          continue;
+          return;
         }
         if (error instanceof Refused) refuse(id, change, error);
         if (error instanceof Declined) {
           await declineReplay(record, change, live, over === undefined, error);
-          continue;
+          return;
         }
         if (error instanceof Refused) {
           raised.set(`outbound-pending:${id}`, error.message);
-          continue;
+          return;
         }
         throw error;
       }
@@ -6434,6 +6584,31 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (confirmed === undefined)
         throw new Error("pending outbound intent disappeared");
       await completeIntent(confirmed);
+    };
+    for (const record of [...outbound.values()]) {
+      const { id } = record.change.item;
+      const live = offered.get(id);
+      if (holds.asksFor(id)) {
+        recovered.add(id);
+        suspendedOutbound.add(id);
+      } else if (live !== undefined && confirming.has(id)) {
+        // Restored, but the vendor may have taken the trash: a restore that
+        // waits has `remake` ask it.
+        const agreement = store.get(id) ?? record.agreement;
+        if (agreement !== undefined) {
+          const next: Agreement = {
+            ...agreement,
+            state: "trashed",
+            doubted: true,
+            waiting: { ...agreement.waiting, [stateKey]: live.updated_at },
+          };
+          Reflect.deleteProperty(next, "stateBy");
+          Reflect.deleteProperty(next, "stateAt");
+          store.set(id, next);
+          order.add(id);
+        }
+        await finishOutbound(id);
+      } else await replay(record);
     }
     await putBack(order);
     if (hints !== undefined) hints = await withWaiting(hints, order);
@@ -6865,6 +7040,57 @@ export async function runOnce<E extends SettingsDeclaration>(
         );
     }
     await settleTags();
+    // After every other change, since one of them may move a thing out of what
+    // a confirmed delete takes with it.
+    sendingConfirmed = true;
+    const unsent = new Set<string>();
+    const blocked = new Set<string>();
+    let untaken = false;
+    const confirmed = holds.confirmedDeletes();
+    for (const { item: id, takes, type } of confirmed) {
+      const binned = offered.get(id);
+      if (binned === undefined) continue;
+      const unsettled = await unsettledUnder(type, new Set(takes));
+      if (unsettled.length > 0) {
+        unsent.add(id);
+        for (const one of unsettled) blocked.add(one);
+        continue;
+      }
+      check();
+      // A row restored since, or restored and trashed again, is the next run's.
+      const now = await currentItem(binned.type, id);
+      if (now?.state !== "trashed" || now.trashed_at !== binned.trashed_at)
+        continue;
+      recovered.delete(id);
+      suspendedOutbound.delete(id);
+      const record = outbound.get(id);
+      if (record !== undefined) await replay(record);
+      const agreement = store.get(id);
+      const row = await find(id);
+      if (!recovered.has(id) && agreement !== undefined && row !== undefined)
+        await carry(row.item, agreement);
+      const left = store.get(id);
+      const pending = outbound.get(id);
+      if (
+        pending === undefined
+          ? carriable(left?.waiting) &&
+            left?.refused === undefined &&
+            left?.declined === undefined
+          : pending.rejected === undefined
+      ) {
+        unsent.add(id);
+        untaken = true;
+        if (pending === undefined && left !== undefined)
+          store.set(id, { ...left, doubted: true });
+      }
+    }
+    if (confirmed.length > 0) {
+      raised.delete(deletesWaiting);
+      deletesWait((item) => unsent.has(item), {
+        ...(untaken && { why: "The vendor has not taken it." }),
+        blocked: [...blocked],
+      });
+    }
   } catch (error) {
     failure = error;
     if (

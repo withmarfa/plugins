@@ -51,6 +51,22 @@ export function priorityWordOf(word: unknown): Priority | null {
   return priorityOf(priorityNumber(word));
 }
 
+// Reminders holds a reminder open or completed, and a priority only as low, medium or high.
+export function finerFields(
+  row: Readonly<Record<string, unknown>>,
+  entry: Readonly<Record<string, unknown>>,
+): string[] {
+  const finer: string[] = [];
+  const open =
+    entry["status"] === "not_started" && row["status"] === "in_progress";
+  const closed =
+    entry["status"] === "completed" && row["status"] === "canceled";
+  if (open || closed) finer.push("status");
+  if (entry["priority"] === "high" && row["priority"] === "urgent")
+    finer.push("priority");
+  return finer;
+}
+
 export function readOnlyReasonOf(list: List | undefined): string | undefined {
   if (list === undefined) return "Reminders no longer lists its list.";
   if (list.shared)

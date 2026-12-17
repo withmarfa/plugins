@@ -1,5 +1,5 @@
 import { appendFile } from "node:fs/promises";
-import { defineConnector, main } from "@withmarfa/connector";
+import { defineConnector, main, Unreachable } from "@withmarfa/connector";
 import { isProgram } from "./program.js";
 
 export const holdsType = "proof.holds.entry";
@@ -10,6 +10,8 @@ export interface HeldVendor {
   size: number;
   withdrawn?: string[];
   marked?: Record<string, string>;
+  takes?: Record<string, string[]>;
+  down?: string[];
 }
 
 const vendor = (): HeldVendor =>
@@ -66,6 +68,24 @@ export const connector = defineConnector({
     await context.purge(holdsType, withdrawn);
   },
   preflight(inventory, context) {
+    const { takes = {} } = vendor();
+    const named = [...inventory.trashes, ...inventory.purges].filter(
+      ({ item }) => (item.source_id ?? "") in takes,
+    );
+    context.confirmDeletes({
+      vendor: "the proof vendor",
+      deletes: named.map(({ item }) => {
+        const id = item.source_id ?? "";
+        const taken = takes[id] ?? [];
+        return {
+          item: item.id,
+          what: `the entry ${id} and the ${String(taken.length)} in it`,
+          id,
+          takes: taken,
+          type: holdsType,
+        };
+      }),
+    });
     context.holdDeletes({
       vendor: "the proof vendor",
       things: "entries",
@@ -73,21 +93,24 @@ export const connector = defineConnector({
         {
           where: "in the library",
           size: vendor().size,
-          deletes: [...inventory.trashes, ...inventory.purges].map(
-            (change) => ({
+          deletes: [...inventory.trashes, ...inventory.purges]
+            .filter((change) => !named.includes(change))
+            .map((change) => ({
               id: change.item.source_id ?? change.item.id,
               count: 1 + Number(change.item.properties["children"] ?? 0),
               trashed: change.kind === "trashed",
-            }),
-          ),
+            })),
         },
       ],
     });
     return Promise.resolve();
   },
   async onChange(change) {
-    if (change.kind === "trashed" || change.kind === "purged")
-      await note(`delete ${change.item.source_id ?? change.item.id}`);
+    const id = change.item.source_id ?? change.item.id;
+    if (vendor().down?.includes(id) === true)
+      throw new Unreachable(`${id} got no answer`);
+    const gone = change.kind === "trashed" || change.kind === "purged";
+    await note(`${gone ? "delete" : "change"} ${id}`);
     return undefined;
   },
 });

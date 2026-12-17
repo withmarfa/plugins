@@ -739,6 +739,17 @@ export function readShape(written: readonly string[]): string {
     .slice(0, 16);
 }
 
+// Outbound sends a canceled task as open, since Todoist holds only open and completed.
+export function finerFields(
+  row: Readonly<Record<string, unknown>>,
+  entry: Readonly<Record<string, unknown>>,
+): string[] {
+  return entry["status"] === "not_started" &&
+    (row["status"] === "in_progress" || row["status"] === "canceled")
+    ? ["status"]
+    : [];
+}
+
 export function entryOf(
   account: string,
   timeZone: string,

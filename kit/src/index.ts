@@ -39,6 +39,7 @@ export {
   type Tombstone,
   type LocalCallback,
   type Log,
+  type ArchiveOptions,
   type RunContext,
   type Secret,
   type SetupContext,
@@ -52,6 +53,8 @@ export {
 export {
   holdLimit,
   overHold,
+  type ConfirmedDelete,
+  type ConfirmedDeletes,
   type DeleteBatch,
   type Deleting,
   type DeletingFrom,
