@@ -65,6 +65,8 @@ const file = {
 - **An empty file** needs no request: its hash must be that of no bytes.
 - **Stopping.** The run's signal and the one passed in `options.signal` both end the stream with their own reason, and cancelling the stream ends any range in flight.
 
+A route that serves something small whole, where the library names no size or hash, such as an album's artwork, is read with `getBytes(target)`. It returns the raw bytes of a signed `200` of at most 8 MiB, and throws as `get` does for anything else.
+
 ## Writing
 
 ```ts

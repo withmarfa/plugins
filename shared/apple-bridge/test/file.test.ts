@@ -377,3 +377,49 @@ describe("the arguments", () => {
     expect(stub.seen).toHaveLength(0);
   });
 });
+
+describe("reading a whole answer's bytes", () => {
+  const artwork = "/v1/music/artwork/0123456789ABCDEF";
+
+  it("returns the signed bytes of one GET, with no range asked", async () => {
+    const bytes = bytesOf(1000);
+    stub.respond = () => ({ status: 200, body: bytes, headers: octet });
+    expect(Buffer.from(await client().getBytes(artwork))).toEqual(bytes);
+    expect(stub.seen.map((one) => one.target)).toEqual([artwork]);
+  });
+
+  it("refuses an answer unsigned, signed with another key or over 8 MiB", async () => {
+    for (const answer of [
+      { status: 200, body: bytesOf(10), headers: octet, signature: "none" },
+      { status: 200, body: bytesOf(10), headers: octet, signature: "wrong" },
+      {
+        status: 200,
+        body: Buffer.alloc(largestRange + 1),
+        headers: octet,
+        signature: "none",
+      },
+    ] as const) {
+      stub.respond = () => answer;
+      expect(await thrown(client().getBytes(artwork))).toBeInstanceOf(
+        NotTheBridge,
+      );
+    }
+  });
+
+  it("throws the bridge's own error for a signed refusal", async () => {
+    stub.respond = () => ({
+      status: 404,
+      body: '{"error":"not_found","message":"The album has no artwork."}',
+    });
+    expect(await thrown(client().getBytes(artwork))).toBeInstanceOf(
+      BridgeNotFound,
+    );
+    stub.respond = () => ({
+      status: 503,
+      body: '{"error":"unavailable","reason":"music_not_running","message":"Open Music."}',
+    });
+    expect(await thrown(client().getBytes(artwork))).toMatchObject({
+      reason: "music_not_running",
+    });
+  });
+});

@@ -66,6 +66,11 @@ export interface Bridge {
    */
   send(target: string, body: unknown): Promise<unknown>;
   /**
+   * The raw bytes of a `200` answer of at most 8 MiB, once its signature has
+   * been checked, for a route whose library entry names no size or hash.
+   */
+  getBytes(target: string): Promise<Uint8Array>;
+  /**
    * A stream of the file's bytes, read from the bridge route `path` in signed
    * ranges of at most 8 MiB, one range at a time as the stream is read.
    *
@@ -362,6 +367,14 @@ export function connectBridge(options: BridgeOptions): Bridge {
 
   return {
     get: (target) => request("GET", target, noBody),
+    async getBytes(target) {
+      const { status, body } = await signedAnswer("GET", target, noBody, {
+        signal,
+        largest: largestRange,
+      });
+      if (status !== 200) throw failure("GET", status, parse(body));
+      return body;
+    },
     async send(target, body) {
       let json: unknown;
       try {
