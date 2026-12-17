@@ -88,8 +88,13 @@ export async function settle(
   session: Session,
 ): Promise<Entry | undefined> {
   const step = stepOf(held);
-  if (step.op === "fill") return fill(held, step.group, context, session);
   const { item } = held.change;
+  if (step.op === "fill") {
+    // A run that stopped right after the link was written didn't keep it as the
+    // connector's own, and the kit puts back one it doesn't know.
+    await context.setLink(item, step.group);
+    return fill(held, step.group, context, session);
+  }
   if (held.requestNotApplied === true) {
     await context.outbound.prepareRetry(item.id, held.token);
   } else if (item.type === groupType) {

@@ -41,7 +41,7 @@ export interface StubGroup {
  * is done or, with `after`, once it is.
  */
 export type Fault =
-  | { kind: "lost" | "garbled" | "down" | "throttled" | "hung" }
+  | { kind: "lost" | "garbled" | "down" | "throttled" | "missing" | "hung" }
   | { kind: "hung"; after: true };
 
 interface Armed {
@@ -773,6 +773,8 @@ function insteadOf(fault: Fault): Reply | undefined {
         "@type": "type.googleapis.com/google.rpc.ErrorInfo",
         reason: "RATE_LIMIT_EXCEEDED",
       }).reply;
+    case "missing":
+      return missing().reply;
     case "down":
       return refused(503, "UNAVAILABLE", "The service is unavailable.").reply;
     default:
