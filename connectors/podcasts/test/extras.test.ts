@@ -192,6 +192,46 @@ describe("making thumbnails", () => {
     expect(pass.done.left).toBe(3);
     expect(pass.spent).toBe(true);
   });
+
+  it.each(["http://cdn.example:8080", "ftp://cdn.example"])(
+    "spends none of its share on %s, which is refused before any request",
+    async (origin) => {
+      const episodes = new Map<string, Row>(
+        Array.from({ length: maxThumbnailsPerRun + 3 }, (_, at) => [
+          `abc:${String(at).padStart(3, "0")}`,
+          { state: "active", image: `${origin}/${String(at)}.jpg` },
+        ]),
+      );
+      const pass = thumbnailPass(recording().context, {
+        kinds: { shows: true, episodes: true },
+        privateHosts: new Set(),
+        refusals: {},
+        make: () => Promise.resolve({ ok: false, reason: "not_https" }),
+      });
+      await pass.visit({ id: "show:abc", row: undefined }, episodes);
+      expect(pass.done.refused).toBe(maxThumbnailsPerRun + 3);
+      expect(pass.done.left).toBe(0);
+      expect(pass.spent).toBe(false);
+    },
+  );
+
+  it("spends its share on an https picture that redirects to http, since a request was made", async () => {
+    const episodes = new Map<string, Row>(
+      Array.from({ length: maxThumbnailsPerRun + 3 }, (_, at) => [
+        `abc:${String(at).padStart(3, "0")}`,
+        { state: "active", image: `https://cdn.example/${String(at)}.jpg` },
+      ]),
+    );
+    const pass = thumbnailPass(recording().context, {
+      kinds: { shows: true, episodes: true },
+      privateHosts: new Set(),
+      refusals: {},
+      make: () => Promise.resolve({ ok: false, reason: "not_https" }),
+    });
+    await pass.visit({ id: "show:abc", row: undefined }, episodes);
+    expect(pass.done.left).toBe(3);
+    expect(pass.spent).toBe(true);
+  });
 });
 
 describe("fetching chapters", () => {

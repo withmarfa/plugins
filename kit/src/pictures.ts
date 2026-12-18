@@ -438,6 +438,16 @@ function httpsRefused(code: string | undefined): boolean {
   );
 }
 
+// A host with both IPv6 and IPv4 addresses fails with an `AggregateError`
+// whose own code is the first address's, so each attempt's code counts too.
+function httpsRefusedBy(error: unknown): boolean {
+  const attempts =
+    error instanceof AggregateError ? (error.errors as unknown[]) : [];
+  return [error, ...attempts].some((one) =>
+    httpsRefused((one as NodeJS.ErrnoException).code),
+  );
+}
+
 // Exported for tests, which supply a `request` that trusts their own server's
 // certificate; a connector uses `fetchPicture`.
 export function pictureFetcher(
@@ -478,7 +488,7 @@ export function pictureFetcher(
               upgraded &&
               hop === 0 &&
               !signal.aborted &&
-              httpsRefused((error as NodeJS.ErrnoException).code)
+              httpsRefusedBy(error)
             ) {
               throw new Refuse("https_unavailable");
             }

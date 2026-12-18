@@ -2,7 +2,9 @@ import { execFileSync } from "node:child_process";
 import type { ServerResponse } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type { LookupAddress } from "node:dns";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import type { LookupFunction } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -261,6 +263,24 @@ describe("an http address whose https form does not answer", () => {
     } finally {
       await new Promise((done) => plain.close(done));
     }
+  });
+
+  it("is refused as unavailable over https when the first address is unreachable and the next refuses", async () => {
+    const lookup: LookupFunction = (_host, _options, done) => {
+      (done as (error: null, addresses: LookupAddress[]) => void)(null, [
+        { address: "2001:db8::1", family: 6 },
+        { address: "127.0.0.1", family: 4 },
+      ]);
+    };
+    const dual = pictureFetcher(((url: URL, options: object) =>
+      httpsRequest(url, {
+        ...options,
+        lookup,
+        port: 1,
+      })) as typeof httpsRequest);
+    expect(await refusal("http://localhost/p", allowed, dual)).toBe(
+      "https_unavailable",
+    );
   });
 
   it("is a failed fetch where the connection is reset, which says nothing about https", async () => {
