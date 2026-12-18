@@ -302,7 +302,7 @@ export function paddingObu(length: number): Uint8Array {
   if (body < 0 || body >= 2 ** 14) throw new Error("no such padding");
   const obu = new Uint8Array(length);
   obu.set([(15 << 3) | 0b010, 0x80 | (body & 0x7f), body >> 7]);
-  // libaom 3.15 refuses padding whose last byte is not trailing bits.
+  // A padding payload ends in trailing bits (AV1 spec 5.3.1); libaom 3.15 refuses one that does not.
   if (body > 0) obu[length - 1] = 0x80;
   return obu;
 }
