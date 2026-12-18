@@ -6,11 +6,8 @@ class Oversized extends Error {
   override name = "Oversized";
 }
 
-export interface AvifLayout {
-  /**
-   * The Exif orientations that turn the decoded picture upright, applied in
-   * order: the primary item's `irot` and `imir`, as its `ipma` lists them.
-   */
+interface AvifLayout {
+  // Exif orientations, applied in the order the primary item's `ipma` lists them.
   readonly orientations: readonly number[];
 }
 
@@ -369,12 +366,6 @@ const exifOrientation: Record<string, Record<number, number>> = {
   imir: { 0: 4, 1: 2 },
 };
 
-/**
- * Reads an AVIF's boxes and the sequence headers of its AV1 data, without
- * decoding a frame. Every AV1 item, and the grid it may make up, must claim at
- * most `maxPixels`, and no sequence header may allow a frame larger than its
- * item's `ispe`.
- */
 export function avifLayout(
   bytes: Uint8Array,
   maxPixels: number,
