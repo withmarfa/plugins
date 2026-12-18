@@ -74,53 +74,113 @@ export function transcriptEntry(
   };
 }
 
+// Set once the catch-up is done: the keys of the transcripts it found in the
+// bin, which Marfa draws no edge from, to attach once restored.
 export const attachedMark = "transcripts_attached";
 
-export async function attachTranscripts(
-  scope: Pick<
-    ScopedRunContext<SettingsDeclaration>,
-    "held" | "inspect" | "upsert" | "state" | "log"
-  >,
-): Promise<void> {
-  if (scope.state.get(attachedMark) === true) return;
-  const rows = (
-    await scope.held(transcriptType.id, { state: "any", edges: true })
-  ).filter(
-    (row) =>
-      row.state !== "trashed" &&
-      row.source_id?.endsWith(transcriptSuffix) === true,
-  );
-  const episodeOf = (row: Item): string =>
-    String(row.source_id).slice(0, -transcriptSuffix.length);
-  const { items } = await byKey(scope, episodeType.id, rows.map(episodeOf));
-  const episodes = new Map(items.map((item) => [item.source_id, item.id]));
-  const entries: Entry[] = rows.flatMap((row) => {
-    const episode = episodeOf(row);
-    const id = episodes.get(episode);
-    if (
-      id === undefined ||
-      row.edges?.["attached-to"]?.data.some((edge) => edge.to_id === id) ===
-        true
-    )
-      return [];
-    return [
-      {
-        source_id: String(row.source_id),
-        properties: fieldsOf(row, transcriptFields),
-        connections: { "attached-to": host(episode) },
-      },
-    ];
-  });
+type Attaching = Pick<
+  ScopedRunContext<SettingsDeclaration>,
+  "held" | "inspect" | "linkedEach" | "upsert" | "state" | "log"
+>;
+
+const episodeOf = (key: string): string =>
+  key.slice(0, -transcriptSuffix.length);
+
+const attaching = (row: Item, episode: string): Entry => ({
+  source_id: String(row.source_id),
+  properties: fieldsOf(row, transcriptFields),
+  connections: { "attached-to": host(episode) },
+});
+
+export async function attachTranscripts(scope: Attaching): Promise<void> {
+  const mark = scope.state.get(attachedMark);
+  const { entries, waiting } = Array.isArray(mark)
+    ? await restored(scope, mark.map(String))
+    : await caughtUp(scope);
+  if (waiting === undefined) return;
   if (entries.length > 0) await scope.upsert(transcriptType.id, entries);
-  const saved = await scope.state.checkpoint(attachedMark, true);
-  if (!saved.committed)
+  const saved = await scope.state.checkpoint(attachedMark, waiting);
+  if (!saved.committed) {
     scope.log.condition(
       "progress:transcripts",
       `transcripts are checked for an edge to their episode again next run, since the check's progress was not saved (${saved.reason})`,
     );
+    return;
+  }
   scope.log.info(
-    `transcripts: ${String(entries.length)} attached to their episodes`,
+    `transcripts: ${String(entries.length)} attached to their episodes, any whose episode is in the bin once it is restored`,
   );
+}
+
+// Every held transcript, once. One already attached to anything is left: a
+// first write of `attached-to` removes every other one to an episode.
+async function caughtUp(
+  scope: Attaching,
+): Promise<{ entries: Entry[]; waiting: string[] }> {
+  const rows = (
+    await scope.held(transcriptType.id, { state: "any", edges: true })
+  ).filter(
+    (row) =>
+      row.source_id?.endsWith(transcriptSuffix) === true &&
+      (row.edges?.["attached-to"]?.data.length ?? 0) === 0,
+  );
+  const { items } = await byKey(
+    scope,
+    episodeType.id,
+    rows.map((row) => episodeOf(String(row.source_id))),
+  );
+  const episodes = new Map(items.map((item) => [item.source_id, item.id]));
+  const waiting: string[] = [];
+  const entries: Entry[] = [];
+  for (const row of rows) {
+    const key = episodeOf(String(row.source_id));
+    if (row.state === "trashed") {
+      waiting.push(String(row.source_id));
+      continue;
+    }
+    const episode = episodes.get(key);
+    if (
+      episode !== undefined &&
+      row.edges?.["derived-from"]?.data.some(
+        (edge) => edge.to_id === episode,
+      ) === true
+    )
+      entries.push(attaching(row, key));
+  }
+  return { entries, waiting };
+}
+
+// The transcripts the catch-up found in the bin: those restored are attached
+// where they are still derived from the episode their key names, and those
+// deleted are forgotten. Nothing is read while none waits.
+async function restored(
+  scope: Attaching,
+  keys: readonly string[],
+): Promise<{ entries: Entry[]; waiting?: string[] }> {
+  if (keys.length === 0) return { entries: [] };
+  const { items } = await byKey(scope, transcriptType.id, keys);
+  const back = items.filter((item) => item.state !== "trashed");
+  const waiting = items
+    .filter((item) => item.state === "trashed")
+    .map((item) => String(item.source_id));
+  if (back.length === 0 && waiting.length === keys.length)
+    return { entries: [] };
+  const derived = await scope.linkedEach(
+    transcriptType.id,
+    "derived-from",
+    {
+      type: episodeType.id,
+      ids: back.map((item) => episodeOf(String(item.source_id))),
+    },
+    { rows: "all", state: "any" },
+  );
+  const entries = back.flatMap((item) => {
+    const key = episodeOf(String(item.source_id));
+    return derived.get(key)?.some((row) => row.id === item.id) === true
+      ? [attaching(item, key)]
+      : [];
+  });
+  return { entries, waiting };
 }
 
 export type GetTranscript = (

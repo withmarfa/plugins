@@ -1001,7 +1001,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       let before = marfa.requests.length;
       await once();
       expect(writesSince(before)).toEqual([]);
-      expect(vendor()[attachedMark]).toBe(true);
+      expect(vendor()[attachedMark]).toEqual([]);
       expect(attached()).toHaveLength(3);
 
       before = marfa.requests.length;
@@ -1045,13 +1045,108 @@ describe("the connector's transcripts and audio, run as a process", () => {
       expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
       // The witness: in the same run, the other two are attached.
       expect(attached()).toHaveLength(2);
-      expect(vendor()[attachedMark]).toBe(true);
+      expect(vendor()[attachedMark]).toEqual([]);
 
       marfa.restore(episode.id);
       await once();
       expect(edgesOf(must(first).id, "attached-to")).toEqual([episode.id]);
       marfa.trash(episode.id);
       expect(must(first).state).toBe("trashed");
+    });
+
+    it("attaches no transcript to an episode it was not derived from", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second, third] = transcripts();
+      // Each transcript's key now names the other's episode.
+      const one = episodeOf(must(first));
+      const other = episodeOf(must(second));
+      [one.source_id, other.source_id] = [other.source_id, one.source_id];
+
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
+      expect(edgesOf(must(second).id, "attached-to")).toEqual([]);
+      // The witness: in the same run, the third is attached.
+      expect(edgesOf(must(third).id, "attached-to")).toEqual([
+        episodeOf(must(third)).id,
+      ]);
+    });
+
+    it("leaves a transcript a person attached to another episode as they left it", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second] = transcripts();
+      const theirs = episodeOf(must(second)).id;
+      // Drawn under the earlier release, whose watch passed its event by, so
+      // it goes in without one.
+      const at = new Date().toISOString();
+      marfa.edges.push({
+        id: "edge-theirs",
+        from_id: must(first).id,
+        to_id: theirs,
+        edge_type: "attached-to",
+        properties: {},
+        created_at: at,
+        updated_at: at,
+        version: 1,
+      });
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
+      // The witness: in the same run, the other two are attached.
+      expect(attached()).toHaveLength(3);
+    });
+
+    it("attaches a transcript that was in the bin during the catch-up once it is restored, and forgets one deleted", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second] = transcripts();
+      const keys = [must(first), must(second)].map((row) =>
+        String(row.source_id),
+      );
+      marfa.trash(must(first).id);
+      marfa.trash(must(second).id);
+      await once();
+      expect(attached()).toHaveLength(1);
+
+      const waiting = (before: number) =>
+        marfa.requests.slice(before).filter((one) => {
+          const body = one.body as { type?: string; source_ids?: string[] };
+          return (
+            one.path === "/items/lookup" &&
+            body.type === "podcast.transcript" &&
+            JSON.stringify(body.source_ids?.slice().sort()) ===
+              JSON.stringify(keys.slice().sort())
+          );
+        });
+      let before = marfa.requests.length;
+      await once();
+      expect(waiting(before)).toHaveLength(1);
+      expect(writesSince(before)).toEqual([]);
+
+      marfa.restore(must(first).id);
+      marfa.purge(keys[1] ?? "");
+      before = marfa.requests.length;
+      await once();
+      // The witness for the run after: this one read the waiting keys.
+      expect(waiting(before)).toHaveLength(1);
+      expect(must(first).state).toBe("active");
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([
+        episodeOf(must(first)).id,
+      ]);
+      expect(vendor()[attachedMark]).toEqual([]);
+
+      before = marfa.requests.length;
+      await once();
+      expect(waiting(before)).toEqual([]);
+      expect(listingsSince(before)).toEqual([]);
+      expect(writesSince(before)).toEqual([]);
     });
   });
 });
