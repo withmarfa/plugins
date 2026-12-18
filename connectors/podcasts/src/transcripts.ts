@@ -109,23 +109,36 @@ const heldBy = async (
 
 const waits = (row: Item): boolean => row.state === "trashed";
 
-function attachable(row: Item, episodes: ReadonlyMap<string, Item>): Entry[] {
+interface Attachment {
+  entry: Entry;
+  // False while the episode is in the bin, where the edge is drawn only once it returns.
+  drawn: boolean;
+}
+
+function attachable(
+  row: Item,
+  episodes: ReadonlyMap<string, Item>,
+): Attachment[] {
   const key = episodeOf(String(row.source_id));
   const episode = episodes.get(key);
   return episode !== undefined &&
     row.edges?.["derived-from"]?.data.some(
       (edge) => edge.to_id === episode.id,
     ) === true
-    ? [attaching(row, key)]
+    ? [{ entry: attaching(row, key), drawn: !waits(episode) }]
     : [];
 }
 
+const entriesOf = (attachments: readonly Attachment[]): Entry[] =>
+  attachments.map(({ entry }) => entry);
+
 export async function attachTranscripts(scope: Attaching): Promise<void> {
   const mark = scope.state.get(attachedMark);
-  const { entries, waiting } = Array.isArray(mark)
+  const { attachments, waiting } = Array.isArray(mark)
     ? await restored(scope, mark.map(String))
     : await caughtUp(scope);
   if (waiting === undefined) return;
+  const entries = entriesOf(attachments);
   if (entries.length > 0) await scope.upsert(transcriptType.id, entries);
   const saved = await scope.state.checkpoint(attachedMark, waiting);
   if (!saved.committed) {
@@ -135,21 +148,20 @@ export async function attachTranscripts(scope: Attaching): Promise<void> {
     );
     return;
   }
-  if (entries.length > 0)
-    scope.log.info(
-      `transcripts: ${String(entries.length)} attached to their episodes`,
-    );
+  const drawn = attachments.filter((one) => one.drawn).length;
+  if (drawn > 0)
+    scope.log.info(`transcripts: ${String(drawn)} attached to their episodes`);
 }
 
 async function caughtUp(
   scope: Attaching,
-): Promise<{ entries: Entry[]; waiting: string[] }> {
+): Promise<{ attachments: Attachment[]; waiting: string[] }> {
   const rows = (
     await scope.held(transcriptType.id, { state: "any", edges: true })
   ).filter((row) => row.source_id?.endsWith(transcriptSuffix) === true);
   const episodes = await heldBy(scope, rows);
   return {
-    entries: rows
+    attachments: rows
       .filter((row) => !waits(row))
       .flatMap((row) => attachable(row, episodes)),
     waiting: rows.filter(waits).map((row) => String(row.source_id)),
@@ -159,23 +171,29 @@ async function caughtUp(
 async function restored(
   scope: Attaching,
   keys: readonly string[],
-): Promise<{ entries: Entry[]; waiting?: string[] }> {
-  if (keys.length === 0) return { entries: [] };
+): Promise<{ attachments: Attachment[]; waiting?: string[] }> {
+  if (keys.length === 0) return { attachments: [] };
   const { items } = await byKey(scope, transcriptType.id, keys);
-  const episodes = await heldBy(scope, items);
   const waiting = items.filter(waits).map((item) => String(item.source_id));
   const back = new Set(
     items.filter((item) => !waits(item)).map((item) => String(item.source_id)),
   );
-  const entries =
+  // The listing is read again to write from, so a transcript put back in the
+  // bin since the lookup is kept for later and nothing is written for it.
+  const rows =
     back.size === 0
       ? []
-      : (await scope.held(transcriptType.id, { state: "any", edges: true }))
-          .filter((row) => back.has(String(row.source_id)))
-          .flatMap((row) => attachable(row, episodes));
-  return entries.length === 0 && waiting.length === keys.length
-    ? { entries: [] }
-    : { entries, waiting };
+      : (
+          await scope.held(transcriptType.id, { state: "any", edges: true })
+        ).filter((row) => back.has(String(row.source_id)));
+  const episodes = await heldBy(scope, rows);
+  waiting.push(...rows.filter(waits).map((row) => String(row.source_id)));
+  const attachments = rows
+    .filter((row) => !waits(row))
+    .flatMap((row) => attachable(row, episodes));
+  return attachments.length === 0 && waiting.length === keys.length
+    ? { attachments: [] }
+    : { attachments, waiting };
 }
 
 export type GetTranscript = (

@@ -1181,7 +1181,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
         ).toEqual([]);
       });
 
-    it("logs how many transcripts it attached, and says nothing when it attached none", async () => {
+    it("logs how many transcripts it attached to an episode out of the bin, and says nothing when it attached none", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1190,7 +1190,8 @@ describe("the connector's transcripts and audio, run as a process", () => {
       marfa.trash(must(first).id);
       marfa.trash(episodeOf(must(second)).id);
       const log = await once();
-      expect(log).toContain("transcripts: 2 attached to their episodes");
+      // The second's episode is in the bin: its edge is drawn once it returns.
+      expect(log).toContain("transcripts: 1 attached to their episodes");
 
       marfa.purge(String(must(first).source_id));
       const quiet = await once();
