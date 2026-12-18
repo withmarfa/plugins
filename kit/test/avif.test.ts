@@ -10,6 +10,7 @@ import {
   be,
   box,
   ispe,
+  itemPayload,
   obuOf,
   paddingObu,
   payloadOf,
@@ -140,6 +141,12 @@ describe("a thumbnail from an AVIF", () => {
     const thumbnail = await made(avif("grid-2x2"));
     expect([thumbnail.width, thumbnail.height]).toEqual([128, 128]);
     expectQuarters(thumbnail, [red, lime, white, blue]);
+  });
+
+  it("is the picture of a grid whose like tiles share their bytes", async () => {
+    const thumbnail = await made(avif("grid-shared-tiles"));
+    expect([thumbnail.width, thumbnail.height]).toEqual([128, 128]);
+    near(pixel(thumbnail, 96, 96), blue);
   });
 
   it("is the picture of a layered one, one frame a layer", async () => {
@@ -423,9 +430,12 @@ describe("an AVIF made to exhaust the reader", () => {
     expect(events).toEqual([]);
   });
 
-  it("counts what it reads across items, and refuses a color and alpha that read the same bytes", async () => {
+  it("counts what it reads across items, and refuses an alpha that reads the color's bytes again", async () => {
     const padded = Buffer.concat([payload, paddingObu(1000)]);
-    const withAlpha = (alphaAt: number, mdat: Uint8Array): Uint8Array =>
+    const withAlpha = (
+      alpha: readonly (readonly [number, number])[],
+      mdat: Uint8Array,
+    ): Uint8Array =>
       assembled({
         primary: 1,
         items: [
@@ -435,23 +445,25 @@ describe("an AVIF made to exhaust the reader", () => {
             extents: [[0, padded.length]],
             properties: [1, 2, 3],
           },
-          {
-            id: 2,
-            type: "av01",
-            extents: [[alphaAt, padded.length]],
-            properties: [1, 2, 3, 4],
-          },
+          { id: 2, type: "av01", extents: alpha, properties: [1, 2, 3, 4] },
         ],
         properties: [...properties, propertyOf(avif("half-clear"), "auxC")],
         references: [{ type: "auxl", from: 2, to: [1] }],
         mdat,
       });
-    // The witness: the alpha with bytes of its own is read and decoded.
+    // The witnesses: the alpha with bytes of its own is read and decoded, and
+    // so is one that names the color's own extent, which is read once.
+    const twice = Buffer.concat([padded, padded]);
     expect(
-      await refusal(withAlpha(padded.length, Buffer.concat([padded, padded]))),
+      await refusal(withAlpha([[padded.length, padded.length]], twice)),
     ).toBe("made");
+    expect(await refusal(withAlpha([[0, padded.length]], padded))).toBe("made");
     events.length = 0;
-    expect(await refusal(withAlpha(0, padded))).toBe("undecodable");
+    const again: [number, number][] = [
+      [0, 10],
+      [10, padded.length - 10],
+    ];
+    expect(await refusal(withAlpha(again, padded))).toBe("undecodable");
     expect(events).toEqual([]);
   });
 
@@ -492,6 +504,145 @@ describe("an AVIF made to exhaust the reader", () => {
     smallTiles.set(ispe(32, 32), at);
     expect(await refusal(smallTiles)).toBe("undecodable");
     expect(events).toEqual([]);
+  });
+
+  // libavif 1.0.1 refuses a grid of tiles under 64 by 64.
+  const grid2x2 = avif("grid-2x2");
+  const red64 = itemPayload(grid2x2, 2);
+  const tileProperties = [
+    ispe(64, 64),
+    propertyOf(grid2x2, "av1C"),
+    propertyOf(grid2x2, "pixi"),
+  ];
+  // A grid of 64 by 64 tiles, with its own data first in `mdat` and the tiles'
+  // extents counted from the end of it.
+  const grid = (options: {
+    readonly rows: number;
+    readonly columns: number;
+    readonly tiles: readonly (readonly (readonly [number, number])[])[];
+    readonly data: Uint8Array;
+    readonly listed?: readonly (readonly number[])[];
+  }): Uint8Array => {
+    const { rows, columns, tiles } = options;
+    const ids = tiles.map((_, at) => at + 2);
+    return assembled({
+      primary: 1,
+      items: [
+        { id: 1, type: "grid", extents: [[0, 8]], properties: [4, 3] },
+        ...tiles.map((extents, at) => ({
+          id: at + 2,
+          type: "av01",
+          extents: extents.map(([offset, length]): [number, number] => [
+            offset + 8,
+            length,
+          ]),
+          properties: [1, 2, 3],
+        })),
+      ],
+      properties: [...tileProperties, ispe(64 * columns, 64 * rows)],
+      references: (options.listed ?? [ids]).map((to) => ({
+        type: "dimg",
+        from: 1,
+        to,
+      })),
+      mdat: Buffer.concat([
+        Uint8Array.of(0, 0, rows - 1, columns - 1),
+        be(64 * columns, 2),
+        be(64 * rows, 2),
+        options.data,
+      ]),
+    });
+  };
+  const sharing = (
+    rows: number,
+    columns: number,
+    extents: readonly (readonly [number, number])[],
+    data: Uint8Array,
+  ): Uint8Array =>
+    grid({
+      rows,
+      columns,
+      tiles: Array.from({ length: rows * columns }, () => extents),
+      data,
+    });
+  const padded = (count: number): Buffer =>
+    Buffer.concat([
+      red64,
+      ...Array.from({ length: count }, () => paddingObu(3)),
+    ]);
+
+  it("reads the bytes that tiles share once, and counts each tile's OBUs against the file", async () => {
+    const whole = (data: Uint8Array): [number, number][] => [[0, data.length]];
+    const long = Buffer.concat([red64, paddingObu(1000)]);
+    // Sixteen tiles of a long extent, read sixteen times, would be more than
+    // the file; few OBUs, read sixteen times, are not.
+    expect(await refusal(sharing(4, 4, whole(long), long))).toBe("made");
+    // The witness: many short OBUs are no harm to the decoder in one tile.
+    expect(await refusal(sharing(1, 1, whole(padded(200)), padded(200)))).toBe(
+      "made",
+    );
+    events.length = 0;
+    expect(await refusal(sharing(4, 4, whole(padded(200)), padded(200)))).toBe(
+      "undecodable",
+    );
+    expect(events).toEqual([]);
+  });
+
+  it("counts each tile that shares several extents, since its decoder joins them for each", async () => {
+    const data = Buffer.concat([red64, paddingObu(1000)]);
+    const split = 10;
+    expect(await refusal(sharing(1, 2, [[0, data.length]], data))).toBe("made");
+    events.length = 0;
+    const joined: [number, number][] = [
+      [0, split],
+      [split, data.length - split],
+    ];
+    expect(await refusal(sharing(1, 2, joined, data))).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("refuses more tiles than its grid has room for, before it reads them", async () => {
+    const data = Buffer.concat([red64, red64, red64]);
+    const tiles = [0, 1, 2].map((at): [number, number][] => [
+      [at * red64.length, red64.length],
+    ]);
+    const twoBy = (listed: number[][]): Uint8Array =>
+      grid({ rows: 1, columns: 2, tiles, data, listed });
+    // The witness: two of the three listed, as the grid has room for.
+    expect(await refusal(twoBy([[2, 3]]))).toBe("made");
+    events.length = 0;
+    expect(await refusal(twoBy([[2, 3, 4]]))).toBe("undecodable");
+    expect(await refusal(twoBy([[2], [3, 4]]))).toBe("undecodable");
+    expect(await refusal(twoBy([[2, 99]]))).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("reads no tile list of an item it does not decode", async () => {
+    // 8 million tiles listed for an item nothing reads; spread into one list
+    // each time a box adds to it, they outlast the test's timeout.
+    const ids = Buffer.concat(Array.from({ length: 2000 }, () => be(2, 2)));
+    const dimg = box("dimg", be(2, 2), be(2000, 2), ids);
+    const file = assembled({
+      primary: 1,
+      items: [
+        {
+          id: 1,
+          type: "av01",
+          extents: [[0, payload.length]],
+          properties: [1, 2, 3],
+        },
+        {
+          id: 2,
+          type: "av01",
+          extents: [[0, payload.length]],
+          properties: [1, 2, 3],
+        },
+      ],
+      properties,
+      iref: box("iref", be(0, 4), ...Array.from({ length: 4000 }, () => dimg)),
+      mdat: payload,
+    });
+    expect(await refusal(file)).toBe("made");
   });
 
   it("is refused when its item holds more frames than four layers", async () => {

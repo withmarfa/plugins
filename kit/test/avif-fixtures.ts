@@ -23,6 +23,10 @@ import { join } from "node:path";
  * - `grid-2x2`: 128 by 128, red, lime, blue and white quarters of 64 by 64,
  *   each its own tile, by `avifenc -q 60 -s 6 -y 420 -g 2x2`.
  * - `flat-3000`: 3,000 by 3,000 of one blue, by `avifenc -s 10 -q 20 -y 420`.
+ * - `grid-shared-tiles`: 128 by 128, the bottom right quarter blue and the
+ *   other three the same 64 by 64 of noise, from `magick -seed 1 -size 64x64
+ *   xc:gray +noise Random`, by `avifenc -q 40 -s 6 -y 420 -g 2x2`, which gives
+ *   the three like tiles one extent, read three times more than the file holds.
  */
 export function avif(name: string): Uint8Array {
   return new Uint8Array(
@@ -104,6 +108,19 @@ function parts(bytes: Uint8Array): Parts {
       .filter((one) => one.type !== "ispe")
       .map((one) => bytes.slice(one.start, one.end)),
   };
+}
+
+/** Item `id`'s data in a picture avifenc made of several items, each one extent. */
+export function itemPayload(bytes: Uint8Array, id: number): Uint8Array {
+  const meta = child(bytes, 0, bytes.length, "meta");
+  const iloc = child(bytes, meta.body + 4, meta.end, "iloc");
+  // Version 0, four-byte offsets and lengths, no base offset.
+  for (let at = iloc.body + 8; at < iloc.end; at += 14) {
+    if (u32(bytes, at) >>> 16 !== id) continue;
+    const offset = u32(bytes, at + 6);
+    return bytes.slice(offset, offset + u32(bytes, at + 10));
+  }
+  throw new Error(`no item ${String(id)}`);
 }
 
 /** The primary item's AV1 data of a picture avifenc made. */
@@ -329,8 +346,8 @@ export interface BuiltItem {
 }
 
 /**
- * An AVIF of the items given, with their data in one `mdat`. `iloc`, when
- * given, is the whole box in place of the one the items' extents make.
+ * An AVIF of the items given, with their data in one `mdat`. `iloc` and
+ * `iref`, when given, are the whole box in place of the one made.
  */
 export function assembled(options: {
   readonly primary: number;
@@ -343,6 +360,7 @@ export function assembled(options: {
   }[];
   readonly mdat: Uint8Array;
   readonly iloc?: Uint8Array;
+  readonly iref?: Uint8Array;
 }): Uint8Array {
   const { items } = options;
   const iloc = (mdat: number): Uint8Array =>
@@ -384,22 +402,24 @@ export function assembled(options: {
           ),
         ),
       ),
-      ...(options.references === undefined
-        ? []
-        : [
-            box(
-              "iref",
-              be(0, 4),
-              ...options.references.map((one) =>
-                box(
-                  one.type,
-                  be(one.from, 2),
-                  be(one.to.length, 2),
-                  ...one.to.map((to) => be(to, 2)),
+      ...(options.iref !== undefined
+        ? [options.iref]
+        : options.references === undefined
+          ? []
+          : [
+              box(
+                "iref",
+                be(0, 4),
+                ...options.references.map((one) =>
+                  box(
+                    one.type,
+                    be(one.from, 2),
+                    be(one.to.length, 2),
+                    ...one.to.map((to) => be(to, 2)),
+                  ),
                 ),
               ),
-            ),
-          ]),
+            ]),
       box(
         "iprp",
         box("ipco", ...options.properties),

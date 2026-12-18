@@ -28,11 +28,13 @@ const maxBoxes = 4096;
 class Reader {
   private boxCount = 0;
   private unread: number;
+  private unwalked: number;
   readonly view: DataView;
 
   constructor(readonly bytes: Uint8Array) {
     this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.unread = bytes.length;
+    this.unwalked = bytes.length;
   }
 
   // Items' data, all told, may be no more than the file: extents that read the
@@ -40,6 +42,13 @@ class Reader {
   claim(length: number): void {
     this.unread -= length;
     if (this.unread < 0) throw new Malformed();
+  }
+
+  // The decoder walks the OBUs of every item it reads, however many share
+  // them: no more, all told, than the file has bytes.
+  walk(obus: number): void {
+    this.unwalked -= obus;
+    if (this.unwalked < 0) throw new Malformed();
   }
 
   need(at: number, length: number, end = this.bytes.length): void {
@@ -175,10 +184,13 @@ function itemTypes(read: Reader, iinf: Box): Map<number, string> {
   return types;
 }
 
+// The items a reference names are read only when they are needed.
 interface Reference {
   readonly type: string;
   readonly from: number;
-  readonly to: readonly number[];
+  readonly count: number;
+  readonly at: number;
+  readonly idSize: number;
 }
 
 function itemReferences(read: Reader, iref: Box | undefined): Reference[] {
@@ -188,16 +200,19 @@ function itemReferences(read: Reader, iref: Box | undefined): Reference[] {
   const idSize = version === 0 ? 2 : 4;
   return read.boxes(iref.body + 4, iref.end).map((reference) => {
     const from = read.sized(reference.body, idSize, reference.end);
-    let at = reference.body + idSize;
-    const count = read.u16(at, reference.end);
-    at += 2;
+    const count = read.u16(reference.body + idSize, reference.end);
+    const at = reference.body + idSize + 2;
     read.need(at, count * idSize, reference.end);
-    const to: number[] = [];
-    for (let index = 0; index < count; index += 1, at += idSize) {
-      to.push(read.sized(at, idSize, reference.end));
-    }
-    return { type: reference.type, from, to };
+    return { type: reference.type, from, count, at, idSize };
   });
+}
+
+function referenced(read: Reader, reference: Reference, index: number): number {
+  return read.sized(
+    reference.at + index * reference.idSize,
+    reference.idSize,
+    read.bytes.length,
+  );
 }
 
 function itemProperties(
@@ -237,10 +252,10 @@ function itemProperties(
 
 function itemData(
   read: Reader,
-  extents: readonly Extent[] | undefined,
+  extents: readonly Extent[],
   idat: Box | undefined,
 ): Uint8Array {
-  if (extents === undefined || extents.length === 0) throw new Malformed();
+  if (extents.length === 0) throw new Malformed();
   const parts = extents.map(({ method, offset, length }) => {
     if (method !== 0 && method !== 1) throw new Malformed();
     const [start, end] =
@@ -323,13 +338,15 @@ interface Obus {
   // The largest frame each sequence header allows.
   readonly sequences: [number, number][];
   readonly frames: number;
+  readonly count: number;
 }
 
 // The OBUs must fill `data` exactly.
 function walkObus(data: Uint8Array): Obus {
   const sequences: [number, number][] = [];
   let frames = 0;
-  for (let at = 0; at < data.length;) {
+  let count = 0;
+  for (let at = 0; at < data.length; count += 1) {
     const header = data[at] ?? 0;
     if ((header & 0x81) !== 0) throw new Malformed();
     at += (header & 0b100) === 0 ? 1 : 2;
@@ -352,7 +369,7 @@ function walkObus(data: Uint8Array): Obus {
     if (type === 3 || type === 6) frames += 1;
     at += size;
   }
-  return { sequences, frames };
+  return { sequences, frames, count };
 }
 
 // One frame a layer, and at most four layers: AVIF 1.2.0 §2.3.2 selects
@@ -367,7 +384,7 @@ function checkedArea(width: number, height: number, maxPixels: number): void {
 function checkAv1Item(
   read: Reader,
   properties: readonly Box[],
-  data: Uint8Array,
+  inData: Obus,
   configured: (av1C: Box) => readonly [number, number][],
   maxPixels: number,
 ): void {
@@ -376,7 +393,6 @@ function checkAv1Item(
   const width = read.u32(ispe.body + 4, ispe.end);
   const height = read.u32(ispe.body + 8, ispe.end);
   checkedArea(width, height, maxPixels);
-  const inData = walkObus(data);
   if (inData.sequences.length === 0 || inData.frames > maxFrames) {
     throw new Malformed();
   }
@@ -391,12 +407,13 @@ function checkAv1Item(
   }
 }
 
+// How many tiles the grid is made of.
 function checkGrid(
   read: Reader,
   properties: readonly Box[],
   data: Uint8Array,
   maxPixels: number,
-): void {
+): number {
   const ispe = only(properties, "ispe");
   if (ispe !== undefined) {
     checkedArea(
@@ -414,6 +431,7 @@ function checkGrid(
     grid.sized(4 + field, field, data.length),
     maxPixels,
   );
+  return (grid.u8(2) + 1) * (grid.u8(3) + 1);
 }
 
 const exifOrientation: Record<string, Record<number, number>> = {
@@ -462,50 +480,89 @@ function layout(read: Reader, maxPixels: number): AvifLayout {
   );
   const primaryType = types.get(primary);
   if (primaryType !== "av01" && primaryType !== "grid") throw new Malformed();
+  const names = (reference: Reference, id: number): boolean => {
+    for (let index = 0; index < reference.count; index += 1) {
+      if (referenced(read, reference, index) === id) return true;
+    }
+    return false;
+  };
   const toPrimary = (type: string): number[] =>
     references
-      .filter((one) => one.type === type && one.to.includes(primary))
+      .filter((one) => one.type === type && names(one, primary))
       .map((one) => one.from);
-  const tilesOf = new Map<number, number[]>();
-  for (const { type, from, to } of references) {
-    if (type === "dimg")
-      tilesOf.set(from, [...(tilesOf.get(from) ?? []), ...to]);
-  }
+  const known = new Map<string, Uint8Array>();
+  const dataOf = (id: number): Uint8Array => {
+    const extents = locations.get(id);
+    if (extents === undefined) throw new Malformed();
+    const key = extents
+      .map(({ method, offset, length }) => [method, offset, length].join(" "))
+      .join();
+    const data = known.get(key);
+    if (data === undefined) {
+      const joined = itemData(read, extents, idat);
+      known.set(key, joined);
+      return joined;
+    }
+    // libavif 1.0.1 joins an item of several extents into a copy of its own.
+    if (extents.length > 1) read.claim(data.length);
+    return data;
+  };
+  const walks = new Map<Uint8Array, Obus>();
+  const walkOf = (data: Uint8Array): Obus => {
+    let walked = walks.get(data);
+    if (walked === undefined) {
+      walked = walkObus(data);
+      walks.set(data, walked);
+    }
+    read.walk(walked.count);
+    return walked;
+  };
   // What libavif 1.0.1 reads: the primary item, its alpha (auxl), each grid's
   // tiles (dimg), and its Exif and XMP (cdsc). Other auxl and cdsc items it
   // skips are read here too, against the same budget.
   const images = new Set([primary, ...toPrimary("auxl")]);
-  const tiles = new Set(
-    [...images].flatMap((id) =>
-      types.get(id) === "grid" ? (tilesOf.get(id) ?? []) : [],
-    ),
-  );
-  for (const id of toPrimary("cdsc")) itemData(read, locations.get(id), idat);
-  const walked = new Map<number, readonly [number, number][]>();
+  for (const id of toPrimary("cdsc")) dataOf(id);
+  const room = new Map<number, number>();
+  for (const id of images) {
+    if (types.get(id) !== "grid") continue;
+    room.set(
+      id,
+      checkGrid(read, properties.get(id) ?? [], dataOf(id), maxPixels),
+    );
+  }
+  const tiles = new Set<number>();
+  for (const reference of references) {
+    const left =
+      reference.type === "dimg" ? room.get(reference.from) : undefined;
+    if (left === undefined) continue;
+    if (reference.count > left) throw new Malformed();
+    room.set(reference.from, left - reference.count);
+    for (let index = 0; index < reference.count; index += 1) {
+      const id = referenced(read, reference, index);
+      if (types.get(id) !== "av01") throw new Malformed();
+      tiles.add(id);
+    }
+  }
+  const configs = new Map<number, readonly [number, number][]>();
   const configured = (av1C: Box): readonly [number, number][] => {
     read.need(av1C.body, 4, av1C.end);
-    const known = walked.get(av1C.body);
-    if (known !== undefined) return known;
+    const found = configs.get(av1C.body);
+    if (found !== undefined) return found;
     const { sequences } = walkObus(
       read.bytes.subarray(av1C.body + 4, av1C.end),
     );
-    walked.set(av1C.body, sequences);
+    configs.set(av1C.body, sequences);
     return sequences;
   };
   for (const id of new Set([...images, ...tiles])) {
-    const type = types.get(id);
-    const tile = !images.has(id);
-    if (tile ? type !== "av01" : type !== "av01" && type !== "grid") {
-      if (tile || id === primary) throw new Malformed();
-      continue;
-    }
-    const data = itemData(read, locations.get(id), idat);
-    const listed = properties.get(id) ?? [];
-    if (type === "av01") {
-      checkAv1Item(read, listed, data, configured, maxPixels);
-    } else {
-      checkGrid(read, listed, data, maxPixels);
-    }
+    if (types.get(id) !== "av01") continue;
+    checkAv1Item(
+      read,
+      properties.get(id) ?? [],
+      walkOf(dataOf(id)),
+      configured,
+      maxPixels,
+    );
   }
   return {
     orientations: (properties.get(primary) ?? []).flatMap((property) => {
