@@ -182,7 +182,7 @@ function itemTypes(read: Reader, iinf: Box): Map<number, string> {
 interface Reference {
   readonly type: string;
   readonly from: number;
-  readonly to: number;
+  readonly to: readonly number[];
 }
 
 function itemReferences(read: Reader, iref: Box | undefined): Reference[] {
@@ -194,10 +194,18 @@ function itemReferences(read: Reader, iref: Box | undefined): Reference[] {
   if (references.length > maxItems) throw new Malformed();
   return references.map(({ type, body, end }) => {
     const from = read.sized(body, idSize, end);
-    if (read.u16(body + idSize, end) !== 1) throw new Malformed();
-    return { type, from, to: read.sized(body + idSize + 2, idSize, end) };
+    const count = read.u16(body + idSize, end);
+    if (count === 0 || count > maxItems) throw new Malformed();
+    const to = Array.from({ length: count }, (_, at) =>
+      read.sized(body + idSize + 2 + at * idSize, idSize, end),
+    );
+    return { type, from, to };
   });
 }
+
+// The one item a reference names, if it names one.
+const named = (reference: Reference): number | undefined =>
+  reference.to.length === 1 ? reference.to[0] : undefined;
 
 function itemProperties(
   read: Reader,
@@ -259,12 +267,22 @@ class Bits {
   }
 }
 
-// AV1 sequence_header_obu(), section 5.5 of the AV1 Bitstream Specification,
-// read as far as the largest frame it allows.
-function largestFrame(body: Uint8Array): [number, number] {
+interface SequenceHeader {
+  readonly largest: readonly [number, number];
+  readonly matrix: number;
+  readonly fullRange: boolean;
+  readonly yuv444: boolean;
+}
+
+// AV1 sequence_header_obu() and color_config(), sections 5.5 and 5.5.2 of the
+// AV1 Bitstream Specification.
+function sequenceHeader(body: Uint8Array): SequenceHeader {
   const bits = new Bits(body);
-  bits.read(4);
-  if (bits.read(1) === 1) {
+  const profile = bits.read(3);
+  if (profile > 2) throw new Malformed();
+  bits.read(1);
+  const reduced = bits.read(1) === 1;
+  if (reduced) {
     bits.read(5);
   } else {
     let decoderModel = false;
@@ -288,7 +306,38 @@ function largestFrame(body: Uint8Array): [number, number] {
   }
   const widthBits = bits.read(4) + 1;
   const heightBits = bits.read(4) + 1;
-  return [bits.read(widthBits) + 1, bits.read(heightBits) + 1];
+  const largest = [
+    bits.read(widthBits) + 1,
+    bits.read(heightBits) + 1,
+  ] as const;
+  if (!reduced && bits.read(1) === 1) bits.read(7);
+  bits.read(3);
+  if (!reduced) {
+    bits.read(4);
+    const orderHint = bits.read(1) === 1;
+    if (orderHint) bits.read(2);
+    const screenContent = bits.read(1) === 1 ? 2 : bits.read(1);
+    if (screenContent > 0 && bits.read(1) === 0) bits.read(1);
+    if (orderHint) bits.read(3);
+  }
+  bits.read(3);
+  const highBitDepth = bits.read(1) === 1;
+  const twelveBit = profile === 2 && highBitDepth && bits.read(1) === 1;
+  const monochrome = profile !== 1 && bits.read(1) === 1;
+  let [primaries, transfer, matrix] = [2, 2, 2];
+  if (bits.read(1) === 1) {
+    [primaries, transfer, matrix] = [bits.read(8), bits.read(8), bits.read(8)];
+  }
+  if (monochrome) {
+    return { largest, matrix, fullRange: bits.read(1) === 1, yuv444: false };
+  }
+  if (primaries === 1 && transfer === 13 && matrix === 0) {
+    return { largest, matrix, fullRange: true, yuv444: true };
+  }
+  const fullRange = bits.read(1) === 1;
+  let yuv444 = profile === 1;
+  if (profile === 2 && twelveBit) yuv444 = bits.read(1) === 0;
+  return { largest, matrix, fullRange, yuv444 };
 }
 
 function checkedArea(width: number, height: number, maxPixels: number): void {
@@ -296,54 +345,120 @@ function checkedArea(width: number, height: number, maxPixels: number): void {
   if (width * height > maxPixels) throw new Oversized();
 }
 
-// The OBUs must fill `data` exactly, hold one frame, and allow no frame
-// larger than the item claims.
-function checkObus(
+const obuSequenceHeader = 1;
+const obuTemporalDelimiter = 2;
+const obuFrameHeader = 3;
+const obuTileGroup = 4;
+const obuFrame = 6;
+
+interface StillPicture {
+  readonly data: Uint8Array;
+  readonly sequence: SequenceHeader;
+}
+
+// The OBUs of one still picture, each carrying its size, written anew: the
+// temporal delimiter if it comes first, one sequence header, which allows no
+// frame larger than the item claims, and one frame, as an OBU_FRAME or an
+// OBU_FRAME_HEADER, with the tile groups after it. Every other OBU is left out.
+function stillPicture(
   data: Uint8Array,
   [width, height]: readonly [number, number],
   maxPixels: number,
-): void {
-  let sequences = 0;
+): StillPicture {
+  const kept: Uint8Array[] = [];
+  let sequence: { body: Uint8Array; header: SequenceHeader } | undefined;
   let frames = 0;
   for (let at = 0; at < data.length;) {
+    const start = at;
     const header = data[at] ?? 0;
-    if ((header & 0x81) !== 0) throw new Malformed();
+    // The forbidden and reserved bits clear, and obu_has_size_field set.
+    if ((header & 0x83) !== 0x02) throw new Malformed();
     at += (header & 0b100) === 0 ? 1 : 2;
-    let size = data.length - at;
-    if ((header & 0b10) !== 0) {
-      size = 0;
-      for (let byte = 0; ; byte += 1) {
-        const next = data[at];
-        if (next === undefined || byte === 8) throw new Malformed();
-        at += 1;
-        size += (next & 0x7f) * 2 ** (7 * byte);
-        if ((next & 0x80) === 0) break;
-      }
+    let size = 0;
+    for (let byte = 0; ; byte += 1) {
+      const next = data[at];
+      if (next === undefined || byte === 8) throw new Malformed();
+      at += 1;
+      size += (next & 0x7f) * 2 ** (7 * byte);
+      if ((next & 0x80) === 0) break;
     }
     if (at + size > data.length) throw new Malformed();
-    const type = header >> 3;
-    if (type === 1) {
-      sequences += 1;
-      const [frameWidth, frameHeight] = largestFrame(
-        data.subarray(at, at + size),
-      );
-      if (frameWidth > width || frameHeight > height) {
-        checkedArea(frameWidth, frameHeight, maxPixels);
-        throw new Malformed();
-      }
-    }
-    // OBU_FRAME_HEADER and OBU_FRAME each start a frame; a redundant frame
-    // header (7) repeats the current frame's and starts none.
-    if (type === 3 || type === 6) frames += 1;
+    const obu = data.subarray(start, at + size);
+    const body = data.subarray(at, at + size);
     at += size;
+    switch (header >> 3) {
+      case obuTemporalDelimiter:
+        if (start !== 0) throw new Malformed();
+        kept.push(obu);
+        break;
+      case obuSequenceHeader:
+        if (sequence === undefined) {
+          if (frames > 0) throw new Malformed();
+          const parsed = sequenceHeader(body);
+          const [frameWidth, frameHeight] = parsed.largest;
+          if (frameWidth > width || frameHeight > height) {
+            checkedArea(frameWidth, frameHeight, maxPixels);
+            throw new Malformed();
+          }
+          sequence = { body, header: parsed };
+          kept.push(obu);
+        } else if (!sameBytes(body, sequence.body)) {
+          throw new Malformed();
+        }
+        break;
+      case obuFrameHeader:
+      case obuFrame:
+        frames += 1;
+        if (sequence === undefined || frames > 1) throw new Malformed();
+        kept.push(obu);
+        break;
+      case obuTileGroup:
+        if (frames === 0) throw new Malformed();
+        kept.push(obu);
+        break;
+    }
   }
-  if (sequences === 0 || frames !== 1) throw new Malformed();
+  if (sequence === undefined || frames !== 1) throw new Malformed();
+  return {
+    data: new Writer().bytes(...kept).done(),
+    sequence: sequence.header,
+  };
+}
+
+function sameBytes(one: Uint8Array, other: Uint8Array): boolean {
+  return (
+    one.length === other.length && one.every((byte, at) => byte === other[at])
+  );
+}
+
+// libavif 1.0.1 converts these to RGB (`avifPrepareReformatState`);
+// `@jsquash/avif` 2.1.1 ignores a failed conversion and returns uninitialized
+// memory as the picture.
+const convertibleMatrices = new Set([1, 2, 4, 5, 6, 7, 9, 12]);
+
+// libavif 1.0.1 takes the matrix coefficients and range from the nclx `colr`,
+// or from the sequence header without one, and the subsampling from the frame.
+function checkConvertible(
+  sequence: SequenceHeader,
+  colr: Uint8Array | undefined,
+): void {
+  const matrix =
+    colr === undefined
+      ? sequence.matrix
+      : (colr[8] ?? 0) * 256 + (colr[9] ?? 0);
+  const fullRange =
+    colr === undefined ? sequence.fullRange : ((colr[10] ?? 0) & 0x80) !== 0;
+  if (convertibleMatrices.has(matrix)) return;
+  if (matrix === 0 && sequence.yuv444) return;
+  if (matrix === 8 && fullRange) return;
+  throw new Malformed();
 }
 
 const alphaUrns = new Set([
   "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha",
   "urn:mpeg:hevc:2015:auxid:1",
 ]);
+const longestAlphaUrn = Math.max(...[...alphaUrns].map((one) => one.length));
 
 // Read here and written anew, or applied here.
 const understood = new Set(["ispe", "av1C", "pixi", "colr", "auxC"]);
@@ -353,7 +468,10 @@ const dropped = new Set(["clap"]);
 const layered = new Set(["a1lx", "lsel", "a1op"]);
 
 interface Av1Item {
+  // The OBUs the decoder is given, and the length of the extent they came from.
   readonly data: Uint8Array;
+  readonly stored: number;
+  readonly sequence: SequenceHeader;
   readonly size: readonly [number, number];
   readonly av1C: Uint8Array;
   readonly pixi: Uint8Array | undefined;
@@ -413,16 +531,22 @@ function av1Item(
   let urn: string | undefined;
   if (auxC !== undefined) {
     const text = read.bytes.subarray(auxC.body + 4, auxC.end);
+    if (text.length > longestAlphaUrn + 1) throw new Malformed();
     const length = text.indexOf(0);
     if (length < 0) throw new Malformed();
-    urn = String.fromCharCode(...text.subarray(0, length));
+    urn = new TextDecoder().decode(text.subarray(0, length));
   }
   const { offset, length } = extent;
   read.need(offset, length, read.bytes.length);
-  const data = read.bytes.subarray(offset, offset + length);
-  checkObus(data, size, maxPixels);
+  const { data, sequence } = stillPicture(
+    read.bytes.subarray(offset, offset + length),
+    size,
+    maxPixels,
+  );
   return {
     data,
+    stored: length,
+    sequence,
     size,
     av1C: read.bytes.slice(av1C.body, av1C.body + 4),
     pixi: channels,
@@ -489,22 +613,25 @@ function rebuilt(read: Reader, maxPixels: number): RebuiltAvif {
     );
   const color = item(primary);
   if (color.auxC !== undefined) throw new Malformed();
+  checkConvertible(color.sequence, color.colr);
   const auxl = references.filter((one) => one.type === "auxl");
   if (auxl.length > 1) throw new Malformed();
   let alpha: Av1Item | undefined;
   if (auxl[0] !== undefined) {
-    const { from, to } = auxl[0];
-    if (to !== primary || from === primary) throw new Malformed();
+    const { from } = auxl[0];
+    if (named(auxl[0]) !== primary || from === primary) throw new Malformed();
     alpha = item(from);
     if (!alphaUrns.has(alpha.auxC ?? "")) throw new Malformed();
     if (alpha.size.join() !== color.size.join()) throw new Malformed();
-    if (color.data.length + alpha.data.length > end) throw new Malformed();
+    if (color.stored + alpha.stored > end) throw new Malformed();
   }
   const premultiplied =
     alpha !== undefined &&
     references.some(
       (one) =>
-        one.type === "prem" && one.from === primary && one.to === auxl[0]?.from,
+        one.type === "prem" &&
+        one.from === primary &&
+        named(one) === auxl[0]?.from,
     );
   return {
     file: written(color, alpha, premultiplied),

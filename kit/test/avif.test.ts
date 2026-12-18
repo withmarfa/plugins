@@ -18,6 +18,7 @@ import {
   rebuilt,
   sequenceHeaderObu,
   topBoxes,
+  withMatrix,
   withoutProperty,
   type BuiltItem,
   type Transform,
@@ -256,6 +257,166 @@ describe("the file an AVIF's decoder is given", () => {
       ipmaEach: true,
     });
     const thumbnail = await made(split);
+    expect(thumbnail.mime_type).toBe("image/png");
+    near(pixel(thumbnail, 10, 24), red);
+    expect(pixel(thumbnail, 50, 24)[3]).toBe(0);
+  });
+});
+
+describe("the AV1 data an AVIF's decoder is given", () => {
+  const small = avif("quadrants-8bit");
+  const payload = payloadOf(small);
+  const delimiter = obuOf(payload, 2);
+  const sequence = obuOf(payload, 1);
+  const frame = obuOf(payload, 6);
+  const decodedPayload = (): Buffer => {
+    const [decoded] = given;
+    if (decoded === undefined) throw new Error("nothing decoded");
+    return Buffer.from(topBoxes(decoded)[2]?.body ?? []);
+  };
+  // ITU-T T.35 metadata (type 5) and an empty tile list (type 8).
+  const metadata = Uint8Array.of(0x2a, 0x03, 0x04, 0xb5, 0x80);
+  const tileList = Uint8Array.of(0x42, 0x01, 0x00);
+
+  it("holds only the temporal delimiter, the sequence header and the frame", async () => {
+    const cluttered = Buffer.concat([
+      delimiter,
+      sequence,
+      metadata,
+      sequence,
+      paddingObu(40),
+      frame,
+      tileList,
+      metadata,
+      paddingObu(3),
+    ]);
+    // The witness: the file given holds the metadata, padding and tile list.
+    expect(cluttered.equals(Buffer.from(payload))).toBe(false);
+    expect(await refusal(rebuilt(small, { payload: cluttered }))).toBe("made");
+    expect(decodedPayload().equals(Buffer.from(payload))).toBe(true);
+  });
+
+  it("keeps a frame written as a frame header and its tile groups", async () => {
+    const file = avif("tile-groups");
+    const thumbnail = await made(file);
+    expect([thumbnail.width, thumbnail.height]).toEqual([128, 96]);
+    expectQuarters(thumbnail, [red, lime, white, blue]);
+    expect(decodedPayload().equals(Buffer.from(payloadOf(file)))).toBe(true);
+  });
+
+  it("is refused when an OBU carries no size, such as a zero byte after the frame", async () => {
+    const hidden = payloadOf(avif("flat-10000"));
+    const zero = Uint8Array.of(0);
+    for (const tail of [
+      [zero],
+      [zero, payload, payload, payload],
+      [zero, hidden],
+    ]) {
+      const file = rebuilt(small, {
+        payload: Buffer.concat([payload, ...tail]),
+      });
+      expect(await refusal(file)).toBe("undecodable");
+    }
+    expect(events).toEqual([]);
+    // The witness: the same AV1 data without the zero byte is made.
+    expect(await refusal(rebuilt(small, { payload }))).toBe("made");
+  });
+
+  it("is refused when it holds a second sequence header that differs, or a temporal delimiter after the first OBU", async () => {
+    const other = sequenceHeaderObu(payloadOf(avif("quadrants-10bit")));
+    const two = Buffer.concat([delimiter, sequence, other, frame]);
+    const late = Buffer.concat([delimiter, sequence, frame, delimiter]);
+    for (const data of [two, late]) {
+      expect(await refusal(rebuilt(small, { payload: data }))).toBe(
+        "undecodable",
+      );
+    }
+    expect(events).toEqual([]);
+    // The witness: the same sequence header twice is made.
+    const same = Buffer.concat([delimiter, sequence, sequence, frame]);
+    expect(await refusal(rebuilt(small, { payload: same }))).toBe("made");
+  });
+});
+
+describe("an AVIF whose colors its decoder cannot turn into RGB", () => {
+  const small = avif("quadrants-8bit");
+
+  it.each([
+    [0, true],
+    [3, true],
+    [8, false],
+    [10, true],
+    [11, true],
+    [13, true],
+    [14, true],
+    [15, true],
+    [255, true],
+  ])(
+    "is refused for matrix coefficients %i at 4:2:0, full range %s",
+    async (matrix, fullRange) => {
+      expect(await refusal(withMatrix(small, matrix, fullRange))).toBe(
+        "undecodable",
+      );
+      expect(events).toEqual([]);
+    },
+  );
+
+  // The witnesses: what libavif 1.0.1 converts is made, as an opaque JPEG.
+  it.each([
+    [1, false],
+    [2, false],
+    [4, false],
+    [5, false],
+    [6, false],
+    [7, false],
+    [8, true],
+    [9, false],
+    [12, false],
+  ])(
+    "is made for matrix coefficients %i, full range %s",
+    async (matrix, fullRange) => {
+      const thumbnail = await made(withMatrix(small, matrix, fullRange));
+      expect(thumbnail.mime_type).toBe("image/jpeg");
+    },
+  );
+
+  it("is made for matrix coefficients 0 at 4:4:4", async () => {
+    const thumbnail = await made(withMatrix(avif("quadrants-12bit"), 0, true));
+    expect(thumbnail.mime_type).toBe("image/jpeg");
+  });
+
+  it("is refused by the sequence header's matrix coefficients when the file has no colr", async () => {
+    const file = withoutProperty(avif("ictcp-sequence"), "colr");
+    expect(await refusal(file)).toBe("undecodable");
+    expect(events).toEqual([]);
+    // The witness: a sequence header of matrix coefficients 6 is made.
+    expect(await refusal(withoutProperty(small, "colr"))).toBe("made");
+  });
+});
+
+describe("an AVIF with a gain map", () => {
+  it("is made from its base picture alone", async () => {
+    const file = avif("gain-map");
+    const thumbnail = await made(file);
+    expect(thumbnail.mime_type).toBe("image/jpeg");
+    expectQuarters(thumbnail, [red, lime, white, blue]);
+    const [decoded] = given;
+    if (decoded === undefined) throw new Error("nothing decoded");
+    const text = Buffer.from(decoded).toString("latin1");
+    // The witness: the file given holds the gain map, its tmap and grpl.
+    for (const type of ["tmap", "grpl", "dimg"]) {
+      expect(Buffer.from(file).toString("latin1")).toContain(type);
+      expect(text).not.toContain(type);
+    }
+    expect(
+      Buffer.from(topBoxes(decoded)[2]?.body ?? []).equals(
+        itemPayload(file, 1),
+      ),
+    ).toBe(true);
+  });
+
+  it("is made with its transparency", async () => {
+    const thumbnail = await made(avif("half-clear-gain-map"));
     expect(thumbnail.mime_type).toBe("image/png");
     near(pixel(thumbnail, 10, 24), red);
     expect(pixel(thumbnail, 50, 24)[3]).toBe(0);
@@ -529,7 +690,7 @@ describe("an AVIF in any shape but the one the kit reads", () => {
     expect(events).toEqual([]);
   });
 
-  it("is refused when a reference names more than one item, or it holds more than eight", async () => {
+  it("is refused when a reference names more than eight items, or it holds more than eight", async () => {
     const two: BuiltItem = { ...picture, id: 2 };
     const file = (iref: Uint8Array): Uint8Array =>
       still([picture, two], payload, { iref });
@@ -538,8 +699,13 @@ describe("an AVIF in any shape but the one the kit reads", () => {
     const iref = (...references: readonly Uint8Array[]): Buffer =>
       box("iref", be(0, 4), ...references);
     expect(await refusal(file(iref(reference([1]))))).toBe("made");
+    expect(
+      await refusal(file(iref(reference(Array.from({ length: 8 }, () => 1))))),
+    ).toBe("made");
     events.length = 0;
-    expect(await refusal(file(iref(reference([1, 1]))))).toBe("undecodable");
+    expect(
+      await refusal(file(iref(reference(Array.from({ length: 9 }, () => 1))))),
+    ).toBe("undecodable");
     const nine = Array.from({ length: 9 }, () => reference([1]));
     expect(await refusal(file(iref(...nine)))).toBe("undecodable");
     // 4,000 lists of 2,000 tiles each.
@@ -557,6 +723,7 @@ describe("an AVIF in any shape but the one the kit reads", () => {
   describe("with a transparency", () => {
     const auxC = propertyOf(avif("half-clear"), "auxC");
     const withAlpha = (options: {
+      readonly auxC?: Uint8Array;
       readonly alpha?: readonly (readonly [number, number])[];
       readonly mdat?: Uint8Array;
       readonly sizes?: readonly Uint8Array[];
@@ -584,13 +751,28 @@ describe("an AVIF in any shape but the one the kit reads", () => {
             properties: [1, 2, 3, 4],
           },
         ],
-        properties: [...properties, auxC, ...(options.sizes ?? [])],
+        properties: [
+          ...properties,
+          options.auxC ?? auxC,
+          ...(options.sizes ?? []),
+        ],
         references: options.references ?? [{ type: "auxl", from: 2, to: [1] }],
         mdat: options.mdat ?? Buffer.concat([padded, padded]),
       });
 
     it("is made when the transparency has bytes of its own", async () => {
       expect(await refusal(withAlpha({}))).toBe("made");
+    });
+
+    it("is refused when its auxC is longer than an alpha URN, and the URN is not read", async () => {
+      const long = box(
+        "auxC",
+        be(0, 4),
+        Buffer.alloc(200_000, "a"),
+        Uint8Array.of(0),
+      );
+      expect(await refusal(withAlpha({ auxC: long }))).toBe("undecodable");
+      expect(events).toEqual([]);
     });
 
     it("is refused when the transparency reads the picture's bytes again", async () => {
@@ -610,7 +792,10 @@ describe("an AVIF in any shape but the one the kit reads", () => {
         references: [{ type: "auxl", from: 2, to: [3] }],
       });
       const larger = withAlpha({ sizes: [ispe(128, 96)] });
-      for (const file of [two, ofAnother, larger]) {
+      const ofTwo = withAlpha({
+        references: [{ type: "auxl", from: 2, to: [1, 3] }],
+      });
+      for (const file of [two, ofAnother, larger, ofTwo]) {
         expect(await refusal(file)).toBe("undecodable");
       }
       expect(events).toEqual([]);

@@ -57,14 +57,15 @@ export const maxAvifPixels = 12_500_000;
 
 /**
  * Why a thumbnail was not made; a code is stable, so a connector may keep it.
- * - `not_a_picture`, `svg`, `one_pixel`, `too_large_dimensions`: as for
- *   `fetchPicture`.
+ * - `not_a_picture`, `svg`, `one_pixel`: as for `fetchPicture`.
+ * - `too_large_dimensions`: as for `fetchPicture`, and also an AVIF that needs
+ *   more memory to decode than the kit allows (see the README).
  * - `unsupported_type`: HEIC, which the kit does not decode.
  * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
  *   file, an unsupported feature such as animated WebP).
  * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
  * - `out_of_memory`: the AVIF decoder needed more memory than the process
- *   could give it, or than the kit allows it (see the README).
+ *   could give it, a failure that may pass.
  */
 export type ThumbnailRefusal =
   | "not_a_picture"
@@ -465,18 +466,25 @@ let avifModule: Promise<object> | undefined;
 // `@jsquash/avif` 2.1.1 would grow to 2 GiB (`getHeapMax`).
 const avifHeapCap = 1280 * 2 ** 20;
 
+interface Growth {
+  pastCap: boolean;
+  failed: boolean;
+}
+
 // libavif 1.0.1 reports a heap that could not grow only as a decode that
 // failed, so the growth Emscripten asks for is watched, and capped.
-function watchGrowth(imports: object, refused: () => void): void {
+function watchGrowth(imports: object, growth: Growth): void {
   for (const functions of Object.values(imports) as Record<string, unknown>[]) {
     for (const [name, grow] of Object.entries(functions)) {
       if (typeof grow !== "function") continue;
       if (grow.name !== "_emscripten_resize_heap") continue;
-      functions[name] = (size: number): unknown => {
-        const grew =
-          size >>> 0 <= avifHeapCap &&
-          (grow as (size: number) => unknown)(size) === true;
-        if (!grew) refused();
+      functions[name] = (size: number): boolean => {
+        if (size >>> 0 > avifHeapCap) {
+          growth.pastCap = true;
+          return false;
+        }
+        const grew = (grow as (size: number) => unknown)(size) === true;
+        if (!grew) growth.failed = true;
         return grew;
       };
       return;
@@ -489,7 +497,7 @@ function watchGrowth(imports: object, refused: () => void): void {
 // picture keeps all the memory it grew to. `file` is the rebuilt AVIF alone.
 async function avifSource(file: Uint8Array): Promise<Source> {
   provideImageData();
-  const heap = { refused: false };
+  const growth: Growth = { pastCap: false, failed: false };
   let decoder: AvifDecoder;
   try {
     avifModule ??= wasm.compile(avifDecoderWasm()).catch((error: unknown) => {
@@ -502,9 +510,7 @@ async function avifSource(file: Uint8Array): Promise<Source> {
       print: () => undefined,
       printErr: () => undefined,
       instantiateWasm(imports, done) {
-        watchGrowth(imports, () => {
-          heap.refused = true;
-        });
+        watchGrowth(imports, growth);
         const instance = new wasm.Instance(module, imports);
         done(instance);
         return instance.exports;
@@ -515,16 +521,18 @@ async function avifSource(file: Uint8Array): Promise<Source> {
     throw error instanceof RangeError ? new OutOfMemory() : error;
   }
   let image: Image | null = null;
+  let allocationFailed = false;
   try {
     image = decoder.decode(file, 8);
   } catch (error) {
     // V8 throws a RangeError when it cannot allocate the decoded picture.
-    if (error instanceof RangeError) throw new OutOfMemory();
-    if (!heap.refused) throw error;
+    allocationFailed = error instanceof RangeError;
+    if (!allocationFailed && !growth.pastCap && !growth.failed) throw error;
   }
-  if (image === null) {
-    throw heap.refused ? new OutOfMemory() : new Undecodable("no picture");
-  }
+  // A picture that comes back after a refused growth may be half written.
+  if (growth.pastCap) throw new TooLarge();
+  if (growth.failed || allocationFailed) throw new OutOfMemory();
+  if (image === null) throw new Undecodable("no picture");
   return rgbaSource(image.width, image.height, image.data);
 }
 

@@ -23,6 +23,16 @@ import { join } from "node:path";
  * - `grid-2x2`: 128 by 128, red, lime, blue and white quarters of 64 by 64,
  *   each its own tile, by `avifenc -q 60 -s 6 -y 420 -g 2x2`.
  * - `flat-3000`: 3,000 by 3,000 of one blue, by `avifenc -s 10 -q 20 -y 420`.
+ * - `tile-groups`: the quadrants at 128 by 96, by `avifenc -q 60 -s 6 -y 420
+ *   --tilecolslog2 1 -a num-tile-groups=2`, which writes its frame as a frame
+ *   header and two tile groups.
+ * - `ictcp-sequence`: 64 by 48 from a 4:2:0 Y4M, by `avifenc -q 60 -s 6 --cicp
+ *   1/13/14`, which writes matrix coefficients 14 in its `colr` and its
+ *   sequence header.
+ * - `gain-map`, `half-clear-gain-map`: the quadrants and `half-clear` with a
+ *   gain map to themselves at `-evaluate multiply 0.7 -depth 16`, by
+ *   avifgainmaputil 1.4.2 `combine base.png alternate.png out.avif
+ *   --cicp-alternate 9/16/9 -q 60 -s 6`.
  */
 export function avif(name: string): Uint8Array {
   return new Uint8Array(
@@ -455,4 +465,21 @@ export function assembled(options: {
   return new Uint8Array(
     Buffer.concat([ftyp, meta(at), box("mdat", options.mdat)]),
   );
+}
+
+/**
+ * `bytes` with the matrix coefficients and range of its `colr` of type `nclx`
+ * set; the length of the file is unchanged.
+ */
+export function withMatrix(
+  bytes: Uint8Array,
+  matrix: number,
+  fullRange: boolean,
+): Uint8Array {
+  const out = Buffer.from(bytes);
+  const at = out.indexOf("nclx");
+  if (at < 0) throw new Error("no nclx colr");
+  out.writeUInt16BE(matrix, at + 8);
+  out[at + 10] = fullRange ? 0x80 : 0;
+  return new Uint8Array(out);
 }

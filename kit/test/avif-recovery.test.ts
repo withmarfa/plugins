@@ -7,6 +7,8 @@ const gc = vi.hoisted(() => ({ refused: false }));
 const decoding = vi.hoisted(() => ({
   throws: undefined as Error | undefined,
   grows: undefined as number | undefined,
+  // Decodes on after a refused growth, as a decoder that ignores it might.
+  ignoresRefusal: false,
 }));
 
 // The kit exposes V8's collector through this flag; refusing it makes every
@@ -67,7 +69,11 @@ vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
       const decode = decoder.decode.bind(decoder);
       decoder.decode = (data, bitDepth) => {
         if (decoding.throws !== undefined) throw decoding.throws;
-        if (decoding.grows !== undefined && grow(decoding.grows) !== true) {
+        if (
+          decoding.grows !== undefined &&
+          grow(decoding.grows) !== true &&
+          !decoding.ignoresRefusal
+        ) {
           return null;
         }
         return decode(data, bitDepth);
@@ -95,6 +101,7 @@ afterEach(() => {
   gc.refused = false;
   decoding.throws = undefined;
   decoding.grows = undefined;
+  decoding.ignoresRefusal = false;
   vi.restoreAllMocks();
   // The most a 32-bit WebAssembly memory can hold, 4 GiB, which no test here
   // reaches; the flag is the process's, shared with the other test files.
@@ -140,11 +147,24 @@ describe("AVIF after a failure", () => {
     expect(await result("quadrants-8bit")).toBe("made");
   });
 
-  it("is out_of_memory when the decoder asks for more than 1,280 MiB, and made when it asks for that", async () => {
+  it("is too_large_dimensions when the decoder asks for more than 1,280 MiB, and made when it asks for that", async () => {
     const cap = 1280 * 2 ** 20;
     decoding.grows = cap + 2 ** 16;
-    expect(await result("quadrants-8bit")).toBe("out_of_memory");
+    expect(await result("quadrants-8bit")).toBe("too_large_dimensions");
     decoding.grows = cap;
+    expect(await result("quadrants-8bit")).toBe("made");
+  });
+
+  it("is refused when a growth was refused, though the decoder gives a picture", async () => {
+    decoding.ignoresRefusal = true;
+    decoding.grows = 1280 * 2 ** 20 + 2 ** 16;
+    expect(await result("quadrants-8bit")).toBe("too_large_dimensions");
+    // About 19 MiB, so the 200 MiB asked for below the cap cannot be had.
+    setFlagsFromString("--wasm-max-mem-pages=300");
+    decoding.grows = 200 * 2 ** 20;
+    expect(await result("quadrants-8bit")).toBe("out_of_memory");
+    // The witness: a growth that is given leaves the picture made.
+    setFlagsFromString("--wasm-max-mem-pages=65536");
     expect(await result("quadrants-8bit")).toBe("made");
   });
 
