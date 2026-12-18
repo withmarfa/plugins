@@ -679,7 +679,8 @@ export class TagSync {
     // In the bin or purged: kept due, since the log that named its tags is
     // passed and the row may come back.
     if (first === undefined) {
-      this.put(id, { ...(before ?? { epoch: "" }), due: true });
+      if (before?.due !== true)
+        this.put(id, { ...(before ?? { epoch: "" }), due: true });
       return;
     }
     const spec = row.spec ?? this.host.spec(first.item.type);
