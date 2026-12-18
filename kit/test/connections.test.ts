@@ -572,6 +572,53 @@ describe("connections made in Marfa", () => {
     expect(carried?.removed.map((row) => row.id)).toEqual([two.id]);
   });
 
+  it("of a type people share carry nothing for a row made at the vendor from Marfa, nor for one drawn later", async () => {
+    harness.server.grants.edge_permissions = {
+      "test.blocks": "write",
+      "attached-to": "write",
+    };
+    const attachedTo: ConnectionDefinition = {
+      id: "attached-to",
+      cardinality: "many-to-many",
+      cascade_on_delete: "with-hosts",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.entry"],
+    };
+    const held = vendor([entry(2), entry(3)]);
+    held.connections = [blocks, attachedTo];
+    await harness.twoWay(held);
+    const two = harness.server.row("a:2");
+    const three = harness.server.row("a:3");
+    const made = harness.server.insert(
+      undefined,
+      { title: "Made in Marfa" },
+      "test.entry",
+      "person",
+    );
+    harness.server.drawEdge(made.id, two.id, "attached-to");
+    harness.server.drawEdge(made.id, two.id, "test.blocks");
+    held.vendorIdFor = () => "vA";
+    held.entries = [];
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(held.changes.map((change) => change.kind)).toEqual(["created"]);
+    expect(Object.keys(held.changes[0]?.connections ?? {})).toEqual([
+      "test.blocks",
+    ]);
+
+    harness.server.drawEdge(made.id, three.id, "attached-to");
+    harness.server.drawEdge(made.id, three.id, "test.blocks");
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(
+      held.changes.map((change) => Object.keys(change.connections ?? {})),
+    ).toEqual([["test.blocks"]]);
+    expect(harness.server.targetsOf(made.id, "attached-to")).toEqual([
+      two.id,
+      three.id,
+    ]);
+  });
+
   it("wait while the row is in the bin, and are carried once it is restored", async () => {
     const held = connected([entry(1), entry(2)]);
     await harness.twoWay(held);

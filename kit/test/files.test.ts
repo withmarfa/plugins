@@ -177,7 +177,7 @@ describe("attached-to", () => {
     expect(await once(held)).toBe(0);
   });
 
-  it("leaves a person's attachment of the connector's file to a row of their own, and puts back one to the connector's rows", async () => {
+  it("keeps a person's attachment of the connector's file, to a row of their own or of the connector's, and puts back none", async () => {
     const held: Held = { entries: [issue], files: [], loads: 0 };
     held.files = [file(held, "etag-1", "hello")];
     await once(held);
@@ -199,10 +199,94 @@ describe("attached-to", () => {
     expect(harness.server.targetsOf(attached.id, "attached-to")).toEqual([
       harness.server.row("a:1").id,
       note.id,
+      other.id,
     ]);
-    expect(harness.lastRun().summary).toContain(
-      `the attached-to connections of ${attached.id} were changed in Marfa and put back`,
-    );
+    expect(harness.lastRun().summary).not.toContain("put back");
+  });
+
+  describe("when a person has drawn one", () => {
+    function entry(source: string, vendor: string): Entry {
+      return {
+        source_id: source,
+        properties: { title: source, vendor_id: vendor },
+      };
+    }
+
+    function hostedBy(held: Held, ...hosts: string[]): void {
+      held.files = [
+        {
+          ...file(held, "etag-1", "hello"),
+          connections: {
+            "attached-to": hosts.map((id) => ({ type: "test.entry", id })),
+          },
+        },
+      ];
+    }
+
+    function unhosted(held: Held): void {
+      const bare = file(held, "etag-1", "hello");
+      delete bare.connections;
+      held.files = [bare];
+    }
+
+    function hostsOfFile(): string[] {
+      return harness.server
+        .targetsOf(harness.server.row("f:1").id, "attached-to")
+        .map((id) => String(harness.server.byId(id).source_id))
+        .sort();
+    }
+
+    function attachByPerson(host: string): void {
+      harness.server.drawEdge(
+        harness.server.row("f:1").id,
+        harness.server.row(host).id,
+        "attached-to",
+      );
+    }
+
+    it("is kept by the first write that names the file's hosts", async () => {
+      const held: Held = {
+        entries: [entry("a:1", "v1"), entry("a:3", "v3")],
+        files: [],
+        loads: 0,
+      };
+      unhosted(held);
+      await once(held);
+      attachByPerson("a:3");
+      hostedBy(held, "v1");
+      expect(await once(held)).toBe(0);
+      expect(hostsOfFile()).toEqual(["a:1", "a:3"]);
+    });
+
+    it("stays while the connector moves its own, which goes once the vendor moves the file", async () => {
+      const held: Held = {
+        entries: [entry("a:1", "v1"), entry("a:2", "v2"), entry("a:3", "v3")],
+        files: [],
+        loads: 0,
+      };
+      hostedBy(held, "v1");
+      await once(held);
+      attachByPerson("a:3");
+      expect(await once(held)).toBe(0);
+      expect(hostsOfFile()).toEqual(["a:1", "a:3"]);
+      hostedBy(held, "v2");
+      expect(await once(held)).toBe(0);
+      expect(hostsOfFile()).toEqual(["a:2", "a:3"]);
+    });
+
+    it("leaves the connector's old host in place when the vendor moves the file after the state was cleared", async () => {
+      const held: Held = {
+        entries: [entry("a:1", "v1"), entry("a:2", "v2")],
+        files: [],
+        loads: 0,
+      };
+      hostedBy(held, "v1");
+      await once(held);
+      harness.server.agreements.clear();
+      hostedBy(held, "v2");
+      expect(await once(held)).toBe(0);
+      expect(hostsOfFile()).toEqual(["a:1", "a:2"]);
+    });
   });
 
   it("is the instance's own, never registered, and refused to a key that may not write it", async () => {
