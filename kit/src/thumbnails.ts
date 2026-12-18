@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import decodeWebp, { init as initWebp } from "@jsquash/webp/decode.js";
 import { decode as decodePng, encode as encodePng } from "fast-png";
 import type { DecodedPng } from "fast-png";
@@ -47,9 +49,9 @@ export const maxThumbnailPixels = 25_000_000;
 export const maxInkJpegPixels = 16_000_000;
 
 /**
- * The most pixels for an AVIF, whose decoder takes more memory a pixel than
- * the others; the README gives the peak. The AV1 data may not claim more than
- * the file's boxes do.
+ * The most pixels for an AVIF, whose decoder takes the most memory a pixel; the
+ * README gives the peak. An AVIF whose AV1 data allows a larger frame than its
+ * boxes claim is refused before it is decoded.
  */
 export const maxAvifPixels = 12_500_000;
 
@@ -477,12 +479,27 @@ async function avifSource(bytes: Uint8Array): Promise<Source> {
   return rgbaSource(image.width, image.height, image.data);
 }
 
+let collect: (() => void) | undefined;
+
+// V8 (Node 26.15.1) frees a WebAssembly instance's memory only when it next
+// collects, which can be seconds later, so a second AVIF could decode while the
+// first decoder's memory is still resident.
+function collectGarbage(): void {
+  if (collect === undefined) {
+    setFlagsFromString("--expose-gc");
+    collect = runInNewContext("gc") as () => void;
+    setFlagsFromString("--no-expose-gc");
+  }
+  collect();
+}
+
 let avifTurn: Promise<unknown> = Promise.resolve();
 
-// One AVIF at a time in the process, however many workers a connector runs.
+// One AVIF at a time in the process, however many workers a connector runs,
+// and the last one's decoder gone before the next starts.
 function oneAvifAtATime<T>(work: () => Promise<T>): Promise<T> {
   const turn = avifTurn.then(work);
-  avifTurn = turn.catch(() => undefined);
+  avifTurn = turn.catch(() => undefined).then(collectGarbage);
   return turn;
 }
 
@@ -745,13 +762,14 @@ function holdsThumbnail(uri: string, cap: number): boolean {
 
 /**
  * Makes a data URI of at most 16 KiB for Marfa's `thumbnail` field from a JPEG,
- * PNG, GIF (first frame) or WebP: a JPEG turned upright by Exif and scaled to
- * about 256 pixels, as a PNG where it has clear areas and fits, else a JPEG
- * aiming at 8 KiB, lowering quality, then size, until it fits.
+ * PNG, GIF, WebP or AVIF (an animation's first frame), upright and about 256
+ * pixels: a PNG where it has clear areas and fits, else a JPEG aiming at 8 KiB,
+ * lowering quality, then size, until it fits.
  *
  * Returns why it made nothing; throws only for a limit that is not a positive
  * whole number. Reads no file and starts no process or worker. A picture at the
- * pixel limit takes several hundred megabytes to decode (see the README).
+ * pixel limit takes hundreds of megabytes to decode (see the README); an AVIF
+ * waits for the AVIF before it.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,

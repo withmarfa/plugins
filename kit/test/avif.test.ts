@@ -19,10 +19,11 @@ interface Decoder {
 }
 
 const events: string[] = [];
-const decoders: Decoder[] = [];
+const decoders: WeakRef<Decoder>[] = [];
+let lingering: number[] = [];
 
-// Each decoder the kit starts is recorded, and so is each picture it decodes,
-// so a test can count them and see their order.
+// Each decoder the kit starts is recorded, with how many of the ones before it
+// are still in memory, and so is each picture it decodes.
 vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
   const real = (
     await original<{ default: (options: object) => Promise<Decoder> }>()
@@ -30,11 +31,16 @@ vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
   return {
     default: async (options: object): Promise<Decoder> => {
       events.push("start");
+      lingering.push(
+        decoders.filter((one) => one.deref() !== undefined).length,
+      );
       const decoder = await real(options);
+      // A new WeakRef holds its target until the job ends, so it is made
+      // before the wait, which ends the job.
+      decoders.push(new WeakRef(decoder));
       // A turn of the event loop, so that a second picture started at the same
       // time would start its decoder here if nothing kept it waiting.
       await new Promise((done) => setTimeout(done, 5));
-      decoders.push(decoder);
       const decode = decoder.decode.bind(decoder);
       decoder.decode = (data, bitDepth) => {
         events.push("decode");
@@ -48,6 +54,7 @@ vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
 beforeEach(() => {
   events.length = 0;
   decoders.length = 0;
+  lingering = [];
 });
 
 async function made(bytes: Uint8Array): Promise<ReturnType<typeof open>> {
@@ -127,11 +134,11 @@ describe("a thumbnail from an AVIF", () => {
     near(pixel(thumbnail, 32, 24), red);
   });
 
-  it("is made by a decoder of its own for each picture", async () => {
+  it("is made by a decoder of its own for each picture, and the one before is gone", async () => {
     await made(avif("quadrants-8bit"));
     await made(avif("quadrants-10bit"));
     expect(events).toEqual(["start", "decode", "start", "decode"]);
-    expect(decoders[0]).not.toBe(decoders[1]);
+    expect(lingering).toEqual([0, 0]);
   });
 
   it("is made one at a time when several are asked for at once", async () => {
