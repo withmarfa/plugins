@@ -264,6 +264,7 @@ const pictureExtension = /\.(?:jpe?g|png|gif|webp|avif)$/i;
 interface Candidate {
   url: string;
   width: number | undefined;
+  height: number | undefined;
 }
 
 // Never a Gravatar or a tracking pixel, whichever element names it.
@@ -272,7 +273,9 @@ function pictureAt(
   width: number | undefined,
   height: number | undefined,
   base: Base,
-): { url: URL; width: number | undefined } | undefined {
+):
+  | { url: URL; width: number | undefined; height: number | undefined }
+  | undefined {
   if ((width ?? 2) <= 1 || (height ?? 2) <= 1) return undefined;
   const link = linkOf(address, base);
   if (link === undefined) return undefined;
@@ -281,7 +284,7 @@ function pictureAt(
   if (host === "gravatar.com" || host.endsWith(".gravatar.com")) {
     return undefined;
   }
-  return { url, width };
+  return { url, width, height };
 }
 
 // Never a video or audio, however the entry says so. With neither a medium nor a type, the address's extension decides.
@@ -300,14 +303,23 @@ function pictureOfContent(
     medium === "image" ||
     type.startsWith("image/") ||
     (medium === "" && type === "" && pictureExtension.test(found.url.pathname));
-  return picture ? { url: found.url.href, width: found.width } : undefined;
+  return picture
+    ? { url: found.url.href, width: found.width, height: found.height }
+    : undefined;
 }
 
 function isMeasured(picture: Candidate): boolean {
   return picture.width !== undefined && picture.width > 0;
 }
 
-// The widest picture up to `widestPicture`, else the narrowest above it, else the first; the first listed of equal widths. A lead picture with no width is taken over a measured one under `narrowestLead`, which is a small copy of it.
+function isLead(picture: Candidate): boolean {
+  return (
+    !isMeasured(picture) &&
+    (picture.height === undefined || picture.height >= narrowestLead)
+  );
+}
+
+// A lead picture with no width is taken over a measured one under `narrowestLead`, because it is the original the measured one is a copy of.
 function chosenOf(pictures: Candidate[]): Candidate | undefined {
   const measured = pictures.filter(isMeasured);
   const fitting = measured.filter(
@@ -332,7 +344,7 @@ function chosenOf(pictures: Candidate[]): Candidate | undefined {
   return chosen !== undefined &&
     isMeasured(chosen) &&
     (chosen.width ?? 0) < narrowestLead
-    ? (pictures.find((picture) => !isMeasured(picture)) ?? chosen)
+    ? (pictures.find(isLead) ?? chosen)
     : chosen;
 }
 
@@ -367,7 +379,7 @@ export function mediaPictureOf(
       );
       return found === undefined
         ? []
-        : { url: found.url.href, width: found.width };
+        : { url: found.url.href, width: found.width, height: found.height };
     });
   if (pictures.length === 0) return chosenOf(thumbnails)?.url;
   return chosenOf(

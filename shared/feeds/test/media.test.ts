@@ -187,6 +187,27 @@ describe("an entry's picture from media:content", () => {
     ).toBe("https://example.org/lead.jpg");
   });
 
+  it("does not take a picture with no width and a height under 600 as a lead", () => {
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead-150x150.jpg" height="150"/><media:content url="https://example.org/mid.jpg" width="450"/>`,
+      ),
+    ).toBe("https://example.org/mid.jpg");
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead-150x150.jpg" height="150"/><media:content url="https://example.org/lead.jpg"/><media:content url="https://example.org/mid.jpg" width="450"/>`,
+      ),
+    ).toBe("https://example.org/lead.jpg");
+  });
+
+  it("takes a lead picture with no width over a measured media:thumbnail under 600", () => {
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/t.jpg" width="150" height="150"/><media:content url="https://example.org/lead.jpg"/>`,
+      ),
+    ).toBe("https://example.org/lead.jpg");
+  });
+
   it("keeps a measured picture of 600 pixels or more over one with no width", () => {
     expect(
       pictureOf(
