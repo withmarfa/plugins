@@ -1661,6 +1661,139 @@ describe("the cost of a run", () => {
   });
 });
 
+describe("an event's video call", () => {
+  const video = "https://meet.example.test/aaa-bbbb-ccc";
+  const lobby = "https://meet.example.test/old-lobby";
+  const dial = { entryPointType: "phone", uri: "tel:+442071234567" };
+  const meeting = (rest: Record<string, unknown>) =>
+    timed(
+      "call",
+      "Standup",
+      "2026-11-02T09:00:00Z",
+      "2026-11-02T09:15:00Z",
+      london,
+      rest,
+    );
+
+  it("holds the video entry point, which wins over hangoutLink", async () => {
+    calendar.put(
+      me,
+      meeting({
+        hangoutLink: lobby,
+        conferenceData: {
+          entryPoints: [
+            dial,
+            { entryPointType: "more", uri: "https://example.test/more" },
+            { entryPointType: "video", uri: video },
+          ],
+        },
+      }),
+    );
+
+    expect(await once()).toBe(0);
+
+    expect(row(`${me}/call`).properties["conference_url"]).toBe(video);
+  });
+
+  it("holds hangoutLink where the event has no conference data", async () => {
+    calendar.put(me, meeting({ hangoutLink: lobby }));
+
+    expect(await once()).toBe(0);
+
+    expect(row(`${me}/call`).properties["conference_url"]).toBe(lobby);
+  });
+
+  it("holds nothing for a phone-only conference, and keeps only an https address", async () => {
+    calendar.put(me, meeting({ conferenceData: { entryPoints: [dial] } }));
+    calendar.put(
+      me,
+      timed(
+        "plain",
+        "Plain",
+        "2026-11-02T10:00:00Z",
+        "2026-11-02T10:15:00Z",
+        london,
+        {
+          hangoutLink: "http://meet.example.test/plain",
+          conferenceData: {
+            entryPoints: [
+              { entryPointType: "video", uri: "javascript:alert(1)" },
+            ],
+          },
+        },
+      ),
+    );
+    calendar.put(
+      me,
+      timed(
+        "fallback",
+        "Fallback",
+        "2026-11-02T11:00:00Z",
+        "2026-11-02T11:15:00Z",
+        london,
+        {
+          hangoutLink: lobby,
+          conferenceData: {
+            entryPoints: [
+              { entryPointType: "video", uri: "http://meet.example.test/x" },
+            ],
+          },
+        },
+      ),
+    );
+
+    expect(await once()).toBe(0);
+
+    expect(row(`${me}/call`).properties["conference_url"] ?? null).toBeNull();
+    expect(row(`${me}/plain`).properties["conference_url"] ?? null).toBeNull();
+    expect(row(`${me}/fallback`).properties["conference_url"]).toBe(lobby);
+  });
+
+  it("loses the address when the call is removed", async () => {
+    calendar.put(me, meeting({ hangoutLink: lobby }));
+    expect(await once()).toBe(0);
+    expect(row(`${me}/call`).properties["conference_url"]).toBe(lobby);
+
+    calendar.put(me, meeting({ hangoutLink: undefined }));
+    expect(await once()).toBe(0);
+
+    expect(row(`${me}/call`).properties["conference_url"] ?? null).toBeNull();
+  });
+
+  it("is added to an event saved before, once, and a later run writes nothing", async () => {
+    calendar.put(me, meeting({ hangoutLink: lobby }));
+    expect(await once()).toBe(0);
+    const saved = row(`${me}/call`);
+    // The row, and the calendar's progress, as the release before this field saved them.
+    Reflect.deleteProperty(saved.properties, "conference_url");
+    const kept = server.states.get("google-calendar") as {
+      state: { calendars: Record<string, { shape: string }> };
+    };
+    const held = kept.state.calendars[me];
+    const before = "184bd9dc0a9bb4bd";
+    expect(held?.shape).not.toBe(before);
+    if (held !== undefined) held.shape = before;
+
+    expect(await once()).toBe(0);
+    expect(row(`${me}/call`).properties["conference_url"]).toBe(lobby);
+
+    const version = row(`${me}/call`).version;
+    server.requests.length = 0;
+    expect(await once()).toBe(0);
+    expect(
+      server.requests
+        .filter(
+          (request) =>
+            request.method !== "GET" &&
+            request.path.startsWith("/items") &&
+            request.path !== "/items/lookup",
+        )
+        .map((request) => `${request.method} ${request.path}`),
+    ).toEqual([]);
+    expect(row(`${me}/call`).version).toBe(version);
+  });
+});
+
 describe("a calendar id with a slash", () => {
   const odd = "group/shared@example.com";
 

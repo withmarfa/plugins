@@ -38,6 +38,10 @@
       "type": "string",
       "description": "The event's iCalendar UID, the same on every copy of it."
     },
+    "conference_url": {
+      "type": "string",
+      "description": "The https address that joins the event's video call: the video entry point of its conference data, else Google's hangoutLink. Read only: Marfa never makes, changes or removes a call in Google."
+    },
     "etag": {
       "type": "string",
       "description": "Google's version of the event as last read."

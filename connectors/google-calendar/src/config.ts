@@ -51,6 +51,7 @@ export const eventReadOnly = [
   "visibility",
   "ical_uid",
   "etag",
+  "conference_url",
   childOf,
 ] as const;
 
@@ -100,6 +101,7 @@ export const eventFields = [
   "visibility",
   "ical_uid",
   "etag",
+  "conference_url",
 ] as const;
 
 export { calendarDefinition, eventDefinition };

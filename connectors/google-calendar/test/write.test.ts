@@ -206,6 +206,21 @@ const planning = {
 };
 
 describe("an event made in Marfa", () => {
+  it("never asks Google for a call, whatever conference_url holds", async () => {
+    await landed();
+    made({
+      ...planning,
+      conference_url: "https://meet.example.test/aaa-bbbb-ccc",
+    });
+
+    await landed();
+
+    expect(writes("POST")).toHaveLength(1);
+    expect(JSON.stringify(writes("POST")[0]?.body)).not.toMatch(
+      /conference|hangout/i,
+    );
+  });
+
   it.each([
     {
       googleStatus: "tentative",
@@ -704,6 +719,47 @@ describe("an edit made in Marfa", () => {
     });
     expect(server.byId(one.id).properties["etag"]).toBe(
       calendar.event(me, "e1")?.["etag"],
+    );
+  });
+
+  it("never sends or removes a call, and puts back a change to conference_url", async () => {
+    const call = {
+      hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",
+      conferenceData: {
+        conferenceId: "aaa-bbbb-ccc",
+        entryPoints: [
+          {
+            entryPointType: "video",
+            uri: "https://meet.example.test/aaa-bbbb-ccc",
+          },
+        ],
+      },
+    };
+    const one = await read(
+      timed(
+        "e1",
+        "Lunch",
+        "2026-11-02T12:00:00Z",
+        "2026-11-02T13:00:00Z",
+        call,
+      ),
+    );
+    expect(one.properties["conference_url"]).toBe(call.hangoutLink);
+
+    server.edit(one.id, {
+      title: "Long lunch",
+      starts_at: "2026-11-02T12:30:00Z",
+      conference_url: "https://elsewhere.example.test/room",
+    });
+    await landed();
+
+    expect(writes()).toHaveLength(1);
+    const body = writes("PATCH")[0]?.body ?? {};
+    expect(Object.keys(body).sort()).toEqual(["end", "start", "summary"]);
+    expect(JSON.stringify(body)).not.toMatch(/conference|hangout/i);
+    expect(calendar.event(me, "e1")).toMatchObject(call);
+    expect(server.byId(one.id).properties["conference_url"]).toBe(
+      call.hangoutLink,
     );
   });
 

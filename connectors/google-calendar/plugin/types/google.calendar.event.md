@@ -2,4 +2,6 @@
 
 **Recurrence:** a series is one row carrying its rule. A changed occurrence is its own row, a child of the series through `parent-of`.
 
+**Video call:** `conference_url` is the https address that joins the event's video call, read only. Open it to join; Marfa never makes, changes or removes a call in Google.
+
 **Edges:** `google.calendar.in-calendar` runs to its calendar.
