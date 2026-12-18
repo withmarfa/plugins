@@ -54,6 +54,7 @@ const sharedWithPeople: ReadonlySet<string> = new Set([
   "excerpt-of",
   "about",
   "derived-from",
+  "attached-to",
 ]);
 
 const inboundReads = 8;
@@ -615,11 +616,11 @@ export class Connections {
     known: ReadonlySet<string>,
     placing = false,
   ): Promise<Map<string, Edge>> {
-    // References, excerpts, notes about a row and what a row was derived from
-    // are shared with links people make themselves, even between the
-    // connector's own types. Only its agreed or requested targets belong to
-    // this connector's reconciliation, and, for a create the connection
-    // places, the edges it is made under.
+    // References, excerpts, notes about a row, what a row was derived from
+    // and a file's attachments are shared with links people make themselves,
+    // even between the connector's own types. Only its agreed or requested
+    // targets belong to this connector's reconciliation, and, for a create the
+    // connection places, the edges it is made under.
     const ofType = edges.filter(
       (edge) =>
         edge.edge_type === kind.id &&
