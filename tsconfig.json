@@ -59,6 +59,9 @@
       "path": "connectors/apple-music"
     },
     {
+      "path": "connectors/youtube"
+    },
+    {
       "path": "scripts"
     }
   ]

@@ -1,0 +1,56 @@
+{
+  "name": "youtube",
+  "title": "YouTube",
+  "description": "The videos you like, your playlists and the channels you subscribe to on YouTube, read only, through the YouTube Data API.",
+  "mark": "simple-icons:youtube",
+  "maker": "WithMarfa",
+  "marfa": "0.0.145",
+  "connector": {
+    "source": "youtube",
+    "source_name": "YouTube",
+    "source_mark": "simple-icons:youtube",
+    "kinds": [
+      { "name": "video", "type": "youtube.video", "direction": "in" },
+      { "name": "channel", "type": "youtube.channel", "direction": "in" },
+      { "name": "playlist", "type": "youtube.playlist", "direction": "in" }
+    ],
+    "edge_types": ["in-collection"],
+    "settings": [
+      {
+        "name": "google_client_id",
+        "label": "Google client ID",
+        "kind": "text",
+        "required": true
+      },
+      {
+        "name": "google_client_secret",
+        "label": "Google client secret",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "google_refresh_token",
+        "label": "Google refresh token",
+        "kind": "text",
+        "secret": true,
+        "required": false
+      },
+      {
+        "name": "youtube_confirm_archives",
+        "label": "Confirmation of a held batch of archives",
+        "kind": "text",
+        "required": false
+      }
+    ],
+    "sign_in": {
+      "kind": "oauth2",
+      "provider": "google",
+      "scopes": ["openid", "https://www.googleapis.com/auth/youtube.readonly"],
+      "client_id_setting": "google_client_id",
+      "client_secret_setting": "google_client_secret",
+      "token_setting": "google_refresh_token"
+    },
+    "runs": { "on": "host" }
+  }
+}

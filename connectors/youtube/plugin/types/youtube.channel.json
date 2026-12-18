@@ -1,0 +1,21 @@
+{
+  "id": "youtube.channel",
+  "label": "YouTube Channel",
+  "description": "A YouTube channel the person subscribes to, with its name, picture, description and handle, and the person's videos from it in the collection.",
+  "parent": "core.media.series",
+  "fields": {
+    "channel_id": {
+      "type": "string",
+      "description": "YouTube's own ID for the channel."
+    },
+    "handle": {
+      "type": "string",
+      "description": "The channel's handle, such as @name, as YouTube gives it."
+    },
+    "subscribed_at": {
+      "type": "datetime",
+      "description": "When the person subscribed to the channel."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "body" }
+}

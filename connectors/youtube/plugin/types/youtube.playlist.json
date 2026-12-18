@@ -1,0 +1,32 @@
+{
+  "id": "youtube.playlist",
+  "label": "YouTube Playlist",
+  "description": "A playlist of the person's own on YouTube, or their Liked videos. Its videos join it with in-collection, in YouTube's order, and Liked videos in the order they were liked.",
+  "parent": "core.collection",
+  "fields": {
+    "playlist_id": {
+      "type": "string",
+      "description": "YouTube's own ID for the playlist. Liked videos is LL."
+    },
+    "playlist_type": {
+      "type": "enum",
+      "enum_values": ["liked", "own"],
+      "description": "Whether this is the person's Liked videos or a playlist they made."
+    },
+    "privacy": {
+      "type": "enum",
+      "enum_values": ["public", "unlisted", "private"],
+      "description": "Who can watch the playlist, as YouTube says."
+    },
+    "url": { "type": "url", "description": "The playlist's page on YouTube." },
+    "image_url": {
+      "type": "url",
+      "description": "The picture YouTube shows for the playlist, the largest it lists."
+    },
+    "thumbnail": {
+      "type": "thumbnail",
+      "description": "A small copy of the playlist's picture, made by the connector."
+    }
+  },
+  "display_hints": { "title_field": "title", "body_field": "description" }
+}
