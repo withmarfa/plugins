@@ -65,11 +65,18 @@ export function webUrl(value: string | null | undefined): string | undefined {
   }
 }
 // Readwise's stock cover for a source with none, matched by file name: the host also serves real covers.
-export const stockCover =
-  /^d34adp677peecb\.cloudfront\.net\/static\/images\/article\d+\.[0-9a-f]+\.png$/;
-export function isStockCover(value: string | null | undefined): boolean {
+export const stockCover = {
+  host: "d34adp677peecb.cloudfront.net",
+  path: String.raw`^/static/images/article\d+\.[0-9a-f]+\.png$`,
+};
+const stockCoverPath = new RegExp(stockCover.path);
+function isStockCover(value: string | null | undefined): boolean {
   const url = value ? URL.parse(value) : null;
-  return url !== null && stockCover.test(url.host + url.pathname);
+  return (
+    url !== null &&
+    url.host === stockCover.host &&
+    stockCoverPath.test(url.pathname)
+  );
 }
 export function date(value: string | null | undefined): string | undefined {
   return value &&

@@ -510,7 +510,7 @@ export async function sync(
     [...context.written(sourceType.id)].sort(),
     [...context.written(highlightType.id)].sort(),
     // A change to the rule reads every source again, so rows saved under the old one are rewritten.
-    stockCover.source,
+    stockCover,
   ]);
   const scope = context.forScope("export", {
     retry: { mode: "refetch", context: hash([account, base, shape]) },

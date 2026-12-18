@@ -564,6 +564,40 @@ describe("a run with thumbnails", () => {
     expect(warnings(marfa)).toEqual([]);
   });
 
+  it("clears a stock cover saved before the rule when the source is read again, and then leaves the row alone", async () => {
+    const { marfa, vendor, once, restart } = await fixture();
+    const [book] = vendor.sources;
+    if (book === undefined) throw new Error("fixture source missing");
+    const stock =
+      "https://d34adp677peecb.cloudfront.net/static/images/article0.00998d930354.png";
+    book.cover_image_url = stock;
+    await once();
+    const held = marfa.row("primary:source:1");
+    expect(held.properties).not.toHaveProperty("image_url");
+
+    // The row an earlier release left: its stock picture as image and thumbnail, both agreed with Readwise.
+    held.properties["image_url"] = stock;
+    held.properties["thumbnail"] = from[cover];
+    const agreed = marfa.agreements.get(held.id)?.record as Record<
+      "vendor" | "marfa",
+      Record<string, string>
+    >;
+    for (const side of [agreed.vendor, agreed.marfa])
+      side["image_url"] = side["cover_image_url"] ?? "";
+    restart();
+
+    await once();
+
+    const source = marfa.row("primary:source:1");
+    expect(source.properties).not.toHaveProperty("image_url");
+    expect(source.properties).not.toHaveProperty("thumbnail");
+    expect(source.properties["cover_image_url"]).toBe(stock);
+    const version = source.version;
+    await once();
+    expect(marfa.row("primary:source:1").version).toBe(version);
+    expect(warnings(marfa)).toEqual([]);
+  });
+
   it("clears it when the image changes, and when the image goes", async () => {
     const { marfa, book, once } = await seeded();
     book.cover_image_url = "https://127.0.0.1:9/other.jpg";
