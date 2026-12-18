@@ -13,7 +13,6 @@ import {
   type GetChapters,
   type Pass,
 } from "../src/extras.js";
-import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import type { ChapterRefusals } from "../src/extras.js";
 import type { Row } from "../src/rows.js";
 
