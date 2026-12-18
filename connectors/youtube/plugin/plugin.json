@@ -51,6 +51,6 @@
       "client_secret_setting": "google_client_secret",
       "token_setting": "google_refresh_token"
     },
-    "runs": { "on": "host" }
+    "runs": { "on": "host", "every_minutes": 180 }
   }
 }

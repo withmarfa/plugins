@@ -46,7 +46,7 @@ YouTube gives a Google Cloud project 10,000 units a day, spent by every request,
 
 A run costs 4 units, plus one for every 50 likes, one for every 50 videos in each of your own playlists (at least one for each playlist) and one for every 50 subscriptions after the first 50, and one for every 50 videos that Marfa holds as unavailable and no list shows, which it asks about again each run. A first run costs about twice that, since it also asks for the details of each new video.
 
-Marfa runs a connector every 15 minutes unless you set another interval, which for 5,000 likes is 96 runs and about 10,000 units a day, the whole quota. **Set the interval to every 3 hours** with `marfa plugins interval youtube 180`: 5,000 likes then cost about 830 units a day. A plugin can't set its own default interval yet, so this is a step you take once, after adding it.
+The plugin runs every 3 hours unless you choose another interval: 5,000 likes then cost about 830 units a day. Every 15 minutes would be 96 runs and about 10,000 units a day for 5,000 likes, the whole quota. Change it with `marfa plugins interval youtube <minutes>`, and go back to the plugin's own with `marfa plugins interval youtube --default`.
 
 When the day's quota is spent the run fails, writes and archives nothing, and keeps the condition `youtube:quota`. The connector asks YouTube nothing more until the next midnight Pacific time, and then reads from the start. The condition clears at the first run that gets through.
 
@@ -80,8 +80,7 @@ The connector reads nothing and stops with exit code `4` until you sign in again
    - While the consent screen is in Testing, add your Google account as a test user. Google ends the sign-in after 7 days for an External app, so publish the app for a lasting one.
    - Add `<sign-in address>/connect/oauth/callback` as an authorized redirect URI. Google accepts only an HTTPS address on a domain name, not an IP address. `localhost` is the one exception.
 4. Store the client: `marfa plugins settings youtube --set google_client_id=<client ID>`, then `marfa plugins secret youtube google_client_secret`.
-5. Run it every 3 hours: `marfa plugins interval youtube 180`.
-6. Sign in, open the address it prints in a browser, and choose the account: `marfa plugins sign-in youtube --wait`.
+5. Sign in, open the address it prints in a browser, and choose the account: `marfa plugins sign-in youtube --wait`.
 
 Until you sign in, the connector stops with the condition `google:sign-in`.
 

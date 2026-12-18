@@ -53,6 +53,7 @@ export function connector(options?: YoutubeOptions): Connector<Settings> {
     sourceName: "YouTube",
     sourceMark: "simple-icons:youtube",
     readme: "connectors/youtube/README.md",
+    runEvery: 180,
     types: [
       {
         name: "video",
