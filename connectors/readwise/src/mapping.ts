@@ -64,6 +64,20 @@ export function webUrl(value: string | null | undefined): string | undefined {
     return undefined;
   }
 }
+// Readwise's stock cover for a source with none, matched by file name: the host also serves real covers.
+export const stockCover = {
+  host: "d34adp677peecb.cloudfront.net",
+  path: String.raw`^/static/images/article\d+\.[0-9a-f]+\.png$`,
+};
+const stockCoverPath = new RegExp(stockCover.path);
+function isStockCover(value: string | null | undefined): boolean {
+  const url = value ? URL.parse(value) : null;
+  return (
+    url !== null &&
+    url.host === stockCover.host &&
+    stockCoverPath.test(url.pathname)
+  );
+}
 export function date(value: string | null | undefined): string | undefined {
   return value &&
     /^\d{4}-\d\d-\d\dT/.test(value) &&
@@ -85,7 +99,9 @@ export function mapSource(account: string, source: Source): Entry {
     description: source.summary,
     notes: source.document_note,
     url: webUrl(source.source_url) ?? webUrl(source.readwise_url),
-    image_url: webUrl(source.cover_image_url),
+    image_url: isStockCover(source.cover_image_url)
+      ? undefined
+      : webUrl(source.cover_image_url),
     category: source.category,
     readwise_source: source.source,
     source_url: source.source_url,

@@ -87,6 +87,46 @@ describe("Readwise mapping", () => {
       ).properties["title"],
     ).toBe("Readwise source 7");
   });
+  describe("a cover", () => {
+    const stockHost = "https://d34adp677peecb.cloudfront.net/static/images";
+    const coverOf = (cover: string) =>
+      mapSource(
+        "one",
+        first(
+          parsePage(
+            page([{ ...source, cover_image_url: cover, highlights: [] }]),
+          ).results,
+        ),
+      ).properties;
+    it.each([
+      "article0.00998d930354.png",
+      "article1.be68295a7e40.png",
+      "article2.74d541386bbf.png",
+      "article3.5c705a01b476.png",
+      "article4.6bc1851654a0.png",
+      "article2.0123456789ab.png",
+    ])("is no image when it is Readwise's stock picture %s", (name) => {
+      const properties = coverOf(`${stockHost}/${name}`);
+      expect(properties).not.toHaveProperty("image_url");
+      expect(properties["cover_image_url"]).toBe(`${stockHost}/${name}`);
+    });
+    it.each([
+      [
+        "a real cover on the stock host",
+        "https://d34adp677peecb.cloudfront.net/uploads/real.jpg",
+      ],
+      [
+        "a picture of another name on the stock host",
+        `${stockHost}/wisereads/base/owl.24130856a41e.jpg`,
+      ],
+      [
+        "a stock name on another host",
+        "https://cdn.example.com/static/images/article2.74d541386bbf.png",
+      ],
+    ])("is kept as the image for %s", (_name, cover) => {
+      expect(coverOf(cover)["image_url"]).toBe(cover);
+    });
+  });
   it("keeps passages, annotations, locations, tags and the source relationship", () => {
     const parsed = first(parsePage(page()).results);
     const entry = mapHighlight("one", 42, first(parsed.highlights));

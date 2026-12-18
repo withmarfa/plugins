@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Entry, PendingInbound, Item } from "@withmarfa/connector";
@@ -5,6 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import {
   InvalidCursor,
   RateLimited,
+  highlightType,
+  sourceType,
   type ExportClient,
   type Query,
 } from "../src/readwise.js";
@@ -279,6 +282,43 @@ describe("Readwise export checkpoints", () => {
     await f.run();
     expect(f.requests.at(-1)).toEqual({ updatedAfter: lower });
     expect(f.kept().completed).toBe(new Date(start + 60_000).toISOString());
+  });
+  it("rewrites the sources of a run saved before the stock-cover rule once, in a whole read, and then reads only what changed", async () => {
+    const stock =
+      "https://d34adp677peecb.cloudfront.net/static/images/article2.74d541386bbf.png";
+    const f = fixture();
+    f.setAnswer(() =>
+      Promise.resolve({
+        ...page(),
+        results: page().results.map((source) => ({
+          ...source,
+          cover_image_url: stock,
+        })),
+      }),
+    );
+    await f.run();
+    // The shape a run saved before the rule held: the rule is the only thing the shape now adds.
+    const before = createHash("sha256")
+      .update(
+        JSON.stringify([
+          f.context.env.readwise_reader_api_url,
+          sourceType,
+          highlightType,
+          ["text", "title"],
+          ["text", "title"],
+        ]),
+      )
+      .digest("hex");
+    await f.scope.state.checkpoint("export", { ...f.kept(), shape: before });
+    const asked = f.requests.length;
+    f.setNow(start + 60_000);
+    await f.run();
+    await f.run();
+    expect(f.requests[asked]).toEqual({});
+    expect(f.requests[asked + 1]?.updatedAfter).toBeTypeOf("string");
+    const [rewritten] = f.written.at(-2)?.entries ?? [];
+    expect(rewritten?.properties).not.toHaveProperty("image_url");
+    expect(rewritten?.properties["cover_image_url"]).toBe(stock);
   });
   it("performs daily and effective-field rescans without fabricating source update times", async () => {
     const f = fixture();
