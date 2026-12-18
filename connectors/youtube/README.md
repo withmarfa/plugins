@@ -44,7 +44,7 @@ YouTube gives a Google Cloud project 10,000 units a day, spent by every request,
 | 500   | 24 units  | 14 units       |
 | 5,000 | 204 units | 104 units      |
 
-A run costs about 4 units, one for every 50 likes, one for every 50 videos in your own playlists and one for every 50 subscriptions. A first run costs about twice that, since it also asks for the details of each new video.
+A run costs 4 units, plus one for every 50 likes, one for every 50 videos in each of your own playlists (at least one for each playlist) and one for every 50 subscriptions after the first 50. A first run costs about twice that, since it also asks for the details of each new video.
 
 Marfa runs a connector every 15 minutes unless you set another interval, which for 5,000 likes is 96 runs and about 10,000 units a day, the whole quota. **Set the interval to every 3 hours** with `marfa plugins interval youtube 180`: 5,000 likes then cost about 830 units a day. A plugin can't set its own default interval yet, so this is a step you take once, after adding it.
 
