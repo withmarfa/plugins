@@ -78,6 +78,7 @@ describe("which refusals hold, and for how long", () => {
     ["bad_status", 429, "soon"],
     ["bad_status", 500, "soon"],
     ["bad_status", 503, "soon"],
+    ["out_of_memory", undefined, "soon"],
     ["bad_status", undefined, "soon"],
     ["timed_out", undefined, "soon"],
     ["fetch_failed", undefined, "soon"],

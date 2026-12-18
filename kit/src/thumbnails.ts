@@ -63,6 +63,8 @@ export const maxAvifPixels = 12_500_000;
  * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
  *   file, an unsupported feature such as animated WebP).
  * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
+ * - `out_of_memory`: the AVIF decoder could not get the memory it needed, a
+ *   failure that may pass.
  */
 export type ThumbnailRefusal =
   | "not_a_picture"
@@ -71,7 +73,8 @@ export type ThumbnailRefusal =
   | "too_large_dimensions"
   | "unsupported_type"
   | "undecodable"
-  | "does_not_fit";
+  | "does_not_fit"
+  | "out_of_memory";
 
 export interface ThumbnailOptions {
   /** Lowers the limit of 16 KiB; a higher value changes nothing. */
@@ -100,6 +103,10 @@ class Undecodable extends Error {
 
 class TooLarge extends Error {
   override name = "TooLarge";
+}
+
+class OutOfMemory extends Error {
+  override name = "OutOfMemory";
 }
 
 interface Source {
@@ -454,28 +461,71 @@ type AvifDecoderFactory = (options: {
 
 let avifModule: Promise<object> | undefined;
 
+// The most `@jsquash/avif` 2.1.1 grows its heap to (`getHeapMax`); a picture
+// that asks for more will never decode.
+const avifHeapMax = 2 ** 31;
+
+// libavif 1.0.1 reports a heap that could not grow only as a decode that
+// failed, so the growth Emscripten asks for is watched.
+function watchGrowth(imports: object, refused: () => void): void {
+  for (const functions of Object.values(imports) as Record<string, unknown>[]) {
+    for (const [name, grow] of Object.entries(functions)) {
+      if (typeof grow !== "function") continue;
+      if (grow.name !== "_emscripten_resize_heap") continue;
+      functions[name] = (size: number): unknown => {
+        const grew = (grow as (size: number) => unknown)(size);
+        if (grew !== true && size >>> 0 <= avifHeapMax) refused();
+        return grew;
+      };
+      return;
+    }
+  }
+  throw new Error("no heap growth to watch");
+}
+
 // A decoder, and its memory, per picture: one that has decoded a large
 // picture keeps all the memory it grew to.
 async function avifSource(bytes: Uint8Array): Promise<Source> {
   provideImageData();
-  avifModule ??= wasm.compile(avifDecoderWasm());
-  const module = await avifModule;
-  const decoder = await (createAvifDecoder as unknown as AvifDecoderFactory)({
-    noInitialRun: true,
-    print: () => undefined,
-    printErr: () => undefined,
-    instantiateWasm(imports, done) {
-      const instance = new wasm.Instance(module, imports);
-      done(instance);
-      return instance.exports;
-    },
-  });
+  const heap = { refused: false };
+  let decoder: AvifDecoder;
+  try {
+    avifModule ??= wasm.compile(avifDecoderWasm()).catch((error: unknown) => {
+      avifModule = undefined;
+      throw error;
+    });
+    const module = await avifModule;
+    decoder = await (createAvifDecoder as unknown as AvifDecoderFactory)({
+      noInitialRun: true,
+      print: () => undefined,
+      printErr: () => undefined,
+      instantiateWasm(imports, done) {
+        watchGrowth(imports, () => {
+          heap.refused = true;
+        });
+        const instance = new wasm.Instance(module, imports);
+        done(instance);
+        return instance.exports;
+      },
+    });
+  } catch (error) {
+    // V8 throws a RangeError when it cannot reserve WebAssembly memory.
+    throw error instanceof RangeError ? new OutOfMemory() : error;
+  }
   // libavif 1.0.1 decodes the track of a file branded `avis`; branded `avif`,
-  // it decodes the primary item, which is an animation's first frame.
-  const branded = bytes.slice();
+  // it decodes the primary item, which is an animation's first frame. A
+  // Buffer's `slice` would share the caller's bytes.
+  const branded = new Uint8Array(bytes);
   branded.set([0x61, 0x76, 0x69, 0x66], 8);
-  const image = decoder.decode(branded, 8);
-  if (image === null) throw new Undecodable("no picture");
+  let image: Image | null = null;
+  try {
+    image = decoder.decode(branded, 8);
+  } catch (error) {
+    if (!heap.refused) throw error;
+  }
+  if (image === null) {
+    throw heap.refused ? new OutOfMemory() : new Undecodable("no picture");
+  }
   return rgbaSource(image.width, image.height, image.data);
 }
 
@@ -499,7 +549,8 @@ let avifTurn: Promise<unknown> = Promise.resolve();
 // and the last one's decoder gone before the next starts.
 function oneAvifAtATime<T>(work: () => Promise<T>): Promise<T> {
   const turn = avifTurn.then(work);
-  avifTurn = turn.catch(() => undefined).then(collectGarbage);
+  // A turn or a collection that fails holds back no later turn.
+  avifTurn = turn.then(collectGarbage, collectGarbage).catch(() => undefined);
   return turn;
 }
 
@@ -812,7 +863,7 @@ async function reduced(
   type: "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif",
   orientations: readonly number[],
   maxPixels: number,
-): Promise<Pixels | "undecodable" | "too_large_dimensions"> {
+): Promise<Pixels | "undecodable" | "too_large_dimensions" | "out_of_memory"> {
   if (type === "image/webp") await startWebp();
   let source: Source;
   try {
@@ -824,7 +875,9 @@ async function reduced(
       "image/avif": avifSource,
     }[type](bytes);
   } catch (error) {
-    return error instanceof TooLarge ? "too_large_dimensions" : "undecodable";
+    if (error instanceof TooLarge) return "too_large_dimensions";
+    if (error instanceof OutOfMemory) return "out_of_memory";
+    return "undecodable";
   }
   if (source.width * source.height > maxPixels) {
     return "too_large_dimensions";

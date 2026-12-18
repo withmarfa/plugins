@@ -18,6 +18,11 @@ import { join } from "node:path";
  * - `flat-10000`: 10,000 by 10,000 of one blue, by `avifenc -s 10 -q 20 -y 420`.
  * - `exif-orientation-6`: the 8-bit quadrants with `--exif` naming orientation
  *   6, from which avifenc also writes `irot` 3.
+ * - `layered-progressive`: the quadrants as two layers, one frame each, by
+ *   `avifenc --progressive -q 60 -s 6`.
+ * - `grid-2x2`: 128 by 128, red, lime, blue and white quarters of 64 by 64,
+ *   each its own tile, by `avifenc -q 60 -s 6 -y 420 -g 2x2`.
+ * - `flat-3000`: 3,000 by 3,000 of one blue, by `avifenc -s 10 -q 20 -y 420`.
  */
 export function avif(name: string): Uint8Array {
   return new Uint8Array(
@@ -63,7 +68,7 @@ function child(
   return found;
 }
 
-const box = (type: string, ...parts: Uint8Array[]): Buffer => {
+export const box = (type: string, ...parts: Uint8Array[]): Buffer => {
   const body = Buffer.concat(parts);
   const head = Buffer.alloc(8);
   head.writeUInt32BE(8 + body.length);
@@ -71,7 +76,7 @@ const box = (type: string, ...parts: Uint8Array[]): Buffer => {
   return Buffer.concat([head, body]);
 };
 
-const be = (value: number, bytes: number): Buffer => {
+export const be = (value: number, bytes: number): Buffer => {
   const out = Buffer.alloc(bytes);
   out.writeUIntBE(value, 0, bytes);
   return out;
@@ -264,4 +269,157 @@ export function withoutProperty(bytes: Uint8Array, type: string): Uint8Array {
     }
   }
   return out;
+}
+
+/** Each whole OBU in AV1 data whose OBUs all carry their size. */
+export function obus(payload: Uint8Array): Uint8Array[] {
+  const found: Uint8Array[] = [];
+  for (let start = 0; start < payload.length;) {
+    let at = start + 1;
+    let size = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = payload[at] ?? 0;
+      at += 1;
+      size += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) break;
+    }
+    found.push(payload.slice(start, at + size));
+    start = at + size;
+  }
+  return found;
+}
+
+/** The first OBU of `type` in AV1 data. */
+export function obuOf(payload: Uint8Array, type: number): Uint8Array {
+  const found = obus(payload).find((one) => (one[0] ?? 0) >> 3 === type);
+  if (found === undefined) throw new Error(`no OBU of type ${String(type)}`);
+  return found;
+}
+
+/** A padding OBU (type 15) of `length` bytes in all, from 3 to 16,386. */
+export function paddingObu(length: number): Uint8Array {
+  const body = length - 3;
+  if (body < 0 || body >= 2 ** 14) throw new Error("no such padding");
+  const obu = new Uint8Array(length);
+  obu.set([(15 << 3) | 0b010, 0x80 | (body & 0x7f), body >> 7]);
+  // libaom 3.15 refuses padding whose last byte is not trailing bits.
+  if (body > 0) obu[length - 1] = 0x80;
+  return obu;
+}
+
+/** The whole property box `type` of a picture avifenc made. */
+export function propertyOf(bytes: Uint8Array, type: string): Uint8Array {
+  const meta = child(bytes, 0, bytes.length, "meta");
+  const iprp = child(bytes, meta.body + 4, meta.end, "iprp");
+  const ipco = child(bytes, iprp.body, iprp.end, "ipco");
+  const found = child(bytes, ipco.body, ipco.end, type);
+  return bytes.slice(found.start, found.end);
+}
+
+export const ispe = (width: number, height: number): Buffer =>
+  box("ispe", be(0, 4), be(width, 4), be(height, 4));
+
+export interface BuiltItem {
+  readonly id: number;
+  readonly type: string;
+  /** Each extent's offset into the body of `mdat`, and its length. */
+  readonly extents: readonly (readonly [number, number])[];
+  /** Indexes into `properties`, from 1. */
+  readonly properties?: readonly number[];
+}
+
+/**
+ * An AVIF of the items given, with their data in one `mdat`. `iloc`, when
+ * given, is the whole box in place of the one the items' extents make.
+ */
+export function assembled(options: {
+  readonly primary: number;
+  readonly items: readonly BuiltItem[];
+  readonly properties: readonly Uint8Array[];
+  readonly references?: readonly {
+    readonly type: string;
+    readonly from: number;
+    readonly to: readonly number[];
+  }[];
+  readonly mdat: Uint8Array;
+  readonly iloc?: Uint8Array;
+}): Uint8Array {
+  const { items } = options;
+  const iloc = (mdat: number): Uint8Array =>
+    options.iloc ??
+    box(
+      "iloc",
+      be(0, 4),
+      Uint8Array.of(0x44, 0),
+      be(items.length, 2),
+      ...items.flatMap((item) => [
+        be(item.id, 2),
+        be(0, 2),
+        be(item.extents.length, 2),
+        ...item.extents.flatMap(([offset, length]) => [
+          be(mdat + offset, 4),
+          be(length, 4),
+        ]),
+      ]),
+    );
+  const listed = items.filter((item) => item.properties !== undefined);
+  const meta = (mdat: number): Buffer =>
+    box(
+      "meta",
+      be(0, 4),
+      box("hdlr", Buffer.alloc(8), Buffer.from("pict"), Buffer.alloc(13)),
+      box("pitm", be(0, 4), be(options.primary, 2)),
+      iloc(mdat),
+      box(
+        "iinf",
+        be(0, 4),
+        be(items.length, 2),
+        ...items.map((item) =>
+          box(
+            "infe",
+            Uint8Array.of(2, 0, 0, 0),
+            be(item.id, 2),
+            be(0, 2),
+            Buffer.from(`${item.type}\0`, "latin1"),
+          ),
+        ),
+      ),
+      ...(options.references === undefined
+        ? []
+        : [
+            box(
+              "iref",
+              be(0, 4),
+              ...options.references.map((one) =>
+                box(
+                  one.type,
+                  be(one.from, 2),
+                  be(one.to.length, 2),
+                  ...one.to.map((to) => be(to, 2)),
+                ),
+              ),
+            ),
+          ]),
+      box(
+        "iprp",
+        box("ipco", ...options.properties),
+        box(
+          "ipma",
+          be(0, 4),
+          be(listed.length, 4),
+          ...listed.map((item) => {
+            const indexes = item.properties ?? [];
+            return Buffer.concat([
+              be(item.id, 2),
+              Uint8Array.of(indexes.length, ...indexes),
+            ]);
+          }),
+        ),
+      ),
+    );
+  const ftyp = box("ftyp", Buffer.from("avif\0\0\0\0avifmif1miaf", "latin1"));
+  const at = ftyp.length + meta(0).length + 8;
+  return new Uint8Array(
+    Buffer.concat([ftyp, meta(at), box("mdat", options.mdat)]),
+  );
 }

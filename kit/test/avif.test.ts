@@ -5,11 +5,19 @@ import {
   type ThumbnailRefusal,
 } from "../src/thumbnails.js";
 import {
+  assembled,
   avif,
+  be,
+  box,
+  ispe,
+  obuOf,
+  paddingObu,
   payloadOf,
+  propertyOf,
   rebuilt,
   sequenceHeaderObu,
   withoutProperty,
+  type BuiltItem,
   type Transform,
 } from "./avif-fixtures.js";
 import { open, pixel } from "./picture-fixtures.js";
@@ -126,6 +134,25 @@ describe("a thumbnail from an AVIF", () => {
     expect(thumbnail.mime_type).toBe("image/png");
     near(pixel(thumbnail, 10, 24), red);
     expect(pixel(thumbnail, 50, 24)[3]).toBe(0);
+  });
+
+  it("is the picture of a grid of tiles", async () => {
+    const thumbnail = await made(avif("grid-2x2"));
+    expect([thumbnail.width, thumbnail.height]).toEqual([128, 128]);
+    expectQuarters(thumbnail, [red, lime, white, blue]);
+  });
+
+  it("is the picture of a layered one, one frame a layer", async () => {
+    const thumbnail = await made(avif("layered-progressive"));
+    expect([thumbnail.width, thumbnail.height]).toEqual([64, 48]);
+    expectQuarters(thumbnail, [red, lime, white, blue]);
+  });
+
+  it("leaves the bytes it was given as they were, a Buffer too", async () => {
+    const file = Buffer.from(avif("animated"));
+    const before = Buffer.from(file);
+    await made(file);
+    expect(file.equals(before)).toBe(true);
   });
 
   it("is the first frame of an animated one", async () => {
@@ -285,5 +312,202 @@ describe("an AVIF its decoder cannot read", () => {
     );
     expect(results).toEqual(["made", "undecodable", "made"]);
     expect(events.filter((event) => event === "decode")).toHaveLength(3);
+  });
+});
+
+describe("an AVIF made to exhaust the reader", () => {
+  const small = avif("quadrants-8bit");
+  const payload = payloadOf(small);
+  // libavif 1.0.1 refuses an item without pixi.
+  const properties = [
+    ispe(64, 48),
+    propertyOf(small, "av1C"),
+    propertyOf(small, "pixi"),
+  ];
+  const still = (
+    items: readonly BuiltItem[],
+    mdat: Uint8Array,
+    more: Partial<Parameters<typeof assembled>[0]> = {},
+  ): Uint8Array =>
+    assembled({
+      primary: 1,
+      items,
+      properties,
+      mdat,
+      ...more,
+    });
+
+  it("is refused when iloc gives extents no length, before it lists them", async () => {
+    const ilocOf = (sizes: number, items: number, extents: number): Buffer =>
+      box(
+        "iloc",
+        be(1, 1),
+        be(0, 3),
+        Uint8Array.of(sizes, 0),
+        be(items, 2),
+        ...Array.from({ length: items }, (_, at) =>
+          Buffer.concat([be(at + 1, 2), be(0, 2), be(0, 2), be(extents, 2)]),
+        ),
+      );
+    const file = (iloc: Buffer): Uint8Array =>
+      still(
+        [
+          {
+            id: 1,
+            type: "av01",
+            extents: [[0, payload.length]],
+            properties: [1, 2, 3],
+          },
+        ],
+        payload,
+        { iloc },
+      );
+    // No length, offset or index: 65,535 extents of nothing for each of 4,000
+    // items, which would take more memory than the test has to list.
+    expect(await refusal(file(ilocOf(0x00, 4000, 0xffff)))).toBe("undecodable");
+    // Four-byte lengths, but more extents than the box has room for.
+    expect(await refusal(file(ilocOf(0x44, 1, 0xffff)))).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("is refused when an extent has no length", async () => {
+    const empty = still(
+      [
+        {
+          id: 1,
+          type: "av01",
+          extents: [
+            [0, payload.length],
+            [0, 0],
+          ],
+          properties: [1, 2, 3],
+        },
+      ],
+      payload,
+    );
+    expect(await refusal(empty)).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("is refused when its extents read more than the file holds", async () => {
+    const padded = Buffer.concat([payload, paddingObu(1000)]);
+    const once = still(
+      [
+        {
+          id: 1,
+          type: "av01",
+          extents: [[0, padded.length]],
+          properties: [1, 2, 3],
+        },
+      ],
+      padded,
+    );
+    const paddingTwice = still(
+      [
+        {
+          id: 1,
+          type: "av01",
+          extents: [
+            [0, padded.length],
+            [payload.length, 1000],
+          ],
+          properties: [1, 2, 3],
+        },
+      ],
+      padded,
+    );
+    // The witness: the padding is no harm to the decoder, once or twice.
+    expect(await refusal(once)).toBe("made");
+    events.length = 0;
+    expect(await refusal(paddingTwice)).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("counts what it reads across items, and refuses a color and alpha that read the same bytes", async () => {
+    const padded = Buffer.concat([payload, paddingObu(1000)]);
+    const withAlpha = (alphaAt: number, mdat: Uint8Array): Uint8Array =>
+      assembled({
+        primary: 1,
+        items: [
+          {
+            id: 1,
+            type: "av01",
+            extents: [[0, padded.length]],
+            properties: [1, 2, 3],
+          },
+          {
+            id: 2,
+            type: "av01",
+            extents: [[alphaAt, padded.length]],
+            properties: [1, 2, 3, 4],
+          },
+        ],
+        properties: [...properties, propertyOf(avif("half-clear"), "auxC")],
+        references: [{ type: "auxl", from: 2, to: [1] }],
+        mdat,
+      });
+    // The witness: the alpha with bytes of its own is read and decoded.
+    expect(
+      await refusal(withAlpha(padded.length, Buffer.concat([padded, padded]))),
+    ).toBe("made");
+    events.length = 0;
+    expect(await refusal(withAlpha(0, padded))).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("reads only the items its decoder reads", async () => {
+    const junk = new Uint8Array(64).fill(0xff);
+    const items = (primary: number): Parameters<typeof assembled>[0] => ({
+      primary,
+      items: [
+        {
+          id: 1,
+          type: "av01",
+          extents: [[0, payload.length]],
+          properties: [1, 2, 3],
+        },
+        ...Array.from({ length: 50 }, (_, at) => ({
+          id: at + 2,
+          type: "av01",
+          extents: [[payload.length, junk.length]] as const,
+          properties: [1, 2, 3],
+        })),
+      ],
+      properties,
+      mdat: Buffer.concat([payload, junk]),
+    });
+    expect(await refusal(assembled(items(1)))).toBe("made");
+    // The witness: an item of junk that is decoded is read, and refused.
+    events.length = 0;
+    expect(await refusal(assembled(items(2)))).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("reads each tile of a grid", async () => {
+    const grid = avif("grid-2x2");
+    const tileSize = Buffer.from(ispe(64, 64));
+    const at = Buffer.from(grid).indexOf(tileSize);
+    expect(at).toBeGreaterThan(0);
+    const smallTiles = grid.slice();
+    smallTiles.set(ispe(32, 32), at);
+    expect(await refusal(smallTiles)).toBe("undecodable");
+    expect(events).toEqual([]);
+  });
+
+  it("is refused when its item holds more frames than four layers", async () => {
+    const frame = obuOf(payload, 6);
+    const frames = (count: number): Uint8Array =>
+      rebuilt(small, {
+        payload: Buffer.concat([
+          payload,
+          ...Array.from({ length: count - 1 }, () => frame),
+        ]),
+      });
+    expect(await refusal(frames(5))).toBe("undecodable");
+    expect(await refusal(frames(3000))).toBe("undecodable");
+    expect(events).toEqual([]);
+    // The witness: four frames, one a layer at most, reach the decoder.
+    await refusal(frames(4));
+    expect(events).toEqual(["start", "decode"]);
   });
 });
