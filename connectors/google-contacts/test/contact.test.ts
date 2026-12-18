@@ -141,7 +141,13 @@ describe("a contact and its row", () => {
       const changed = fields.filter(() => random.chance(50));
       let edited: Record<string, Json[]>;
       try {
-        edited = editContact(google, row, changed, showContact(google));
+        edited = editContact(
+          google,
+          row,
+          changed,
+          showContact(google),
+          undefined,
+        );
       } catch (error) {
         expect(error).toMatchObject({ name: "Unsendable" });
         continue;

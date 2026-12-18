@@ -7,6 +7,7 @@ import {
   personType,
   type Settings,
 } from "./config.js";
+import { isOther } from "./contact.js";
 import { groupEntry, personEntry } from "./entry.js";
 import { connectionsTo } from "./groups.js";
 import { isJson, text } from "./json.js";
@@ -217,6 +218,11 @@ class Reader {
     const rows = new Map<string | undefined, Item>(
       items.map((row) => [textOf(row, "contact_id"), row]),
     );
+    for (const row of items) {
+      const main = session.unansweredMain(row.id);
+      if (main !== undefined && !isOther(row.properties, main))
+        session.answeredMain(row.id);
+    }
     const held = contacts.length === 0 ? undefined : await this.heldIn(gone);
     const entries = contacts.map((contact): Entry => {
       const { id } = contact;

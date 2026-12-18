@@ -18,6 +18,8 @@ import {
   needs,
   type Settings,
 } from "./config.js";
+import { isJson } from "./json.js";
+import { organizations, rowEntries, type RowEntry } from "./lists.js";
 import type { Memory } from "./memory.js";
 
 export interface Writing {
@@ -27,6 +29,7 @@ export interface Writing {
 }
 
 const againKey = "again";
+const mainKey = "unanswered-main";
 const settleMs = 2_000;
 const settleTries = 4;
 
@@ -42,8 +45,24 @@ class Seen {
   /** The fields of a person that the owner's mapping has a place for, once a read asked. */
   written: ReadonlySet<string> | undefined;
 
-  /** `again` holds the contacts to read whatever the feed says. */
-  constructor(readonly again: Set<string>) {}
+  /**
+   * `again` holds the contacts to read whatever the feed says, and `mains` for
+   * each row the organization that an edit with no answer yet made Google's
+   * main one.
+   */
+  constructor(
+    readonly again: Set<string>,
+    readonly mains: Map<string, RowEntry>,
+  ) {}
+}
+
+function mainsIn(kept: unknown): Map<string, RowEntry> {
+  if (!isJson(kept)) return new Map();
+  return new Map(
+    Object.entries(kept).flatMap(([row, entry]) =>
+      rowEntries(organizations, [entry]).map((one) => [row, one] as const),
+    ),
+  );
 }
 
 const runs = new WeakMap<State, Seen>();
@@ -66,7 +85,10 @@ export async function sessionFor(
   let seen = runs.get(context.state);
   if (seen === undefined) {
     const again = context.state.get(againKey);
-    seen = new Seen(new Set(Array.isArray(again) ? (again as string[]) : []));
+    seen = new Seen(
+      new Set(Array.isArray(again) ? (again as string[]) : []),
+      mainsIn(context.state.get(mainKey)),
+    );
     runs.set(context.state, seen);
   }
   return new Session(
@@ -145,6 +167,25 @@ export class Session {
   /** Kept where a row doesn't land, so a contact asked for again is until it does. */
   askedAgain(): void {
     this.state.set(againKey, []);
+  }
+
+  /** Kept before the edit is sent, since its answer can be lost. */
+  sendsMain(row: string, entry: RowEntry): void {
+    this.seen.mains.set(row, entry);
+    this.keepMains();
+  }
+
+  unansweredMain(row: string): RowEntry | undefined {
+    return this.seen.mains.get(row);
+  }
+
+  /** Once the row has the answer, or no longer shows the organization twice. */
+  answeredMain(row: string): void {
+    if (this.seen.mains.delete(row)) this.keepMains();
+  }
+
+  private keepMains(): void {
+    this.state.setFromRead(mainKey, Object.fromEntries(this.seen.mains));
   }
 
   wrote(contact: Contact): Contact {

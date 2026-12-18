@@ -148,6 +148,7 @@ describe("another organization of a contact with no main one", () => {
       [{ ...x, label: "home" }],
       { name: "X", title: "Cook", type: "home" },
     ],
+    ["killed", [x], { name: "X", title: "Cook" }],
     [
       undefined,
       [{ ...x, label: "home" }],
@@ -162,8 +163,12 @@ describe("another organization of a contact with no main one", () => {
       w.soon();
       const row = w.row(person);
       w.marfa.edit(row.id, { other_organizations: [x] });
-      if (kind !== undefined) w.people.arm(edit, { kind });
-      await w.once();
+      if (kind === "killed")
+        expect(await w.killedAt(edit, "after")).toBe("killed");
+      else {
+        if (kind !== undefined) w.people.arm(edit, { kind });
+        await w.once();
+      }
       w.soon();
       w.marfa.edit(row.id, { other_organizations: then });
       await w.settled();
@@ -174,6 +179,32 @@ describe("another organization of a contact with no main one", () => {
       expect(w.harness.problems()).toEqual({});
     },
   );
+
+  test("taken out before its answer, is like any other when added again", async () => {
+    const person = w.people.add(named("Ada"));
+    await w.once();
+    w.soon();
+    const row = w.row(person);
+    w.marfa.edit(row.id, { other_organizations: [x] });
+    w.people.arm(edit, { kind: "lost" });
+    await w.once();
+    w.soon();
+    w.marfa.edit(row.id, { other_organizations: null });
+    await w.settled();
+    expect(organizations(row)).toEqual({ organization: "X" });
+    w.soon();
+    const again = [{ ...x, label: "previous" }];
+    w.marfa.edit(row.id, { other_organizations: again });
+    await w.settled();
+    expect(person.fields["organizations"]).toMatchObject([
+      { name: "X", title: "Cook" },
+      { name: "X", title: "Cook", type: "previous" },
+    ]);
+    expect(organizations(row)).toEqual({
+      organization: "X",
+      other_organizations: again,
+    });
+  });
 
   test("is in Marfa and Google after a trash and a restore", async () => {
     const person = w.people.add(named("Ada"));
@@ -211,6 +242,29 @@ describe("another organization of a contact with no main one", () => {
       other_organizations: [x],
     });
   });
+});
+
+test("another organization like the main one is added beside it", async () => {
+  const person = w.people.add({
+    ...named("Ada"),
+    organizations: [{ name: "Acme", type: "work" }, { name: "B" }],
+  });
+  await w.once();
+  w.soon();
+  const row = w.row(person);
+  const others = [{ name: "B" }, { name: "Acme", label: "previous" }];
+  w.marfa.edit(row.id, { other_organizations: others });
+  await w.settled();
+  expect(person.fields["organizations"]).toMatchObject([
+    { name: "Acme", type: "work" },
+    { name: "B" },
+    { name: "Acme", type: "previous" },
+  ]);
+  expect(w.marfa.byId(row.id).properties).toMatchObject({
+    organization: "Acme",
+    other_organizations: others,
+  });
+  expect(w.harness.problems()).toEqual({});
 });
 
 test("an organization made the main one in Marfa keeps what Google alone holds of each", async () => {

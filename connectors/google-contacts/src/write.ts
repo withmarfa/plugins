@@ -9,7 +9,7 @@ import {
 import { GoogleError, toChangeError } from "@withmarfa/google";
 import type { Contact } from "./api.js";
 import { groupType, type Settings } from "./config.js";
-import { editContact } from "./contact.js";
+import { editContact, madeMain } from "./contact.js";
 import { answerOf } from "./entry.js";
 import { place, removeGroup, renameGroup } from "./groups.js";
 import type { Json } from "./json.js";
@@ -97,12 +97,21 @@ async function changePerson(
   if (changed.size === 0 && connections === undefined && favorite === undefined)
     return undefined;
   const contact = await session.toChange(item, link);
-  const fields = editContact(contact.google, item.properties, changed, agreed);
+  const fields = editContact(
+    contact.google,
+    item.properties,
+    changed,
+    agreed,
+    session.unansweredMain(item.id),
+  );
+  const main = madeMain(item.properties, fields);
+  if (main !== undefined) session.sendsMain(item.id, main);
   const edited =
     Object.keys(fields).length === 0
       ? contact
       : await edit(item, contact, fields, session);
   const placed = await place(change, edited, context, session);
+  session.answeredMain(item.id);
   return {
     ...answerOf(session, item, placed.contact, changed),
     ...(placed.connections !== undefined && {

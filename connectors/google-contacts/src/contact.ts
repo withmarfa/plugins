@@ -259,6 +259,7 @@ function editOrganizations(
   row: Properties,
   changed: ReadonlySet<string>,
   agreed: Properties | undefined,
+  unanswered: RowEntry | undefined,
 ): Json[] {
   const all = items(google, "organizations");
   const held = all
@@ -282,10 +283,17 @@ function editOrganizations(
   });
   const now = organizationsIn(row);
   // Google's first is its main one, so another sent with no main one beside it
-  // is read back as that, and the row shows it twice until it is told.
+  // is read back as that, and the row shows it twice until it is told: by the
+  // answer, which `agreed` then holds, by the connector's own record, or, where
+  // a run ended before either was kept, by Google holding just what was sent.
   const isTwice = ({ main, others }: Organizations): boolean =>
     others.some((one) => isSameWork(one, main)) &&
     held.filter((one) => isSameWork(one, main)).length === 1;
+  const holdsOthers =
+    now.main !== undefined &&
+    isSameWork(now.main, held[0]) &&
+    held.length === now.others.length &&
+    held.every((one, at) => isSame(one, now.others[at]));
   const wasTwice = isTwice(before);
   const was = oneList(
     wasTwice ? { ...before, main: undefined } : before,
@@ -293,7 +301,11 @@ function editOrganizations(
     text(all[0], "type"),
   );
   const isEcho =
-    isTwice(now) || (wasTwice && isSameWork(now.main, before.main));
+    (unanswered !== undefined &&
+      isTwice(now) &&
+      isSameWork(now.main, unanswered)) ||
+    (wasTwice && isSameWork(now.main, before.main)) ||
+    holdsOthers;
   const next = oneList(
     isEcho ? { ...now, main: undefined } : now,
     was,
@@ -312,6 +324,7 @@ export function editContact(
   row: Properties,
   changed: Iterable<string>,
   agreed: Properties | undefined,
+  unanswered: RowEntry | undefined,
 ): Record<string, Json[]> {
   const shown = showContact(google);
   for (const field of changed)
@@ -319,7 +332,27 @@ export function editContact(
       throw new Unsendable(
         `Google holds a ${readable(field)} that Marfa can't show, which this would replace. Change it in Google Contacts`,
       );
-  return edited(google, row, changed, agreed);
+  return edited(google, row, changed, agreed, unanswered);
+}
+
+/**
+ * The organization that Google takes as the main one from these fields, where
+ * it isn't the row's main one.
+ */
+export function madeMain(
+  row: Properties,
+  fields: Readonly<Record<string, Json[]>>,
+): RowEntry | undefined {
+  const [first] = fields["organizations"] ?? [];
+  const main = first && showEntry(organizations, first);
+  return main === undefined || isSameWork(main, organizationsIn(row).main)
+    ? undefined
+    : main;
+}
+
+/** Whether the row shows the organization among its others. */
+export function isOther(row: Properties, entry: RowEntry): boolean {
+  return organizationsIn(row).others.some((one) => isSameWork(one, entry));
 }
 
 function edited(
@@ -327,6 +360,7 @@ function edited(
   row: Properties,
   changed: Iterable<string>,
   agreed?: Properties,
+  unanswered?: RowEntry,
 ): Record<string, Json[]> {
   const shown = showContact(google);
   const all = new Set(changed);
@@ -341,7 +375,13 @@ function edited(
   if (any("birthday", "birthday_without_year"))
     next["birthdays"] = editBirthdays(google, row, wanted);
   if (any(...organizationFields))
-    next["organizations"] = editOrganizations(google, row, all, agreed);
+    next["organizations"] = editOrganizations(
+      google,
+      row,
+      all,
+      agreed,
+      unanswered,
+    );
   for (const field of ["nicknames", "genders", "biographies"]) {
     const members = singles[field] ?? {};
     if (!any(...Object.keys(members))) continue;

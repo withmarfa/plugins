@@ -156,6 +156,7 @@ async function send(
   await context.setLink(item, contact.id);
   const answer = answerOf(session, item, contact, filled(item.properties));
   await context.outbound.acknowledge(item.id, token, answer);
+  session.answeredMain(item.id);
   return answer;
 }
 

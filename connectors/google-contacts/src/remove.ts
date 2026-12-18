@@ -46,6 +46,7 @@ export async function removePerson(
     await session.api.remove(link);
     session.memory.deleted(link);
   }
+  if (kind === "purged") session.answeredMain(item.id);
   // A contact recovered from Google's Trash brings its row back, and the
   // delete itself must not read as a change that does.
   return {
