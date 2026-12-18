@@ -910,6 +910,8 @@ export interface Connector<
   readonly maker?: string;
   /** The oldest Marfa release the connector's runs need, such as 0.0.145 for `purge` and `readOnlyReason`; the generator writes it where the definition alone needs an older one. */
   readonly marfa?: string;
+  /** How often the connector runs by default, in whole minutes from 5 to 1440; the generator refuses any other value. Left out, the host's default stands. The owner's own choice replaces it. Raises the plugin's `marfa` to 0.0.129. */
+  readonly runEvery?: number;
   readonly source: string;
   /** The name an owner reads for `source` (`GitHub`): the system, not the route or account. Set at start, only where the owner set none. */
   readonly sourceName?: string;

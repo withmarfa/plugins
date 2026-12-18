@@ -97,6 +97,7 @@ function manifest(text: string | undefined): {
     edge_types?: string[];
     settings: Record<string, unknown>[];
     sign_in?: Record<string, unknown>;
+    runs?: Record<string, unknown>;
   };
   [key: string]: unknown;
 } {
@@ -365,6 +366,56 @@ describe("the generated plugin folder of each connector", () => {
     expect(release("newer")).toBe("0.0.145");
     expect(release("older")).toBe("0.0.123");
     expect(release("ten")).toBe("0.1.0");
+  });
+
+  it("writes runs.every_minutes for a definition that declares runEvery, and only runs.on without one", async () => {
+    const place = await repository({
+      daily: ["daily", { extra: `runEvery: 1440` }],
+      quick: ["quick", { extra: `runEvery: 5, marfa: "0.0.99"` }],
+      plain: ["plain"],
+    });
+    const made = await written(place);
+    const read = (folder: string) =>
+      manifest(made.get(`connectors/${folder}/plugin/plugin.json`));
+    expect(read("daily").connector.runs).toEqual({
+      on: "host",
+      every_minutes: 1440,
+    });
+    expect(read("quick").connector.runs).toEqual({
+      on: "host",
+      every_minutes: 5,
+    });
+    expect(read("plain").connector.runs).toEqual({ on: "host" });
+    expect(read("daily")["marfa"]).toBe("0.0.129");
+    expect(read("plain")["marfa"]).toBe("0.0.123");
+  });
+
+  it("keeps the later release where a runEvery connector's other features need one", async () => {
+    const place = await repository({
+      multi: [
+        "multi",
+        {
+          extra: `runEvery: 60, settings: [{ name: "key", label: "Key", kind: "text", multiline: true }]`,
+        },
+      ],
+      later: ["later", { extra: `runEvery: 60, marfa: "0.0.145"` }],
+    });
+    const made = await written(place);
+    const release = (folder: string): unknown =>
+      manifest(made.get(`connectors/${folder}/plugin/plugin.json`))["marfa"];
+    expect(release("multi")).toBe("0.0.133");
+    expect(release("later")).toBe("0.0.145");
+  });
+
+  it("refuses a runEvery the server would refuse", async () => {
+    for (const held of ["4", "1441", "7.5", "0", "-5", "NaN", `"60"`]) {
+      const place = await repository({
+        odd: ["odd", { extra: `runEvery: ${held}` }],
+      });
+      await expect(plan(place), held).rejects.toThrow(
+        /connectors\/odd\/src\/definition\.ts needs .*runEvery of a whole number of minutes from 5 to 1440/,
+      );
+    }
   });
 
   it("refuses an inbound declaration the server would refuse, naming each problem", async () => {
