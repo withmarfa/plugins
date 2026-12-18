@@ -216,9 +216,15 @@ describe("an event made in Marfa", () => {
     await landed();
 
     expect(writes("POST")).toHaveLength(1);
-    expect(JSON.stringify(writes("POST")[0]?.body)).not.toMatch(
-      /conference|hangout/i,
-    );
+    expect(Object.keys(writes("POST")[0]?.body ?? {}).sort()).toEqual([
+      "description",
+      "end",
+      "id",
+      "location",
+      "start",
+      "status",
+      "summary",
+    ]);
   });
 
   it.each([
@@ -1307,6 +1313,49 @@ describe("a trash, restore and purge", () => {
     expect(writes()).toHaveLength(sent);
   });
 
+  it("brings an event back without sending its call", async () => {
+    const call = {
+      hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",
+      conferenceData: {
+        entryPoints: [
+          {
+            entryPointType: "video",
+            uri: "https://meet.example.test/aaa-bbbb-ccc",
+          },
+        ],
+      },
+    };
+    calendar.put(
+      me,
+      timed(
+        "e1",
+        "Lunch",
+        "2026-11-02T12:00:00Z",
+        "2026-11-02T13:00:00Z",
+        call,
+      ),
+    );
+    await landed();
+    const one = row(`${me}/e1`);
+    expect(one.properties["conference_url"]).toBe(call.hangoutLink);
+
+    server.trash(one.id);
+    await landed();
+    server.restore(one.id);
+    await landed();
+
+    const body = writes().at(-1)?.body ?? {};
+    expect(writes().at(-1)?.method).toBe("PATCH");
+    expect(Object.keys(body).sort()).toEqual([
+      "description",
+      "end",
+      "location",
+      "start",
+      "status",
+      "summary",
+    ]);
+  });
+
   it("brings back a restored event with its description as the HTML Google shows", async () => {
     calendar.put(
       me,
@@ -2388,6 +2437,49 @@ describe("a series", () => {
     await landed();
     expect(writes()).toHaveLength(1);
     expect(eventRows().sort()).toEqual([parent.id, one.id].sort());
+  });
+
+  it("never sends a call when an occurrence read from Google is edited in Marfa", async () => {
+    const call = {
+      hangoutLink: "https://meet.example.test/aaa-bbbb-ccc",
+      conferenceData: {
+        entryPoints: [
+          {
+            entryPointType: "video",
+            uri: "https://meet.example.test/aaa-bbbb-ccc",
+          },
+        ],
+      },
+    };
+    calendar.put(me, series);
+    calendar.put(
+      me,
+      occurrence("2026-10-26T10:00:00Z", {
+        summary: "Planning",
+        start: { dateTime: "2026-10-26T10:00:00Z", timeZone: london },
+        end: { dateTime: "2026-10-26T11:00:00Z", timeZone: london },
+        organizer: { email: me, self: true },
+        ...call,
+      }),
+    );
+    await landed();
+    const instance = "weekly_20261026T100000Z";
+    const one = row(`${me}/${instance}`);
+    expect(one.properties["conference_url"]).toBe(call.hangoutLink);
+
+    server.edit(one.id, {
+      title: "Planning, renamed",
+      conference_url: "https://elsewhere.example.test/room",
+    });
+    await landed();
+
+    expect(writes()).toHaveLength(1);
+    const body = writes("PATCH")[0]?.body ?? {};
+    expect(Object.keys(body).sort()).toEqual(["summary"]);
+    expect(calendar.event(me, instance)).toMatchObject(call);
+    expect(server.byId(one.id).properties["conference_url"]).toBe(
+      call.hangoutLink,
+    );
   });
 
   it("changes the occurrence on the next run when Google fails the first change", async () => {

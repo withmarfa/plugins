@@ -271,16 +271,14 @@ function httpsUrl(value: string | undefined): string | undefined {
   }
 }
 
-// The video entry point's address, else hangoutLink; a phone, SIP or "more" entry point is not a link to join.
+// The first https video entry point, else hangoutLink; a phone, SIP or "more" entry point is not a link to join.
 function conferenceUrlOf(raw: Json): string | undefined {
-  const entryPoints = list(object(raw, "conferenceData"), "entryPoints");
-  const video = entryPoints.find(
-    (one) => isJson(one) && text(one, "entryPointType") === "video",
-  );
-  return (
-    httpsUrl(isJson(video) ? text(video, "uri") : undefined) ??
-    httpsUrl(text(raw, "hangoutLink"))
-  );
+  for (const one of list(object(raw, "conferenceData"), "entryPoints")) {
+    if (!isJson(one) || text(one, "entryPointType") !== "video") continue;
+    const url = httpsUrl(text(one, "uri"));
+    if (url !== undefined) return url;
+  }
+  return httpsUrl(text(raw, "hangoutLink"));
 }
 
 function timesOf(event: GoogleEvent, calendar: CalendarInfo) {

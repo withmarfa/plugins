@@ -1749,6 +1749,24 @@ describe("an event's video call", () => {
     expect(row(`${me}/fallback`).properties["conference_url"]).toBe(lobby);
   });
 
+  it("takes the first video entry point that is https", async () => {
+    calendar.put(
+      me,
+      meeting({
+        conferenceData: {
+          entryPoints: [
+            { entryPointType: "video", uri: "http://meet.example.test/plain" },
+            { entryPointType: "video", uri: video },
+          ],
+        },
+      }),
+    );
+
+    expect(await once()).toBe(0);
+
+    expect(row(`${me}/call`).properties["conference_url"]).toBe(video);
+  });
+
   it("loses the address when the call is removed", async () => {
     calendar.put(me, meeting({ hangoutLink: lobby }));
     expect(await once()).toBe(0);

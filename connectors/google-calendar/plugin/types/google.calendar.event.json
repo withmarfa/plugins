@@ -40,7 +40,7 @@
     },
     "conference_url": {
       "type": "string",
-      "description": "The https address that joins the event's video call: the video entry point of its conference data, else Google's hangoutLink. Read only: Marfa never makes, changes or removes a call in Google."
+      "description": "The https address that joins the event's video call: the video entry point of its conference data, else Google's hangoutLink. Read only: Marfa never makes a call, and editing an event never changes or removes its call."
     },
     "etag": {
       "type": "string",
