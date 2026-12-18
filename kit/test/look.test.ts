@@ -257,49 +257,43 @@ describe("the look, for connections", () => {
       {
         source_id: "a:1",
         properties: { title: "One", vendor_id: "v1" },
-        connections: { "attached-to": [] },
+        connections: { "test.blocks": [] },
       },
       {
         source_id: "a:2",
         properties: { title: "Two", vendor_id: "v2" },
-        connections: { "attached-to": [] },
+        connections: { "test.blocks": [] },
       },
     ]);
-    held.connections = [
-      {
-        id: "attached-to",
-        cardinality: "many-to-many",
-        cascade_on_delete: "with-hosts",
-        from_type_constraints: ["test.entry"],
-        to_type_constraints: ["test.entry"],
-      },
-    ];
+    held.connections = [blocks];
     harness.server.grants = {
       type_permissions: { "test.entry": "write" },
-      edge_permissions: { "attached-to": "write" },
+      edge_permissions: { "test.blocks": "write" },
     };
     const exit = harness.twoWayRunning(held, ["--every", "15m"]);
     await harness.clock.sleeping(10_000);
     await harness.clock.wake(10_000);
     await harness.clock.sleeping(10_000);
     const one = harness.server.row("a:1");
+    const two = harness.server.row("a:2");
     const note = harness.server.insert(
       undefined,
       { body: "mine" },
       "core.note",
       "person",
     );
-    harness.server.drawEdge(one.id, note.id, "attached-to");
+    harness.server.drawEdge(one.id, note.id, "test.blocks");
     await harness.clock.wake(10_000);
     await harness.clock.sleeping(10_000);
     expect(held.runs).toBe(1);
-    harness.server.drawEdge(
-      one.id,
-      harness.server.row("a:2").id,
-      "attached-to",
-    );
+    expect(held.changes).toEqual([]);
+    harness.server.drawEdge(one.id, two.id, "test.blocks");
     await harness.clock.wake(10_000);
     await until(() => held.runs === 2);
+    await until(() => held.changes.length === 1);
+    expect(
+      held.changes[0]?.connections?.["test.blocks"]?.added.map((row) => row.id),
+    ).toEqual([two.id]);
     harness.stop();
     expect(await exit).toBe(0);
   });
