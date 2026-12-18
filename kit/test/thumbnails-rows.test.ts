@@ -219,7 +219,7 @@ describe("a row's thumbnail", () => {
       picture: { signal },
       make,
     });
-    expect(seen).toEqual({ signal });
+    expect(seen).toEqual({ signal, forThumbnail: true });
   });
 
   it("remembers a refusal that comes again for the address, and fetches nothing the next time", async () => {
