@@ -1,5 +1,6 @@
 import {
   thumbnailKey,
+  thumbnailRefusalKey,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { describe, expect, it } from "vitest";
@@ -126,5 +127,97 @@ describe("a thumbnail and the picture it was made from", () => {
       true,
     );
     expect(again?.properties["thumbnail"]).toBe(fresh);
+  });
+});
+
+describe("a refusal kept by an earlier release", () => {
+  const rowsOf = (count: number): Map<string, Kept> =>
+    new Map(
+      Array.from({ length: count }, (_, n) => [
+        `entry-${String(n).padStart(3, "0")}`,
+        { image: `https://img.example/${String(n)}.svg`, state: "active" },
+      ]),
+    );
+  const context = {
+    derive: () => Promise.resolve(),
+    signal: new AbortController().signal,
+  };
+
+  it("is tried again within the run's limit, and held under the new key once refused again", async () => {
+    const rows = rowsOf(maxThumbnailsPerRun + 5);
+    const old: ThumbnailRefusals = Object.fromEntries(
+      [...rows].map(([id, kept]) => [
+        id,
+        { key: thumbnailKey(kept.image ?? "") },
+      ]),
+    );
+    const asked: string[] = [];
+    const counting: Make = (address) => {
+      asked.push(address);
+      return make(address);
+    };
+    const first = await makeThumbnails(context, {
+      privateHosts: new Set(),
+      rows,
+      refusals: old,
+      make: counting,
+    });
+    expect(asked).toHaveLength(maxThumbnailsPerRun);
+    expect(first).toMatchObject({ made: 0, left: 5 });
+    expect(Object.keys(first.refusals)).toHaveLength(rows.size);
+    const retried = Object.entries(first.refusals).filter(
+      ([id, one]) => one.key === thumbnailRefusalKey(rows.get(id)?.image ?? ""),
+    );
+    expect(retried).toHaveLength(maxThumbnailsPerRun);
+
+    // The rest take the next run, and nothing already refused again is asked.
+    asked.length = 0;
+    const second = await makeThumbnails(context, {
+      privateHosts: new Set(),
+      rows,
+      refusals: first.refusals,
+      cursor: first.cursor,
+      make: counting,
+    });
+    expect(asked).toHaveLength(5);
+    expect(second.left).toBe(0);
+    asked.length = 0;
+    await makeThumbnails(context, {
+      privateHosts: new Set(),
+      rows,
+      refusals: second.refusals,
+      make: counting,
+    });
+    expect(asked).toEqual([]);
+  });
+
+  it("leaves a row whose thumbnail was made from its address alone", async () => {
+    const address = "https://img.example/kept.jpg";
+    const thumbnail = await thumbnailFrom(address);
+    const asked: string[] = [];
+    const derived: string[] = [];
+    const done = await makeThumbnails(
+      {
+        derive: (_type: string, keys: readonly string[]) => {
+          derived.push(...keys);
+          return Promise.resolve();
+        },
+        signal: new AbortController().signal,
+      },
+      {
+        privateHosts: new Set(),
+        rows: new Map<string, Kept>([
+          ["entry", { image: address, thumbnail, state: "active" }],
+        ]),
+        refusals: { entry: { key: thumbnailKey(address) } },
+        make: (picked) => {
+          asked.push(picked);
+          return make(picked);
+        },
+      },
+    );
+    expect(asked).toEqual([]);
+    expect(derived).toEqual([]);
+    expect(done).toMatchObject({ made: 0, refused: 0, left: 0 });
   });
 });

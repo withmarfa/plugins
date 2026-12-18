@@ -32,7 +32,8 @@ export type PictureType =
  * Why a picture was not fetched. A code is stable: a connector may keep it.
  *
  * - `invalid_address`: not a web address, or one that carries credentials.
- * - `not_https`: the address, or a redirect, is not `https`.
+ * - `not_https`: the address, or a redirect, is not `https`. An `http` address
+ *   with no port is asked for over `https`; one that names a port is refused.
  * - `private_address`: the host is, or resolves to, this machine or a private
  *   network that the connector did not allow.
  * - `tracker`: the address is a known tracker's counting pixel.
@@ -42,6 +43,9 @@ export type PictureType =
  * - `too_large`: more than 25 MiB, by the declared or the streamed length.
  * - `timed_out`: not complete within 30 seconds.
  * - `fetch_failed`: the connection, the certificate or the transfer failed.
+ * - `https_unavailable`: an `http` address was asked for over `https`, and that
+ *   first request could not connect or failed TLS. The host may never serve
+ *   `https`, so a connector may keep this refusal for longer than a failure.
  * - `not_a_picture`: the first bytes are none of the types above, or the
  *   picture's size cannot be read from them.
  * - `svg`: the first 2,048 bytes hold an `<svg` tag, so the bytes are an SVG
@@ -60,6 +64,7 @@ export type PictureRefusal =
   | "too_large"
   | "timed_out"
   | "fetch_failed"
+  | "https_unavailable"
   | "not_a_picture"
   | "svg"
   | "one_pixel"
@@ -414,7 +419,12 @@ export function pictureFetcher(
         : AbortSignal.any([options.signal, timeout]);
     const privateHosts = options.privateHosts ?? new Set<string>();
     try {
-      let url = checked(URL.parse(address));
+      const given = URL.parse(address);
+      // Only the address a source gave may be `http`, and only without a port;
+      // the parser drops a default `:80`.
+      const upgraded = given?.protocol === "http:" && given.port === "";
+      if (upgraded) given.protocol = "https:";
+      let url = checked(given);
       // The owner's leave covers the host the address names and no other, so
       // a picture on a public host cannot redirect onto a host named for
       // another.
@@ -427,7 +437,23 @@ export function pictureFetcher(
           privateHosts.has(listed) && host === listed,
           hop,
         );
-        const response = await get(request, url, lookup, signal);
+        const response = await get(request, url, lookup, signal).catch(
+          (error: unknown) => {
+            // A name that does not resolve fails the same over `http`.
+            const code = (error as NodeJS.ErrnoException).code;
+            if (
+              upgraded &&
+              hop === 0 &&
+              !signal.aborted &&
+              !(error instanceof RefusedAddress) &&
+              code !== "ENOTFOUND" &&
+              code !== "EAI_AGAIN"
+            ) {
+              throw new Refuse("https_unavailable");
+            }
+            throw error;
+          },
+        );
         const status = response.statusCode ?? 0;
         const location = response.headers.location;
         if (redirects.has(status) && location !== undefined) {
@@ -482,8 +508,11 @@ export function pictureFetcher(
  * limit that is not a positive whole number.
  *
  * It makes `GET` requests over `https` only, with a fixed `User-Agent` and no
- * credentials, cookies or referrer. Each address it asks, the first and every
- * redirect's, is checked before a connection: a private or local address, a
- * name that resolves to one, and a known tracker's counting pixel are refused.
+ * credentials, cookies or referrer. A first address that is `http` with no
+ * port is asked for over `https` at the same host, path and query; `http` with
+ * a port, and a redirect to `http`, are refused as `not_https`. Each address it
+ * asks, the first and every redirect's, is checked before a connection: a
+ * private or local address, a name that resolves to one, and a known tracker's
+ * counting pixel are refused.
  */
 export const fetchPicture = pictureFetcher(httpsRequest);

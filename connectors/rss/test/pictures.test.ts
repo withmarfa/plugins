@@ -2,7 +2,11 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttp, type Server } from "node:http";
-import { createServer as createHttps, type ServerOptions } from "node:https";
+import {
+  createServer as createHttps,
+  request as httpsRequest,
+  type ServerOptions,
+} from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,6 +20,7 @@ import {
   expect,
   it,
 } from "vitest";
+import { pictureFetcher } from "../../../kit/src/pictures.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import type { Item as Row } from "@withmarfa/connector";
 import type { Picture } from "@withmarfa/connector/pictures";
@@ -983,6 +988,96 @@ describe("the hosts a picture may be fetched from", () => {
     expect(
       privateHostsFor(new Set(), own, "https://feeds.internal.example/a.png"),
     ).toEqual(none);
+  });
+});
+
+describe("a picture listed at an http address", () => {
+  const entry = (body: string): Row =>
+    ({
+      id: "entry-1",
+      type: "rss.entry",
+      source: "rss",
+      source_id: "feed:e1",
+      state: "active",
+      tier: "feed",
+      properties: { body, feed_origin: "http://localhost" },
+    }) as unknown as Row;
+
+  async function pass(body: string) {
+    const saved: Row[] = [];
+    const manifests: Record<string, unknown>[] = [];
+    const requested: string[] = [];
+    const context = {
+      held: (type: string) =>
+        Promise.resolve(type === "rss.entry" ? [entry(body)] : saved),
+      archive: () => Promise.resolve(),
+      derive: (_: string, _keys: readonly string[], values: unknown) => {
+        manifests.push(values as Record<string, unknown>);
+        return Promise.resolve();
+      },
+      upsert: (
+        _: string,
+        rows: readonly {
+          source_id: string;
+          properties: Record<string, unknown>;
+        }[],
+      ) => {
+        for (const row of rows) {
+          saved.push({
+            id: `picture-${String(saved.length)}`,
+            type: "rss.picture",
+            source_id: row.source_id,
+            state: "active",
+            tier: "feed",
+            properties: { ...row.properties, blob_ref: "blob" },
+          } as unknown as Row);
+        }
+        return Promise.resolve();
+      },
+      inspect: (_: string, by: { source_ids: readonly string[] }) =>
+        Promise.resolve({
+          items: saved.filter((row) =>
+            by.source_ids.includes(row.source_id ?? ""),
+          ),
+          tombstones: [],
+        }),
+      signal: new AbortController().signal,
+      log: { condition: () => undefined },
+    };
+    // The kit's own fetch, its one port standing for 443.
+    const fetch = pictureFetcher(((url: URL, options: object) => {
+      requested.push(url.href);
+      return httpsRequest(url, {
+        ...options,
+        ca: tls.cert,
+        ...(url.port === "" && { port: picturePort }),
+      });
+    }) as typeof httpsRequest);
+    const done = await savePictures(context as never, {
+      privateHosts: new Set(["localhost"]),
+      fetch,
+    });
+    return { done, saved, manifests, requested };
+  }
+
+  it("is saved over https, under the address the feed gave, and an http address with a port is not asked for", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const { done, saved, manifests, requested } = await pass(
+      "![](http://localhost/a.png)\n![](http://localhost:8080/b.png)",
+    );
+    expect(requested).toEqual(["https://localhost/a.png"]);
+    expect(asked).toEqual(["/a.png"]);
+    expect(done).toMatchObject({ saved: 1, notKept: 1 });
+    expect(saved.map((row) => row.properties["source_url"])).toEqual([
+      "http://localhost/a.png",
+    ]);
+    expect(manifests[0]).toMatchObject({
+      rss_pictures: {
+        saved: ["http://localhost/a.png"],
+        not_kept: { "http://localhost:8080/b.png": "not_https" },
+      },
+    });
   });
 });
 

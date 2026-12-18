@@ -3,6 +3,7 @@ import {
   maxThumbnailRefusals,
   thumbnailFailureRetryMs,
   thumbnailKey,
+  thumbnailRefusalKey,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import { describe, expect, it } from "vitest";
@@ -156,7 +157,7 @@ describe("the thumbnail pass", () => {
     // pass for half an hour, a refusal of the picture itself until the
     // address changes.
     expect(done.refusals["primary:source:1"]?.key).toBe(
-      thumbnailKey("https://a.test/svg"),
+      thumbnailRefusalKey("https://a.test/svg"),
     );
     expect(done.refusals["primary:source:1"]).not.toHaveProperty("until");
     expect(done.refusals["primary:source:2"]?.until).toBeTypeOf("string");
@@ -299,8 +300,12 @@ describe("the thumbnail pass", () => {
       type: sourceType.id,
       rows: run.sources,
       refusals: {
-        "primary:source:1": { key: thumbnailKey("https://a.test/1.jpg") },
-        "primary:source:gone": { key: thumbnailKey("https://a.test/g.jpg") },
+        "primary:source:1": {
+          key: thumbnailRefusalKey("https://a.test/1.jpg"),
+        },
+        "primary:source:gone": {
+          key: thumbnailRefusalKey("https://a.test/g.jpg"),
+        },
       },
       make,
     });

@@ -67,12 +67,13 @@ describe("the state at 100,000 bookmarks", () => {
         ]),
     );
     const thumbs = Object.fromEntries(
-      library
-        .slice(0, 1000)
-        .map((id) => [
-          String(id),
-          { key: "thumb1:0123456789abcdef", until: "2026-12-02T00:00:00.000Z" },
-        ]),
+      library.slice(0, 1000).map((id) => [
+        String(id),
+        {
+          key: "thumb1:0123456789abcdef:refusal1",
+          until: "2026-12-02T00:00:00.000Z",
+        },
+      ]),
     );
     const progress: Progress = {
       account: "1234567",
@@ -109,6 +110,7 @@ describe("the state at 100,000 bookmarks", () => {
     const read = progressOf(JSON.parse(JSON.stringify(progress)));
     expect(read.sweep?.candidates).toBe(progress.sweep?.candidates);
     expect(read.files?.copies).toBe(queued?.copies);
+    expect(read.thumbs).toEqual(thumbs);
     expect(maxQueued).toBe(5000);
   });
 });

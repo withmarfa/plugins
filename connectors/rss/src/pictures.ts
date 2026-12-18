@@ -41,8 +41,6 @@ export const maxPassMs = 10 * 60 * 1000;
 export const maxAttempts = 3;
 export const maxAddressLength = 2048;
 
-export type Reason = "removed" | "not_https";
-
 const transient = new Set(["timed_out", "fetch_failed", "upload_failed"]);
 
 // 408, 425, 429 and any 5xx ask a client to wait or retry; any other status is the host's answer about this picture.
@@ -358,8 +356,6 @@ export async function savePictures(
     for (const address of addresses) {
       if (same !== undefined && address in same.not_kept) {
         next.not_kept[address] = same.not_kept[address] ?? "";
-      } else if (address.startsWith("http:")) {
-        next.not_kept[address] = "not_https";
       } else open.push(address);
     }
 

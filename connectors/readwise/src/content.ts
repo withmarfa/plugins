@@ -362,15 +362,6 @@ export function contentPlan(
   }
   for (const address of pictures) {
     const id = pictureResourceId(address);
-    if (!address.startsWith("https:")) {
-      resources.push({
-        id,
-        kind: "picture",
-        status: "deliberately-unkept",
-        reason: "not_https",
-      });
-      continue;
-    }
     const sourceId = `${canonical}:content:${id}`;
     files.push({
       id,

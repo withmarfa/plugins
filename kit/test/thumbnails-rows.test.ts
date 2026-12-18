@@ -11,6 +11,7 @@ import {
   thumbnailMadeFrom,
   thumbnailFailureRetryMs,
   thumbnailRefusalHolds,
+  thumbnailRefusalKey,
   thumbnailRefused,
   thumbnailRetryAfterMs,
   thumbnailTurns,
@@ -80,6 +81,7 @@ describe("which refusals hold, and for how long", () => {
     ["bad_status", undefined, "soon"],
     ["timed_out", undefined, "soon"],
     ["fetch_failed", undefined, "soon"],
+    ["https_unavailable", undefined, "later"],
   ] as const)("%s (status %s) holds %s", (reason, status, holds) => {
     expect(thumbnailRefusalHolds(reason, status)).toBe(holds);
   });
@@ -190,7 +192,7 @@ describe("a row's thumbnail", () => {
   it("is made when the row holds none or the address has changed, and the row's refusal ends", async () => {
     const { make, seen } = fetching(picture());
     const refusals: ThumbnailRefusals = {
-      row: { key: thumbnailKey("https://img.example/old.jpg") },
+      row: { key: thumbnailRefusalKey("https://img.example/old.jpg") },
     };
     const uri = await madeFrom("https://img.example/old.jpg");
     const first = await rowThumbnail("row", address, { refusals, make });
@@ -227,13 +229,50 @@ describe("a row's thumbnail", () => {
       state: "refused",
     });
     expect(refusals).toEqual({
-      row: { key: thumbnailKey(address), at: expect.any(String) as string },
+      row: {
+        key: thumbnailRefusalKey(address),
+        at: expect.any(String) as string,
+      },
     });
     expect(thumbnailRefused("row", address, refusals)).toBe(true);
     expect(await rowThumbnail("row", address, { refusals, make })).toEqual({
       state: "refused",
     });
     expect(seen).toEqual([address]);
+  });
+
+  it("retries a refusal kept under an earlier version, and holds it again under this one", async () => {
+    const { make, seen } = fetching({ reason: "unsupported_type" });
+    const refusals: ThumbnailRefusals = {
+      // The key an earlier release kept a refusal under.
+      row: { key: thumbnailKey(address), at: "2026-12-01T00:00:00.000Z" },
+    };
+    expect(thumbnailRefused("row", address, refusals)).toBe(false);
+    expect(await rowThumbnail("row", address, { refusals, make })).toEqual({
+      state: "refused",
+    });
+    expect(seen).toEqual([address]);
+    expect(refusals["row"]?.key).toBe(thumbnailRefusalKey(address));
+    expect(thumbnailRefusalKey(address)).not.toBe(thumbnailKey(address));
+    expect(thumbnailRefused("row", address, refusals)).toBe(true);
+    expect(await rowThumbnail("row", address, { refusals, make })).toEqual({
+      state: "refused",
+    });
+    expect(seen).toEqual([address]);
+  });
+
+  it("is fetched and rewritten for no row whose thumbnail was made from its address, whatever refusal an earlier release kept", async () => {
+    const uri = await madeFrom(address);
+    const { make, seen } = fetching(picture());
+    const refusals: ThumbnailRefusals = {
+      row: { key: thumbnailKey(address) },
+    };
+    expect(thumbnailMadeFrom(uri)).toBe(thumbnailKey(address));
+    expect(
+      await rowThumbnail("row", address, { thumbnail: uri, refusals, make }),
+    ).toEqual({ state: "held", uri });
+    expect(heldThumbnail(address, uri)).toBe(uri);
+    expect(seen).toEqual([]);
   });
 
   it("tries a new address for a row whose old one was refused, and forgets the refusal when it is made", async () => {
