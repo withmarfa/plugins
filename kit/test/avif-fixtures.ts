@@ -23,10 +23,6 @@ import { join } from "node:path";
  * - `grid-2x2`: 128 by 128, red, lime, blue and white quarters of 64 by 64,
  *   each its own tile, by `avifenc -q 60 -s 6 -y 420 -g 2x2`.
  * - `flat-3000`: 3,000 by 3,000 of one blue, by `avifenc -s 10 -q 20 -y 420`.
- * - `grid-shared-tiles`: 128 by 128, the bottom right quarter blue and the
- *   other three the same 64 by 64 of noise, from `magick -seed 1 -size 64x64
- *   xc:gray +noise Random`, by `avifenc -q 40 -s 6 -y 420 -g 2x2`, which gives
- *   the three like tiles one extent, read three times more than the file holds.
  */
 export function avif(name: string): Uint8Array {
   return new Uint8Array(
@@ -71,6 +67,15 @@ function child(
   if (found === undefined) throw new Error(`no ${type} box`);
   return found;
 }
+
+/** The type and body of each box at the top of a file. */
+export const topBoxes = (
+  bytes: Uint8Array,
+): { readonly type: string; readonly body: Uint8Array }[] =>
+  children(bytes, 0, bytes.length).map((one) => ({
+    type: one.type,
+    body: bytes.slice(one.body, one.end),
+  }));
 
 export const box = (type: string, ...parts: Uint8Array[]): Buffer => {
   const body = Buffer.concat(parts);
@@ -131,8 +136,8 @@ export type Transform = { readonly irot: number } | { readonly imir: number };
 
 /**
  * A still AVIF of one item made from `source`'s AV1 data and properties, with
- * `size` as its `ispe`, `configObus` in its `av1C`, and `transforms` listed in
- * its `ipma` in the order given.
+ * `size` as its `ispe`, `configObus` in its `av1C`, and `transforms` and then
+ * `more` listed in its `ipma` in the order given.
  */
 export function rebuilt(
   source: Uint8Array,
@@ -141,6 +146,7 @@ export function rebuilt(
     readonly payload?: Uint8Array;
     readonly configObus?: Uint8Array;
     readonly transforms?: readonly Transform[];
+    readonly more?: readonly Uint8Array[];
   } = {},
 ): Uint8Array {
   const from = parts(source);
@@ -159,8 +165,9 @@ export function rebuilt(
         ? box("irot", Uint8Array.of(one.irot))
         : box("imir", Uint8Array.of(one.imir)),
     ),
+    ...(options.more ?? []),
   ];
-  const essential = new Set(["av1C", "irot", "imir"]);
+  const essential = new Set(["av1C", "irot", "imir", "clap", "xxxx"]);
   const ipma = box(
     "ipma",
     be(0, 4),
@@ -288,8 +295,8 @@ export function withoutProperty(bytes: Uint8Array, type: string): Uint8Array {
   return out;
 }
 
-/** Each whole OBU in AV1 data whose OBUs all carry their size. */
-export function obus(payload: Uint8Array): Uint8Array[] {
+// Each whole OBU in AV1 data whose OBUs all carry their size.
+function obus(payload: Uint8Array): Uint8Array[] {
   const found: Uint8Array[] = [];
   for (let start = 0; start < payload.length;) {
     let at = start + 1;
@@ -347,7 +354,8 @@ export interface BuiltItem {
 
 /**
  * An AVIF of the items given, with their data in one `mdat`. `iloc` and
- * `iref`, when given, are the whole box in place of the one made.
+ * `iref`, when given, are the whole box in place of the one made; with
+ * `ipmaEach`, each item's properties are listed in an `ipma` of its own.
  */
 export function assembled(options: {
   readonly primary: number;
@@ -361,6 +369,7 @@ export function assembled(options: {
   readonly mdat: Uint8Array;
   readonly iloc?: Uint8Array;
   readonly iref?: Uint8Array;
+  readonly ipmaEach?: boolean;
 }): Uint8Array {
   const { items } = options;
   const iloc = (mdat: number): Uint8Array =>
@@ -381,6 +390,19 @@ export function assembled(options: {
       ]),
     );
   const listed = items.filter((item) => item.properties !== undefined);
+  const ipma = (entries: readonly BuiltItem[]): Buffer =>
+    box(
+      "ipma",
+      be(0, 4),
+      be(entries.length, 4),
+      ...entries.map((item) => {
+        const indexes = item.properties ?? [];
+        return Buffer.concat([
+          be(item.id, 2),
+          Uint8Array.of(indexes.length, ...indexes),
+        ]);
+      }),
+    );
   const meta = (mdat: number): Buffer =>
     box(
       "meta",
@@ -423,18 +445,9 @@ export function assembled(options: {
       box(
         "iprp",
         box("ipco", ...options.properties),
-        box(
-          "ipma",
-          be(0, 4),
-          be(listed.length, 4),
-          ...listed.map((item) => {
-            const indexes = item.properties ?? [];
-            return Buffer.concat([
-              be(item.id, 2),
-              Uint8Array.of(indexes.length, ...indexes),
-            ]);
-          }),
-        ),
+        ...(options.ipmaEach === true
+          ? listed.map((item) => ipma([item]))
+          : [ipma(listed)]),
       ),
     );
   const ftyp = box("ftyp", Buffer.from("avif\0\0\0\0avifmif1miaf", "latin1"));

@@ -4,7 +4,10 @@ import type { makeThumbnail as MakeThumbnail } from "../src/thumbnails.js";
 import { avif } from "./avif-fixtures.js";
 
 const gc = vi.hoisted(() => ({ refused: false }));
-const decoding = vi.hoisted(() => ({ throws: undefined as Error | undefined }));
+const decoding = vi.hoisted(() => ({
+  throws: undefined as Error | undefined,
+  grows: undefined as number | undefined,
+}));
 
 // The kit exposes V8's collector through this flag; refusing it makes every
 // collection after an AVIF throw.
@@ -23,16 +26,50 @@ interface Decoder {
   decode(data: Uint8Array, bitDepth: number): unknown;
 }
 
+interface Options {
+  instantiateWasm(imports: object, done: (instance: unknown) => void): unknown;
+}
+
+type Functions = Record<string, unknown>;
+
+// With `decoding.grows` set, the decoder first asks for that much heap through
+// the growth the kit hands it, and fails as libavif 1.0.1 does when refused.
 vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
   const real = (
-    await original<{ default: (options: object) => Promise<Decoder> }>()
+    await original<{ default: (options: Options) => Promise<Decoder> }>()
   ).default;
   return {
-    default: async (options: object): Promise<Decoder> => {
+    default: async (options: Options): Promise<Decoder> => {
+      let grow: (size: number) => unknown = () => true;
+      const instantiate = options.instantiateWasm.bind(options);
+      options.instantiateWasm = (imports, done) => {
+        // Found by name before the kit puts its watch, which has none, in place.
+        const found = Object.values(imports as Record<string, Functions>)
+          .flatMap((functions) =>
+            Object.entries(functions).map(([name, one]) => ({
+              functions,
+              name,
+              one,
+            })),
+          )
+          .find(
+            ({ one }) =>
+              typeof one === "function" &&
+              one.name === "_emscripten_resize_heap",
+          );
+        const exports = instantiate(imports, done);
+        if (found !== undefined) {
+          grow = found.functions[found.name] as (size: number) => unknown;
+        }
+        return exports;
+      };
       const decoder = await real(options);
       const decode = decoder.decode.bind(decoder);
       decoder.decode = (data, bitDepth) => {
         if (decoding.throws !== undefined) throw decoding.throws;
+        if (decoding.grows !== undefined && grow(decoding.grows) !== true) {
+          return null;
+        }
         return decode(data, bitDepth);
       };
       return decoder;
@@ -57,6 +94,7 @@ beforeEach(async () => {
 afterEach(() => {
   gc.refused = false;
   decoding.throws = undefined;
+  decoding.grows = undefined;
   vi.restoreAllMocks();
   // The most a 32-bit WebAssembly memory can hold, 4 GiB, which no test here
   // reaches; the flag is the process's, shared with the other test files.
@@ -99,6 +137,14 @@ describe("AVIF after a failure", () => {
     decoding.throws = new Error("unreachable");
     expect(await result("quadrants-8bit")).toBe("undecodable");
     decoding.throws = undefined;
+    expect(await result("quadrants-8bit")).toBe("made");
+  });
+
+  it("is out_of_memory when the decoder asks for more than 1,280 MiB, and made when it asks for that", async () => {
+    const cap = 1280 * 2 ** 20;
+    decoding.grows = cap + 2 ** 16;
+    expect(await result("quadrants-8bit")).toBe("out_of_memory");
+    decoding.grows = cap;
     expect(await result("quadrants-8bit")).toBe("made");
   });
 

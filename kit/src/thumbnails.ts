@@ -16,7 +16,7 @@ import {
   type PictureOptions,
   type PictureRefusal,
 } from "./pictures.js";
-import { avifLayout } from "./avif.js";
+import { rebuiltAvif } from "./avif.js";
 import {
   avifDecoderWasm,
   jpegDecoderWasm,
@@ -63,8 +63,8 @@ export const maxAvifPixels = 12_500_000;
  * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
  *   file, an unsupported feature such as animated WebP).
  * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
- * - `out_of_memory`: the AVIF decoder could not get the memory it needed, a
- *   failure that may pass.
+ * - `out_of_memory`: the AVIF decoder needed more memory than the process
+ *   could give it, or than the kit allows it (see the README).
  */
 export type ThumbnailRefusal =
   | "not_a_picture"
@@ -461,20 +461,22 @@ type AvifDecoderFactory = (options: {
 
 let avifModule: Promise<object> | undefined;
 
-// The most `@jsquash/avif` 2.1.1 grows its heap to (`getHeapMax`); a picture
-// that asks for more will never decode.
-const avifHeapMax = 2 ** 31;
+// Just above what the densest opaque picture in the README asks for;
+// `@jsquash/avif` 2.1.1 would grow to 2 GiB (`getHeapMax`).
+const avifHeapCap = 1280 * 2 ** 20;
 
 // libavif 1.0.1 reports a heap that could not grow only as a decode that
-// failed, so the growth Emscripten asks for is watched.
+// failed, so the growth Emscripten asks for is watched, and capped.
 function watchGrowth(imports: object, refused: () => void): void {
   for (const functions of Object.values(imports) as Record<string, unknown>[]) {
     for (const [name, grow] of Object.entries(functions)) {
       if (typeof grow !== "function") continue;
       if (grow.name !== "_emscripten_resize_heap") continue;
       functions[name] = (size: number): unknown => {
-        const grew = (grow as (size: number) => unknown)(size);
-        if (grew !== true && size >>> 0 <= avifHeapMax) refused();
+        const grew =
+          size >>> 0 <= avifHeapCap &&
+          (grow as (size: number) => unknown)(size) === true;
+        if (!grew) refused();
         return grew;
       };
       return;
@@ -484,8 +486,8 @@ function watchGrowth(imports: object, refused: () => void): void {
 }
 
 // A decoder, and its memory, per picture: one that has decoded a large
-// picture keeps all the memory it grew to.
-async function avifSource(bytes: Uint8Array): Promise<Source> {
+// picture keeps all the memory it grew to. `file` is the rebuilt AVIF alone.
+async function avifSource(file: Uint8Array): Promise<Source> {
   provideImageData();
   const heap = { refused: false };
   let decoder: AvifDecoder;
@@ -513,16 +515,10 @@ async function avifSource(bytes: Uint8Array): Promise<Source> {
     throw error instanceof RangeError ? new OutOfMemory() : error;
   }
   let image: Image | null = null;
-  // libavif 1.0.1 decodes the track of a file branded `avis`; branded `avif`,
-  // it decodes the primary item, which is an animation's first frame. A
-  // Buffer's `slice` would share the caller's bytes.
   try {
-    const branded = new Uint8Array(bytes);
-    branded.set([0x61, 0x76, 0x69, 0x66], 8);
-    image = decoder.decode(branded, 8);
+    image = decoder.decode(file, 8);
   } catch (error) {
-    // V8 throws a RangeError when it cannot allocate the copy of the bytes or
-    // of the decoded picture.
+    // V8 throws a RangeError when it cannot allocate the decoded picture.
     if (error instanceof RangeError) throw new OutOfMemory();
     if (!heap.refused) throw error;
   }
@@ -845,10 +841,10 @@ export async function makeThumbnail(
   }
   let pixels: Awaited<ReturnType<typeof reduced>>;
   if (found.type === "image/avif") {
-    const layout = avifLayout(bytes, maxAvifPixels);
-    if (typeof layout === "string") return { ok: false, reason: layout };
+    const avif = rebuiltAvif(bytes, maxAvifPixels);
+    if (typeof avif === "string") return { ok: false, reason: avif };
     pixels = await oneAvifAtATime(() =>
-      reduced(bytes, "image/avif", layout.orientations, maxAvifPixels),
+      reduced(avif.file, "image/avif", avif.orientations, maxAvifPixels),
     );
   } else {
     const orientations =
