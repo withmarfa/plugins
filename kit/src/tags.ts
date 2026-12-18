@@ -676,8 +676,13 @@ export class TagSync {
   ): Promise<void> {
     const before = this.host.store.get(id)?.tags;
     if (this.host.store.get(id) === undefined) return;
-    // In the bin or purged: its tags wait for it.
-    if (first === undefined) return;
+    // In the bin or purged: kept due, since the log that named its tags is
+    // passed and the row may come back.
+    if (first === undefined) {
+      if (before?.due !== true)
+        this.put(id, { ...(before ?? { epoch: "" }), due: true });
+      return;
+    }
     const spec = row.spec ?? this.host.spec(first.item.type);
     const choice = spec?.off === undefined ? spec?.tags : undefined;
     if (spec === undefined || choice === undefined) {

@@ -522,6 +522,8 @@ it("takes a journaled remake's answer as the tags the vendor holds", async () =>
   const held = bookmarks(["keep", "long"], false);
   held.journaled = true;
   expect(await harness.twoWay(held)).toBe(0);
+  // Passes the log's frame of the tags landing, so the trash leaves none due.
+  expect(await harness.twoWay(held)).toBe(0);
   const row = harness.server.row("one");
   harness.server.trash(row.id);
   held.entries = [];
@@ -558,6 +560,31 @@ it("takes a journaled remake's answer as the tags the vendor holds", async () =>
     added: ["long"],
     removed: [],
   });
+});
+
+it("sends tags and a favorite set just before a trash once the vendor brings the row back", async () => {
+  const held = bookmarks(["a"], false);
+  held.revive = true;
+  const answer = held.answer;
+  held.answer = (change) => {
+    if (change.kind !== "trashed") return answer?.(change);
+    held.entries = [];
+    return undefined;
+  };
+  expect(await harness.twoWay(held)).toBe(0);
+  const row = harness.server.row("one");
+  harness.server.setTags(row.id, ["a", "m", "favorite"]);
+  harness.server.trash(row.id);
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(tagChanges(held)).toEqual([]);
+
+  held.entry.properties = { ...held.entry.properties, title: "Plan again" };
+  held.entries = [held.entry];
+  expect(await harness.twoWay(held)).toBe(0);
+  expect(harness.server.row("one").state).toBe("active");
+  expect(held.entry.tags.sort()).toEqual(["a", "m"]);
+  expect(held.entry.favorite).toBe(true);
+  expect(tagsOf(row.id)).toEqual(["a", "favorite", "m"]);
 });
 
 function madeInMarfa(
