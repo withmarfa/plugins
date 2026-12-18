@@ -169,7 +169,8 @@ export class Session {
     this.state.set(againKey, []);
   }
 
-  /** Kept before the edit is sent, since its answer can be lost. */
+  // Noted before the edit is sent, and kept through a failed run, since its
+  // answer can be lost; a killed run loses it, which `holdsOthers` covers.
   sendsMain(row: string, entry: RowEntry): void {
     this.seen.mains.set(row, entry);
     this.keepMains();

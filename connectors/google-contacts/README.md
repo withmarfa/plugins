@@ -92,6 +92,7 @@ Google's Trash has the contact whole for 30 days. Recover it there, and its row 
 - **A birthday or date needs a day and a month.** Google's API takes none with only a year.
 - **A related person is a name.** Google doesn't say which contact it means, so it isn't a connection.
 - **A value that Marfa can't show stays as it is.** A single value, such as a birthday written in words, can be replaced only in Google Contacts, and the condition says so. Only when Marfa makes a contact again does your value take its place.
+- **An exact copy of the main organization can be kept once.** An organization you add with the same name, job title, department and label as the main one can look like Google's echo of an earlier change. Then it isn't sent, and it leaves `other_organizations` at the next run. One that differs in any of those, such as a `previous` label, is added.
 - **No date a contact was made.** Google doesn't give one.
 
 ## Add it
