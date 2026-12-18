@@ -4,6 +4,7 @@ import {
   heldThumbnail,
   rowThumbnail,
   thumbnailFromAddress,
+  thumbnailRefused,
   thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
@@ -91,6 +92,10 @@ export async function makeThumbnails(
   )) {
     const one = byKey.get(key);
     if (one === undefined) continue;
+    if (thumbnailRefused(key, one.image, kept.refusals, now)) {
+      tally.refused += 1;
+      continue;
+    }
     if (fetched >= maxThumbnailsPerRun) {
       tally.left += 1;
       continue;
