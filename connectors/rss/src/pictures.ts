@@ -58,6 +58,14 @@ export function mayPass(reason: string, status?: number): boolean {
   );
 }
 
+// An http address with no port is asked for over https, and its `not_https` after that request is kept as `redirected_to_http`. One kept as `not_https` was refused before any request, so it has not been asked yet.
+function upgradable(address: string): boolean {
+  const url = URL.parse(address);
+  return url?.protocol === "http:" && url.port === "";
+}
+const unasked = (address: string, reason: string): boolean =>
+  reason === "not_https" && upgradable(address);
+
 export interface Manifest {
   text: string;
   saved: string[];
@@ -347,6 +355,9 @@ export async function savePictures(
     // An entry is left alone while its manifest tells the truth. A run that stopped after a picture was saved leaves it without its connection, which is written when a run ends.
     if (
       same?.pending.length === 0 &&
+      Object.entries(same.not_kept).every(
+        ([address, reason]) => !unasked(address, reason),
+      ) &&
       same.saved.every((address) => {
         const row = pictures.get(pictureId(entry.id, address));
         return row?.state === "active" && isAttached(row, entry.id);
@@ -359,8 +370,9 @@ export async function savePictures(
     const attempts: Record<string, number> = {};
     const open: string[] = [];
     for (const address of addresses) {
-      if (same !== undefined && address in same.not_kept) {
-        next.not_kept[address] = same.not_kept[address] ?? "";
+      const reason = same?.not_kept[address];
+      if (reason !== undefined && !unasked(address, reason)) {
+        next.not_kept[address] = reason;
       } else open.push(address);
     }
 
@@ -476,7 +488,9 @@ export async function savePictures(
           continue;
         }
       }
-      next.not_kept[address] = failure;
+      next.not_kept[address] = unasked(address, failure)
+        ? "redirected_to_http"
+        : failure;
     }
     if (repairs.length > 0) await context.upsert(pictureTypeId, repairs);
     if (Object.keys(attempts).length > 0) next.attempts = attempts;

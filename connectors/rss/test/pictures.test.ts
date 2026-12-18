@@ -33,6 +33,7 @@ import {
   mayPass,
   privateHostsFor,
   savePictures,
+  textHash,
   titleOf,
 } from "../src/pictures.js";
 
@@ -93,6 +94,7 @@ const certificate = join(directory, "cert.pem");
 type Answer =
   | { body: Buffer; type?: string }
   | { status: number }
+  | { redirect: string }
   | { drop: true }
   | { hang: true };
 
@@ -106,6 +108,8 @@ const pictureServer = createHttps(tls, (req, res) => {
   if (answer === undefined) res.writeHead(404).end();
   else if ("drop" in answer) req.socket.destroy();
   else if ("hang" in answer) return;
+  else if ("redirect" in answer)
+    res.writeHead(302, { Location: answer.redirect }).end();
   else if ("status" in answer) res.writeHead(answer.status).end();
   else {
     res
@@ -992,27 +996,29 @@ describe("the hosts a picture may be fetched from", () => {
 });
 
 describe("a picture listed at an http address", () => {
-  const entry = (body: string): Row =>
-    ({
+  // The entry keeps what derive writes, as its row does, so a second run reads the manifest the first left.
+  function session(body: string, manifest?: unknown) {
+    const entry = {
       id: "entry-1",
       type: "rss.entry",
       source: "rss",
       source_id: "feed:e1",
       state: "active",
       tier: "feed",
-      properties: { body, feed_origin: "http://localhost" },
-    }) as unknown as Row;
-
-  async function pass(body: string) {
+      properties: {
+        body,
+        feed_origin: "http://localhost",
+        ...(manifest !== undefined && { rss_pictures: manifest }),
+      } as Record<string, unknown>,
+    } as unknown as Row;
     const saved: Row[] = [];
-    const manifests: Record<string, unknown>[] = [];
     const requested: string[] = [];
     const context = {
       held: (type: string) =>
-        Promise.resolve(type === "rss.entry" ? [entry(body)] : saved),
+        Promise.resolve(type === "rss.entry" ? [entry] : saved),
       archive: () => Promise.resolve(),
       derive: (_: string, _keys: readonly string[], values: unknown) => {
-        manifests.push(values as Record<string, unknown>);
+        Object.assign(entry.properties, values);
         return Promise.resolve();
       },
       upsert: (
@@ -1053,31 +1059,71 @@ describe("a picture listed at an http address", () => {
         ...(url.port === "" && { port: picturePort }),
       });
     }) as typeof httpsRequest);
-    const done = await savePictures(context as never, {
-      privateHosts: new Set(["localhost"]),
-      fetch,
-    });
-    return { done, saved, manifests, requested };
+    return {
+      saved,
+      requested,
+      manifest: () => entry.properties["rss_pictures"],
+      run: () =>
+        savePictures(context as never, {
+          privateHosts: new Set(["localhost"]),
+          fetch,
+        }),
+    };
   }
 
   it("is saved over https, under the address the feed gave, and an http address with a port is not asked for", async () => {
     pictures["/a.png"] = { body: png(1) };
     asked = [];
-    const { done, saved, manifests, requested } = await pass(
+    const one = session(
       "![](http://localhost/a.png)\n![](http://localhost:8080/b.png)",
     );
-    expect(requested).toEqual(["https://localhost/a.png"]);
+    const done = await one.run();
+    expect(one.requested).toEqual(["https://localhost/a.png"]);
     expect(asked).toEqual(["/a.png"]);
     expect(done).toMatchObject({ saved: 1, notKept: 1 });
-    expect(saved.map((row) => row.properties["source_url"])).toEqual([
+    expect(one.saved.map((row) => row.properties["source_url"])).toEqual([
       "http://localhost/a.png",
     ]);
-    expect(manifests[0]).toMatchObject({
-      rss_pictures: {
-        saved: ["http://localhost/a.png"],
-        not_kept: { "http://localhost:8080/b.png": "not_https" },
-      },
+    expect(one.manifest()).toMatchObject({
+      saved: ["http://localhost/a.png"],
+      not_kept: { "http://localhost:8080/b.png": "not_https" },
     });
+  });
+
+  const text = "![](http://localhost/a.png)\n![](http://localhost:8080/b.png)";
+  const old = () => ({
+    text: textHash(text, undefined),
+    saved: [],
+    pending: [],
+    not_kept: {
+      "http://localhost/a.png": "not_https",
+      "http://localhost:8080/b.png": "not_https",
+    },
+  });
+
+  it("is tried once for an entry the old rule refused it for, and then left alone", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const one = session(text, old());
+    expect(await one.run()).toMatchObject({ saved: 1, notKept: 1 });
+    expect(one.requested).toEqual(["https://localhost/a.png"]);
+    expect(one.manifest()).toMatchObject({
+      saved: ["http://localhost/a.png"],
+      not_kept: { "http://localhost:8080/b.png": "not_https" },
+    });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(one.requested).toHaveLength(1);
+  });
+
+  it("is not tried again once a request found it redirects to http", async () => {
+    pictures["/a.png"] = { redirect: "http://localhost/elsewhere.png" };
+    asked = [];
+    const one = session(text, old());
+    expect(await one.run()).toMatchObject({ fetched: 1, saved: 0 });
+    expect(asked).toEqual(["/a.png"]);
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(asked).toEqual(["/a.png"]);
   });
 });
 
