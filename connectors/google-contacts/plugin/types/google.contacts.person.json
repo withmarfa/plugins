@@ -1,0 +1,133 @@
+{
+  "id": "google.contacts.person",
+  "label": "Google Contact",
+  "description": "A saved contact in Google Contacts, one row for each, in step both ways.",
+  "parent": "core.entity.person",
+  "link_field": "contact_id",
+  "fields": {
+    "contact_id": {
+      "type": "string",
+      "description": "Google's own ID for the contact. A row without one has not been made in Google Contacts yet."
+    },
+    "phonetic_given_name": {
+      "type": "string",
+      "description": "How the given name is said or sorted, such as its kana in Japanese."
+    },
+    "phonetic_middle_name": {
+      "type": "string",
+      "description": "How the middle name is said or sorted."
+    },
+    "phonetic_family_name": {
+      "type": "string",
+      "description": "How the family name is said or sorted."
+    },
+    "other_organizations": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "name": { "type": "string", "description": "The organization's name." },
+        "job_title": {
+          "type": "string",
+          "description": "The person's role there."
+        },
+        "department": {
+          "type": "string",
+          "description": "The department they work in."
+        },
+        "label": {
+          "type": "string",
+          "description": "What kind it is, such as `work` or `school`."
+        }
+      },
+      "description": "The organizations after the first, which is in organization, job_title and department."
+    },
+    "birthday_without_year": {
+      "type": "string",
+      "description": "A birthday whose year Google doesn't know, as `--MM-DD`, such as `--06-04`. One with its year is in birthday."
+    },
+    "dates": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "label": {
+          "type": "string",
+          "description": "What the date is, such as `anniversary`."
+        },
+        "date": {
+          "type": "string",
+          "required": true,
+          "description": "`2011-06-04`, or `--06-04` without a year."
+        }
+      },
+      "description": "Other dates kept for the person, such as an anniversary."
+    },
+    "websites": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "value": {
+          "type": "string",
+          "required": true,
+          "description": "The address as typed, with or without `https://`."
+        },
+        "label": {
+          "type": "string",
+          "description": "What the page is, such as `home page`, `blog` or `work`."
+        }
+      },
+      "description": "Web pages of the person's, as they were typed."
+    },
+    "relations": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "name": {
+          "type": "string",
+          "required": true,
+          "description": "The other person's name."
+        },
+        "label": {
+          "type": "string",
+          "description": "Who they are to this person, such as `spouse`, `assistant` or `manager`."
+        }
+      },
+      "description": "People this person is related to, by name only, not joined to their own contacts."
+    },
+    "custom_fields": {
+      "type": "array",
+      "items_type": "object",
+      "items_fields": {
+        "label": {
+          "type": "string",
+          "required": true,
+          "description": "The field's label."
+        },
+        "value": {
+          "type": "string",
+          "required": true,
+          "description": "What it holds."
+        }
+      },
+      "description": "Fields the owner added in Google Contacts under labels of their own."
+    },
+    "gender": {
+      "type": "string",
+      "description": "`male`, `female`, `other` or the owner's own word, as Google holds it."
+    },
+    "contact_url": {
+      "type": "url",
+      "label": "Contact URL",
+      "description": "The contact's page in Google Contacts."
+    },
+    "updated_in_google_at": {
+      "type": "datetime",
+      "label": "Updated in Google at",
+      "description": "When the contact last changed in Google, its labels and star included."
+    },
+    "original_values": {
+      "type": "object",
+      "description": "What Google holds for the contact that no other field shows, by Google's own field name, kept so that restoring the row makes the contact again whole."
+    }
+  },
+  "display_hints": { "title_field": "name" }
+}

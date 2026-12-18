@@ -766,6 +766,7 @@ describe("the plugins the real connectors are published as", () => {
       ],
     ],
     ["google-calendar", ["google.calendar.in-calendar", "parent-of"]],
+    ["google-contacts", ["in-collection"]],
     ["google-tasks", ["in-collection", "parent-of"]],
     ["podcasts", ["in-collection", "derived-from", "attached-to"]],
     [

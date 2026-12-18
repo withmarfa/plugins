@@ -624,6 +624,15 @@ describe("what Google answers to an API call", () => {
       reason("userRateLimitExceeded"),
       "passing",
     ],
+    ["more than one contact may hold", 429, size("DATA_TOO_LARGE"), "refused"],
+    ["more than one value may hold", 429, size("QUOTA_EXCEEDED"), "refused"],
+    [
+      "a rate limit that names a quota",
+      429,
+      size("QUOTA_EXCEEDED", "RATE_LIMIT_EXCEEDED"),
+      "passing",
+    ],
+    ["a limit it doesn't know", 429, size("SOMETHING_ELSE"), "passing"],
     ["a server error", 500, {}, "passing"],
     ["an unavailable backend", 503, reason("backendError"), "passing"],
     ["the usage limit", 403, reason("quotaExceeded"), "quota"],
@@ -639,6 +648,18 @@ describe("what Google answers to an API call", () => {
         code: 403,
         message: `because ${value}`,
         errors: [{ reason: value }],
+      },
+    };
+  }
+  function size(subject: string, reason?: string): unknown {
+    return {
+      error: {
+        code: 429,
+        message: "Resource has been exhausted",
+        details: [
+          ...(reason === undefined ? [] : [{ reason }]),
+          { violations: [{ subject, description: "FBS limit" }] },
+        ],
       },
     };
   }
@@ -692,6 +713,18 @@ describe("what Google answers to an API call", () => {
       json: {},
     });
     error = await failure(google.json(`${stub.url}/things`));
+    expect(error.retryAt).toBeUndefined();
+  });
+
+  it("names the limit on size a 429 gives, with no time to try again", async () => {
+    const google = connectGoogle(run().context, needs([A]), options());
+    stub.onApi = () => ({
+      status: 429,
+      headers: { "Retry-After": "30" },
+      json: size("DATA_TOO_LARGE"),
+    });
+    const error = await failure(google.json(`${stub.url}/things`));
+    expect(error.reason).toBe("DATA_TOO_LARGE");
     expect(error.retryAt).toBeUndefined();
   });
 

@@ -81,35 +81,45 @@ export function brief(text: string, limit = 200): string {
 
 const rateReasons = new Set(["rateLimitExceeded", "userRateLimitExceeded"]);
 const quotaReasons = new Set(["quotaExceeded", "dailyLimitExceeded"]);
+// The People API answers 429 to more text than one contact or value may hold,
+// and answers it again however long it is left (live check 2026-12-17).
+const sizeSubjects = new Set(["DATA_TOO_LARGE", "QUOTA_EXCEEDED"]);
 
 interface Said {
   readonly message: string | undefined;
   readonly reason: string | undefined;
+  readonly tooMuch: string | undefined;
 }
 
-// Google's error body: `{error:{code,message,errors:[{reason}]}}`.
+function member(from: unknown, key: string): unknown {
+  return typeof from === "object" && from !== null
+    ? Reflect.get(from, key)
+    : undefined;
+}
+
+function each(from: unknown, key: string): unknown[] {
+  const list = member(from, key);
+  return Array.isArray(list) ? (list as unknown[]) : [];
+}
+
+// Google's error body: `{error:{code,message,errors:[{reason}],details:[{reason,violations:[{subject}]}]}}`.
 function said(body: unknown): Said {
-  if (typeof body !== "object" || body === null) {
-    return { message: undefined, reason: undefined };
-  }
-  const error: unknown = Reflect.get(body, "error");
-  if (typeof error !== "object" || error === null) {
-    return { message: undefined, reason: undefined };
-  }
-  const message: unknown = Reflect.get(error, "message");
-  const errors: unknown = Reflect.get(error, "errors");
-  const details: unknown = Reflect.get(error, "details");
-  const reasons = [errors, details]
-    .flatMap((list) => (Array.isArray(list) ? (list as unknown[]) : []))
-    .map((one: unknown): unknown =>
-      typeof one === "object" && one !== null
-        ? Reflect.get(one, "reason")
-        : undefined,
-    )
-    .filter((one): one is string => typeof one === "string");
+  const error = member(body, "error");
+  const message = member(error, "message");
+  const details = each(error, "details");
+  const reasons = [...each(error, "errors"), ...details]
+    .map((one) => member(one, "reason"))
+    .filter((one) => typeof one === "string");
   return {
     message: typeof message === "string" ? brief(message) : undefined,
     reason: reasons[0],
+    tooMuch: reasons.includes("RATE_LIMIT_EXCEEDED")
+      ? undefined
+      : details
+          .flatMap((one) => each(one, "violations"))
+          .map((one) => member(one, "subject"))
+          .filter((one) => typeof one === "string")
+          .find((one) => sizeSubjects.has(one)),
   };
 }
 
@@ -119,9 +129,10 @@ export function classify(
   retryHeader: string | null,
   now: number,
 ): GoogleError {
-  const { message, reason } = said(body);
+  const { message, tooMuch, reason: given } = said(body);
+  const reason = status === 429 ? (tooMuch ?? given) : given;
   const kind: GoogleErrorKind =
-    status === 429 ||
+    (status === 429 && tooMuch === undefined) ||
     status >= 500 ||
     (status === 403 && reason !== undefined && rateReasons.has(reason))
       ? "passing"

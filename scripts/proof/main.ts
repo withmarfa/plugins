@@ -16,6 +16,7 @@ import { proveAppleNotes } from "./apple-notes.js";
 import { proveAppleReminders } from "./apple-reminders.js";
 import { proveRetryArchive } from "./retry-archive.js";
 import { proveHolds } from "./holds.js";
+import { proveGoogleContacts } from "./google-contacts.js";
 import { proveGoogleSignIn } from "./google-sign-in.js";
 import { proveGoogleTasks } from "./google-tasks.js";
 import { provePlugins } from "./plugins.js";
@@ -90,6 +91,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "retry-archive": (c) => proveRetryArchive(c.marfa, c.url),
   holds: (c) => proveHolds(c.marfa, c.url),
   plugins: (c) => provePlugins(c.url, c.mintKey),
+  "google-contacts": (c) => proveGoogleContacts(c.marfa, c.url, c.armFault),
   "google-sign-in": (c) => proveGoogleSignIn(c.url, c.armFault),
   "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),

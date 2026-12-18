@@ -1,0 +1,73 @@
+{
+  "name": "google-contacts",
+  "title": "Google Contacts",
+  "description": "The saved contacts and labels of a Google account, kept in step both ways through the Google People API.",
+  "mark": "lucide:contact",
+  "maker": "WithMarfa",
+  "marfa": "0.0.145",
+  "connector": {
+    "source": "google-contacts",
+    "source_name": "Google Contacts",
+    "source_mark": "lucide:contact",
+    "kinds": [
+      { "name": "group", "type": "google.contacts.group", "direction": "both" },
+      {
+        "name": "person",
+        "type": "google.contacts.person",
+        "direction": "both",
+        "favorite": true
+      }
+    ],
+    "edge_types": ["in-collection"],
+    "settings": [
+      {
+        "name": "google_client_id",
+        "label": "Google client ID",
+        "kind": "text",
+        "required": true
+      },
+      {
+        "name": "google_client_secret",
+        "label": "Google client secret",
+        "kind": "text",
+        "secret": true,
+        "required": true
+      },
+      {
+        "name": "google_refresh_token",
+        "label": "Google refresh token",
+        "kind": "text",
+        "secret": true,
+        "required": false
+      },
+      {
+        "name": "google_contacts_confirm_deletes",
+        "label": "Confirmation of deletes that wait",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "google_contacts_confirm_archives",
+        "label": "Confirmation of a held batch of archives",
+        "kind": "text",
+        "required": false
+      },
+      {
+        "name": "google_contacts_read_only",
+        "label": "Read only, so nothing changes in Google Contacts",
+        "kind": "boolean",
+        "default": false,
+        "required": false
+      }
+    ],
+    "sign_in": {
+      "kind": "oauth2",
+      "provider": "google",
+      "scopes": ["openid", "https://www.googleapis.com/auth/contacts"],
+      "client_id_setting": "google_client_id",
+      "client_secret_setting": "google_client_secret",
+      "token_setting": "google_refresh_token"
+    },
+    "runs": { "on": "host" }
+  }
+}
