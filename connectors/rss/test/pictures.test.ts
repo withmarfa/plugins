@@ -1085,6 +1085,7 @@ describe("a refusal that may pass", () => {
   it.each([
     ["timed_out", undefined],
     ["fetch_failed", undefined],
+    ["https_unavailable", undefined],
     ["upload_failed", undefined],
     ["bad_status", 408],
     ["bad_status", 425],

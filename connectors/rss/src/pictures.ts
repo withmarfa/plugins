@@ -41,7 +41,12 @@ export const maxPassMs = 10 * 60 * 1000;
 export const maxAttempts = 3;
 export const maxAddressLength = 2048;
 
-const transient = new Set(["timed_out", "fetch_failed", "upload_failed"]);
+const transient = new Set([
+  "timed_out",
+  "fetch_failed",
+  "https_unavailable",
+  "upload_failed",
+]);
 
 // 408, 425, 429 and any 5xx ask a client to wait or retry; any other status is the host's answer about this picture.
 export function mayPass(reason: string, status?: number): boolean {

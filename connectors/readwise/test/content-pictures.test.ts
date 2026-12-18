@@ -502,6 +502,22 @@ describe("Reader pictures on other websites", () => {
     });
   });
 
+  it("tries a picture again when its http address has no https form yet, and gives up after the usual attempts", async () => {
+    const plain = "http://p.test/plain.png";
+    const m = marfa([doc("one", `<img src="${plain}">`)]);
+    m.fetch.mockResolvedValue({ ok: false, reason: "https_unavailable" });
+    await m.run("reader", [job("one")], { pictures: true });
+    for (let round = 0; round < 4; round++) {
+      m.tick(day);
+      await m.run("reader", [], { pictures: true });
+    }
+    expect(m.fetch).toHaveBeenCalledTimes(3);
+    expect(m.picture("one", plain)).toMatchObject({
+      status: "unavailable",
+      reason: "https_unavailable",
+    });
+  });
+
   it("backs off a document whose picture work fails and saves its pictures once it passes", async () => {
     const m = marfa([thirdParty]);
     await m.run("reader", [job("one")]);
