@@ -235,22 +235,77 @@ export interface Written {
 
 export interface Images {
   enclosure: string | undefined;
-  thumbnail: string | undefined;
+  media: string | undefined;
 }
 
 interface Thumbnails {
   thumbnails?: { url?: string; width?: number; height?: number }[];
 }
 
-export interface Media extends Thumbnails {
-  contents?: Thumbnails[];
-  groups?: (Thumbnails & { contents?: Thumbnails[] })[];
+interface MediaContent extends Thumbnails {
+  url?: string;
+  type?: string;
+  medium?: string;
+  width?: number;
+  height?: number;
 }
 
-export function thumbnailOf(
+export interface Media extends Thumbnails {
+  contents?: MediaContent[];
+  groups?: (Thumbnails & { contents?: MediaContent[] })[];
+}
+
+const widestPicture = 2000;
+
+const pictureExtension = /\.(?:jpe?g|png|gif|webp|avif)$/i;
+
+// Never a video or audio, however the entry says so, nor a Gravatar. With neither a medium nor a type, the address's extension decides.
+function pictureOfContent(
+  content: MediaContent,
+  base: Base,
+): { url: string; width: number | undefined } | undefined {
+  const medium = content.medium?.trim().toLowerCase() ?? "";
+  const type = content.type?.trim().toLowerCase() ?? "";
+  if (/^(?:video|audio)$/.test(medium) || /^(?:video|audio)\//.test(type)) {
+    return undefined;
+  }
+  if ((content.width ?? 2) <= 1 || (content.height ?? 2) <= 1) return undefined;
+  const link = linkOf(content.url, base);
+  if (link === undefined) return undefined;
+  const url = new URL(link);
+  if (
+    url.hostname === "gravatar.com" ||
+    url.hostname.endsWith(".gravatar.com")
+  ) {
+    return undefined;
+  }
+  const picture =
+    medium === "image" ||
+    type.startsWith("image/") ||
+    (medium === "" && type === "" && pictureExtension.test(url.pathname));
+  return picture ? { url: url.href, width: content.width } : undefined;
+}
+
+// An entry's picture from its media elements: a picture in a media:content, else a media:thumbnail. An app loads `image_url` in full, so of the pictures with a width the widest up to `widestPicture` is taken, else the narrowest above it, and with none the first.
+export function mediaPictureOf(
   media: Media | undefined,
   base: Base,
 ): string | undefined {
+  const contents = [
+    ...(media?.contents ?? []),
+    ...(media?.groups ?? []).flatMap((group) => group.contents ?? []),
+  ];
+  const pictures = contents.flatMap(
+    (content) => pictureOfContent(content, base) ?? [],
+  );
+  const measured = pictures
+    .filter((picture) => picture.width !== undefined && picture.width > 0)
+    .sort((a, b) => (a.width ?? 0) - (b.width ?? 0));
+  const fitting = measured.filter(
+    (picture) => (picture.width ?? 0) <= widestPicture,
+  );
+  const chosen = fitting.at(-1) ?? measured[0] ?? pictures[0];
+  if (chosen !== undefined) return chosen.url;
   const places = [
     media,
     ...(media?.contents ?? []),
@@ -359,7 +414,7 @@ export function contentOf(
       ? (reading?.plain ?? picture?.caption)
       : textOf(summary.value),
     body,
-    image_url: enclosed ?? found?.url ?? images.thumbnail,
+    image_url: enclosed ?? found?.url ?? images.media,
   };
 }
 

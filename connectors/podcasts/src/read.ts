@@ -382,7 +382,7 @@ export function showProperties(
   const written = contentOf(
     { value: show.summary, html: true },
     undefined,
-    { enclosure: undefined, thumbnail: undefined },
+    { enclosure: undefined, media: undefined },
     show.base,
     converting,
     counts,
@@ -403,7 +403,7 @@ export function episodeProperties(
   const written = contentOf(
     { value: episode.summary, html: true },
     episode.content,
-    { enclosure: undefined, thumbnail: undefined },
+    { enclosure: undefined, media: undefined },
     episode.base,
     converting,
     counts,
