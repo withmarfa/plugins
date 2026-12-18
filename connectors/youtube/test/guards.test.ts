@@ -136,3 +136,31 @@ test("an own playlist whose items fail for another reason than a 404 fails the r
   expect(archived()).toEqual(["one"]);
   expect(Object.keys(w.placesOf("liked"))).toEqual(["PLother"]);
 });
+
+test("a held video marked unavailable that no list reads is asked for again, and is available once YouTube shows it", async () => {
+  w.youtube.liked("old");
+  w.youtube.liked("new");
+  await w.once();
+  w.youtube.window = 1;
+  const old = w.youtube.videos.get("old");
+  if (old === undefined) throw new Error("no video");
+  old.shown = "deleted";
+  await w.once();
+  expect(w.row("video", "old").properties["unavailable"]).toBe(true);
+
+  w.youtube.calls.length = 0;
+  await w.once();
+  expect(w.youtube.calls.some((call) => /videos\?.*id=old/.test(call))).toBe(
+    true,
+  );
+  expect(w.row("video", "old").properties["unavailable"]).toBe(true);
+
+  old.shown = "available";
+  await w.once();
+  expect(w.row("video", "old")).toMatchObject({
+    state: "active",
+    properties: { unavailable: false, title: "Video old" },
+  });
+  expect(Object.keys(w.placesOf("old"))).toEqual(["LL"]);
+  expect(await w.settled()).toBe(1);
+});

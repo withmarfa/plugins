@@ -44,7 +44,7 @@ YouTube gives a Google Cloud project 10,000 units a day, spent by every request,
 | 500   | 24 units  | 14 units       |
 | 5,000 | 204 units | 104 units      |
 
-A run costs 4 units, plus one for every 50 likes, one for every 50 videos in each of your own playlists (at least one for each playlist) and one for every 50 subscriptions after the first 50. A first run costs about twice that, since it also asks for the details of each new video.
+A run costs 4 units, plus one for every 50 likes, one for every 50 videos in each of your own playlists (at least one for each playlist) and one for every 50 subscriptions after the first 50, and one for every 50 videos that Marfa holds as unavailable and no list shows, which it asks about again each run. A first run costs about twice that, since it also asks for the details of each new video.
 
 Marfa runs a connector every 15 minutes unless you set another interval, which for 5,000 likes is 96 runs and about 10,000 units a day, the whole quota. **Set the interval to every 3 hours** with `marfa plugins interval youtube 180`: 5,000 likes then cost about 830 units a day. A plugin can't set its own default interval yet, so this is a step you take once, after adding it.
 
@@ -66,7 +66,7 @@ When the day's quota is spent the run fails, writes and archives nothing, and ke
 - **Likes.** YouTube lists only about the newest 5,000 likes. An older like already in Marfa stays, with its place in Liked videos and its `liked_at`, until YouTube confirms you no longer like it. One that was never in Marfa doesn't come in. A video that is in one of your playlists comes in with the playlist, and the connector asks YouTube whether you still like it.
 - **Subscriptions.** YouTube's list reaches 1,000. A channel Marfa holds that the list leaves out is asked for by its ID, so it stays while you are subscribed. A channel you subscribed to beyond the first 1,000 isn't read in.
 - **A playlist deleted while it is read.** It is skipped for that run: its rows and connections stay, and nothing it holds is archived. The run after finds it gone.
-- **A deleted or private video.** YouTube then names only its title, so the row keeps what Marfa held, marked `unavailable`.
+- **A deleted or private video.** YouTube then names only its title, so the row keeps what Marfa held, marked `unavailable`. While no list shows it, the connector asks YouTube about it each run, and clears `unavailable` once YouTube shows the video again.
 
 ## When access ends
 

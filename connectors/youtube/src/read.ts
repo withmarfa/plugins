@@ -194,13 +194,14 @@ export async function read(
   const ratings = await api.ratings([...new Set([...unlisted, ...beyond])]);
 
   // Unliked only when the video is still shown, since a deleted video answers `none` too.
+  // A held video no list read is asked for if it lacks its length or is marked unavailable, which YouTube may have undone.
   const asked = new Set<string>([
     ...[...seen].filter((id) => !heldVideos.has(id)),
     ...[...heldVideos]
-      .filter(
-        ([, item]) =>
-          item.properties["unavailable"] !== true &&
-          number(item, "duration") === undefined,
+      .filter(([id, item]) =>
+        item.properties["unavailable"] === true
+          ? !seen.has(id)
+          : number(item, "duration") === undefined,
       )
       .map(([id]) => id),
     ...unlisted.filter((id) => {

@@ -222,8 +222,9 @@ export function build(
               ...carried(was),
               unavailable:
                 gone ||
-                was.properties["unavailable"] === true ||
-                (reading.asked.has(id) && !reading.videos.has(id)),
+                (reading.asked.has(id)
+                  ? !reading.videos.has(id)
+                  : was.properties["unavailable"] === true),
             }
           : {
               title: listed?.title,
