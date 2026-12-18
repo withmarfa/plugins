@@ -109,7 +109,6 @@ const heldBy = async (
 
 const waits = (row: Item): boolean => row.state === "trashed";
 
-// Attached to its episode only where it is still derived from it.
 function attachable(row: Item, episodes: ReadonlyMap<string, Item>): Entry[] {
   const key = episodeOf(String(row.source_id));
   const episode = episodes.get(key);
@@ -142,7 +141,6 @@ export async function attachTranscripts(scope: Attaching): Promise<void> {
     );
 }
 
-// Every held transcript, once.
 async function caughtUp(
   scope: Attaching,
 ): Promise<{ entries: Entry[]; waiting: string[] }> {
@@ -158,9 +156,6 @@ async function caughtUp(
   };
 }
 
-// The transcripts the catch-up left for later: those back, with their episode,
-// are attached by the checks of the catch-up, and those deleted are forgotten.
-// Nothing is listed unless one is back.
 async function restored(
   scope: Attaching,
   keys: readonly string[],
