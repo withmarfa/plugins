@@ -117,6 +117,10 @@ async function synced(id: string, content = `Task ${id}`): Promise<Row> {
   return marfa.row(`${todoist.account}:${id}`);
 }
 
+// Todoist lists completed tasks from the last 84 days only, so a task placed
+// as completed must have been completed lately.
+const completedAt = new Date(Date.now() - 86_400_000).toISOString();
+
 async function placed(
   id: string,
   overrides: Partial<ReturnType<TodoistStub["task"]>>,
@@ -590,7 +594,7 @@ describe("a row Todoist knows", () => {
     const row = await synced("a");
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     expect(todoist.commands("item_close").map((c) => c.args)).toEqual([
@@ -1731,7 +1735,7 @@ describe("transitions over runs", () => {
     marfa.restore(row.id);
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     expect(todoist.commands().map((c) => c.type)).toEqual([
@@ -1775,7 +1779,7 @@ describe("transitions over runs", () => {
     const row = await synced("a");
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     marfa.trash(row.id);
@@ -1813,7 +1817,7 @@ describe("transitions over runs", () => {
     const row = await synced("a");
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     marfa.edit(row.id, { status: "not_started", completed_at: null });
@@ -1847,7 +1851,7 @@ describe("transitions over runs", () => {
     const row = await synced("a");
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     marfa.edit(row.id, { title: "Task a, edited after completion" });
@@ -2097,7 +2101,7 @@ describe("one change, two commands", () => {
     marfa.edit(row.id, {
       title: "Task a, done and renamed",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     const sent = todoist.commands();
@@ -2111,7 +2115,7 @@ describe("one change, two commands", () => {
     const row = await synced("a");
     marfa.edit(row.id, {
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     marfa.edit(row.id, {
@@ -2549,7 +2553,7 @@ describe("labels, project and section changed in Marfa", () => {
     marfa.edit(closing.id, {
       project_id: "p-home",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     expect(todoist.commands().map((c) => c.type)).toEqual([
@@ -2585,7 +2589,7 @@ describe("labels, project and section changed in Marfa", () => {
     marfa.edit(row.id, {
       project_id: "p-gone",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     await landed();
     expect(todoist.commands().map((c) => c.type)).toEqual([
@@ -2606,7 +2610,7 @@ describe("labels, project and section changed in Marfa", () => {
     const row = await placed("a", {
       project_id: "p-work",
       checked: true,
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     marfa.edit(row.id, {
       project_id: "p-gone",
@@ -2625,7 +2629,7 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-gone",
       section_id: "s-gone",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     todoist.answerNothing("item_close");
     await landed();
@@ -2653,7 +2657,7 @@ describe("labels, project and section changed in Marfa", () => {
       project_id: "p-work",
       section_id: "s-gone",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     todoist.answerNothing("item_close");
     await landed();
@@ -2673,7 +2677,7 @@ describe("labels, project and section changed in Marfa", () => {
       title: "Filed, done",
       project_id: "p-work",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     todoist.answerNothing("item_close");
     await landed();
@@ -2695,7 +2699,7 @@ describe("labels, project and section changed in Marfa", () => {
       title: "Filed, done",
       project_id: "p-work",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     todoist.answerNothing("item_close");
     await landed();
@@ -2725,7 +2729,7 @@ describe("labels, project and section changed in Marfa", () => {
       precision: "date",
       recurrence_text: "every day",
       status: "completed",
-      completed_at: "2026-09-25T10:00:00.000Z",
+      completed_at: completedAt,
     });
     todoist.answerNothing("item_close");
     await landed();
