@@ -194,7 +194,7 @@ class Reader {
     const contacts = [...found.values()].flatMap((one) => one ?? []);
     const labels = new Set(contacts.flatMap((one) => one.groups));
     // Listed after the people are read. A label deleted in Google takes its people
-    // out of it, and they stay in it in Marfa only where it is known to be gone.
+    // out of it, so they stay in it in Marfa while Google doesn't list it.
     const { gone, lost } = await this.groupsGone();
     const listed = await session.groups();
     await context.upsert(
