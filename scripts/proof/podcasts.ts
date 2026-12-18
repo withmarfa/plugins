@@ -5,7 +5,10 @@ import {
   hostMintedKey,
   lastRun,
   moved,
+  purge,
+  restore,
   rowsOf,
+  trash,
   type Given,
   type Item,
 } from "./connector.js";
@@ -457,6 +460,58 @@ export async function provePodcasts(
             `${String(after.length)} audio files, ${String(after[0]?.state)}; the file was fetched ${String(fetched)} times`,
           );
         return `none saved while the kind was off; one saved for the library episode once on, attached to it; still active, and fetched once, after the episode moved back to the feed`;
+      },
+    );
+
+    await check(
+      "podcasts: a transcript is attached to its episode, goes to the bin with it and comes back with it, and stays when its audio is deleted",
+      async () => {
+        const first = await fileEpisode("File 1");
+        const episodeKey = String(first.source_id);
+        const transcriptOf = async (): Promise<Item | undefined> =>
+          (await fileRows("podcast.transcript")).get(
+            `${episodeKey}#transcript`,
+          );
+        const transcript = await transcriptOf();
+        const recording = (await fileRows("podcast.audio")).get(
+          `${episodeKey}#audio`,
+        );
+        if (transcript === undefined || recording === undefined)
+          throw new Error("File 1 has no transcript or no audio");
+        const attached = await targetsOf(transcript, "attached-to");
+        const derived = (await targetsOf(transcript, "derived-from")).sort();
+        if (
+          JSON.stringify(attached) !== JSON.stringify([first.id]) ||
+          JSON.stringify(derived) !==
+            JSON.stringify([first.id, recording.id].sort())
+        )
+          throw new Error(
+            `attached to ${attached.join(", ") || "nothing"}, derived from ${derived.join(", ") || "nothing"}`,
+          );
+        await trash(marfa, recording.id);
+        await purge(marfa, recording.id);
+        const afterAudio = (await transcriptOf())?.state;
+        await trash(marfa, first.id);
+        const withEpisode = (await transcriptOf())?.state;
+        await restore(marfa, first.id);
+        const restored = (await transcriptOf())?.state;
+        filesAt(6);
+        await ran([filesFeed], withLoopback);
+        const after = await transcriptOf();
+        const still =
+          after === undefined ? [] : await targetsOf(after, "attached-to");
+        if (
+          afterAudio !== "active" ||
+          withEpisode !== "trashed" ||
+          restored !== "active" ||
+          after?.state !== "active" ||
+          after.id !== transcript.id ||
+          JSON.stringify(still) !== JSON.stringify([first.id])
+        )
+          throw new Error(
+            `the transcript was ${String(afterAudio)} once the audio was deleted, ${String(withEpisode)} with its episode in the bin, ${String(restored)} once it was restored, and ${String(after?.state)} after a run`,
+          );
+        return "attached to the episode and derived from it and its audio; active once the audio was purged, in the bin with its episode, back with it, and still attached after a run";
       },
     );
   } finally {
