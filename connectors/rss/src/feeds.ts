@@ -15,7 +15,7 @@ import {
   parseFeedDocument,
   plainOf,
   textOf,
-  thumbnailOf,
+  mediaPictureOf,
   type Base,
   type Converting,
   type Counts,
@@ -82,8 +82,8 @@ export function privateHosts(value: string | undefined): Set<string> {
   return privateHostSet(value, "rss_private_hosts");
 }
 
-// Raise it when a change to how `body` is rendered should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
-export const renderVersion = 1;
+// Raise it when a change to how an entry is read, such as its `body` or `image_url`, should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
+export const renderVersion = 2;
 
 export interface Read {
   entries: Entry[];
@@ -180,7 +180,7 @@ export function readFeed(
             entry.summary?.type === "html" || entry.summary?.type === "xhtml",
         },
         entry.content?.value,
-        { enclosure: image, thumbnail: thumbnailOf(entry.media, entryBase) },
+        { enclosure: image, media: mediaPictureOf(entry.media, entryBase) },
         entryBase,
         converting,
         counts,
@@ -236,7 +236,7 @@ export function readFeed(
       const written = contentOf(
         { value: item.description, html: true },
         item.content?.encoded,
-        { enclosure: image, thumbnail: thumbnailOf(item.media, itemBase) },
+        { enclosure: image, media: mediaPictureOf(item.media, itemBase) },
         itemBase,
         converting,
         counts,
@@ -276,7 +276,7 @@ export function readFeed(
       const written = contentOf(
         { value: item.description, html: true },
         item.content?.encoded,
-        { enclosure: undefined, thumbnail: thumbnailOf(item.media, itemBase) },
+        { enclosure: undefined, media: mediaPictureOf(item.media, itemBase) },
         itemBase,
         converting,
         counts,
@@ -314,7 +314,7 @@ export function readFeed(
       html ?? item.content_text,
       {
         enclosure: item.image ?? item.banner_image,
-        thumbnail: undefined,
+        media: undefined,
       },
       documentBase,
       converting,

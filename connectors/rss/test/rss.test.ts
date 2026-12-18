@@ -1404,6 +1404,86 @@ describe("media:thumbnail", () => {
   });
 });
 
+describe("media:content", () => {
+  const rss = (item: string): string =>
+    `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>T</title><link>https://example.org/</link><item><guid>a</guid>${item}</item></channel></rss>`;
+  const image = (document: string): unknown =>
+    readFeed(at("https://example.org/feed/rss.xml"), document).entries[0]
+      ?.properties["image_url"];
+  const picture = `<media:content url="https://example.org/full.jpg?w=1200" type="image/jpeg" medium="image"/>`;
+  const guardian = [140, 460, 700]
+    .map(
+      (width) =>
+        `<media:content width="${String(width)}" url="https://i.guim.co.uk/img/media/4ae5/master/5128.jpg?width=${String(width)}&amp;quality=85"><media:credit scheme="urn:ebu">Photograph: Getty Images</media:credit></media:content>`,
+    )
+    .join("");
+
+  it("supplies the widest of a picture listed at several widths, as The Guardian lists it", () => {
+    expect(image(rss(guardian))).toBe(
+      "https://i.guim.co.uk/img/media/4ae5/master/5128.jpg?width=700&quality=85",
+    );
+  });
+
+  it("comes after an enclosure, a content picture and a summary picture", () => {
+    expect(
+      image(
+        rss(
+          `${picture}<enclosure url="https://example.org/enc.jpg" type="image/jpeg" length="1"/>`,
+        ),
+      ),
+    ).toBe("https://example.org/enc.jpg");
+    expect(
+      image(
+        rss(
+          `${picture}<content:encoded><![CDATA[<img src="https://example.org/content.jpg"/>]]></content:encoded>`,
+        ),
+      ),
+    ).toBe("https://example.org/content.jpg");
+    expect(
+      image(
+        rss(
+          `${picture}<description>&lt;img src="https://example.org/summary.jpg"/&gt;</description>`,
+        ),
+      ),
+    ).toBe("https://example.org/summary.jpg");
+  });
+
+  it("outranks a media:thumbnail, which is only a small copy", () => {
+    expect(
+      image(
+        rss(
+          `<media:thumbnail url="https://example.org/thumb.jpg" width="100" height="100"/>${picture}`,
+        ),
+      ),
+    ).toBe("https://example.org/full.jpg?w=1200");
+  });
+
+  it("supplies an Atom entry's and an RSS 1.0 item's image too", () => {
+    expect(
+      readFeed(
+        at("https://example.com/atom.xml"),
+        `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><title>T</title><id>f</id><entry><id>a</id><title>A</title>${picture}</entry></feed>`,
+      ).entries[0]?.properties["image_url"],
+    ).toBe("https://example.org/full.jpg?w=1200");
+    expect(
+      readFeed(
+        at("https://example.com/rdf.xml"),
+        `<?xml version="1.0"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:media="http://search.yahoo.com/mrss/"><channel rdf:about="https://example.org/"><title>T</title><link>https://example.org/</link><description>D</description></channel><item rdf:about="https://example.org/a"><title>A</title><link>https://example.org/a</link>${picture}</item></rdf:RDF>`,
+      ).entries[0]?.properties["image_url"],
+    ).toBe("https://example.org/full.jpg?w=1200");
+  });
+
+  it("supplies nothing for a video or audio", () => {
+    expect(
+      image(
+        rss(
+          `<media:content url="https://example.org/v.mp4" medium="video"/><media:content url="https://example.org/a.mp3" type="audio/mpeg"/>`,
+        ),
+      ),
+    ).toBeUndefined();
+  });
+});
+
 describe("feeds as they are found in the wild", () => {
   const read = (name: string, url = "https://example.org/feed") =>
     readFeed(at(url), decodeFeed(fixtureBytes(name), null));
@@ -2102,6 +2182,40 @@ describe("the connector, run as a process", () => {
     expect(asked.slice(4).map((request) => request.answered)).toEqual([
       304, 304,
     ]);
+  });
+
+  it("gives an entry still in its feed the picture from its media:content once, after the render version rises, and then writes nothing", async () => {
+    served["/news.xml"] = {
+      body: `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>News</title><link>https://example.org/</link><item><guid>story</guid><title>Story</title><media:content width="140" url="https://i.example.org/a.jpg?width=140"/><media:content width="700" url="https://i.example.org/a.jpg?width=700"/></item></channel></rss>`,
+      etag: '"news-1"',
+    };
+    const paths = ["/news.xml"];
+    expect((await once(paths)).code).toBe(0);
+    const target = row("story");
+    expect(target.properties["image_url"]).toBe(
+      "https://i.example.org/a.jpg?width=700",
+    );
+    target.properties["image_url"] = undefined;
+    const kept = marfa.states.get("rss") as {
+      state: { feeds: Record<string, Record<string, unknown>> };
+    };
+    for (const feed of Object.values(kept.state.feeds)) {
+      expect(feed["render"]).toBe(renderVersion);
+      feed["render"] = renderVersion - 1;
+    }
+
+    expect((await once(paths)).code).toBe(0);
+    expect(asked.map((request) => request.answered)).toEqual([200, 200]);
+    expect(row("story").properties["image_url"]).toBe(
+      "https://i.example.org/a.jpg?width=700",
+    );
+    expect(row("story").version).toBe(2);
+    expect(marfa.runs.at(-1)?.summary).toMatch(/^created 0, updated 1,/);
+
+    expect((await once(paths)).code).toBe(0);
+    expect(asked.map((request) => request.answered)).toEqual([200, 200, 304]);
+    expect(row("story").version).toBe(2);
+    expect(marfa.runs.at(-1)?.summary).toMatch(/^created 0, updated 0,/);
   });
 
   it("moves exactly the entry that changed, and clears a summary the feed dropped", async () => {

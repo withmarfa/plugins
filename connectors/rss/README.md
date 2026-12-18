@@ -17,6 +17,14 @@ Reads Atom, RSS and JSON feeds into Marfa, one item for each entry. It only read
 4. Optionally map the kinds to your own types and tiers: `marfa plugins mapping show rss`, then `marfa plugins mapping set rss <file>`.
 5. Optionally save pictures: the `picture` kind ships off, so turn it on as [Pictures](#pictures) says.
 
+## Images
+
+An entry's `image_url` is the first of these that the entry has:
+
+1. A picture in an enclosure.
+2. The first picture in the entry's own text.
+3. A picture in `media:content`, or else in `media:thumbnail`. A `media:content` counts when its `medium` is `image`, when its `type` starts with `image/`, or when it has neither a `medium` nor a `type` and its address ends in `.jpg`, `.jpeg`, `.png`, `.gif`, `.webp` or `.avif`. A `type` that is not an `image/` type, such as `text/html`, keeps the extension from deciding. Video and audio never count, and neither does a picture from Gravatar or one 1 pixel wide or high. Of the pictures with a width, the widest up to 2,000 pixels is used, or the narrowest above that, and the first listed of equal widths. If that width is under 600 pixels and a picture has no width and no height under 600 pixels, the first such picture is used instead, because it is the original of which the others are small copies. A `media:thumbnail` is used only when there is no picture in `media:content`, or when both have widths and its own is larger.
+
 ## Thumbnails
 
 Each entry's `thumbnail` is made from its `image_url`: the connector fetches the image and keeps a small copy. It is made again only when the image's address changes, and it is written only while the entry still holds the image it was made from. An entry whose image cannot be fetched or made has no thumbnail, and that is not an error. A refusal that comes again for the same address, such as an image that is not a picture the connector can decode, is remembered, so the address is not fetched again until it changes. A failure that may pass, such as a timeout or a busy host, is tried again after 30 minutes, so a few entries that keep failing do not hold back the rest. A run makes at most 50 thumbnails, so a feed read for the first time fills in over a few runs.
