@@ -512,15 +512,18 @@ async function avifSource(bytes: Uint8Array): Promise<Source> {
     // V8 throws a RangeError when it cannot reserve WebAssembly memory.
     throw error instanceof RangeError ? new OutOfMemory() : error;
   }
+  let image: Image | null = null;
   // libavif 1.0.1 decodes the track of a file branded `avis`; branded `avif`,
   // it decodes the primary item, which is an animation's first frame. A
   // Buffer's `slice` would share the caller's bytes.
-  const branded = new Uint8Array(bytes);
-  branded.set([0x61, 0x76, 0x69, 0x66], 8);
-  let image: Image | null = null;
   try {
+    const branded = new Uint8Array(bytes);
+    branded.set([0x61, 0x76, 0x69, 0x66], 8);
     image = decoder.decode(branded, 8);
   } catch (error) {
+    // V8 throws a RangeError when it cannot allocate the copy of the bytes or
+    // of the decoded picture.
+    if (error instanceof RangeError) throw new OutOfMemory();
     if (!heap.refused) throw error;
   }
   if (image === null) {

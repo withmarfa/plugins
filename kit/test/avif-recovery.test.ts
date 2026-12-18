@@ -4,6 +4,7 @@ import type { makeThumbnail as MakeThumbnail } from "../src/thumbnails.js";
 import { avif } from "./avif-fixtures.js";
 
 const gc = vi.hoisted(() => ({ refused: false }));
+const decoding = vi.hoisted(() => ({ throws: undefined as Error | undefined }));
 
 // The kit exposes V8's collector through this flag; refusing it makes every
 // collection after an AVIF throw.
@@ -14,6 +15,27 @@ vi.mock("node:v8", async (original) => {
     setFlagsFromString(flags: string): void {
       if (gc.refused && flags === "--expose-gc") throw new Error("refused");
       real.setFlagsFromString(flags);
+    },
+  };
+});
+
+interface Decoder {
+  decode(data: Uint8Array, bitDepth: number): unknown;
+}
+
+vi.mock("@jsquash/avif/codec/dec/avif_dec.js", async (original) => {
+  const real = (
+    await original<{ default: (options: object) => Promise<Decoder> }>()
+  ).default;
+  return {
+    default: async (options: object): Promise<Decoder> => {
+      const decoder = await real(options);
+      const decode = decoder.decode.bind(decoder);
+      decoder.decode = (data, bitDepth) => {
+        if (decoding.throws !== undefined) throw decoding.throws;
+        return decode(data, bitDepth);
+      };
+      return decoder;
     },
   };
 });
@@ -34,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   gc.refused = false;
+  decoding.throws = undefined;
   vi.restoreAllMocks();
   // The most a 32-bit WebAssembly memory can hold, 4 GiB, which no test here
   // reaches; the flag is the process's, shared with the other test files.
@@ -65,6 +88,17 @@ describe("AVIF after a failure", () => {
     setFlagsFromString("--wasm-max-mem-pages=100");
     expect(await result("quadrants-8bit")).toBe("out_of_memory");
     setFlagsFromString("--wasm-max-mem-pages=65536");
+    expect(await result("quadrants-8bit")).toBe("made");
+  });
+
+  it("is out_of_memory when JavaScript cannot hold what the decoder copies out, and made once it can", async () => {
+    // What V8 throws when it cannot allocate the picture's RGBA.
+    decoding.throws = new RangeError("Array buffer allocation failed");
+    expect(await result("quadrants-8bit")).toBe("out_of_memory");
+    // The witness: any other failure of the decoder is undecodable.
+    decoding.throws = new Error("unreachable");
+    expect(await result("quadrants-8bit")).toBe("undecodable");
+    decoding.throws = undefined;
     expect(await result("quadrants-8bit")).toBe("made");
   });
 
