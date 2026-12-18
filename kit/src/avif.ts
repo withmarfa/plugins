@@ -203,7 +203,6 @@ function itemReferences(read: Reader, iref: Box | undefined): Reference[] {
   });
 }
 
-// The one item a reference names, if it names one.
 const named = (reference: Reference): number | undefined =>
   reference.to.length === 1 ? reference.to[0] : undefined;
 
@@ -272,6 +271,7 @@ interface SequenceHeader {
   readonly matrix: number;
   readonly fullRange: boolean;
   readonly yuv444: boolean;
+  readonly monochrome: boolean;
 }
 
 // AV1 sequence_header_obu() and color_config(), sections 5.5 and 5.5.2 of the
@@ -329,15 +329,16 @@ function sequenceHeader(body: Uint8Array): SequenceHeader {
     [primaries, transfer, matrix] = [bits.read(8), bits.read(8), bits.read(8)];
   }
   if (monochrome) {
-    return { largest, matrix, fullRange: bits.read(1) === 1, yuv444: false };
+    const fullRange = bits.read(1) === 1;
+    return { largest, matrix, fullRange, yuv444: false, monochrome };
   }
   if (primaries === 1 && transfer === 13 && matrix === 0) {
-    return { largest, matrix, fullRange: true, yuv444: true };
+    return { largest, matrix, fullRange: true, yuv444: true, monochrome };
   }
   const fullRange = bits.read(1) === 1;
   let yuv444 = profile === 1;
   if (profile === 2 && twelveBit) yuv444 = bits.read(1) === 0;
-  return { largest, matrix, fullRange, yuv444 };
+  return { largest, matrix, fullRange, yuv444, monochrome };
 }
 
 function checkedArea(width: number, height: number, maxPixels: number): void {
@@ -351,15 +352,19 @@ const obuFrameHeader = 3;
 const obuTileGroup = 4;
 const obuFrame = 6;
 
+// A tile group holds a tile or more, and a frame at most MAX_TILE_COLS by
+// MAX_TILE_ROWS tiles (AV1 spec, section 3).
+const maxTileGroups = 64 * 64;
+
 interface StillPicture {
   readonly data: Uint8Array;
   readonly sequence: SequenceHeader;
 }
 
-// The OBUs of one still picture, each carrying its size, written anew: the
-// temporal delimiter if it comes first, one sequence header, which allows no
+// The OBUs of one still picture, each carrying its size, written anew: an empty
+// temporal delimiter if one comes first, one sequence header, which allows no
 // frame larger than the item claims, and one frame, as an OBU_FRAME or an
-// OBU_FRAME_HEADER, with the tile groups after it. Every other OBU is left out.
+// OBU_FRAME_HEADER with its tile groups after it. Every other OBU is left out.
 function stillPicture(
   data: Uint8Array,
   [width, height]: readonly [number, number],
@@ -367,7 +372,8 @@ function stillPicture(
 ): StillPicture {
   const kept: Uint8Array[] = [];
   let sequence: { body: Uint8Array; header: SequenceHeader } | undefined;
-  let frames = 0;
+  let frame: number | undefined;
+  let tileGroups = 0;
   for (let at = 0; at < data.length;) {
     const start = at;
     const header = data[at] ?? 0;
@@ -389,11 +395,10 @@ function stillPicture(
     switch (header >> 3) {
       case obuTemporalDelimiter:
         if (start !== 0) throw new Malformed();
-        kept.push(obu);
+        kept.push(Uint8Array.of(0x12, 0x00));
         break;
       case obuSequenceHeader:
         if (sequence === undefined) {
-          if (frames > 0) throw new Malformed();
           const parsed = sequenceHeader(body);
           const [frameWidth, frameHeight] = parsed.largest;
           if (frameWidth > width || frameHeight > height) {
@@ -408,19 +413,24 @@ function stillPicture(
         break;
       case obuFrameHeader:
       case obuFrame:
-        frames += 1;
-        if (sequence === undefined || frames > 1) throw new Malformed();
+        if (sequence === undefined || frame !== undefined) {
+          throw new Malformed();
+        }
+        frame = header >> 3;
         kept.push(obu);
         break;
       case obuTileGroup:
-        if (frames === 0) throw new Malformed();
+        tileGroups += 1;
+        if (frame !== obuFrameHeader || tileGroups > maxTileGroups) {
+          throw new Malformed();
+        }
         kept.push(obu);
         break;
     }
   }
-  if (sequence === undefined || frames !== 1) throw new Malformed();
+  if (sequence === undefined || frame === undefined) throw new Malformed();
   return {
-    data: new Writer().bytes(...kept).done(),
+    data: joined(kept),
     sequence: sequence.header,
   };
 }
@@ -449,7 +459,7 @@ function checkConvertible(
   const fullRange =
     colr === undefined ? sequence.fullRange : ((colr[10] ?? 0) & 0x80) !== 0;
   if (convertibleMatrices.has(matrix)) return;
-  if (matrix === 0 && sequence.yuv444) return;
+  if (matrix === 0 && (sequence.yuv444 || sequence.monochrome)) return;
   if (matrix === 8 && fullRange) return;
   throw new Malformed();
 }
@@ -670,26 +680,26 @@ class Writer {
     return this.u16(value >>> 16).u16(value & 0xffff);
   }
 
-  get length(): number {
-    return this.parts.reduce((sum, part) => sum + part.length, 0);
-  }
-
   done(): Uint8Array {
-    const out = new Uint8Array(this.length);
-    let at = 0;
-    for (const part of this.parts) {
-      out.set(part, at);
-      at += part.length;
-    }
-    return out;
+    return joined(this.parts);
   }
 }
 
+function joined(parts: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
 function box(type: string, ...parts: readonly Uint8Array[]): Uint8Array {
-  const body = new Writer().bytes(...parts);
+  const body = joined(parts);
   return new Writer()
     .u32(8 + body.length)
-    .bytes(type, body.done())
+    .bytes(type, body)
     .done();
 }
 

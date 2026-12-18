@@ -10,6 +10,8 @@ import { join } from "node:path";
  *   xc:lime +append ( -size 32x24 xc:blue -size 32x24 xc:white +append )
  *   -append`, by `avifenc -q 60 -s 6 -y 420` (8-bit) and `-d 10` and `-d 12`
  *   (4:4:4).
+ * - `quadrants-grey`: the quadrants by `avifenc -q 60 -s 6 -y 400`, a grey
+ *   picture of matrix coefficients 6.
  * - `half-clear`: 64 by 48, the left half red and the right half clear, from
  *   `magick -size 64x48 xc:none -fill red -draw "rectangle 0,0 31,47"`, by
  *   `avifenc -q 60 -s 6`.

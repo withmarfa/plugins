@@ -304,6 +304,55 @@ describe("the AV1 data an AVIF's decoder is given", () => {
     expect(decodedPayload().equals(Buffer.from(payloadOf(file)))).toBe(true);
   });
 
+  it("holds a temporal delimiter with nothing in it, whatever the file's carries", async () => {
+    // A megabyte of payload, and an extension byte of 0xff.
+    const carrying = Buffer.concat([
+      Uint8Array.of(0x12, 0x80, 0x80, 0x40),
+      Buffer.alloc(2 ** 20, 0xab),
+      sequence,
+      frame,
+    ]);
+    const extended = Buffer.concat([
+      Uint8Array.of(0x16, 0xff, 0x00),
+      sequence,
+      frame,
+    ]);
+    for (const data of [carrying, extended]) {
+      given.length = 0;
+      expect(data.equals(Buffer.from(payload))).toBe(false);
+      const file = rebuilt(small, { size: [64, 48], payload: data });
+      expect(await refusal(file)).toBe("made");
+      expect(decodedPayload().equals(Buffer.from(payload))).toBe(true);
+    }
+  });
+
+  it("is refused when a tile group follows a frame OBU, or more than 4,096 follow a frame header", async () => {
+    const withGroups = payloadOf(avif("tile-groups"));
+    // Empty tile groups, two bytes each; the file holds two of its own.
+    const emptyGroups = (count: number): Uint8Array => {
+      const groups = new Uint8Array(count * 2);
+      for (let at = 0; at < groups.length; at += 2) groups[at] = 0x22;
+      return groups;
+    };
+    for (const data of [
+      [payload, emptyGroups(1)],
+      [payload, emptyGroups(2 ** 19)],
+      [withGroups, emptyGroups(4095)],
+      [withGroups, emptyGroups(2 ** 19)],
+    ]) {
+      const file = rebuilt(small, { payload: Buffer.concat(data) });
+      expect(await refusal(file)).toBe("undecodable");
+    }
+    expect(events).toEqual([]);
+    // The witness: 4,096 tile groups after a frame header reach the decoder.
+    await refusal(
+      rebuilt(small, {
+        payload: Buffer.concat([withGroups, emptyGroups(4094)]),
+      }),
+    );
+    expect(events).toEqual(["start", "decode"]);
+  });
+
   it("is refused when an OBU carries no size, such as a zero byte after the frame", async () => {
     const hidden = payloadOf(avif("flat-10000"));
     const zero = Uint8Array.of(0);
@@ -383,6 +432,18 @@ describe("an AVIF whose colors its decoder cannot turn into RGB", () => {
   it("is made for matrix coefficients 0 at 4:4:4", async () => {
     const thumbnail = await made(withMatrix(avif("quadrants-12bit"), 0, true));
     expect(thumbnail.mime_type).toBe("image/jpeg");
+  });
+
+  it("is made for matrix coefficients 0 in a grey picture, as its grey", async () => {
+    const thumbnail = await made(withMatrix(avif("quadrants-grey"), 0, true));
+    expect(thumbnail.mime_type).toBe("image/jpeg");
+    // Red, lime, white and blue as grey at BT.601, which avifenc converted by.
+    expectQuarters(thumbnail, [
+      [76, 76, 76, 255],
+      [150, 150, 150, 255],
+      white,
+      [29, 29, 29, 255],
+    ]);
   });
 
   it("is refused by the sequence header's matrix coefficients when the file has no colr", async () => {
