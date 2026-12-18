@@ -1124,7 +1124,8 @@ const sameForAWhile = new Set([
 /**
  * How long a refusal holds for the same address: `"address"` until it changes,
  * `"later"` for `thumbnailRetryAfterMs`, `"soon"` for a failure that may pass
- * (timeout, 408, 425, 429, 5xx), retried after `thumbnailFailureRetryMs`.
+ * (timeout, 408, 425, 429, 5xx, `out_of_memory`), retried after
+ * `thumbnailFailureRetryMs`.
  */
 export function thumbnailRefusalHolds(
   reason: PictureRefusal | ThumbnailRefusal,

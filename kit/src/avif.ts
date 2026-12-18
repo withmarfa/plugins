@@ -356,7 +356,7 @@ function walkObus(data: Uint8Array): Obus {
 }
 
 // One frame a layer, and at most four layers: AVIF 1.2.0 §2.3.2 selects
-// layers 0 to 3 (lsel) and sizes all but the last of three (a1lx).
+// spatial layers 0 to 3 (lsel) and sizes all but the last, in three (a1lx).
 const maxFrames = 4;
 
 function checkedArea(width: number, height: number, maxPixels: number): void {
