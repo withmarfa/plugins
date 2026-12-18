@@ -29,8 +29,12 @@ export const unreadRelease = "0.0.147";
 
 export const pluginFolder = "plugin";
 
-// The limits `marfa plugins check` holds a plugin's description, a type's description and its guidance to.
-const longest = { description: 300, guidance: 1000 };
+// The limits `marfa plugins check` holds a plugin's description, a type's or an edge type's description, and a type's guidance to.
+const longest = { description: 300, typeDescription: 200, guidance: 1000 };
+
+function tooLong(text: unknown, limit: number): boolean {
+  return typeof text === "string" && Array.from(text).length > limit;
+}
 
 type Settings = Readonly<Record<string, string | number | boolean | undefined>>;
 
@@ -158,6 +162,19 @@ function problemsOf(connector: Connector): string[] {
   for (const kind of connector.types) {
     if (kind.name === undefined || kind.direction === undefined) {
       problems.push(`a name and a direction for the kind of ${kind.type.id}`);
+    }
+  }
+  const described = [
+    ...connector.types.map((kind) => kind.type),
+    ...(connector.connections ?? []).filter(
+      (connection) => shippedConnection(connection.id) === undefined,
+    ),
+  ];
+  for (const { id, description } of described) {
+    if (tooLong(description, longest.typeDescription)) {
+      problems.push(
+        `a description of at most ${String(longest.typeDescription)} characters on ${id}`,
+      );
     }
   }
   return [...problems, ...inboundProblems(connector)];

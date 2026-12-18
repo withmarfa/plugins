@@ -1,0 +1,30 @@
+{
+  "id": "apple.music.album",
+  "label": "Apple Music Album",
+  "description": "An album in the Music app's library on a Mac, read through the Apple bridge, with its artwork as the thumbnail.",
+  "parent": "core.media.album",
+  "link_field": "album_id",
+  "fields": {
+    "album_id": {
+      "type": "string",
+      "description": "Music's persistent ID for the album, 16 hexadecimal characters."
+    },
+    "year": {
+      "type": "integer",
+      "description": "The year the album came out, as Music holds it."
+    },
+    "disc_count": {
+      "type": "integer",
+      "description": "How many discs the album has."
+    },
+    "compilation": {
+      "type": "boolean",
+      "description": "Whether Music holds the album as a compilation of artists."
+    },
+    "artwork_key": {
+      "type": "string",
+      "description": "The SHA-256 of the album's artwork, so the thumbnail is made again only when the artwork changes."
+    }
+  },
+  "display_hints": { "title_field": "title" }
+}
