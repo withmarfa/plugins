@@ -86,6 +86,8 @@ type Entries = Record<string, string>[];
 
 class Trial {
   readonly random: Random;
+  // Its own numbers, so the seeds' other changes stay as they were.
+  private readonly side: Random;
   readonly said: string[] = [];
   private words = 0;
   private readonly alive = new Set<string>();
@@ -104,6 +106,7 @@ class Trial {
     seed: number,
   ) {
     this.random = new Random(seed * 7_919 + 1);
+    this.side = new Random(seed * 104_729 + 3);
   }
 
   private say(what: string): void {
@@ -161,6 +164,38 @@ class Trial {
     return this.w.people.people.get(String(row.properties["contact_id"]));
   }
 
+  // Where each side changed one member of the main organization, both are kept.
+  private bothKept(row: Row | undefined, field: string): void {
+    const main = row && this.contactOf(row)?.fields["organizations"]?.[0];
+    const member = field === "job_title" ? "title" : field;
+    if (main !== undefined && main[member] !== row?.properties[field])
+      for (const word of wordsIn(main["name"])) this.inSeveral.add(word);
+  }
+
+  // Another organization with some of the main one's name, title and
+  // department.
+  private likeMain(
+    list: List,
+    main: readonly unknown[],
+    keys: readonly [string, string, string],
+    label: string,
+  ): Record<string, string> | undefined {
+    const { side } = this;
+    if (list.google !== "organizations" || !side.chance(40)) return undefined;
+    const whole = side.chance(50);
+    const made: Record<string, string> = {};
+    for (const [at, key] of keys.entries()) {
+      const value = main[at];
+      if (typeof value === "string" && (whole || side.chance(60)))
+        made[key] = value;
+    }
+    if (Object.keys(made).length === 0) return undefined;
+    for (const word of wordsIn(made[keys[0]])) this.inSeveral.add(word);
+    made[keys[0]] ??= list.words(this.word());
+    const type = side.pick(["home", "work", "previous", ""]);
+    return { ...made, ...(type !== "" && { [label]: type }) };
+  }
+
   private entries(list: List, word = this.word()): Entries[number] {
     const label = this.label();
     return {
@@ -203,17 +238,34 @@ class Trial {
 
   private editRow(row: Row): void {
     const { random, w } = this;
+    if (this.side.chance(10)) {
+      const field = this.side.pick(["job_title", "department"]);
+      this.over(row.properties[field]);
+      this.bothKept(row, field);
+      const value = this.word();
+      this.say(`marfa sets ${field} of ${row.id.slice(-3)} to ${value}`);
+      w.marfa.edit(row.id, { [field]: value });
+      return;
+    }
     if (random.chance(65)) {
       const list = random.pick(lists);
       const held = (row.properties[list.field] ?? []) as Entries;
+      const { organization, job_title, department } = row.properties;
       const next = this.changeList(
         held,
-        () => this.entries(list),
+        () =>
+          this.likeMain(
+            list,
+            [organization, job_title, department],
+            ["name", "job_title", "department"],
+            "label",
+          ) ?? this.entries(list),
         (one) => {
           this.over(one[list.row]);
           return { ...one, [list.row]: list.words(this.word()) };
         },
         (one) => {
+          this.over(one["label"]);
           const rest = without(one, "label");
           const label = this.label();
           return {
@@ -249,6 +301,8 @@ class Trial {
         field === "birthday"
           ? `19${String(10 + random.below(80))}-02-03`
           : `N${String((this.words += 1))}`;
+      this.over(row.properties[field]);
+      if (field === "job_title") this.bothKept(row, field);
       this.say(`marfa sets ${field} of ${row.id.slice(-3)} to ${value}`);
       w.marfa.edit(row.id, { [field]: value });
       return;
@@ -380,18 +434,48 @@ class Trial {
 
   private editContact(person: StubPerson): void {
     const { random, w } = this;
+    const [main, ...rest] = person.fields["organizations"] ?? [];
+    if (main !== undefined && this.side.chance(15)) {
+      const member = this.side.pick(["title", "department", "type", "type"]);
+      this.over(main[member]);
+      if (member !== "type")
+        this.bothKept(
+          this.w.rowsOf(person.id)[0],
+          member === "title" ? "job_title" : member,
+        );
+      const value =
+        member === "type" && this.side.chance(30)
+          ? this.side.pick(["home", "work", "other"])
+          : this.word();
+      this.say(
+        `google sets the ${member} of ${person.id.slice(-3)}'s main organization to ${value}`,
+      );
+      w.people.edit(person, {
+        organizations: [{ ...main, [member]: value }, ...rest],
+      });
+      return;
+    }
     if (random.chance(70)) {
       const list = random.pick(lists);
       const held = person.fields[list.google] ?? [];
       const next = this.changeList(
         held,
-        () => this.raw(list),
+        () =>
+          this.likeMain(
+            list,
+            [main?.["name"], main?.["title"], main?.["department"]],
+            ["name", "title", "department"],
+            "type",
+          ) ?? this.raw(list),
         (one) => {
           this.over(one[list.member]);
           const rest = without(one, "formattedValue");
           return { ...rest, [list.member]: list.words(this.word()) };
         },
-        (one) => ({ ...one, type: this.label() ?? "" }),
+        (one) => {
+          this.over(one["type"]);
+          return { ...one, type: this.label() ?? "" };
+        },
       );
       this.say(
         `google edits ${list.google} of ${person.id.slice(-3)}: ${JSON.stringify(held)} -> ${JSON.stringify(next)}`,
