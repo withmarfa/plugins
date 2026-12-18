@@ -1032,7 +1032,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       ]);
       expect(attached()).toHaveLength(3);
     });
-    it("attaches a transcript whose episode is in the bin once the episode comes back", async () => {
+    it("draws the edge of a transcript whose episode is in the bin once the episode comes back", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1045,7 +1045,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
       // The witness: in the same run, the other two are attached.
       expect(attached()).toHaveLength(2);
-      expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+      expect(vendor()[attachedMark]).toEqual([]);
 
       marfa.restore(episode.id);
       await once();
@@ -1071,7 +1071,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       });
     };
 
-    it("leaves a transcript a person attached to another episode while its episode was in the bin as they left it", async () => {
+    it("keeps an attachment a person drew while the episode was in the bin, and draws the episode's", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1085,13 +1085,15 @@ describe("the connector's transcripts and audio, run as a process", () => {
 
       marfa.restore(episode.id);
       await once();
-      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
+      expect(edgesOf(must(first).id, "attached-to").sort()).toEqual(
+        [theirs, episode.id].sort(),
+      );
       expect(vendor()[attachedMark]).toEqual([]);
       // The witness: the other two were attached in the first run.
-      expect(attached()).toHaveLength(3);
+      expect(attached()).toHaveLength(4);
     });
 
-    it("leaves a transcript a person attached to another episode after restoring it from the bin as they left it", async () => {
+    it("keeps an attachment a person drew after restoring a transcript from the bin, and draws the episode's", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1105,13 +1107,15 @@ describe("the connector's transcripts and audio, run as a process", () => {
       marfa.restore(must(first).id);
       drawn(must(first).id, theirs);
       await once();
-      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
+      expect(edgesOf(must(first).id, "attached-to").sort()).toEqual(
+        [theirs, episodeOf(must(first)).id].sort(),
+      );
       expect(vendor()[attachedMark]).toEqual([]);
       // The witness: the other two were attached in the first run.
-      expect(attached()).toHaveLength(3);
+      expect(attached()).toHaveLength(4);
     });
 
-    it("waits for the episode of a transcript that is back from the bin while the episode is in it", async () => {
+    it("names the episode of a transcript that is back from the bin while the episode is in it, and the edge is drawn once the episode is back", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1125,7 +1129,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       marfa.trash(episode.id);
       await once();
       expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
-      expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+      expect(vendor()[attachedMark]).toEqual([]);
 
       marfa.restore(episode.id);
       await once();
@@ -1186,11 +1190,11 @@ describe("the connector's transcripts and audio, run as a process", () => {
       marfa.trash(must(first).id);
       marfa.trash(episodeOf(must(second)).id);
       const log = await once();
-      expect(log).toContain("transcripts: 1 attached to their episodes");
+      expect(log).toContain("transcripts: 2 attached to their episodes");
 
       marfa.purge(String(must(first).source_id));
       const quiet = await once();
-      expect(vendor()[attachedMark]).toEqual([must(second).source_id]);
+      expect(vendor()[attachedMark]).toEqual([]);
       expect(quiet).not.toContain("attached to their episodes");
     });
 
@@ -1214,7 +1218,7 @@ describe("the connector's transcripts and audio, run as a process", () => {
       ]);
     });
 
-    it("leaves a transcript a person attached to another episode as they left it", async () => {
+    it("keeps an attachment a person drew when the catch-up attaches the transcript to its episode", async () => {
       serve(withFiles(3));
       serveFiles(3);
       await once();
@@ -1222,24 +1226,85 @@ describe("the connector's transcripts and audio, run as a process", () => {
       asAnEarlierReleaseLeftThem();
       const [first, second] = transcripts();
       const theirs = episodeOf(must(second)).id;
-      // Drawn under the earlier release, whose watch passed its event by, so
-      // it goes in without one.
-      const at = new Date().toISOString();
-      marfa.edges.push({
-        id: "edge-theirs",
-        from_id: must(first).id,
-        to_id: theirs,
-        edge_type: "attached-to",
-        properties: {},
-        created_at: at,
-        updated_at: at,
-        version: 1,
-      });
+      drawn(must(first).id, theirs);
       await once();
-      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
-      // The witness: in the same run, the other two are attached.
-      expect(attached()).toHaveLength(3);
+      expect(edgesOf(must(first).id, "attached-to").sort()).toEqual(
+        [theirs, episodeOf(must(first)).id].sort(),
+      );
+      expect(attached()).toHaveLength(4);
     });
+
+    // Each runs with a person's attachment to another episode and, as its
+    // witness, without: there the transcript is attached to its episode alone.
+    const disturbances: [string, () => Promise<void>][] = [
+      [
+        "a watch event on the transcript",
+        async () => {
+          const [first] = transcripts();
+          const note = marfa.insert(
+            undefined,
+            { body: "mine" },
+            "core.note",
+            "person",
+          );
+          marfa.drawEdge(must(first).id, note.id, "derived-from");
+          await once();
+          await once();
+        },
+      ],
+      [
+        "a new transcript address in the feed",
+        async () => {
+          serve(
+            withFiles(3).map((episode, at) => ({
+              ...episode,
+              transcripts: [
+                {
+                  url: `${feeds.base}/t-${String(at)}-b.vtt`,
+                  type: "text/vtt",
+                },
+              ],
+            })),
+          );
+          for (let at = 0; at < 3; at += 1)
+            feeds.served[`/t-${String(at)}-b.vtt`] = {
+              bytes: vtt,
+              type: "text/vtt",
+            };
+          await once();
+        },
+      ],
+      [
+        "a new key for the episode",
+        async () => {
+          serve(
+            withFiles(3).map((episode) => ({
+              ...episode,
+              guid: `moved-${episode.guid ?? ""}`,
+            })),
+          );
+          await once();
+        },
+      ],
+    ];
+    for (const [disturbance, disturb] of disturbances)
+      for (const person of [true, false])
+        it(`${person ? "keeps an attachment a person drew" : "attaches a transcript to its episode alone"} across ${disturbance}`, async () => {
+          serve(withFiles(3));
+          serveFiles(3);
+          await once();
+          await once();
+          const [first, second] = transcripts();
+          const theirs = episodeOf(must(second)).id;
+          const own = episodeOf(must(first)).id;
+          if (person) marfa.drawEdge(must(first).id, theirs, "attached-to");
+          await once();
+          await disturb();
+          expect(edgesOf(must(first).id, "attached-to").sort()).toEqual(
+            (person ? [own, theirs] : [own]).sort(),
+          );
+          expect(episodeOf(must(first)).id).toBe(own);
+        });
 
     it("attaches a transcript that was in the bin during the catch-up once it is restored, and forgets one deleted", async () => {
       serve(withFiles(3));

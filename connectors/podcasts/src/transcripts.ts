@@ -75,8 +75,8 @@ export function transcriptEntry(
 }
 
 // Set once the catch-up is done: the keys of the transcripts it left for later,
-// because the transcript or its episode was in the bin, where Marfa draws no
-// edge, to attach once both are back.
+// because they were in the bin, where Marfa writes nothing, to attach once
+// they are back.
 export const attachedMark = "transcripts_attached";
 
 type Attaching = Pick<
@@ -107,19 +107,13 @@ const heldBy = async (
     ).items.map((item) => [String(item.source_id), item]),
   );
 
-// A transcript waits while it or its episode is in the bin.
-const waits = (row: Item, episodes: ReadonlyMap<string, Item>): boolean =>
-  row.state === "trashed" ||
-  episodes.get(episodeOf(String(row.source_id)))?.state === "trashed";
+const waits = (row: Item): boolean => row.state === "trashed";
 
-// Attached to its episode only where it is still derived from it, and never
-// where it is attached to anything: a first write of `attached-to` removes
-// every other one to an episode, a person's included.
+// Attached to its episode only where it is still derived from it.
 function attachable(row: Item, episodes: ReadonlyMap<string, Item>): Entry[] {
   const key = episodeOf(String(row.source_id));
   const episode = episodes.get(key);
   return episode !== undefined &&
-    (row.edges?.["attached-to"]?.data.length ?? 0) === 0 &&
     row.edges?.["derived-from"]?.data.some(
       (edge) => edge.to_id === episode.id,
     ) === true
@@ -154,19 +148,13 @@ async function caughtUp(
 ): Promise<{ entries: Entry[]; waiting: string[] }> {
   const rows = (
     await scope.held(transcriptType.id, { state: "any", edges: true })
-  ).filter(
-    (row) =>
-      row.source_id?.endsWith(transcriptSuffix) === true &&
-      (row.edges?.["attached-to"]?.data.length ?? 0) === 0,
-  );
+  ).filter((row) => row.source_id?.endsWith(transcriptSuffix) === true);
   const episodes = await heldBy(scope, rows);
   return {
     entries: rows
-      .filter((row) => !waits(row, episodes))
+      .filter((row) => !waits(row))
       .flatMap((row) => attachable(row, episodes)),
-    waiting: rows
-      .filter((row) => waits(row, episodes))
-      .map((row) => String(row.source_id)),
+    waiting: rows.filter(waits).map((row) => String(row.source_id)),
   };
 }
 
@@ -180,13 +168,9 @@ async function restored(
   if (keys.length === 0) return { entries: [] };
   const { items } = await byKey(scope, transcriptType.id, keys);
   const episodes = await heldBy(scope, items);
-  const waiting = items
-    .filter((item) => waits(item, episodes))
-    .map((item) => String(item.source_id));
+  const waiting = items.filter(waits).map((item) => String(item.source_id));
   const back = new Set(
-    items
-      .filter((item) => !waits(item, episodes))
-      .map((item) => String(item.source_id)),
+    items.filter((item) => !waits(item)).map((item) => String(item.source_id)),
   );
   const entries =
     back.size === 0
