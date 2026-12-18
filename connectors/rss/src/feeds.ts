@@ -82,7 +82,7 @@ export function privateHosts(value: string | undefined): Set<string> {
   return privateHostSet(value, "rss_private_hosts");
 }
 
-// Raise it when a change to how `body` is rendered should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
+// Raise it when a change to how an entry is read, such as its `body` or `image_url`, should reach entries already stored: a feed is then read whole once, though its server says it has not changed.
 export const renderVersion = 2;
 
 export interface Read {

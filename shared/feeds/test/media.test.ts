@@ -143,14 +143,6 @@ describe("an entry's picture from media:content", () => {
     ).toBe("https://example.org/b.jpg");
   });
 
-  it("takes a picture with a width over one with none, and keeps the first without widths", () => {
-    expect(
-      pictureOf(
-        `<media:content url="https://example.org/a.jpg"/><media:content url="https://example.org/b.jpg" width="500"/>`,
-      ),
-    ).toBe("https://example.org/b.jpg");
-  });
-
   it("passes over a tracking pixel and an address that is not http or https", () => {
     expect(
       pictureOf(
@@ -175,5 +167,93 @@ describe("an entry's picture from media:content", () => {
         `<media:content url="https://example.org/a.mp4" medium="video"><media:thumbnail url="https://example.org/poster.jpg" width="320" height="180"/></media:content>`,
       ),
     ).toBe("https://example.org/poster.jpg");
+  });
+
+  it("takes a lead picture with no width over a small measured copy of it, as WordPress lists them", () => {
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead.jpg"/><media:content url="https://example.org/lead-150x150.jpg" width="150"/>`,
+      ),
+    ).toBe("https://example.org/lead.jpg");
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead.jpg" height="800"/><media:content url="https://example.org/lead-150x150.jpg" width="150" height="150"/>`,
+      ),
+    ).toBe("https://example.org/lead.jpg");
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead.jpg"/><media:content url="https://example.org/other.jpg"/><media:content url="https://example.org/lead-150x150.jpg" width="599"/>`,
+      ),
+    ).toBe("https://example.org/lead.jpg");
+  });
+
+  it("keeps a measured picture of 600 pixels or more over one with no width", () => {
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/lead.jpg"/><media:content url="https://example.org/lead-600.jpg" width="600"/>`,
+      ),
+    ).toBe("https://example.org/lead-600.jpg");
+  });
+
+  it("takes the first listed of pictures at the same widest width", () => {
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/a.jpg" width="800"/><media:content url="https://example.org/b.jpg" width="800"/>`,
+      ),
+    ).toBe("https://example.org/a.jpg");
+    expect(
+      pictureOf(
+        `<media:content url="https://example.org/a.jpg" width="3000"/><media:content url="https://example.org/b.jpg" width="3000"/>`,
+      ),
+    ).toBe("https://example.org/a.jpg");
+  });
+
+  it("passes over a Gravatar in a media:thumbnail and on a host with a trailing dot", () => {
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://secure.gravatar.com/avatar/abc" width="96" height="96"/>`,
+      ),
+    ).toBeUndefined();
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://gravatar.com./avatar/abc" width="96" height="96"/><media:thumbnail url="https://example.org/t.jpg" width="96" height="96"/>`,
+      ),
+    ).toBe("https://example.org/t.jpg");
+    expect(
+      pictureOf(
+        `<media:content url="https://0.gravatar.com./avatar/abc" medium="image"/>`,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("takes a media:thumbnail wider than the chosen media:content, and not a narrower one", () => {
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/t.jpg" width="1200" height="800"/><media:content url="https://example.org/c.jpg" width="800"/>`,
+      ),
+    ).toBe("https://example.org/t.jpg");
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/t.jpg" width="400"/><media:content url="https://example.org/c.jpg" width="800"/>`,
+      ),
+    ).toBe("https://example.org/c.jpg");
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/t.jpg" width="800"/><media:content url="https://example.org/c.jpg" width="800"/>`,
+      ),
+    ).toBe("https://example.org/c.jpg");
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/t.jpg" width="1200"/><media:content url="https://example.org/c.jpg"/>`,
+      ),
+    ).toBe("https://example.org/c.jpg");
+  });
+
+  it("takes the widest of several media:thumbnail when there is no picture in media:content", () => {
+    expect(
+      pictureOf(
+        `<media:thumbnail url="https://example.org/s.jpg" width="150"/><media:thumbnail url="https://example.org/l.jpg" width="900"/>`,
+      ),
+    ).toBe("https://example.org/l.jpg");
   });
 });

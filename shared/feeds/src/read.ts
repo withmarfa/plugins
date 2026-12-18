@@ -257,36 +257,86 @@ export interface Media extends Thumbnails {
 
 const widestPicture = 2000;
 
+const narrowestLead = 600;
+
 const pictureExtension = /\.(?:jpe?g|png|gif|webp|avif)$/i;
 
-// Never a video or audio, however the entry says so, nor a Gravatar. With neither a medium nor a type, the address's extension decides.
+interface Candidate {
+  url: string;
+  width: number | undefined;
+}
+
+// Never a Gravatar or a tracking pixel, whichever element names it.
+function pictureAt(
+  address: string | undefined,
+  width: number | undefined,
+  height: number | undefined,
+  base: Base,
+): { url: URL; width: number | undefined } | undefined {
+  if ((width ?? 2) <= 1 || (height ?? 2) <= 1) return undefined;
+  const link = linkOf(address, base);
+  if (link === undefined) return undefined;
+  const url = new URL(link);
+  const host = url.hostname.replace(/\.$/, "");
+  if (host === "gravatar.com" || host.endsWith(".gravatar.com")) {
+    return undefined;
+  }
+  return { url, width };
+}
+
+// Never a video or audio, however the entry says so. With neither a medium nor a type, the address's extension decides.
 function pictureOfContent(
   content: MediaContent,
   base: Base,
-): { url: string; width: number | undefined } | undefined {
+): Candidate | undefined {
   const medium = content.medium?.trim().toLowerCase() ?? "";
   const type = content.type?.trim().toLowerCase() ?? "";
   if (/^(?:video|audio)$/.test(medium) || /^(?:video|audio)\//.test(type)) {
     return undefined;
   }
-  if ((content.width ?? 2) <= 1 || (content.height ?? 2) <= 1) return undefined;
-  const link = linkOf(content.url, base);
-  if (link === undefined) return undefined;
-  const url = new URL(link);
-  if (
-    url.hostname === "gravatar.com" ||
-    url.hostname.endsWith(".gravatar.com")
-  ) {
-    return undefined;
-  }
+  const found = pictureAt(content.url, content.width, content.height, base);
+  if (found === undefined) return undefined;
   const picture =
     medium === "image" ||
     type.startsWith("image/") ||
-    (medium === "" && type === "" && pictureExtension.test(url.pathname));
-  return picture ? { url: url.href, width: content.width } : undefined;
+    (medium === "" && type === "" && pictureExtension.test(found.url.pathname));
+  return picture ? { url: found.url.href, width: found.width } : undefined;
 }
 
-// An entry's picture from its media elements: a picture in a media:content, else a media:thumbnail. An app loads `image_url` in full, so of the pictures with a width the widest up to `widestPicture` is taken, else the narrowest above it, and with none the first.
+function isMeasured(picture: Candidate): boolean {
+  return picture.width !== undefined && picture.width > 0;
+}
+
+// The widest picture up to `widestPicture`, else the narrowest above it, else the first; the first listed of equal widths. A lead picture with no width is taken over a measured one under `narrowestLead`, which is a small copy of it.
+function chosenOf(pictures: Candidate[]): Candidate | undefined {
+  const measured = pictures.filter(isMeasured);
+  const fitting = measured.filter(
+    (picture) => (picture.width ?? 0) <= widestPicture,
+  );
+  const chosen =
+    fitting.reduce<Candidate | undefined>(
+      (best, picture) =>
+        best === undefined || (picture.width ?? 0) > (best.width ?? 0)
+          ? picture
+          : best,
+      undefined,
+    ) ??
+    measured.reduce<Candidate | undefined>(
+      (best, picture) =>
+        best === undefined || (picture.width ?? 0) < (best.width ?? 0)
+          ? picture
+          : best,
+      undefined,
+    ) ??
+    pictures[0];
+  return chosen !== undefined &&
+    isMeasured(chosen) &&
+    (chosen.width ?? 0) < narrowestLead
+    ? (pictures.find((picture) => !isMeasured(picture)) ?? chosen)
+    : chosen;
+}
+
+// An entry's picture from its media elements: a picture in a media:content, else a media:thumbnail. An app loads `image_url` in full, so it is never a small copy when a larger is listed, and a media:thumbnail outranks a media:content only when both have widths and its own is larger.
 export function mediaPictureOf(
   media: Media | undefined,
   base: Base,
@@ -298,14 +348,6 @@ export function mediaPictureOf(
   const pictures = contents.flatMap(
     (content) => pictureOfContent(content, base) ?? [],
   );
-  const measured = pictures
-    .filter((picture) => picture.width !== undefined && picture.width > 0)
-    .sort((a, b) => (a.width ?? 0) - (b.width ?? 0));
-  const fitting = measured.filter(
-    (picture) => (picture.width ?? 0) <= widestPicture,
-  );
-  const chosen = fitting.at(-1) ?? measured[0] ?? pictures[0];
-  if (chosen !== undefined) return chosen.url;
   const places = [
     media,
     ...(media?.contents ?? []),
@@ -314,14 +356,25 @@ export function mediaPictureOf(
       ...(group.contents ?? []),
     ]),
   ];
-  for (const place of places) {
-    for (const thumbnail of place?.thumbnails ?? []) {
-      if ((thumbnail.width ?? 2) <= 1 || (thumbnail.height ?? 2) <= 1) continue;
-      const url = linkOf(thumbnail.url, base);
-      if (url !== undefined) return url;
-    }
-  }
-  return undefined;
+  const thumbnails = places
+    .flatMap((place) => place?.thumbnails ?? [])
+    .flatMap((thumbnail) => {
+      const found = pictureAt(
+        thumbnail.url,
+        thumbnail.width,
+        thumbnail.height,
+        base,
+      );
+      return found === undefined
+        ? []
+        : { url: found.url.href, width: found.width };
+    });
+  if (pictures.length === 0) return chosenOf(thumbnails)?.url;
+  return chosenOf(
+    pictures.some(isMeasured)
+      ? [...pictures, ...thumbnails.filter(isMeasured)]
+      : pictures,
+  )?.url;
 }
 
 // Added up over a feed's conversions, so a feed of many large entries is held to a share of the time its parse may take. Once spent, an entry with markup is not written this run and the next run reads the feed again.
