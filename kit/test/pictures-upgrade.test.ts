@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import type { ServerResponse } from "node:http";
 import { createServer, request as httpsRequest } from "node:https";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -242,6 +242,49 @@ describe("an http address whose https form does not answer", () => {
     expect(await refusal("https://localhost:1/p", allowed)).toBe(
       "fetch_failed",
     );
+  });
+
+  it("is refused as unavailable over https when the port speaks plain text", async () => {
+    const plain = createTcpServer((socket) => {
+      socket.once("data", () => socket.end("HTTP/1.1 200 OK\r\n\r\n"));
+    });
+    await new Promise<void>((done) => plain.listen(0, done));
+    try {
+      const speaking = pictureFetcher(((url: URL, options: object) =>
+        httpsRequest(url, {
+          ...options,
+          port: (plain.address() as AddressInfo).port,
+        })) as typeof httpsRequest);
+      expect(await refusal("http://localhost/p", allowed, speaking)).toBe(
+        "https_unavailable",
+      );
+    } finally {
+      await new Promise((done) => plain.close(done));
+    }
+  });
+
+  it("is a failed fetch where the connection is reset, which says nothing about https", async () => {
+    const resetting = createTcpServer((socket) => {
+      socket.once("data", () => socket.resetAndDestroy());
+    });
+    await new Promise<void>((done) => resetting.listen(0, done));
+    try {
+      const reset = pictureFetcher(((url: URL, options: object) =>
+        httpsRequest(url, {
+          ...options,
+          port: (resetting.address() as AddressInfo).port,
+        })) as typeof httpsRequest);
+      expect(await refusal("http://localhost/p", allowed, reset)).toBe(
+        "fetch_failed",
+      );
+    } finally {
+      await new Promise((done) => resetting.close(done));
+    }
+  });
+
+  it("is a failed fetch where the name is too long to look up", async () => {
+    const long = `http://${"a".repeat(300)}.example/p`;
+    expect(await refusal(long, {}, fetchPicture)).toBe("fetch_failed");
   });
 
   it("stays a timeout where the first request times out", async () => {

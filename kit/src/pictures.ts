@@ -43,10 +43,12 @@ export type PictureType =
  * - `too_large`: more than 25 MiB, by the declared or the streamed length.
  * - `timed_out`: not complete within 30 seconds.
  * - `fetch_failed`: the connection, the certificate or the transfer failed,
- *   except on the first request of an `http` address asked for over `https`.
+ *   except a refusal or a TLS failure on the first request of an `http`
+ *   address asked for over `https`.
  * - `https_unavailable`: an `http` address was asked for over `https`, and that
- *   first request could not connect or failed TLS. The host may never serve
- *   `https`, so a connector may keep this refusal for longer than a failure.
+ *   first request was refused or failed TLS or the certificate. The host may
+ *   never serve `https`, so a connector may keep this refusal for longer than a
+ *   failure.
  * - `not_a_picture`: the first bytes are none of the types above, or the
  *   picture's size cannot be read from them.
  * - `svg`: the first 2,048 bytes hold an `<svg` tag, so the bytes are an SVG
@@ -404,6 +406,38 @@ export function readPicture(
   return { type, ...size };
 }
 
+// A refused connection, or a failed handshake or certificate check: the host
+// is up and does not serve https (Node 26.15, probed against a closed port, a
+// plain-text listener and a self-signed one). Anything else says nothing of it.
+const certificateCodes = new Set([
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REVOKED",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+  "CERT_SIGNATURE_FAILURE",
+  "CERT_CHAIN_TOO_LONG",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "HOSTNAME_MISMATCH",
+  "INVALID_CA",
+  "INVALID_PURPOSE",
+  "PATH_LENGTH_EXCEEDED",
+]);
+function httpsRefused(code: string | undefined): boolean {
+  return (
+    code !== undefined &&
+    (code === "ECONNREFUSED" ||
+      code === "EPROTO" ||
+      code.startsWith("ERR_TLS_") ||
+      code.startsWith("ERR_SSL_") ||
+      certificateCodes.has(code))
+  );
+}
+
 // Exported for tests, which supply a `request` that trusts their own server's
 // certificate; a connector uses `fetchPicture`.
 export function pictureFetcher(
@@ -440,15 +474,11 @@ export function pictureFetcher(
         );
         const response = await get(request, url, lookup, signal).catch(
           (error: unknown) => {
-            // A name that does not resolve fails the same over `http`.
-            const code = (error as NodeJS.ErrnoException).code;
             if (
               upgraded &&
               hop === 0 &&
               !signal.aborted &&
-              !(error instanceof RefusedAddress) &&
-              code !== "ENOTFOUND" &&
-              code !== "EAI_AGAIN"
+              httpsRefused((error as NodeJS.ErrnoException).code)
             ) {
               throw new Refuse("https_unavailable");
             }
