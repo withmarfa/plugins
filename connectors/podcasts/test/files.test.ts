@@ -1045,13 +1045,153 @@ describe("the connector's transcripts and audio, run as a process", () => {
       expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
       // The witness: in the same run, the other two are attached.
       expect(attached()).toHaveLength(2);
-      expect(vendor()[attachedMark]).toEqual([]);
+      expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
 
       marfa.restore(episode.id);
       await once();
       expect(edgesOf(must(first).id, "attached-to")).toEqual([episode.id]);
+      expect(vendor()[attachedMark]).toEqual([]);
       marfa.trash(episode.id);
       expect(must(first).state).toBe("trashed");
+    });
+
+    // Drawn under the earlier release, whose watch passed its event by, so it
+    // goes in without one.
+    const drawn = (from: string, to: string): void => {
+      const at = new Date().toISOString();
+      marfa.edges.push({
+        id: `edge-${from}-${to}`,
+        from_id: from,
+        to_id: to,
+        edge_type: "attached-to",
+        properties: {},
+        created_at: at,
+        updated_at: at,
+        version: 1,
+      });
+    };
+
+    it("leaves a transcript a person attached to another episode while its episode was in the bin as they left it", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second] = transcripts();
+      const episode = episodeOf(must(first));
+      const theirs = episodeOf(must(second)).id;
+      marfa.trash(episode.id);
+      await once();
+      drawn(must(first).id, theirs);
+
+      marfa.restore(episode.id);
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
+      expect(vendor()[attachedMark]).toEqual([]);
+      // The witness: the other two were attached in the first run.
+      expect(attached()).toHaveLength(3);
+    });
+
+    it("leaves a transcript a person attached to another episode after restoring it from the bin as they left it", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second] = transcripts();
+      const theirs = episodeOf(must(second)).id;
+      marfa.trash(must(first).id);
+      await once();
+      expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+
+      marfa.restore(must(first).id);
+      drawn(must(first).id, theirs);
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([theirs]);
+      expect(vendor()[attachedMark]).toEqual([]);
+      // The witness: the other two were attached in the first run.
+      expect(attached()).toHaveLength(3);
+    });
+
+    it("waits for the episode of a transcript that is back from the bin while the episode is in it", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first] = transcripts();
+      const episode = episodeOf(must(first));
+      marfa.trash(must(first).id);
+      marfa.trash(episode.id);
+      await once();
+      marfa.restore(must(first).id);
+      marfa.trash(episode.id);
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
+      expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+
+      marfa.restore(episode.id);
+      await once();
+      expect(edgesOf(must(first).id, "attached-to")).toEqual([episode.id]);
+      expect(vendor()[attachedMark]).toEqual([]);
+    });
+
+    for (const kind of ["transcript", "episode"])
+      it(`leaves the catch-up and its kept list alone while the ${kind} kind is off`, async () => {
+        serve(withFiles(3));
+        serveFiles(3);
+        await once();
+        asAnEarlierReleaseLeftThem();
+        const [first] = transcripts();
+        marfa.trash(must(first).id);
+        marfa.mapping.kinds[kind] = { enabled: false };
+        marfa.saveMapping();
+        let before = marfa.requests.length;
+        await once();
+        // Nothing is caught up: no mark, and no transcript attached.
+        expect(vendor()[attachedMark]).toBeUndefined();
+        expect(attached()).toEqual([]);
+        expect(listingsSince(before)).toEqual([]);
+
+        marfa.mapping.kinds[kind] = { enabled: true };
+        marfa.saveMapping();
+        await once();
+        // The witness: the same run with the kind on catches up.
+        expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+        expect(attached()).toHaveLength(2);
+
+        marfa.mapping.kinds[kind] = { enabled: false };
+        marfa.saveMapping();
+        marfa.restore(must(first).id);
+        before = marfa.requests.length;
+        await once();
+        expect(vendor()[attachedMark]).toEqual([must(first).source_id]);
+        expect(edgesOf(must(first).id, "attached-to")).toEqual([]);
+        expect(
+          marfa.requests
+            .slice(before)
+            .filter(
+              (one) =>
+                one.path === "/items/lookup" &&
+                JSON.stringify(one.body).includes(
+                  String(must(first).source_id),
+                ),
+            ),
+        ).toEqual([]);
+      });
+
+    it("logs how many transcripts it attached, and says nothing when it attached none", async () => {
+      serve(withFiles(3));
+      serveFiles(3);
+      await once();
+      asAnEarlierReleaseLeftThem();
+      const [first, second] = transcripts();
+      marfa.trash(must(first).id);
+      marfa.trash(episodeOf(must(second)).id);
+      const log = await once();
+      expect(log).toContain("transcripts: 1 attached to their episodes");
+
+      marfa.purge(String(must(first).source_id));
+      const quiet = await once();
+      expect(vendor()[attachedMark]).toEqual([must(second).source_id]);
+      expect(quiet).not.toContain("attached to their episodes");
     });
 
     it("attaches no transcript to an episode it was not derived from", async () => {

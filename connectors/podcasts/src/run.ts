@@ -395,7 +395,10 @@ export async function readFeeds(context: Context): Promise<void> {
     if (held.moved !== undefined) secret(held.moved);
 
   // Before any feed is read, so its scope shares no item with an unfinished one.
-  if (context.written(transcriptType.id).length > 0)
+  if (
+    context.written(transcriptType.id).length > 0 &&
+    context.written(episodeType.id).length > 0
+  )
     await attachTranscripts(forScope("transcripts"));
 
   const shows = rowsOf(await context.held(showType.id, { state: "any" }));

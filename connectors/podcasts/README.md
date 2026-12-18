@@ -68,7 +68,7 @@ Each episode's feed may name several transcripts. The connector picks one, WebVT
 
 It fetches at most 50 transcripts a run, and only when the episode has none or the feed names a different address. A transcript that could not be fetched is asked for again as audio is (below). A transcript you put in the bin or delete is not made again for that episode, even if the feed's address changes. Putting an episode in the bin bins its transcript, and restoring the episode restores it. Deleting the episode from the bin deletes the transcript too, and so does the bin deleting them once their time in it runs out (60 days by default). Putting the audio in the bin or deleting it leaves the transcript.
 
-A transcript saved before transcripts were attached to their episodes is attached on the next run, if it's still derived from the episode its key names and attached to nothing else. A transcript in the bin then is attached on the first run after you restore it. One whose episode is in the bin is attached once you restore the episode, and one whose episode was deleted is never attached.
+A transcript saved before transcripts were attached to their episodes is attached on the next run, if it's still derived from the episode its key names and attached to nothing else, so an edge you drew yourself is never replaced. A transcript in the bin then, or one whose episode is in the bin, is checked the same way on the first run after you restore it (and its episode), and one whose episode was deleted is never attached. While the transcript kind or the episode kind is off, nothing is attached and the check waits.
 
 ## Audio
 

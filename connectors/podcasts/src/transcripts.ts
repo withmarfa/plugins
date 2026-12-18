@@ -74,13 +74,14 @@ export function transcriptEntry(
   };
 }
 
-// Set once the catch-up is done: the keys of the transcripts it found in the
-// bin, which Marfa draws no edge from, to attach once restored.
+// Set once the catch-up is done: the keys of the transcripts it left for later,
+// because the transcript or its episode was in the bin, where Marfa draws no
+// edge, to attach once both are back.
 export const attachedMark = "transcripts_attached";
 
 type Attaching = Pick<
   ScopedRunContext<SettingsDeclaration>,
-  "held" | "inspect" | "linkedEach" | "upsert" | "state" | "log"
+  "held" | "inspect" | "upsert" | "state" | "log"
 >;
 
 const episodeOf = (key: string): string =>
@@ -91,6 +92,40 @@ const attaching = (row: Item, episode: string): Entry => ({
   properties: fieldsOf(row, transcriptFields),
   connections: { "attached-to": host(episode) },
 });
+
+const heldBy = async (
+  scope: Attaching,
+  rows: readonly Item[],
+): Promise<ReadonlyMap<string, Item>> =>
+  new Map(
+    (
+      await byKey(
+        scope,
+        episodeType.id,
+        rows.map((row) => episodeOf(String(row.source_id))),
+      )
+    ).items.map((item) => [String(item.source_id), item]),
+  );
+
+// A transcript waits while it or its episode is in the bin.
+const waits = (row: Item, episodes: ReadonlyMap<string, Item>): boolean =>
+  row.state === "trashed" ||
+  episodes.get(episodeOf(String(row.source_id)))?.state === "trashed";
+
+// Attached to its episode only where it is still derived from it, and never
+// where it is attached to anything: a first write of `attached-to` removes
+// every other one to an episode, a person's included.
+function attachable(row: Item, episodes: ReadonlyMap<string, Item>): Entry[] {
+  const key = episodeOf(String(row.source_id));
+  const episode = episodes.get(key);
+  return episode !== undefined &&
+    (row.edges?.["attached-to"]?.data.length ?? 0) === 0 &&
+    row.edges?.["derived-from"]?.data.some(
+      (edge) => edge.to_id === episode.id,
+    ) === true
+    ? [attaching(row, key)]
+    : [];
+}
 
 export async function attachTranscripts(scope: Attaching): Promise<void> {
   const mark = scope.state.get(attachedMark);
@@ -107,13 +142,13 @@ export async function attachTranscripts(scope: Attaching): Promise<void> {
     );
     return;
   }
-  scope.log.info(
-    `transcripts: ${String(entries.length)} attached to their episodes, any whose episode is in the bin once it is restored`,
-  );
+  if (entries.length > 0)
+    scope.log.info(
+      `transcripts: ${String(entries.length)} attached to their episodes`,
+    );
 }
 
-// Every held transcript, once. One already attached to anything is left: a
-// first write of `attached-to` removes every other one to an episode.
+// Every held transcript, once.
 async function caughtUp(
   scope: Attaching,
 ): Promise<{ entries: Entry[]; waiting: string[] }> {
@@ -124,63 +159,44 @@ async function caughtUp(
       row.source_id?.endsWith(transcriptSuffix) === true &&
       (row.edges?.["attached-to"]?.data.length ?? 0) === 0,
   );
-  const { items } = await byKey(
-    scope,
-    episodeType.id,
-    rows.map((row) => episodeOf(String(row.source_id))),
-  );
-  const episodes = new Map(items.map((item) => [item.source_id, item.id]));
-  const waiting: string[] = [];
-  const entries: Entry[] = [];
-  for (const row of rows) {
-    const key = episodeOf(String(row.source_id));
-    if (row.state === "trashed") {
-      waiting.push(String(row.source_id));
-      continue;
-    }
-    const episode = episodes.get(key);
-    if (
-      episode !== undefined &&
-      row.edges?.["derived-from"]?.data.some(
-        (edge) => edge.to_id === episode,
-      ) === true
-    )
-      entries.push(attaching(row, key));
-  }
-  return { entries, waiting };
+  const episodes = await heldBy(scope, rows);
+  return {
+    entries: rows
+      .filter((row) => !waits(row, episodes))
+      .flatMap((row) => attachable(row, episodes)),
+    waiting: rows
+      .filter((row) => waits(row, episodes))
+      .map((row) => String(row.source_id)),
+  };
 }
 
-// The transcripts the catch-up found in the bin: those restored are attached
-// where they are still derived from the episode their key names, and those
-// deleted are forgotten. Nothing is read while none waits.
+// The transcripts the catch-up left for later: those back, with their episode,
+// are attached by the checks of the catch-up, and those deleted are forgotten.
+// Nothing is listed unless one is back.
 async function restored(
   scope: Attaching,
   keys: readonly string[],
 ): Promise<{ entries: Entry[]; waiting?: string[] }> {
   if (keys.length === 0) return { entries: [] };
   const { items } = await byKey(scope, transcriptType.id, keys);
-  const back = items.filter((item) => item.state !== "trashed");
+  const episodes = await heldBy(scope, items);
   const waiting = items
-    .filter((item) => item.state === "trashed")
+    .filter((item) => waits(item, episodes))
     .map((item) => String(item.source_id));
-  if (back.length === 0 && waiting.length === keys.length)
-    return { entries: [] };
-  const derived = await scope.linkedEach(
-    transcriptType.id,
-    "derived-from",
-    {
-      type: episodeType.id,
-      ids: back.map((item) => episodeOf(String(item.source_id))),
-    },
-    { rows: "all", state: "any" },
+  const back = new Set(
+    items
+      .filter((item) => !waits(item, episodes))
+      .map((item) => String(item.source_id)),
   );
-  const entries = back.flatMap((item) => {
-    const key = episodeOf(String(item.source_id));
-    return derived.get(key)?.some((row) => row.id === item.id) === true
-      ? [attaching(item, key)]
-      : [];
-  });
-  return { entries, waiting };
+  const entries =
+    back.size === 0
+      ? []
+      : (await scope.held(transcriptType.id, { state: "any", edges: true }))
+          .filter((row) => back.has(String(row.source_id)))
+          .flatMap((row) => attachable(row, episodes));
+  return entries.length === 0 && waiting.length === keys.length
+    ? { entries: [] }
+    : { entries, waiting };
 }
 
 export type GetTranscript = (
