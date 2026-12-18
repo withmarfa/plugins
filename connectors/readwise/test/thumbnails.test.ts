@@ -548,6 +548,22 @@ describe("a run with thumbnails", () => {
     expect(warnings(marfa)).toEqual([]);
   });
 
+  it("clears it, once, when the cover becomes one of Readwise's stock pictures", async () => {
+    const { marfa, book, once } = await seeded();
+    const stock =
+      "https://d34adp677peecb.cloudfront.net/static/images/article0.00998d930354.png";
+    book.cover_image_url = stock;
+    await once();
+    const source = marfa.row("primary:source:1");
+    expect(source.properties).not.toHaveProperty("image_url");
+    expect(source.properties).not.toHaveProperty("thumbnail");
+    expect(source.properties["cover_image_url"]).toBe(stock);
+    const version = source.version;
+    await once();
+    expect(marfa.row("primary:source:1").version).toBe(version);
+    expect(warnings(marfa)).toEqual([]);
+  });
+
   it("clears it when the image changes, and when the image goes", async () => {
     const { marfa, book, once } = await seeded();
     book.cover_image_url = "https://127.0.0.1:9/other.jpg";

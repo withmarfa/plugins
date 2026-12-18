@@ -35,7 +35,7 @@ import { ownSourceType } from "./own-source.js";
 import { Returns, type ReturnedState } from "./returned.js";
 import { refuseMoved } from "./saved-account.js";
 import { settings } from "./settings.js";
-import { highlightType, sourceType } from "./readwise.js";
+import { highlightType, sourceType, stockCover } from "./readwise.js";
 
 export type ReadScope = Pick<
   ScopedRunContext<typeof settings>,
@@ -509,6 +509,8 @@ export async function sync(
     highlightType,
     [...context.written(sourceType.id)].sort(),
     [...context.written(highlightType.id)].sort(),
+    // A change to the rule reads every source again, so rows saved under the old one are rewritten.
+    stockCover.source,
   ]);
   const scope = context.forScope("export", {
     retry: { mode: "refetch", context: hash([account, base, shape]) },
