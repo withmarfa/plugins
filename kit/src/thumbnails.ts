@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import decodeWebp, { init as initWebp } from "@jsquash/webp/decode.js";
 import { decode as decodePng, encode as encodePng } from "fast-png";
 import type { DecodedPng } from "fast-png";
 import encodeJpeg, { init as initJpeg } from "@jsquash/jpeg/encode.js";
 import createJpegDecoder from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
+import createAvifDecoder from "@jsquash/avif/codec/dec/avif_dec.js";
 import jpegJs from "jpeg-js";
 import { GifReader } from "omggif";
 import {
@@ -13,7 +16,9 @@ import {
   type PictureOptions,
   type PictureRefusal,
 } from "./pictures.js";
+import { rebuiltAvif } from "./avif.js";
 import {
+  avifDecoderWasm,
   jpegDecoderWasm,
   jpegEncoderWasm,
   webpDecoderWasm,
@@ -44,13 +49,23 @@ export const maxThumbnailPixels = 25_000_000;
 export const maxInkJpegPixels = 16_000_000;
 
 /**
+ * The most pixels for an AVIF, whose decoder takes the most memory a pixel; the
+ * README gives the peak. An AVIF whose AV1 data allows a larger frame than its
+ * boxes claim is refused before it is decoded.
+ */
+export const maxAvifPixels = 12_500_000;
+
+/**
  * Why a thumbnail was not made; a code is stable, so a connector may keep it.
- * - `not_a_picture`, `svg`, `one_pixel`, `too_large_dimensions`: as for
- *   `fetchPicture`.
- * - `unsupported_type`: HEIC or AVIF, which the kit does not decode.
+ * - `not_a_picture`, `svg`, `one_pixel`: as for `fetchPicture`.
+ * - `too_large_dimensions`: as for `fetchPicture`, and also an AVIF that needs
+ *   more memory to decode than the kit allows (see the README).
+ * - `unsupported_type`: HEIC, which the kit does not decode.
  * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
  *   file, an unsupported feature such as animated WebP).
  * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
+ * - `out_of_memory`: the AVIF decoder needed more memory than the process
+ *   could give it, a failure that may pass.
  */
 export type ThumbnailRefusal =
   | "not_a_picture"
@@ -59,7 +74,8 @@ export type ThumbnailRefusal =
   | "too_large_dimensions"
   | "unsupported_type"
   | "undecodable"
-  | "does_not_fit";
+  | "does_not_fit"
+  | "out_of_memory";
 
 export interface ThumbnailOptions {
   /** Lowers the limit of 16 KiB; a higher value changes nothing. */
@@ -88,6 +104,10 @@ class Undecodable extends Error {
 
 class TooLarge extends Error {
   override name = "TooLarge";
+}
+
+class OutOfMemory extends Error {
+  override name = "OutOfMemory";
 }
 
 interface Source {
@@ -414,6 +434,133 @@ async function webpSource(bytes: Uint8Array): Promise<Source> {
   return rgbaSource(image.width, image.height, image.data);
 }
 
+interface AvifDecoder {
+  decode(data: Uint8Array, bitDepth: 8): Image | null;
+}
+
+interface WasmInstance {
+  readonly exports: object;
+}
+
+// `@types/node` 22 declares no `WebAssembly`; this is the part used.
+const { WebAssembly: wasm } = globalThis as unknown as {
+  WebAssembly: {
+    compile(bytes: ArrayBuffer): Promise<object>;
+    Instance: new (module: object, imports: object) => WasmInstance;
+  };
+};
+
+type AvifDecoderFactory = (options: {
+  noInitialRun: boolean;
+  print: () => void;
+  printErr: () => void;
+  instantiateWasm: (
+    imports: object,
+    done: (instance: WasmInstance) => void,
+  ) => object;
+}) => Promise<AvifDecoder>;
+
+let avifModule: Promise<object> | undefined;
+
+// Just above what the densest opaque picture in the README asks for;
+// `@jsquash/avif` 2.1.1 would grow to 2 GiB (`getHeapMax`).
+const avifHeapCap = 1280 * 2 ** 20;
+
+interface Growth {
+  pastCap: boolean;
+  failed: boolean;
+}
+
+// libavif 1.0.1 reports a heap that could not grow only as a decode that
+// failed, so the growth Emscripten asks for is watched, and capped.
+function watchGrowth(imports: object, growth: Growth): void {
+  for (const functions of Object.values(imports) as Record<string, unknown>[]) {
+    for (const [name, grow] of Object.entries(functions)) {
+      if (typeof grow !== "function") continue;
+      if (grow.name !== "_emscripten_resize_heap") continue;
+      functions[name] = (size: number): boolean => {
+        if (size >>> 0 > avifHeapCap) {
+          growth.pastCap = true;
+          return false;
+        }
+        const grew = (grow as (size: number) => unknown)(size) === true;
+        if (!grew) growth.failed = true;
+        return grew;
+      };
+      return;
+    }
+  }
+  throw new Error("no heap growth to watch");
+}
+
+// A decoder, and its memory, per picture: one that has decoded a large
+// picture keeps all the memory it grew to. `file` is the rebuilt AVIF alone.
+async function avifSource(file: Uint8Array): Promise<Source> {
+  provideImageData();
+  const growth: Growth = { pastCap: false, failed: false };
+  let decoder: AvifDecoder;
+  try {
+    avifModule ??= wasm.compile(avifDecoderWasm()).catch((error: unknown) => {
+      avifModule = undefined;
+      throw error;
+    });
+    const module = await avifModule;
+    decoder = await (createAvifDecoder as unknown as AvifDecoderFactory)({
+      noInitialRun: true,
+      print: () => undefined,
+      printErr: () => undefined,
+      instantiateWasm(imports, done) {
+        watchGrowth(imports, growth);
+        const instance = new wasm.Instance(module, imports);
+        done(instance);
+        return instance.exports;
+      },
+    });
+  } catch (error) {
+    // V8 throws a RangeError when it cannot reserve WebAssembly memory.
+    throw error instanceof RangeError ? new OutOfMemory() : error;
+  }
+  let image: Image | null = null;
+  let allocationFailed = false;
+  try {
+    image = decoder.decode(file, 8);
+  } catch (error) {
+    // V8 throws a RangeError when it cannot allocate the decoded picture.
+    allocationFailed = error instanceof RangeError;
+    if (!allocationFailed && !growth.pastCap && !growth.failed) throw error;
+  }
+  // A picture that comes back after a refused growth may be half written.
+  if (growth.pastCap) throw new TooLarge();
+  if (growth.failed || allocationFailed) throw new OutOfMemory();
+  if (image === null) throw new Undecodable("no picture");
+  return rgbaSource(image.width, image.height, image.data);
+}
+
+let collect: (() => void) | undefined;
+
+// V8 (Node 26.15.1) frees a WebAssembly instance's memory only when it next
+// collects, which can be seconds later, so a second AVIF could decode while the
+// first decoder's memory is still resident.
+function collectGarbage(): void {
+  if (collect === undefined) {
+    setFlagsFromString("--expose-gc");
+    collect = runInNewContext("gc") as () => void;
+    setFlagsFromString("--no-expose-gc");
+  }
+  collect();
+}
+
+let avifTurn: Promise<unknown> = Promise.resolve();
+
+// One AVIF at a time in the process, however many workers a connector runs,
+// and the last one's decoder gone before the next starts.
+function oneAvifAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const turn = avifTurn.then(work);
+  // A turn or a collection that fails holds back no later turn.
+  avifTurn = turn.then(collectGarbage, collectGarbage).catch(() => undefined);
+  return turn;
+}
+
 interface Spans {
   readonly first: Int32Array;
   readonly weight: Float64Array;
@@ -673,13 +820,14 @@ function holdsThumbnail(uri: string, cap: number): boolean {
 
 /**
  * Makes a data URI of at most 16 KiB for Marfa's `thumbnail` field from a JPEG,
- * PNG, GIF (first frame) or WebP: a JPEG turned upright by Exif and scaled to
- * about 256 pixels, as a PNG where it has clear areas and fits, else a JPEG
- * aiming at 8 KiB, lowering quality, then size, until it fits.
+ * PNG, GIF, WebP or AVIF (an animation's first frame), upright and about 256
+ * pixels: a PNG where it has clear areas and fits, else a JPEG aiming at 8 KiB,
+ * lowering quality, then size, until it fits.
  *
  * Returns why it made nothing; throws only for a limit that is not a positive
  * whole number. Reads no file and starts no process or worker. A picture at the
- * pixel limit takes several hundred megabytes to decode (see the README).
+ * pixel limit takes hundreds of megabytes to decode (see the README); an AVIF
+ * waits for the AVIF before it.
  */
 export async function makeThumbnail(
   bytes: Uint8Array,
@@ -690,7 +838,7 @@ export async function makeThumbnail(
   if (typeof found === "string") {
     return { ok: false, reason: found };
   }
-  if (found.type === "image/avif" || found.type === "image/heic") {
+  if (found.type === "image/heic") {
     return { ok: false, reason: "unsupported_type" };
   }
   if (found.width <= 1 || found.height <= 1) {
@@ -699,7 +847,18 @@ export async function makeThumbnail(
   if (found.width * found.height > maxThumbnailPixels) {
     return { ok: false, reason: "too_large_dimensions" };
   }
-  const pixels = await reduced(bytes, found.type);
+  let pixels: Awaited<ReturnType<typeof reduced>>;
+  if (found.type === "image/avif") {
+    const avif = rebuiltAvif(bytes, maxAvifPixels);
+    if (typeof avif === "string") return { ok: false, reason: avif };
+    pixels = await oneAvifAtATime(() =>
+      reduced(avif.file, "image/avif", avif.orientations, maxAvifPixels),
+    );
+  } else {
+    const orientations =
+      found.type === "image/jpeg" ? [jpegOrientation(bytes)] : [];
+    pixels = await reduced(bytes, found.type, orientations, maxThumbnailPixels);
+  }
   if (typeof pixels === "string") return { ok: false, reason: pixels };
   return await encode(pixels, cap);
 }
@@ -708,8 +867,10 @@ export async function makeThumbnail(
 // it can be freed before anything is encoded.
 async function reduced(
   bytes: Uint8Array,
-  type: "image/jpeg" | "image/png" | "image/gif" | "image/webp",
-): Promise<Pixels | "undecodable" | "too_large_dimensions"> {
+  type: "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif",
+  orientations: readonly number[],
+  maxPixels: number,
+): Promise<Pixels | "undecodable" | "too_large_dimensions" | "out_of_memory"> {
   if (type === "image/webp") await startWebp();
   let source: Source;
   try {
@@ -718,16 +879,18 @@ async function reduced(
       "image/png": pngSource,
       "image/gif": gifSource,
       "image/webp": webpSource,
+      "image/avif": avifSource,
     }[type](bytes);
   } catch (error) {
-    return error instanceof TooLarge ? "too_large_dimensions" : "undecodable";
+    if (error instanceof TooLarge) return "too_large_dimensions";
+    if (error instanceof OutOfMemory) return "out_of_memory";
+    return "undecodable";
   }
-  if (source.width * source.height > maxThumbnailPixels) {
+  if (source.width * source.height > maxPixels) {
     return "too_large_dimensions";
   }
   const [width, height] = fit(source.width, source.height, thumbnailLongSide);
-  const orientation = type === "image/jpeg" ? jpegOrientation(bytes) : 1;
-  return upright(resize(source, width, height), orientation);
+  return orientations.reduce(upright, resize(source, width, height));
 }
 
 const thumbnailVersion = 1;
@@ -867,7 +1030,10 @@ export function thumbnailFetcher(
     ) {
       return { ok: true, changed: false, key, uri: kept };
     }
-    const picture = await fetch(address, options.picture);
+    const picture = await fetch(address, {
+      ...options.picture,
+      forThumbnail: true,
+    });
     if (!picture.ok) {
       return {
         ok: false,
@@ -965,7 +1131,8 @@ const sameForAWhile = new Set([
 /**
  * How long a refusal holds for the same address: `"address"` until it changes,
  * `"later"` for `thumbnailRetryAfterMs`, `"soon"` for a failure that may pass
- * (timeout, 408, 425, 429, 5xx), retried after `thumbnailFailureRetryMs`.
+ * (timeout, 408, 425, 429, 5xx, `out_of_memory`), retried after
+ * `thumbnailFailureRetryMs`.
  */
 export function thumbnailRefusalHolds(
   reason: PictureRefusal | ThumbnailRefusal,

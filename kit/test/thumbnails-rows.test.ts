@@ -78,6 +78,7 @@ describe("which refusals hold, and for how long", () => {
     ["bad_status", 429, "soon"],
     ["bad_status", 500, "soon"],
     ["bad_status", 503, "soon"],
+    ["out_of_memory", undefined, "soon"],
     ["bad_status", undefined, "soon"],
     ["timed_out", undefined, "soon"],
     ["fetch_failed", undefined, "soon"],
@@ -219,7 +220,7 @@ describe("a row's thumbnail", () => {
       picture: { signal },
       make,
     });
-    expect(seen).toEqual({ signal });
+    expect(seen).toEqual({ signal, forThumbnail: true });
   });
 
   it("remembers a refusal that comes again for the address, and fetches nothing the next time", async () => {

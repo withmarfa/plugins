@@ -428,6 +428,11 @@ describe("the kit's thumbnails", () => {
           join(root, "kit", "test", "pictures", "adobe-cmyk-halves.jpg"),
         ),
       ),
+      avif: new Uint8Array(
+        await readFile(
+          join(root, "kit", "test", "pictures", "quadrants-10bit.avif"),
+        ),
+      ),
     };
     const { file, text } = await bundled({
       "connectors/c/dist/main.js": [
@@ -469,8 +474,9 @@ describe("the kit's thumbnails", () => {
     }
     expect([made["webp"]?.width, made["webp"]?.height]).toEqual([256, 192]);
     expect([made["cmyk"]?.width, made["cmyk"]?.height]).toEqual([120, 60]);
+    expect([made["avif"]?.width, made["avif"]?.height]).toEqual([64, 48]);
     expect(importsOf(text)).toEqual([]);
-    for (const wasm of ["webp_dec", "mozjpeg_dec", "mozjpeg_enc"]) {
+    for (const wasm of ["webp_dec", "mozjpeg_dec", "mozjpeg_enc", "avif_dec"]) {
       expect(text, wasm).toContain(`${wasm}.wasm`);
     }
     expect(text).not.toContain("readFileSync");

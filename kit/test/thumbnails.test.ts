@@ -446,7 +446,7 @@ describe("what is refused, and why", () => {
     expect(await refusal(svg)).toBe("svg");
   });
 
-  it("refuses HEIC and AVIF as unsupported types", async () => {
+  it("refuses HEIC as an unsupported type", async () => {
     const box = (type: string, ...parts: Buffer[]): Buffer => {
       const body = Buffer.concat(parts);
       return Buffer.concat([u32(8 + body.length), Buffer.from(type), body]);
@@ -466,7 +466,8 @@ describe("what is refused, and why", () => {
         ]),
       );
     expect(await refusal(file("heic"))).toBe("unsupported_type");
-    expect(await refusal(file("avif"))).toBe("unsupported_type");
+    // The witness: the same file branded AVIF is read, and has no picture.
+    expect(await refusal(file("avif"))).toBe("undecodable");
   });
 
   it("refuses bytes that are no picture and an empty file", async () => {
@@ -688,7 +689,7 @@ describe("a thumbnail from an address", () => {
     await fromAddress("https://img.example/a.jpg", {
       picture: { signal, timeoutMs: 5 },
     });
-    expect(seen).toEqual({ signal, timeoutMs: 5 });
+    expect(seen).toEqual({ signal, timeoutMs: 5, forThumbnail: true });
   });
 
   it("does not fetch when the row holds the thumbnail made from the address, and gives that thumbnail", async () => {

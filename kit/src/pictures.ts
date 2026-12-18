@@ -104,6 +104,12 @@ export interface PictureOptions {
   readonly timeoutMs?: number;
   /** Lowers the limit of 25 MiB; a higher value changes nothing. */
   readonly maxBytes?: number;
+  /**
+   * Set when the picture is only made into a thumbnail: the host is not asked
+   * for AVIF, whose decoder takes the most memory. A picture that is kept
+   * leaves it unset, and a host may still send AVIF either way.
+   */
+  readonly forThumbnail?: boolean;
 }
 
 class Refuse extends Error {
@@ -142,14 +148,14 @@ function get(
   url: URL,
   lookup: LookupFunction | undefined,
   signal: AbortSignal,
+  accept: string,
 ): Promise<IncomingMessage> {
   return new Promise((done, fail) => {
     const sent = request(url, {
       method: "GET",
       // No cookie, authorization or referrer, ever.
       headers: {
-        Accept:
-          "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1",
+        Accept: accept,
         "Accept-Encoding": "identity",
         "User-Agent": pictureUserAgent,
       },
@@ -463,6 +469,7 @@ export function pictureFetcher(
         ? timeout
         : AbortSignal.any([options.signal, timeout]);
     const privateHosts = options.privateHosts ?? new Set<string>();
+    const accept = `${options.forThumbnail === true ? "" : "image/avif,"}image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1`;
     try {
       const given = URL.parse(address);
       // Only the address a source gave may be `http`, and only without a port;
@@ -482,7 +489,7 @@ export function pictureFetcher(
           privateHosts.has(listed) && host === listed,
           hop,
         );
-        const response = await get(request, url, lookup, signal).catch(
+        const response = await get(request, url, lookup, signal, accept).catch(
           (error: unknown) => {
             if (
               upgraded &&
