@@ -40,6 +40,7 @@ export const proofFilesTestsReach = [
   "server",
   "shards",
   "todoist-stub",
+  "youtube-stub",
 ];
 
 export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =

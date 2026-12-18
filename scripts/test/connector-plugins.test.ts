@@ -832,6 +832,7 @@ describe("the plugins the real connectors are published as", () => {
     ],
     ["rss", ["attached-to"]],
     ["todoist", undefined],
+    ["youtube", ["in-collection"]],
   ])("names the edge types %s writes, and no other", async (name, expected) => {
     const folder = await folderOf(name);
     expect(manifest(folder.get("plugin.json")).connector.edge_types).toEqual(

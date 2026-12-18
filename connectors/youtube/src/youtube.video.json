@@ -1,0 +1,33 @@
+{
+  "id": "youtube.video",
+  "label": "YouTube Video",
+  "description": "A video the person liked or keeps in a YouTube playlist, with its channel, length and picture, in each playlist it is in and in its channel's collection while the person subscribes.",
+  "parent": "core.media.episode",
+  "fields": {
+    "video_id": {
+      "type": "string",
+      "description": "YouTube's own ID for the video, as in the address of its watch page."
+    },
+    "channel_id": {
+      "type": "string",
+      "description": "YouTube's ID for the channel that published the video. Empty once YouTube no longer shows the video and Marfa never held it before."
+    },
+    "liked_at": {
+      "type": "datetime",
+      "description": "When the person liked the video, as YouTube's list of likes says. Empty for a like older than the 5,000 newest, which YouTube does not list, and for a video that is not liked."
+    },
+    "privacy": {
+      "type": "enum",
+      "enum_values": ["public", "unlisted", "private"],
+      "description": "Who can watch the video, as YouTube says."
+    },
+    "unavailable": {
+      "type": "boolean",
+      "description": "True once YouTube no longer shows the video, because it was deleted or made private. The row keeps what Marfa held before."
+    }
+  },
+  "display_hints": {
+    "title_field": "title",
+    "body_field": "body"
+  }
+}

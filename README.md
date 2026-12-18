@@ -21,6 +21,7 @@ A connector is a small process that holds a key to a Marfa instance. It register
   - [`google-calendar`](./connectors/google-calendar/README.md): a Google account's calendars and events, with series, changed occurrences and cancellations, and changes to events carried back.
   - [`google-contacts`](./connectors/google-contacts/README.md): a Google account's saved contacts and their labels, both ways, deletions included.
   - [`google-tasks`](./connectors/google-tasks/README.md): a Google account's tasks, subtasks and lists, both ways, deletions included.
+  - [`youtube`](./connectors/youtube/README.md): the videos a YouTube account likes, its own playlists and its subscribed channels, read only.
   - [`raindrop`](./connectors/raindrop/README.md): syncs bookmarks, collections and highlights with Raindrop.io in both directions and imports saved page copies and uploaded files.
   - [`apple-reminders`](./connectors/apple-reminders/README.md): the reminders and lists of Apple Reminders on a Mac, read and written through the Apple bridge, with changes carried back.
   - [`apple-notes`](./connectors/apple-notes/README.md): the notes, folders and attachments of Apple Notes on a Mac, read only, through the Apple bridge; a locked note comes in by its title and dates.

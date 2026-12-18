@@ -46,6 +46,7 @@ import { proveTags } from "./tags.js";
 import { proveTodoist } from "./todoist.js";
 import { proveTodoistMapping } from "./todoist-mapping.js";
 import { proveTracker } from "./tracker.js";
+import { proveYoutube } from "./youtube.js";
 import { ProofServer, type Booted } from "./server.js";
 import {
   GROUPS,
@@ -94,6 +95,7 @@ const runners: Record<GroupName, (c: Context) => Promise<void>> = {
   "google-contacts": (c) => proveGoogleContacts(c.marfa, c.url, c.armFault),
   "google-sign-in": (c) => proveGoogleSignIn(c.url, c.armFault),
   "google-tasks": (c) => proveGoogleTasks(c.marfa, c.url, c.armFault),
+  youtube: (c) => proveYoutube(c.marfa, c.url, c.armFault),
   control: (c) => proveControl(c.url),
   "connector-host": (c) => proveConnectorHost(c.url, c.marfa, c.manager),
   "todoist-mapping": (c) => proveTodoistMapping(c.marfa, c.url, c.manager),
