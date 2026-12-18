@@ -407,8 +407,7 @@ function checkAv1Item(
   }
 }
 
-// How many tiles the grid is made of.
-function checkGrid(
+function checkedGridCells(
   read: Reader,
   properties: readonly Box[],
   data: Uint8Array,
@@ -527,7 +526,7 @@ function layout(read: Reader, maxPixels: number): AvifLayout {
     if (types.get(id) !== "grid") continue;
     room.set(
       id,
-      checkGrid(read, properties.get(id) ?? [], dataOf(id), maxPixels),
+      checkedGridCells(read, properties.get(id) ?? [], dataOf(id), maxPixels),
     );
   }
   const tiles = new Set<number>();
