@@ -133,24 +133,26 @@ export class World {
     );
   }
 
-  /** A run that ends, as a process does, at the next request that matches. */
-  async killedAt(
-    on: RegExp,
-    settings: Record<string, unknown> = {},
-  ): Promise<"killed" | "ended"> {
-    this.youtube.arm(on, { kind: "hung" });
-    const ended = await Promise.race([
-      new Promise<"killed">((done) => {
-        const wait = setInterval(() => {
-          if (this.youtube.calls.some((call) => on.test(call))) {
-            clearInterval(wait);
-            done("killed");
-          }
-        }, 5);
-      }),
-      this.once(settings).then(() => "ended" as const),
-    ]);
+  /** A run that ends at the first request, to YouTube or Marfa, that `at` names. */
+  async killedWhen(at: (call: string) => boolean): Promise<"killed" | "ended"> {
+    const ended = await new Promise<"killed" | "ended">((done) => {
+      this.youtube.onCall = (call) => {
+        if (!at(call)) return;
+        this.youtube.arm(/./, { kind: "hung" });
+        done("killed");
+      };
+      this.marfa.beforeAnswer = async ({ method, path }) => {
+        if (!at(`${method} ${path}`)) return;
+        done("killed");
+        await new Promise(() => undefined);
+      };
+      void this.once().then(() => {
+        done("ended");
+      });
+    });
+    this.youtube.onCall = undefined;
     this.youtube.disarm();
+    this.marfa.beforeAnswer = undefined;
     this.marfa.holder = undefined;
     return ended;
   }
@@ -230,7 +232,8 @@ export class World {
     );
   }
 
-  private picture(): string {
+  /** Everything Marfa holds of the connector's rows and edges, as one string to compare. */
+  picture(): string {
     const { rows, edges } = this.marfa;
     return JSON.stringify([
       rows.map(({ id, version, state }) => [id, version, state]),

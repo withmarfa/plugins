@@ -61,8 +61,6 @@ interface Reply {
   readonly headers?: Record<string, string>;
 }
 
-type Form = Record<string, unknown>;
-
 class Refusal extends Error {
   constructor(readonly reply: Reply) {
     super("refused");
@@ -476,7 +474,12 @@ export class YoutubeStub {
     return {
       items: this.ids(query).map((id) => ({
         videoId: id,
-        rating: this.likes.some((one) => one.video === id) ? "like" : "none",
+        // A deleted or private video answers none, as if it were never liked.
+        rating:
+          this.videos.get(id)?.shown === "available" &&
+          this.likes.some((one) => one.video === id)
+            ? "like"
+            : "none",
       })),
     };
   }
@@ -533,5 +536,3 @@ function insteadOf(fault: Fault): Reply | undefined {
       return undefined;
   }
 }
-
-export type { Form };
