@@ -4,10 +4,7 @@ import { Harness } from "../../../kit/test/harness.js";
 // are the classes the run checks for.
 import { start } from "../../../kit/dist/main.js";
 import { ScriptedServer, type Row } from "../../../kit/test/scripted-server.js";
-import {
-  YoutubeStub,
-  type StubVideo,
-} from "../../../scripts/proof/youtube-stub.js";
+import { YoutubeStub } from "../../../scripts/proof/youtube-stub.js";
 import {
   clientSettings,
   GoogleStub,
@@ -207,13 +204,6 @@ export class World {
     const found = /youtube_confirm_archives=([^\s`]+)/.exec(said)?.[1];
     if (found === undefined) throw new Error(`nothing waits: ${said}`);
     return found;
-  }
-
-  /** A video the person likes and the playlist it is in, as one call. */
-  liked(id: string, fields: Partial<Omit<StubVideo, "id">> = {}): StubVideo {
-    const made = this.youtube.video(id, fields);
-    this.youtube.like(id);
-    return made;
   }
 
   /** Runs until a run changes nothing in Marfa or at YouTube, and says how many ran. */

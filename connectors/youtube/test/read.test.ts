@@ -15,8 +15,8 @@ const archived = (): string[] =>
 
 test("a first run reads likes, playlists and channels, with where each video sits", async () => {
   w.youtube.subscribe("UCwatched");
-  w.liked("one", { channel: "UCwatched", duration: "PT1H2M3S" });
-  w.liked("two");
+  w.youtube.liked("one", { channel: "UCwatched", duration: "PT1H2M3S" });
+  w.youtube.liked("two");
   w.youtube.playlist("PLmine", ["one"], "Mine");
   expect(await w.once()).toBe(0);
   expect(w.row("video", "one").properties).toMatchObject({
@@ -48,7 +48,7 @@ test("a first run reads likes, playlists and channels, with where each video sit
 });
 
 test("a page that fails fails the run and leaves what Marfa holds as it was", async () => {
-  for (let at = 0; at < 120; at += 1) w.liked(`v${String(at)}`);
+  for (let at = 0; at < 120; at += 1) w.youtube.liked(`v${String(at)}`);
   await w.once();
   const before = w.picture();
   w.youtube.unlike("v7");
@@ -67,17 +67,17 @@ test("a page that fails fails the run and leaves what Marfa holds as it was", as
 });
 
 test("an empty list of likes archives nothing while YouTube still says they are liked", async () => {
-  w.liked("one");
-  w.liked("two");
+  w.youtube.liked("one");
+  w.youtube.liked("two");
   w.youtube.playlist("PLmine", ["one"]);
   await w.once();
   const before = w.picture();
   w.youtube.window = 0;
   w.youtube.calls.length = 0;
   expect(await w.once()).toBe(0);
-  expect(w.youtube.calls.some((call) => /videos\/getRating/.test(call))).toBe(
-    true,
-  );
+  expect(
+    w.youtube.calls.some((call) => call.includes("videos/getRating")),
+  ).toBe(true);
   expect(w.picture()).toBe(before);
   expect(archived()).toEqual([]);
   expect(Object.keys(w.placesOf("one")).sort()).toEqual(["LL", "PLmine"]);
@@ -101,7 +101,7 @@ test("subscriptions past the 1,000 the list reaches stay while YouTube says they
 });
 
 test("older likes past the window stay, with their place in Liked videos, even when the video is in a playlist too", async () => {
-  for (const id of ["a", "b", "c", "d", "e"]) w.liked(id);
+  for (const id of ["a", "b", "c", "d", "e"]) w.youtube.liked(id);
   w.youtube.playlist("PLmine", ["a"]);
   await w.once();
   const place = w.placesOf("a")["LL"];
@@ -117,7 +117,7 @@ test("older likes past the window stay, with their place in Liked videos, even w
 });
 
 test("a video deleted after it was liked stays, unavailable, with its title", async () => {
-  w.liked("one");
+  w.youtube.liked("one");
   await w.once();
   const video = w.youtube.videos.get("one");
   if (video === undefined) throw new Error("no video");
@@ -132,8 +132,8 @@ test("a video deleted after it was liked stays, unavailable, with its title", as
 });
 
 test("a like past the window whose video was deleted is not taken for an unlike", async () => {
-  w.liked("old");
-  w.liked("new");
+  w.youtube.liked("old");
+  w.youtube.liked("new");
   await w.once();
   w.youtube.window = 1;
   const old = w.youtube.videos.get("old");
@@ -149,14 +149,18 @@ test("a like past the window whose video was deleted is not taken for an unlike"
 
 /** A video that is in one playlist only, and the playlist the person deletes as it is read. */
 async function vanishing(): Promise<void> {
-  w.liked("other");
+  w.youtube.liked("other");
   w.youtube.video("one");
   w.youtube.playlist("PLgone", ["one"]);
   w.youtube.playlist("PLstays", []);
   await w.once();
   w.youtube.onCall = (call) => {
-    if (/playlistItems\?.*playlistId=PLgone/.test(call))
-      w.youtube.playlists.get("PLgone")!.gone = true;
+    const playlist = w.youtube.playlists.get("PLgone");
+    if (
+      playlist !== undefined &&
+      /playlistItems\?.*playlistId=PLgone/.test(call)
+    )
+      playlist.gone = true;
   };
 }
 
@@ -178,24 +182,24 @@ test("a video whose only playlist was skipped is not archived, and goes once the
 });
 
 test("an unlike YouTube confirms removes the Liked edge and archives only a video in no list", async () => {
-  w.liked("kept");
-  w.liked("lost");
+  w.youtube.liked("kept");
+  w.youtube.liked("lost");
   w.youtube.playlist("PLmine", ["kept"]);
   await w.once();
   w.youtube.unlike("kept");
   w.youtube.unlike("lost");
   w.youtube.calls.length = 0;
   await w.once();
-  expect(w.youtube.calls.some((call) => /videos\/getRating/.test(call))).toBe(
-    true,
-  );
+  expect(
+    w.youtube.calls.some((call) => call.includes("videos/getRating")),
+  ).toBe(true);
   expect(archived()).toEqual(["lost"]);
   expect(Object.keys(w.placesOf("kept"))).toEqual(["PLmine"]);
   expect(w.row("video", "kept").properties["liked_at"]).toBeUndefined();
 });
 
 test("an account with no channel changes nothing and says so", async () => {
-  w.liked("one");
+  w.youtube.liked("one");
   await w.once();
   const before = w.picture();
   w.youtube.channel = undefined;
@@ -208,7 +212,7 @@ test("an account with no channel changes nothing and says so", async () => {
 });
 
 test("a held batch of archives waits for the owner to confirm it", async () => {
-  for (let at = 0; at < 80; at += 1) w.liked(`v${String(at)}`);
+  for (let at = 0; at < 80; at += 1) w.youtube.liked(`v${String(at)}`);
   await w.once();
   for (let at = 0; at < 80; at += 1) w.youtube.unlike(`v${String(at)}`);
   await w.once();

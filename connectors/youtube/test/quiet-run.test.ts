@@ -7,7 +7,7 @@ quietRun({
     const world = await World.open();
     world.youtube.subscribe("UCwatched");
     for (let at = 0; at < size; at += 1)
-      world.liked(`video${String(at).padStart(4, "0")}`, {
+      world.youtube.liked(`video${String(at).padStart(4, "0")}`, {
         channel: "UCwatched",
       });
     world.youtube.playlist(

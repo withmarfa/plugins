@@ -198,7 +198,7 @@ export async function read(
     ...[...seen].filter((id) => !heldVideos.has(id)),
     ...[...heldVideos]
       .filter(
-        ([id, item]) =>
+        ([, item]) =>
           item.properties["unavailable"] !== true &&
           number(item, "duration") === undefined,
       )

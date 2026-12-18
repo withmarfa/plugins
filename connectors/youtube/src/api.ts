@@ -123,7 +123,8 @@ export function secondsOf(duration: string | undefined): number | undefined {
   if (found === null) return undefined;
   const [days = 0, hours = 0, minutes = 0, seconds = 0] = found
     .slice(1)
-    .map((part) => (part === undefined ? 0 : Number(part)));
+    // A group the duration lacks is undefined at run time.
+    .map((part) => Number(part || 0));
   return days * 86_400 + hours * 3_600 + minutes * 60 + seconds;
 }
 

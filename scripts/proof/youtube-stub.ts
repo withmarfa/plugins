@@ -114,6 +114,7 @@ export class YoutubeStub {
   other: ((path: string, body: string) => Reply) | undefined;
   url = "";
   private readonly armed: Armed[] = [];
+  private readonly waiters: (() => void)[] = [];
   private server: Server | undefined;
   private tick = 0;
 
@@ -135,6 +136,13 @@ export class YoutubeStub {
       ...fields,
     };
     this.videos.set(id, made);
+    return made;
+  }
+
+  /** A video the person likes, as one call. */
+  liked(id: string, fields: Partial<Omit<StubVideo, "id">> = {}): StubVideo {
+    const made = this.video(id, fields);
+    this.like(id);
     return made;
   }
 
@@ -187,6 +195,11 @@ export class YoutubeStub {
     this.armed.length = 0;
   }
 
+  /** Resolves once a request hangs. */
+  async hung(): Promise<void> {
+    await new Promise<void>((done) => this.waiters.push(done));
+  }
+
   async start(): Promise<this> {
     this.server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -225,7 +238,10 @@ export class YoutubeStub {
           send(instead.status, JSON.stringify(instead.body), instead.headers);
           return;
         }
-        if (fault?.kind === "hung") return;
+        if (fault?.kind === "hung") {
+          for (const done of this.waiters.splice(0)) done();
+          return;
+        }
         this.units += 1;
         const { status, body: said } = this.answer(url);
         if (fault?.kind === "lost") request.socket.destroy();
@@ -390,7 +406,7 @@ export class YoutubeStub {
 
   private entry(entry: StubEntry, place: number): unknown {
     const video = this.videos.get(entry.video);
-    if (video === undefined || video.shown !== "available")
+    if (video?.shown !== "available")
       return {
         snippet: {
           publishedAt: entry.added,
@@ -448,7 +464,7 @@ export class YoutubeStub {
     return {
       items: this.ids(query).flatMap((id) => {
         const video = this.videos.get(id);
-        if (video === undefined || video.shown !== "available") return [];
+        if (video?.shown !== "available") return [];
         return [
           {
             id,

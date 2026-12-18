@@ -19,7 +19,7 @@ test.each([
 ])(
   "a quota spent at %s writes nothing and waits for the next Pacific midnight",
   async (_, on) => {
-    for (let at = 0; at < 120; at += 1) w.liked(`v${String(at)}`);
+    for (let at = 0; at < 120; at += 1) w.youtube.liked(`v${String(at)}`);
     w.youtube.arm(on, { kind: "quota" }, always);
     const retryAt = nextPacificMidnight(w.harness.clock.now().getTime());
     expect(await w.once()).toBe(1);
@@ -68,7 +68,7 @@ test.each([
 ])("a run that ends while %s is made good by the next", async (_, at) => {
   w.youtube.subscribe("UCwatched");
   for (let at = 0; at < 120; at += 1)
-    w.liked(`v${String(at)}`, { channel: "UCwatched" });
+    w.youtube.liked(`v${String(at)}`, { channel: "UCwatched" });
   w.youtube.playlist("PLmine", ["v1", "v2"]);
   expect(await w.killedWhen((call) => at.test(call))).toBe("killed");
   await w.settled();
@@ -80,7 +80,7 @@ test.each([
 });
 
 test("a failure that is not the quota fails the run and raises no condition", async () => {
-  w.liked("one");
+  w.youtube.liked("one");
   w.youtube.arm(/channels\?/, { kind: "down" }, always);
   expect(await w.once()).toBe(1);
   expect(w.problems).toEqual({});
