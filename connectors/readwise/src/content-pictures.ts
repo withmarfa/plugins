@@ -81,7 +81,14 @@ export function pictureMayPass(
   reason: PictureRefusal | "upload_failed",
   status?: number,
 ): boolean {
-  if (["timed_out", "fetch_failed", "upload_failed"].includes(reason))
+  if (
+    [
+      "timed_out",
+      "fetch_failed",
+      "https_unavailable",
+      "upload_failed",
+    ].includes(reason)
+  )
     return true;
   return (
     reason === "bad_status" &&

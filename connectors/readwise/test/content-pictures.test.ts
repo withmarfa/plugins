@@ -467,16 +467,54 @@ describe("Reader pictures on other websites", () => {
       { length: 51 },
       (_, at) => `<img src="https://p.test/${String(at)}.png">`,
     ).join("");
-    const m = marfa([doc("one", `${many}<img src="http://p.test/plain.png">`)]);
+    const m = marfa([doc("one", many)]);
     await m.run("reader", [job("one")], { pictures: true });
     expect(m.fetch).toHaveBeenCalledTimes(50);
     expect(m.picture("one", "https://p.test/50.png")).toMatchObject({
       status: "deliberately-unkept",
       reason: "over-document-limit",
     });
-    expect(m.picture("one", "http://p.test/plain.png")).toMatchObject({
-      status: "deliberately-unkept",
+  });
+
+  it("hands an http address to the fetch as it is, and keeps what the fetch says of it", async () => {
+    const plain = "http://p.test/plain.png";
+    const ported = "http://p.test:8080/ported.png";
+    const m = marfa([doc("one", `<img src="${plain}"><img src="${ported}">`)]);
+    m.fetch.mockImplementation((address: string) =>
+      Promise.resolve(
+        address === ported
+          ? ({ ok: false, reason: "not_https" } as const)
+          : png(address),
+      ),
+    );
+    await m.run("reader", [job("one")], { pictures: true });
+    expect(m.fetch.mock.calls.map(([address]) => address)).toEqual([
+      plain,
+      ported,
+    ]);
+    expect(m.rows.get(pictureKey("one", plain))).toBeDefined();
+    expect(m.rows.get(pictureKey("one", ported))).toBeUndefined();
+    m.tick(day);
+    await m.run("reader", [], { pictures: true });
+    expect(m.picture("one", ported)).toMatchObject({
+      status: "unavailable",
       reason: "not_https",
+    });
+  });
+
+  it("tries a picture again when its http address has no https form yet, and gives up after the usual attempts", async () => {
+    const plain = "http://p.test/plain.png";
+    const m = marfa([doc("one", `<img src="${plain}">`)]);
+    m.fetch.mockResolvedValue({ ok: false, reason: "https_unavailable" });
+    await m.run("reader", [job("one")], { pictures: true });
+    for (let round = 0; round < 4; round++) {
+      m.tick(day);
+      await m.run("reader", [], { pictures: true });
+    }
+    expect(m.fetch).toHaveBeenCalledTimes(3);
+    expect(m.picture("one", plain)).toMatchObject({
+      status: "unavailable",
+      reason: "https_unavailable",
     });
   });
 

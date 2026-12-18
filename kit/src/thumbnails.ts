@@ -918,7 +918,18 @@ export const thumbnailFailureRetryMs = 30 * 60 * 1000;
 
 export const maxThumbnailRefusals = 1024;
 
+// A refusal kept under an earlier version no longer holds, so a release that
+// learns to handle a cause has the pictures it refused tried again. A thumbnail's
+// own key is not changed by it, so no good thumbnail is made again.
+const refusalVersion = 1;
+
+/** The key a refusal is kept under: the address, and the refusal version. */
+export function thumbnailRefusalKey(address: string): string {
+  return `${thumbnailKey(address)}:refusal${String(refusalVersion)}`;
+}
+
 export interface ThumbnailRefusalKept {
+  /** `thumbnailRefusalKey` of the address; any other key no longer holds. */
   readonly key: string;
   /** When the refusal ends (ISO date); without it, when the address changes. */
   readonly until?: string;
@@ -946,6 +957,7 @@ const sameAddress = new Set([
 
 const sameForAWhile = new Set([
   "private_address",
+  "https_unavailable",
   "too_many_redirects",
   "too_large",
 ]);
@@ -981,7 +993,7 @@ export function thumbnailRefused(
 ): boolean {
   const kept = refusals[id];
   return (
-    kept?.key === thumbnailKey(address) &&
+    kept?.key === thumbnailRefusalKey(address) &&
     (kept.until === undefined || Date.parse(kept.until) > now())
   );
 }
@@ -1079,7 +1091,7 @@ export async function rowThumbnail(
         : undefined;
   Reflect.deleteProperty(refusals, id);
   refusals[id] = {
-    key: thumbnailKey(address),
+    key: thumbnailRefusalKey(address),
     ...(wait !== undefined && {
       until: new Date(now() + wait).toISOString(),
     }),

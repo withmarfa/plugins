@@ -41,9 +41,12 @@ export const maxPassMs = 10 * 60 * 1000;
 export const maxAttempts = 3;
 export const maxAddressLength = 2048;
 
-export type Reason = "removed" | "not_https";
-
-const transient = new Set(["timed_out", "fetch_failed", "upload_failed"]);
+const transient = new Set([
+  "timed_out",
+  "fetch_failed",
+  "https_unavailable",
+  "upload_failed",
+]);
 
 // 408, 425, 429 and any 5xx ask a client to wait or retry; any other status is the host's answer about this picture.
 export function mayPass(reason: string, status?: number): boolean {
@@ -54,6 +57,14 @@ export function mayPass(reason: string, status?: number): boolean {
     (status === 408 || status === 425 || status === 429 || status >= 500)
   );
 }
+
+// An http address with no port is asked for over https, and its `not_https` after that request is kept as `redirected_to_http`. One kept as `not_https` was refused before any request, so it has not been asked yet.
+function upgradable(address: string): boolean {
+  const url = URL.parse(address);
+  return url?.protocol === "http:" && url.port === "";
+}
+const unasked = (address: string, reason: string): boolean =>
+  reason === "not_https" && upgradable(address);
 
 export interface Manifest {
   text: string;
@@ -344,6 +355,9 @@ export async function savePictures(
     // An entry is left alone while its manifest tells the truth. A run that stopped after a picture was saved leaves it without its connection, which is written when a run ends.
     if (
       same?.pending.length === 0 &&
+      Object.entries(same.not_kept).every(
+        ([address, reason]) => !unasked(address, reason),
+      ) &&
       same.saved.every((address) => {
         const row = pictures.get(pictureId(entry.id, address));
         return row?.state === "active" && isAttached(row, entry.id);
@@ -356,10 +370,9 @@ export async function savePictures(
     const attempts: Record<string, number> = {};
     const open: string[] = [];
     for (const address of addresses) {
-      if (same !== undefined && address in same.not_kept) {
-        next.not_kept[address] = same.not_kept[address] ?? "";
-      } else if (address.startsWith("http:")) {
-        next.not_kept[address] = "not_https";
+      const reason = same?.not_kept[address];
+      if (reason !== undefined && !unasked(address, reason)) {
+        next.not_kept[address] = reason;
       } else open.push(address);
     }
 
@@ -475,7 +488,9 @@ export async function savePictures(
           continue;
         }
       }
-      next.not_kept[address] = failure;
+      next.not_kept[address] = unasked(address, failure)
+        ? "redirected_to_http"
+        : failure;
     }
     if (repairs.length > 0) await context.upsert(pictureTypeId, repairs);
     if (Object.keys(attempts).length > 0) next.attempts = attempts;

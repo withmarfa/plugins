@@ -2,7 +2,11 @@ import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttp, type Server } from "node:http";
-import { createServer as createHttps, type ServerOptions } from "node:https";
+import {
+  createServer as createHttps,
+  request as httpsRequest,
+  type ServerOptions,
+} from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -16,6 +20,7 @@ import {
   expect,
   it,
 } from "vitest";
+import { pictureFetcher } from "../../../kit/src/pictures.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import type { Item as Row } from "@withmarfa/connector";
 import type { Picture } from "@withmarfa/connector/pictures";
@@ -28,6 +33,7 @@ import {
   mayPass,
   privateHostsFor,
   savePictures,
+  textHash,
   titleOf,
 } from "../src/pictures.js";
 
@@ -88,6 +94,7 @@ const certificate = join(directory, "cert.pem");
 type Answer =
   | { body: Buffer; type?: string }
   | { status: number }
+  | { redirect: string }
   | { drop: true }
   | { hang: true };
 
@@ -101,6 +108,8 @@ const pictureServer = createHttps(tls, (req, res) => {
   if (answer === undefined) res.writeHead(404).end();
   else if ("drop" in answer) req.socket.destroy();
   else if ("hang" in answer) return;
+  else if ("redirect" in answer)
+    res.writeHead(302, { Location: answer.redirect }).end();
   else if ("status" in answer) res.writeHead(answer.status).end();
   else {
     res
@@ -986,10 +995,143 @@ describe("the hosts a picture may be fetched from", () => {
   });
 });
 
+describe("a picture listed at an http address", () => {
+  // The entry keeps what derive writes, as its row does, so a second run reads the manifest the first left.
+  function session(body: string, manifest?: unknown) {
+    const entry = {
+      id: "entry-1",
+      type: "rss.entry",
+      source: "rss",
+      source_id: "feed:e1",
+      state: "active",
+      tier: "feed",
+      properties: {
+        body,
+        feed_origin: "http://localhost",
+        ...(manifest !== undefined && { rss_pictures: manifest }),
+      } as Record<string, unknown>,
+    } as unknown as Row;
+    const saved: Row[] = [];
+    const requested: string[] = [];
+    const context = {
+      held: (type: string) =>
+        Promise.resolve(type === "rss.entry" ? [entry] : saved),
+      archive: () => Promise.resolve(),
+      derive: (_: string, _keys: readonly string[], values: unknown) => {
+        Object.assign(entry.properties, values);
+        return Promise.resolve();
+      },
+      upsert: (
+        _: string,
+        rows: readonly {
+          source_id: string;
+          properties: Record<string, unknown>;
+        }[],
+      ) => {
+        for (const row of rows) {
+          saved.push({
+            id: `picture-${String(saved.length)}`,
+            type: "rss.picture",
+            source_id: row.source_id,
+            state: "active",
+            tier: "feed",
+            properties: { ...row.properties, blob_ref: "blob" },
+          } as unknown as Row);
+        }
+        return Promise.resolve();
+      },
+      inspect: (_: string, by: { source_ids: readonly string[] }) =>
+        Promise.resolve({
+          items: saved.filter((row) =>
+            by.source_ids.includes(row.source_id ?? ""),
+          ),
+          tombstones: [],
+        }),
+      signal: new AbortController().signal,
+      log: { condition: () => undefined },
+    };
+    // The kit's own fetch, its one port standing for 443.
+    const fetch = pictureFetcher(((url: URL, options: object) => {
+      requested.push(url.href);
+      return httpsRequest(url, {
+        ...options,
+        ca: tls.cert,
+        ...(url.port === "" && { port: picturePort }),
+      });
+    }) as typeof httpsRequest);
+    return {
+      saved,
+      requested,
+      manifest: () => entry.properties["rss_pictures"],
+      run: () =>
+        savePictures(context as never, {
+          privateHosts: new Set(["localhost"]),
+          fetch,
+        }),
+    };
+  }
+
+  it("is saved over https, under the address the feed gave, and an http address with a port is not asked for", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const one = session(
+      "![](http://localhost/a.png)\n![](http://localhost:8080/b.png)",
+    );
+    const done = await one.run();
+    expect(one.requested).toEqual(["https://localhost/a.png"]);
+    expect(asked).toEqual(["/a.png"]);
+    expect(done).toMatchObject({ saved: 1, notKept: 1 });
+    expect(one.saved.map((row) => row.properties["source_url"])).toEqual([
+      "http://localhost/a.png",
+    ]);
+    expect(one.manifest()).toMatchObject({
+      saved: ["http://localhost/a.png"],
+      not_kept: { "http://localhost:8080/b.png": "not_https" },
+    });
+  });
+
+  const text = "![](http://localhost/a.png)\n![](http://localhost:8080/b.png)";
+  const old = () => ({
+    text: textHash(text, undefined),
+    saved: [],
+    pending: [],
+    not_kept: {
+      "http://localhost/a.png": "not_https",
+      "http://localhost:8080/b.png": "not_https",
+    },
+  });
+
+  it("is tried once for an entry the old rule refused it for, and then left alone", async () => {
+    pictures["/a.png"] = { body: png(1) };
+    asked = [];
+    const one = session(text, old());
+    expect(await one.run()).toMatchObject({ saved: 1, notKept: 1 });
+    expect(one.requested).toEqual(["https://localhost/a.png"]);
+    expect(one.manifest()).toMatchObject({
+      saved: ["http://localhost/a.png"],
+      not_kept: { "http://localhost:8080/b.png": "not_https" },
+    });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(one.requested).toHaveLength(1);
+  });
+
+  it("is not tried again once a request found it redirects to http", async () => {
+    pictures["/a.png"] = { redirect: "http://localhost/elsewhere.png" };
+    asked = [];
+    const one = session(text, old());
+    expect(await one.run()).toMatchObject({ fetched: 1, saved: 0 });
+    expect(asked).toEqual(["/a.png"]);
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(await one.run()).toMatchObject({ fetched: 0 });
+    expect(asked).toEqual(["/a.png"]);
+  });
+});
+
 describe("a refusal that may pass", () => {
   it.each([
     ["timed_out", undefined],
     ["fetch_failed", undefined],
+    ["https_unavailable", undefined],
     ["upload_failed", undefined],
     ["bad_status", 408],
     ["bad_status", 425],

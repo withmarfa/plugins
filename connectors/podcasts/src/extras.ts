@@ -62,6 +62,18 @@ export interface Tally {
   left: number;
 }
 
+// An `http` address with no port is asked for over `https`, so only another first address that is not `https` is refused unasked.
+function refusedUnasked(address: string, reason: string): boolean {
+  if (reason === "invalid_address") return true;
+  if (reason !== "not_https") return false;
+  const url = URL.parse(address);
+  return (
+    url !== null &&
+    url.protocol !== "https:" &&
+    !(url.protocol === "http:" && url.port === "")
+  );
+}
+
 // A thumbnail is kept while the image's address is the one it was made from, since each write carries it only then.
 export function thumbnailPass(
   context: Context,
@@ -82,14 +94,10 @@ export function thumbnailPass(
   const spent = (): boolean =>
     fetched >= maxThumbnailsPerRun || now() - started >= maxExtrasMs;
   const makeFrom = options.make ?? thumbnailFromAddress;
-  // An address refused without a request costs none of the run's share.
+  // An address refused before any request costs none of the run's share.
   const making: typeof thumbnailFromAddress = async (address, picture) => {
     const got = await makeFrom(address, picture);
-    if (
-      !got.ok &&
-      (got.reason === "not_https" || got.reason === "invalid_address")
-    )
-      fetched -= 1;
+    if (!got.ok && refusedUnasked(address, got.reason)) fetched -= 1;
     return got;
   };
   // Kept for a row in the bin or archived too, which brings no new look when it comes back.

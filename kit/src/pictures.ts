@@ -32,7 +32,8 @@ export type PictureType =
  * Why a picture was not fetched. A code is stable: a connector may keep it.
  *
  * - `invalid_address`: not a web address, or one that carries credentials.
- * - `not_https`: the address, or a redirect, is not `https`.
+ * - `not_https`: the address, or a redirect, is not `https`. An `http` address
+ *   with no port is asked for over `https`; one that names a port is refused.
  * - `private_address`: the host is, or resolves to, this machine or a private
  *   network that the connector did not allow.
  * - `tracker`: the address is a known tracker's counting pixel.
@@ -41,7 +42,13 @@ export type PictureType =
  *   `status`, so that a connector can tell a 404 from a 429 or a 503.
  * - `too_large`: more than 25 MiB, by the declared or the streamed length.
  * - `timed_out`: not complete within 30 seconds.
- * - `fetch_failed`: the connection, the certificate or the transfer failed.
+ * - `fetch_failed`: the connection, the certificate or the transfer failed,
+ *   except a refusal or a TLS failure on the first request of an `http`
+ *   address asked for over `https`.
+ * - `https_unavailable`: an `http` address was asked for over `https`, and that
+ *   first request was refused or failed TLS or the certificate. The host may
+ *   never serve `https`, so a connector may keep this refusal for longer than a
+ *   failure.
  * - `not_a_picture`: the first bytes are none of the types above, or the
  *   picture's size cannot be read from them.
  * - `svg`: the first 2,048 bytes hold an `<svg` tag, so the bytes are an SVG
@@ -60,6 +67,7 @@ export type PictureRefusal =
   | "too_large"
   | "timed_out"
   | "fetch_failed"
+  | "https_unavailable"
   | "not_a_picture"
   | "svg"
   | "one_pixel"
@@ -398,6 +406,48 @@ export function readPicture(
   return { type, ...size };
 }
 
+// A refused connection, or a failed handshake or certificate check: the host
+// is up and does not serve https (Node 26.15, probed against a closed port, a
+// plain-text listener and a self-signed one). Anything else says nothing of it.
+const certificateCodes = new Set([
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "CERT_REVOKED",
+  "CERT_UNTRUSTED",
+  "CERT_REJECTED",
+  "CERT_SIGNATURE_FAILURE",
+  "CERT_CHAIN_TOO_LONG",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "HOSTNAME_MISMATCH",
+  "INVALID_CA",
+  "INVALID_PURPOSE",
+  "PATH_LENGTH_EXCEEDED",
+]);
+function httpsRefused(code: string | undefined): boolean {
+  return (
+    code !== undefined &&
+    (code === "ECONNREFUSED" ||
+      code === "EPROTO" ||
+      code.startsWith("ERR_TLS_") ||
+      code.startsWith("ERR_SSL_") ||
+      certificateCodes.has(code))
+  );
+}
+
+// A host with both IPv6 and IPv4 addresses fails with an `AggregateError`
+// whose own code is the first address's, so each attempt's code counts too.
+function httpsRefusedBy(error: unknown): boolean {
+  const attempts =
+    error instanceof AggregateError ? (error.errors as unknown[]) : [];
+  return [error, ...attempts].some((one) =>
+    httpsRefused((one as NodeJS.ErrnoException).code),
+  );
+}
+
 // Exported for tests, which supply a `request` that trusts their own server's
 // certificate; a connector uses `fetchPicture`.
 export function pictureFetcher(
@@ -414,7 +464,12 @@ export function pictureFetcher(
         : AbortSignal.any([options.signal, timeout]);
     const privateHosts = options.privateHosts ?? new Set<string>();
     try {
-      let url = checked(URL.parse(address));
+      const given = URL.parse(address);
+      // Only the address a source gave may be `http`, and only without a port;
+      // the parser drops a default `:80`.
+      const upgraded = given?.protocol === "http:" && given.port === "";
+      if (upgraded) given.protocol = "https:";
+      let url = checked(given);
       // The owner's leave covers the host the address names and no other, so
       // a picture on a public host cannot redirect onto a host named for
       // another.
@@ -427,7 +482,19 @@ export function pictureFetcher(
           privateHosts.has(listed) && host === listed,
           hop,
         );
-        const response = await get(request, url, lookup, signal);
+        const response = await get(request, url, lookup, signal).catch(
+          (error: unknown) => {
+            if (
+              upgraded &&
+              hop === 0 &&
+              !signal.aborted &&
+              httpsRefusedBy(error)
+            ) {
+              throw new Refuse("https_unavailable");
+            }
+            throw error;
+          },
+        );
         const status = response.statusCode ?? 0;
         const location = response.headers.location;
         if (redirects.has(status) && location !== undefined) {
@@ -485,5 +552,8 @@ export function pictureFetcher(
  * credentials, cookies or referrer. Each address it asks, the first and every
  * redirect's, is checked before a connection: a private or local address, a
  * name that resolves to one, and a known tracker's counting pixel are refused.
+ *
+ * A first address that is `http` with no port is asked for over `https`;
+ * `http` with a port, and a redirect to `http`, are refused as `not_https`.
  */
 export const fetchPicture = pictureFetcher(httpsRequest);
