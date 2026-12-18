@@ -42,7 +42,8 @@ export type PictureType =
  *   `status`, so that a connector can tell a 404 from a 429 or a 503.
  * - `too_large`: more than 25 MiB, by the declared or the streamed length.
  * - `timed_out`: not complete within 30 seconds.
- * - `fetch_failed`: the connection, the certificate or the transfer failed.
+ * - `fetch_failed`: the connection, the certificate or the transfer failed,
+ *   except on the first request of an `http` address asked for over `https`.
  * - `https_unavailable`: an `http` address was asked for over `https`, and that
  *   first request could not connect or failed TLS. The host may never serve
  *   `https`, so a connector may keep this refusal for longer than a failure.
@@ -508,11 +509,11 @@ export function pictureFetcher(
  * limit that is not a positive whole number.
  *
  * It makes `GET` requests over `https` only, with a fixed `User-Agent` and no
- * credentials, cookies or referrer. A first address that is `http` with no
- * port is asked for over `https` at the same host, path and query; `http` with
- * a port, and a redirect to `http`, are refused as `not_https`. Each address it
- * asks, the first and every redirect's, is checked before a connection: a
- * private or local address, a name that resolves to one, and a known tracker's
- * counting pixel are refused.
+ * credentials, cookies or referrer. Each address it asks, the first and every
+ * redirect's, is checked before a connection: a private or local address, a
+ * name that resolves to one, and a known tracker's counting pixel are refused.
+ *
+ * A first address that is `http` with no port is asked for over `https`;
+ * `http` with a port, and a redirect to `http`, are refused as `not_https`.
  */
 export const fetchPicture = pictureFetcher(httpsRequest);
