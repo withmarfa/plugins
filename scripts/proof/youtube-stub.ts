@@ -45,9 +45,9 @@ export interface StubSubscription {
 }
 
 /** What goes wrong with a request. */
-export type Fault =
-  | { kind: "lost" | "garbled" | "down" | "quota" | "rate" | "hung" | "ended" }
-  | { kind: "throttled"; retryAfter?: number };
+export interface Fault {
+  readonly kind: "down" | "quota" | "hung";
+}
 
 interface Armed {
   readonly on: RegExp;
@@ -244,10 +244,7 @@ export class YoutubeStub {
         }
         this.units += 1;
         const { status, body: said } = this.answer(url);
-        if (fault?.kind === "lost") request.socket.destroy();
-        else if (fault?.kind === "garbled")
-          send(200, "<html>Sorry</html>", { "content-type": "text/html" });
-        else send(status, said === undefined ? "" : JSON.stringify(said));
+        send(status, said === undefined ? "" : JSON.stringify(said));
       });
     });
     const listening = this.server;
@@ -520,35 +517,20 @@ function pictures(name: string): unknown {
 }
 
 function insteadOf(fault: Fault): Reply | undefined {
-  const said = (
-    status: number,
-    message: string,
-    reason: string,
-    headers: Record<string, string> = {},
-  ): Reply => ({ ...refused(status, message, reason).reply, headers });
   switch (fault.kind) {
-    case "throttled":
-      return said(
-        429,
-        "Too Many Requests",
-        "rateLimitExceeded",
-        fault.retryAfter === undefined
-          ? {}
-          : { "retry-after": String(fault.retryAfter) },
-      );
-    case "rate":
-      return said(403, "Rate Limit Exceeded", "rateLimitExceeded");
     case "quota":
-      return said(
+      return refused(
         403,
         "The request cannot be completed because you have exceeded your quota.",
         "quotaExceeded",
-      );
+      ).reply;
     case "down":
-      return said(503, "The service is currently unavailable.", "backendError");
-    case "ended":
-      return said(401, "Invalid Credentials", "authError");
-    default:
+      return refused(
+        503,
+        "The service is currently unavailable.",
+        "backendError",
+      ).reply;
+    case "hung":
       return undefined;
   }
 }
