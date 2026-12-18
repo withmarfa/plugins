@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import type { Entry, Item } from "@withmarfa/connector";
+import type {
+  Entry,
+  Item,
+  ScopedRunContext,
+  SettingsDeclaration,
+} from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   byKey,
@@ -44,6 +49,8 @@ export const transcriptFields = [
   "mime_type",
 ];
 
+const host = (episode: string) => [{ type: episodeType.id, id: episode }];
+
 const transcriptCurrent: Current = (item, address) =>
   item.properties["source_url"] === address &&
   typeof item.properties["blob_ref"] === "string";
@@ -60,8 +67,133 @@ export function transcriptEntry(
       ...fieldsOf(held, transcriptFields),
       ...(address !== undefined && { source_url: address }),
     },
-    connections: { "derived-from": [{ type: episodeType.id, id: episode }] },
+    connections: {
+      "derived-from": host(episode),
+      "attached-to": host(episode),
+    },
   };
+}
+
+// Set once the catch-up is done: the keys of the transcripts it left for later,
+// because they were in the bin, where Marfa writes nothing, to attach once
+// they are back.
+export const attachedMark = "transcripts_attached";
+
+type Attaching = Pick<
+  ScopedRunContext<SettingsDeclaration>,
+  "held" | "inspect" | "upsert" | "state" | "log"
+>;
+
+const episodeOf = (key: string): string =>
+  key.slice(0, -transcriptSuffix.length);
+
+const attaching = (row: Item, episode: string): Entry => ({
+  source_id: String(row.source_id),
+  properties: fieldsOf(row, transcriptFields),
+  connections: { "attached-to": host(episode) },
+});
+
+const heldBy = async (
+  scope: Attaching,
+  rows: readonly Item[],
+): Promise<ReadonlyMap<string, Item>> =>
+  new Map(
+    (
+      await byKey(
+        scope,
+        episodeType.id,
+        rows.map((row) => episodeOf(String(row.source_id))),
+      )
+    ).items.map((item) => [String(item.source_id), item]),
+  );
+
+const waits = (row: Item): boolean => row.state === "trashed";
+
+interface Attachment {
+  entry: Entry;
+  // False while the episode is in the bin, where the edge is drawn only once it returns.
+  drawn: boolean;
+}
+
+function attachable(
+  row: Item,
+  episodes: ReadonlyMap<string, Item>,
+): Attachment[] {
+  const key = episodeOf(String(row.source_id));
+  const episode = episodes.get(key);
+  return episode !== undefined &&
+    row.edges?.["derived-from"]?.data.some(
+      (edge) => edge.to_id === episode.id,
+    ) === true
+    ? [{ entry: attaching(row, key), drawn: !waits(episode) }]
+    : [];
+}
+
+const entriesOf = (attachments: readonly Attachment[]): Entry[] =>
+  attachments.map(({ entry }) => entry);
+
+export async function attachTranscripts(scope: Attaching): Promise<void> {
+  const mark = scope.state.get(attachedMark);
+  const { attachments, waiting } = Array.isArray(mark)
+    ? await restored(scope, mark.map(String))
+    : await caughtUp(scope);
+  if (waiting === undefined) return;
+  const entries = entriesOf(attachments);
+  if (entries.length > 0) await scope.upsert(transcriptType.id, entries);
+  const saved = await scope.state.checkpoint(attachedMark, waiting);
+  if (!saved.committed) {
+    scope.log.condition(
+      "progress:transcripts",
+      `transcripts are checked for an edge to their episode again next run, since the check's progress was not saved (${saved.reason})`,
+    );
+    return;
+  }
+  const drawn = attachments.filter((one) => one.drawn).length;
+  if (drawn > 0)
+    scope.log.info(`transcripts: ${String(drawn)} attached to their episodes`);
+}
+
+async function caughtUp(
+  scope: Attaching,
+): Promise<{ attachments: Attachment[]; waiting: string[] }> {
+  const rows = (
+    await scope.held(transcriptType.id, { state: "any", edges: true })
+  ).filter((row) => row.source_id?.endsWith(transcriptSuffix) === true);
+  const episodes = await heldBy(scope, rows);
+  return {
+    attachments: rows
+      .filter((row) => !waits(row))
+      .flatMap((row) => attachable(row, episodes)),
+    waiting: rows.filter(waits).map((row) => String(row.source_id)),
+  };
+}
+
+async function restored(
+  scope: Attaching,
+  keys: readonly string[],
+): Promise<{ attachments: Attachment[]; waiting?: string[] }> {
+  if (keys.length === 0) return { attachments: [] };
+  const { items } = await byKey(scope, transcriptType.id, keys);
+  const waiting = items.filter(waits).map((item) => String(item.source_id));
+  const back = new Set(
+    items.filter((item) => !waits(item)).map((item) => String(item.source_id)),
+  );
+  // The listing is read again to write from, so a transcript put back in the
+  // bin since the lookup is kept for later and nothing is written for it.
+  const rows =
+    back.size === 0
+      ? []
+      : (
+          await scope.held(transcriptType.id, { state: "any", edges: true })
+        ).filter((row) => back.has(String(row.source_id)));
+  const episodes = await heldBy(scope, rows);
+  waiting.push(...rows.filter(waits).map((row) => String(row.source_id)));
+  const attachments = rows
+    .filter((row) => !waits(row))
+    .flatMap((row) => attachable(row, episodes));
+  return attachments.length === 0 && waiting.length === keys.length
+    ? { attachments: [] }
+    : { attachments, waiting };
 }
 
 export type GetTranscript = (
@@ -167,7 +299,7 @@ export function transcriptsPass(
     return found;
   };
   const targets = (episode: string, audio: string | undefined) => [
-    { type: episodeType.id, id: episode },
+    ...host(episode),
     ...(audio === undefined ? [] : [{ type: audioType.id, id: audio }]),
   ];
 
@@ -276,7 +408,10 @@ export function transcriptsPass(
             source_url: address,
             ...(row.language !== undefined && { language: row.language }),
           },
-          connections: { "derived-from": targets(episode, audio.get(episode)) },
+          connections: {
+            "derived-from": targets(episode, audio.get(episode)),
+            "attached-to": host(episode),
+          },
           file: {
             key: createHash("sha256").update(bytes).digest("hex"),
             load: () => Promise.resolve({ bytes, mime_type: "text/vtt" }),

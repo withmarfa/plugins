@@ -157,7 +157,7 @@ export function connector() {
         label: "Attached to",
         cardinality: "many-to-many",
         cascade_on_delete: "with-hosts",
-        from_type_constraints: [audioType.id],
+        from_type_constraints: [audioType.id, transcriptType.id],
         to_type_constraints: [episodeType.id],
       },
     ],

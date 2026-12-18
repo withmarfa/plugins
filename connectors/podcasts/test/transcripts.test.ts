@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hashed } from "@withmarfa/feeds";
+import type { Item } from "@withmarfa/connector";
 import {
+  attachTranscripts,
   gettingTranscript,
   maxTranscriptBytes,
   transcriptsPass,
@@ -328,5 +330,91 @@ describe("fetching a transcript", () => {
     } finally {
       await server.stop();
     }
+  });
+});
+
+describe("attaching the transcripts kept for later", () => {
+  const key = "one#transcript";
+  const episode = { id: "episode-one", source_id: "one", state: "active" };
+  const kept = (state: string) =>
+    ({
+      id: "transcript-one",
+      source_id: key,
+      state,
+      properties: {},
+      edges: { "derived-from": { data: [{ to_id: episode.id }] } },
+    }) as unknown as Item;
+
+  function scoped(listing: Item, episodeState = "active") {
+    const asked: string[] = [];
+    const written: string[] = [];
+    const saved: unknown[] = [];
+    const logged: string[] = [];
+    const scope = {
+      inspect: (type: string) => {
+        asked.push(type);
+        return Promise.resolve({
+          items: [
+            type === "podcast.episode"
+              ? ({ ...episode, state: episodeState } as unknown as Item)
+              : kept("active"),
+          ],
+          tombstones: [],
+        });
+      },
+      held: () => Promise.resolve([listing]),
+      upsert: (_type: string, entries: readonly { source_id: string }[]) => {
+        written.push(...entries.map((entry) => entry.source_id));
+        return Promise.resolve();
+      },
+      state: {
+        get: () => [key],
+        checkpoint: (_name: string, value: unknown) => {
+          saved.push(value);
+          return Promise.resolve({ committed: true });
+        },
+      },
+      log: {
+        info: (line: string) => logged.push(line),
+        condition: () => undefined,
+      },
+    };
+    return { scope, asked, written, saved, logged };
+  }
+
+  it("keeps the key of a transcript that went back into the bin before it was listed, and writes nothing for it", async () => {
+    const run = scoped(kept("trashed"));
+    await attachTranscripts(run.scope as never);
+    expect(run.written).toEqual([]);
+    expect(run.saved).toEqual([]);
+
+    // The witness: the same run with the transcript still out of the bin attaches it.
+    const back = scoped(kept("active"));
+    await attachTranscripts(back.scope as never);
+    expect(back.written).toEqual([key]);
+    expect(back.saved).toEqual([[]]);
+  });
+
+  it("looks up no episode while every kept transcript is still in the bin", async () => {
+    const run = scoped(kept("trashed"));
+    run.scope.inspect = (type: string) => {
+      run.asked.push(type);
+      return Promise.resolve({ items: [kept("trashed")], tombstones: [] });
+    };
+    await attachTranscripts(run.scope as never);
+    expect(run.asked).toEqual(["podcast.transcript"]);
+    expect(run.saved).toEqual([]);
+  });
+
+  it("counts only the transcripts whose episode is out of the bin", async () => {
+    const binned = scoped(kept("active"), "trashed");
+    await attachTranscripts(binned.scope as never);
+    expect(binned.written).toEqual([key]);
+    expect(binned.logged).toEqual([]);
+
+    // The witness: with the episode out of the bin the same run says so.
+    const out = scoped(kept("active"));
+    await attachTranscripts(out.scope as never);
+    expect(out.logged).toEqual(["transcripts: 1 attached to their episodes"]);
   });
 });
