@@ -262,6 +262,25 @@ function attendee(value: unknown): Json | undefined {
   return out;
 }
 
+function httpsUrl(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return new URL(value).protocol === "https:" ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The first https video entry point, else hangoutLink; a phone, SIP or "more" entry point is not a link to join.
+function conferenceUrlOf(raw: Json): string | undefined {
+  for (const one of list(object(raw, "conferenceData"), "entryPoints")) {
+    if (!isJson(one) || text(one, "entryPointType") !== "video") continue;
+    const url = httpsUrl(text(one, "uri"));
+    if (url !== undefined) return url;
+  }
+  return httpsUrl(text(raw, "hangoutLink"));
+}
+
 function timesOf(event: GoogleEvent, calendar: CalendarInfo) {
   const start = momentOf(object(event.raw, "start"));
   const end = momentOf(object(event.raw, "end"));
@@ -385,6 +404,7 @@ export function eventEntry(
         visibility: text(raw, "visibility"),
         ical_uid: text(raw, "iCalUID"),
         etag: text(raw, "etag"),
+        conference_url: conferenceUrlOf(raw),
       },
       readOnlyReason: uneditable(event, calendar),
       occurred_at: iso(times.first),
