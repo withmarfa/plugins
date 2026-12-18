@@ -18,6 +18,9 @@ import {
 // The first Marfa release that takes `tags` and `favorite` on a kind, `enabled` in a kind's default mapping, and a thumbnail on `core.bookmark`.
 export const marfaRelease = "0.0.123";
 
+// The first Marfa release that takes `connector.runs.every_minutes`; an older one refuses the key.
+export const runIntervalRelease = "0.0.129";
+
 // The first Marfa release that takes `multiline` on a setting; an older one refuses the key.
 export const multilineRelease = "0.0.133";
 
@@ -143,6 +146,9 @@ function inboundProblems(connector: Connector): string[] {
   return problems;
 }
 
+const shortestRunEvery = 5;
+const longestRunEvery = 1440;
+
 function problemsOf(connector: Connector): string[] {
   const problems: string[] = [];
   if (!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(connector.name)) {
@@ -157,6 +163,18 @@ function problemsOf(connector: Connector): string[] {
   if (description === "" || description.length > longest.description) {
     problems.push(
       `a description of 1 to ${String(longest.description)} characters`,
+    );
+  }
+  if (
+    connector.runEvery !== undefined &&
+    !(
+      Number.isInteger(connector.runEvery) &&
+      connector.runEvery >= shortestRunEvery &&
+      connector.runEvery <= longestRunEvery
+    )
+  ) {
+    problems.push(
+      `a runEvery of a whole number of minutes from ${String(shortestRunEvery)} to ${String(longestRunEvery)}`,
     );
   }
   for (const kind of connector.types) {
@@ -235,7 +253,9 @@ function manifestOf(connector: Connector): Record<string, unknown> {
                 (setting) => setting.multiline === true,
               )
             ? multilineRelease
-            : marfaRelease,
+            : connector.runEvery !== undefined
+              ? runIntervalRelease
+              : marfaRelease,
       connector.marfa,
     ),
     connector: {
@@ -280,7 +300,12 @@ function manifestOf(connector: Connector): Record<string, unknown> {
             },
           }),
       ...(inbound === undefined ? {} : { inbound: inboundOf(inbound) }),
-      runs: { on: "host" },
+      runs: {
+        on: "host",
+        ...(connector.runEvery === undefined
+          ? {}
+          : { every_minutes: connector.runEvery }),
+      },
     },
   };
 }
