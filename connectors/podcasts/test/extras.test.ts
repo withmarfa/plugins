@@ -151,24 +151,47 @@ describe("making thumbnails", () => {
     expect(pass.spent).toBe(true);
   });
 
-  it("spends none of its share on an address refused for its form", async () => {
+  it("spends none of its share on an address that is not an address", async () => {
+    const episodes = new Map<string, Row>(
+      Array.from({ length: maxThumbnailsPerRun + 3 }, (_, at) => [
+        `abc:${String(at).padStart(3, "0")}`,
+        { state: "active", image: `https://cdn.example/${String(at)}.jpg` },
+      ]),
+    );
+    const pass = thumbnailPass(recording().context, {
+      kinds: { shows: true, episodes: true },
+      privateHosts: new Set(),
+      refusals: {},
+      make: () => Promise.resolve({ ok: false, reason: "invalid_address" }),
+    });
+    await pass.visit({ id: "show:abc", row: undefined }, episodes);
+    expect(pass.done.refused).toBe(maxThumbnailsPerRun + 3);
+    expect(pass.done.left).toBe(0);
+    expect(pass.spent).toBe(false);
+  });
+
+  it("spends its share on a picture that redirects to http, since a request was made", async () => {
     const episodes = new Map<string, Row>(
       Array.from({ length: maxThumbnailsPerRun + 3 }, (_, at) => [
         `abc:${String(at).padStart(3, "0")}`,
         { state: "active", image: `http://cdn.example/${String(at)}.jpg` },
       ]),
     );
-    const refusals: ThumbnailRefusals = {};
+    let asked = 0;
     const pass = thumbnailPass(recording().context, {
       kinds: { shows: true, episodes: true },
       privateHosts: new Set(),
-      refusals,
-      make: () => Promise.resolve({ ok: false, reason: "not_https" }),
+      refusals: {},
+      make: () => {
+        asked += 1;
+        return Promise.resolve({ ok: false, reason: "not_https" });
+      },
     });
     await pass.visit({ id: "show:abc", row: undefined }, episodes);
-    expect(pass.done.refused).toBe(maxThumbnailsPerRun + 3);
-    expect(pass.done.left).toBe(0);
-    expect(pass.spent).toBe(false);
+    expect(asked).toBe(maxThumbnailsPerRun);
+    expect(pass.done.refused).toBe(maxThumbnailsPerRun);
+    expect(pass.done.left).toBe(3);
+    expect(pass.spent).toBe(true);
   });
 });
 

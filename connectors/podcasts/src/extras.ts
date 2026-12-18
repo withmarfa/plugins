@@ -82,14 +82,10 @@ export function thumbnailPass(
   const spent = (): boolean =>
     fetched >= maxThumbnailsPerRun || now() - started >= maxExtrasMs;
   const makeFrom = options.make ?? thumbnailFromAddress;
-  // An address refused without a request costs none of the run's share.
+  // An address that is not an address costs none of the run's share.
   const making: typeof thumbnailFromAddress = async (address, picture) => {
     const got = await makeFrom(address, picture);
-    if (
-      !got.ok &&
-      (got.reason === "not_https" || got.reason === "invalid_address")
-    )
-      fetched -= 1;
+    if (!got.ok && got.reason === "invalid_address") fetched -= 1;
     return got;
   };
   // Kept for a row in the bin or archived too, which brings no new look when it comes back.
