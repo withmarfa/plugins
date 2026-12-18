@@ -38,6 +38,7 @@ import showType from "./podcast.show.json" with { type: "json" };
 import audioType from "./podcast.audio.json" with { type: "json" };
 import transcriptType from "./podcast.transcript.json" with { type: "json" };
 import {
+  attachTranscripts,
   audioSuffix,
   transcriptEntry,
   transcriptsPass,
@@ -392,6 +393,10 @@ export async function readFeeds(context: Context): Promise<void> {
   for (const address of apple.resolved.values()) secret(address);
   for (const held of Object.values(saved))
     if (held.moved !== undefined) secret(held.moved);
+
+  // Before any feed is read, so its scope shares no item with an unfinished one.
+  if (context.written(transcriptType.id).length > 0)
+    await attachTranscripts(forScope("transcripts"));
 
   const shows = rowsOf(await context.held(showType.id, { state: "any" }));
   const showThumbnails = context.written(showType.id).includes("thumbnail");

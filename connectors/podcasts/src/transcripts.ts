@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import type { Entry, Item } from "@withmarfa/connector";
+import type {
+  Entry,
+  Item,
+  ScopedRunContext,
+  SettingsDeclaration,
+} from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
   byKey,
@@ -44,6 +49,8 @@ export const transcriptFields = [
   "mime_type",
 ];
 
+const host = (episode: string) => [{ type: episodeType.id, id: episode }];
+
 const transcriptCurrent: Current = (item, address) =>
   item.properties["source_url"] === address &&
   typeof item.properties["blob_ref"] === "string";
@@ -60,8 +67,60 @@ export function transcriptEntry(
       ...fieldsOf(held, transcriptFields),
       ...(address !== undefined && { source_url: address }),
     },
-    connections: { "derived-from": [{ type: episodeType.id, id: episode }] },
+    connections: {
+      "derived-from": host(episode),
+      "attached-to": host(episode),
+    },
   };
+}
+
+export const attachedMark = "transcripts_attached";
+
+export async function attachTranscripts(
+  scope: Pick<
+    ScopedRunContext<SettingsDeclaration>,
+    "held" | "inspect" | "upsert" | "state" | "log"
+  >,
+): Promise<void> {
+  if (scope.state.get(attachedMark) === true) return;
+  const rows = (
+    await scope.held(transcriptType.id, { state: "any", edges: true })
+  ).filter(
+    (row) =>
+      row.state !== "trashed" &&
+      row.source_id?.endsWith(transcriptSuffix) === true,
+  );
+  const episodeOf = (row: Item): string =>
+    String(row.source_id).slice(0, -transcriptSuffix.length);
+  const { items } = await byKey(scope, episodeType.id, rows.map(episodeOf));
+  const episodes = new Map(items.map((item) => [item.source_id, item.id]));
+  const entries: Entry[] = rows.flatMap((row) => {
+    const episode = episodeOf(row);
+    const id = episodes.get(episode);
+    if (
+      id === undefined ||
+      row.edges?.["attached-to"]?.data.some((edge) => edge.to_id === id) ===
+        true
+    )
+      return [];
+    return [
+      {
+        source_id: String(row.source_id),
+        properties: fieldsOf(row, transcriptFields),
+        connections: { "attached-to": host(episode) },
+      },
+    ];
+  });
+  if (entries.length > 0) await scope.upsert(transcriptType.id, entries);
+  const saved = await scope.state.checkpoint(attachedMark, true);
+  if (!saved.committed)
+    scope.log.condition(
+      "progress:transcripts",
+      `transcripts are checked for an edge to their episode again next run, since the check's progress was not saved (${saved.reason})`,
+    );
+  scope.log.info(
+    `transcripts: ${String(entries.length)} attached to their episodes`,
+  );
 }
 
 export type GetTranscript = (
@@ -167,7 +226,7 @@ export function transcriptsPass(
     return found;
   };
   const targets = (episode: string, audio: string | undefined) => [
-    { type: episodeType.id, id: episode },
+    ...host(episode),
     ...(audio === undefined ? [] : [{ type: audioType.id, id: audio }]),
   ];
 
@@ -276,7 +335,10 @@ export function transcriptsPass(
             source_url: address,
             ...(row.language !== undefined && { language: row.language }),
           },
-          connections: { "derived-from": targets(episode, audio.get(episode)) },
+          connections: {
+            "derived-from": targets(episode, audio.get(episode)),
+            "attached-to": host(episode),
+          },
           file: {
             key: createHash("sha256").update(bytes).digest("hex"),
             load: () => Promise.resolve({ bytes, mime_type: "text/vtt" }),
