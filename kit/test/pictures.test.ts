@@ -13,6 +13,7 @@ import {
   pictureUserAgent,
   type PictureRefusal,
 } from "../src/pictures.js";
+import { thumbnailFetcher } from "../src/thumbnails.js";
 
 // ---- Pictures: the smallest header each format's reader needs. ----
 
@@ -314,6 +315,28 @@ describe("the request", () => {
       expect(headers.authorization).toBeUndefined();
       expect(headers.referer).toBeUndefined();
     }
+  });
+
+  it("asks for AVIF for a picture that is kept, and stores it as it came", async () => {
+    const bytes = isobmff("avif", [[64, 48]]);
+    routes["/p"] = serve(bytes);
+    const result = await trusting(`${base()}/p`, allowed);
+    expect(seen[0]?.headers.accept).toBe(
+      "image/avif,image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1",
+    );
+    expect(result.ok && Buffer.from(result.bytes).equals(bytes)).toBe(true);
+  });
+
+  it("leaves AVIF out of what it asks for when the picture is only for a thumbnail, across a redirect", async () => {
+    routes["/start"] = redirect("/end");
+    routes["/end"] = serve(png(5, 5));
+    // The PNG is only a header, so no thumbnail is made; the requests are
+    // what is checked.
+    await thumbnailFetcher(trusting)(`${base()}/start`, { picture: allowed });
+    expect(seen.map((one) => one.headers.accept)).toEqual([
+      "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1",
+      "image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1",
+    ]);
   });
 
   it("follows a redirect to the same host, and reports where the picture came from", async () => {

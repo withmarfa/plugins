@@ -19,3 +19,6 @@ export const jpegDecoderWasm = (): ArrayBuffer =>
 
 export const jpegEncoderWasm = (): ArrayBuffer =>
   wasm("@jsquash/jpeg/codec/enc/mozjpeg_enc.wasm");
+
+export const avifDecoderWasm = (): ArrayBuffer =>
+  wasm("@jsquash/avif/codec/dec/avif_dec.wasm");

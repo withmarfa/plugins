@@ -4,6 +4,7 @@ import { decode as decodePng, encode as encodePng } from "fast-png";
 import type { DecodedPng } from "fast-png";
 import encodeJpeg, { init as initJpeg } from "@jsquash/jpeg/encode.js";
 import createJpegDecoder from "@jsquash/jpeg/codec/dec/mozjpeg_dec.js";
+import createAvifDecoder from "@jsquash/avif/codec/dec/avif_dec.js";
 import jpegJs from "jpeg-js";
 import { GifReader } from "omggif";
 import {
@@ -13,7 +14,9 @@ import {
   type PictureOptions,
   type PictureRefusal,
 } from "./pictures.js";
+import { avifLayout } from "./avif.js";
 import {
+  avifDecoderWasm,
   jpegDecoderWasm,
   jpegEncoderWasm,
   webpDecoderWasm,
@@ -44,10 +47,17 @@ export const maxThumbnailPixels = 25_000_000;
 export const maxInkJpegPixels = 16_000_000;
 
 /**
+ * The most pixels for an AVIF, whose decoder takes more memory a pixel than
+ * the others; the README gives the peak. The AV1 data may not claim more than
+ * the file's boxes do.
+ */
+export const maxAvifPixels = 12_500_000;
+
+/**
  * Why a thumbnail was not made; a code is stable, so a connector may keep it.
  * - `not_a_picture`, `svg`, `one_pixel`, `too_large_dimensions`: as for
  *   `fetchPicture`.
- * - `unsupported_type`: HEIC or AVIF, which the kit does not decode.
+ * - `unsupported_type`: HEIC, which the kit does not decode.
  * - `undecodable`: a picture's first bytes but an unreadable rest (a damaged
  *   file, an unsupported feature such as animated WebP).
  * - `does_not_fit`: no quality or size step got under a limit the caller lowered.
@@ -414,6 +424,68 @@ async function webpSource(bytes: Uint8Array): Promise<Source> {
   return rgbaSource(image.width, image.height, image.data);
 }
 
+interface AvifDecoder {
+  decode(data: Uint8Array, bitDepth: 8): Image | null;
+}
+
+interface WasmInstance {
+  readonly exports: object;
+}
+
+// `@types/node` 22 declares no `WebAssembly`; this is the part used.
+const { WebAssembly: wasm } = globalThis as unknown as {
+  WebAssembly: {
+    compile(bytes: ArrayBuffer): Promise<object>;
+    Instance: new (module: object, imports: object) => WasmInstance;
+  };
+};
+
+type AvifDecoderFactory = (options: {
+  noInitialRun: boolean;
+  print: () => void;
+  printErr: () => void;
+  instantiateWasm: (
+    imports: object,
+    done: (instance: WasmInstance) => void,
+  ) => object;
+}) => Promise<AvifDecoder>;
+
+let avifModule: Promise<object> | undefined;
+
+// A decoder, and its memory, per picture: one that has decoded a large
+// picture keeps all the memory it grew to.
+async function avifSource(bytes: Uint8Array): Promise<Source> {
+  provideImageData();
+  avifModule ??= wasm.compile(avifDecoderWasm());
+  const module = await avifModule;
+  const decoder = await (createAvifDecoder as unknown as AvifDecoderFactory)({
+    noInitialRun: true,
+    print: () => undefined,
+    printErr: () => undefined,
+    instantiateWasm(imports, done) {
+      const instance = new wasm.Instance(module, imports);
+      done(instance);
+      return instance.exports;
+    },
+  });
+  // libavif 1.0.1 decodes the track of a file branded `avis`; branded `avif`,
+  // it decodes the primary item, which is an animation's first frame.
+  const branded = bytes.slice();
+  branded.set([0x61, 0x76, 0x69, 0x66], 8);
+  const image = decoder.decode(branded, 8);
+  if (image === null) throw new Undecodable("no picture");
+  return rgbaSource(image.width, image.height, image.data);
+}
+
+let avifTurn: Promise<unknown> = Promise.resolve();
+
+// One AVIF at a time in the process, however many workers a connector runs.
+function oneAvifAtATime<T>(work: () => Promise<T>): Promise<T> {
+  const turn = avifTurn.then(work);
+  avifTurn = turn.catch(() => undefined);
+  return turn;
+}
+
 interface Spans {
   readonly first: Int32Array;
   readonly weight: Float64Array;
@@ -690,7 +762,7 @@ export async function makeThumbnail(
   if (typeof found === "string") {
     return { ok: false, reason: found };
   }
-  if (found.type === "image/avif" || found.type === "image/heic") {
+  if (found.type === "image/heic") {
     return { ok: false, reason: "unsupported_type" };
   }
   if (found.width <= 1 || found.height <= 1) {
@@ -699,7 +771,18 @@ export async function makeThumbnail(
   if (found.width * found.height > maxThumbnailPixels) {
     return { ok: false, reason: "too_large_dimensions" };
   }
-  const pixels = await reduced(bytes, found.type);
+  let pixels: Awaited<ReturnType<typeof reduced>>;
+  if (found.type === "image/avif") {
+    const layout = avifLayout(bytes, maxAvifPixels);
+    if (typeof layout === "string") return { ok: false, reason: layout };
+    pixels = await oneAvifAtATime(() =>
+      reduced(bytes, "image/avif", layout.orientations, maxAvifPixels),
+    );
+  } else {
+    const orientations =
+      found.type === "image/jpeg" ? [jpegOrientation(bytes)] : [];
+    pixels = await reduced(bytes, found.type, orientations, maxThumbnailPixels);
+  }
   if (typeof pixels === "string") return { ok: false, reason: pixels };
   return await encode(pixels, cap);
 }
@@ -708,7 +791,9 @@ export async function makeThumbnail(
 // it can be freed before anything is encoded.
 async function reduced(
   bytes: Uint8Array,
-  type: "image/jpeg" | "image/png" | "image/gif" | "image/webp",
+  type: "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif",
+  orientations: readonly number[],
+  maxPixels: number,
 ): Promise<Pixels | "undecodable" | "too_large_dimensions"> {
   if (type === "image/webp") await startWebp();
   let source: Source;
@@ -718,16 +803,16 @@ async function reduced(
       "image/png": pngSource,
       "image/gif": gifSource,
       "image/webp": webpSource,
+      "image/avif": avifSource,
     }[type](bytes);
   } catch (error) {
     return error instanceof TooLarge ? "too_large_dimensions" : "undecodable";
   }
-  if (source.width * source.height > maxThumbnailPixels) {
+  if (source.width * source.height > maxPixels) {
     return "too_large_dimensions";
   }
   const [width, height] = fit(source.width, source.height, thumbnailLongSide);
-  const orientation = type === "image/jpeg" ? jpegOrientation(bytes) : 1;
-  return upright(resize(source, width, height), orientation);
+  return orientations.reduce(upright, resize(source, width, height));
 }
 
 const thumbnailVersion = 1;
@@ -867,7 +952,10 @@ export function thumbnailFetcher(
     ) {
       return { ok: true, changed: false, key, uri: kept };
     }
-    const picture = await fetch(address, options.picture);
+    const picture = await fetch(address, {
+      ...options.picture,
+      forThumbnail: true,
+    });
     if (!picture.ok) {
       return {
         ok: false,
