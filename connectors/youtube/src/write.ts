@@ -61,10 +61,10 @@ function seconds(time: string | undefined): number | undefined {
   return Number.isFinite(at) ? at / 1000 : undefined;
 }
 
-/** Where Liked videos puts a video: newest first, and not moved by the likes that come after it. */
-function likedPosition(time: string | undefined): number | undefined {
+// Newest first, and never moved by the likes after it. YouTube gives a like's time only to the second, so `tie` keeps its order within one second.
+function likedPosition(time: string | undefined, tie = 0): number | undefined {
   const at = seconds(time);
-  return at === undefined ? undefined : -at;
+  return at === undefined ? undefined : -at + tie / 1000;
 }
 
 function placed(type: string, id: string, position?: number): Target {
@@ -170,8 +170,17 @@ export function build(
       places.set(one.video, at);
     });
   const liked = new Map<string, Listed>();
+  const ties = new Map<string, number>();
+  const inSecond = new Map<string, number>();
   for (const one of reading.liked)
-    if (!liked.has(one.video)) liked.set(one.video, one);
+    if (!liked.has(one.video)) {
+      liked.set(one.video, one);
+      if (one.added !== undefined) {
+        const tie = inSecond.get(one.added) ?? 0;
+        ties.set(one.video, tie);
+        inSecond.set(one.added, tie + 1);
+      }
+    }
 
   // A like past the list stands until YouTube says it is gone and still shows the video.
   const heldLike = (id: string): boolean =>
@@ -247,11 +256,15 @@ export function build(
         placed(
           playlistType,
           playlistKey(account, list),
-          list === likes ? (likedPosition(likedAt) ?? place) : place,
+          list === likes
+            ? (likedPosition(likedAt, ties.get(id)) ?? place)
+            : place,
         ),
       );
     if (!places.get(id)?.has(likes) && stillLiked(id))
-      connections.push(placed(playlistType, likedKey, likedPosition(likedAt)));
+      connections.push(
+        placed(playlistType, likedKey, likedPosition(likedAt, ties.get(id))),
+      );
     for (const list of reading.skipped)
       if (
         reading.members.get(list)?.has(key) === true &&

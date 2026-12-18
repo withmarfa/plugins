@@ -47,6 +47,22 @@ test("a first run reads likes, playlists and channels, with where each video sit
   expect(w.problems).toEqual({});
 });
 
+test("likes made in the same second keep YouTube's order, and a later like moves neither", async () => {
+  w.youtube.video("first");
+  w.youtube.video("second");
+  w.youtube.like("first", "2026-12-18T13:06:19Z");
+  w.youtube.like("second", "2026-12-18T13:06:19Z");
+  await w.once();
+  const second = w.placesOf("second")["LL"] ?? 0;
+  const first = w.placesOf("first")["LL"] ?? 0;
+  expect(second).toBeLessThan(first);
+  w.youtube.liked("third");
+  w.later();
+  await w.once();
+  expect(w.placesOf("second")["LL"]).toBe(second);
+  expect(w.placesOf("first")["LL"]).toBe(first);
+});
+
 test("a page that fails fails the run and leaves what Marfa holds as it was", async () => {
   for (let at = 0; at < 120; at += 1) w.youtube.liked(`v${String(at)}`);
   await w.once();
