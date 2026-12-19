@@ -1,0 +1,592 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
+import {
+  createServer as createTlsServer,
+  request as httpsRequest,
+} from "node:https";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { SettingsRefused } from "../src/environment.js";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  FetchTimedOut,
+  guardedFetch,
+  guardedFetcher,
+  providerAddress,
+} from "../src/fetch.js";
+import { RefusedAddress } from "../src/network.js";
+
+const directory = mkdtempSync(join(tmpdir(), "guarded-fetch-"));
+execFileSync(
+  "openssl",
+  [
+    "req",
+    "-x509",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:prime256v1",
+    "-nodes",
+    "-keyout",
+    join(directory, "key.pem"),
+    "-out",
+    join(directory, "cert.pem"),
+    "-days",
+    "2",
+    "-subj",
+    "/CN=localhost",
+    "-addext",
+    "subjectAltName=DNS:localhost",
+  ],
+  { stdio: "ignore" },
+);
+const key = readFileSync(join(directory, "key.pem"));
+const cert = readFileSync(join(directory, "cert.pem"));
+rmSync(directory, { recursive: true });
+
+interface Seen {
+  readonly method: string | undefined;
+  readonly path: string | undefined;
+  readonly headers: IncomingMessage["headers"];
+  readonly body: string;
+  readonly port: number;
+}
+type Handler = (seen: Seen, res: ServerResponse) => void;
+
+let routes: Record<string, Handler> = {};
+let seen: Seen[] = [];
+
+function handle(port: () => number) {
+  return (req: IncomingMessage, res: ServerResponse): void => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const entry: Seen = {
+        method: req.method,
+        path: req.url,
+        headers: req.headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+        port: port(),
+      };
+      seen.push(entry);
+      const route = routes[`${String(port())}${req.url ?? ""}`];
+      if (route === undefined) res.writeHead(404).end();
+      else route(entry, res);
+    });
+  };
+}
+
+const servers = {
+  a: createServer(handle(() => ports.a)),
+  b: createServer(handle(() => ports.b)),
+  tls: createTlsServer(
+    { key, cert },
+    handle(() => ports.tls),
+  ),
+};
+const ports = { a: 0, b: 0, tls: 0 };
+
+beforeAll(async () => {
+  for (const name of ["a", "b", "tls"] as const) {
+    await new Promise<void>((done) =>
+      servers[name].listen(0, "127.0.0.1", done),
+    );
+    ports[name] = (servers[name].address() as AddressInfo).port;
+  }
+});
+afterAll(async () => {
+  for (const server of Object.values(servers)) {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+  }
+});
+afterEach(() => {
+  routes = {};
+  seen = [];
+});
+
+const a = (path: string): string => `http://127.0.0.1:${String(ports.a)}${path}`;
+const b = (path: string): string => `http://127.0.0.1:${String(ports.b)}${path}`;
+const secure = (path: string): string =>
+  `https://localhost:${String(ports.tls)}${path}`;
+const route = (port: number, path: string, handler: Handler): void => {
+  routes[`${String(port)}${path}`] = handler;
+};
+const answer =
+  (body: string, headers: Record<string, string> = {}): Handler =>
+  (_seen, res) => {
+    res.writeHead(200, headers).end(body);
+  };
+const redirect =
+  (to: string, status = 302): Handler =>
+  (_seen, res) => {
+    res.writeHead(status, { Location: to }).end();
+  };
+
+const local = { allowHttp: true, privateHosts: new Set(["127.0.0.1"]) };
+const trusting = guardedFetcher({
+  http: httpRequest,
+  https: ((url: URL, options: object) =>
+    httpsRequest(url, { ...options, ca: cert })) as typeof httpsRequest,
+});
+
+describe("the address guard", () => {
+  it.each([
+    ["an IPv4 loopback literal", "127.0.0.1"],
+    ["a private IPv4 literal", "10.1.2.3"],
+    ["the cloud metadata address", "169.254.169.254"],
+    ["an IPv6 loopback literal", "[::1]"],
+    ["an IPv4-mapped IPv6 loopback", "[::ffff:127.0.0.1]"],
+    ["an IPv4-mapped IPv6 in hexadecimal", "[::ffff:7f00:1]"],
+    ["an IPv4-mapped private address written out", "[0:0:0:0:0:ffff:10.0.0.1]"],
+    ["a unique local IPv6 literal", "[fd00::1]"],
+  ])("refuses %s before anything is sent", async (_name, host) => {
+    route(ports.a, "/", answer("reached"));
+    await expect(
+      guardedFetch(`http://${host}:${String(ports.a)}/`, { allowHttp: true }),
+    ).rejects.toBeInstanceOf(RefusedAddress);
+    expect(seen).toEqual([]);
+  });
+
+  it("refuses a name that resolves to this machine as it connects", async () => {
+    route(ports.a, "/", answer("reached"));
+    await expect(
+      guardedFetch(`http://localhost:${String(ports.a)}/`, { allowHttp: true }),
+    ).rejects.toBeInstanceOf(RefusedAddress);
+    expect(seen).toEqual([]);
+  });
+
+  it("lets through a private host the owner allowed", async () => {
+    route(ports.a, "/", answer("reached"));
+    const response = await guardedFetch(a("/"), local);
+    expect(await response.text()).toBe("reached");
+  });
+
+  it("refuses a redirect to a private host the owner did not allow", async () => {
+    route(ports.a, "/start", redirect(`http://localhost:${String(ports.a)}/end`));
+    route(ports.a, "/end", answer("reached"));
+    const refused = guardedFetch(a("/start"), local);
+    await expect(refused).rejects.toBeInstanceOf(RefusedAddress);
+    await expect(refused).rejects.toMatchObject({ hop: 1 });
+    expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+
+  it("never lets a redirect from another host onto an allowed host", async () => {
+    route(ports.tls, "/start", redirect(a("/end")));
+    route(ports.a, "/end", answer("reached"));
+    await expect(
+      trusting(secure("/start"), {
+        privateHosts: new Set(["localhost", "127.0.0.1"]),
+        allowHttp: true,
+      }),
+    ).rejects.toBeInstanceOf(RefusedAddress);
+    expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+});
+
+describe("the scheme", () => {
+  it("is https unless http is allowed", async () => {
+    route(ports.a, "/", answer("reached"));
+    await expect(
+      guardedFetch(a("/"), { privateHosts: local.privateHosts }),
+    ).rejects.toMatchObject({ name: "FetchRefused", reason: "not_https" });
+    expect(seen).toEqual([]);
+  });
+
+  it("refuses a redirect from https to http", async () => {
+    route(ports.tls, "/start", redirect(`http://localhost:${String(ports.tls)}/end`));
+    const refused = trusting(secure("/start"), {
+      privateHosts: new Set(["localhost"]),
+    });
+    await expect(refused).rejects.toBeInstanceOf(FetchRefused);
+    await expect(refused).rejects.toMatchObject({ reason: "not_https", hop: 1 });
+    expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+
+  it("refuses a redirect to something other than a web address", async () => {
+    route(ports.a, "/start", redirect("file:///etc/passwd"));
+    await expect(guardedFetch(a("/start"), local)).rejects.toMatchObject({
+      reason: "not_web",
+    });
+  });
+
+  it("refuses an address that carries credentials", async () => {
+    await expect(
+      guardedFetch(`http://user:pass@127.0.0.1:${String(ports.a)}/`, local),
+    ).rejects.toMatchObject({ reason: "credentials" });
+    route(ports.a, "/start", redirect(`http://u:p@127.0.0.1:${String(ports.a)}/end`));
+    await expect(guardedFetch(a("/start"), local)).rejects.toMatchObject({
+      reason: "credentials",
+      hop: 1,
+    });
+    expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+});
+
+describe("redirects", () => {
+  it("follows them, re-checking each hop, and says where the answer came from", async () => {
+    route(ports.a, "/start", redirect("/middle", 301));
+    route(ports.a, "/middle", redirect(b("/end"), 308));
+    route(ports.b, "/end", answer("arrived"));
+    const hops: [string, number][] = [];
+    const response = await guardedFetch(a("/start"), {
+      ...local,
+      onRedirect: (to, status) => hops.push([to.href, status]),
+    });
+    expect(await response.text()).toBe("arrived");
+    expect(response.url).toBe(b("/end"));
+    expect(response.redirected).toBe(true);
+    expect(hops).toEqual([
+      [a("/middle"), 301],
+      [b("/end"), 308],
+    ]);
+  });
+
+  it("stops a loop at the limit", async () => {
+    route(ports.a, "/loop", redirect("/loop"));
+    await expect(
+      guardedFetch(a("/loop"), { ...local, maxRedirects: 3 }),
+    ).rejects.toMatchObject({ reason: "too_many_redirects" });
+    expect(seen).toHaveLength(4);
+  });
+
+  it("drops credentials on a redirect to another origin, and sends them back home", async () => {
+    route(ports.a, "/start", redirect(b("/away")));
+    route(ports.b, "/away", redirect(a("/home")));
+    route(ports.a, "/home", answer("done"));
+    const response = await guardedFetch(a("/start"), {
+      ...local,
+      headers: { Authorization: "Bearer secret", Cookie: "c=1", "X-Kept": "1" },
+    });
+    expect(await response.text()).toBe("done");
+    const [start, away, home] = seen;
+    expect(start?.headers["authorization"]).toBe("Bearer secret");
+    expect(away?.headers["authorization"]).toBeUndefined();
+    expect(away?.headers["cookie"]).toBeUndefined();
+    expect(away?.headers["x-kept"]).toBe("1");
+    expect(home?.headers["authorization"]).toBe("Bearer secret");
+  });
+
+  it("turns a POST into a GET on a 303, and keeps it on a 307", async () => {
+    route(ports.a, "/see", redirect("/end", 303));
+    route(ports.a, "/keep", redirect("/end", 307));
+    route(ports.a, "/end", answer("end"));
+    const send = { ...local, method: "POST", body: "payload" };
+    await (await guardedFetch(a("/see"), send)).text();
+    await (await guardedFetch(a("/keep"), send)).text();
+    expect(seen.map(({ method, path, body }) => [method, path, body])).toEqual([
+      ["POST", "/see", "payload"],
+      ["GET", "/end", ""],
+      ["POST", "/keep", "payload"],
+      ["POST", "/end", "payload"],
+    ]);
+  });
+
+  it("hands back a redirect as it is under manual, and refuses one under error", async () => {
+    route(ports.a, "/start", redirect("/end"));
+    const manual = await guardedFetch(a("/start"), {
+      ...local,
+      redirect: "manual",
+    });
+    expect(manual.status).toBe(302);
+    expect(manual.headers.get("location")).toBe("/end");
+    await expect(
+      guardedFetch(a("/start"), { ...local, redirect: "error" }),
+    ).rejects.toMatchObject({ reason: "redirect" });
+    expect(seen.map(({ path }) => path)).toEqual(["/start", "/start"]);
+  });
+
+  it("stops where onRedirect throws", async () => {
+    route(ports.a, "/start", redirect("/end"));
+    const refusal = new Error("not that one");
+    await expect(
+      guardedFetch(a("/start"), {
+        ...local,
+        onRedirect: () => {
+          throw refusal;
+        },
+      }),
+    ).rejects.toBe(refusal);
+    expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+});
+
+describe("time limits", () => {
+  it("times out a peer that never answers, at the first byte", async () => {
+    route(ports.a, "/", () => undefined);
+    const late = guardedFetch(a("/"), { ...local, firstByteMs: 200 });
+    await expect(late).rejects.toBeInstanceOf(FetchTimedOut);
+    await expect(late).rejects.toMatchObject({
+      name: "TimeoutError",
+      phase: "first_byte",
+    });
+  });
+
+  it("counts the first byte across slow redirects, not once for each", async () => {
+    for (let at = 0; at < 3; at += 1) {
+      route(ports.a, `/s${String(at)}`, (_seen, res) => {
+        setTimeout(() => {
+          res.writeHead(302, { Location: `/s${String(at + 1)}` }).end();
+        }, 150);
+      });
+    }
+    route(ports.a, "/s3", answer("end"));
+    await expect(
+      guardedFetch(a("/s0"), { ...local, firstByteMs: 400 }),
+    ).rejects.toMatchObject({ phase: "first_byte" });
+  });
+
+  it("times out a body that stops part way, as a whole", async () => {
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Length": "5000" });
+      res.write("part");
+    });
+    const response = await guardedFetch(a("/"), { ...local, timeoutMs: 300 });
+    await expect(response.text()).rejects.toMatchObject({ phase: "total" });
+  });
+
+  it("gives the first byte the whole limit when only that is set", async () => {
+    route(ports.a, "/", () => undefined);
+    await expect(
+      guardedFetch(a("/"), { ...local, timeoutMs: 200 }),
+    ).rejects.toMatchObject({ phase: "first_byte" });
+  });
+
+  it("refuses a limit that is not a positive whole number", async () => {
+    for (const limits of [
+      { maxBytes: 0 },
+      { firstByteMs: -1 },
+      { timeoutMs: 1.5 },
+      { maxRedirects: -1 },
+    ]) {
+      await expect(guardedFetch(a("/"), { ...local, ...limits })).rejects.toThrow(
+        RangeError,
+      );
+    }
+  });
+});
+
+describe("the size cap", () => {
+  it("refuses a body whose declared length is over the cap, before reading it", async () => {
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Length": "2048" });
+      res.write("x");
+    });
+    const refused = guardedFetch(a("/"), { ...local, maxBytes: 1024 });
+    await expect(refused).rejects.toBeInstanceOf(BodyTooLarge);
+    await expect(refused).rejects.toMatchObject({ maxBytes: 1024 });
+  });
+
+  it("cuts a streamed body at the cap, and never reads it whole", async () => {
+    let finished: boolean | undefined;
+    const chunk = Buffer.alloc(64 * 1024, 1);
+    const flood: Handler = (_seen, res) => {
+      res.writeHead(200);
+      let sent = 0;
+      const more = (): void => {
+        while (sent < 512) {
+          sent += 1;
+          if (!res.write(chunk)) {
+            res.once("drain", more);
+            return;
+          }
+        }
+        res.end();
+      };
+      res.once("close", () => {
+        finished = res.writableFinished;
+      });
+      more();
+    };
+    route(ports.a, "/", flood);
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      maxBytes: 256 * 1024,
+    });
+    await expect(response.arrayBuffer()).rejects.toBeInstanceOf(BodyTooLarge);
+    await expect.poll(() => finished).toBe(false);
+    // Witness: the same body under a cap it fits is read whole.
+    finished = undefined;
+    const whole = await guardedFetch(a("/"), { ...local, maxBytes: 64 << 20 });
+    expect((await whole.arrayBuffer()).byteLength).toBe(512 * chunk.length);
+    await expect.poll(() => finished).toBe(true);
+  });
+
+  it("counts decompressed bytes too, so a compressed bomb stops at the cap", async () => {
+    const bomb = gzipSync(Buffer.alloc(8 << 20));
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Encoding": "gzip" }).end(bomb);
+    });
+    const response = await guardedFetch(a("/"), { ...local, maxBytes: 1 << 20 });
+    await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
+  });
+});
+
+describe("an abort signal", () => {
+  it("stops a request that waits, with the signal's reason", async () => {
+    route(ports.a, "/", () => undefined);
+    const stop = new AbortController();
+    const pending = guardedFetch(a("/"), { ...local, signal: stop.signal });
+    setTimeout(() => {
+      stop.abort(new Error("stopped"));
+    }, 100);
+    await expect(pending).rejects.toThrow("stopped");
+  });
+
+  it("stops a body being read", async () => {
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Length": "5000" });
+      res.write("part");
+    });
+    const stop = new AbortController();
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      signal: stop.signal,
+    });
+    const reading = response.text();
+    stop.abort(new Error("stopped"));
+    await expect(reading).rejects.toThrow("stopped");
+  });
+
+  it("refuses at once when it has already aborted", async () => {
+    route(ports.a, "/", answer("reached"));
+    await expect(
+      guardedFetch(a("/"), { ...local, signal: AbortSignal.abort("gone") }),
+    ).rejects.toBe("gone");
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("what is sent and answered", () => {
+  it("sends what Node's fetch sends when the caller names nothing", async () => {
+    route(ports.a, "/", answer("ok"));
+    await (await guardedFetch(a("/"), local)).text();
+    expect(seen[0]?.headers).toMatchObject({
+      accept: "*/*",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate, br",
+    });
+  });
+
+  it("types a text body and a form body as fetch does", async () => {
+    route(ports.a, "/", answer("ok"));
+    await (
+      await guardedFetch(a("/"), { ...local, method: "POST", body: "text" })
+    ).text();
+    await (
+      await guardedFetch(a("/"), {
+        ...local,
+        method: "POST",
+        body: new URLSearchParams({ a: "b c" }),
+      })
+    ).text();
+    await (
+      await guardedFetch(a("/"), {
+        ...local,
+        method: "POST",
+        body: new Uint8Array([104, 105]),
+      })
+    ).text();
+    expect(
+      seen.map(({ headers, body }) => [headers["content-type"], body]),
+    ).toEqual([
+      ["text/plain;charset=UTF-8", "text"],
+      ["application/x-www-form-urlencoded;charset=UTF-8", "a=b+c"],
+      [undefined, "hi"],
+    ]);
+  });
+
+  it("answers with status, headers and a decoded body", async () => {
+    route(ports.a, "/", (_seen, res) => {
+      res
+        .writeHead(201, "Made", {
+          "Content-Encoding": "gzip",
+          "X-Thing": "one",
+        })
+        .end(gzipSync('{"ok":true}'));
+    });
+    const response = await guardedFetch(a("/"), local);
+    expect(response.status).toBe(201);
+    expect(response.statusText).toBe("Made");
+    expect(response.headers.get("x-thing")).toBe("one");
+    expect(response.redirected).toBe(false);
+    expect(response.url).toBe(a("/"));
+    expect(await response.json()).toEqual({ ok: true });
+  });
+
+  it("answers a 204 with no body", async () => {
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(204).end();
+    });
+    const response = await guardedFetch(a("/"), local);
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+  });
+
+  it("wraps a failed connection as fetch does, with the cause", async () => {
+    const failed = guardedFetch("http://127.0.0.1:1/", local);
+    await expect(failed).rejects.toBeInstanceOf(TypeError);
+    await expect(failed).rejects.toMatchObject({
+      message: "fetch failed",
+      cause: { code: "ECONNREFUSED" },
+    });
+  });
+
+  it("reaches https through the transport it is given", async () => {
+    route(ports.tls, "/", answer("secure"));
+    const response = await trusting(secure("/"), {
+      privateHosts: new Set(["localhost"]),
+    });
+    expect(await response.text()).toBe("secure");
+  });
+});
+
+describe("providerAddress", () => {
+  it.each([
+    ["credentials", "https://user:pass@api.example/"],
+    ["http to another machine", "http://api.example/"],
+    ["a query", "https://api.example/?token=x"],
+    ["a fragment", "https://api.example/#x"],
+    ["another scheme", "ftp://api.example/"],
+  ])("refuses an address with %s, naming the setting", (_name, value) => {
+    expect(() => providerAddress(value, "vendor_api_url")).toThrow(
+      SettingsRefused,
+    );
+    expect(() => providerAddress(value, "vendor_api_url")).toThrow(
+      "vendor_api_url must be an https address (http only on this machine), without credentials, a query or a fragment",
+    );
+  });
+
+  it("refuses a value that is not an address, naming the setting", () => {
+    expect(() => providerAddress("not an address", "vendor_api_url")).toThrow(
+      "vendor_api_url is not an address",
+    );
+  });
+
+  it("allows a private https host the owner set, for that address alone", () => {
+    const address = providerAddress("https://10.0.0.5/api/v3", "vendor_api_url");
+    expect(address.url.href).toBe("https://10.0.0.5/api/v3");
+    expect([...address.reach.privateHosts]).toEqual(["10.0.0.5"]);
+    expect(address.reach.allowHttp).toBe(false);
+  });
+
+  it("allows http on this machine, for a stand-in", async () => {
+    route(ports.a, "/api/items", answer("[]"));
+    const address = providerAddress(a("/api/"), "vendor_api_url");
+    expect(address.reach.allowHttp).toBe(true);
+    const response = await guardedFetch(new URL("items", address.url), {
+      ...address.reach,
+    });
+    expect(await response.text()).toBe("[]");
+  });
+});
