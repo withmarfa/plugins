@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import type { Platform } from "../node-pin.js";
 import { platforms } from "../node-pin.js";
-import { hostArchiveName, installHostName } from "../release/host-archive.js";
+import { hostArchiveName } from "../release/host-archive.js";
 import type { Index } from "../release/only-adds.js";
 import {
   assertAbsent,
@@ -70,7 +70,6 @@ function releaseFiles(version = "0.0.13"): string[] {
     "alpha.plugin.json",
     "beta.plugin.json",
     checksumsFile,
-    installHostName,
     ...platforms.map((platform) => hostArchiveName(version, platform)),
     "plugins.json",
   ];

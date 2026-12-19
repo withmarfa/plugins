@@ -455,7 +455,7 @@ async function createAndPublish(
   program: string,
 ): Promise<void> {
   const version = versionOfTag(tag);
-  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, install-host.sh, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
+  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
   const created = await gh(program, [
     "release",
     "create",

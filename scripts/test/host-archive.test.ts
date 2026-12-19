@@ -250,8 +250,10 @@ describe("the host archives", () => {
       join(unpacked, "LICENSE.third-party"),
       "utf8",
     );
-    for (const name of ["@sigstore/verify", "@sigstore/tuf", "tuf-js"])
+    for (const name of ["@sigstore/verify", "@sigstore/tuf"])
       expect(licenses).toContain(`${name} `);
+    // The host checks a proof against the root it carries, so it holds no TUF client.
+    expect(licenses).not.toContain("tuf-js ");
   }, 180_000);
 });
 
@@ -302,12 +304,14 @@ describe("bundling the host", () => {
       ["@sigstore/tuf", "Apache License"],
       ["@sigstore/core", "Apache License"],
       ["@sigstore/verify", "Apache License 2.0 is in LICENSE"],
-      ["tuf-js", "MIT"],
-      ["@tufjs/models", "MIT"],
-      ["minimatch", "Blue Oak"],
+      ["@sigstore/protobuf-specs", "Apache License"],
       ["@withmarfa/client", "Apache License"],
+      ["openapi-fetch", "MIT"],
     ] as const)
       expect(entries.get(name)?.text, name).toContain(words);
+    // The witness is `@sigstore/tuf`, listed above for the trusted root it ships.
+    for (const name of ["tuf-js", "@tufjs/models", "make-fetch-happen"])
+      expect(entries.has(name), name).toBe(false);
     for (const [name, entry] of entries)
       expect(entry.text.length, name).toBeGreaterThan(40);
   });
