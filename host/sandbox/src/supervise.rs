@@ -57,7 +57,9 @@ const LOOPBACK: u32 = 1;
 // The size of `struct rtmsg` (linux/rtnetlink.h).
 const RTMSG: usize = 12;
 const RTA_IP_PROTO: u16 = 27;
+const RTA_SPORT: u16 = 28;
 const RTA_DPORT: u16 = 29;
+const RTA_FLOWLABEL: u16 = 31;
 
 // A value the parent reads back from the child's copy of its memory.
 static WITNESS: AtomicU64 = AtomicU64::new(0x6d61_7266_612d_7362);
@@ -497,7 +499,7 @@ impl Served {
         let fd = args[0] as i32;
         let length = args[2] as u32 as usize;
         let socket = pidfd_getfd(&self.pidfd, fd).map_err(errno)?;
-        let domain = socket_option(&socket, SO_DOMAIN).map_err(errno)?;
+        let domain = socket_option(&socket, libc::SOL_SOCKET, SO_DOMAIN).map_err(errno)?;
         if length > ADDRESS_MAX {
             return Err(libc::EINVAL);
         }
@@ -517,11 +519,13 @@ impl Served {
     fn connect(&self, call: &Call) -> Result<(), i32> {
         let address = call.address();
         let wait = match call.domain {
-            libc::AF_INET | libc::AF_INET6 => match socket_option(&call.socket, libc::SO_TYPE) {
-                Ok(libc::SOCK_STREAM) => self.internet(&call.socket, address)?,
-                Ok(_) => return Err(libc::EPERM),
-                Err(error) => return Err(errno(error)),
-            },
+            libc::AF_INET | libc::AF_INET6 => {
+                match socket_option(&call.socket, libc::SOL_SOCKET, libc::SO_TYPE) {
+                    Ok(libc::SOCK_STREAM) => self.internet(&call.socket, address)?,
+                    Ok(_) => return Err(libc::EPERM),
+                    Err(error) => return Err(errno(error)),
+                }
+            }
             libc::AF_UNIX => self.unix(address).map(|()| None)?,
             libc::AF_NETLINK => None,
             _ => return Err(libc::EPERM),
@@ -535,19 +539,25 @@ impl Served {
             [a, b, ..] => u16::from_ne_bytes([*a, *b]) as i32,
             _ => return Err(libc::EINVAL),
         };
-        let (ip, port, scope) = match family {
+        let mut flow = Flow {
+            port: port_of(address),
+            scope: 0,
+            info: 0,
+        };
+        let ip = match family {
             libc::AF_UNSPEC => return Ok(None),
             libc::AF_INET if address.len() >= size_of::<libc::sockaddr_in>() => {
                 let bytes: [u8; 4] = address[4..8].try_into().unwrap();
-                (IpAddr::V4(Ipv4Addr::from(bytes)), port_of(address), 0)
+                IpAddr::V4(Ipv4Addr::from(bytes))
             }
             // The kernel takes the 24 bytes before the scope ID (RFC 2133).
             libc::AF_INET6 if address.len() >= 24 => {
                 let bytes: [u8; 16] = address[8..24].try_into().unwrap();
-                let scope = address
+                flow.info = u32::from_be_bytes(address[4..8].try_into().unwrap());
+                flow.scope = address
                     .get(24..28)
                     .map_or(0, |four| u32::from_ne_bytes(four.try_into().unwrap()));
-                (IpAddr::V6(Ipv6Addr::from(bytes)), port_of(address), scope)
+                IpAddr::V6(Ipv6Addr::from(bytes))
             }
             libc::AF_INET | libc::AF_INET6 => return Err(libc::EINVAL),
             _ => return Err(libc::EAFNOSUPPORT),
@@ -558,8 +568,8 @@ impl Served {
             ports: &self.policy.ports,
             nameservers: &nameservers,
         };
-        let here = |ip| routed_here(socket, ip, port, scope).map_err(errno);
-        if !rule.allows(ip, port, here)? {
+        let here = |ip| routed_here(socket, ip, &flow).map_err(errno);
+        if !rule.allows(ip, flow.port, here)? {
             return Err(libc::EPERM);
         }
         Ok(rule.is_nameserver(ip).then_some(NAMESERVER_WAIT))
@@ -688,43 +698,106 @@ fn connected_within(socket: &OwnedFd, wait: Duration) -> Result<(), i32> {
         };
         return Err(libc::ETIMEDOUT);
     }
-    match socket_option(socket, libc::SO_ERROR) {
+    match socket_option(socket, libc::SOL_SOCKET, libc::SO_ERROR) {
         Ok(0) => Ok(()),
         Ok(error) => Err(error),
         Err(error) => Err(errno(error)),
     }
 }
 
+// What the connector's address names beside the IP address it connects to.
+struct Flow {
+    port: u16,
+    // An IPv6 address's scope ID, and its flow information in host order.
+    scope: u32,
+    info: u32,
+}
+
 // Whether the kernel delivers to this machine a connection from `socket`:
-// a local route, or one out of the loopback device. Asked at each decision,
-// so an address or route added while the connector runs counts.
-fn routed_here(socket: &OwnedFd, ip: IpAddr, port: u16, scope: u32) -> io::Result<bool> {
-    let bound = socket_option(socket, libc::SO_BINDTOIFINDEX)? as u32;
-    let mark = socket_option(socket, libc::SO_MARK)? as u32;
-    let (family, destination) = match ip {
-        IpAddr::V4(v4) => (libc::AF_INET, v4.octets().to_vec()),
-        IpAddr::V6(v6) => (libc::AF_INET6, v6.octets().to_vec()),
+// a local route, or one out of the loopback device. It asks the kernel's
+// routes at each decision, with what `connect` routes by (`ip_route_connect`
+// and `tcp_v6_connect`, Linux 7.2), so an address, route or rule added while
+// the connector runs counts.
+fn routed_here(socket: &OwnedFd, ip: IpAddr, flow: &Flow) -> io::Result<bool> {
+    let bound = socket_option(socket, libc::SOL_SOCKET, libc::SO_BINDTOIFINDEX)? as u32;
+    let mark = socket_option(socket, libc::SOL_SOCKET, libc::SO_MARK)? as u32;
+    let (from, from_port) = bound_to(socket)?;
+    let (family, destination, source, tos, label) = match ip {
+        IpAddr::V4(v4) => {
+            // With `SO_DONTROUTE`, `connect` looks up link routes only
+            // (`ip_sock_rt_scope`), which a route query cannot ask for.
+            if socket_option(socket, libc::SOL_SOCKET, libc::SO_DONTROUTE)? != 0 {
+                return Ok(true);
+            }
+            let source = match from {
+                Some(IpAddr::V4(from)) => Some(from.octets().to_vec()),
+                _ => None,
+            };
+            let tos = socket_option(socket, libc::IPPROTO_IP, libc::IP_TOS)?;
+            (libc::AF_INET, v4.octets().to_vec(), source, tos as u32, 0)
+        }
+        IpAddr::V6(v6) => {
+            let source = match from {
+                Some(IpAddr::V6(from)) => Some(from.octets().to_vec()),
+                _ => None,
+            };
+            let mut class = socket_option(socket, libc::IPPROTO_IPV6, libc::IPV6_TCLASS)? as u32;
+            let mut label = 0;
+            // With `IPV6_FLOWINFO_SEND`, `connect` routes by the address's class and label too.
+            if socket_option(socket, libc::IPPROTO_IPV6, libc::IPV6_FLOWINFO_SEND)? != 0 {
+                class |= (flow.info >> 20) & 0xff;
+                label = flow.info & 0xf_ffff;
+            }
+            (libc::AF_INET6, v6.octets().to_vec(), source, class, label)
+        }
     };
     // A link-local address's scope binds the socket to that interface.
     let link_local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
-    let out = if link_local && scope != 0 {
-        scope
+    let out = if link_local && flow.scope != 0 {
+        flow.scope
     } else {
         bound
     };
-    let mut route = vec![family as u8, (destination.len() * 8) as u8];
-    route.resize(RTMSG, 0);
-    attribute(&mut route, libc::RTA_DST, &destination);
-    if out != 0 {
-        attribute(&mut route, libc::RTA_OIF, &out.to_ne_bytes());
+    let query = |source: Option<&[u8]>| {
+        let mut route = vec![family as u8, (destination.len() * 8) as u8, 0, tos as u8];
+        route.resize(RTMSG, 0);
+        attribute(&mut route, libc::RTA_DST, &destination);
+        if let Some(source) = source {
+            route[2] = (source.len() * 8) as u8;
+            attribute(&mut route, libc::RTA_SRC, source);
+        }
+        if out != 0 {
+            attribute(&mut route, libc::RTA_OIF, &out.to_ne_bytes());
+        }
+        if mark != 0 {
+            attribute(&mut route, libc::RTA_MARK, &mark.to_ne_bytes());
+        }
+        if label != 0 {
+            attribute(&mut route, RTA_FLOWLABEL, &label.to_be_bytes());
+        }
+        attribute(&mut route, RTA_IP_PROTO, &[libc::IPPROTO_TCP as u8]);
+        if from_port != 0 {
+            attribute(&mut route, RTA_SPORT, &from_port.to_be_bytes());
+        }
+        attribute(&mut route, RTA_DPORT, &flow.port.to_be_bytes());
+        route
+    };
+    let (here, picked) = route_of(&query(source.as_deref()))?;
+    match picked {
+        // An unbound IPv4 socket's `connect` routes again from the source the
+        // first route picked, so a rule on the source can send it elsewhere.
+        Some(picked) if !here && family == libc::AF_INET && source.is_none() => {
+            Ok(route_of(&query(Some(&picked)))?.0)
+        }
+        _ => Ok(here),
     }
-    if mark != 0 {
-        attribute(&mut route, libc::RTA_MARK, &mark.to_ne_bytes());
-    }
-    attribute(&mut route, RTA_IP_PROTO, &[libc::IPPROTO_TCP as u8]);
-    attribute(&mut route, RTA_DPORT, &port.to_be_bytes());
+}
+
+// The kernel's answer to one route query: whether it delivers here, and the
+// source address it picked, if it says.
+fn route_of(query: &[u8]) -> io::Result<(bool, Option<Vec<u8>>)> {
     let mut reply = [0u8; 4096];
-    let reply = netlink(libc::RTM_GETROUTE, 0, &route, &mut reply)?;
+    let reply = netlink(libc::RTM_GETROUTE, 0, query, &mut reply)?;
     let header = size_of::<libc::nlmsghdr>();
     if u16::from_ne_bytes([reply[4], reply[5]]) != libc::RTM_NEWROUTE
         || reply.len() < header + RTMSG
@@ -733,6 +806,7 @@ fn routed_here(socket: &OwnedFd, ip: IpAddr, port: u16, scope: u32) -> io::Resul
     }
     let local = reply[header + 7] == libc::RTN_LOCAL;
     let mut device = None;
+    let mut picked = None;
     let mut at = header + RTMSG;
     while let Some(head) = reply.get(at..at + 4) {
         let length = u16::from_ne_bytes([head[0], head[1]]) as usize;
@@ -740,14 +814,48 @@ fn routed_here(socket: &OwnedFd, ip: IpAddr, port: u16, scope: u32) -> io::Resul
         if length < 4 {
             break;
         }
+        let value = reply.get(at + 4..at + length);
         if kind == libc::RTA_OIF {
-            device = reply
-                .get(at + 4..at + 8)
-                .map(|four| u32::from_ne_bytes(four.try_into().unwrap()));
+            device = value
+                .and_then(|four| four.try_into().ok())
+                .map(u32::from_ne_bytes);
+        } else if kind == libc::RTA_PREFSRC {
+            picked = value.map(<[u8]>::to_vec);
         }
         at += (length + 3) & !3;
     }
-    Ok(local || device == Some(LOOPBACK))
+    Ok((local || device == Some(LOOPBACK), picked))
+}
+
+// The address and port `socket` is bound to, which its `connect` keeps.
+fn bound_to(socket: &OwnedFd) -> io::Result<(Option<IpAddr>, u16)> {
+    let mut address: libc::sockaddr_storage = unsafe { zeroed() };
+    let mut length = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    let named = unsafe {
+        libc::getsockname(
+            socket.as_raw_fd(),
+            (&mut address as *mut libc::sockaddr_storage).cast(),
+            &mut length,
+        )
+    };
+    if named != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (ip, port) = match i32::from(address.ss_family) {
+        libc::AF_INET => {
+            let v4 = unsafe { &*(&address as *const _ as *const libc::sockaddr_in) };
+            let ip = Ipv4Addr::from(u32::from_be(v4.sin_addr.s_addr));
+            (IpAddr::V4(ip), u16::from_be(v4.sin_port))
+        }
+        libc::AF_INET6 => {
+            let v6 = unsafe { &*(&address as *const _ as *const libc::sockaddr_in6) };
+            let ip = Ipv6Addr::from(v6.sin6_addr.s6_addr);
+            let ip = ip.to_ipv4_mapped().map_or(IpAddr::V6(ip), IpAddr::V4);
+            (ip, u16::from_be(v6.sin6_port))
+        }
+        _ => return Err(io::Error::from_raw_os_error(libc::EAFNOSUPPORT)),
+    };
+    Ok(((!ip.is_unspecified()).then_some(ip), port))
 }
 
 fn attribute(into: &mut Vec<u8>, kind: u16, value: &[u8]) {
@@ -814,13 +922,13 @@ fn netlink<'a>(kind: u16, flags: i32, body: &[u8], reply: &'a mut [u8]) -> io::R
     Ok(reply)
 }
 
-fn socket_option(socket: &OwnedFd, name: i32) -> io::Result<i32> {
+fn socket_option(socket: &OwnedFd, level: i32, name: i32) -> io::Result<i32> {
     let mut value = 0i32;
     let mut size = size_of::<i32>() as libc::socklen_t;
     let got = unsafe {
         libc::getsockopt(
             socket.as_raw_fd(),
-            libc::SOL_SOCKET,
+            level,
             name,
             (&mut value as *mut i32).cast(),
             &mut size,
@@ -876,7 +984,7 @@ mod tests {
     use crate::linux::{install_filter, Sockets};
     use std::fs::File;
     use std::io::Read;
-    use std::net::{SocketAddr, TcpListener, UdpSocket};
+    use std::net::{SocketAddr, SocketAddrV6, TcpListener, UdpSocket};
     use std::time::Instant;
 
     const INTERNET: Sockets = Sockets {
@@ -1001,6 +1109,7 @@ mod tests {
                 into.sin6_family = libc::AF_INET6 as u16;
                 into.sin6_port = v6.port().to_be();
                 into.sin6_addr.s6_addr = v6.ip().octets();
+                into.sin6_flowinfo = v6.flowinfo();
                 size_of::<libc::sockaddr_in6>()
             }
         };
@@ -1386,17 +1495,14 @@ mod tests {
         let _ = std::fs::remove_file(resolv_conf);
     }
 
-    // Runs `body` in a network namespace of its own, with a route that makes
-    // each of these prefixes this machine though no interface has its addresses.
-    fn with_local_routes(prefixes: &[(IpAddr, u8)], body: impl FnOnce() -> bool) -> bool {
+    // Runs `body` in a network namespace of its own, once `setup` has made its routes.
+    fn in_network_namespace(setup: impl FnOnce(), body: impl FnOnce() -> bool) -> bool {
         let child = unsafe { libc::fork() };
         assert!(child >= 0);
         if child == 0 {
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 enter_network_namespace();
-                for &(prefix, length) in prefixes {
-                    add_local_route(prefix, length);
-                }
+                setup();
                 body()
             }));
             unsafe { libc::_exit(if matches!(ok, Ok(true)) { 0 } else { 1 }) };
@@ -1427,35 +1533,58 @@ mod tests {
         unsafe { libc::close(fd) };
     }
 
-    fn add_local_route(prefix: IpAddr, length: u8) {
-        let (family, destination) = match prefix {
+    fn change(kind: u16, body: &[u8]) {
+        // On a delete, the kernel reads `NLM_F_EXCL` as `NLM_F_BULK`.
+        let create = if kind == libc::RTM_DELROUTE {
+            0
+        } else {
+            libc::NLM_F_CREATE | libc::NLM_F_EXCL
+        };
+        netlink(kind, create | libc::NLM_F_ACK, body, &mut [0; 1024]).unwrap();
+    }
+
+    fn octets(ip: IpAddr) -> (i32, Vec<u8>) {
+        match ip {
             IpAddr::V4(v4) => (libc::AF_INET, v4.octets().to_vec()),
             IpAddr::V6(v6) => (libc::AF_INET6, v6.octets().to_vec()),
-        };
+        }
+    }
+
+    // Adds or deletes a route that makes `prefix` this machine, in `table`,
+    // with `source` as the address a connection to it leaves from.
+    fn local_route(kind: u16, prefix: IpAddr, length: u8, table: u8, source: Option<IpAddr>) {
+        let (family, destination) = octets(prefix);
         let mut route = vec![
             family as u8,
             length,
             0,
             0,
-            libc::RT_TABLE_LOCAL,
-            libc::RTPROT_BOOT,
+            table,
+            0,
             libc::RT_SCOPE_HOST,
             libc::RTN_LOCAL,
         ];
         route.resize(RTMSG, 0);
         attribute(&mut route, libc::RTA_DST, &destination);
         attribute(&mut route, libc::RTA_OIF, &LOOPBACK.to_ne_bytes());
-        let flags = libc::NLM_F_CREATE | libc::NLM_F_EXCL | libc::NLM_F_ACK;
-        netlink(libc::RTM_NEWROUTE, flags, &route, &mut [0; 1024]).unwrap();
+        if let Some(source) = source {
+            attribute(&mut route, libc::RTA_PREFSRC, &octets(source).1);
+        }
+        change(kind, &route);
     }
 
     #[test]
     fn an_address_in_a_local_route_is_this_machine() {
         let v4: IpAddr = "198.51.100.0".parse().unwrap();
         let v6: IpAddr = "2001:db8:99::".parse().unwrap();
-        let routed = with_local_routes(&[(v4, 24), (v6, 64)], || {
-            let server = TcpListener::bind("[::]:0").unwrap();
-            let port = server.local_addr().unwrap().port();
+        let local_routes = || {
+            for (prefix, length) in [(v4, 24), (v6, 64)] {
+                let local = libc::RT_TABLE_LOCAL;
+                local_route(libc::RTM_NEWROUTE, prefix, length, local, None);
+            }
+        };
+        let routed = in_network_namespace(local_routes, || {
+            let (_server, port) = served_everywhere();
             let tries = move |out: RawFd| {
                 for target in ["198.51.100.7", "2001:db8:99::7"] {
                     let ip: IpAddr = target.parse().unwrap();
@@ -1473,6 +1602,190 @@ mod tests {
             true
         });
         assert!(routed);
+    }
+
+    const POLICY_TABLE: u8 = 100;
+    const FRA_SRC: u16 = 2;
+    const FRA_PRIORITY: u16 = 6;
+    const FR_ACT_TO_TBL: u8 = 1;
+    const DELIVERED_V4: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
+    const DELIVERED_V6: Ipv6Addr = Ipv6Addr::new(0x2001, 0xdb8, 0x99, 0, 0, 0, 0, 7);
+    const OUT_V4: Ipv4Addr = Ipv4Addr::new(10, 9, 0, 2);
+
+    fn add_dummy() -> u32 {
+        // `struct ifinfomsg`: family, type and index, then flags and which to change.
+        let mut link = vec![libc::AF_UNSPEC as u8, 0, 0, 0, 0, 0, 0, 0];
+        link.extend_from_slice(&(libc::IFF_UP as u32).to_ne_bytes());
+        link.extend_from_slice(&(libc::IFF_UP as u32).to_ne_bytes());
+        attribute(&mut link, libc::IFLA_IFNAME, b"d0\0");
+        let mut kind = Vec::new();
+        attribute(&mut kind, libc::IFLA_INFO_KIND, b"dummy");
+        attribute(&mut link, libc::IFLA_LINKINFO, &kind);
+        change(libc::RTM_NEWLINK, &link);
+        unsafe { libc::if_nametoindex(c"d0".as_ptr()) }
+    }
+
+    fn add_address(index: u32, address: IpAddr, length: u8) {
+        let (family, octets) = octets(address);
+        let mut message = vec![family as u8, length, libc::IFA_F_NODAD as u8, 0];
+        message.extend_from_slice(&index.to_ne_bytes());
+        attribute(&mut message, libc::IFA_LOCAL, &octets);
+        attribute(&mut message, libc::IFA_ADDRESS, &octets);
+        change(libc::RTM_NEWADDR, &message);
+    }
+
+    fn add_default_route(gateway: IpAddr, index: u32) {
+        let (family, octets) = octets(gateway);
+        let mut route = vec![
+            family as u8,
+            0,
+            0,
+            0,
+            libc::RT_TABLE_MAIN,
+            0,
+            libc::RT_SCOPE_UNIVERSE,
+            libc::RTN_UNICAST,
+        ];
+        route.resize(RTMSG, 0);
+        attribute(&mut route, libc::RTA_GATEWAY, &octets);
+        attribute(&mut route, libc::RTA_OIF, &index.to_ne_bytes());
+        change(libc::RTM_NEWROUTE, &route);
+    }
+
+    fn add_rule(family: i32, priority: u32, source: Option<IpAddr>, tos: u8) {
+        let source = source.map(|ip| octets(ip).1);
+        let source_length = source.as_ref().map_or(0, |octets| octets.len() * 8) as u8;
+        let mut rule = vec![
+            family as u8,
+            0,
+            source_length,
+            tos,
+            POLICY_TABLE,
+            0,
+            0,
+            FR_ACT_TO_TBL,
+        ];
+        rule.resize(12, 0);
+        attribute(&mut rule, FRA_PRIORITY, &priority.to_ne_bytes());
+        if let Some(source) = source {
+            attribute(&mut rule, FRA_SRC, &source);
+        }
+        change(libc::RTM_NEWRULE, &rule);
+    }
+
+    // The main table sends the delivered addresses out of d0, and the policy
+    // table delivers them here. An IPv4 reply leaves only from an address an
+    // interface holds, so loopback holds 198.51.100.7, with its local route
+    // moved, and a connection to it leaves from OUT_V4, so the reply comes back.
+    fn policy_routes(rules: impl FnOnce()) -> impl FnOnce() {
+        move || {
+            let d0 = add_dummy();
+            add_address(d0, OUT_V4.into(), 24);
+            add_address(d0, "2001:db8:9::2".parse().unwrap(), 64);
+            add_default_route("10.9.0.1".parse().unwrap(), d0);
+            add_default_route("2001:db8:9::1".parse().unwrap(), d0);
+            let (v4, v6) = (IpAddr::from(DELIVERED_V4), IpAddr::from(DELIVERED_V6));
+            add_address(LOOPBACK, v4, 32);
+            let local = libc::RT_TABLE_LOCAL;
+            local_route(libc::RTM_DELROUTE, v4, 32, local, None);
+            let out = Some(IpAddr::from(OUT_V4));
+            local_route(libc::RTM_NEWROUTE, v4, 32, POLICY_TABLE, out);
+            local_route(libc::RTM_NEWROUTE, v6, 128, POLICY_TABLE, None);
+            rules();
+        }
+    }
+
+    fn set(fd: i32, level: i32, name: i32, value: i32) {
+        let set = unsafe { libc::setsockopt(fd, level, name, (&value as *const i32).cast(), 4) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    // Each try reaches a listener here outside the sandbox, by a policy rule
+    // the plain route query does not meet, and is refused inside it.
+    fn refused_though_routed_here(tries: impl Fn(RawFd) + Copy) -> bool {
+        let (status, outside, _) = start(Setup::outside(), || {}, tries).finish();
+        assert_eq!(status, 0);
+        assert!(
+            !outside.is_empty() && outside.iter().all(|&result| result == 0),
+            "{outside:?}"
+        );
+        let (status, results, said) = start(Setup::supervised(Vec::new()), || {}, tries).finish();
+        assert_eq!(status, 0, "{said}");
+        assert_eq!(said, "");
+        assert_eq!(results, vec![libc::EPERM; outside.len()]);
+        true
+    }
+
+    #[test]
+    fn a_rule_on_the_source_the_kernel_picks_is_asked() {
+        let rules = || add_rule(libc::AF_INET, 50, Some(OUT_V4.into()), 0);
+        let routed = in_network_namespace(policy_routes(rules), || {
+            let (_server, port) = served_everywhere();
+            refused_though_routed_here(move |out| {
+                put(
+                    out,
+                    reach(at(DELIVERED_V4, port), libc::SOCK_STREAM, |_| {}),
+                );
+                let mapped = DELIVERED_V4.to_ipv6_mapped();
+                put(out, reach(at(mapped, port), libc::SOCK_STREAM, |_| {}));
+            })
+        });
+        assert!(routed);
+    }
+
+    #[test]
+    fn a_rule_on_the_tos_or_traffic_class_is_asked() {
+        let rules = || {
+            add_rule(libc::AF_INET, 50, None, 0x10);
+            add_rule(libc::AF_INET6, 50, None, 0x10);
+        };
+        let routed = in_network_namespace(policy_routes(rules), || {
+            let (_server, port) = served_everywhere();
+            refused_though_routed_here(move |out| {
+                let tos = |fd| set(fd, libc::IPPROTO_IP, libc::IP_TOS, 0x10);
+                put(out, reach(at(DELIVERED_V4, port), libc::SOCK_STREAM, tos));
+                let mapped = DELIVERED_V4.to_ipv6_mapped();
+                put(out, reach(at(mapped, port), libc::SOCK_STREAM, tos));
+                let tclass = |fd| set(fd, libc::IPPROTO_IPV6, libc::IPV6_TCLASS, 0x10);
+                put(
+                    out,
+                    reach(at(DELIVERED_V6, port), libc::SOCK_STREAM, tclass),
+                );
+                // With IPV6_FLOWINFO_SEND, `connect` takes the class from the address.
+                let flowinfo = (0x10u32 << 20).to_be();
+                let flowing = SocketAddr::V6(SocketAddrV6::new(DELIVERED_V6, port, flowinfo, 0));
+                put(
+                    out,
+                    reach(flowing, libc::SOCK_STREAM, |fd| {
+                        set(fd, libc::IPPROTO_IPV6, libc::IPV6_FLOWINFO_SEND, 1)
+                    }),
+                );
+            })
+        });
+        assert!(routed);
+    }
+
+    #[test]
+    fn a_socket_that_asks_for_link_routes_only_is_refused() {
+        // A rule after the main table, which a link-routes-only lookup passes through to.
+        let rules = || add_rule(libc::AF_INET, 40000, None, 0);
+        let routed = in_network_namespace(policy_routes(rules), || {
+            let (_server, port) = served_everywhere();
+            refused_though_routed_here(move |out| {
+                let link_only = |fd| set(fd, libc::SOL_SOCKET, libc::SO_DONTROUTE, 1);
+                put(
+                    out,
+                    reach(at(DELIVERED_V4, port), libc::SOCK_STREAM, link_only),
+                );
+            })
+        });
+        assert!(routed);
+    }
+
+    fn served_everywhere() -> (TcpListener, u16) {
+        let server = TcpListener::bind("[::]:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        (server, port)
     }
 
     fn first_result(started: &mut Started) -> i32 {
