@@ -13,7 +13,7 @@ export type Mode = "on" | "off";
 export interface Decision {
   mode: Mode | "unknown";
   inputs?: Inputs;
-  // Why it is not `on`, or why `on` does not keep this machine closed.
+  // Why it is not `on`, or how `on` falls short.
   reason?: string;
 }
 
@@ -75,15 +75,15 @@ export class ConnectorSandbox {
         : `${mode} ${reason?.replace(/\d+/g, "") ?? ""}`;
     if (this.said === before) return;
     const how = {
-      on: "connectors start in the operating-system sandbox, but it does not keep this machine closed",
-      off: "connectors start without the operating-system sandbox, under the host's usual limits",
+      on: "connectors start in the operating-system sandbox, but",
+      off: "connectors start without the operating-system sandbox, under the host's usual limits:",
       unknown:
-        "no connector starts until the host can check the operating-system sandbox",
+        "no connector starts until the host can check the operating-system sandbox:",
     }[mode];
     this.log(
       this.said === undefined
         ? "connectors start in the operating-system sandbox again"
-        : `${how}: ${reason ?? ""}`,
+        : `${how} ${reason ?? ""}`,
     );
   }
 }

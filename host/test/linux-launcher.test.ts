@@ -177,6 +177,14 @@ for (const target of process.argv.slice(2)) {
     }));
     continue;
   }
+  if (target === "listen") {
+    answers.push(await new Promise((resolve) => {
+      const server = net.createServer();
+      server.once("error", (error) => resolve(error.code));
+      server.listen(0, "127.0.0.1", () => { server.close(); resolve("open"); });
+    }));
+    continue;
+  }
   if (target.startsWith("lookup:")) {
     answers.push(await lookup(target.slice(7)).then(() => "found", (error) => error.code));
     continue;
@@ -245,6 +253,13 @@ console.log(JSON.stringify(answers));`,
     ]);
   }, 60_000);
 
+  it("takes no connection, even once the owner allows this machine", async () => {
+    // The witness: outside the sandbox the same program listens.
+    expect(await reached("unsandboxed", ["listen"])).toEqual(["open"]);
+    expect(await reached({ ports: [] }, ["listen"])).toEqual(["EPERM"]);
+    expect(await reached("all", ["listen"])).toEqual(["EPERM"]);
+  }, 60_000);
+
   it("finds a name over TCP and reaches another machine, with no UDP socket", async () => {
     const nameservers = readFileSync("/etc/resolv.conf", "utf8")
       .split("\n")
@@ -277,14 +292,17 @@ console.log(JSON.stringify(answers));`,
       ].join("\n"),
     );
     await expect(probeOperatingSystem(node, { ports: [443] })).resolves.toBe(
-      why,
+      `this machine stays open: ${why}`,
     );
     const decision = await new ConnectorSandbox(
       node,
       () => undefined,
       () => Promise.resolve([443]),
     ).decide();
-    expect(decision).toMatchObject({ mode: "on", reason: why });
+    expect(decision).toMatchObject({
+      mode: "on",
+      reason: `this machine stays open: ${why}`,
+    });
     // The witness: the launcher itself keeps this machine closed and says nothing.
     process.env["MARFA_SANDBOX_BIN"] = launcher;
     await expect(

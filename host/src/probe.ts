@@ -26,6 +26,8 @@ const probeMs = 20_000;
 interface ProbeLine {
   // Why the launcher leaves this machine open, from its stderr.
   open?: string;
+  // A lookup that only a nameserver answers.
+  resolver?: string;
   signal?: string;
   socket?: string;
   abstract?: string;
@@ -40,7 +42,7 @@ interface ProbeLine {
 // sandbox: `SandboxUnavailable` when it cannot, and any other error when this
 // check cannot tell. It starts a program exactly as a connector is started,
 // with `reach`, and gives the reason when the sandbox runs but does not keep
-// this machine closed.
+// this machine closed or cannot look up hostnames.
 export async function probeOperatingSystem(
   node: string,
   reach: MachineReach,
@@ -133,6 +135,7 @@ async function exercise(
     throw new Error(
       `a hostname lookup failed only inside the sandbox: ${String(sandboxed.dns)}`,
     );
+  const lookups = lookupsFailed(sandboxed, control);
   const port = await listen(servers, 0);
   await runPlan(
     planFor(
@@ -143,7 +146,42 @@ async function exercise(
     ),
     { MARFA_PROBE_PORT: String(port) },
   );
-  return open;
+  const reasons = [open, lookups].filter((reason) => reason !== undefined);
+  return reasons.length === 0 ? undefined : reasons.join("; ");
+}
+
+// A nameserver answered outside the sandbox, so a lookup inside that got no answer was stopped by the sandbox.
+export function lookupsFailed(
+  sandboxed: ProbeLine,
+  control: ProbeLine,
+  platform: NodeJS.Platform = process.platform,
+  resolvConf: string = readIfThere("/etc/resolv.conf"),
+): string | undefined {
+  const answered = (result: string | undefined): boolean =>
+    result === "found" || result === "ENOTFOUND";
+  if (!answered(control.resolver) || answered(sandboxed.resolver))
+    return undefined;
+  const failed = `hostname lookups fail in the sandbox (${String(sandboxed.resolver)}) but work outside it`;
+  if (platform !== "linux") return failed;
+  return `${failed}. The sandbox asks the nameservers in /etc/resolv.conf (${nameservers(resolvConf).join(", ")}) over TCP, and each must answer over TCP (RFC 7766)`;
+}
+
+// As glibc reads them, with its 127.0.0.1 when the file names none.
+function nameservers(resolvConf: string): string[] {
+  const named = resolvConf
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([word, address]) => word === "nameserver" && address)
+    .map(([, address]) => String(address));
+  return named.length === 0 ? ["127.0.0.1"] : named;
+}
+
+function readIfThere(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 // A port of this machine left open weakens the sandbox but leaves the rest of it standing, so it is a reason given back, not `SandboxUnavailable`.
@@ -325,7 +363,7 @@ async function runPlan(
 }
 
 // What the Linux launcher prints when it cannot check each connection (`host/sandbox/src/supervise.rs`).
-const openNote = /^sandbox: this machine stays open: (.+)$/m;
+const openNote = /^sandbox: (this machine stays open: .+)$/m;
 
 function collect(
   stream: NodeJS.ReadableStream | null | undefined,
@@ -418,8 +456,14 @@ if (process.env.MARFA_PROBE_PORT) {
     out[name] = await connected({ host: target.slice(0, at), port: Number(target.slice(at + 1)) });
   }
   out.dns = await lookup("localhost").then(() => "ok", (error) => error.code);
+  // The dot ends the name, so no search domain is tried, and .invalid has no host (RFC 6761).
+  out.resolver = await Promise.race([
+    lookup("marfa-probe.invalid.").then(() => "found", (error) => error.code),
+    new Promise((resolve) => setTimeout(resolve, 12_000, "timeout")),
+  ]);
 }
-console.log(JSON.stringify(out));
+// A lookup still running would keep this process alive.
+process.stdout.write(JSON.stringify(out) + "\\n", () => process.exit(0));
 
 function tried(reach) {
   try {

@@ -772,7 +772,7 @@ describe("the connector host's status, logs and uninstall", () => {
     ]);
   });
 
-  it("reads as degraded while connectors run in a sandbox that does not keep this machine closed", async () => {
+  it("reads as degraded while connectors run in a sandbox that falls short, and says how", async () => {
     const home = await linked();
     const running = (plugin: string, pid: number) => ({
       plugin,
@@ -799,7 +799,7 @@ describe("the connector host's status, logs and uninstall", () => {
     status(home, io, unsupported);
     if ("lock" in taken) taken.lock.release();
     expect(io.lines[5]).toBe(
-      "Degraded: rss, podcasts run in the operating-system sandbox, but it does not keep this machine closed to them (the sandbox did not refuse a port of this machine it does not allow).",
+      "Degraded: rss, podcasts run in the operating-system sandbox, but the sandbox did not refuse a port of this machine it does not allow.",
     );
     expect(io.lines.join("\n")).not.toContain(sandboxWarning);
   });

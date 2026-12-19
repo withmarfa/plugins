@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkContained } from "../src/probe.js";
+import { checkContained, lookupsFailed } from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
 import type { MachineReach } from "../src/this-machine.js";
@@ -68,7 +68,7 @@ describe("deciding how a connector starts", () => {
     expect(await sandbox.decide()).toMatchObject({ mode: "on", reason });
     expect((await sandbox.decide()).reason).toBeUndefined();
     expect(lines).toEqual([
-      `connectors start in the operating-system sandbox, but it does not keep this machine closed: ${reason}`,
+      `connectors start in the operating-system sandbox, but ${reason}`,
       "connectors start in the operating-system sandbox again",
     ]);
   });
@@ -244,7 +244,7 @@ describe.each(["darwin", "linux"] as const)(
     });
 
     it("gives the reason the launcher printed for leaving this machine open", () => {
-      const open = "pidfd_getfd is refused here";
+      const open = "this machine stays open: pidfd_getfd is refused here";
       expect(judged({ machine: "open", open })).toBe(open);
       expect(judged({ open })).toBe("contained");
     });
@@ -272,3 +272,45 @@ describe.each(["darwin", "linux"] as const)(
     });
   },
 );
+
+describe("hostname lookups in the sandbox", () => {
+  const resolvConf = "search lan\nnameserver 10.0.0.1\nnameserver fd00::1\n";
+  const judged = (
+    sandboxed: string,
+    control: string,
+    platform: NodeJS.Platform = "linux",
+    conf = resolvConf,
+  ) =>
+    lookupsFailed(
+      { resolver: sandboxed },
+      { resolver: control },
+      platform,
+      conf,
+    );
+
+  it("fall short only when a nameserver answers outside the sandbox and not inside it", () => {
+    for (const answer of ["found", "ENOTFOUND"]) {
+      expect(judged(answer, "ENOTFOUND")).toBeUndefined();
+      expect(judged(answer, "found")).toBeUndefined();
+    }
+    // With no answer outside either, the sandbox is not what stops it.
+    for (const outside of ["EAI_AGAIN", "timeout"])
+      expect(judged("EAI_AGAIN", outside)).toBeUndefined();
+    for (const inside of ["EAI_AGAIN", "timeout", "ESERVFAIL"])
+      expect(judged(inside, "ENOTFOUND")).toContain(
+        `hostname lookups fail in the sandbox (${inside}) but work outside it`,
+      );
+  });
+
+  it("name the nameservers that must answer over TCP on Linux", () => {
+    expect(judged("EAI_AGAIN", "ENOTFOUND")).toBe(
+      "hostname lookups fail in the sandbox (EAI_AGAIN) but work outside it. The sandbox asks the nameservers in /etc/resolv.conf (10.0.0.1, fd00::1) over TCP, and each must answer over TCP (RFC 7766)",
+    );
+    expect(judged("EAI_AGAIN", "ENOTFOUND", "linux", "")).toContain(
+      "(127.0.0.1) over TCP",
+    );
+    expect(judged("EAI_AGAIN", "ENOTFOUND", "darwin")).toBe(
+      "hostname lookups fail in the sandbox (EAI_AGAIN) but work outside it",
+    );
+  });
+});
