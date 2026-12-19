@@ -425,7 +425,7 @@ export async function proveConnectorHost(
     const fallbackRun = (await lastRun())?.id;
     await setSettings(url, "rss", { rss_feeds: `${feeds.url}/atom.xml` });
     await check(
-      "connector-host: in the sandbox RSS reaches Marfa's port and reports its run, and the host reads as not degraded (on macOS its probe found this machine's other ports refused); until the owner sets rss_private_hosts, its feed on this machine is refused",
+      "connector-host: in the sandbox RSS reaches Marfa's port and reports its run, and the host reads as not degraded (its probe found this machine's other ports refused); until the owner sets rss_private_hosts, its feed on this machine is refused",
       async () => {
         running.start();
         try {

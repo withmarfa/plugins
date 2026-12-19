@@ -54,15 +54,15 @@ export class FetchRefused extends Error {
 
 /**
  * A connection to a loopback address that the operating system refused. Where the
- * connector host's macOS sandbox keeps a connector off this machine, a
- * connection there fails with it. `hop` counts the requests before it.
+ * connector host's sandbox keeps a connector off this machine, on macOS and
+ * Linux, a connection there fails with it. `hop` counts the requests before it.
  */
 export class SandboxRefused extends Error {
   override name = "SandboxRefused";
 
   constructor(readonly hop: number) {
     super(
-      process.platform === "darwin"
+      process.platform === "darwin" || process.platform === "linux"
         ? "the connector host's sandbox refused the connection to this machine"
         : "the operating system refused the connection to this machine",
     );
@@ -645,7 +645,7 @@ const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
  *
  * Only the owner sets it (a key with `connectors.manage`), so the kit allows
  * its host even where it is private. Spread `reach` into each `guardedFetch`
- * to it. Where the connector host's macOS sandbox keeps a connector off this
+ * to it. Where the connector host's sandbox keeps a connector off this
  * machine, a request to an address there fails with `SandboxRefused`.
  */
 export function providerAddress(

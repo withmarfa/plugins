@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { checkContained } from "../src/probe.js";
+import {
+  checkContained,
+  lookupsFailed,
+  type Shortfalls,
+} from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
 import type { MachineReach } from "../src/this-machine.js";
 
-function probing(...outcomes: ("works" | { open: string } | Error)[]) {
+function probing(...outcomes: ("works" | Shortfalls | Error)[]) {
   const lines: string[] = [];
   const seen = { probes: 0, reaches: [] as MachineReach[] };
   const sandbox = new ConnectorSandbox(
@@ -19,7 +23,7 @@ function probing(...outcomes: ("works" | { open: string } | Error)[]) {
         const outcome = outcomes.shift();
         if (outcome === undefined) throw new Error("probed too often");
         if (outcome instanceof Error) return Promise.reject(outcome);
-        return Promise.resolve(outcome === "works" ? undefined : outcome.open);
+        return Promise.resolve(outcome === "works" ? {} : outcome);
       },
     },
   );
@@ -68,9 +72,17 @@ describe("deciding how a connector starts", () => {
     expect(await sandbox.decide()).toMatchObject({ mode: "on", reason });
     expect((await sandbox.decide()).reason).toBeUndefined();
     expect(lines).toEqual([
-      `connectors start in the operating-system sandbox, but it does not keep this machine closed: ${reason}`,
+      `connectors start in the operating-system sandbox, but ${reason}`,
       "connectors start in the operating-system sandbox again",
     ]);
+  });
+
+  it("gives both ways it falls short when this machine is open and lookups fail", async () => {
+    const open = "the sandbox did not refuse a port of this machine";
+    const lookups = "hostname lookups fail in the sandbox (EAI_AGAIN)";
+    const { sandbox } = probing({ open, lookups }, { lookups });
+    expect((await sandbox.decide()).reason).toBe(`${open}; ${lookups}`);
+    expect((await sandbox.decide()).reason).toBe(lookups);
   });
 
   it("shares one probe between starts at the same time", async () => {
@@ -207,68 +219,110 @@ describe("what a program in the sandbox could reach", () => {
   });
 });
 
-describe("what a program in the macOS sandbox could reach on this machine", () => {
-  const line = {
-    signal: "EPERM",
-    socket: "EPERM",
-    abstract: "EPERM",
-    file: "EPERM",
-    machine: "EPERM",
-    machine6: "EPERM",
-    cwd: "/private/var/empty",
-  };
-  const judged = (
-    over: Partial<Record<keyof typeof line, string | undefined>>,
-    platform: NodeJS.Platform,
-  ): unknown => {
-    try {
-      return (
-        checkContained(
-          { ...line, ...over } as Parameters<typeof checkContained>[0],
-          platform,
-        ) ?? "contained"
+describe.each(["darwin", "linux"] as const)(
+  "what a program in the %s sandbox could reach on this machine",
+  (platform) => {
+    const line = {
+      signal: "EPERM",
+      socket: "EPERM",
+      abstract: "EPERM",
+      file: "EPERM",
+      machine: "EPERM",
+      machine6: "EPERM",
+      cwd: "/private/var/empty",
+    };
+    const judged = (
+      over: Partial<Record<keyof typeof line | "open", string | undefined>>,
+    ): unknown => {
+      try {
+        return (
+          checkContained(
+            { ...line, ...over } as Parameters<typeof checkContained>[0],
+            platform,
+          ) ?? "contained"
+        );
+      } catch (error) {
+        return error;
+      }
+    };
+
+    it("is still a sandbox, one that leaves this machine open, when a port it does not allow was open", () => {
+      expect(judged({ machine: "open" })).toBe(
+        "the sandbox did not refuse a port of this machine it does not allow",
       );
-    } catch (error) {
-      return error;
+      expect(judged({ machine6: "open" })).toBe(
+        "the sandbox did not refuse a port of this machine it does not allow over IPv6",
+      );
+    });
+
+    it("gives the reason the launcher printed for leaving this machine open", () => {
+      const open = "this machine stays open: pidfd_getfd is refused here";
+      expect(judged({ machine: "open", open })).toBe(open);
+      expect(judged({ open })).toBe("contained");
+    });
+
+    it("is not a sandbox when something else it must refuse was open, whatever this machine's ports did", () => {
+      expect(judged({ machine: "open", file: "open" })).toBeInstanceOf(
+        SandboxUnavailable,
+      );
+    });
+
+    it("says nothing when one failed for another reason, or was never tried over IPv4", () => {
+      for (const error of ["ECONNREFUSED", "EMFILE", undefined]) {
+        const answer = judged({ machine: error });
+        expect(answer, String(error)).toBeInstanceOf(Error);
+        expect(answer).not.toBeInstanceOf(SandboxUnavailable);
+      }
+      expect(judged({ machine6: "ECONNREFUSED" })).not.toBeInstanceOf(
+        SandboxUnavailable,
+      );
+      expect(judged({ machine6: "ECONNREFUSED" })).toBeInstanceOf(Error);
+    });
+
+    it("takes a machine with no IPv6 loopback as contained", () => {
+      expect(judged({ machine6: undefined })).toBe("contained");
+    });
+  },
+);
+
+describe("hostname lookups in the sandbox", () => {
+  const resolvConf = "search lan\nnameserver 10.0.0.1\nnameserver fd00::1\n";
+  const judged = (
+    sandboxed: string,
+    control: string,
+    platform: NodeJS.Platform = "linux",
+    conf = resolvConf,
+  ) =>
+    lookupsFailed(
+      { resolver: sandboxed },
+      { resolver: control },
+      platform,
+      conf,
+    );
+
+  it("fall short only when a nameserver answers outside the sandbox and not inside it", () => {
+    for (const answer of ["found", "ENOTFOUND"]) {
+      expect(judged(answer, "ENOTFOUND")).toBeUndefined();
+      expect(judged(answer, "found")).toBeUndefined();
     }
-  };
-
-  it("is still a sandbox, one that leaves this machine open, when a port it does not allow was open", () => {
-    expect(judged({ machine: "open" }, "darwin")).toBe(
-      "the sandbox did not refuse a port of this machine it does not allow",
-    );
-    expect(judged({ machine6: "open" }, "darwin")).toBe(
-      "the sandbox did not refuse a port of this machine it does not allow over IPv6",
-    );
+    // With no answer outside either, the sandbox is not what stops it.
+    for (const outside of ["EAI_AGAIN", "timeout"])
+      expect(judged("EAI_AGAIN", outside)).toBeUndefined();
+    for (const inside of ["EAI_AGAIN", "timeout", "ESERVFAIL"])
+      expect(judged(inside, "ENOTFOUND")).toContain(
+        `hostname lookups fail in the sandbox (${inside}), though they work outside it`,
+      );
   });
 
-  it("is not a sandbox when something else it must refuse was open, whatever this machine's ports did", () => {
-    expect(judged({ machine: "open", file: "open" }, "darwin")).toBeInstanceOf(
-      SandboxUnavailable,
+  it("name the nameservers that must answer over TCP on Linux", () => {
+    expect(judged("EAI_AGAIN", "ENOTFOUND")).toBe(
+      "hostname lookups fail in the sandbox (EAI_AGAIN), though they work outside it. The sandbox asks the nameservers in /etc/resolv.conf (10.0.0.1, fd00::1) over TCP, and each must answer over TCP (RFC 7766)",
     );
-  });
-
-  it("says nothing when one failed for another reason, or was never tried over IPv4", () => {
-    for (const error of ["ECONNREFUSED", "EMFILE", undefined]) {
-      const answer = judged({ machine: error }, "darwin");
-      expect(answer, String(error)).toBeInstanceOf(Error);
-      expect(answer).not.toBeInstanceOf(SandboxUnavailable);
-    }
-    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).not.toBeInstanceOf(
-      SandboxUnavailable,
+    expect(judged("EAI_AGAIN", "ENOTFOUND", "linux", "")).toContain(
+      "(127.0.0.1) over TCP",
     );
-    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).toBeInstanceOf(
-      Error,
-    );
-  });
-
-  it("takes a machine with no IPv6 loopback as contained", () => {
-    expect(judged({ machine6: undefined }, "darwin")).toBe("contained");
-  });
-
-  it("leaves this machine to Linux, whose sandbox filters by port alone", () => {
-    expect(judged({ machine: "open", machine6: "open" }, "linux")).toBe(
-      "contained",
+    expect(judged("EAI_AGAIN", "ENOTFOUND", "darwin")).toBe(
+      "hostname lookups fail in the sandbox (EAI_AGAIN), though they work outside it",
     );
   });
 });

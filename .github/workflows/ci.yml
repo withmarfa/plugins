@@ -228,10 +228,18 @@ jobs:
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
         run: sh scripts/release/compile-native-launcher.sh
+      # A test makes a network namespace of its own, and Ubuntu's AppArmor
+      # gives an unprivileged user namespace no capabilities by default.
+      # Cargo reads host/sandbox/.cargo/config.toml only when it runs there.
       - name: Test the Linux launcher
+        working-directory: host/sandbox
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo
-        run: . "$HOME/.cargo/env" && cargo test --locked --manifest-path host/sandbox/Cargo.toml
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          . "$HOME/.cargo/env" && cargo test --locked
       - name: Bundle every connector
         run: node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"
       - name: Run each bundle's --help under the permission flags

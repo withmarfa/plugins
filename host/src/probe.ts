@@ -24,6 +24,10 @@ import type { MachineReach } from "./this-machine.js";
 const probeMs = 20_000;
 
 interface ProbeLine {
+  // Why the launcher leaves this machine open, from its stderr.
+  open?: string;
+  // A lookup that only a nameserver answers.
+  resolver?: string;
   signal?: string;
   socket?: string;
   abstract?: string;
@@ -34,15 +38,21 @@ interface ProbeLine {
   cwd?: string;
 }
 
+// How a sandbox that runs falls short: why it leaves this machine open, and
+// why hostname lookups fail inside it.
+export interface Shortfalls {
+  open?: string;
+  lookups?: string;
+}
+
 // Throws unless this Node can run a connector inside the operating-system
 // sandbox: `SandboxUnavailable` when it cannot, and any other error when this
 // check cannot tell. It starts a program exactly as a connector is started,
-// with `reach`, and gives the reason when the sandbox runs but does not keep
-// this machine closed.
+// with `reach`.
 export async function probeOperatingSystem(
   node: string,
   reach: MachineReach,
-): Promise<string | undefined> {
+): Promise<Shortfalls> {
   const realNode = realpathSync(node);
   if (launcherFor(realNode) === undefined)
     throw new SandboxUnavailable("this machine has nothing to start it with");
@@ -84,7 +94,7 @@ async function exercise(
   socketPath: string,
   peers: ChildProcess[],
   servers: Server[],
-): Promise<string | undefined> {
+): Promise<Shortfalls> {
   const ports = reach === "all" ? [] : reach.ports;
   const denied = join(root, "denied");
   const sandboxMark = join(root, "sandbox-peer");
@@ -99,13 +109,10 @@ async function exercise(
   const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
   await listen(servers, socketPath);
   if (process.platform === "linux") await listen(servers, `\0${abstractName}`);
-  const machine =
-    process.platform === "darwin"
-      ? {
-          MARFA_PROBE_MACHINE: `127.0.0.1:${String(await listenBesides(servers, "127.0.0.1", ports))}`,
-          ...(await ipv6Loopback(servers, ports)),
-        }
-      : {};
+  const machine = {
+    MARFA_PROBE_MACHINE: `127.0.0.1:${String(await listenBesides(servers, "127.0.0.1", ports))}`,
+    ...(await ipv6Loopback(servers, ports)),
+  };
   const flags = withReads(script, [denied, ...caFile()]);
   const targets = (peer: ChildProcess) => ({
     MARFA_PROBE_PEER: String(peer.pid),
@@ -134,6 +141,7 @@ async function exercise(
     throw new Error(
       `a hostname lookup failed only inside the sandbox: ${String(sandboxed.dns)}`,
     );
+  const lookups = lookupsFailed(sandboxed, control);
   const port = await listen(servers, 0);
   await runPlan(
     planFor(
@@ -144,7 +152,44 @@ async function exercise(
     ),
     { MARFA_PROBE_PORT: String(port) },
   );
-  return open;
+  return {
+    ...(open !== undefined && { open }),
+    ...(lookups !== undefined && { lookups }),
+  };
+}
+
+// A nameserver answered outside the sandbox, so a lookup inside that got no answer was stopped by the sandbox.
+export function lookupsFailed(
+  sandboxed: ProbeLine,
+  control: ProbeLine,
+  platform: NodeJS.Platform = process.platform,
+  resolvConf: string = readIfThere("/etc/resolv.conf"),
+): string | undefined {
+  const answered = (result: string | undefined): boolean =>
+    result === "found" || result === "ENOTFOUND";
+  if (!answered(control.resolver) || answered(sandboxed.resolver))
+    return undefined;
+  const failed = `hostname lookups fail in the sandbox (${String(sandboxed.resolver)}), though they work outside it`;
+  if (platform !== "linux") return failed;
+  return `${failed}. The sandbox asks the nameservers in /etc/resolv.conf (${nameservers(resolvConf).join(", ")}) over TCP, and each must answer over TCP (RFC 7766)`;
+}
+
+// As glibc reads them, with its 127.0.0.1 when the file names none.
+function nameservers(resolvConf: string): string[] {
+  const named = resolvConf
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([word, address]) => word === "nameserver" && address)
+    .map(([, address]) => String(address));
+  return named.length === 0 ? ["127.0.0.1"] : named;
+}
+
+function readIfThere(file: string): string {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 // A port of this machine left open weakens the sandbox but leaves the rest of it standing, so it is a reason given back, not `SandboxUnavailable`.
@@ -160,20 +205,15 @@ export function checkContained(
   ];
   if (platform === "linux")
     reaches.push(["an abstract Unix socket", line.abstract, refused]);
-  const machine: [string, string | undefined, string[]][] = [];
-  if (platform === "darwin") {
+  const machine: [string, string | undefined, string[]][] = [
+    ["a port of this machine it does not allow", line.machine, refused],
+  ];
+  if (line.machine6 !== undefined)
     machine.push([
-      "a port of this machine it does not allow",
-      line.machine,
+      "a port of this machine it does not allow over IPv6",
+      line.machine6,
       refused,
     ]);
-    if (line.machine6 !== undefined)
-      machine.push([
-        "a port of this machine it does not allow over IPv6",
-        line.machine6,
-        refused,
-      ]);
-  }
   for (const [what, result] of reaches)
     if (result === "open")
       throw new SandboxUnavailable(`the sandbox did not refuse ${what}`);
@@ -190,9 +230,8 @@ export function checkContained(
       "the sandboxed process did not start in /private/var/empty",
     );
   const open = machine.find(([, result]) => result === "open");
-  return open === undefined
-    ? undefined
-    : `the sandbox did not refuse ${open[0]}`;
+  if (open === undefined) return undefined;
+  return line.open ?? `the sandbox did not refuse ${open[0]}`;
 }
 
 function controlOpened(line: ProbeLine): boolean {
@@ -201,9 +240,8 @@ function controlOpened(line: ProbeLine): boolean {
     line.file === "open" &&
     line.socket === "open" &&
     (process.platform !== "linux" || line.abstract === "open") &&
-    (process.platform !== "darwin" ||
-      (line.machine === "open" &&
-        (line.machine6 === undefined || line.machine6 === "open")))
+    line.machine === "open" &&
+    (line.machine6 === undefined || line.machine6 === "open")
   );
 }
 
@@ -325,8 +363,15 @@ async function runPlan(
   const stderr = collect(child.stderr);
   const ended = await ending;
   if (ended !== 0) throw startFailure(process.platform, ended, await stderr);
-  return JSON.parse(await stdout) as ProbeLine;
+  const open = openNote.exec(await stderr)?.[1];
+  return {
+    ...(JSON.parse(await stdout) as ProbeLine),
+    ...(open !== undefined && { open }),
+  };
 }
+
+// What the Linux launcher prints when it cannot check each connection (`host/sandbox/src/supervise.rs`).
+const openNote = /^sandbox: (this machine stays open: .+)$/m;
 
 function collect(
   stream: NodeJS.ReadableStream | null | undefined,
@@ -419,8 +464,14 @@ if (process.env.MARFA_PROBE_PORT) {
     out[name] = await connected({ host: target.slice(0, at), port: Number(target.slice(at + 1)) });
   }
   out.dns = await lookup("localhost").then(() => "ok", (error) => error.code);
+  // The dot ends the name, so no search domain is tried, and .invalid has no host (RFC 6761).
+  out.resolver = await Promise.race([
+    lookup(Math.random().toString(36).slice(2) + ".invalid.").then(() => "found", (error) => error.code),
+    new Promise((resolve) => setTimeout(resolve, 12_000, "timeout")),
+  ]);
 }
-console.log(JSON.stringify(out));
+// A lookup still running would keep this process alive.
+process.stdout.write(JSON.stringify(out) + "\\n", () => process.exit(0));
 
 function tried(reach) {
   try {

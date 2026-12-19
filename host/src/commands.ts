@@ -595,11 +595,11 @@ export function status(
   const { degraded } = report;
   if (degraded !== null) {
     const one = degraded.connectors.length === 1;
-    const how = degraded.sandboxed
-      ? `in the operating-system sandbox, but it does not keep this machine closed to ${one ? "it" : "them"}`
-      : "without the operating-system sandbox";
+    const runs = `Degraded: ${degraded.connectors.join(", ")} ${one ? "runs" : "run"}`;
     io.out(
-      `Degraded: ${degraded.connectors.join(", ")} ${one ? "runs" : "run"} ${how}${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
+      degraded.sandboxed
+        ? `${runs} in the operating-system sandbox, but ${degraded.reason ?? "the sandbox falls short here"}.`
+        : `${runs} without the operating-system sandbox${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
     );
   }
   for (const line of connectorLines(current)) io.out(line);

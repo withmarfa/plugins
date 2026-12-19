@@ -151,7 +151,20 @@ describe("the ports of this machine a connector may reach", () => {
     origin: string,
     env: NodeJS.ProcessEnv = {},
     machine = mac(),
-  ) => machinePorts(origin, scratch(), env, soon(), machine);
+  ) => machinePorts(origin, scratch(), env, soon(), machine, "darwin");
+
+  it("holds no Apple bridge port on Linux, where the bridge does not run", async () => {
+    expect(
+      await machinePorts(
+        "http://localhost:4000",
+        scratch(),
+        { OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318" },
+        soon(),
+        mac(),
+        "linux",
+      ),
+    ).toEqual([4000, 4318]);
+  });
 
   it("holds Marfa's port when its address is this machine", async () => {
     expect(await ports("http://localhost:4000")).toEqual([4000, 47219]);

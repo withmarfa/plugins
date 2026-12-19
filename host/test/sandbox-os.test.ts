@@ -25,17 +25,15 @@ describe("the operating-system probe", () => {
   it("denies a signal, an outside socket and a file the flags would allow, and the control allows them", async () => {
     await expect(
       probeOperatingSystem(node, { ports: [443, 47219] }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({});
   }, 90_000);
-  it("still finds a sandbox, and says so, when its profile leaves this machine open", async () => {
-    // The witness of the refusal above: the same probe through a profile with no deny for this machine.
-    await expect(probeOperatingSystem(node, "all")).resolves.toBe(
-      process.platform === "darwin"
-        ? "the sandbox did not refuse a port of this machine it does not allow"
-        : undefined,
-    );
+  it("still finds a sandbox, and says so, when it leaves this machine open", async () => {
+    // The witness of the refusal above: the same probe with this machine allowed.
+    await expect(probeOperatingSystem(node, "all")).resolves.toEqual({
+      open: "the sandbox did not refuse a port of this machine it does not allow",
+    });
   }, 90_000);
-  it("exchanges UDP and verified TLS data with local peers on the ports it allows, under the production flags", async () => {
+  it("exchanges verified TLS data, and UDP where the sandbox allows datagrams, with local peers on the ports it allows, under the production flags", async () => {
     const dir = await mkdtemp(join(tmpdir(), "probe-tls-"));
     const datagrams = createSocket("udp4");
     const tls = createServer();

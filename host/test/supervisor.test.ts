@@ -1677,19 +1677,18 @@ describe("what a sandboxed connector may reach on this machine", () => {
     };
   };
 
-  const darwin = (
+  const sandboxed = (
     ports: () => readonly number[] = () => [443, 47219],
     settingsMs?: number,
   ) =>
     supervised(undefined, () => Promise.resolve({ mode: "on" }), undefined, {
-      platform: "darwin",
       ports,
       ...(settingsMs !== undefined && { settingsMs }),
     });
 
   it("allows the Marfa and bridge ports, read again at each start", async () => {
     const asked = { times: 0 };
-    const host = darwin(() => {
+    const host = sandboxed(() => {
       asked.times += 1;
       return [443, 47000 + asked.times];
     });
@@ -1714,11 +1713,8 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("gives a connector no reach when it starts without the sandbox", async () => {
-    const host = supervised(
-      undefined,
-      () => Promise.resolve({ mode: "off", reason: "no sandbox here" }),
-      undefined,
-      { platform: "darwin" },
+    const host = supervised(undefined, () =>
+      Promise.resolve({ mode: "off", reason: "no sandbox here" }),
     );
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = "127.0.0.1";
@@ -1729,7 +1725,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("allows all of this machine once the owner sets its private hosts, read with the connector's own key", async () => {
-    const host = darwin();
+    const host = sandboxed();
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = "127.0.0.1";
     await host.step();
@@ -1750,7 +1746,6 @@ describe("what a sandboxed connector may reach on this machine", () => {
       () => Promise.resolve({ mode: "on" }),
       undefined,
       {
-        platform: "darwin",
         here: {
           hostname: () => "mac.home.arpa",
           addresses: () => ["127.0.0.1", "::1", "192.168.1.20"],
@@ -1774,7 +1769,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("reads a setting it could not read again at the next look, and starts it again once when the answer names this machine", async () => {
-    const host = darwin();
+    const host = sandboxed();
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = new Error("503 unavailable");
     await host.step();
@@ -1800,7 +1795,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("reads a setting it could not read only once for each look, however often the host ticks", async () => {
-    const host = darwin();
+    const host = sandboxed();
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = new Error("503 unavailable");
     await host.step();
@@ -1824,7 +1819,6 @@ describe("what a sandboxed connector may reach on this machine", () => {
       () => Promise.resolve({ mode: "on" }),
       undefined,
       {
-        platform: "darwin",
         here: {
           hostname: () => "mac.home.arpa",
           addresses: () => ["127.0.0.1", "::1", "100.70.0.5"],
@@ -1862,7 +1856,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("stops reading once a read answers that the owner set none", async () => {
-    const host = darwin();
+    const host = sandboxed();
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = new Error("503 unavailable");
     await host.step();
@@ -1875,7 +1869,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("keeps this machine denied while the owner has not set them", async () => {
-    const host = darwin();
+    const host = sandboxed();
     host.api.connectors = [cached(host)];
     await host.step();
     await until(() => host.spawned("rss") === 1);
@@ -1884,7 +1878,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("reads no setting named for another source", async () => {
-    const host = darwin();
+    const host = sandboxed();
     const entry = cached(host);
     host.api.connectors = [
       { ...entry, connector: { ...entry.connector, source: "feeds" } },
@@ -1897,26 +1891,11 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("reads nothing for a connector that declares no private hosts", async () => {
-    const host = darwin();
+    const host = sandboxed();
     const entry = cached(host);
     host.api.connectors = [
       { ...entry, connector: { ...entry.connector, settings: [] } },
     ];
-    host.api.privateHostsAnswer = "127.0.0.1";
-    await host.step();
-    await until(() => host.spawned("rss") === 1);
-    expect(host.api.privateHostsReads).toEqual([]);
-    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
-  });
-
-  it("reads nothing on Linux, whose sandbox cannot tell this machine apart", async () => {
-    const host = supervised(
-      undefined,
-      () => Promise.resolve({ mode: "on" }),
-      undefined,
-      { platform: "linux" },
-    );
-    host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = "127.0.0.1";
     await host.step();
     await until(() => host.spawned("rss") === 1);
@@ -1930,7 +1909,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   ] as const)(
     "starts it with this machine denied when the read is %s, and says why once",
     async (_, answer) => {
-      const host = darwin(undefined, 50);
+      const host = sandboxed(undefined, 50);
       host.api.connectors = [
         cached(host, {
           connector: {
@@ -1962,7 +1941,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   );
 
   it("waits for a new key's registration, then starts it again once the owner allows this machine", async () => {
-    const host = darwin();
+    const host = sandboxed();
     const entry = assigned(
       "rss",
       "0.0.1",
@@ -2006,7 +1985,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("leaves a connector running when its new registration shows no private hosts", async () => {
-    const host = darwin();
+    const host = sandboxed();
     const entry = assigned(
       "rss",
       "0.0.1",
@@ -2038,11 +2017,8 @@ describe("a sandbox that does not keep this machine closed", () => {
   it("still starts connectors in it, and says why in status", async () => {
     const reason =
       "the sandbox did not refuse a port of this machine it does not allow";
-    const host = supervised(
-      undefined,
-      () => Promise.resolve({ mode: "on", reason }),
-      undefined,
-      { platform: "darwin" },
+    const host = supervised(undefined, () =>
+      Promise.resolve({ mode: "on", reason }),
     );
     host.api.connectors = [
       assigned("rss", "0.0.1", host.server.serve("rss", connectorCode())),

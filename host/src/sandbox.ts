@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { inputPaths, takeInputs, type Inputs } from "./inputs.js";
 import type { Log } from "./log.js";
-import { probeOperatingSystem } from "./probe.js";
+import { probeOperatingSystem, type Shortfalls } from "./probe.js";
 import { SandboxUnavailable } from "./sandbox-plan.js";
 import type { MachineReach } from "./this-machine.js";
 
@@ -13,13 +13,13 @@ export type Mode = "on" | "off";
 export interface Decision {
   mode: Mode | "unknown";
   inputs?: Inputs;
-  // Why it is not `on`, or why `on` does not keep this machine closed.
+  // Why it is not `on`, or how `on` falls short.
   reason?: string;
 }
 
 export interface Machine {
   inputPaths(node: string): Promise<string[]>;
-  probe(node: string, reach: MachineReach): Promise<string | undefined>;
+  probe(node: string, reach: MachineReach): Promise<Shortfalls>;
 }
 
 export class ConnectorSandbox {
@@ -50,14 +50,16 @@ export class ConnectorSandbox {
       const node = realpathSync(this.node);
       // Taken before the probe, so a change during it is seen later.
       const inputs = takeInputs(await this.machine.inputPaths(node));
-      const open = await this.machine.probe(node, {
+      const { open, lookups } = await this.machine.probe(node, {
         ports: await this.ports(),
       });
-      this.say("on", open);
+      const short = [open, lookups].filter((reason) => reason !== undefined);
+      const reason = short.length === 0 ? undefined : short.join("; ");
+      this.say("on", reason);
       return {
         mode: "on",
         inputs,
-        ...(open !== undefined && { reason: open }),
+        ...(reason !== undefined && { reason }),
       };
     } catch (error) {
       const mode = error instanceof SandboxUnavailable ? "off" : "unknown";
@@ -75,15 +77,15 @@ export class ConnectorSandbox {
         : `${mode} ${reason?.replace(/\d+/g, "") ?? ""}`;
     if (this.said === before) return;
     const how = {
-      on: "connectors start in the operating-system sandbox, but it does not keep this machine closed",
-      off: "connectors start without the operating-system sandbox, under the host's usual limits",
+      on: "connectors start in the operating-system sandbox, but",
+      off: "connectors start without the operating-system sandbox, under the host's usual limits:",
       unknown:
-        "no connector starts until the host can check the operating-system sandbox",
+        "no connector starts until the host can check the operating-system sandbox:",
     }[mode];
     this.log(
       this.said === undefined
         ? "connectors start in the operating-system sandbox again"
-        : `${how}: ${reason ?? ""}`,
+        : `${how} ${reason ?? ""}`,
     );
   }
 }

@@ -18,11 +18,17 @@ socket.end();
 const udp = createSocket("udp4");
 try {
   udp.connect(Number(process.env.UDP_PORT), "127.0.0.1");
-  await once(udp, "connect", { signal: deadline });
-  const received = once(udp, "message", { signal: deadline });
-  udp.send("hello");
-  const [message] = await received;
-  if (String(message) !== "hello") throw new Error("UDP echo failed");
+  // The Linux sandbox refuses internet datagrams, whose address it cannot check.
+  if (process.platform === "linux") {
+    const [error] = await once(udp, "error", { signal: deadline });
+    if (error.code !== "EPERM") throw error;
+  } else {
+    await once(udp, "connect", { signal: deadline });
+    const received = once(udp, "message", { signal: deadline });
+    udp.send("hello");
+    const [message] = await received;
+    if (String(message) !== "hello") throw new Error("UDP echo failed");
+  }
 } finally {
   udp.close();
 }

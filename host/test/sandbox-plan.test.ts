@@ -91,37 +91,41 @@ describe("planning a connector start", () => {
     expect(macosParameters("all")).toEqual([]);
   });
 
-  it.each([0, 65536, 1.5, Number.NaN, -1])(
-    "refuses %s as a port before it reaches the profile",
-    (port) => {
+  describe.each(["darwin", "linux"] as const)("on %s", (platform) => {
+    it.each([0, 65536, 1.5, Number.NaN, -1])(
+      "refuses %s as a port before it reaches the sandbox",
+      (port) => {
+        expect(() =>
+          planConnector({
+            mode: "on",
+            platform,
+            node,
+            file,
+            args: flags,
+            env: {},
+            launcher: "/opt/host/sandbox",
+            reach: { ports: [443, port] },
+          }),
+        ).toThrow("is not a port");
+      },
+    );
+
+    it("refuses a start that does not say what it may reach on this machine", () => {
       expect(() =>
         planConnector({
           mode: "on",
-          platform: "darwin",
+          platform,
           node,
           file,
           args: flags,
           env: {},
-          reach: { ports: [443, port] },
+          launcher: "/opt/host/sandbox",
         }),
-      ).toThrow("is not a port");
-    },
-  );
-
-  it("refuses a macOS start that does not say what it may reach on this machine", () => {
-    expect(() =>
-      planConnector({
-        mode: "on",
-        platform: "darwin",
-        node,
-        file,
-        args: flags,
-        env: {},
-      }),
-    ).toThrow("does not say what it may reach on this machine");
+      ).toThrow("does not say what it may reach on this machine");
+    });
   });
 
-  it("starts Linux under the shipped launcher", () => {
+  it("starts Linux under the shipped launcher with the ports it allows on this machine", () => {
     const plan = planConnector({
       mode: "on",
       platform: "linux",
@@ -130,12 +134,44 @@ describe("planning a connector start", () => {
       args: flags,
       env: { PATH: "/usr/bin" },
       launcher: "/opt/host/sandbox",
+      reach: { ports: [443, 4318] },
     });
     expect(plan).toEqual({
       executable: "/opt/host/sandbox",
-      args: [node, file, "--", node, ...flags],
+      args: [
+        node,
+        file,
+        "--port",
+        "443",
+        "--port",
+        "4318",
+        "--",
+        node,
+        ...flags,
+      ],
       env: { PATH: "/usr/bin" },
     });
+  });
+
+  it("leaves this machine reachable on Linux once the owner allows it", () => {
+    const plan = planConnector({
+      mode: "on",
+      platform: "linux",
+      node,
+      file,
+      args: flags,
+      env: {},
+      launcher: "/opt/host/sandbox",
+      reach: "all",
+    });
+    expect(plan.args).toEqual([
+      node,
+      file,
+      "--this-machine",
+      "--",
+      node,
+      ...flags,
+    ]);
   });
 
   it("runs the fallback with the same Node permissions and environment", () => {

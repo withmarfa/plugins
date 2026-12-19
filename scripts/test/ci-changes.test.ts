@@ -378,6 +378,7 @@ interface Workflow {
         run?: string;
         if?: string;
         env?: Record<string, string>;
+        "working-directory"?: string;
       }[];
     }
   >;
@@ -600,11 +601,21 @@ describe("each job reads its answer", () => {
       "pnpm install --frozen-lockfile",
       "pnpm build",
       "sh scripts/release/compile-native-launcher.sh",
-      '. "$HOME/.cargo/env" && cargo test --locked --manifest-path host/sandbox/Cargo.toml',
+      [
+        "if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then",
+        "  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+        "fi",
+        '. "$HOME/.cargo/env" && cargo test --locked',
+        "",
+      ].join("\n"),
       'node --experimental-strip-types scripts/bundle-connectors.ts --version 0.0.0 --out "${RUNNER_TEMP}/bundles"',
       'node --experimental-strip-types scripts/check-bundles.ts "${RUNNER_TEMP}/bundles"',
       "pnpm proof --group rss",
     ]);
+    const launcher = (jobs["bundles"]?.steps ?? []).find((step) =>
+      step.run?.includes("cargo test"),
+    );
+    expect(launcher?.["working-directory"]).toBe("host/sandbox");
     const proof = (jobs["bundles"]?.steps ?? []).find(
       (step) => step.run === "pnpm proof --group rss",
     );
