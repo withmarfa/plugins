@@ -17,6 +17,7 @@ import {
   bundle,
   install,
   InstallRefused,
+  latestRelease,
   proveAgainstPublished,
   readPublished,
   releaseAddress,
@@ -144,7 +145,7 @@ export async function provePlugins(
     );
 
     await check(
-      "plugins: a plugin installs by name from a release folder served over HTTP, as the bundle its index lists, whose SHA-256 the server keeps as its fingerprint",
+      "plugins: a plugin installs by name only from a release whose proof holds: a release folder served over HTTP with no tag is refused plugins_unproven and installs nothing, and the latest published release installs as the bundle its index lists, whose SHA-256 the server keeps as its fingerprint",
       async () => {
         const base = join(work, "name");
         await writeSource(base, "proof-name", {
@@ -157,12 +158,37 @@ export async function provePlugins(
         served.push(release_.server);
         // A folder of this name in the working folder would be taken for a
         // path, so the install runs where there is none.
-        const done = await install("proof-name", "proof-name", target, {
-          address: release_.url,
-          cwd: join(work, "name"),
+        let refused: InstallRefused | undefined;
+        try {
+          await install("proof-name", "proof-name", target, {
+            address: release_.url,
+            cwd: join(work, "name"),
+          });
+        } catch (error) {
+          if (!(error instanceof InstallRefused)) throw error;
+          refused = error;
+        }
+        const left = await runMarfa(
+          ["--json", "plugins", "get", "proof-name"],
+          {
+            env: { MARFA_API_URL: url, MARFA_API_KEY: minted.key },
+          },
+        );
+        if (refused?.code !== "plugins_unproven" || left.code === 0) {
+          throw new Error(
+            `the untagged release was ${refused === undefined ? "installed" : `refused ${refused.code}`}, and plugins get exited ${String(left.code)}`,
+          );
+        }
+
+        const name = "notices";
+        const index = (await readPublished(latestRelease))?.plugins.find(
+          (entry) => entry.name === name,
+        );
+        const done = await install(name, name, target, {
+          address: latestRelease,
+          cwd: work,
         });
-        const index = (await readPublished(release_.url))?.plugins[0];
-        const ran = await runMarfa(["--json", "plugins", "get", "proof-name"], {
+        const ran = await runMarfa(["--json", "plugins", "get", name], {
           env: { MARFA_API_URL: url, MARFA_API_KEY: minted.key },
         });
         const fingerprint = (JSON.parse(ran.stdout) as { fingerprint?: string })
@@ -176,7 +202,7 @@ export async function provePlugins(
             `outcome ${done.outcome}, fingerprint ${String(fingerprint)}, index ${index?.sha256 ?? "empty"}`,
           );
         }
-        return `installed ${done.version} from ${release_.url}, fingerprint ${fingerprint}`;
+        return `the untagged release was refused ${refused.code}; installed ${name} ${done.version} from ${latestRelease}, fingerprint ${fingerprint}`;
       },
     );
 
