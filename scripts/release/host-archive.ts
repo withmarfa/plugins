@@ -131,6 +131,7 @@ export async function bundleHost(
   await mkdir(dirname(file), { recursive: true });
   const result = await build({
     entryPoints: [join(root, "host/src/main.ts")],
+    absWorkingDir: root,
     bundle: true,
     format: "esm",
     platform: "node",

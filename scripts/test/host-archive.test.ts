@@ -267,6 +267,28 @@ describe("bundling the host", () => {
     expect(text).not.toMatch(/\/Users\/[A-Za-z0-9._-]+/);
   });
 
+  it("writes the same module when started from another folder", async () => {
+    const out = await emptyTree();
+    made.push(out);
+    const here = join(import.meta.dirname, "..", "..");
+    execFileSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--no-warnings",
+        "--input-type=module",
+        "--eval",
+        `const { bundleHost } = await import(${JSON.stringify(join(here, "scripts", "release", "host-archive.ts"))}); await bundleHost(${JSON.stringify(join(out, "host.mjs"))}, { repository: ${JSON.stringify(defaultRepository)} });`,
+      ],
+      { cwd: join(here, "host"), stdio: "pipe" },
+    );
+    const inPlace = join(out, "in-place.mjs");
+    await bundleHost(inPlace, { repository: defaultRepository });
+    expect(await readFile(join(out, "host.mjs"))).toEqual(
+      await readFile(inPlace),
+    );
+  }, 60_000);
+
   it("updates from the repository the release names, so a fork's build updates from the fork", async () => {
     const file = join(await emptyTree(), "host.mjs");
     made.push(join(file, ".."));
