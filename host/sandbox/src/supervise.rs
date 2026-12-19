@@ -1,11 +1,9 @@
 //! Runs the connector as a child whose every `connect` this process decides.
 //!
-//! The child sends each `connect` here through seccomp user notification.
-//! For each one this process takes the child's socket and a copy of the
-//! address, decides on that copy and connects the socket itself, so the
-//! child cannot change either after the check. When the kernel or a
-//! container refuses what this needs, the child runs with `connect` open,
-//! keeping the rest of its sandbox, and this process says why on stderr.
+//! It takes the child's socket and a copy of the address, decides on that copy
+//! and connects the socket itself, so the child cannot change either after the
+//! check. Where the kernel or a container refuses this, `connect` stays open,
+//! the rest of the sandbox holds, and this process says why on stderr.
 
 use crate::machine::{self, Rule};
 use crate::Failure;
