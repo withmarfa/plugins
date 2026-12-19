@@ -257,7 +257,10 @@ export async function proveConnectorHost(
         await writeFile(file, JSON.stringify(plugin, null, 2));
       },
     });
-    await setSettings(url, "rss", { rss_feeds: `${feeds.url}/atom.xml` });
+    await setSettings(url, "rss", {
+      rss_feeds: `${feeds.url}/atom.xml`,
+      rss_private_hosts: "127.0.0.1",
+    });
     const made = await manager.POST("/connector-hosts", {
       body: { name: "proof machine" },
     });
@@ -420,8 +423,9 @@ export async function proveConnectorHost(
       },
     );
     const fallbackRun = (await lastRun())?.id;
+    await setSettings(url, "rss", { rss_feeds: `${feeds.url}/atom.xml` });
     await check(
-      "connector-host: in the sandbox RSS reaches Marfa's port and reports its run; until the owner sets rss_private_hosts, macOS refuses its feed on another port of this machine, and Linux, whose sandbox filters by port alone, lets it be read",
+      "connector-host: in the sandbox RSS reaches Marfa's port and reports its run, and the host reads as not degraded (on macOS its probe found this machine's other ports refused); until the owner sets rss_private_hosts, its feed on this machine is refused",
       async () => {
         running.start();
         try {
@@ -447,17 +451,10 @@ export async function proveConnectorHost(
           const said = await readFile(join(home, "logs", "rss.log"), "utf8");
           const refused = said
             .split("\n")
-            .find((line) => line.includes("(EPERM)"));
-          if (process.platform !== "darwin") {
-            if (latest?.outcome !== "succeeded" || refused !== undefined)
-              throw new Error(
-                `the run was ${String(latest?.outcome)}: ${String(latest?.error)}\n${said}`,
-              );
-            return "the sandboxed run read the feed on this machine and reported succeeded";
-          }
+            .find((line) => line.includes("rss_private_hosts"));
           if (latest?.outcome !== "failed" || refused === undefined)
             throw new Error(
-              `the run was ${String(latest?.outcome)}, and the sandbox refused no connection:\n${said}`,
+              `the run was ${String(latest?.outcome)}, and its feed on this machine was not refused:\n${said}`,
             );
           return `the sandboxed run reached Marfa and reported ${latest.outcome}: ${String(latest.error)}; its log: ${refused.trim()}`;
         } finally {
