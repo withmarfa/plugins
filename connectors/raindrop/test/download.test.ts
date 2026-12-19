@@ -2,12 +2,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { describe, expect, it } from "vitest";
-import {
-  download,
-  limited,
-  StorageFailed,
-  typeOf,
-} from "../src/download.js";
+import { download, limited, StorageFailed, typeOf } from "../src/download.js";
 
 const api = "https://api.raindrop.io/rest/v1/";
 
@@ -43,9 +38,9 @@ describe("which addresses a file is fetched from", () => {
       );
       expect(fetched.type).toBe("text/html");
       expect(await new Response(fetched.body).text()).toBe("kept");
-      await expect(
-        download("http://example.com/a", options),
-      ).rejects.toThrow("the address is not usable");
+      await expect(download("http://example.com/a", options)).rejects.toThrow(
+        "the address is not usable",
+      );
     } finally {
       storage.closeAllConnections();
       await new Promise((done) => storage.close(done));

@@ -66,7 +66,6 @@ function timeoutOf(milliseconds: number): number {
   return milliseconds;
 }
 
-
 // A stop is the kit's, and passes as it is; any other failure to get an answer,
 // a timeout included, is the vendor not answering.
 function unanswered(error: unknown, signal: AbortSignal): unknown {

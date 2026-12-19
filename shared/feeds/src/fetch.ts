@@ -1,7 +1,6 @@
 import { FetchRefused, guardedFetch } from "@withmarfa/connector/fetch";
 import { hostOf, isPrivate } from "@withmarfa/connector/network";
 import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
 const fetchTimeoutMs = 60_000;
 
@@ -231,8 +230,6 @@ export async function streamFrom(
   }
   return {
     ...answer,
-    body: Readable.fromWeb(
-      response.body as NodeReadableStream,
-    ),
+    body: Readable.fromWeb(response.body),
   };
 }

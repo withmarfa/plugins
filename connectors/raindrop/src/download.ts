@@ -105,7 +105,10 @@ export async function download(
 }
 
 // The body is within `options.max`: the kit's guarded fetch caps it there.
-export function received(response: Response, options: DownloadOptions): Fetched {
+export function received(
+  response: Response,
+  options: DownloadOptions,
+): Fetched {
   if (response.body === null) {
     throw new StorageFailed("the answer has no body");
   }

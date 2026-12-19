@@ -176,9 +176,12 @@ export async function openAsset(
         timeoutMs: Infinity,
       });
     } catch (error) {
-      if (error instanceof BodyTooLarge)
-        throw new Error("GitHub asset exceeds the byte limit");
-      throw new Error("GitHub asset download failed");
+      throw new Error(
+        error instanceof BodyTooLarge
+          ? "GitHub asset exceeds the byte limit"
+          : "GitHub asset download failed",
+        { cause: error },
+      );
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     await response.body?.cancel();

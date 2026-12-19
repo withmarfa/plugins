@@ -4,14 +4,9 @@ import tseslint from "typescript-eslint";
 
 const outbound =
   "Connectors reach the network only through guardedFetch from @withmarfa/connector/fetch.";
-const transports = [
-  "http",
-  "https",
-  "net",
-  "tls",
-  "dgram",
-  "http2",
-].flatMap((name) => [name, `node:${name}`]);
+const transports = ["http", "https", "net", "tls", "dgram", "http2"].flatMap(
+  (name) => [name, `node:${name}`],
+);
 
 // Every outbound request in a connector goes through the kit's guarded fetch,
 // which refuses private and loopback addresses the host's sandbox cannot.

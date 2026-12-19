@@ -28,11 +28,7 @@ const longestTimer = 2_147_483_647;
  * - `too_many_redirects`: more redirects than `maxRedirects`.
  */
 export type FetchRefusal =
-  | "not_https"
-  | "not_web"
-  | "credentials"
-  | "redirect"
-  | "too_many_redirects";
+  "not_https" | "not_web" | "credentials" | "redirect" | "too_many_redirects";
 
 const refusalText: Record<FetchRefusal, string> = {
   not_https: "the address is not https",
@@ -439,14 +435,9 @@ function bodyOf(
   const flowing =
     decoder === undefined
       ? pipeline(response, counted(maxBytes), out, { signal: stop })
-      : pipeline(
-          response,
-          counted(maxBytes),
-          decoder,
-          counted(maxBytes),
-          out,
-          { signal: stop },
-        );
+      : pipeline(response, counted(maxBytes), decoder, counted(maxBytes), out, {
+          signal: stop,
+        });
   flowing.then(settle, settle);
   const chunks = out[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   return new ReadableStream<Uint8Array>(

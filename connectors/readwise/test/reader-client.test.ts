@@ -92,9 +92,7 @@ describe("Reader GET transport", () => {
     );
     await expect(client().document("wanted")).rejects.toThrow(/unrelated/);
     expect(mock.mock.calls[0]?.[0]).toBeInstanceOf(URL);
-    expect((mock.mock.calls[0]?.[0] as URL).searchParams.get("id")).toBe(
-      "wanted",
-    );
+    expect(mock.mock.calls[0]?.[0].searchParams.get("id")).toBe("wanted");
     const init = mock.mock.calls[0]?.[1];
     expect(init).toMatchObject({ redirect: "manual" });
     expect(new Headers(init?.headers).get("Authorization")).toMatch(

@@ -104,7 +104,7 @@ export async function download(
       });
     } catch (error) {
       if (error instanceof BodyTooLarge) throw new StorageLimitExceeded(max);
-      throw new Error("Readwise storage download failed");
+      throw new Error("Readwise storage download failed", { cause: error });
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     await response.body?.cancel();

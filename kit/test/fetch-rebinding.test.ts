@@ -72,8 +72,8 @@ it("is the connection's answer that is judged: a public one is not refused", asy
     firstByteMs: 300,
   }).catch((error: unknown) => error);
   expect(failure).not.toBeInstanceOf(RefusedAddress);
-  expect(
-    failure instanceof FetchTimedOut || failure instanceof TypeError,
-  ).toBe(true);
+  expect(failure instanceof FetchTimedOut || failure instanceof TypeError).toBe(
+    true,
+  );
   expect(reached).toBe(0);
 });

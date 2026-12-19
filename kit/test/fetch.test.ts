@@ -115,8 +115,10 @@ afterEach(() => {
   seen = [];
 });
 
-const a = (path: string): string => `http://127.0.0.1:${String(ports.a)}${path}`;
-const b = (path: string): string => `http://127.0.0.1:${String(ports.b)}${path}`;
+const a = (path: string): string =>
+  `http://127.0.0.1:${String(ports.a)}${path}`;
+const b = (path: string): string =>
+  `http://127.0.0.1:${String(ports.b)}${path}`;
 const secure = (path: string): string =>
   `https://localhost:${String(ports.tls)}${path}`;
 const route = (port: number, path: string, handler: Handler): void => {
@@ -173,7 +175,11 @@ describe("the address guard", () => {
   });
 
   it("refuses a redirect to a private host the owner did not allow", async () => {
-    route(ports.a, "/start", redirect(`http://localhost:${String(ports.a)}/end`));
+    route(
+      ports.a,
+      "/start",
+      redirect(`http://localhost:${String(ports.a)}/end`),
+    );
     route(ports.a, "/end", answer("reached"));
     const refused = guardedFetch(a("/start"), local);
     await expect(refused).rejects.toBeInstanceOf(RefusedAddress);
@@ -204,12 +210,19 @@ describe("the scheme", () => {
   });
 
   it("refuses a redirect from https to http", async () => {
-    route(ports.tls, "/start", redirect(`http://localhost:${String(ports.tls)}/end`));
+    route(
+      ports.tls,
+      "/start",
+      redirect(`http://localhost:${String(ports.tls)}/end`),
+    );
     const refused = trusting(secure("/start"), {
       privateHosts: new Set(["localhost"]),
     });
     await expect(refused).rejects.toBeInstanceOf(FetchRefused);
-    await expect(refused).rejects.toMatchObject({ reason: "not_https", hop: 1 });
+    await expect(refused).rejects.toMatchObject({
+      reason: "not_https",
+      hop: 1,
+    });
     expect(seen.map(({ path }) => path)).toEqual(["/start"]);
   });
 
@@ -224,7 +237,11 @@ describe("the scheme", () => {
     await expect(
       guardedFetch(`http://user:pass@127.0.0.1:${String(ports.a)}/`, local),
     ).rejects.toMatchObject({ reason: "credentials" });
-    route(ports.a, "/start", redirect(`http://u:p@127.0.0.1:${String(ports.a)}/end`));
+    route(
+      ports.a,
+      "/start",
+      redirect(`http://u:p@127.0.0.1:${String(ports.a)}/end`),
+    );
     await expect(guardedFetch(a("/start"), local)).rejects.toMatchObject({
       reason: "credentials",
       hop: 1,
@@ -270,11 +287,11 @@ describe("redirects", () => {
     });
     expect(await response.text()).toBe("done");
     const [start, away, home] = seen;
-    expect(start?.headers["authorization"]).toBe("Bearer secret");
-    expect(away?.headers["authorization"]).toBeUndefined();
-    expect(away?.headers["cookie"]).toBeUndefined();
+    expect(start?.headers.authorization).toBe("Bearer secret");
+    expect(away?.headers.authorization).toBeUndefined();
+    expect(away?.headers.cookie).toBeUndefined();
     expect(away?.headers["x-kept"]).toBe("1");
-    expect(home?.headers["authorization"]).toBe("Bearer secret");
+    expect(home?.headers.authorization).toBe("Bearer secret");
   });
 
   it("turns a POST into a GET on a 303, and keeps it on a 307", async () => {
@@ -369,9 +386,9 @@ describe("time limits", () => {
       { timeoutMs: 1.5 },
       { maxRedirects: -1 },
     ]) {
-      await expect(guardedFetch(a("/"), { ...local, ...limits })).rejects.toThrow(
-        RangeError,
-      );
+      await expect(
+        guardedFetch(a("/"), { ...local, ...limits }),
+      ).rejects.toThrow(RangeError);
     }
   });
 });
@@ -427,7 +444,10 @@ describe("the size cap", () => {
     route(ports.a, "/", (_seen, res) => {
       res.writeHead(200, { "Content-Encoding": "gzip" }).end(bomb);
     });
-    const response = await guardedFetch(a("/"), { ...local, maxBytes: 1 << 20 });
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      maxBytes: 1 << 20,
+    });
     await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
   });
 });
@@ -593,7 +613,10 @@ describe("providerAddress", () => {
   });
 
   it("allows a private https host the owner set, for that address alone", () => {
-    const address = providerAddress("https://10.0.0.5/api/v3", "vendor_api_url");
+    const address = providerAddress(
+      "https://10.0.0.5/api/v3",
+      "vendor_api_url",
+    );
     expect(address.url.href).toBe("https://10.0.0.5/api/v3");
     expect([...address.reach.privateHosts]).toEqual(["10.0.0.5"]);
     expect(address.reach.allowHttp).toBe(false);

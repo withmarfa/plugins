@@ -246,7 +246,6 @@ afterEach(() => {
   seen = [];
 });
 
-
 // Every request the kit makes for a picture is an https one, so the http
 // transport throws.
 const pictured = (https: typeof httpsRequest) =>
