@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { Log } from "@withmarfa/connector";
+import { SettingsRefused, type Log } from "@withmarfa/connector";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { followProjects, knowing, placedIn } from "../src/projects.js";
 import {
@@ -13,6 +13,7 @@ import {
   entryOf,
   langOf,
   readShape,
+  sync,
   taskFields,
   timezoneOf,
   type SyncAnswer,
@@ -602,6 +603,22 @@ describe("the mapping", () => {
       expect(accountOf(user)).toBeUndefined();
     }
   });
+});
+
+describe("the API address", () => {
+  it.each([
+    ["credentials", "https://user:secret@api.todoist.com"],
+    ["http to another machine", "http://api.todoist.com"],
+    ["a query", "https://api.todoist.com/?a=b"],
+    ["no address at all", "api.todoist.com"],
+  ])(
+    "refuses one with %s before sending, naming the setting",
+    async (_, base) => {
+      const refused = sync(base, token, "*", new AbortController().signal);
+      await expect(refused).rejects.toBeInstanceOf(SettingsRefused);
+      await expect(refused).rejects.toThrow("todoist_api_url");
+    },
+  );
 });
 
 describe("the connector, run as a process", () => {
