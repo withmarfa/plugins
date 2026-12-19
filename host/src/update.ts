@@ -588,6 +588,26 @@ async function vouchFor(
   }
 }
 
+// The release runs this before it publishes, with this release's host and the one before, so it never publishes a release a host would refuse.
+export function checkProof(
+  version: string,
+  bundle: Buffer,
+  files: { name: string; sha256: string }[],
+  request: Pick<UpdateRequest, "repository" | "publisher" | "proof"> = {},
+): void {
+  const repository = request.repository ?? pluginsRepository();
+  const publisher = request.publisher ?? releasePublisher();
+  if (repository === undefined || publisher === undefined)
+    throw new ProofRefused(
+      "this copy was not built by a release, so it has no repository to hold the proof to",
+    );
+  const proof = request.proof ?? sigstoreProof(shippedTrust());
+  const vouched = proof.vouch(bundle, { repository, publisher, version });
+  for (const file of files)
+    if (!vouched.names(file.name, file.sha256))
+      throw new ProofRefused(`it does not name ${file.name} at its SHA-256`);
+}
+
 async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
   if (!hostPlatforms.some((known) => known === request.platform)) {
     throw refuse(

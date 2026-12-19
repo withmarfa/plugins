@@ -25,6 +25,7 @@ import { heldVersion, takeLock } from "../src/lock.js";
 import { updateExit } from "../src/service.js";
 import {
   activateRelease,
+  checkProof,
   dailyUpdate,
   dayMs,
   hostArchiveName,
@@ -713,6 +714,56 @@ describe("the proof of who built a release", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("the check the release runs before it publishes", () => {
+  const checksums = fixture("v0.0.41/checksums.txt");
+  const named = { name: "checksums.txt", sha256: sha256(checksums) };
+  const built = {
+    repository: released.repository,
+    publisher: released.publisher,
+  };
+
+  function refused(check: () => unknown): string {
+    try {
+      check();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ProofRefused);
+      return (error as Error).message;
+    }
+    throw new Error("the proof held");
+  }
+
+  it("holds for v0.0.41's proof and a file it names, with the root the host carries", () => {
+    expect(() => {
+      checkProof("0.0.41", fixture("v0.0.41.sigstore.json"), [named], built);
+    }).not.toThrow();
+  });
+
+  it("is refused for a file the proof does not name, another tag's proof, and a copy built outside a release", () => {
+    expect(
+      refused(() => {
+        checkProof(
+          "0.0.41",
+          fixture("v0.0.41.sigstore.json"),
+          [named, { name: "checksums.txt", sha256: "0".repeat(64) }],
+          built,
+        );
+      }),
+    ).toBe("it does not name checksums.txt at its SHA-256");
+    expect(
+      refused(() => {
+        checkProof("0.0.41", fixture("v0.0.40.sigstore.json"), [named], built);
+      }),
+    ).toMatch(/signing workflow|tag/);
+    expect(
+      refused(() => {
+        checkProof("0.0.41", fixture("v0.0.41.sigstore.json"), [named]);
+      }),
+    ).toBe(
+      "this copy was not built by a release, so it has no repository to hold the proof to",
+    );
   });
 });
 
