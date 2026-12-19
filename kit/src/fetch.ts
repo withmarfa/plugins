@@ -4,15 +4,11 @@ import {
   type IncomingMessage,
 } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
+import { BlockList, isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 import { PassThrough, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import {
-  constants,
-  createBrotliDecompress,
-  createGunzip,
-  createInflate,
-  createInflateRaw,
-} from "node:zlib";
+import * as zlib from "node:zlib";
 import { SettingsRefused } from "./environment.js";
 import { guardedLookup, hostOf, isPrivate, RefusedAddress } from "./network.js";
 import { allows, issued, type PrivateHosts } from "./private-hosts.js";
@@ -58,15 +54,19 @@ export class FetchRefused extends Error {
 }
 
 /**
- * A connection the connector host's operating-system sandbox refused. On
- * macOS it keeps a connector off this machine, apart from Marfa, the Apple
- * bridge and a telemetry collector. `hop` counts the requests before it.
+ * A connection to this machine that the operating system refused. Where the
+ * connector host's macOS sandbox keeps a connector off this machine, a
+ * connection there fails with it. `hop` counts the requests before it.
  */
 export class SandboxRefused extends Error {
   override name = "SandboxRefused";
 
   constructor(readonly hop: number) {
-    super("the connector host's sandbox keeps the connector off this machine");
+    super(
+      process.platform === "darwin"
+        ? "the connector host's sandbox refused the connection to this machine"
+        : "the operating system refused the connection to this machine",
+    );
   }
 }
 
@@ -233,8 +233,8 @@ function checked(url: URL, allowHttp: boolean, hop: number): URL {
 // know leaves the body as it was sent.
 const maxCodings = 5;
 const lenient = {
-  flush: constants.Z_SYNC_FLUSH,
-  finishFlush: constants.Z_SYNC_FLUSH,
+  flush: zlib.constants.Z_SYNC_FLUSH,
+  finishFlush: zlib.constants.Z_SYNC_FLUSH,
 };
 
 function decodersFor(header: string | undefined): Transform[] {
@@ -254,16 +254,16 @@ function decodersFor(header: string | undefined): Transform[] {
     switch (coding.trim()) {
       case "gzip":
       case "x-gzip":
-        decoders.push(createGunzip(lenient));
+        decoders.push(zlib.createGunzip(lenient));
         break;
       case "deflate":
         decoders.push(inflate());
         break;
       case "br":
         decoders.push(
-          createBrotliDecompress({
-            flush: constants.BROTLI_OPERATION_FLUSH,
-            finishFlush: constants.BROTLI_OPERATION_FLUSH,
+          zlib.createBrotliDecompress({
+            flush: zlib.constants.BROTLI_OPERATION_FLUSH,
+            finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH,
           }),
         );
         break;
@@ -287,8 +287,8 @@ function inflate(): Transform {
         }
         inner =
           ((chunk[0] ?? 0) & 0x0f) === 8
-            ? createInflate(lenient)
-            : createInflateRaw(lenient);
+            ? zlib.createInflate(lenient)
+            : zlib.createInflateRaw(lenient);
         inner.on("data", (data: Buffer) => this.push(data));
         inner.on("error", (error) => this.destroy(error));
       }
@@ -309,14 +309,46 @@ function inflate(): Transform {
   });
 }
 
-// `connect` fails with EPERM when the host's sandbox refuses the address; with
+// IPv4 rules also match IPv4-mapped IPv6.
+const loopback = new BlockList();
+loopback.addSubnet("127.0.0.0", 8, "ipv4");
+loopback.addAddress("0.0.0.0", "ipv4");
+loopback.addAddress("::1", "ipv6");
+loopback.addAddress("::", "ipv6");
+
+function onThisMachine(address: unknown): boolean {
+  if (typeof address !== "string") return false;
+  const bare = address.replace(/%.*$/, "");
+  const version = isIP(bare);
+  if (version === 0) return false;
+  const family = version === 4 ? "ipv4" : "ipv6";
+  if (loopback.check(bare, family)) return true;
+  const own = new BlockList();
+  try {
+    for (const one of Object.values(networkInterfaces()).flat()) {
+      if (one === undefined) continue;
+      own.addAddress(
+        one.address.replace(/%.*$/, ""),
+        one.family === "IPv4" ? "ipv4" : "ipv6",
+      );
+    }
+  } catch {
+    return false;
+  }
+  return own.check(bare, family);
+}
+
+// The host's sandbox refuses `connect` to this machine with EPERM, but a
+// content filter or firewall can refuse any address with EPERM too. With
 // several addresses Node gathers each attempt's error in `errors`.
-function sandboxed(error: unknown): boolean {
+function refusedHere(error: unknown): boolean {
   const attempts: unknown = (error as { errors?: unknown } | null)?.errors;
-  return [
-    error,
-    ...(Array.isArray(attempts) ? (attempts as unknown[]) : []),
-  ].some((one) => (one as NodeJS.ErrnoException | null)?.code === "EPERM");
+  return (
+    Array.isArray(attempts) && attempts.length > 0 ? attempts : [error]
+  ).every((one: unknown) => {
+    const failed = one as NodeJS.ErrnoException & { address?: unknown };
+    return failed.code === "EPERM" && onThisMachine(failed.address);
+  });
 }
 
 function counted(maxBytes: number): Transform {
@@ -444,7 +476,7 @@ export function guardedFetcher(
         } catch (error) {
           if (stop.signal.aborted) throw why;
           if (error instanceof RefusedAddress) throw new RefusedAddress(hop);
-          if (sandboxed(error)) throw new SandboxRefused(hop);
+          if (refusedHere(error)) throw new SandboxRefused(hop);
           throw new TypeError("fetch failed", { cause: error });
         }
         const status = response.statusCode ?? 0;
@@ -583,8 +615,9 @@ function bodyOf(
  * sends `Authorization` and `Cookie` only until a redirect leaves the first
  * address's origin, and caps the body and the time as `GuardedRequest` says.
  *
- * A connection the host's sandbox refused rejects with `SandboxRefused`; any
- * other failed connection with a `TypeError` whose `cause` is the error.
+ * A connection to this machine that the operating system refused rejects
+ * with `SandboxRefused`; any other failed connection with a `TypeError` whose
+ * `cause` is the error.
  */
 export const guardedFetch = guardedFetcher({
   http: httpRequest,
@@ -614,7 +647,8 @@ const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
  *
  * Only the owner sets it (a key with `connectors.manage`), so the kit allows
  * its host even where it is private. Spread `reach` into each `guardedFetch`
- * to it.
+ * to it. Where the connector host's macOS sandbox keeps a connector off this
+ * machine, a request to an address there fails with `SandboxRefused`.
  */
 export function providerAddress(
   value: string,

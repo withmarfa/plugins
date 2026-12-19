@@ -11,7 +11,7 @@ import {
   request as httpsRequest,
 } from "node:https";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   brotliCompressSync,
@@ -715,48 +715,111 @@ describe("what is sent and answered", () => {
     });
   });
 
-  it.each([
-    ["one address", (code: string) => Object.assign(new Error(code), { code })],
-    [
-      "each address Node tried",
-      (code: string) =>
-        new AggregateError([
-          Object.assign(new Error(code), { code }),
-          Object.assign(new Error(code), { code }),
-        ]),
-    ],
-  ])(
-    "names a connection the host's sandbox refused, for %s",
-    async (_name, failure) => {
-      const refusing = (code: string) =>
-        guardedFetcher({
-          http: ((url: URL, options: object) => {
-            const request = httpRequest(url, options);
-            process.nextTick(() => request.destroy(failure(code)));
-            return request;
-          }) as typeof httpRequest,
-          https: httpsRequest,
-        });
-      const refused = refusing("EPERM")(a("/"), local);
-      await expect(refused).rejects.toBeInstanceOf(SandboxRefused);
-      await expect(refused).rejects.toMatchObject({
-        hop: 0,
-        message:
-          "the connector host's sandbox keeps the connector off this machine",
-      });
-      // Witness: another code stays the TypeError fetch gives.
-      await expect(
-        refusing("ECONNRESET")(a("/"), local),
-      ).rejects.toBeInstanceOf(TypeError);
-    },
-  );
-
   it("reaches https through the transport it is given", async () => {
     route(ports.tls, "/", answer("secure"));
     const response = await trusting(secure("/"), {
       privateHosts: hosts("localhost"),
     });
     expect(await response.text()).toBe("secure");
+  });
+});
+
+describe("a connection the operating system refused", () => {
+  const refusedBy = (failure: () => Error) =>
+    guardedFetcher({
+      http: ((url: URL, options: object) => {
+        const request = httpRequest(url, options);
+        process.nextTick(() => request.destroy(failure()));
+        return request;
+      }) as typeof httpRequest,
+      https: httpsRequest,
+    });
+  // Shaped as Node's own: `address` is the one the socket tried.
+  const connectError = (code: string, address: string): Error =>
+    Object.assign(new Error(`connect ${code} ${address}:80`), {
+      code,
+      errno: -1,
+      syscall: "connect",
+      address,
+      port: 80,
+    });
+  const refused = (address: string) => () => connectError("EPERM", address);
+  const onPlatform = async (
+    platform: NodeJS.Platform,
+    run: () => Promise<void>,
+  ): Promise<void> => {
+    const real = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      await run();
+    } finally {
+      if (real !== undefined) Object.defineProperty(process, "platform", real);
+    }
+  };
+  const interfaceAddress = Object.values(networkInterfaces())
+    .flat()
+    .find((one) => one !== undefined && !one.internal)?.address;
+
+  it.each([
+    ["a loopback address", refused("127.0.0.1")],
+    ["the IPv6 loopback", refused("::1")],
+    ["the unspecified address", refused("0.0.0.0")],
+    ["an IPv4-mapped loopback", refused("::ffff:127.0.0.1")],
+    [
+      "each address Node tried",
+      () => new AggregateError([refused("::1")(), refused("127.0.0.1")()]),
+    ],
+  ])("names one to %s on this machine", async (_name, failure) => {
+    const answered = refusedBy(failure)(a("/"), local);
+    await expect(answered).rejects.toBeInstanceOf(SandboxRefused);
+    await expect(answered).rejects.toMatchObject({ hop: 0 });
+  });
+
+  it.skipIf(interfaceAddress === undefined)(
+    "names one to an address of this machine's own interfaces",
+    async () => {
+      await expect(
+        refusedBy(refused(interfaceAddress ?? ""))(a("/"), local),
+      ).rejects.toBeInstanceOf(SandboxRefused);
+    },
+  );
+
+  it.each([
+    ["to another machine", refused("203.0.113.5")],
+    [
+      "where one address Node tried is another machine's",
+      () =>
+        new AggregateError([refused("127.0.0.1")(), refused("203.0.113.5")()]),
+    ],
+    ["with another code", () => connectError("ECONNRESET", "127.0.0.1")],
+  ])(
+    "leaves one %s the TypeError fetch gives, with its cause",
+    async (_name, failure) => {
+      const cause = failure();
+      const answered = refusedBy(() => cause)(a("/"), local);
+      await expect(answered).rejects.toBeInstanceOf(TypeError);
+      await expect(answered).rejects.toMatchObject({
+        message: "fetch failed",
+        cause,
+      });
+    },
+  );
+
+  it("names the connector host's sandbox on macOS alone", async () => {
+    await onPlatform("darwin", async () => {
+      await expect(
+        refusedBy(refused("127.0.0.1"))(a("/"), local),
+      ).rejects.toThrow(
+        "the connector host's sandbox refused the connection to this machine",
+      );
+    });
+    await onPlatform("linux", async () => {
+      const answered = refusedBy(refused("127.0.0.1"))(a("/"), local);
+      await expect(answered).rejects.toThrow(
+        "the operating system refused the connection to this machine",
+      );
+      await expect(answered).rejects.not.toThrow(/sandbox/);
+    });
   });
 });
 

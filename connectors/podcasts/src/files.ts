@@ -4,11 +4,7 @@ import type {
   ScopedRunContext,
   SettingsDeclaration,
 } from "@withmarfa/connector";
-import {
-  BodyTooLarge,
-  FetchRefused,
-  SandboxRefused,
-} from "@withmarfa/connector/fetch";
+import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import { hashed } from "@withmarfa/feeds";
 import episodeType from "./podcast.episode.json" with { type: "json" };
@@ -101,7 +97,6 @@ export function refusalsIn(value: unknown): Refusals {
 export function whyNot(error: unknown): Why {
   if (error instanceof BodyTooLarge) return "large";
   return error instanceof RefusedAddress ||
-    error instanceof SandboxRefused ||
     (error instanceof FetchRefused && error.reason === "too_many_redirects")
     ? "later"
     : "soon";

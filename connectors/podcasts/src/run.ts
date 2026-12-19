@@ -185,7 +185,7 @@ function refusal(error: unknown): string | undefined {
     return `holds more than ${maxPodcastAttributes.toLocaleString("en-US")} attributes, so it is skipped`;
   }
   if (error instanceof SandboxRefused) {
-    return "is on this machine, which the connector host's sandbox keeps closed to the connector until podcasts_private_hosts names it";
+    return `could not be reached: ${error.message}, which the connector reaches only while podcasts_private_hosts names it`;
   }
   if (error instanceof RefusedAddress) {
     return error.hop === 0

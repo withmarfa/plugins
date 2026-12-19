@@ -2,7 +2,11 @@ import type { PrivateHosts } from "@withmarfa/connector/network";
 import { privateHosts } from "../src/settings.js";
 import { describe, expect, it } from "vitest";
 import { RefusedAddress } from "@withmarfa/connector/network";
-import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import {
   gettingAudio,
   audioPass,
@@ -258,6 +262,25 @@ describe("saving audio", () => {
     expect(done.made).toBe(1);
     expect(scope.of(type)).toHaveLength(1);
   });
+  it("asks again after 30 minutes when the connection to this machine was refused, since the owner can open it", async () => {
+    const scope = new FakeScope();
+    let clock = 1_000_000;
+    const episodes = new Map([library("s:1", "http://127.0.0.1/1.mp3")]);
+    const asked: string[] = [];
+    const get: GetAudio = (address) => {
+      asked.push(address);
+      return Promise.reject(new SandboxRefused(0));
+    };
+    const done = await pass(scope, episodes, get, { now: () => clock });
+    expect(done.refused).toBe(1);
+    clock += 35 * 60_000;
+    await pass(scope, episodes, get, {
+      now: () => clock,
+      refusals: done.refusals,
+    });
+    expect(asked).toHaveLength(2);
+  });
+
   it("carries an audio file attached to the episode under another key, and fetches nothing", async () => {
     const scope = new FakeScope();
     await scope.scope.upsert(type, [

@@ -38,8 +38,8 @@ export type PictureType =
  * - `not_https`: the address, or a redirect, is not `https`. An `http` address
  *   with no port is asked for over `https`; one that names a port is refused.
  * - `private_address`: the host is, or resolves to, this machine or a private
- *   network that the connector did not allow, or the connector host's sandbox
- *   refused it.
+ *   network that the connector did not allow, or the operating system refused
+ *   the connection to this machine.
  * - `tracker`: the address is a known tracker's counting pixel.
  * - `too_many_redirects`: more than four redirects.
  * - `bad_status`: the answer was not a 200. The refusal carries the answer's
