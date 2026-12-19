@@ -2,10 +2,10 @@ name: Release
 
 # A pushed tag `v<version>` publishes a GitHub Release holding the bundle of
 # every plugin at that version, each connector's code, the connector host
-# archives, `plugins.json`, a checksums file and the Sigstore bundle of the
-# build attestation. A manual run builds all of it and publishes nothing. The
-# macOS job checks the signature on each darwin archive's `lib/node` before
-# anything is published.
+# archives and their installer, `plugins.json`, a checksums file and the
+# Sigstore bundle of the build attestation. A manual run builds all of it and
+# publishes nothing. The macOS job checks the signature on each darwin
+# archive's `lib/node` before anything is published.
 on:
   push:
     tags: ["v*"]

@@ -105,6 +105,8 @@ async function uname(flag: string): Promise<string> {
   });
 }
 
+const checksums = "checksums.txt";
+
 // A stand-in release whose `node` logs its arguments and runs only `activate`, so `install` links nothing.
 async function standIn(
   releases: string,
@@ -148,6 +150,14 @@ async function standIn(
   ]);
   await writeFile(join(folder, hostArchiveName(at, platform)), archive);
   await writeFile(join(folder, proofName), standInProof(archive));
+  await writeFile(
+    join(folder, checksums),
+    `${sha256(Buffer.from("other"))}  ${hostArchiveName(at, "linux-riscv64")}\n${sha256(archive)}  ${hostArchiveName(at, platform)}\n`,
+  );
+}
+
+async function vouchFor(releases: string, at = version): Promise<string> {
+  return sha256(await readFile(join(releases, at, checksums)));
 }
 
 // Stands in for the bundle, which only a release run can make: it names the archive's digest.
@@ -660,6 +670,207 @@ describe("host/install.sh", () => {
         "Could not ask GitHub for the newest release",
       );
       expect(ran.stderr).toContain("The link was not used.");
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("host/install.sh with MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256", () => {
+  const variable = "MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256";
+
+  it("installs with neither gh nor cosign once checksums.txt has the SHA-256 the caller vouches for, searching for no tool and downloading no proof", async () => {
+    const { sys, platform } = await here();
+    const { releases, server, home, log, tools: toolLog, env } = await served();
+    try {
+      const vouched = await vouchFor(releases);
+      const ran = await run(["the-link"], {
+        ...env,
+        PATH: await tools(),
+        [variable]: vouched,
+      });
+      expect(ran.stderr).toBe("");
+      expect(ran.code).toBe(0);
+      const root = rootFor(home, sys);
+      expect(readlinkSync(join(root, "current"))).toBe(`versions/${version}`);
+      expect(await readFile(log, "utf8")).toContain("install\nthe-link\n");
+      const download = `/${defaultRepository}/releases/download/v${version}`;
+      expect(
+        server.paths.filter((path) => path.startsWith(`${download}/`)),
+      ).toEqual([
+        `${download}/${checksums}`,
+        `${download}/${hostArchiveName(version, platform)}`,
+      ]);
+
+      const again = await run(["the-link"], {
+        ...env,
+        PATH: await tools("gh", "cosign"),
+        [variable]: vouched,
+      });
+      expect(again.code).toBe(0);
+      // Without the variable the same run asks gh, as the first test shows.
+      expect(existsSync(toolLog)).toBe(false);
+      expect(server.paths.some((path) => path.endsWith(proofName))).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a checksums.txt without the SHA-256 the caller vouches for, downloading no archive", async () => {
+    const { sys, platform } = await here();
+    const { server, home, log, env } = await served();
+    try {
+      const ran = await run(["the-link"], {
+        ...env,
+        PATH: await tools(),
+        [variable]: "0".repeat(64),
+      });
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toBe(
+        `marfa-connector-host: ${checksums} of release ${version} doesn't have the SHA-256 that ${variable} names. Nothing was installed. The link was not used.\n`,
+      );
+      expect(
+        server.paths.some((path) =>
+          path.endsWith(hostArchiveName(version, platform)),
+        ),
+      ).toBe(false);
+      expect(existsSync(join(rootFor(home, sys), "versions"))).toBe(false);
+      expect(existsSync(log)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses an archive whose SHA-256 isn't the one checksums.txt lists, and unpacks nothing", async () => {
+    const { sys, platform } = await here();
+    const { releases, server, home, log, env } = await served();
+    try {
+      const name = hostArchiveName(version, platform);
+      const file = join(releases, version, name);
+      const archive = await readFile(file);
+      archive[archive.length - 1] = (archive[archive.length - 1] ?? 0) ^ 1;
+      await writeFile(file, archive);
+      const ran = await run(["the-link"], {
+        ...env,
+        PATH: await tools(),
+        [variable]: await vouchFor(releases),
+      });
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toBe(
+        `marfa-connector-host: ${name} doesn't have the SHA-256 that ${checksums} of release ${version} lists. Nothing was installed. The link was not used.\n`,
+      );
+      expect(existsSync(join(rootFor(home, sys), "versions"))).toBe(false);
+      expect(existsSync(log)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a checksums.txt with no line for the archive, or more than one", async () => {
+    const { sys, platform } = await here();
+    const { releases, server, home, env } = await served();
+    try {
+      const name = hostArchiveName(version, platform);
+      const file = join(releases, version, checksums);
+      const listed = await readFile(file, "utf8");
+      const line = listed.split("\n").find((one) => one.endsWith(name)) ?? "";
+      for (const [text, said] of [
+        [listed.replace(`${line}\n`, ""), `has no line for ${name}`],
+        [`${listed}${line}\n`, `lists ${name} more than once`],
+      ] as const) {
+        await writeFile(file, text);
+        const ran = await run(["the-link"], {
+          ...env,
+          PATH: await tools(),
+          [variable]: await vouchFor(releases),
+        });
+        expect(ran.code).not.toBe(0);
+        expect(ran.stderr).toBe(
+          `marfa-connector-host: ${checksums} of release ${version} ${said}. Nothing was installed. The link was not used.\n`,
+        );
+        expect(existsSync(join(rootFor(home, sys), "versions"))).toBe(false);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a value that isn't 64 lowercase hexadecimal digits before it downloads anything, in either mode", async () => {
+    const { server, env } = await served();
+    try {
+      const digest = "0123456789abcdef".repeat(4);
+      for (const value of [
+        "abc",
+        digest.slice(1),
+        `${digest}0`,
+        digest.toUpperCase(),
+        `${digest.slice(1)}g`,
+        ` ${digest}`,
+        `${digest}\n${digest}`,
+      ]) {
+        for (const [args, nothing] of [
+          [["the-link"], "Nothing was installed. The link was not used."],
+          [["--update"], "Nothing was changed."],
+        ] as const) {
+          const ran = await run([...args], {
+            ...env,
+            PATH: await tools(),
+            [variable]: value,
+          });
+          expect(ran.code, value).not.toBe(0);
+          expect(ran.stderr, value).toBe(
+            `marfa-connector-host: ${variable} must be the SHA-256 of the release's ${checksums}, 64 lowercase hexadecimal digits. ${nothing}\n`,
+          );
+        }
+      }
+      expect(server.paths).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses before it downloads anything when neither sha256sum nor shasum is here", async () => {
+    const { releases, server, env } = await served();
+    try {
+      const bin = await tools();
+      for (const name of ["sha256sum", "shasum"])
+        await rm(join(bin, name), { force: true });
+      const ran = await run(["the-link"], {
+        ...env,
+        PATH: bin,
+        [variable]: await vouchFor(releases),
+      });
+      expect(ran.code).not.toBe(0);
+      expect(ran.stderr).toBe(
+        "marfa-connector-host: Neither sha256sum nor shasum is installed, so the release's checksums can't be checked. Nothing was installed. The link was not used.\n",
+      );
+      expect(server.paths).toEqual([]);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("updates in place with neither tool, once the newer release's checksums.txt has the SHA-256 the caller vouches for", async () => {
+    const { sys, platform } = await here();
+    const { releases, server, home, log, env } = await served();
+    try {
+      expect((await run(["the-link"], env)).code).toBe(0);
+      await rm(log);
+      await standIn(releases, platform, "newer", { at: "0.0.14" });
+      server.latest("0.0.14");
+      const ran = await run(["--update"], {
+        ...env,
+        PATH: await tools(),
+        [variable]: await vouchFor(releases, "0.0.14"),
+      });
+      expect(ran.stderr).toBe("");
+      expect(ran.code).toBe(0);
+      expect(readlinkSync(join(rootFor(home, sys), "current"))).toBe(
+        "versions/0.0.14",
+      );
+      const recorded = (await readFile(log, "utf8")).split("\n");
+      expect(recorded).toContain("activate");
+      expect(recorded).not.toContain("install");
     } finally {
       await server.close();
     }

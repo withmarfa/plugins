@@ -6,13 +6,18 @@
 # With --update in place of the link, it updates the host installed here and
 # keeps its link, keys and service.
 #
-#   MARFA_CONNECTOR_HOST_VERSION  a release such as 0.0.42; the newest when not set
+#   MARFA_CONNECTOR_HOST_VERSION           a release such as 0.0.42; the newest when not set
+#   MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256  the SHA-256 of the release's checksums.txt, from
+#                                          a caller that checked the release's attestation itself
 #
-# Nothing is installed until GitHub's attestation proves that this
-# repository's release workflow built the archive at the release's tag,
-# checked with the GitHub CLI or cosign against the release's
-# attestation.sigstore.json. The script is served from the default branch, not
-# from a release, so whoever can change a release's files cannot change it.
+# The script is served from the default branch for curl | sh, and published
+# with each release as install-host.sh, where the release's attestation names
+# it, for an app that checks the attestation itself. Nothing is installed until
+# GitHub's attestation proves that this repository's release workflow built the
+# archive at the release's tag, checked with the GitHub CLI or cosign against
+# the release's attestation.sigstore.json; or, with
+# MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256, until the release's checksums.txt has
+# that SHA-256 and lists the archive's.
 # MARFA_CONNECTOR_HOST_ORIGIN replaces https://github.com, for tests only.
 set -eu
 
@@ -37,6 +42,16 @@ else
   link=$1
   shift
   nothing="Nothing was installed. The link was not used."
+fi
+
+is_sha256() {
+  case $1 in *[!0123456789abcdef]*) return 1 ;; esac
+  [ ${#1} -eq 64 ]
+}
+
+vouched=${MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256:-}
+if [ -n "$vouched" ] && ! is_sha256 "$vouched"; then
+  fail "MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256 must be the SHA-256 of the release's checksums.txt, 64 lowercase hexadecimal digits. ${nothing}"
 fi
 
 if ! command -v curl >/dev/null 2>&1; then
@@ -119,13 +134,22 @@ cosign_can_check() {
   fi
 }
 
-tool=
-if gh_can_check; then
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum <"$1" | cut -d' ' -f1
+  else
+    shasum -a 256 <"$1" | cut -d' ' -f1
+  fi
+}
+
+if [ -n "$vouched" ]; then
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+    fail "Neither sha256sum nor shasum is installed, so the release's checksums can't be checked. ${nothing}"
+elif gh_can_check; then
   tool=gh
 elif cosign_can_check; then
   tool=cosign
-fi
-if [ -z "$tool" ]; then
+else
   fail "This machine can't check who built the connector host's releases.${unusable} Install the GitHub CLI, 2.68 or later, from https://cli.github.com, or cosign, 2.4.0 or later, from https://docs.sigstore.dev/cosign/system_config/installation/, then run this again. ${nothing}"
 fi
 
@@ -150,40 +174,58 @@ tag="v${version}"
 issuer="https://token.actions.githubusercontent.com"
 identity="https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/tags/${tag}"
 
-status=$(curl -sSL -o "$work/$proof" -w '%{http_code}' "$base/$proof" 2>"$work/proof.log") ||
-  fail "Could not download ${proof}, the proof of who built release ${version}: $(tr '\n' ' ' <"$work/proof.log")${nothing}"
-case "$status" in
-  200) ;;
-  404) fail "Release ${version} has no proof of who built it (${proof}). ${nothing}" ;;
-  *) fail "GitHub answered ${status} when asked for ${proof}. ${nothing}" ;;
-esac
-[ -s "$work/$proof" ] || fail "${proof} of release ${version} is empty. ${nothing}"
+if [ -n "$vouched" ]; then
+  sums=checksums.txt
+  curl -fsSL "$base/$sums" -o "$work/$sums" 2>"$work/sums.log" ||
+    fail "Could not download ${sums} of release ${version}: $(tr '\n' ' ' <"$work/sums.log")${nothing}"
+  [ "$(sha256_of "$work/$sums")" = "$vouched" ] ||
+    fail "${sums} of release ${version} doesn't have the SHA-256 that MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256 names. ${nothing}"
+  case $(awk -v name="$archive" '$2 == name { n++ } END { print n + 0 }' "$work/$sums") in
+    1) ;;
+    0) fail "${sums} of release ${version} has no line for ${archive}. ${nothing}" ;;
+    *) fail "${sums} of release ${version} lists ${archive} more than once. ${nothing}" ;;
+  esac
+  listed=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/$sums")
+  curl -fsSL "$base/$archive" -o "$work/$archive" ||
+    fail "Could not download ${archive}. ${nothing}"
+  [ "$(sha256_of "$work/$archive")" = "$listed" ] ||
+    fail "${archive} doesn't have the SHA-256 that ${sums} of release ${version} lists. ${nothing}"
+else
+  status=$(curl -sSL -o "$work/$proof" -w '%{http_code}' "$base/$proof" 2>"$work/proof.log") ||
+    fail "Could not download ${proof}, the proof of who built release ${version}: $(tr '\n' ' ' <"$work/proof.log")${nothing}"
+  case "$status" in
+    200) ;;
+    404) fail "Release ${version} has no proof of who built it (${proof}). ${nothing}" ;;
+    *) fail "GitHub answered ${status} when asked for ${proof}. ${nothing}" ;;
+  esac
+  [ -s "$work/$proof" ] || fail "${proof} of release ${version} is empty. ${nothing}"
 
-if ! curl -fsSL "$base/$archive" -o "$work/$archive"; then
-  fail "Could not download ${archive}. ${nothing}"
-fi
+  if ! curl -fsSL "$base/$archive" -o "$work/$archive"; then
+    fail "Could not download ${archive}. ${nothing}"
+  fi
 
-case $tool in
-  gh)
-    gh attestation verify "$work/$archive" --bundle "$work/$proof" --repo "$REPOSITORY" \
-      --cert-identity "$identity" --cert-oidc-issuer "$issuer" \
-      --source-ref "refs/tags/$tag" --deny-self-hosted-runners >"$work/proof.log" 2>&1 ||
-      checked=no
-    ;;
-  cosign)
-    # shellcheck disable=SC2086
-    cosign verify-blob-attestation --bundle "$work/$proof" $newer \
-      --type slsaprovenance1 \
-      --certificate-oidc-issuer "$issuer" \
-      --certificate-identity "$identity" \
-      --certificate-github-workflow-repository "$REPOSITORY" \
-      --certificate-github-workflow-trigger push \
-      "$work/$archive" >"$work/proof.log" 2>&1 ||
-      checked=no
-    ;;
-esac
-if [ "${checked:-}" = no ]; then
-  fail "GitHub's proof that ${REPOSITORY}'s release workflow built ${archive} does not hold, checked with ${tool}: $(tail -n 3 "$work/proof.log" | tr '\n' ' ')${nothing}"
+  case $tool in
+    gh)
+      gh attestation verify "$work/$archive" --bundle "$work/$proof" --repo "$REPOSITORY" \
+        --cert-identity "$identity" --cert-oidc-issuer "$issuer" \
+        --source-ref "refs/tags/$tag" --deny-self-hosted-runners >"$work/proof.log" 2>&1 ||
+        checked=no
+      ;;
+    cosign)
+      # shellcheck disable=SC2086
+      cosign verify-blob-attestation --bundle "$work/$proof" $newer \
+        --type slsaprovenance1 \
+        --certificate-oidc-issuer "$issuer" \
+        --certificate-identity "$identity" \
+        --certificate-github-workflow-repository "$REPOSITORY" \
+        --certificate-github-workflow-trigger push \
+        "$work/$archive" >"$work/proof.log" 2>&1 ||
+        checked=no
+      ;;
+  esac
+  if [ "${checked:-}" = no ]; then
+    fail "GitHub's proof that ${REPOSITORY}'s release workflow built ${archive} does not hold, checked with ${tool}: $(tail -n 3 "$work/proof.log" | tr '\n' ' ')${nothing}"
+  fi
 fi
 
 # The copy is unpacked into a folder of its own, and the host it holds puts
