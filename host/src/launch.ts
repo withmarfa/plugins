@@ -32,16 +32,16 @@ export interface LaunchInput {
 }
 
 // A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
-const probed = new Map<string, Promise<void>>();
+const probed = new Map<string, Promise<string | undefined>>();
 
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
   let mode: SandboxMode;
   if (input.mode === "off") mode = "off";
   else if (input.args.includes("--permission")) {
     const node = realpathSync(input.node);
-    const ports = input.reach === "all" ? [] : input.reach.ports;
-    const probe = `${node} ${ports.join(" ")}`;
-    const pending = probed.get(probe) ?? probeOperatingSystem(node, ports);
+    const probe = `${node} ${input.reach === "all" ? "all" : input.reach.ports.join(" ")}`;
+    const pending =
+      probed.get(probe) ?? probeOperatingSystem(node, input.reach);
     probed.set(probe, pending);
     try {
       await pending;

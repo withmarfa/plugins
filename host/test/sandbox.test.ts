@@ -2,24 +2,24 @@ import { describe, expect, it } from "vitest";
 import { checkContained } from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
+import type { MachineReach } from "../src/this-machine.js";
 
-function probing(...outcomes: ("works" | Error)[]) {
+function probing(...outcomes: ("works" | { open: string } | Error)[]) {
   const lines: string[] = [];
-  const seen = { probes: 0, ports: [] as (readonly number[])[] };
+  const seen = { probes: 0, reaches: [] as MachineReach[] };
   const sandbox = new ConnectorSandbox(
     process.execPath,
     (line) => lines.push(line),
-    () => [443, 47219],
+    () => Promise.resolve([443, 47219]),
     {
       inputPaths: () => Promise.resolve([]),
-      probe: (_, ports) => {
-        seen.ports.push(ports);
+      probe: (_, reach) => {
+        seen.reaches.push(reach);
         seen.probes += 1;
         const outcome = outcomes.shift();
         if (outcome === undefined) throw new Error("probed too often");
-        return outcome === "works"
-          ? Promise.resolve()
-          : Promise.reject(outcome);
+        if (outcome instanceof Error) return Promise.reject(outcome);
+        return Promise.resolve(outcome === "works" ? undefined : outcome.open);
       },
     },
   );
@@ -39,7 +39,7 @@ describe("deciding how a connector starts", () => {
       modes.push((await sandbox.decide()).mode);
     expect(modes).toEqual(["on", "off", "unknown", "on"]);
     expect(seen.probes).toBe(4);
-    expect(seen.ports).toEqual(Array(4).fill([443, 47219]));
+    expect(seen.reaches).toEqual(Array(4).fill({ ports: [443, 47219] }));
   });
 
   it("says why a connector starts without the sandbox", async () => {
@@ -54,6 +54,23 @@ describe("deciding how a connector starts", () => {
       reason: "sandbox-exec: sandbox_apply: Operation not permitted",
     });
     expect((await sandbox.decide()).reason).toBeUndefined();
+  });
+
+  it("still starts connectors in the sandbox when it does not keep this machine closed, says why, and logs it once", async () => {
+    const reason =
+      "the sandbox did not refuse a port of this machine it does not allow";
+    const { sandbox, lines } = probing(
+      { open: reason },
+      { open: reason },
+      "works",
+    );
+    expect(await sandbox.decide()).toMatchObject({ mode: "on", reason });
+    expect(await sandbox.decide()).toMatchObject({ mode: "on", reason });
+    expect((await sandbox.decide()).reason).toBeUndefined();
+    expect(lines).toEqual([
+      `connectors start in the operating-system sandbox, but it does not keep this machine closed: ${reason}`,
+      "connectors start in the operating-system sandbox again",
+    ]);
   });
 
   it("shares one probe between starts at the same time", async () => {
@@ -151,11 +168,12 @@ describe("what a program in the sandbox could reach", () => {
     platform: NodeJS.Platform = process.platform,
   ): unknown => {
     try {
-      checkContained(
-        { ...line, ...over } as Parameters<typeof checkContained>[0],
-        platform,
+      return (
+        checkContained(
+          { ...line, ...over } as Parameters<typeof checkContained>[0],
+          platform,
+        ) ?? "contained"
       );
-      return "contained";
     } catch (error) {
       return error;
     }
@@ -204,21 +222,30 @@ describe("what a program in the macOS sandbox could reach on this machine", () =
     platform: NodeJS.Platform,
   ): unknown => {
     try {
-      checkContained(
-        { ...line, ...over } as Parameters<typeof checkContained>[0],
-        platform,
+      return (
+        checkContained(
+          { ...line, ...over } as Parameters<typeof checkContained>[0],
+          platform,
+        ) ?? "contained"
       );
-      return "contained";
     } catch (error) {
       return error;
     }
   };
 
-  it("is not a sandbox when a port it does not allow was open", () => {
-    for (const reach of ["machine", "machine6"])
-      expect(judged({ [reach]: "open" }, "darwin"), reach).toBeInstanceOf(
-        SandboxUnavailable,
-      );
+  it("is still a sandbox, one that leaves this machine open, when a port it does not allow was open", () => {
+    expect(judged({ machine: "open" }, "darwin")).toBe(
+      "the sandbox did not refuse a port of this machine it does not allow",
+    );
+    expect(judged({ machine6: "open" }, "darwin")).toBe(
+      "the sandbox did not refuse a port of this machine it does not allow over IPv6",
+    );
+  });
+
+  it("is not a sandbox when something else it must refuse was open, whatever this machine's ports did", () => {
+    expect(judged({ machine: "open", file: "open" }, "darwin")).toBeInstanceOf(
+      SandboxUnavailable,
+    );
   });
 
   it("says nothing when one failed for another reason, or was never tried over IPv4", () => {

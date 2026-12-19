@@ -772,6 +772,38 @@ describe("the connector host's status, logs and uninstall", () => {
     ]);
   });
 
+  it("reads as degraded while connectors run in a sandbox that does not keep this machine closed", async () => {
+    const home = await linked();
+    const running = (plugin: string, pid: number) => ({
+      plugin,
+      version: "0.0.1",
+      state: "running",
+      detail: "running",
+      pid,
+      since: "2026-11-23T08:59:00.000Z",
+      launch: "/usr/bin/sandbox-exec",
+      sandboxed: true,
+      sandboxReason:
+        "the sandbox did not refuse a port of this machine it does not allow",
+    });
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [running("rss", 4242), running("podcasts", 4243)],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, unsupported);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines[5]).toBe(
+      "Degraded: rss, podcasts run in the operating-system sandbox, but it does not keep this machine closed to them (the sandbox did not refuse a port of this machine it does not allow).",
+    );
+    expect(io.lines.join("\n")).not.toContain(sandboxWarning);
+  });
+
   it("prints the host's log or one connector's", async () => {
     const home = await linked();
     const io = printed();

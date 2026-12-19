@@ -204,7 +204,7 @@ describe("the connector host's calls to Marfa", () => {
     ]);
   });
 
-  describe("reading whether the owner set a connector's private hosts", () => {
+  describe("reading a connector's private hosts", () => {
     const setting = (over: Record<string, unknown>) => ({
       name: "rss_private_hosts",
       kind: "text",
@@ -220,7 +220,7 @@ describe("the connector host's calls to Marfa", () => {
       const { send, sent } = recorder(
         marfaAnswer(200, { plugin: "rss", settings, missing: [] }),
       );
-      const allowed = await hostApi(
+      const value = await hostApi(
         "https://marfa.example.com",
         "marfa_k1_host",
         send,
@@ -230,15 +230,15 @@ describe("the connector host's calls to Marfa", () => {
         "rss_private_hosts",
         AbortSignal.timeout(5000),
       );
-      return { allowed, sent };
+      return { value, sent };
     };
 
-    it("reads the connector's own settings with its own key", async () => {
-      const { allowed, sent } = await answered([
+    it("reads the connector's own settings with its own key, and gives the value", async () => {
+      const { value, sent } = await answered([
         setting({ name: "rss_token", secret: true, value: "a secret" }),
         setting({}),
       ]);
-      expect(allowed).toBe(true);
+      expect(value).toBe("nas.example");
       expect(sent).toEqual([
         {
           method: "GET",
@@ -255,14 +255,14 @@ describe("the connector host's calls to Marfa", () => {
       ["set to spaces", { value: "  " }],
       ["not text", { value: 1 }],
       ["unreadable", { set: false, value: null, unreadable: true }],
-    ])("is not allowed while the setting is %s", async (_, over) => {
-      expect((await answered([setting(over)])).allowed).toBe(false);
+    ])("gives nothing while the setting is %s", async (_, over) => {
+      expect((await answered([setting(over)])).value).toBeUndefined();
     });
 
-    it("is not allowed when the setting is not there", async () => {
+    it("gives nothing when the setting is not there", async () => {
       expect(
-        (await answered([setting({ name: "podcasts_private_hosts" })])).allowed,
-      ).toBe(false);
+        (await answered([setting({ name: "podcasts_private_hosts" })])).value,
+      ).toBeUndefined();
     });
 
     it("throws when Marfa refuses the read", async () => {

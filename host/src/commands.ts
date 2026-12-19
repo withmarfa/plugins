@@ -28,7 +28,7 @@ import {
   type Service,
 } from "./service.js";
 import { Supervisor, type HostStatus } from "./supervisor.js";
-import { machinePorts } from "./this-machine.js";
+import { lookupMs, machinePorts } from "./this-machine.js";
 import {
   compareVersions,
   currentPointsElsewhere,
@@ -281,7 +281,13 @@ export async function run(options: RunOptions): Promise<number> {
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
   const account = accountHome();
-  const ports = (): number[] => machinePorts(host.origin, account);
+  const ports = (): Promise<number[]> =>
+    machinePorts(
+      host.origin,
+      account,
+      options.env,
+      AbortSignal.timeout(lookupMs),
+    );
   const sandbox = new ConnectorSandbox(options.execPath, log, ports);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
@@ -452,20 +458,30 @@ export interface StatusReport {
   pid: number | null;
   polled_at: string | null;
   poll_error: string | null;
-  // While any connector runs without the operating-system sandbox.
-  degraded: { reason: string | null; connectors: string[] } | null;
+  degraded: {
+    reason: string | null;
+    connectors: string[];
+    sandboxed: boolean;
+  } | null;
 }
 
+// Connectors without the sandbox come first: they have lost more than this machine.
 function degradedBy(current: HostStatus | undefined): StatusReport["degraded"] {
-  const unsandboxed = (current?.connectors ?? []).filter(
-    (one) => one.state === "running" && one.sandboxed === false,
+  const running = (current?.connectors ?? []).filter(
+    (one) => one.state === "running",
   );
-  if (unsandboxed.length === 0) return null;
+  const unsandboxed = running.filter((one) => one.sandboxed === false);
+  const weakened =
+    unsandboxed.length > 0
+      ? unsandboxed
+      : running.filter((one) => one.sandboxReason !== undefined);
+  if (weakened.length === 0) return null;
   return {
     reason:
-      unsandboxed.find((one) => one.sandboxReason !== undefined)
-        ?.sandboxReason ?? null,
-    connectors: unsandboxed.map((one) => one.plugin),
+      weakened.find((one) => one.sandboxReason !== undefined)?.sandboxReason ??
+      null,
+    connectors: weakened.map((one) => one.plugin),
+    sandboxed: unsandboxed.length === 0,
   };
 }
 
@@ -568,10 +584,15 @@ export function status(
       : `Last asked Marfa at ${report.polled_at ?? "not yet"}.`,
   );
   const { degraded } = report;
-  if (degraded !== null)
+  if (degraded !== null) {
+    const one = degraded.connectors.length === 1;
+    const how = degraded.sandboxed
+      ? `in the operating-system sandbox, but it does not keep this machine closed to ${one ? "it" : "them"}`
+      : "without the operating-system sandbox";
     io.out(
-      `Degraded: ${degraded.connectors.join(", ")} ${degraded.connectors.length === 1 ? "runs" : "run"} without the operating-system sandbox${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
+      `Degraded: ${degraded.connectors.join(", ")} ${one ? "runs" : "run"} ${how}${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
     );
+  }
   for (const line of connectorLines(current)) io.out(line);
 }
 

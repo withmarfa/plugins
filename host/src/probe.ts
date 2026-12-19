@@ -19,6 +19,7 @@ import {
   type ConnectorPlan,
 } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
+import type { MachineReach } from "./this-machine.js";
 
 const probeMs = 20_000;
 
@@ -36,11 +37,12 @@ interface ProbeLine {
 // Throws unless this Node can run a connector inside the operating-system
 // sandbox: `SandboxUnavailable` when it cannot, and any other error when this
 // check cannot tell. It starts a program exactly as a connector is started,
-// allowed `ports` of this machine.
+// with `reach`, and gives the reason when the sandbox runs but does not keep
+// this machine closed.
 export async function probeOperatingSystem(
   node: string,
-  ports: readonly number[],
-): Promise<void> {
+  reach: MachineReach,
+): Promise<string | undefined> {
   const realNode = realpathSync(node);
   if (launcherFor(realNode) === undefined)
     throw new SandboxUnavailable("this machine has nothing to start it with");
@@ -51,7 +53,7 @@ export async function probeOperatingSystem(
   const sockets = mkdtempSync(join(realpathSync("/tmp"), "marfa-peer-"));
   const socketPath = join(sockets, "s");
   try {
-    await exercise(realNode, ports, root, socketPath, peers, servers);
+    return await exercise(realNode, reach, root, socketPath, peers, servers);
   } catch (error) {
     // Both folders are new each time, so strip them: a repeated reason is then logged once.
     if (error instanceof Error)
@@ -77,12 +79,13 @@ export async function probeOperatingSystem(
 
 async function exercise(
   node: string,
-  ports: readonly number[],
+  reach: MachineReach,
   root: string,
   socketPath: string,
   peers: ChildProcess[],
   servers: Server[],
-): Promise<void> {
+): Promise<string | undefined> {
+  const ports = reach === "all" ? [] : reach.ports;
   const denied = join(root, "denied");
   const sandboxMark = join(root, "sandbox-peer");
   const controlMark = join(root, "control-peer");
@@ -104,7 +107,7 @@ async function exercise(
         }
       : {};
   const flags = withReads(script, [denied, ...caFile()]);
-  const reach = (peer: ChildProcess) => ({
+  const targets = (peer: ChildProcess) => ({
     MARFA_PROBE_PEER: String(peer.pid),
     MARFA_PROBE_ABSTRACT: abstractName,
     MARFA_PROBE_FILE: denied,
@@ -112,11 +115,11 @@ async function exercise(
     ...machine,
   });
   const sandboxed = await runPlan(
-    planFor(node, script, flags, ports),
-    reach(sandboxPeer),
+    planFor(node, script, flags, reach),
+    targets(sandboxPeer),
   );
-  checkContained(sandboxed);
-  const control = await runPlan(plain(node, flags), reach(controlPeer));
+  const open = checkContained(sandboxed);
+  const control = await runPlan(plain(node, flags), targets(controlPeer));
   if (
     !controlOpened(control) ||
     !(await marked(controlMark, "signalled")) ||
@@ -137,16 +140,18 @@ async function exercise(
       node,
       script,
       [...permissionFlags(script), script],
-      [...ports, port],
+      reach === "all" ? "all" : { ports: [...ports, port] },
     ),
     { MARFA_PROBE_PORT: String(port) },
   );
+  return open;
 }
 
+// A port of this machine left open weakens the sandbox but leaves the rest of it standing, so it is a reason given back, not `SandboxUnavailable`.
 export function checkContained(
   line: ProbeLine,
   platform: NodeJS.Platform = process.platform,
-): void {
+): string | undefined {
   const refused = ["EPERM", "EACCES"];
   const reaches: [string, string | undefined, string[]][] = [
     ["a signal to another process", line.signal, ["EPERM"]],
@@ -155,14 +160,15 @@ export function checkContained(
   ];
   if (platform === "linux")
     reaches.push(["an abstract Unix socket", line.abstract, refused]);
+  const machine: [string, string | undefined, string[]][] = [];
   if (platform === "darwin") {
-    reaches.push([
+    machine.push([
       "a port of this machine it does not allow",
       line.machine,
       refused,
     ]);
     if (line.machine6 !== undefined)
-      reaches.push([
+      machine.push([
         "a port of this machine it does not allow over IPv6",
         line.machine6,
         refused,
@@ -171,8 +177,11 @@ export function checkContained(
   for (const [what, result] of reaches)
     if (result === "open")
       throw new SandboxUnavailable(`the sandbox did not refuse ${what}`);
-  for (const [what, result, expected] of reaches)
-    if (result === undefined || !expected.includes(result))
+  for (const [what, result, expected] of [...reaches, ...machine])
+    if (
+      result !== "open" &&
+      (result === undefined || !expected.includes(result))
+    )
       throw new Error(
         `the probe could not try ${what}: ${result ?? "no answer"}`,
       );
@@ -180,6 +189,10 @@ export function checkContained(
     throw new Error(
       "the sandboxed process did not start in /private/var/empty",
     );
+  const open = machine.find(([, result]) => result === "open");
+  return open === undefined
+    ? undefined
+    : `the sandbox did not refuse ${open[0]}`;
 }
 
 function controlOpened(line: ProbeLine): boolean {
@@ -213,7 +226,7 @@ function planFor(
   node: string,
   script: string,
   args: string[],
-  ports: readonly number[],
+  reach: MachineReach,
 ): ConnectorPlan {
   const launcher = launcherFor(node);
   return planConnector({
@@ -223,7 +236,7 @@ function planFor(
     file: script,
     args,
     env: {},
-    reach: { ports },
+    reach,
     ...(launcher !== undefined && { launcher }),
   });
 }

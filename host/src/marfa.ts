@@ -131,7 +131,7 @@ export interface HostApi {
     credential: string,
     setting: string,
     signal: AbortSignal,
-  ): Promise<boolean>;
+  ): Promise<string | undefined>;
 }
 
 export function hostApi(
@@ -254,11 +254,11 @@ export function hostApi(
       );
       if (!answer.ok) throw new Error(answer.reason);
       const held = answer.data.settings.find((one) => one.name === setting);
-      return (
-        held?.set === true &&
+      return held?.set === true &&
         typeof held.value === "string" &&
         held.value.trim() !== ""
-      );
+        ? held.value
+        : undefined;
     },
   };
 }

@@ -378,9 +378,17 @@ export async function proveConnectorHost(
           const { degraded } = JSON.parse(
             (await running.command(["status", "--json"])).stdout,
           ) as {
-            degraded: { reason: string | null; connectors: string[] } | null;
+            degraded: {
+              reason: string | null;
+              connectors: string[];
+              sandboxed: boolean;
+            } | null;
           };
-          if (degraded?.connectors.join() !== "rss" || degraded.reason === null)
+          if (
+            degraded?.connectors.join() !== "rss" ||
+            degraded.sandboxed ||
+            degraded.reason === null
+          )
             throw new Error(
               `status --json did not read as degraded: ${JSON.stringify(degraded)}`,
             );
@@ -422,6 +430,13 @@ export async function proveConnectorHost(
             },
             () => running.log,
           );
+          const { degraded } = JSON.parse(
+            (await running.command(["status", "--json"])).stdout,
+          ) as { degraded: unknown };
+          if (degraded !== null)
+            throw new Error(
+              `status --json read as degraded in the sandbox: ${JSON.stringify(degraded)}`,
+            );
           const latest = await lastRun();
           const said = await readFile(join(home, "logs", "rss.log"), "utf8");
           const refused = said

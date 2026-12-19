@@ -20,7 +20,12 @@ import {
 } from "./start-sequence.js";
 import type { Inputs } from "./inputs.js";
 import type { ConnectorSandbox, Mode } from "./sandbox.js";
-import type { MachineReach } from "./this-machine.js";
+import {
+  lookupMs,
+  namesThisMachine,
+  type MachineReach,
+  type ThisMachine,
+} from "./this-machine.js";
 
 const second = 1000;
 const minute = 60 * second;
@@ -157,7 +162,7 @@ interface Running {
   inputs?: Inputs | undefined;
   replaced?: { inputs: string; since: number } | undefined;
   sandboxReason?: string | undefined;
-  // Started before the key it runs on had a registration to read its private hosts from.
+  // Started before its private hosts were read: its key had no registration yet, or the read failed.
   reachAwaits?: { keyId: string; key: string } | undefined;
   reopen?: boolean;
 }
@@ -241,9 +246,10 @@ export interface SupervisorOptions {
   origin: string;
   env: NodeJS.ProcessEnv;
   // The ports of this machine a sandboxed connector may always reach.
-  machinePorts: () => readonly number[];
+  machinePorts: () => Promise<readonly number[]>;
   platform?: NodeJS.Platform;
   settingsMs?: number;
+  here?: ThisMachine;
   now?: () => number;
   monotonic?: () => number;
   pollMs?: number;
@@ -681,13 +687,19 @@ export class Supervisor {
     const { entry } = slot;
     const registration = entry.registration_id;
     if (entry.key_id !== awaits?.keyId || registration === null) return;
-    running.reachAwaits = undefined;
     const setting = privateHostsSetting(entry);
-    if (
-      setting === undefined ||
-      !(await this.privateHostsAllowed(slot, registration, awaits.key, setting))
-    )
-      return;
+    const allowed =
+      setting === undefined
+        ? false
+        : await this.reachesThisMachine(
+            slot,
+            registration,
+            awaits.key,
+            setting,
+          );
+    if (allowed === undefined) return;
+    running.reachAwaits = undefined;
+    if (!allowed) return;
     running.reopen = true;
     slot.again = true;
   }
@@ -698,7 +710,7 @@ export class Supervisor {
     key: string,
     keyId: string | null,
   ): Promise<{ reach: MachineReach; awaits?: Running["reachAwaits"] }> {
-    const ports = { ports: this.options.machinePorts() };
+    const ports = { ports: await this.options.machinePorts() };
     const { entry } = slot;
     const setting = privateHostsSetting(entry);
     if (
@@ -710,42 +722,50 @@ export class Supervisor {
     // A registration answers only the key that made it, and the poll can still name the key before one minted just now.
     if (entry.key_id !== keyId || entry.registration_id === null)
       return { reach: ports, awaits: { keyId, key } };
-    const allowed = await this.privateHostsAllowed(
+    const allowed = await this.reachesThisMachine(
       slot,
       entry.registration_id,
       key,
       setting,
     );
+    if (allowed === undefined) return { reach: ports, awaits: { keyId, key } };
     return { reach: allowed ? "all" : ports };
   }
 
-  private async privateHostsAllowed(
+  // Undefined when the setting could not be read.
+  private async reachesThisMachine(
     slot: Slot,
     registration: string,
     key: string,
     setting: string,
-  ): Promise<boolean> {
-    const deadline = AbortSignal.timeout(
-      this.options.settingsMs ?? settingsReadMs,
-    );
+  ): Promise<boolean | undefined> {
+    const within = (ms: number): AbortSignal =>
+      AbortSignal.any([this.halt.signal, AbortSignal.timeout(ms)]);
+    let value: string | undefined;
     try {
-      const allowed = await this.options.api.privateHosts(
+      value = await this.options.api.privateHosts(
         registration,
         key,
         setting,
-        AbortSignal.any([this.halt.signal, deadline]),
+        within(this.options.settingsMs ?? settingsReadMs),
       );
       slot.reachError = undefined;
-      return allowed;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       if (slot.reachError !== reason && !this.stopping)
         this.log(
-          `${slot.plugin}: could not read ${setting} (${reason}); it runs with this machine denied`,
+          `${slot.plugin}: could not read ${setting} (${reason}); it runs with this machine denied until a read succeeds`,
         );
       slot.reachError = reason;
-      return false;
+      return undefined;
     }
+    if (value === undefined) return false;
+    return namesThisMachine(
+      value,
+      setting,
+      within(lookupMs),
+      this.options.here,
+    );
   }
 
   private fenceWait(slot: Slot): number {
@@ -984,7 +1004,7 @@ export class Supervisor {
       stopping: false,
       pauseWoken: false,
       inputs: decision?.inputs,
-      sandboxReason: mode === "off" ? decision?.reason : undefined,
+      sandboxReason: decision?.reason,
       reachAwaits: reached?.awaits,
     };
     if (mode === "off")

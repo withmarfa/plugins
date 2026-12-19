@@ -244,6 +244,7 @@ describe("status as JSON", () => {
       degraded: {
         reason: "sandbox-exec: sandbox_apply: Operation not permitted",
         connectors: ["rss", "podcasts"],
+        sandboxed: false,
       },
     });
     const sandboxed = whileRunning(
@@ -272,7 +273,54 @@ describe("status as JSON", () => {
       () => reported(home, { kind: "unsupported" }),
     );
     expect(report).toMatchObject({
-      degraded: { reason: null, connectors: ["rss"] },
+      degraded: { reason: null, connectors: ["rss"], sandboxed: false },
+    });
+  });
+
+  it("reads as degraded while connectors run in a sandbox that does not keep this machine closed, unless others run without one", () => {
+    const home = linkedHome();
+    const reason =
+      "the sandbox did not refuse a port of this machine it does not allow";
+    const connector = (plugin: string, over: object) => ({
+      plugin,
+      version: "0.0.1",
+      state: "running",
+      detail: "running",
+      pid: 4242,
+      since: "2026-11-23T08:59:00.000Z",
+      ...over,
+    });
+    const open = connector("rss", { sandboxed: true, sandboxReason: reason });
+    const report = whileRunning(
+      home,
+      {
+        connectors: [connector("github", { sandboxed: true }), open],
+      },
+      () => reported(home, { kind: "unsupported" }),
+    );
+    expect(report).toMatchObject({
+      degraded: { reason, connectors: ["rss"], sandboxed: true },
+    });
+    const mixed = whileRunning(
+      home,
+      {
+        connectors: [
+          open,
+          connector("podcasts", {
+            sandboxed: false,
+            sandboxReason:
+              "sandbox-exec: sandbox_apply: Operation not permitted",
+          }),
+        ],
+      },
+      () => reported(home, { kind: "unsupported" }),
+    );
+    expect(mixed).toMatchObject({
+      degraded: {
+        reason: "sandbox-exec: sandbox_apply: Operation not permitted",
+        connectors: ["podcasts"],
+        sandboxed: false,
+      },
     });
   });
 

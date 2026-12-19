@@ -88,7 +88,7 @@ console.log(JSON.stringify({
     const sandbox = new ConnectorSandbox(
       node,
       (line) => lines.push(line),
-      () => [443, 47219],
+      () => Promise.resolve([443, 47219]),
     );
     const mode = async () => (await sandbox.decide()).mode;
     standIn(`echo 'sandbox: the hosts line uses wins' >&2; exit 69`);

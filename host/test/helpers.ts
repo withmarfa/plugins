@@ -17,7 +17,7 @@ import type {
 } from "../src/marfa.js";
 import type { Decision, Mode } from "../src/sandbox.js";
 import { pollMs, Supervisor } from "../src/supervisor.js";
-import type { MachineReach } from "../src/this-machine.js";
+import type { MachineReach, ThisMachine } from "../src/this-machine.js";
 
 const folders: string[] = [];
 const cleanups: (() => Promise<void>)[] = [];
@@ -160,6 +160,8 @@ export function assigned(
   };
 }
 
+export const unanswered = Symbol("unanswered");
+
 export class ScriptedApi implements HostApi {
   connectors: Assigned[] = [];
   answer: SelfAnswer | undefined;
@@ -174,8 +176,9 @@ export class ScriptedApi implements HostApi {
   }[] = [];
   sandboxRefused = false;
   polls = 0;
-  // Whether the owner set the private-hosts setting, a refusal, or no answer until the read is aborted.
-  privateHostsAnswer: boolean | Error | "hang" = false;
+  // The private-hosts value the owner set, a refusal, or no answer until the read is aborted.
+  privateHostsAnswer: string | undefined | Error | typeof unanswered =
+    undefined;
   readonly privateHostsReads: {
     registration: string;
     key: string;
@@ -231,10 +234,10 @@ export class ScriptedApi implements HostApi {
     key: string,
     setting: string,
     signal: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<string | undefined> {
     this.privateHostsReads.push({ registration, key, setting });
     const answer = this.privateHostsAnswer;
-    if (answer === "hang")
+    if (answer === unanswered)
       return new Promise((_, reject) => {
         signal.addEventListener("abort", () => {
           reject(new Error("the read timed out"));
@@ -270,6 +273,7 @@ export function supervised(
     platform?: NodeJS.Platform;
     ports?: () => readonly number[];
     settingsMs?: number;
+    here?: ThisMachine;
   } = {},
 ) {
   const home = previous?.home ?? new Home(scratch());
@@ -278,6 +282,7 @@ export function supervised(
   const clock = new FakeClock();
   const lines: string[] = [];
   const reaches: (MachineReach | undefined)[] = [];
+  const modes: (Mode | undefined)[] = [];
   const spawn = spawnConnector(
     process.execPath,
     (plugin) => new CappedLog(home.pluginLog(plugin)),
@@ -296,6 +301,7 @@ export function supervised(
     }),
     spawn: (plugin, file, childEnv, everyMinutes, mode, reach) => {
       reaches.push(reach);
+      modes.push(mode);
       return spawn(
         plugin,
         file,
@@ -307,11 +313,12 @@ export function supervised(
     },
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",
-    machinePorts: machine.ports ?? (() => [443, 47219]),
+    machinePorts: () => Promise.resolve(machine.ports?.() ?? [443, 47219]),
     platform: machine.platform ?? process.platform,
     ...(machine.settingsMs !== undefined && {
       settingsMs: machine.settingsMs,
     }),
+    ...(machine.here !== undefined && { here: machine.here }),
     env,
     now: clock.now,
     monotonic: clock.monotonic,
@@ -343,6 +350,7 @@ export function supervised(
     clock,
     lines,
     reaches,
+    modes,
     supervisor,
     step,
     poll,

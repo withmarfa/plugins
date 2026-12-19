@@ -191,6 +191,9 @@ importers:
       '@withmarfa/client':
         specifier: 0.0.154
         version: 0.0.154
+      '@withmarfa/connector':
+        specifier: workspace:*
+        version: link:../kit
 
   kit:
     dependencies:

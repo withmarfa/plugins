@@ -1,5 +1,9 @@
+import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
+import { BlockList, isIP } from "node:net";
+import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
+import { hostOf, privateHostSet } from "@withmarfa/connector/network";
 
 // What a connector in the macOS sandbox may reach on this machine: only
 // these ports, or all of it once its owner allows it private hosts.
@@ -14,12 +18,120 @@ export function isPort(value: unknown): value is number {
   );
 }
 
-export function marfaPort(origin: string): number {
-  const url = new URL(origin);
+export function urlPort(address: string): number {
+  const url = new URL(address);
   if (url.port !== "") return Number(url.port);
   if (url.protocol === "https:") return 443;
   if (url.protocol === "http:") return 80;
-  throw new Error(`${origin} is neither https nor http`);
+  throw new Error(`${address} is neither https nor http`);
+}
+
+export const lookupMs = 5000;
+
+export interface ThisMachine {
+  hostname(): string;
+  addresses(): string[];
+  lookup(host: string): Promise<string[]>;
+}
+
+export const thisMachine: ThisMachine = {
+  hostname,
+  addresses: () =>
+    Object.values(networkInterfaces()).flatMap((all) =>
+      (all ?? []).map((one) => one.address),
+    ),
+  lookup: async (host) =>
+    (await lookup(host, { all: true })).map((one) => one.address),
+};
+
+export async function isThisMachine(
+  host: string,
+  signal: AbortSignal,
+  machine: ThisMachine = thisMachine,
+): Promise<boolean | undefined> {
+  const own = new BlockList();
+  own.addSubnet("127.0.0.0", 8, "ipv4");
+  own.addAddress("0.0.0.0", "ipv4");
+  own.addAddress("::1", "ipv6");
+  own.addAddress("::", "ipv6");
+  for (const address of machine.addresses()) {
+    const ip = ipOf(address);
+    if (ip !== undefined) own.addAddress(ip.address, ip.family);
+  }
+  const mine = (address: string): boolean => {
+    const ip = ipOf(address);
+    return ip !== undefined && own.check(ip.address, ip.family);
+  };
+  const name = host.toLowerCase().replace(/\.$/, "");
+  if (ipOf(name) !== undefined) return mine(name);
+  if (
+    name === "localhost" ||
+    name === machine.hostname().toLowerCase().replace(/\.$/, "")
+  )
+    return true;
+  try {
+    return (await within(machine.lookup(name), signal)).some(mine);
+  } catch {
+    return undefined;
+  }
+}
+
+function ipOf(
+  text: string,
+): { address: string; family: "ipv4" | "ipv6" } | undefined {
+  const address = text.replace(/%.*$/, "");
+  const version = isIP(address);
+  if (version === 4) return { address, family: "ipv4" };
+  if (version === 6) return { address, family: "ipv6" };
+  return undefined;
+}
+
+function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = (): void => {
+      reject(signal.reason as Error);
+    };
+    if (signal.aborted) {
+      stop();
+      return;
+    }
+    signal.addEventListener("abort", stop, { once: true });
+    void work.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", stop);
+    });
+  });
+}
+
+export async function namesThisMachine(
+  value: string,
+  setting: string,
+  signal: AbortSignal,
+  machine: ThisMachine = thisMachine,
+): Promise<boolean> {
+  let hosts: Set<string>;
+  try {
+    hosts = privateHostSet(value, setting);
+  } catch {
+    return false;
+  }
+  const found = await Promise.all(
+    [...hosts].map((host) => isThisMachine(host, signal, machine)),
+  );
+  return found.includes(true);
+}
+
+// The kit sends telemetry only while the general endpoint is set (`kit/src/telemetry.ts`).
+function telemetryEndpoints(env: NodeJS.ProcessEnv): string[] {
+  const value = (name: string): string | undefined => {
+    const given = env[name]?.trim();
+    return given === undefined || given === "" ? undefined : given;
+  };
+  const general = value("OTEL_EXPORTER_OTLP_ENDPOINT");
+  if (general === undefined) return [];
+  return [
+    value("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT") ?? general,
+    value("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT") ?? general,
+  ];
 }
 
 // The Apple bridge's own settings (withmarfa/apple-bridge, `BridgeHome` and
@@ -51,6 +163,25 @@ export function bridgePort(accountHome: string): number {
   return isPort(port) && port >= 1024 ? port : bridgeDefaultPort;
 }
 
-export function machinePorts(origin: string, accountHome: string): number[] {
-  return [...new Set([marfaPort(origin), bridgePort(accountHome)])];
+// A Marfa whose name cannot be looked up keeps its port, so a failed lookup never cuts a connector off from it.
+export async function machinePorts(
+  origin: string,
+  accountHome: string,
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+  machine: ThisMachine = thisMachine,
+): Promise<number[]> {
+  const [marfa, ...telemetry] = await Promise.all([
+    isThisMachine(hostOf(new URL(origin)), signal, machine).then((found) =>
+      found === false ? [] : [urlPort(origin)],
+    ),
+    ...telemetryEndpoints(env).map(async (endpoint) => {
+      const url = URL.parse(endpoint);
+      if (url?.protocol !== "http:" && url?.protocol !== "https:") return [];
+      return (await isThisMachine(hostOf(url), signal, machine)) === true
+        ? [urlPort(endpoint)]
+        : [];
+    }),
+  ]);
+  return [...new Set([...marfa, bridgePort(accountHome), ...telemetry.flat()])];
 }
