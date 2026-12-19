@@ -515,8 +515,6 @@ describe("the connectors of this repository, built", () => {
     const folder = await scratch();
     const broken = join(folder, "broken-0.0.0.connector.mjs");
     await writeFile(broken, 'throw new Error("it does not start");');
-    await expect(helpOf(broken, node)).rejects.toThrow(
-      "it does not start",
-    );
+    await expect(helpOf(broken, node)).rejects.toThrow("it does not start");
   });
 });

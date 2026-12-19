@@ -23,10 +23,7 @@ import {
 import { parse } from "yaml";
 import type { Platform } from "../node-pin.js";
 import { nodeFor, platforms } from "../node-pin.js";
-import {
-  hostArchiveName,
-  writeHostRelease,
-} from "../release/host-archive.js";
+import { hostArchiveName, writeHostRelease } from "../release/host-archive.js";
 import type { Index } from "../release/only-adds.js";
 import {
   assertAbsent,
