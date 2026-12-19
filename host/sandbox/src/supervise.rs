@@ -2,8 +2,8 @@
 //!
 //! It takes the child's socket and a copy of the address, decides on that copy
 //! and makes the call itself, so the child cannot change either after the
-//! check. Where the kernel or a container refuses this, `connect` stays open,
-//! the rest of the sandbox holds, and this process says why on stderr.
+//! check. Where the kernel or a container refuses this, `connect` and `bind`
+//! stay open, the rest of the sandbox holds, and this process says why on stderr.
 
 use crate::machine::{self, Rule};
 use crate::Failure;

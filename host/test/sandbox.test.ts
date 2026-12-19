@@ -298,19 +298,19 @@ describe("hostname lookups in the sandbox", () => {
       expect(judged("EAI_AGAIN", outside)).toBeUndefined();
     for (const inside of ["EAI_AGAIN", "timeout", "ESERVFAIL"])
       expect(judged(inside, "ENOTFOUND")).toContain(
-        `hostname lookups fail in the sandbox (${inside}) but work outside it`,
+        `hostname lookups fail in the sandbox (${inside}), though they work outside it`,
       );
   });
 
   it("name the nameservers that must answer over TCP on Linux", () => {
     expect(judged("EAI_AGAIN", "ENOTFOUND")).toBe(
-      "hostname lookups fail in the sandbox (EAI_AGAIN) but work outside it. The sandbox asks the nameservers in /etc/resolv.conf (10.0.0.1, fd00::1) over TCP, and each must answer over TCP (RFC 7766)",
+      "hostname lookups fail in the sandbox (EAI_AGAIN), though they work outside it. The sandbox asks the nameservers in /etc/resolv.conf (10.0.0.1, fd00::1) over TCP, and each must answer over TCP (RFC 7766)",
     );
     expect(judged("EAI_AGAIN", "ENOTFOUND", "linux", "")).toContain(
       "(127.0.0.1) over TCP",
     );
     expect(judged("EAI_AGAIN", "ENOTFOUND", "darwin")).toBe(
-      "hostname lookups fail in the sandbox (EAI_AGAIN) but work outside it",
+      "hostname lookups fail in the sandbox (EAI_AGAIN), though they work outside it",
     );
   });
 });

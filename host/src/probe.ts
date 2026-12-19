@@ -161,7 +161,7 @@ export function lookupsFailed(
     result === "found" || result === "ENOTFOUND";
   if (!answered(control.resolver) || answered(sandboxed.resolver))
     return undefined;
-  const failed = `hostname lookups fail in the sandbox (${String(sandboxed.resolver)}) but work outside it`;
+  const failed = `hostname lookups fail in the sandbox (${String(sandboxed.resolver)}), though they work outside it`;
   if (platform !== "linux") return failed;
   return `${failed}. The sandbox asks the nameservers in /etc/resolv.conf (${nameservers(resolvConf).join(", ")}) over TCP, and each must answer over TCP (RFC 7766)`;
 }
