@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import type { CappedLog } from "./log.js";
 import { permissionFlags } from "./permission-flags.js";
 import type { Mode } from "./sandbox.js";
+import type { MachineReach } from "./this-machine.js";
 
 export function childArguments(file: string, everyMinutes: number): string[] {
   return [
@@ -63,13 +64,14 @@ export type Spawn = (
   env: Record<string, string>,
   everyMinutes: number,
   mode?: Mode,
+  reach?: MachineReach,
 ) => Child;
 
 export function spawnConnector(
   execPath: string,
   logOf: (plugin: string) => CappedLog,
 ): Spawn {
-  return (plugin, file, env, everyMinutes, mode) => {
+  return (plugin, file, env, everyMinutes, mode, reach) => {
     // The permission model compares real paths, so a link in the folder's
     // path would refuse the file it names.
     const real = realpathSync(file);
@@ -84,7 +86,7 @@ export function spawnConnector(
       }
     };
     const { child, launch } = startConnector(
-      { node, file: real, args, env },
+      { node, file: real, args, env, ...(reach !== undefined && { reach }) },
       mode ?? "plain",
     );
     let pending = "";

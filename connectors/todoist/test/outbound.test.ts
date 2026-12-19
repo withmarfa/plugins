@@ -1361,6 +1361,239 @@ describe("the connector's state", () => {
   });
 });
 
+describe("a large batch of deletes", () => {
+  function held(): string | undefined {
+    return marfa.problems.get("todoist")?.["deletes-held"];
+  }
+
+  function confirmation(): string {
+    const value = /^Set todoist_confirm_deletes=(\S+) for one run/.exec(
+      held() ?? "",
+    )?.[1];
+    if (value === undefined) throw new Error(`no hold: ${String(held())}`);
+    return value;
+  }
+
+  function put(
+    count: number,
+    project: string,
+    overrides: Partial<ReturnType<TodoistStub["task"]>> = {},
+  ): string[] {
+    todoist.project(project);
+    const ids = Array.from(
+      { length: count },
+      (_, n) =>
+        `${project}-${overrides.checked === true ? "done-" : ""}${String(n)}`,
+    );
+    for (const id of ids)
+      todoist.put(todoist.task(id, { project_id: project, ...overrides }));
+    return ids;
+  }
+
+  function trash(ids: readonly string[]): void {
+    for (const id of ids) marfa.trash(marfa.row(`${todoist.account}:${id}`).id);
+  }
+
+  function deleted(): string[] {
+    return todoist
+      .commands("item_delete")
+      .map((c) => String(c.args["id"]))
+      .sort();
+  }
+
+  it("holds trashes that would delete most of a project, deletes nothing in Todoist, and says what to set", async () => {
+    const work = put(30, "work");
+    put(100, "inbox");
+    await landed();
+    trash(work.slice(0, 25));
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("25 of the 30 tasks in work");
+    expect(confirmation()).toMatch(/^25:[0-9a-f]{12}$/);
+    for (const id of work)
+      expect(todoist.tasks.get(id)?.is_deleted).toBe(false);
+  });
+
+  it("deletes a held batch for the one run its value is set, and the spent value releases no other", async () => {
+    const work = put(30, "work");
+    const home = put(30, "home");
+    put(100, "inbox");
+    await landed();
+    trash(work.slice(0, 25));
+    expect((await once()).code).not.toBe(0);
+    const value = confirmation();
+
+    const released = await once({ todoist_confirm_deletes: value });
+    expect(released.code, released.output).toBe(0);
+    expect(deleted()).toEqual(work.slice(0, 25).sort());
+    expect(held()).toBeUndefined();
+
+    trash(home.slice(0, 25));
+    expect((await once({ todoist_confirm_deletes: value })).code).not.toBe(0);
+    expect(deleted()).toEqual(work.slice(0, 25).sort());
+    expect(held()).toContain("25 of the 30 tasks in home");
+    expect(confirmation()).not.toBe(value);
+  });
+
+  it("sends a batch under the limits with no hold", async () => {
+    const work = put(30, "work");
+    await landed();
+    trash(work.slice(0, 20));
+    await landed();
+    expect(deleted()).toEqual(work.slice(0, 20).sort());
+    expect(held()).toBeUndefined();
+  });
+
+  it("does not count the trash of a row Todoist was never sent", async () => {
+    put(10, "inbox");
+    await landed();
+    for (let n = 0; n < 21; n += 1)
+      marfa.trash(personsRow({ title: `Never sent ${String(n)}` }).id);
+    await landed();
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toBeUndefined();
+
+    // The witness: as many trashes of tasks Todoist holds are held.
+    const work = put(30, "work");
+    await landed();
+    trash(work.slice(0, 21));
+    expect((await once()).code).not.toBe(0);
+    expect(held()).toContain("21 of the 40 tasks in the account in Todoist");
+  });
+
+  it("counts the trash of a row whose create Todoist took without naming the task, since the trash deletes what it made", async () => {
+    const work = put(30, "work");
+    await landed();
+    const unnamed = personsRow({ title: "Unnamed", status: "not_started" });
+    todoist.scriptCommand("item_add", "ok");
+    await landed();
+    expect(marfa.byId(unnamed.id).properties["todoist_id"]).toBeUndefined();
+    marfa.trash(unnamed.id);
+    trash(work.slice(0, 20));
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands("item_delete")).toEqual([]);
+    expect(held()).toContain("21 of the 31 tasks in the account");
+  });
+
+  it("counts the subtasks Todoist deletes with a task", async () => {
+    put(5, "work");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    for (let n = 0; n < 24; n += 1)
+      todoist.put(
+        todoist.task(`child-${String(n)}`, {
+          project_id: "work",
+          parent_id: "parent",
+        }),
+      );
+    await landed();
+    trash(["parent"]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("25 of the 30 tasks in the account");
+  });
+
+  function subtasks(
+    count: number,
+    parent: string,
+    overrides: Partial<ReturnType<TodoistStub["task"]>> = {},
+  ): string[] {
+    const ids = Array.from(
+      { length: count },
+      (_, n) =>
+        `${parent}-${overrides.checked === true ? "done-" : ""}${String(n)}`,
+    );
+    for (const id of ids)
+      todoist.put(
+        todoist.task(id, {
+          project_id: "work",
+          parent_id: parent,
+          ...overrides,
+        }),
+      );
+    return ids;
+  }
+
+  const done = { checked: true, completed_at: completedAt };
+
+  it("counts the completed subtasks Todoist deletes with an open task", async () => {
+    put(29, "work");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    subtasks(60, "parent", done);
+    await landed();
+    trash(["parent"]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("61 of the 90 tasks in the account");
+    expect(confirmation()).toMatch(/^61:/);
+  });
+
+  it("counts the completed subtasks Todoist deletes with a completed task", async () => {
+    put(30, "work");
+    todoist.put(todoist.task("parent", { project_id: "work", ...done }));
+    subtasks(30, "parent", done);
+    await landed();
+    trash(["parent"]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("31 of the 61 tasks in the account");
+  });
+
+  it("counts each subtask once, open or completed, trashed with its parent or not", async () => {
+    put(5, "work");
+    put(300, "inbox");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    const open = subtasks(10, "parent");
+    const closed = subtasks(15, "parent", done);
+    todoist.put(
+      todoist.task("grandchild", {
+        project_id: "work",
+        parent_id: closed[0] ?? "",
+        ...done,
+      }),
+    );
+    await landed();
+    trash(["parent", ...open.slice(0, 3), ...closed.slice(0, 3)]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("27 of the 32 tasks in work");
+  });
+
+  it("counts completed tasks, which Todoist keeps", async () => {
+    put(10, "work");
+    put(100, "inbox");
+    const done = put(25, "work", { checked: true, completed_at: completedAt });
+    await landed();
+    trash(done);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("25 of the 35 tasks in work");
+  });
+
+  it("does not count the purges of tasks a released batch already deleted", async () => {
+    const work = put(30, "work");
+    await landed();
+    const rows = work
+      .slice(0, 25)
+      .map((id) => marfa.row(`${todoist.account}:${id}`));
+    trash(work.slice(0, 25));
+    expect((await once()).code).not.toBe(0);
+    const released = await once({ todoist_confirm_deletes: confirmation() });
+    expect(released.code, released.output).toBe(0);
+
+    for (const row of rows) marfa.purgeById(row.id);
+    await landed();
+    expect(held()).toBeUndefined();
+    expect(todoist.commands("item_delete")).toHaveLength(50);
+  });
+});
+
 describe("transitions over runs", () => {
   it("changes nothing more in Todoist when a trashed row is purged", async () => {
     const row = await synced("a");

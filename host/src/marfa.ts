@@ -126,6 +126,12 @@ export interface HostApi {
     signal?: AbortSignal,
   ): Promise<"accepted" | "conflict">;
   reportStartFailure(failure: StartFailure): Promise<void>;
+  privateHosts(
+    registration: string,
+    credential: string,
+    setting: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined>;
 }
 
 export function hostApi(
@@ -233,6 +239,26 @@ export function hostApi(
       );
       if (!reported.ok)
         throw new Error(`the run was refused: ${reported.reason}`);
+    },
+    async privateHosts(registration, credential, setting, signal) {
+      const connector = createClient({
+        baseUrl: origin,
+        credential,
+        fetch: send,
+      });
+      const answer = await call(() =>
+        connector.GET("/connectors/{id}/settings", {
+          params: { path: { id: registration } },
+          signal,
+        }),
+      );
+      if (!answer.ok) throw new Error(answer.reason);
+      const held = answer.data.settings.find((one) => one.name === setting);
+      return held?.set === true &&
+        typeof held.value === "string" &&
+        held.value.trim() !== ""
+        ? held.value
+        : undefined;
     },
   };
 }

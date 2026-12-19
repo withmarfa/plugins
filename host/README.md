@@ -20,15 +20,49 @@ within 15 minutes:
 
 ```sh
 marfa hosts add "Studio Mac"
-curl -fsSL https://github.com/withmarfa/plugins/releases/latest/download/install-host.sh | sh -s -- '<link>'
+curl -fsSL https://raw.githubusercontent.com/withmarfa/plugins/main/host/install.sh | sh -s -- '<link>'
 ```
 
-The script downloads that same release's archive for this machine
-(`darwin-arm64`, `darwin-x64`, `linux-x64` or `linux-arm64`), checks its
-SHA-256, unpacks it into a folder of its own beside any older copy, puts it
-in place and links `marfa-connector-host`
-on your `PATH` (`~/.local/bin`). It then runs
+The installer comes from this repository's default branch, not from a
+release. It asks GitHub for the newest release, or takes the one
+`MARFA_CONNECTOR_HOST_VERSION` names, such as `0.0.42`. It downloads that
+release's archive for this machine (`darwin-arm64`, `darwin-x64`,
+`linux-x64` or `linux-arm64`) and its `attestation.sigstore.json`. It checks
+that GitHub's build attestation proves this repository's release workflow
+built the archive at that release's tag, unpacks the archive into a folder
+of its own beside any older copy, puts it in place and links
+`marfa-connector-host` on your `PATH` (`~/.local/bin`). It then runs
 `marfa-connector-host install '<link>'`.
+
+The check needs one of these tools:
+
+- The [GitHub CLI](https://cli.github.com), version 2.68 or later. It
+  doesn't need to be signed in.
+- [cosign](https://docs.sigstore.dev/cosign/system_config/installation/),
+  version 2.4.0 or later.
+
+If neither can run, the installer installs nothing, doesn't use your link
+and names each tool it found, the version it found and why that version
+can't make the check. It also refuses a release with no attestation bundle,
+such as v0.0.41 and every release before it, and a release whose check
+fails.
+
+### Update a host in place
+
+When `status` or `update` says that GitHub's proof of a newer release
+doesn't hold, the host may be too old to know the keys Sigstore signs with
+now. Update it with the installer instead of a new link:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/withmarfa/plugins/main/host/install.sh | sh -s -- --update
+```
+
+This checks and puts in place the newest release, or the one
+`MARFA_CONNECTOR_HOST_VERSION` names, for the host in the host's folder (see
+[Files](#files)), as an update does. The host keeps its link, its key,
+each connector's key and its service. A running host stops for the new
+release, and its service starts it. The installer refuses when no host is
+installed in the folder.
 
 On macOS this loads the LaunchAgent `so.marfa.connector-host`; on Linux it
 enables the systemd user unit `marfa-connector-host.service` and prints the
@@ -52,7 +86,9 @@ Linux, where `systemctl --user` doesn't work, such as in a container,
 update it exits with code `75`, so have your supervisor restart it on that
 code to start the new release.
 Installing again with a new link replaces the host's identity and deletes
-every connector's key and code. `"updates": false` in `host.json` is kept.
+every connector's key and code; to update a host and keep them, see
+[Update a host in place](#update-a-host-in-place). `"updates": false` in
+`host.json` is kept.
 While a `run` the service doesn't own uses the host's folder, `install`
 and `uninstall` refuse with "Stop the running host first"; the service's own
 `run` they stop themselves. Either one waits until that `run` has stopped and
@@ -128,15 +164,28 @@ again:
 ## Updates
 
 Once a day the running host asks which release is newest, while it goes on
-running your connectors. When a newer one exists, it checks that release's
-archive, unpacks it beside the copy that is running, points `current` at it
-and exits. The service starts the new one. `marfa-connector-host update` does
-this when you run it.
+running your connectors. When a newer one exists, it downloads the release's
+`attestation.sigstore.json` and checks it against the Sigstore trusted root
+the host carries, so the check itself contacts nothing: the bundle must be
+signed by this repository's release workflow at that release's tag, from a
+push, on a GitHub-hosted runner, with an entry in Sigstore's transparency log,
+and it must name the archive for this machine by its file name and SHA-256.
+Only then does the host unpack the archive beside the copy that is running,
+point `current` at it and exit. The service starts the new one.
+`marfa-connector-host update` does this when you run it.
 
-A failed or stalled download, or a checksum that does not match, changes
-nothing. Only one update puts a release in place at a time. An update keeps
-the two newest copies, the one `current` names and the one a running host
-uses, and deletes the others.
+A release with no attestation bundle, or one that doesn't hold, is refused.
+When a proof doesn't hold, the message names the command that
+[updates the host in place](#update-a-host-in-place), for a host too old to
+know the keys Sigstore signs with now. When the bundle can't be downloaded,
+for example because the machine is offline, the update waits. Either way the
+running release stays in place and nothing changes. A failed or stalled
+download changes nothing either. When a check doesn't go through, the running host
+tries again after an hour, and `status` says why it didn't
+(`update_error` in `status --json`); `marfa-connector-host update` refuses
+with the same reason. Only one update puts a release in place at a time. An
+update keeps the two newest copies, the one `current` names and the one a
+running host uses, and deletes the others.
 
 Turn the daily check off or on again with:
 
@@ -197,19 +246,21 @@ one JSON object.
 linked or running. It exits `1`, and prints nothing on standard output, if it
 can't read the host's files.
 
-| Field           | Value                                                                                                                                                                                                                                                       |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `linked`        | Whether this machine is linked to a Marfa.                                                                                                                                                                                                                  |
-| `name`, `id`    | The host's name and ID, or `null` when not linked.                                                                                                                                                                                                          |
-| `origin`        | The address of the Marfa it is linked to, or `null`.                                                                                                                                                                                                        |
-| `release`       | The installed release that answers, or `null` for a copy built from source.                                                                                                                                                                                 |
-| `files`         | The host's folder.                                                                                                                                                                                                                                          |
-| `daily_updates` | Whether `host.json` leaves the daily update check on.                                                                                                                                                                                                       |
-| `service`       | `installed`, the service's `file` or `null`, its `label` (the launchd label or systemd unit) or `null` when the host owns no service, and `unknown`: why the host can't tell which service is its own, or `null`. `null` on a system with no known service. |
-| `running`       | Whether a `run` is using the folder and has written its status.                                                                                                                                                                                             |
-| `pid`           | The process ID of that `run`, or `null`.                                                                                                                                                                                                                    |
-| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                                                                                                                                                                                  |
-| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                                                                                                                                                                                          |
+| Field           | Value                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linked`        | Whether this machine is linked to a Marfa.                                                                                                                                                                                                                                                                                                                                                                                              |
+| `name`, `id`    | The host's name and ID, or `null` when not linked.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `origin`        | The address of the Marfa it is linked to, or `null`.                                                                                                                                                                                                                                                                                                                                                                                    |
+| `release`       | The installed release that answers, or `null` for a copy built from source.                                                                                                                                                                                                                                                                                                                                                             |
+| `files`         | The host's folder.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `daily_updates` | Whether `host.json` leaves the daily update check on.                                                                                                                                                                                                                                                                                                                                                                                   |
+| `service`       | `installed`, the service's `file` or `null`, its `label` (the launchd label or systemd unit) or `null` when the host owns no service, and `unknown`: why the host can't tell which service is its own, or `null`. `null` on a system with no known service.                                                                                                                                                                             |
+| `running`       | Whether a `run` is using the folder and has written its status.                                                                                                                                                                                                                                                                                                                                                                         |
+| `pid`           | The process ID of that `run`, or `null`.                                                                                                                                                                                                                                                                                                                                                                                                |
+| `polled_at`     | When the running host last got an answer from Marfa (ISO 8601), or `null`.                                                                                                                                                                                                                                                                                                                                                              |
+| `poll_error`    | Why its latest request to Marfa failed, or `null`.                                                                                                                                                                                                                                                                                                                                                                                      |
+| `degraded`      | `null` while every connector that runs is in the operating-system sandbox and that sandbox keeps this machine closed. Otherwise `connectors`, the plugins concerned; `sandboxed`, `false` when they run without the sandbox and `true` when the sandbox doesn't keep this machine closed; and `reason`, why, or `null` when the running host didn't say. When any connector runs without the sandbox, only those connectors are listed. |
+| `update_error`  | Why the latest update check, daily or `marfa-connector-host update`, didn't go through: the release was refused or the update waits. `null` when it went through or none has run.                                                                                                                                                                                                                                                       |
 
 `marfa-connector-host update --check --json` asks which release is newest,
 and installs nothing.
@@ -236,6 +287,8 @@ on macOS, `$XDG_DATA_HOME/marfa/connector-host/` (by default
   once it is in place or the update fails.
 - `update.lock`: present while an update puts a release in place, so only one
   does.
+- `update-error`: why the latest update check didn't go through, mode 600,
+  removed once a check goes through.
 - `host.json`: the Marfa address, the host's name and ID, and `"updates": false`
   when the daily check is off.
 - `host.key`: the host's own key, mode 600.
@@ -262,14 +315,20 @@ No key is printed, logged or passed on a command line.
 - `POST /connector-hosts/self/connectors/<plugin>/key`, to mint a connector's
   key when it has none, after Marfa refused it, or for a new version.
 - `PUT /connector-hosts/self/connectors/<plugin>/sandbox`, to report the launch mode with the host's key. For a cached connector key, the host first confirms its ID with `GET /keys/current` using that credential.
+- On macOS, `GET /connectors/<id>/settings` with a connector's own key, when
+  its plugin declares a private-hosts setting, to learn whether that setting
+  names this machine (see
+  [What a connector can reach on this machine](#what-a-connector-can-reach-on-this-machine)).
 - Each connector's code, from the `https` address its plugin names. The host
   stops a download that passes the plugin's stated size and keeps the file
   only when its SHA-256 matches.
-- Once a day, unless the check is off: `https://github.com/withmarfa/plugins/releases/latest`,
-  to learn the newest release's version, and, only when it is newer, that
-  release's archive for this machine and its `checksums.txt`. These requests
-  carry no key and no name of the host, your Marfa or its connectors. Turn the
-  check off with `marfa-connector-host updates off`.
+- Once a day, unless the check is off, and an hour after a check that didn't
+  go through: `https://github.com/withmarfa/plugins/releases/latest`, to learn
+  the newest release's version. Only when it is newer, that release's
+  `attestation.sigstore.json` and its archive for this machine. The update
+  check contacts only GitHub. These requests carry no key and no name of the
+  host, your Marfa or its connectors. Turn the check off with
+  `marfa-connector-host updates off`.
 - When a connector fails before it registers, the host registers it with the
   connector's own key and reports one failed run, so you see the failure in
   Marfa.
@@ -286,8 +345,8 @@ settings when the host has `OTEL_EXPORTER_OTLP_ENDPOINT` set.
 Node doesn't treat its permission model as a boundary. On macOS the host
 starts the connector with `sandbox-exec`, and on Linux with `lib/sandbox`.
 The connector keeps the same Node flags. It can read its own code and the
-public files Node needs to start. Outbound TCP and UDP can reach any
-address, including services on the same machine. The connector can't read
+public files Node needs to start. Outbound TCP and UDP can reach other
+machines. The connector can't read
 your other files or another process's environment. It can't signal another
 process, with one exception on macOS: the kernel can still send `SIGIO` or
 `SIGURG` for it. macOS ignores both unless the receiving program handles
@@ -295,6 +354,89 @@ them, so they can't end a process. The sandbox blocks outside Unix sockets
 except those the system's resolver needs.
 On Linux, the sandbox also stops a connector from starting another process or
 making a namespace. It can still start threads.
+
+### What a connector can reach on this machine
+
+On macOS, the sandbox lets a connector reach only these ports of the machine
+it runs on. An address is on this machine when it's `localhost`, a loopback
+address, this machine's hostname or one of its network addresses, or a name
+that resolves to one of those, such as its LAN, Tailscale or MagicDNS name.
+
+- **Your Marfa's port,** when the address the host is linked to is on this
+  machine: the port in that address, or 443 for `https` and 80 for `http`
+  when the address names none. If the host can't resolve the name when it
+  starts a connector, it allows the port anyway, so the connector can still
+  reach Marfa. A Marfa on another machine needs no port here.
+- **The Apple bridge's port:** the port in the bridge's settings file,
+  `~/Library/Application Support/WithMarfa/Apple Bridge/bridge.json`, or
+  47219 when that file is missing or doesn't name a port from 1024 to 65535.
+  Every connector can reach this port; the key the bridge gives each plugin
+  is what keeps one connector away from another's data.
+- **The port of a telemetry collector on this machine:** when the host's
+  environment sets `OTEL_EXPORTER_OTLP_ENDPOINT`, the port of each endpoint
+  a connector sends to, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and
+  `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` where they're set and
+  `OTEL_EXPORTER_OTLP_ENDPOINT` otherwise, if its address is on this
+  machine. A collector whose name the host can't resolve gets no port.
+
+The host works out these ports each time it starts a connector. A connector
+that's already running keeps the ports it started with, so after you change
+the bridge's port, restart the bridge, then restart each connector by
+pausing and resuming it, as shown later in this section.
+
+A plugin can't add a port. Any other connection to this machine, to
+`localhost`, `127.0.0.1`, `::1` or one of the machine's own network
+addresses, is refused, even one the connector itself would make, such as an
+RSS feed whose address names `127.0.0.1`.
+
+The sandbox knows this machine only by its own addresses, so a connector
+can still reach these:
+
+- **Containers and virtual machines on this Mac,** such as those that
+  OrbStack, Docker or UTM run. The sandbox counts them as other machines, so
+  a connector can reach them at their own addresses. A port one of them
+  publishes on this Mac's own addresses is refused like any other.
+- **This Mac's own UDP services, through broadcast and multicast:** a
+  datagram sent to a broadcast address, such as `255.255.255.255` or your
+  network's broadcast address, or to a multicast group, such as
+  `224.0.0.251`, `239.255.255.250` or `ff02::1`, reaches the services on this
+  Mac that listen for it.
+- **Machines on your local network and your tailnet:** the sandbox doesn't
+  keep a connector away from them. Only the connector's own checks do: the
+  kit's guarded fetch refuses an address that is, or resolves to, a private
+  network unless the connector's private-hosts setting names its host.
+
+A connector with a private-hosts setting named for its source, such as
+`rss_private_hosts` for RSS or `podcasts_private_hosts` for Podcasts, can
+reach all of this machine once that setting names an address on this
+machine. A setting that names only other machines, such as `nas.home.arpa`,
+leaves this machine closed. The host reads the setting, with the
+connector's own key, each time it starts the connector, so a change applies
+at the connector's next start. To apply it now, pause the connector, and
+resume it once `marfa-connector-host status` on this machine shows it
+`paused by the owner`, no longer followed by `finishing the run under way`:
+
+```sh
+marfa plugins pause rss
+marfa-connector-host status
+marfa plugins resume rss
+```
+
+If the host can't read the setting, the connector starts with this machine
+closed to it, and the host's log says why. The host then reads the setting
+again each time it asks Marfa what to run, every 60 seconds, until a read
+gets an answer, and starts the connector again if that answer names this
+machine. A name in the setting that the host can't resolve, while no other
+entry names this machine, counts the same way: the host logs the name once,
+looks it up again each time it asks Marfa what to run, and starts the
+connector again once the name resolves to this machine. After the host
+gives a connector a new key, such as for a new version, it reads the
+setting once the connector has registered with that key, and starts the
+connector again if the setting names this machine.
+
+On Linux, the sandbox filters connections by port, not by address, so it
+can't tell this machine from other machines: a connector there can reach
+every service on this machine.
 
 On Linux, a connector looks up hostnames with the services that the `hosts`
 line in `/etc/nsswitch.conf` names, so it finds the same names as your other
@@ -328,6 +470,17 @@ On the machine running the connector, `marfa-connector-host status` reports the 
 
 "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits."
 
+While any connector runs without the operating-system sandbox, `status`
+also says that the host is degraded, names those connectors and gives the
+reason the sandbox couldn't start. `status --json` gives the same in
+`degraded`.
+
+On macOS, the host also checks that the sandbox refuses this machine's
+ports. If it doesn't, for example because macOS changed what the profile
+matches, the host still starts connectors in the sandbox, which keeps your
+files and other processes away from them, and `status` says that the host
+is degraded, names the connectors and gives the reason.
+
 Install only plugins you trust. That's why
 installing a plugin with a connector needs the `connectors.manage`
 permission.
@@ -338,7 +491,7 @@ This section is the reference for maintainers of the host. How an owner uses it 
 
 ### What it runs and how it supervises
 
-It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.marfa.connector-host`) or a systemd user unit (`marfa-connector-host.service`), each with a hash of the folder's real path added for any folder but the default one under the account's home from the password database (`os.userInfo()`, not `HOME`, and on Linux not `XDG_DATA_HOME`; the same folder is told by device and inode, not by path), asks `GET /connector-hosts/self` every 60 seconds what to run, fetches each connector's code from the `connector.code` its plugin names (https only, cut past `size`, kept only when its SHA-256 matches), mints each connector's key through `POST /connector-hosts/self/connectors/{plugin}/key`, and supervises one process per connector: started as `<node> --permission --allow-fs-read=<code> --allow-net --no-experimental-sqlite --no-experimental-ffi --max-old-space-size=512 <code> --every <run_every_minutes>m` (`src/permission-flags.ts`, with the interval `GET /connector-hosts/self` answers for the connector) with only `MARFA_API_URL`, `MARFA_API_KEY`, `PATH`, `HOME`, `TZ`, `LANG`, `LC_*` and, when the host has `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_*` and `MARFA_OTEL_*` in its environment, restarted or held by its exit code (`host/src/supervisor.ts`), woken with `SIGUSR2` for run now and once for a pause, which the connector ends by stopping itself after the run under way (it sends `SIGTERM` only when a connector leaves the host, its version or code changes, its `run_every_minutes` changes (at once, with no back-off, and never for a paused connector, which starts on the new interval once resumed), a file its sandbox was given is replaced, the sandbox can start again, or the host stops), and its key and code deleted when it leaves the host. A `run_every_minutes` that is not an integer from 5 to 1440 starts no connector (a Marfa older than v0.0.129 omits it): the host logs once for each plugin and value that Marfa must be updated to v0.0.129 or later, `status` says the same, and the connector starts when a later poll brings a valid value. On macOS the process is `sandbox-exec` with the profile in `host/src/macos-profile.ts`, and on Linux it is `lib/sandbox`. The host records the executable it spawned as `launch`. Both modes keep the Node flags. The host probes the sandbox for each start (`src/sandbox.ts`, one probe shared by starts at the same time, no answer kept), passes that answer to that start, and logs why it is not `on` once for each change; an exit never decides it. The answer is `off` only for `SandboxUnavailable` (`src/sandbox-plan.ts`), which names what no connector can cause: no launcher or one that cannot run, the launcher's exit `69` (it decides by the kernel's error), `sandbox-exec` refused or its profile not understood, or something the sandbox must refuse left open. Any other failure, a timeout or a lack of ports, memory, processes or descriptors included, is `unknown`: the connector is not started, and the host checks again after 5 seconds, doubling to 5 minutes, whatever the owner asks for. While a connector runs with `off`, the host checks again after a minute, doubling to an hour until a start is `on`, and once the answer is `on` stops it with `SIGTERM` and starts it again. A Landlock rule holds a file, not its path, so on Linux the host takes the identity (device, inode and birth time, since a file system reuses inode numbers) of each path `lib/sandbox --inputs <node>` prints before the probe (`src/inputs.ts`), and restarts a sandboxed connector once one is replaced and they have then stayed the same for 5 seconds. A write in place counts only for `/etc/nsswitch.conf`, which the rules are made from. At least a minute passes between these restarts, doubling to 15 minutes, until an hour passes without one. The launcher allows the libraries of each service on the `hosts:` line of `/etc/nsswitch.conf` and the one Unix socket `resolve` or an `mdns` service uses (Landlock ABI 9), and allows route netlink sockets for `myhostname`; keeps the fence with `mymachines` and lets only the names of registered machines fail; it refuses to start for an installed service it does not know. Its filter lets `clone` start only a thread, with no namespace flag, and answers `clone3` with `ENOSYS`, so glibc uses `clone`. It is a static musl binary (`host/sandbox/.cargo/config.toml`). The host durably reserves a sequence before each launch and reports that sequence and mode with the current connector key ID to `PUT /connector-hosts/self/connectors/{plugin}/sandbox`. `marfa-connector-host status` prints "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits." and still says the connector is running. The owner reads this report as `host_sandbox`, independently of connector state and problems. `src/supervisor.ts` holds the loop and its waits, `src/code.ts` the fetch, `src/child.ts` the command line and environment, `src/service.ts` the service files and `src/commands.ts` the commands. Under the permission model Node never delivers `SIGUSR1` to a listener, so the wake signal is `SIGUSR2`. The service runs `<home>/current/bin/marfa-connector-host`, a shell script that starts the Node beside it (`../lib/node ../lib/host.mjs`) with no extra flags, and `run` listens for `SIGUSR1` itself, because `SIGUSR1` from any process of the same user opens a Node process's inspector. An update points `current` at `versions/<version>/` and `run` exits `75`, which the service restarts on; a clean stop stays `0`. `marfa-connector-host update` installs a newer release the same way (`update --check` only says whether there is one; it and `status` take `--json`, which apps read, with the fields `host/README.md` lists), and `run` checks once a day, off its loop and one check at a time, unless `host.json` holds `"updates": false` (`marfa-connector-host updates on|off` writes it) or a `run` the owner supervises has `MARFA_CONNECTOR_HOST_NO_UPDATE=1`; the service does not take that variable from a shell. Every fetch has a deadline (30 seconds to the first byte, 60 seconds in all, 10 minutes for the archive) and stops when the host stops. The repository it updates from is written into the bundle at build time from `scripts/release/repository.ts`, so a fork's release updates from the fork. Each stager (the daily check, `update`, `install-host.sh`) unpacks into its own `versions/.stage-<pid>-*` folder; placing a release (`src/update.ts`, and `marfa-connector-host activate <version>`, which `install-host.sh` runs from the staged copy) holds `update.lock`, taken like `run.lock`, sets an existing copy of that version aside and puts it back if anything after fails, and switches `current` by renaming a new link over it. Every step that changes the tree at `versions/<version>` or at a copy set aside is one rename, and nothing is deleted under either name: a copy to delete (a failed copy, a copy set aside that is no longer needed, a pruned release) is first renamed to a name of its own, `.discard-<random>`, so a stop at any point leaves a whole copy there or none. The next placement puts back a copy set aside when none is there, deletes it when one is, and deletes any copy to discard. Pruning removes only finished version folders and keeps the two newest, the one `current` names and the one a live `run` holds `run.lock` for. It also holds `node.json`, the Node 26 release the host carries: its version and, for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`, the archive's file name and SHA-256, copied from that release's `SHASUMS256.txt` after its signature was checked against the Node.js release keys. Nothing else names the version: CI and the release read it from here.
+It links a machine to a Marfa with a one-time link, runs as a LaunchAgent (`so.marfa.connector-host`) or a systemd user unit (`marfa-connector-host.service`), each with a hash of the folder's real path added for any folder but the default one under the account's home from the password database (`os.userInfo()`, not `HOME`, and on Linux not `XDG_DATA_HOME`; the same folder is told by device and inode, not by path), asks `GET /connector-hosts/self` every 60 seconds what to run, fetches each connector's code from the `connector.code` its plugin names (https only, cut past `size`, kept only when its SHA-256 matches), mints each connector's key through `POST /connector-hosts/self/connectors/{plugin}/key`, and supervises one process per connector: started as `<node> --permission --allow-fs-read=<code> --allow-net --no-experimental-sqlite --no-experimental-ffi --max-old-space-size=512 <code> --every <run_every_minutes>m` (`src/permission-flags.ts`, with the interval `GET /connector-hosts/self` answers for the connector) with only `MARFA_API_URL`, `MARFA_API_KEY`, `PATH`, `HOME`, `TZ`, `LANG`, `LC_*` and, when the host has `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_*` and `MARFA_OTEL_*` in its environment, restarted or held by its exit code (`host/src/supervisor.ts`), woken with `SIGUSR2` for run now and once for a pause, which the connector ends by stopping itself after the run under way (it sends `SIGTERM` only when a connector leaves the host, its version or code changes, its `run_every_minutes` changes (at once, with no back-off, and never for a paused connector, which starts on the new interval once resumed), a file its sandbox was given is replaced, the sandbox can start again, or the host stops), and its key and code deleted when it leaves the host. A `run_every_minutes` that is not an integer from 5 to 1440 starts no connector (a Marfa older than v0.0.129 omits it): the host logs once for each plugin and value that Marfa must be updated to v0.0.129 or later, `status` says the same, and the connector starts when a later poll brings a valid value. On macOS the process is `sandbox-exec` with the profile in `host/src/macos-profile.ts`, and on Linux it is `lib/sandbox`. The macOS profile allows outbound IP to `*:*`, then denies `localhost:*`, then allows `localhost:<port>` for each port `src/this-machine.ts` gives, passed as the parameters `PORT_<n>` once each is checked to be an integer from 1 to 65535. A host is this machine (`isThisMachine`) when it's `localhost`, `os.hostname()`, a loopback, unspecified or `os.networkInterfaces()` address, or a name that `dns.lookup` resolves, within 5 seconds, to one of those; a name that fails or outlasts that is unknown. The ports, worked out at each start: Marfa's (the origin's explicit port, else 443 for `https` and 80 for `http`) unless the origin's host is another machine, so an unknown one keeps it; the Apple bridge's (`port` in `bridge.json` under the account's home from `os.userInfo()`, else 47219 when the file is missing or unreadable, isn't JSON or names no port from 1024 to 65535); and, when the host's `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the port of the traces and the logs endpoint the kit sends to (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` and `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, each else the general one) whose host is this machine. In a network address `sandbox-exec` takes only `*` or `localhost` as the host, and `localhost` matches every address of this machine (loopback, `0.0.0.0`, IPv4-mapped loopback, its LAN and VPN addresses), so the profile can't name another machine's private range; that stays with the connector's own guarded fetch. The host leaves the deny out only when the connector's `settings` declare `<connector.source>_private_hosts`, the poll names a `registration_id` for the key the connector starts on, and `GET /connectors/{registration_id}/settings`, read with that key within 10 seconds, shows that setting `set` with a value that isn't empty and that names this machine, read with the kit's `privateHostSet` (a value it refuses names nothing); it keeps only that answer. A read whose entries include no name of this machine but an unknown name counts as failed, and the host logs each unknown name once for each plugin. A failed read leaves the deny, is logged once for each reason, and is tried again once after each later poll until a read answers. When the key was minted after the poll that named the registration, or there is none, the connector starts with the deny. Once a poll names a registration for that key, or after a failed read, the host reads the setting and, if it names this machine, stops the connector and starts it again. Linux's Landlock filters TCP by port, not address, so `lib/sandbox` leaves this machine reachable. The host records the executable it spawned as `launch`. Both modes keep the Node flags. The host probes the sandbox for each start (`src/sandbox.ts`, one probe shared by starts at the same time, no answer kept), passes that answer to that start, and logs why it is not `on` once for each change; an exit never decides it. The probe starts its program with the profile connectors get, with the same ports, and on macOS requires that a connection to a listener on another port of `127.0.0.1` (and of `::1`, where the machine has it) is refused while the unsandboxed control connects; it then reaches a listener of its own through that profile with the listener's port added. The answer is `off` only for `SandboxUnavailable` (`src/sandbox-plan.ts`), which names what no connector can cause: no launcher or one that cannot run, the launcher's exit `69` (it decides by the kernel's error), `sandbox-exec` refused or its profile not understood, or something the sandbox must refuse left open. A port of this machine left open is the exception: the answer stays `on` with that reason, so connectors keep the rest of the sandbox, and each one started on it carries the reason into `status`. Any other failure, a timeout or a lack of ports, memory, processes or descriptors included, is `unknown`: the connector is not started, and the host checks again after 5 seconds, doubling to 5 minutes, whatever the owner asks for. While a connector runs with `off`, the host checks again after a minute, doubling to an hour until a start is `on`, and once the answer is `on` stops it with `SIGTERM` and starts it again. A Landlock rule holds a file, not its path, so on Linux the host takes the identity (device, inode and birth time, since a file system reuses inode numbers) of each path `lib/sandbox --inputs <node>` prints before the probe (`src/inputs.ts`), and restarts a sandboxed connector once one is replaced and they have then stayed the same for 5 seconds. A write in place counts only for `/etc/nsswitch.conf`, which the rules are made from. At least a minute passes between these restarts, doubling to 15 minutes, until an hour passes without one. The launcher allows the libraries of each service on the `hosts:` line of `/etc/nsswitch.conf` and the one Unix socket `resolve` or an `mdns` service uses (Landlock ABI 9), and allows route netlink sockets for `myhostname`; keeps the fence with `mymachines` and lets only the names of registered machines fail; it refuses to start for an installed service it does not know. Its filter lets `clone` start only a thread, with no namespace flag, and answers `clone3` with `ENOSYS`, so glibc uses `clone`. It is a static musl binary (`host/sandbox/.cargo/config.toml`). The host durably reserves a sequence before each launch and reports that sequence and mode with the current connector key ID to `PUT /connector-hosts/self/connectors/{plugin}/sandbox`. `marfa-connector-host status` prints "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits." and still says the connector is running; while any connector runs so, or runs on an `on` answer that left this machine open, `status` reads as degraded, with the probe's reason, and `status --json` gives `degraded`. The owner reads this report as `host_sandbox`, independently of connector state and problems. `src/supervisor.ts` holds the loop and its waits, `src/code.ts` the fetch, `src/child.ts` the command line and environment, `src/service.ts` the service files and `src/commands.ts` the commands. Under the permission model Node never delivers `SIGUSR1` to a listener, so the wake signal is `SIGUSR2`. The service runs `<home>/current/bin/marfa-connector-host`, a shell script that starts the Node beside it (`../lib/node ../lib/host.mjs`) with no extra flags, and `run` listens for `SIGUSR1` itself, because `SIGUSR1` from any process of the same user opens a Node process's inspector. An update points `current` at `versions/<version>/` and `run` exits `75`, which the service restarts on; a clean stop stays `0`. `marfa-connector-host update` installs a newer release the same way (`update --check` only says whether there is one; it and `status` take `--json`, which apps read, with the fields `host/README.md` lists), and `run` checks once a day, off its loop and one check at a time, unless `host.json` holds `"updates": false` (`marfa-connector-host updates on|off` writes it) or a `run` the owner supervises has `MARFA_CONNECTOR_HOST_NO_UPDATE=1`; the service does not take that variable from a shell. Every fetch has a deadline (30 seconds to the first byte, 60 seconds in all, 10 minutes for the archive) and stops when the host stops. A check that fails is tried again after an hour while `run` keeps running (`retryMs` in `src/update.ts`), and its reason is kept in `update-error` until one goes through. The repository it updates from, and GitHub's numbers for that repository and its owner, are written into the bundle at build time from `scripts/release/repository.ts` (the numbers from `GITHUB_REPOSITORY_ID` and `GITHUB_REPOSITORY_OWNER_ID` in the release run), so a fork's release updates from the fork, and a copy built outside a release cannot update. `install.sh`, served from the default branch, names its repository in its `REPOSITORY` line, and a release refuses to publish until that line names the repository it is for, so a fork changes it first. Before it downloads the archive, an update fetches the release's `attestation.sigstore.json` (cut past 1 MiB, with the same deadlines) and verifies it with `@sigstore/verify` (`src/proof.ts`) against Sigstore's production trusted root as the pinned `@sigstore/tuf` ships it in its TUF seeds, read at build time, so a newer `@sigstore/tuf` brings a newer root and a check sends nothing. Every claim must be present and exact: the certificate's identity, build signer URI and build config URI are `https://github.com/<repository>/.github/workflows/release.yml@refs/tags/v<version>`, the issuer `https://token.actions.githubusercontent.com`, the source repository URI, repository ID and owner ID the ones built in, the source ref `refs/tags/v<version>`, the trigger `push` and the runner `github-hosted`; every transparency log entry carries an inclusion proof; the DSSE statement is `https://in-toto.io/Statement/v1` with predicate `https://slsa.dev/provenance/v1`; and the statement names the archive by its file name and the SHA-256 downloaded. A 404 for the bundle or a check that fails refuses the release, and a refusal because the check fails names `install.sh --update`; a bundle that can't be fetched makes the update wait. `marfa-connector-host check-proof <version> <bundle> <file>...`, left out of the usage, runs the same check on files; the release runs it before it publishes (`scripts/README.md`). Each stager (the daily check, `update`, `install.sh`) unpacks into its own `versions/.stage-<pid>-*` folder; placing a release (`src/update.ts`, and `marfa-connector-host activate <version>`, which `install.sh` runs from the staged copy) holds `update.lock`, taken like `run.lock`, sets an existing copy of that version aside and puts it back if anything after fails, and switches `current` by renaming a new link over it. Every step that changes the tree at `versions/<version>` or at a copy set aside is one rename, and nothing is deleted under either name: a copy to delete (a failed copy, a copy set aside that is no longer needed, a pruned release) is first renamed to a name of its own, `.discard-<random>`, so a stop at any point leaves a whole copy there or none. The next placement puts back a copy set aside when none is there, deletes it when one is, and deletes any copy to discard. Pruning removes only finished version folders and keeps the two newest, the one `current` names and the one a live `run` holds `run.lock` for. It also holds `node.json`, the Node 26 release the host carries: its version and, for `darwin-arm64`, `darwin-x64`, `linux-arm64` and `linux-x64`, the archive's file name and SHA-256, copied from that release's `SHASUMS256.txt` after its signature was checked against the Node.js release keys. Nothing else names the version: CI and the release read it from here.
 
 ### Keys, locks and stopping
 

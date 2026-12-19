@@ -1,8 +1,8 @@
 //   node --experimental-strip-types scripts/release/release.ts build --version 0.0.13 --out <folder>
 //   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
-//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> [--dry-run]
+//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> --proof <bundle> [--dry-run]
 // `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no checkout.
-// Publishing creates a draft, uploads every asset and then publishes it, so the release is never left without its files and an immutable release can take them.
+// Publishing creates a draft, uploads every asset and the attestation's bundle, checks each host archive the draft holds against the bundle it holds with gh and with the host's own check, this release's and the previous one's, and then publishes it, so the release is never left without its files and an immutable release can take them.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -11,14 +11,15 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkPlugins } from "../check-plugins.ts";
-import { readPin, type Pin } from "../node-pin.ts";
+import { platforms, readPin, type Pin } from "../node-pin.ts";
 import type { ReleaseParts } from "./host-archive.ts";
 import {
   compareVersions,
@@ -26,10 +27,13 @@ import {
   type Index as PublishedIndex,
 } from "./only-adds.ts";
 import { findPlugins, root, runMarfa, type Plugin } from "./plugins.ts";
-import { downloadUrl, repository } from "./repository.ts";
+import { downloadUrl, releaseIdentity, repository } from "./repository.ts";
 import type { Index } from "./only-adds.ts";
 
 export const checksumsFile = "checksums.txt";
+
+// The host's update reads this name; it is neither a subject of the attestation nor in the checksums.
+export const proofFile = "attestation.sigstore.json";
 
 export type { ReleaseParts };
 
@@ -169,6 +173,18 @@ async function bundlePlugin(
     throw new Error("the build failed", { cause: failure });
 }
 
+// install.sh is served from the default branch, so it cannot learn the release's repository: a fork changes its line before it releases.
+export async function assertInstallerNames(
+  repo: string,
+  file: string = join(root, "host/install.sh"),
+): Promise<void> {
+  const lines = (await readFile(file, "utf8")).split("\n");
+  if (!lines.includes(`REPOSITORY=${repo}`))
+    throw new Error(
+      `host/install.sh does not name REPOSITORY=${repo}: change its REPOSITORY line, so its installs and in-place updates come from ${repo}`,
+    );
+}
+
 export async function build(
   version: string,
   out: string,
@@ -191,12 +207,12 @@ export async function build(
     throw new Error(`${out} is not empty`);
   }
   const pin = await readPin();
-  const repo = repository();
+  const identity = releaseIdentity();
   for (const plugin of plugins) {
-    await bundlePlugin(plugin, version, out, base, repo, pin);
+    await bundlePlugin(plugin, version, out, base, identity.repository, pin);
   }
   const { writeHostRelease } = await import("./host-archive.ts");
-  await writeHostRelease(version, out, repo, parts);
+  await writeHostRelease(version, out, identity, parts);
   const indexed = await runMarfa(["plugins", "index", out]);
   if (indexed.code !== 0) {
     throw new Error(
@@ -217,12 +233,20 @@ interface Ran {
   stderr: string;
 }
 
-function gh(program: string, args: readonly string[]): Promise<Ran> {
+function runProgram(
+  program: string,
+  args: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<Ran> {
   return new Promise((done, fail) => {
     execFile(
       program,
       [...args],
-      { maxBuffer: 16 * 1024 * 1024, timeout: 300_000 },
+      {
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 300_000,
+        ...(env ? { env } : {}),
+      },
       (error, stdout, stderr) => {
         if (error === null) done({ code: 0, stdout, stderr });
         else if (typeof error.code === "number") {
@@ -243,7 +267,13 @@ async function releaseState(
   tag: string,
   program: string,
 ): Promise<"none" | "draft" | "published" | { unknown: string }> {
-  const ran = await gh(program, ["release", "view", tag, "--json", "isDraft"]);
+  const ran = await runProgram(program, [
+    "release",
+    "view",
+    tag,
+    "--json",
+    "isDraft",
+  ]);
   if (ran.code !== 0) {
     return /release not found/i.test(ran.stderr)
       ? "none"
@@ -285,7 +315,12 @@ export async function assertAbsent(
       );
     }
     if (options.deleteDrafts !== true) return;
-    const deleted = await gh(program, ["release", "delete", tag, "--yes"]);
+    const deleted = await runProgram(program, [
+      "release",
+      "delete",
+      tag,
+      "--yes",
+    ]);
     if (deleted.code !== 0) {
       throw new Error(
         `could not delete the draft release for ${tag} (gh exited ${String(deleted.code)}): ${deleted.stderr.trim()}`,
@@ -298,7 +333,12 @@ export async function assertAbsent(
 async function withdraw(tag: string, program: string): Promise<string> {
   const state = await releaseState(tag, program);
   if (state === "draft") {
-    const deleted = await gh(program, ["release", "delete", tag, "--yes"]);
+    const deleted = await runProgram(program, [
+      "release",
+      "delete",
+      tag,
+      "--yes",
+    ]);
     return deleted.code === 0
       ? `the draft for ${tag} was deleted`
       : `the draft for ${tag} could not be deleted: ${deleted.stderr.trim()}`;
@@ -323,16 +363,217 @@ export function assertNewer(
   }
 }
 
+const hostArchives = /^marfa-connector-host-\d+\.\d+\.\d+-[a-z0-9-]+\.tar\.gz$/;
+
+export type HostCheck = (
+  archive: string,
+  version: string,
+  bundle: string,
+  files: readonly string[],
+) => Promise<void>;
+
+// The host an archive carries checks the proof as its update will, under Node's permission model, so it reads only these files and reaches no network, process or token of this job.
+export const hostCheck: HostCheck = async (archive, version, bundle, files) => {
+  const folder = await realpath(await mkdtemp(join(tmpdir(), "release-host-")));
+  try {
+    const unpacked = await runProgram("tar", [
+      "-xzf",
+      archive,
+      "-C",
+      folder,
+      "--strip-components=1",
+    ]);
+    if (unpacked.code !== 0)
+      throw new Error(
+        `could not unpack ${basename(archive)}: ${unpacked.stderr.trim()}`,
+      );
+    // Node's permission model compares paths as given, without following links.
+    const [proof = "", ...named] = await Promise.all(
+      [bundle, ...files].map((file) => realpath(file)),
+    );
+    const readable = new Set([folder, ...[proof, ...named].map(dirname)]);
+    const ran = await runProgram(
+      join(folder, "lib", "node"),
+      [
+        "--permission",
+        ...[...readable].map((path) => `--allow-fs-read=${path}`),
+        join(folder, "lib", "host.mjs"),
+        "check-proof",
+        version,
+        proof,
+        ...named,
+      ],
+      { HOME: folder },
+    );
+    if (ran.code !== 0)
+      throw new Error(
+        `the host in ${basename(archive)} refuses ${basename(bundle)}: ${(ran.stderr || ran.stdout).trim()}`,
+      );
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+};
+
+function attestationVerify(
+  program: string,
+  file: string,
+  bundle: string,
+  tag: string,
+): Promise<Ran> {
+  const repo = repository();
+  return runProgram(program, [
+    "attestation",
+    "verify",
+    file,
+    "--bundle",
+    bundle,
+    "--repo",
+    repo,
+    "--cert-identity",
+    `https://github.com/${repo}/.github/workflows/release.yml@refs/tags/${tag}`,
+    "--cert-oidc-issuer",
+    "https://token.actions.githubusercontent.com",
+    "--source-ref",
+    `refs/tags/${tag}`,
+    "--deny-self-hosted-runners",
+  ]);
+}
+
+async function download(
+  program: string,
+  tag: string,
+  into: string,
+  patterns: readonly string[],
+): Promise<void> {
+  const downloaded = await runProgram(program, [
+    "release",
+    "download",
+    tag,
+    "--dir",
+    into,
+    ...patterns.flatMap((pattern) => ["--pattern", pattern]),
+  ]);
+  if (downloaded.code !== 0)
+    throw new Error(
+      `gh release download ${tag} exited ${String(downloaded.code)}: ${downloaded.stderr.trim()}`,
+    );
+}
+
+function thisPlatform(): string {
+  const name = `${process.platform}-${process.arch}`;
+  if (!platforms.some((platform) => platform === name))
+    throw new Error(
+      `this machine (${name}) has no host build, so no host can check the release here`,
+    );
+  return name;
+}
+
+// The host of the release before, which published a bundle only once it could check one; a release that host cannot verify would strand every host on it.
+async function previousHost(
+  program: string,
+  into: string,
+  platform: string,
+): Promise<string | undefined> {
+  const viewed = await runProgram(program, [
+    "release",
+    "view",
+    "--json",
+    "tagName,assets",
+  ]);
+  if (viewed.code !== 0)
+    throw new Error(
+      `could not read the latest release (gh exited ${String(viewed.code)}): ${viewed.stderr.trim()}`,
+    );
+  const latest = JSON.parse(viewed.stdout) as {
+    tagName: string;
+    assets: { name: string }[];
+  };
+  const names = latest.assets.map((asset) => asset.name);
+  if (!names.includes(proofFile)) return undefined;
+  const archive = `marfa-connector-host-${versionOfTag(latest.tagName)}-${platform}.tar.gz`;
+  await download(program, latest.tagName, into, [proofFile, archive]);
+  const verified = await attestationVerify(
+    program,
+    join(into, archive),
+    join(into, proofFile),
+    latest.tagName,
+  );
+  if (verified.code !== 0)
+    throw new Error(
+      `${latest.tagName}'s ${archive} does not hold up against its own ${proofFile} (gh exited ${String(verified.code)}): ${verified.stderr.trim()}`,
+    );
+  return join(into, archive);
+}
+
+// Read from the draft, not the folder, so what is checked is what the release holds.
+async function verifyHeld(
+  tag: string,
+  program: string,
+  expected: readonly string[],
+  check: HostCheck,
+  hasPrevious: boolean,
+): Promise<void> {
+  const held = await mkdtemp(join(tmpdir(), "release-held-"));
+  try {
+    await download(program, tag, held, [
+      proofFile,
+      "marfa-connector-host-*.tar.gz",
+    ]);
+    const names = (await readdir(held)).sort();
+    const archives = names.filter((name) => hostArchives.test(name));
+    if (!names.includes(proofFile) || archives.join() !== expected.join())
+      throw new Error(
+        `the draft for ${tag} holds ${names.join(", ") || "nothing"}, and it should hold ${[...expected, proofFile].join(", ")}`,
+      );
+    const bundle = join(held, proofFile);
+    for (const archive of archives) {
+      const verified = await attestationVerify(
+        program,
+        join(held, archive),
+        bundle,
+        tag,
+      );
+      if (verified.code !== 0)
+        throw new Error(
+          `${archive} does not hold up against ${proofFile} (gh exited ${String(verified.code)}): ${verified.stderr.trim()}`,
+        );
+    }
+    const platform = thisPlatform();
+    const version = versionOfTag(tag);
+    const paths = archives.map((archive) => join(held, archive));
+    const mine = paths.find((path) => path.endsWith(`-${platform}.tar.gz`));
+    if (mine === undefined)
+      throw new Error(`the draft for ${tag} holds no host for ${platform}`);
+    await check(mine, version, bundle, paths);
+    if (!hasPrevious) return;
+    const before = join(held, "previous");
+    await mkdir(before);
+    const theirs = await previousHost(program, before, platform);
+    if (theirs !== undefined) await check(theirs, version, bundle, paths);
+  } finally {
+    await rm(held, { recursive: true, force: true });
+  }
+}
+
 export async function publish(
   tag: string,
   dir: string,
   options: {
     dryRun?: boolean;
     gh?: string;
+    proof?: string;
     published?: () => Promise<PublishedIndex | undefined>;
+    check?: HostCheck;
   } = {},
 ): Promise<string[]> {
   const version = versionOfTag(tag);
+  await assertInstallerNames(repository());
+  if (options.proof === undefined && options.dryRun !== true)
+    throw new Error(
+      "--proof names nothing: give the bundle the attestation step wrote",
+    );
+  const proof =
+    options.proof === undefined ? undefined : await readFile(options.proof);
   const files = (await readdir(dir)).sort();
   for (const needed of ["plugins.json", checksumsFile]) {
     if (!files.includes(needed)) throw new Error(`${dir} holds no ${needed}`);
@@ -356,12 +597,38 @@ export async function publish(
       );
     }
   }
+  if (files.includes(proofFile))
+    throw new Error(`${dir} holds ${proofFile}, which the release adds itself`);
   const program = options.gh ?? "gh";
   await assertAbsent(tag, program, { deleteDrafts: options.dryRun !== true });
-  assertNewer(version, await (options.published ?? readPublished)());
-  if (options.dryRun === true) return files;
-  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, install-host.sh, plugins.json and ${checksumsFile}.`;
-  const created = await gh(program, [
+  const published = await (options.published ?? readPublished)();
+  assertNewer(version, published);
+  if (options.dryRun === true || proof === undefined) return files;
+  const proofFolder = await mkdtemp(join(tmpdir(), "release-proof-"));
+  try {
+    await writeFile(join(proofFolder, proofFile), proof);
+    await createAndPublish(tag, dir, files, join(proofFolder, proofFile), {
+      program,
+      check: options.check ?? hostCheck,
+      hasPrevious: published !== undefined,
+    });
+  } finally {
+    await rm(proofFolder, { recursive: true, force: true });
+  }
+  return [...files, proofFile];
+}
+
+async function createAndPublish(
+  tag: string,
+  dir: string,
+  files: readonly string[],
+  proof: string,
+  checking: { program: string; check: HostCheck; hasPrevious: boolean },
+): Promise<void> {
+  const { program } = checking;
+  const version = versionOfTag(tag);
+  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
+  const created = await runProgram(program, [
     "release",
     "create",
     tag,
@@ -377,18 +644,33 @@ export async function publish(
       `gh release create ${tag} exited ${String(created.code)}: ${created.stderr.trim()}; ${await withdraw(tag, program)}`,
     );
   }
-  const uploaded = await gh(program, [
+  const uploaded = await runProgram(program, [
     "release",
     "upload",
     tag,
     ...files.map((name) => join(dir, name)),
+    proof,
   ]);
   if (uploaded.code !== 0) {
     throw new Error(
       `gh release upload ${tag} exited ${String(uploaded.code)}: ${uploaded.stderr.trim()}; ${await withdraw(tag, program)}`,
     );
   }
-  const edited = await gh(program, [
+  try {
+    await verifyHeld(
+      tag,
+      program,
+      files.filter((name) => hostArchives.test(name)),
+      checking.check,
+      checking.hasPrevious,
+    );
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; ${await withdraw(tag, program)}`,
+      { cause: error },
+    );
+  }
+  const edited = await runProgram(program, [
     "release",
     "edit",
     tag,
@@ -400,7 +682,6 @@ export async function publish(
       `gh release edit ${tag} exited ${String(edited.code)}: ${edited.stderr.trim()}; ${await withdraw(tag, program)}`,
     );
   }
-  return files;
 }
 
 function option(name: string): string | undefined {
@@ -428,7 +709,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(`no published release for ${required("tag")}`);
     } else if (command === "publish") {
       const dryRun = process.argv.includes("--dry-run");
-      const files = await publish(required("tag"), required("dir"), { dryRun });
+      const proof = option("proof");
+      const files = await publish(required("tag"), required("dir"), {
+        dryRun,
+        ...(proof === undefined ? {} : { proof }),
+      });
       console.log(
         `${dryRun ? "would publish" : "published"} ${required("tag")}: ${files.join(", ")}`,
       );

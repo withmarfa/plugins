@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { homedir, userInfo } from "node:os";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
   install,
@@ -17,7 +20,7 @@ import {
   updateCheck,
   type Io,
 } from "./commands.js";
-import { Home, homeFolder, safePluginName } from "./home.js";
+import { accountHome, Home, homeFolder, safePluginName } from "./home.js";
 import { LinkRefused } from "./link.js";
 import { RedeemRefused } from "./marfa.js";
 import {
@@ -27,10 +30,13 @@ import {
   ServiceRefused,
   type Place,
 } from "./service.js";
+import { ProofRefused } from "./proof.js";
 import {
   activateRelease,
+  checkProof,
   hostPlatform,
   installedVersion,
+  pluginsRepository,
   updateRelease,
   UpdateRefused,
 } from "./update.js";
@@ -65,15 +71,6 @@ const io: Io = {
     process.stderr.write(`${line}\n`);
   },
 };
-
-// The password database's home, not `HOME`: a host run with another `HOME` is not the default host. A process whose user has no entry there, as in some containers, has only `HOME`.
-function accountHome(): string {
-  try {
-    return userInfo().homedir;
-  } catch {
-    return homedir();
-  }
-}
 
 const here: Place = {
   platform: process.platform,
@@ -225,6 +222,43 @@ async function main(args: string[]): Promise<number> {
         }
         throw error;
       }
+    }
+    case "check-proof": {
+      const [version, bundle, ...files] = operands;
+      if (
+        flags.length > 0 ||
+        version === undefined ||
+        bundle === undefined ||
+        files.length === 0
+      ) {
+        io.err(
+          "Usage: marfa-connector-host check-proof <version> <bundle> <file>...",
+        );
+        return 2;
+      }
+      const holds = `GitHub's proof that ${pluginsRepository() ?? "this repository"}'s release workflow built release ${version}`;
+      try {
+        checkProof(
+          version,
+          readFileSync(bundle),
+          files.map((file) => ({
+            name: basename(file),
+            sha256: createHash("sha256")
+              .update(readFileSync(file))
+              .digest("hex"),
+          })),
+        );
+      } catch (error) {
+        if (error instanceof ProofRefused) {
+          io.err(`${holds} does not hold: ${error.message}.`);
+          return 1;
+        }
+        throw error;
+      }
+      io.out(
+        `${holds} holds for ${files.map((file) => basename(file)).join(", ")}.`,
+      );
+      return 0;
     }
     case "run": {
       if (!known([], 0)) return 2;

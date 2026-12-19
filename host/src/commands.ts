@@ -13,7 +13,7 @@ import { spawnConnector } from "./child.js";
 import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
 import { readIfThere, writeSecret, writeWhole } from "./files.js";
-import type { Home } from "./home.js";
+import { accountHome, type Home } from "./home.js";
 import { parseLink } from "./link.js";
 import { alive, holder, takeLock, type Lock } from "./lock.js";
 import { CappedLog, hostLog } from "./log.js";
@@ -28,6 +28,7 @@ import {
   type Service,
 } from "./service.js";
 import { Supervisor, type HostStatus } from "./supervisor.js";
+import { lookupMs, machinePorts } from "./this-machine.js";
 import {
   compareVersions,
   currentPointsElsewhere,
@@ -36,6 +37,7 @@ import {
   hostPlatform,
   installedVersion,
   newestRelease,
+  retryMs,
   updatesOff,
   type ReleaseSource,
   type UpdateOutcome,
@@ -258,6 +260,7 @@ export interface RunOptions {
   version?: string;
   maintain?: (version: string, signal: AbortSignal) => Promise<UpdateOutcome>;
   checkEveryMs?: number;
+  retryMs?: number;
 }
 
 export async function run(options: RunOptions): Promise<number> {
@@ -279,7 +282,15 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
-  const sandbox = new ConnectorSandbox(options.execPath, log);
+  const account = accountHome();
+  const ports = (): Promise<number[]> =>
+    machinePorts(
+      host.origin,
+      account,
+      options.env,
+      AbortSignal.timeout(lookupMs),
+    );
+  const sandbox = new ConnectorSandbox(options.execPath, log, ports);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),
@@ -296,6 +307,7 @@ export async function run(options: RunOptions): Promise<number> {
     log,
     origin: host.origin,
     env: options.env,
+    machinePorts: ports,
   });
   const asked = { stop: false };
   void options.stopped.then(() => {
@@ -364,10 +376,11 @@ export async function run(options: RunOptions): Promise<number> {
               if (outcome.kind === "updated") updatedTo = outcome.version;
             },
             (error: unknown) => {
-              if (!checks.signal.aborted)
-                log(
-                  `could not check for an update: ${error instanceof Error ? error.message : String(error)}`,
-                );
+              if (checks.signal.aborted) return;
+              nextCheck = performance.now() + (options.retryMs ?? retryMs);
+              log(
+                `could not check for an update: ${error instanceof Error ? error.message : String(error)}`,
+              );
             },
           )
           .finally(() => {
@@ -448,6 +461,32 @@ export interface StatusReport {
   pid: number | null;
   polled_at: string | null;
   poll_error: string | null;
+  degraded: {
+    reason: string | null;
+    connectors: string[];
+    sandboxed: boolean;
+  } | null;
+  update_error: string | null;
+}
+
+// Connectors without the sandbox come first: they have lost more than this machine.
+function degradedBy(current: HostStatus | undefined): StatusReport["degraded"] {
+  const running = (current?.connectors ?? []).filter(
+    (one) => one.state === "running",
+  );
+  const unsandboxed = running.filter((one) => one.sandboxed === false);
+  const weakened =
+    unsandboxed.length > 0
+      ? unsandboxed
+      : running.filter((one) => one.sandboxReason !== undefined);
+  if (weakened.length === 0) return null;
+  return {
+    reason:
+      weakened.find((one) => one.sandboxReason !== undefined)?.sandboxReason ??
+      null,
+    connectors: weakened.map((one) => one.plugin),
+    sandboxed: unsandboxed.length === 0,
+  };
 }
 
 function readState(
@@ -465,6 +504,7 @@ function readState(
       : (JSON.parse(text) as HostStatus);
   const service = owned.kind === "service" ? owned.service : undefined;
   const installed = service !== undefined && existsSync(service.file);
+  const updateError = readIfThere(home.updateError)?.trim();
   return {
     current,
     report: {
@@ -488,6 +528,9 @@ function readState(
       pid: current === undefined ? null : (pid ?? null),
       polled_at: current?.polledAt ?? null,
       poll_error: current?.pollError ?? null,
+      degraded: degradedBy(current),
+      update_error:
+        updateError === undefined || updateError === "" ? null : updateError,
     },
   };
 }
@@ -535,6 +578,8 @@ export function status(
   io.out(`Files: ${report.files}`);
   if (report.release !== null) io.out(`Release: ${report.release}`);
   io.out(`Daily update check: ${report.daily_updates ? "on" : "off"}`);
+  if (report.update_error !== null)
+    io.out(`Last update check: ${report.update_error}`);
   const line = serviceLine(owned, report.service?.installed === true);
   if (line !== undefined) io.out(line);
   if (current === undefined) {
@@ -547,6 +592,16 @@ export function status(
       ? `Could not reach Marfa: ${report.poll_error}`
       : `Last asked Marfa at ${report.polled_at ?? "not yet"}.`,
   );
+  const { degraded } = report;
+  if (degraded !== null) {
+    const one = degraded.connectors.length === 1;
+    const how = degraded.sandboxed
+      ? `in the operating-system sandbox, but it does not keep this machine closed to ${one ? "it" : "them"}`
+      : "without the operating-system sandbox";
+    io.out(
+      `Degraded: ${degraded.connectors.join(", ")} ${one ? "runs" : "run"} ${how}${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
+    );
+  }
   for (const line of connectorLines(current)) io.out(line);
 }
 

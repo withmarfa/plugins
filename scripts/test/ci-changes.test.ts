@@ -159,6 +159,7 @@ describe("what a change runs beyond formatting and the scan", () => {
       "host/src/sandbox-plan.ts",
       "host/src/sandbox-paths.ts",
       "host/src/macos-profile.ts",
+      "host/src/this-machine.ts",
       "host/sandbox/src/main.rs",
       "host/sandbox/Cargo.lock",
       "host/sandbox/.cargo/config.toml",
@@ -269,7 +270,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     ],
     [
       "a host archive the release builds",
-      ["scripts/release/host-archive.ts", "scripts/release/install-host.sh"],
+      ["scripts/release/host-archive.ts"],
       ["code", "tests", "proof"],
     ],
     [
