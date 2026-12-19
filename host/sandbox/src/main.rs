@@ -291,11 +291,9 @@ mod linux {
 
     fn landlock_abi() -> Result<i32, Failure> {
         let abi = unsafe {
-            libc::syscall(
+            syscall(
                 libc::SYS_landlock_create_ruleset,
-                ptr::null::<u8>(),
-                0,
-                RULESET_VERSION,
+                [ptr::null::<u8>() as _, 0, RULESET_VERSION as _],
             )
         };
         if abi < 0 {
@@ -510,11 +508,9 @@ mod linux {
                 bytes.extend_from_slice(&scoped.to_ne_bytes());
             }
             let fd = unsafe {
-                libc::syscall(
+                syscall(
                     libc::SYS_landlock_create_ruleset,
-                    bytes.as_ptr(),
-                    bytes.len(),
-                    0,
+                    [bytes.as_ptr() as _, bytes.len() as _, 0],
                 )
             };
             if fd < 0 {
@@ -542,12 +538,14 @@ mod linux {
                 _pad: 0,
             };
             let added = unsafe {
-                libc::syscall(
+                syscall(
                     libc::SYS_landlock_add_rule,
-                    self.fd,
-                    PATH_BENEATH,
-                    &rule as *const PathBeneath,
-                    0,
+                    [
+                        self.fd as _,
+                        PATH_BENEATH as _,
+                        &rule as *const PathBeneath as _,
+                        0,
+                    ],
                 )
             };
             if added < 0 {
@@ -565,7 +563,7 @@ mod linux {
                 None
             };
             let restricted = if refused.is_none() {
-                unsafe { libc::syscall(libc::SYS_landlock_restrict_self, self.fd, 0) }
+                unsafe { syscall(libc::SYS_landlock_restrict_self, [self.fd as _, 0]) }
             } else {
                 0
             };
@@ -688,11 +686,13 @@ mod linux {
             filter: program.as_mut_ptr(),
         };
         let installed = unsafe {
-            libc::syscall(
+            syscall(
                 libc::SYS_seccomp,
-                SECCOMP_SET_MODE_FILTER,
-                flags,
-                &mut filter as *mut libc::sock_fprog,
+                [
+                    SECCOMP_SET_MODE_FILTER,
+                    flags,
+                    &mut filter as *mut libc::sock_fprog as _,
+                ],
             )
         };
         if installed < 0 {
@@ -700,6 +700,18 @@ mod linux {
         }
         Ok((flags & SECCOMP_FILTER_FLAG_NEW_LISTENER != 0)
             .then(|| unsafe { OwnedFd::from_raw_fd(installed as i32) }))
+    }
+
+    // glibc and musl read each argument of `syscall` as a `long`. Passed as an
+    // `i32`, its upper half is undefined, such as on x86_64's stack for the sixth.
+    pub(crate) unsafe fn syscall<const N: usize>(
+        number: libc::c_long,
+        args: [libc::c_long; N],
+    ) -> libc::c_long {
+        const { assert!(N <= 6) };
+        let mut all = [0; 6];
+        all[..N].copy_from_slice(&args);
+        libc::syscall(number, all[0], all[1], all[2], all[3], all[4], all[5])
     }
 
     fn insn(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
@@ -1142,7 +1154,7 @@ mod linux {
                 "F_SETOWN_EX" => owner.as_ptr() as i64,
                 _ => &target as *const i32 as i64,
             };
-            let set = unsafe { libc::syscall(call, ends[0], command, argument) };
+            let set = unsafe { syscall(call, [ends[0] as _, command as _, argument]) };
             let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
             assert!(set == 0 || refused, "{way}");
             let flags = unsafe { libc::fcntl(ends[0], libc::F_SETFL, libc::O_ASYNC) };
@@ -1195,7 +1207,7 @@ mod linux {
                         .into_iter()
                         .all(|command| {
                             let set = unsafe {
-                                libc::syscall(libc::SYS_fcntl, 0, command, libc::SIGKILL as i64)
+                                syscall(libc::SYS_fcntl, [0, command, libc::SIGKILL as _])
                             };
                             let error = io::Error::last_os_error().raw_os_error();
                             if filtered {
@@ -1211,7 +1223,7 @@ mod linux {
         }
 
         fn clone_error(number: i64, flags: i32) -> i32 {
-            let made = unsafe { libc::syscall(number, flags as i64, 0, 0, 0, 0) };
+            let made = unsafe { syscall(number, [flags as _, 0, 0, 0, 0]) };
             match made {
                 0 => unsafe { libc::_exit(0) },
                 -1 => io::Error::last_os_error().raw_os_error().unwrap(),
@@ -1291,7 +1303,7 @@ mod linux {
             // Too short for the kernel to read, which is how it says it has
             // the call.
             let error = || {
-                unsafe { libc::syscall(libc::SYS_clone3, 0, 0) };
+                unsafe { syscall(libc::SYS_clone3, [0, 0]) };
                 io::Error::last_os_error().raw_os_error()
             };
             assert!(filtered(false, || error() == Some(libc::EINVAL)));
@@ -1457,7 +1469,8 @@ mod linux {
         fn a_connector_has_no_io_uring() {
             let setup = || {
                 let mut params = [0u8; 120];
-                let fd = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, params.as_mut_ptr()) };
+                let fd =
+                    unsafe { syscall(libc::SYS_io_uring_setup, [1, params.as_mut_ptr() as _]) };
                 if fd >= 0 {
                     0
                 } else {

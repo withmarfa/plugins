@@ -5,6 +5,7 @@
 //! check. Where the kernel or a container refuses this, `connect` and `bind`
 //! stay open, the rest of the sandbox holds, and this process says why on stderr.
 
+use crate::linux::syscall;
 use crate::machine::{self, Rule};
 use crate::Failure;
 use std::io::{self, Write};
@@ -941,7 +942,7 @@ fn socket_option(socket: &OwnedFd, level: i32, name: i32) -> io::Result<i32> {
 }
 
 fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    let fd = unsafe { syscall(libc::SYS_pidfd_open, [pid as _, 0]) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -949,7 +950,7 @@ fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
 }
 
 fn pidfd_getfd(pidfd: &OwnedFd, fd: RawFd) -> io::Result<OwnedFd> {
-    let taken = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), fd, 0) };
+    let taken = unsafe { syscall(libc::SYS_pidfd_getfd, [pidfd.as_raw_fd() as _, fd as _, 0]) };
     if taken < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -968,7 +969,7 @@ fn read_memory(pid: libc::pid_t, from: u64, into: &mut [u8]) -> io::Result<()> {
         iov_base: from as *mut libc::c_void,
         iov_len: into.len(),
     };
-    let read = unsafe { libc::syscall(libc::SYS_process_vm_readv, pid, &local, 1, &remote, 1, 0) };
+    let read = unsafe { libc::process_vm_readv(pid, &local, 1, &remote, 1, 0) };
     if read < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1250,11 +1251,9 @@ mod tests {
         };
         unsafe {
             assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-            let made = libc::syscall(
+            let made = syscall(
                 libc::SYS_seccomp,
-                1,
-                flags,
-                &mut filter as *mut libc::sock_fprog,
+                [1, flags as _, &mut filter as *mut libc::sock_fprog as _],
             );
             assert!(made >= 0, "{}", io::Error::last_os_error());
         }
@@ -1464,7 +1463,12 @@ mod tests {
         }
         std::thread::spawn(move || {
             std::thread::sleep(wait);
-            unsafe { libc::syscall(libc::SYS_tgkill, pid, thread, libc::SIGALRM) };
+            unsafe {
+                syscall(
+                    libc::SYS_tgkill,
+                    [pid as _, thread as _, libc::SIGALRM as _],
+                )
+            };
         });
         connect()
     }
@@ -1529,7 +1533,10 @@ mod tests {
         request.ifr_name[0] = b'l' as libc::c_char;
         request.ifr_name[1] = b'o' as libc::c_char;
         request.ifr_ifru.ifru_flags = libc::IFF_UP as libc::c_short;
-        assert_eq!(unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS, &request) }, 0);
+        assert_eq!(
+            unsafe { libc::ioctl(fd, libc::SIOCSIFFLAGS as _, &request) },
+            0
+        );
         unsafe { libc::close(fd) };
     }
 
