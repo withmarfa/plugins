@@ -645,7 +645,7 @@ const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
  *
  * Only the owner sets it (a key with `connectors.manage`), so the kit allows
  * its host even where it is private. Spread `reach` into each `guardedFetch`
- * to it. Where the connector host's macOS sandbox keeps a connector off this
+ * to it. Where the connector host's sandbox keeps a connector off this
  * machine, a request to an address there fails with `SandboxRefused`.
  */
 export function providerAddress(

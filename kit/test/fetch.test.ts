@@ -845,15 +845,16 @@ describe("a connection the operating system refused", () => {
     },
   );
 
-  it("names the connector host's sandbox on macOS alone", async () => {
-    await onPlatform("darwin", async () => {
-      await expect(
-        refusedBy(refused("127.0.0.1"))(a("/"), local),
-      ).rejects.toThrow(
-        "the connector host's sandbox refused the connection to this machine",
-      );
-    });
-    await onPlatform("linux", async () => {
+  it("names the connector host's sandbox on macOS and Linux alone", async () => {
+    for (const platform of ["darwin", "linux"] as const)
+      await onPlatform(platform, async () => {
+        await expect(
+          refusedBy(refused("127.0.0.1"))(a("/"), local),
+        ).rejects.toThrow(
+          "the connector host's sandbox refused the connection to this machine",
+        );
+      });
+    await onPlatform("win32", async () => {
       const answered = refusedBy(refused("127.0.0.1"))(a("/"), local);
       await expect(answered).rejects.toThrow(
         "the operating system refused the connection to this machine",

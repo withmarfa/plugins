@@ -1713,9 +1713,8 @@ describe("what a sandboxed connector may reach on this machine", () => {
   });
 
   it("gives a connector no reach when it starts without the sandbox", async () => {
-    const host = supervised(
-      undefined,
-      () => Promise.resolve({ mode: "off", reason: "no sandbox here" }),
+    const host = supervised(undefined, () =>
+      Promise.resolve({ mode: "off", reason: "no sandbox here" }),
     );
     host.api.connectors = [cached(host)];
     host.api.privateHostsAnswer = "127.0.0.1";
@@ -2018,9 +2017,8 @@ describe("a sandbox that does not keep this machine closed", () => {
   it("still starts connectors in it, and says why in status", async () => {
     const reason =
       "the sandbox did not refuse a port of this machine it does not allow";
-    const host = supervised(
-      undefined,
-      () => Promise.resolve({ mode: "on", reason }),
+    const host = supervised(undefined, () =>
+      Promise.resolve({ mode: "on", reason }),
     );
     host.api.connectors = [
       assigned("rss", "0.0.1", host.server.serve("rss", connectorCode())),
