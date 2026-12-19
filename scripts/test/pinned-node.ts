@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { nodeFor, platformOf, readPin } from "../node-pin.js";
 
-// The first run downloads the archive, about 50 MB.
+// The first run downloads the pinned archive, about 60 MB.
 export const pinnedNodeTimeout = 300_000;
 
 // The sandbox lets a connector read only the Node binary it names, by its real
