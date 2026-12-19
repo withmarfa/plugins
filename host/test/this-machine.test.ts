@@ -37,8 +37,8 @@ describe("the Apple bridge's port", () => {
   };
 
   it("lives in the bridge's own folder under the account's home", () => {
-    expect(bridgeSettingsFile("/Users/someone")).toBe(
-      "/Users/someone/Library/Application Support/WithMarfa/Apple Bridge/bridge.json",
+    expect(bridgeSettingsFile("/account")).toBe(
+      "/account/Library/Application Support/WithMarfa/Apple Bridge/bridge.json",
     );
   });
 
