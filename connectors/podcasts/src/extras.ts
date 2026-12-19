@@ -1,4 +1,5 @@
 import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
+import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { hostOf } from "@withmarfa/connector/network";
 import {
   heldThumbnail,
@@ -8,7 +9,7 @@ import {
   thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
-import { hashed, streamFrom, TooLarge } from "@withmarfa/feeds";
+import { hashed, streamFrom } from "@withmarfa/feeds";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
 import { chaptersOf, podcastsAgent } from "./read.js";
@@ -230,7 +231,7 @@ const gettingChapters: GetChapters = async (address, privateHosts, outer) => {
     }
   } catch (error) {
     if (outer.aborted) throw error;
-    return error instanceof TooLarge ? "later" : "soon";
+    return error instanceof BodyTooLarge ? "later" : "soon";
   }
 };
 

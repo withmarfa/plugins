@@ -1,7 +1,11 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer as createHttp, type Server } from "node:http";
+import {
+  createServer as createHttp,
+  request as httpRequest,
+  type Server,
+} from "node:http";
 import {
   createServer as createHttps,
   request as httpsRequest,
@@ -20,6 +24,7 @@ import {
   expect,
   it,
 } from "vitest";
+import { guardedFetcher } from "../../../kit/src/fetch.js";
 import { pictureFetcher } from "../../../kit/src/pictures.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import type { Item as Row } from "@withmarfa/connector";
@@ -1051,14 +1056,19 @@ describe("a picture listed at an http address", () => {
       log: { condition: () => undefined },
     };
     // The kit's own fetch, its one port standing for 443.
-    const fetch = pictureFetcher(((url: URL, options: object) => {
-      requested.push(url.href);
-      return httpsRequest(url, {
-        ...options,
-        ca: tls.cert,
-        ...(url.port === "" && { port: picturePort }),
-      });
-    }) as typeof httpsRequest);
+    const fetch = pictureFetcher(
+      guardedFetcher({
+        http: httpRequest,
+        https: ((url: URL, options: object) => {
+          requested.push(url.href);
+          return httpsRequest(url, {
+            ...options,
+            ca: tls.cert,
+            ...(url.port === "" && { port: picturePort }),
+          });
+        }) as typeof httpsRequest,
+      }),
+    );
     return {
       saved,
       requested,

@@ -120,6 +120,12 @@ export interface GuardedRequest {
   /** 5 unless set. */
   readonly maxRedirects?: number | undefined;
   /**
+   * `false` hands the body over as it was sent, still compressed, and asks
+   * for `identity` unless `headers` names an `Accept-Encoding`. A body in an
+   * encoding the kit does not know is handed over as sent either way.
+   */
+  readonly decompress?: boolean | undefined;
+  /**
    * Called with each redirect's address before it is followed, once the kit
    * has checked its scheme; a throw refuses it with that error.
    */
@@ -204,11 +210,10 @@ function checked(url: URL, allowHttp: boolean, hop: number): URL {
   return url;
 }
 
+// As Node's fetch does (Node 26.15), an encoding it does not know leaves the
+// body as it was sent.
 function decoderFor(encoding: string | undefined): Transform | undefined {
-  switch (encoding?.trim().toLowerCase() ?? "identity") {
-    case "":
-    case "identity":
-      return undefined;
+  switch (encoding?.trim().toLowerCase()) {
     case "gzip":
     case "x-gzip":
       return createGunzip();
@@ -217,7 +222,7 @@ function decoderFor(encoding: string | undefined): Transform | undefined {
     case "br":
       return createBrotliDecompress();
     default:
-      throw new Error("a body in an encoding this client does not read");
+      return undefined;
   }
 }
 
@@ -270,8 +275,12 @@ export function guardedFetcher(
     // vendor sees no change.
     if (!headers.has("accept")) headers.set("accept", "*/*");
     if (!headers.has("user-agent")) headers.set("user-agent", "node");
+    const decompress = init.decompress !== false;
     if (!headers.has("accept-encoding")) {
-      headers.set("accept-encoding", "gzip, deflate, br");
+      headers.set(
+        "accept-encoding",
+        decompress ? "gzip, deflate, br" : "identity",
+      );
     }
     if (body?.type !== undefined && !headers.has("content-type")) {
       headers.set("content-type", body.type);
@@ -389,12 +398,9 @@ export function guardedFetcher(
         ) {
           throw new BodyTooLarge(maxBytes);
         }
-        let decoder: Transform | undefined;
-        try {
-          decoder = decoderFor(response.headers["content-encoding"]);
-        } catch (error) {
-          throw new TypeError("fetch failed", { cause: error });
-        }
+        const decoder = decompress
+          ? decoderFor(response.headers["content-encoding"])
+          : undefined;
         stream = bodyOf(response, decoder, maxBytes, stop.signal, settle, () =>
           stop.signal.aborted ? why : undefined,
         );

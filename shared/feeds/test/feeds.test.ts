@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   canonicalFeedUrl,
@@ -7,7 +8,6 @@ import {
   feedKey,
   getFeed,
   maxFeedBytes,
-  TooLarge,
 } from "../src/index.js";
 import { gzipBomb } from "./bomb.js";
 
@@ -114,7 +114,7 @@ describe("fetching a feed", () => {
     const before = process.resourceUsage().maxRSS;
     await expect(
       getFeed(`${base}/bomb.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
-    ).rejects.toBeInstanceOf(TooLarge);
+    ).rejects.toBeInstanceOf(BodyTooLarge);
     const grewKiB = process.resourceUsage().maxRSS - before;
     expect(grewKiB * 1024).toBeLessThan(unpacked / 8);
   });
@@ -132,7 +132,7 @@ describe("fetching a feed", () => {
       };
       await expect(
         getFeed(`${base}/big.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
-      ).rejects.toBeInstanceOf(TooLarge);
+      ).rejects.toBeInstanceOf(BodyTooLarge);
     }
   });
 });

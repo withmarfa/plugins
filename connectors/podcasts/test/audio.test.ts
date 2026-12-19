@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RefusedAddress } from "@withmarfa/connector/network";
-import { TooLarge, TooManyRedirects } from "@withmarfa/feeds";
+import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
 import {
   gettingAudio,
   audioPass,
@@ -44,9 +44,9 @@ function serving(answers: Record<string, Buffer | "soon" | "later" | "large">) {
     if (typeof answer === "string") {
       return Promise.reject(
         answer === "large"
-          ? new TooLarge()
+          ? new BodyTooLarge(1)
           : answer === "later"
-            ? new TooManyRedirects()
+            ? new FetchRefused("too_many_redirects", 6)
             : new Error("broken"),
       );
     }
@@ -398,7 +398,7 @@ describe("fetching audio over HTTP", () => {
     try {
       await expect(
         gettingAudio(`${server.base}/loop`, options(server.hosts)),
-      ).rejects.toBeInstanceOf(TooManyRedirects);
+      ).rejects.toMatchObject({ reason: "too_many_redirects" });
     } finally {
       await server.stop();
     }
@@ -425,12 +425,12 @@ describe("fetching audio over HTTP", () => {
     try {
       await expect(
         gettingAudio(`${server.base}/declared`, options(server.hosts)),
-      ).rejects.toBeInstanceOf(TooLarge);
+      ).rejects.toBeInstanceOf(BodyTooLarge);
       const streamed = await gettingAudio(
         `${server.base}/undeclared`,
         options(server.hosts),
       );
-      await expect(read(streamed.stream)).rejects.toBeInstanceOf(TooLarge);
+      await expect(read(streamed.stream)).rejects.toBeInstanceOf(BodyTooLarge);
       // The enclosure's own length is no judge: a small answer under a large claim is saved.
       const fine = await gettingAudio(
         `${server.base}/lies`,

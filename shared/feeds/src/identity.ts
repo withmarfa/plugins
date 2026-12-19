@@ -101,10 +101,8 @@ export async function fetchFeed(
       ...(answer.movedTo !== undefined && { movedTo: answer.movedTo }),
     };
   }
-  const header = (name: string): string | undefined => {
-    const value = answer.headers[name];
-    return Array.isArray(value) ? value[0] : value;
-  };
+  const header = (name: string): string | undefined =>
+    answer.headers.get(name) ?? undefined;
   const kept = (name: string): string | undefined => {
     const value = header(name);
     return value !== undefined && value.length <= maxValidatorLength

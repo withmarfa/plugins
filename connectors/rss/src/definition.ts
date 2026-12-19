@@ -1,4 +1,5 @@
 import { defineConnector, type TypeDefinition } from "@withmarfa/connector";
+import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
@@ -11,11 +12,9 @@ import {
   maxFieldLength,
   maxRedirects,
   maxResultChars,
-  TooLarge,
   TooManyAttributes,
   TooManyElements,
   TooManyEntries,
-  TooManyRedirects,
   type Validators,
 } from "@withmarfa/feeds";
 import {
@@ -66,7 +65,7 @@ const maxDeparted = 100;
 const thumbnailField = "thumbnail";
 
 function refusal(error: unknown): string | undefined {
-  if (error instanceof TooLarge) {
+  if (error instanceof BodyTooLarge) {
     return `is larger than ${String(maxFeedBytes / 1024 / 1024)} MiB, so it is skipped`;
   }
   if (error instanceof TooManyEntries) {
@@ -83,7 +82,7 @@ function refusal(error: unknown): string | undefined {
       ? "is on this machine or a private network, which is read only when rss_private_hosts names its host"
       : "redirected to an address on this machine or a private network, which is not followed";
   }
-  if (error instanceof TooManyRedirects) {
+  if (error instanceof FetchRefused && error.reason === "too_many_redirects") {
     return `redirected more than ${String(maxRedirects)} times, so it is skipped`;
   }
   if (error instanceof TooBig) {

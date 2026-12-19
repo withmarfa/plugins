@@ -524,6 +524,25 @@ describe("what is sent and answered", () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  it("hands over a body in an unknown encoding as sent, as fetch does", async () => {
+    route(ports.a, "/", answer("V0VCVlRU", { "Content-Encoding": "base64" }));
+    const response = await guardedFetch(a("/"), local);
+    expect(await response.text()).toBe("V0VCVlRU");
+  });
+
+  it("hands over a compressed body as sent when asked not to decompress", async () => {
+    const packed = gzipSync("plain");
+    route(ports.a, "/", (_seen, res) => {
+      res.writeHead(200, { "Content-Encoding": "gzip" }).end(packed);
+    });
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      decompress: false,
+    });
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(packed);
+    expect(seen[0]?.headers["accept-encoding"]).toBe("identity");
+  });
+
   it("answers a 204 with no body", async () => {
     route(ports.a, "/", (_seen, res) => {
       res.writeHead(204).end();

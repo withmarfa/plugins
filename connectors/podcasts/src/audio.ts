@@ -126,7 +126,7 @@ export const gettingAudio: GetAudio = async (address, options) => {
     throw new WhyStatus(whyStatus(answer.status));
   }
   const minBytes = options.minBytes ?? 0;
-  if (Number(answer.headers["content-length"] ?? minBytes) < minBytes) {
+  if (Number(answer.headers.get("content-length") ?? minBytes) < minBytes) {
     body.destroy();
     throw new Short();
   }
@@ -154,7 +154,7 @@ export const gettingAudio: GetAudio = async (address, options) => {
     }
   };
   const first = await next();
-  const type = answer.headers["content-type"];
+  const type = answer.headers.get("content-type") ?? undefined;
   const mime =
     mediaType(type) ??
     (type?.toLowerCase().startsWith("text/") === true

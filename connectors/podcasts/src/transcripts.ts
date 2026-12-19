@@ -244,7 +244,10 @@ export const gettingTranscript: GetTranscript = async (
     const chunks: Buffer[] = [];
     for await (const chunk of answer.body) chunks.push(chunk as Buffer);
     return {
-      bytes: decoded(Buffer.concat(chunks), answer.headers["content-encoding"]),
+      bytes: decoded(
+        Buffer.concat(chunks),
+        answer.headers.get("content-encoding") ?? undefined,
+      ),
     };
   } catch (error) {
     if (outer.aborted) throw error;
