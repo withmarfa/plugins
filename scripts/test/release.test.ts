@@ -24,6 +24,7 @@ import {
 import type { Index } from "../release/only-adds.js";
 import {
   assertAbsent,
+  assertInstallerNames,
   build,
   checksumsFile,
   hostCheck,
@@ -906,5 +907,19 @@ describe("the release workflow", () => {
     for (const job of Object.values(workflow.jobs)) {
       expect(["ubuntu-latest", "macos-latest"]).toContain(job["runs-on"]);
     }
+  });
+});
+
+describe("the installer's repository", () => {
+  it("is the one the release is for", async () => {
+    await expect(
+      assertInstallerNames("withmarfa/plugins"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses a release for another repository until install.sh names it", async () => {
+    await expect(assertInstallerNames("someone/plugins")).rejects.toThrow(
+      "host/install.sh does not name REPOSITORY=someone/plugins",
+    );
   });
 });

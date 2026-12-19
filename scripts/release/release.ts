@@ -173,6 +173,18 @@ async function bundlePlugin(
     throw new Error("the build failed", { cause: failure });
 }
 
+// install.sh is served from the default branch, so it cannot learn the release's repository: a fork changes its line before it releases.
+export async function assertInstallerNames(
+  repo: string,
+  file: string = join(root, "host/install.sh"),
+): Promise<void> {
+  const lines = (await readFile(file, "utf8")).split("\n");
+  if (!lines.includes(`REPOSITORY=${repo}`))
+    throw new Error(
+      `host/install.sh does not name REPOSITORY=${repo}: change its REPOSITORY line, so its installs and in-place updates come from ${repo}`,
+    );
+}
+
 export async function build(
   version: string,
   out: string,
@@ -196,6 +208,7 @@ export async function build(
   }
   const pin = await readPin();
   const identity = releaseIdentity();
+  await assertInstallerNames(identity.repository);
   for (const plugin of plugins) {
     await bundlePlugin(plugin, version, out, base, identity.repository, pin);
   }
