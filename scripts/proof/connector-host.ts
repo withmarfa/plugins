@@ -375,6 +375,13 @@ export async function proveConnectorHost(
             },
             () => running.log,
           );
+          const { degraded } = JSON.parse(
+            (await running.command(["status", "--json"])).stdout,
+          ) as { degraded: { reason: string | null; connectors: string[] } };
+          if (degraded.connectors.join() !== "rss" || degraded.reason === null)
+            throw new Error(
+              `status --json did not read as degraded: ${JSON.stringify(degraded)}`,
+            );
           const id = (await control()).registration;
           if (!id) throw new Error("RSS has no registration");
           const result = await runMarfa(["connectors", "get", id], {
@@ -388,7 +395,7 @@ export async function proveConnectorHost(
               `registration did not show the warning: ${result.stderr || result.stdout}`,
             );
           }
-          return "RSS reported a successful run; host status describes the running process and marfa connectors get describes its last reported start";
+          return `RSS reported a successful run; host status describes the running process and reads as degraded (${degraded.reason}), and marfa connectors get describes its last reported start`;
         } finally {
           await running.stop();
           if (process.platform !== "darwin")
@@ -397,6 +404,49 @@ export async function proveConnectorHost(
       },
     );
     const fallbackRun = (await lastRun())?.id;
+    await check(
+      "connector-host: in the sandbox RSS reaches Marfa's port and reports its run; until the owner sets rss_private_hosts, macOS refuses its feed on another port of this machine, and Linux, whose sandbox filters by port alone, lets it be read",
+      async () => {
+        running.start();
+        try {
+          await until(
+            async () => {
+              const latest = await lastRun();
+              return (
+                latest !== undefined &&
+                latest.id !== fallbackRun &&
+                (await control()).host_sandbox?.mode === "on"
+              );
+            },
+            () => running.log,
+          );
+          const latest = await lastRun();
+          const said = await readFile(join(home, "logs", "rss.log"), "utf8");
+          const refused = said
+            .split("\n")
+            .find((line) => line.includes("(EPERM)"));
+          if (process.platform !== "darwin") {
+            if (latest?.outcome !== "succeeded" || refused !== undefined)
+              throw new Error(
+                `the run was ${String(latest?.outcome)}: ${String(latest?.error)}\n${said}`,
+              );
+            return "the sandboxed run read the feed on this machine and reported succeeded";
+          }
+          if (latest?.outcome !== "failed" || refused === undefined)
+            throw new Error(
+              `the run was ${String(latest?.outcome)}, and the sandbox refused no connection:\n${said}`,
+            );
+          return `the sandboxed run reached Marfa and reported ${latest.outcome}: ${String(latest.error)}; its log: ${refused.trim()}`;
+        } finally {
+          await running.stop();
+        }
+      },
+    );
+    const deniedRun = (await lastRun())?.id;
+    await setSettings(url, "rss", {
+      rss_feeds: `${feeds.url}/atom.xml`,
+      rss_private_hosts: "127.0.0.1",
+    });
     running.start();
     let pid: number | undefined;
 
@@ -406,7 +456,7 @@ export async function proveConnectorHost(
         await until(
           async () => {
             const latest = await lastRun();
-            if (latest?.outcome !== "succeeded" || latest.id === fallbackRun)
+            if (latest?.outcome !== "succeeded" || latest.id === deniedRun)
               return false;
             const reported = (await control()).host_sandbox;
             return reported?.mode === "on" && reported.warning === null;
@@ -569,6 +619,7 @@ export async function proveConnectorHost(
         let slow: NodeJS.Timeout | undefined;
         try {
           await setSettings(url, "rss", {
+            rss_private_hosts: "127.0.0.1",
             rss_feeds: `${feeds.url}/atom.xml\n${feeds.url}/rss.xml`,
           });
           const before = await lastRun();

@@ -314,7 +314,8 @@ it runs on:
 
 A plugin can't add a port. Any other connection to this machine, to
 `localhost`, `127.0.0.1`, `::1` or one of the machine's own network
-addresses, is refused.
+addresses, is refused, even one the connector itself would make, such as an
+RSS feed whose address names `127.0.0.1`.
 
 A connector with a private-hosts setting named for its source, such as
 `rss_private_hosts` for RSS or `podcasts_private_hosts` for Podcasts, can
