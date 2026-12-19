@@ -16,6 +16,7 @@ import {
 } from "@withmarfa/connector";
 import {
   asksPerRun,
+  completed,
   describeError,
   dueFor,
   dueOf,
@@ -444,17 +445,39 @@ async function deleting(
       .filter((project) => !isGone(project))
       .map((project) => [project.id, project.name ?? project.id]),
   );
+  const known = new Map(open);
+  const gone = new Set<string>();
+  // A task the full sync leaves out may be completed, or already deleted.
+  const unlisted = [...going.keys()].filter((id) => !open.has(id));
+  for (const id of unlisted.slice(0, asksPerRun)) {
+    const found = await todoist.task(id);
+    if (found === "deleted" || found === "unknown") gone.add(id);
+    else if (found !== "forbidden") known.set(id, found);
+  }
+  const affected = new Set<string>();
+  for (const id of going.keys()) {
+    const project = known.get(id)?.project_id;
+    if (typeof project === "string") affected.add(project);
+  }
+  // A full sync lists only active tasks (developer.todoist.com/api/v1, read 2026-12-19), and item_delete takes completed subtasks too.
+  for (const project of affected) {
+    const done = await todoist.completed(project);
+    if (done === "forbidden") continue;
+    for (const task of done)
+      if (task.is_deleted !== true && !known.has(task.id))
+        known.set(task.id, task);
+  }
   const children = new Map<string, string[]>();
+  for (const task of known.values()) {
+    if (typeof task.parent_id !== "string") continue;
+    const siblings = children.get(task.parent_id);
+    if (siblings === undefined) children.set(task.parent_id, [task.id]);
+    else siblings.push(task.id);
+  }
   const sizes = new Map<string, number>();
-  for (const task of open.values()) {
-    if (typeof task.parent_id === "string") {
-      const siblings = children.get(task.parent_id);
-      if (siblings === undefined) children.set(task.parent_id, [task.id]);
-      else siblings.push(task.id);
-    }
+  for (const task of open.values())
     if (typeof task.project_id === "string")
       sizes.set(task.project_id, (sizes.get(task.project_id) ?? 0) + 1);
-  }
   // Todoist's item_delete deletes the task's subtasks too (developer.todoist.com/api/v1, read 2026-12-19).
   // A subtask deleted in the batch counts its own.
   const takes = (id: string): string[] => {
@@ -470,36 +493,21 @@ async function deleting(
   };
   const byProject = new Map<string, Deleting[]>();
   const inAccount = [...unanswered];
-  const place = (
-    id: string,
-    project: string | null | undefined,
-    trashed: boolean,
-  ): void => {
+  let accountSize = open.size + unanswered.length;
+  for (const [id, trashed] of going) {
+    if (gone.has(id)) continue;
     const one = { id, takes: takes(id), trashed };
+    const closed = [id, ...one.takes].filter((each) => !open.has(each)).length;
+    accountSize += closed;
+    const project = known.get(id)?.project_id;
     if (typeof project !== "string" || !named.has(project)) {
       inAccount.push(one);
-      return;
+      continue;
     }
+    sizes.set(project, (sizes.get(project) ?? 0) + closed);
     const inProject = byProject.get(project);
     if (inProject === undefined) byProject.set(project, [one]);
     else inProject.push(one);
-  };
-  const unlisted: string[] = [];
-  for (const [id, trashed] of going) {
-    const task = open.get(id);
-    if (task === undefined) unlisted.push(id);
-    else place(id, task.project_id, trashed);
-  }
-  let accountSize = open.size + unanswered.length;
-  // A task the full sync leaves out may be completed, or already deleted.
-  for (const [at, id] of unlisted.entries()) {
-    const found = at < asksPerRun ? await todoist.task(id) : undefined;
-    if (found === "deleted" || found === "unknown") continue;
-    accountSize += 1;
-    const project = typeof found === "object" ? found.project_id : undefined;
-    place(id, project, going.get(id) === true);
-    if (typeof project === "string" && named.has(project))
-      sizes.set(project, (sizes.get(project) ?? 0) + 1);
   }
   const all = [...[...byProject.values()].flat(), ...inAccount];
   const count = all.reduce((sum, one) => sum + 1 + (one.takes?.length ?? 0), 0);
@@ -1108,6 +1116,10 @@ class Door {
 
   everything(): Promise<SyncAnswer> {
     return syncTodoist(this.base, this.token, firstSync, this.signal);
+  }
+
+  completed(project: string): Promise<TodoistItem[] | "forbidden"> {
+    return completed(this.base, this.token, new Date(), this.signal, project);
   }
 
   project(id: string): Promise<ProjectAnswer> {

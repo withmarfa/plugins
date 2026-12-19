@@ -1495,6 +1495,75 @@ describe("a large batch of deletes", () => {
     expect(held()).toContain("25 of the 30 tasks in the account");
   });
 
+  function subtasks(
+    count: number,
+    parent: string,
+    overrides: Partial<ReturnType<TodoistStub["task"]>> = {},
+  ): string[] {
+    const ids = Array.from(
+      { length: count },
+      (_, n) =>
+        `${parent}-${overrides.checked === true ? "done-" : ""}${String(n)}`,
+    );
+    for (const id of ids)
+      todoist.put(
+        todoist.task(id, {
+          project_id: "work",
+          parent_id: parent,
+          ...overrides,
+        }),
+      );
+    return ids;
+  }
+
+  const done = { checked: true, completed_at: completedAt };
+
+  it("counts the completed subtasks Todoist deletes with an open task", async () => {
+    put(29, "work");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    subtasks(60, "parent", done);
+    await landed();
+    trash(["parent"]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("61 of the 90 tasks in the account");
+    expect(confirmation()).toMatch(/^61:/);
+  });
+
+  it("counts the completed subtasks Todoist deletes with a completed task", async () => {
+    put(30, "work");
+    todoist.put(todoist.task("parent", { project_id: "work", ...done }));
+    subtasks(30, "parent", done);
+    await landed();
+    trash(["parent"]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("31 of the 61 tasks in the account");
+  });
+
+  it("counts each subtask once, open or completed, trashed with its parent or not", async () => {
+    put(5, "work");
+    put(300, "inbox");
+    todoist.put(todoist.task("parent", { project_id: "work" }));
+    const open = subtasks(10, "parent");
+    const closed = subtasks(15, "parent", done);
+    todoist.put(
+      todoist.task("grandchild", {
+        project_id: "work",
+        parent_id: closed[0] ?? "",
+        ...done,
+      }),
+    );
+    await landed();
+    trash(["parent", ...open.slice(0, 3), ...closed.slice(0, 3)]);
+
+    expect((await once()).code).not.toBe(0);
+    expect(todoist.commands()).toEqual([]);
+    expect(held()).toContain("27 of the 32 tasks in work");
+  });
+
   it("counts completed tasks, which Todoist keeps", async () => {
     put(10, "work");
     put(100, "inbox");
