@@ -1,5 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  BodyTooLarge,
+  FetchRefused,
+  guardedFetch,
+} from "@withmarfa/connector/fetch";
+import {
   approveMessage,
   BridgeConflict,
   BridgeNotFound,
@@ -89,40 +94,13 @@ export interface BridgeFile {
   readonly sha256: string;
 }
 
-class TooLarge extends Error {}
-
 interface Limits {
   readonly signal: AbortSignal;
   readonly largest: number;
 }
 
-async function readBody(
-  response: Response,
-  largest: number,
-): Promise<Uint8Array> {
-  const declared = Number(response.headers.get("content-length"));
-  if (declared > largest) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new TooLarge();
-  }
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
-    response.body?.getReader();
-  if (reader === undefined) return noBody;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > largest) throw new TooLarge();
-      chunks.push(next.value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-  }
-  return Buffer.concat(chunks);
-}
+// The bridge listens on this machine alone.
+const bridgeHost = "127.0.0.1";
 
 function parse(body: Uint8Array): unknown {
   try {
@@ -182,10 +160,9 @@ export function connectBridge(options: BridgeOptions): Bridge {
     body: Uint8Array,
     { signal, largest }: Limits,
   ): Promise<{ response: Response; body: Uint8Array }> {
-    const limit = AbortSignal.timeout(timeoutMs);
     try {
-      const response = await fetch(
-        `http://127.0.0.1:${String(port)}${target}`,
+      const response = await guardedFetch(
+        `http://${bridgeHost}:${String(port)}${target}`,
         {
           method,
           headers:
@@ -194,20 +171,24 @@ export function connectBridge(options: BridgeOptions): Bridge {
               : { Authorization: header },
           ...(method === "POST" && { body }),
           redirect: "error",
-          signal: AbortSignal.any([signal, limit]),
+          signal,
+          privateHosts: new Set([bridgeHost]),
+          allowHttp: true,
+          timeoutMs,
+          maxBytes: largest,
         },
       );
-      return { response, body: await readBody(response, largest) };
+      return { response, body: new Uint8Array(await response.arrayBuffer()) };
     } catch (cause) {
       // The run stopping is its own, not the bridge's failure.
       signal.throwIfAborted();
-      if (cause instanceof TooLarge) {
+      if (cause instanceof BodyTooLarge) {
         throw new NotTheBridge(
           port,
           `The answer is larger than the ${String(largest / (1024 * 1024))} MiB this client reads.`,
         );
       }
-      if (!limit.aborted && isRedirect(cause)) {
+      if (cause instanceof FetchRefused) {
         throw new NotTheBridge(port, "The answer is a redirect.");
       }
       // A write that was sent may have been made, whatever ended the wait
@@ -442,12 +423,6 @@ export function connectBridge(options: BridgeOptions): Bridge {
       );
     },
   };
-}
-
-function isRedirect(error: unknown): boolean {
-  const cause: unknown =
-    error instanceof Error ? (error.cause ?? error) : error;
-  return cause instanceof Error && /redirect/i.test(cause.message);
 }
 
 // Nothing was sent on a connection that was never made. Any other failure of a

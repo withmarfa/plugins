@@ -55,6 +55,8 @@ export class BridgeStub {
   respond: ((seen: Seen) => Answer) | undefined;
   /** Called once a request has arrived whole, before it is answered. */
   arrived: (() => void) | undefined;
+  /** Requests whose connection closed before their answer was sent whole. */
+  abandoned = 0;
   private server: Server | undefined;
   private port = 0;
 
@@ -65,6 +67,9 @@ export class BridgeStub {
   async start(): Promise<this> {
     const other = Buffer.alloc(32, 7);
     this.server = createServer((request, response) => {
+      response.once("close", () => {
+        if (!response.writableFinished) this.abandoned += 1;
+      });
       const chunks: Buffer[] = [];
       request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
