@@ -6,6 +6,7 @@ import {
   type Entry,
   type TypeDefinition,
 } from "@withmarfa/connector";
+import { guardedFetch, providerAddress } from "@withmarfa/connector/fetch";
 import exampleItem from "./example.item.json" with { type: "json" };
 
 interface VendorItem {
@@ -49,14 +50,7 @@ interface VendorEnv {
   readonly example_timeout_ms: number;
 }
 
-// `new URL(path, base)` drops the base's last segment unless the base ends in a
-// slash.
-function address(base: string, path: string): URL {
-  return new URL(path, base.endsWith("/") ? base : `${base}/`);
-}
-
-// Beyond this `AbortSignal.timeout` throws (past 2^32) or fires after one
-// millisecond (Node 26).
+// The kit's guarded fetch refuses a longer time limit.
 const longestTimeoutMs = 2_147_483_647;
 
 function timeoutOf(milliseconds: number): number {
@@ -72,17 +66,6 @@ function timeoutOf(milliseconds: number): number {
   return milliseconds;
 }
 
-function checkAddress(value: string): void {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error("example_url is not an address");
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("example_url is not an http or https address");
-  }
-}
 
 // A stop is the kit's, and passes as it is; any other failure to get an answer,
 // a timeout included, is the vendor not answering.
@@ -101,9 +84,14 @@ async function call(
   body?: Record<string, unknown>,
   headers: Record<string, string> = {},
 ): Promise<unknown> {
+  const vendor = providerAddress(env.example_url, "example_url");
+  // `new URL(path, base)` drops the base's last segment unless the base ends in
+  // a slash.
+  if (!vendor.url.pathname.endsWith("/")) vendor.url.pathname += "/";
   let response: Response;
   try {
-    response = await fetch(address(env.example_url, path), {
+    response = await guardedFetch(new URL(path, vendor.url), {
+      ...vendor.reach,
       method,
       headers: {
         Authorization: `Bearer ${env.example_token}`,
@@ -111,10 +99,8 @@ async function call(
         ...headers,
       },
       ...(body !== undefined && { body: JSON.stringify(body) }),
-      signal: AbortSignal.any([
-        signal,
-        AbortSignal.timeout(timeoutOf(env.example_timeout_ms)),
-      ]),
+      signal,
+      timeoutMs: timeoutOf(env.example_timeout_ms),
     });
   } catch (error) {
     throw unanswered(error, signal);
@@ -202,7 +188,7 @@ export function connector() {
     // Refuses settings that can be told wrong on sight, naming the setting and
     // never its value. The process exits 4.
     checkEnv(env) {
-      checkAddress(env.example_url);
+      providerAddress(env.example_url, "example_url");
       timeoutOf(env.example_timeout_ms);
     },
     async run({ env, signal, log, upsert, archive, held }) {

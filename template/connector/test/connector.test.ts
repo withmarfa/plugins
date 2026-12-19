@@ -762,6 +762,14 @@ describe("the template, run as a process", () => {
       "an address that is not http",
       { example_url: "ftp://vendor.example.com" },
     ],
+    [
+      "an address that carries credentials",
+      { example_url: "https://user:secret@vendor.example.com" },
+    ],
+    [
+      "an http address on another machine",
+      { example_url: "http://vendor.example.com" },
+    ],
     ["a time limit that is not a number", { example_timeout_ms: "soon" }],
     ["a time limit of zero", { example_timeout_ms: 0 }],
     [
