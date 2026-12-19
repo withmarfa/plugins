@@ -3945,6 +3945,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     scope.blocked === undefined
       ? undefined
       : { committed: false, reason: scope.blocked };
+  const checkpointed = new Set<string>();
   const checkpoint = async (
     scope: Scope,
     key: string,
@@ -3996,7 +3997,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         captured.push({ rows, id, entry });
       }
     }
-    await connections.connect(named, [], incoming, await carriedNow());
+    await connections.connect(named, [], incoming, await carriedNow(), {
+      checkpoint: true,
+    });
     const connectionRefusal = blocked(scope);
     if (connectionRefusal !== undefined) return connectionRefusal;
     if (overlaps(scope)) return { committed: false, reason: "scope-overlap" };
@@ -4009,7 +4012,9 @@ export async function runOnce<E extends SettingsDeclaration>(
       throw error;
     }
     for (const { rows, id, entry } of captured) {
-      if (rows.connecting.get(id) === entry) rows.connecting.delete(id);
+      if (rows.connecting.get(id) !== entry) continue;
+      rows.connecting.delete(id);
+      checkpointed.add(id);
     }
     check();
     if (!fitsState()) return { committed: false, reason: "state-oversized" };
@@ -7206,7 +7211,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     answeredConnections.clear();
     await connections.connect(
       named,
-      waitingIds.filter(
+      [...waitingIds, ...checkpointed].filter(
         (id) => store.get(id)?.waiting?.[connectKey] !== undefined,
       ),
       incoming,

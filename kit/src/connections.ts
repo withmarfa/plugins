@@ -335,6 +335,7 @@ export class Connections {
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
     carrying: readonly string[] = [],
+    { checkpoint = false }: { checkpoint?: boolean } = {},
   ): Promise<void> {
     const ids = [...new Set([...named.keys(), ...retry])].filter(
       (id) =>
@@ -371,6 +372,7 @@ export class Connections {
           edges.get(id)?.edges ?? [],
           entry,
           carried,
+          checkpoint,
         );
         if (plan !== undefined) plans.push(plan);
       }
@@ -457,6 +459,7 @@ export class Connections {
     edges: readonly Edge[],
     entry: Entry | undefined,
     carried: ReadonlySet<string>,
+    checkpoint: boolean,
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
@@ -484,8 +487,10 @@ export class Connections {
             .map(targetOf)
         : [];
     const { found: known, purged } = await this.resolve([...named, ...owed]);
-    // A purged target can never be drawn, so it waits no longer.
-    const sought = named.filter((target) => !purged.has(keyOf(target)));
+    // A later scope may still bring a purged target back.
+    const sought = checkpoint
+      ? named
+      : named.filter((target) => !purged.has(keyOf(target)));
     const held = sought.flatMap((target): [string, Item][] => {
       const row = known.get(keyOf(target));
       return row === undefined ? [] : [[keyOf(target), row]];

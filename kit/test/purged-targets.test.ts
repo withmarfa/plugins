@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ConnectionDefinition, Entry } from "../src/define.js";
-import { Harness, vendor, type Vendor } from "./harness.js";
+import { Harness, testType, vendor, type Vendor } from "./harness.js";
 import type { Request } from "./scripted-server.js";
 
 let harness: Harness;
@@ -338,6 +338,55 @@ describe("a pending connection to a purged target", () => {
     expect(agreed(one)["pending"]).toBeUndefined();
     expect(agreed(one)["pendingAt"]).toBeUndefined();
     expect(waits(one)).toBe(false);
+  });
+});
+
+describe("a connection to a purged target named before a checkpoint", () => {
+  async function purgedTwo(): Promise<Vendor> {
+    const held = connected([entry(1), entry(2)]);
+    expect(await harness.twoWay(held)).toBe(0);
+    harness.server.trash(id(2));
+    harness.server.purge("a:2");
+    return held;
+  }
+
+  it("is drawn in the same run when a later scope brings the target back", async () => {
+    const held = await purgedTwo();
+    held.twoWayRead = async (context) => {
+      const a = context.forScope("A");
+      await a.upsert(testType.id, [entry(1, [2])]);
+      expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
+      const b = context.forScope("B");
+      await b.upsert(testType.id, [
+        { ...entry(2), changed_at: "2030-01-01T00:00:00.000Z" },
+      ]);
+      expect(await b.state.checkpoint("B", 1)).toEqual({ committed: true });
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(targets(1)).toEqual(["a:2"]);
+    expect(agreed(id(1))["pending"]).toBeUndefined();
+    expect(waits(id(1))).toBe(false);
+  });
+
+  it("waits through the checkpoint and is dropped at the end of the run while the target stays purged", async () => {
+    const held = await purgedTwo();
+    let atCheckpoint: unknown;
+    held.twoWayRead = async (context) => {
+      const a = context.forScope("A");
+      await a.upsert(testType.id, [entry(1, [2])]);
+      expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
+      atCheckpoint = agreed(id(1))["pending"];
+    };
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(atCheckpoint).toEqual({ "test.blocks": ["test.entry v2"] });
+    expect(targets(1)).toEqual([]);
+    expect(agreed(id(1))["pending"]).toBeUndefined();
+    expect(waits(id(1))).toBe(false);
+    Reflect.deleteProperty(held, "twoWayRead");
+    held.entries = [];
+    const from = harness.server.requests.length;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(readsSince(from)).toEqual({ agreements: 0, items: 0 });
   });
 });
 
