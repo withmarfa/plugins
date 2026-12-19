@@ -1,4 +1,9 @@
-import { macosEmpty, macosProfile } from "./macos-profile.js";
+import {
+  macosEmpty,
+  macosParameters,
+  macosProfile,
+} from "./macos-profile.js";
+import type { MachineReach } from "./this-machine.js";
 
 export type SandboxMode = "on" | "off" | "plain";
 
@@ -56,6 +61,7 @@ export interface PlanInput {
   env: Record<string, string>;
   cwd?: string;
   launcher?: string;
+  reach?: MachineReach;
 }
 
 export function planConnector(input: PlanInput): ConnectorPlan {
@@ -70,15 +76,21 @@ export function planConnector(input: PlanInput): ConnectorPlan {
   }
   const { env } = input;
   if (input.platform === "darwin") {
+    if (input.reach === undefined) {
+      throw new Error(
+        "the macOS sandbox does not say what it may reach on this machine",
+      );
+    }
     return {
       executable: "/usr/bin/sandbox-exec",
       args: [
         "-p",
-        macosProfile(),
+        macosProfile(input.reach),
         "-D",
         `NODE=${input.node}`,
         "-D",
         `CODE=${input.file}`,
+        ...macosParameters(input.reach),
         input.node,
         ...input.args,
       ],

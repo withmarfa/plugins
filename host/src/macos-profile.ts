@@ -1,6 +1,8 @@
+import { isPort, type MachineReach } from "./this-machine.js";
+
 // Keep the system bootstrap rules. Replace the import's file and outbound
 // grants, which include all of /usr/share and the system logging socket.
-export function macosProfile(): string {
+export function macosProfile(reach: MachineReach): string {
   return [
     "(version 1)",
     "(deny default)",
@@ -31,9 +33,29 @@ export function macosProfile(): string {
     "(allow system-socket)",
     "(allow network-bind (local udp))",
     '(allow network-outbound (remote ip "*:*"))',
+    // A network address names only `*` or `localhost` as its host (macOS
+    // 27.2), and `localhost` holds every address of this machine. The last
+    // rule that matches wins, so each port is opened after the deny.
+    ...(reach === "all"
+      ? []
+      : [
+          '(deny network-outbound (remote ip "localhost:*"))',
+          ...reach.ports.map(
+            (_, at) =>
+              `(allow network-outbound (remote ip (string-append "localhost:" (param "PORT_${String(at)}"))))`,
+          ),
+        ]),
     "(allow signal (target self))",
     "",
   ].join("\n");
+}
+
+export function macosParameters(reach: MachineReach): string[] {
+  if (reach === "all") return [];
+  return reach.ports.flatMap((port, at) => {
+    if (!isPort(port)) throw new Error(`${String(port)} is not a port`);
+    return ["-D", `PORT_${String(at)}=${String(port)}`];
+  });
 }
 
 export const macosEmpty = "/private/var/empty";
