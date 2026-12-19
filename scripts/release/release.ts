@@ -2,7 +2,7 @@
 //   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
 //   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> --proof <bundle> [--dry-run]
 // `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no checkout.
-// Publishing creates a draft, uploads every asset and the attestation's bundle, checks each host archive the draft holds against the bundle it holds with gh and with the host's own check, this release's and the previous one's, and then publishes it, so the release is never left without its files and an immutable release can take them.
+// Publishing creates a draft, uploads every asset and the attestation's bundle, checks the checksums, the installer and each host archive the draft holds against the bundle it holds with gh, runs this release's host and the previous one's on that bundle, and then publishes it, so the release is never left without its files and an immutable release can take them.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -31,6 +31,9 @@ import { downloadUrl, releaseIdentity, repository } from "./repository.ts";
 import type { Index } from "./only-adds.ts";
 
 export const checksumsFile = "checksums.txt";
+
+// Apps fetch the installer from a release by this name.
+export const installerFile = "install-host.sh";
 
 // The host's update reads this name; it is neither a subject of the attestation nor in the checksums.
 export const proofFile = "attestation.sigstore.json";
@@ -173,15 +176,17 @@ async function bundlePlugin(
     throw new Error("the build failed", { cause: failure });
 }
 
+const installerSource = join(root, "host", "install.sh");
+
 // install.sh is served from the default branch, so it cannot learn the release's repository: a fork changes its line before it releases.
 export async function assertInstallerNames(
   repo: string,
-  file: string = join(root, "host/install.sh"),
+  file: string = installerSource,
 ): Promise<void> {
   const lines = (await readFile(file, "utf8")).split("\n");
   if (!lines.includes(`REPOSITORY=${repo}`))
     throw new Error(
-      `host/install.sh does not name REPOSITORY=${repo}: change its REPOSITORY line, so its installs and in-place updates come from ${repo}`,
+      `${file} does not name REPOSITORY=${repo}: change the REPOSITORY line of host/install.sh, so its installs and in-place updates come from ${repo}`,
     );
 }
 
@@ -220,6 +225,7 @@ export async function build(
     );
   }
   await verifyIndex(out, version, plugins);
+  await cp(installerSource, join(out, installerFile));
   await writeFile(
     join(out, checksumsFile),
     `${(await checksumLines(out)).join("\n")}\n`,
@@ -517,25 +523,28 @@ async function verifyHeld(
   try {
     await download(program, tag, held, [
       proofFile,
+      checksumsFile,
+      installerFile,
       "marfa-connector-host-*.tar.gz",
     ]);
     const names = (await readdir(held)).sort();
     const archives = names.filter((name) => hostArchives.test(name));
-    if (!names.includes(proofFile) || archives.join() !== expected.join())
+    const attested = [checksumsFile, installerFile, ...expected];
+    if (names.join() !== [...attested, proofFile].sort().join())
       throw new Error(
-        `the draft for ${tag} holds ${names.join(", ") || "nothing"}, and it should hold ${[...expected, proofFile].join(", ")}`,
+        `the draft for ${tag} holds ${names.join(", ") || "nothing"}, and it should hold ${[...attested, proofFile].join(", ")}`,
       );
     const bundle = join(held, proofFile);
-    for (const archive of archives) {
+    for (const name of attested) {
       const verified = await attestationVerify(
         program,
-        join(held, archive),
+        join(held, name),
         bundle,
         tag,
       );
       if (verified.code !== 0)
         throw new Error(
-          `${archive} does not hold up against ${proofFile} (gh exited ${String(verified.code)}): ${verified.stderr.trim()}`,
+          `${name} does not hold up against ${proofFile} (gh exited ${String(verified.code)}): ${verified.stderr.trim()}`,
         );
     }
     const platform = thisPlatform();
@@ -575,7 +584,7 @@ export async function publish(
   const proof =
     options.proof === undefined ? undefined : await readFile(options.proof);
   const files = (await readdir(dir)).sort();
-  for (const needed of ["plugins.json", checksumsFile]) {
+  for (const needed of ["plugins.json", checksumsFile, installerFile]) {
     if (!files.includes(needed)) throw new Error(`${dir} holds no ${needed}`);
   }
   const written = (await readFile(join(dir, checksumsFile), "utf8"))
@@ -587,6 +596,7 @@ export async function publish(
       `the files of ${dir} are not the ones ${checksumsFile} lists`,
     );
   }
+  await assertInstallerNames(repository(), join(dir, installerFile));
   const index = JSON.parse(
     await readFile(join(dir, "plugins.json"), "utf8"),
   ) as Index;
@@ -627,7 +637,7 @@ async function createAndPublish(
 ): Promise<void> {
   const { program } = checking;
   const version = versionOfTag(tag);
-  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
+  const notes = `Plugin bundles at ${version}, each connector's code, the connector host and its installer ${installerFile}, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
   const created = await runProgram(program, [
     "release",
     "create",

@@ -1,7 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   afterAll,
@@ -28,6 +35,7 @@ import {
   build,
   checksumsFile,
   hostCheck,
+  installerFile,
   proofFile,
   publish,
   versionOf,
@@ -82,11 +90,21 @@ function releaseBuild(
   return build(version, folder, tree, parts);
 }
 
+async function writeChecksums(folder: string): Promise<void> {
+  const lines: string[] = [];
+  for (const name of (await readdir(folder)).sort()) {
+    if (name === checksumsFile) continue;
+    lines.push(`${sha256(await readFile(join(folder, name)))}  ${name}`);
+  }
+  await writeFile(join(folder, checksumsFile), `${lines.join("\n")}\n`);
+}
+
 function releaseFiles(version = "0.0.13"): string[] {
   return [
     "alpha.plugin.json",
     "beta.plugin.json",
     checksumsFile,
+    installerFile,
     ...platforms.map((platform) => hostArchiveName(version, platform)),
     "plugins.json",
   ];
@@ -155,6 +173,14 @@ describe("the build", () => {
       const [sha, name] = line.split("  ");
       expect(sha).toBe(sha256(await readFile(join(out, name ?? ""))));
     }
+  });
+
+  it("carries host/install.sh as the release's installer, byte for byte", async () => {
+    await releaseBuild();
+    expect(installerFile).toBe("install-host.sh");
+    expect(await readFile(join(out, installerFile))).toEqual(
+      await readFile(join(root, "host", "install.sh")),
+    );
   });
 
   it("fails a plugin.json that names a version, naming the folder, and builds once it is gone", async () => {
@@ -365,21 +391,28 @@ describe("publishing", () => {
     expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
   });
 
-  it("publishes the attestation's bundle outside the checksums, and checks each host archive the draft holds against the copy it holds first", async () => {
+  it("publishes the attestation's bundle outside the checksums, and checks the checksums, the installer and each host archive the draft holds against the copy it holds first", async () => {
     await publish("v0.0.13", out, { gh: fake, check, proof, published: none });
     const all = await calls();
     const download = all.findIndex((call) =>
       call.startsWith("release download"),
     );
     expect(all[download]).toContain(`--pattern ${proofFile}`);
+    expect(all[download]).toContain(`--pattern ${checksumsFile}`);
+    expect(all[download]).toContain(`--pattern ${installerFile}`);
     expect(all[download]).toContain("--pattern marfa-connector-host-*.tar.gz");
     const verified = all.filter((call) =>
       call.startsWith("attestation verify"),
     );
-    expect(verified).toHaveLength(platforms.length);
-    for (const [index, platform] of platforms.entries()) {
+    const attested = [
+      checksumsFile,
+      installerFile,
+      ...platforms.map((platform) => hostArchiveName("0.0.13", platform)),
+    ];
+    expect(verified).toHaveLength(attested.length);
+    for (const [index, name] of attested.entries()) {
       const call = verified[index] ?? "";
-      expect(call).toContain(`/${hostArchiveName("0.0.13", platform)} `);
+      expect(call).toContain(`/${name} `);
       expect(call).toMatch(new RegExp(`--bundle \\S+/${proofFile} `));
       expect(call).toContain("--repo withmarfa/plugins");
       expect(call).toContain(
@@ -663,6 +696,30 @@ describe("publishing", () => {
     await expect(
       publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("are not the ones checksums.txt lists");
+    expect(await calls()).toEqual([]);
+  });
+
+  it("refuses an installer that names another repository, or none, creating nothing", async () => {
+    const installer = join(out, installerFile);
+    const text = await readFile(installer, "utf8");
+    await writeFile(
+      installer,
+      text.replace(
+        "\nREPOSITORY=withmarfa/plugins\n",
+        "\nREPOSITORY=someone/plugins\n",
+      ),
+    );
+    await writeChecksums(out);
+    await expect(
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
+    ).rejects.toThrow(
+      `${installer} does not name REPOSITORY=withmarfa/plugins`,
+    );
+    await rm(installer);
+    await writeChecksums(out);
+    await expect(
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
+    ).rejects.toThrow(`holds no ${installerFile}`);
     expect(await calls()).toEqual([]);
   });
 
