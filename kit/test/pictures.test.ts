@@ -261,7 +261,9 @@ const pictured = (https: typeof httpsRequest) =>
 
 const trusting = pictured(((url: URL, options: object) =>
   httpsRequest(url, { ...options, ca: cert })) as typeof httpsRequest);
-const allowed = { privateHosts: privateHostSet("localhost", "test_private_hosts") };
+const allowed = {
+  privateHosts: privateHostSet("localhost", "test_private_hosts"),
+};
 
 const serve =
   (body: Buffer, type = "application/octet-stream"): Handler =>
@@ -434,11 +436,15 @@ describe("a name that resolves to this machine", () => {
   it("is refused unless the connector names the host, and nothing is sent", async () => {
     routes["/p"] = serve(png(5, 5));
     expect(await refusal(`${base()}/p`)).toBe("private_address");
-    expect(await refusal(`${base()}/p`, { privateHosts: privateHostSet(undefined, "test_private_hosts") })).toBe(
-      "private_address",
-    );
     expect(
-      await refusal(`${base()}/p`, { privateHosts: privateHostSet("nas.example", "test_private_hosts") }),
+      await refusal(`${base()}/p`, {
+        privateHosts: privateHostSet(undefined, "test_private_hosts"),
+      }),
+    ).toBe("private_address");
+    expect(
+      await refusal(`${base()}/p`, {
+        privateHosts: privateHostSet("nas.example", "test_private_hosts"),
+      }),
     ).toBe("private_address");
     expect(seen).toHaveLength(0);
     // The witness: the same request, once the host is named.

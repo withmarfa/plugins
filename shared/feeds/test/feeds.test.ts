@@ -1,10 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
-import {
-  privateHostSet,
-  RefusedAddress,
-} from "@withmarfa/connector/network";
+import { privateHostSet, RefusedAddress } from "@withmarfa/connector/network";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   canonicalFeedUrl,

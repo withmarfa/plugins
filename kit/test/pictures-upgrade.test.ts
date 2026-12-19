@@ -116,7 +116,9 @@ const through = (trust: boolean) =>
     });
   }) as typeof httpsRequest);
 const trusting = through(true);
-const allowed = { privateHosts: privateHostSet("localhost", "test_private_hosts") };
+const allowed = {
+  privateHosts: privateHostSet("localhost", "test_private_hosts"),
+};
 
 async function refusal(
   address: string,

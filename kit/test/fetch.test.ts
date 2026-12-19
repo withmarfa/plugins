@@ -218,7 +218,7 @@ describe("the address guard", () => {
       http: ((url: URL, options: object) =>
         httpRequest(
           url.hostname === "public.example"
-            ? new URL(`${url.pathname}`, b("/"))
+            ? new URL(url.pathname, b("/"))
             : url,
           options,
         )) as typeof httpRequest,
@@ -671,7 +671,9 @@ describe("what is sent and answered", () => {
       await expect(got).rejects.toBeInstanceOf(TypeError);
       await expect(got).rejects.toMatchObject({
         message: (expected as TypeError).message,
-        cause: { message: (expected as TypeError & { cause: Error }).cause.message },
+        cause: {
+          message: (expected as TypeError & { cause: Error }).cause.message,
+        },
       });
     });
   });

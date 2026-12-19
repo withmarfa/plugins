@@ -7,10 +7,7 @@ import {
   type ScopedRunContext,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
-import {
-  BodyTooLarge,
-  type ProviderAddress,
-} from "@withmarfa/connector/fetch";
+import { BodyTooLarge, type ProviderAddress } from "@withmarfa/connector/fetch";
 import { trash, type RaindropBookmark, type RaindropClient } from "./client.js";
 import {
   download,

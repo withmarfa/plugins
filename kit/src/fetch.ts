@@ -312,10 +312,11 @@ function inflate(): Transform {
 // `connect` fails with EPERM when the host's sandbox refuses the address; with
 // several addresses Node gathers each attempt's error in `errors`.
 function sandboxed(error: unknown): boolean {
-  const attempts = (error as { errors?: unknown } | null)?.errors;
-  return [error, ...(Array.isArray(attempts) ? attempts : [])].some(
-    (one) => (one as NodeJS.ErrnoException | null)?.code === "EPERM",
-  );
+  const attempts: unknown = (error as { errors?: unknown } | null)?.errors;
+  return [
+    error,
+    ...(Array.isArray(attempts) ? (attempts as unknown[]) : []),
+  ].some((one) => (one as NodeJS.ErrnoException | null)?.code === "EPERM");
 }
 
 function counted(maxBytes: number): Transform {
@@ -500,8 +501,13 @@ export function guardedFetcher(
         const decoders = decompress
           ? decodersFor(response.headers["content-encoding"])
           : [];
-        stream = bodyOf(response, decoders, maxBytes, stop.signal, settle, () =>
-          stop.signal.aborted ? why : undefined,
+        stream = bodyOf(
+          response,
+          decoders,
+          maxBytes,
+          stop.signal,
+          settle,
+          () => (stop.signal.aborted ? why : undefined),
         );
       }
       let made: Response;

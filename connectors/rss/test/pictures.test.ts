@@ -1092,7 +1092,10 @@ describe("a picture listed at an http address", () => {
         savePictures(context as never, {
           // From the kit's source, as the fetch above is: its fetch reads
           // only private hosts its own module made.
-          privateHosts: privateHostSet("localhost", "rss_private_hosts") as never,
+          privateHosts: privateHostSet(
+            "localhost",
+            "rss_private_hosts",
+          ) as never,
           fetch: fetch as never,
         }),
     };

@@ -195,10 +195,10 @@ describe("the connector, run as a process", () => {
     const both = { podcasts_private_hosts: "localhost 127.0.0.1" };
     const asked = () => feeds.asked.map((one) => one.path);
     const feedState = () =>
-      (marfa.connectorState?.["state"] as {
+      marfa.connectorState?.["state"] as {
         feeds: Record<string, Record<string, unknown>>;
         apple?: Record<string, unknown>;
-      });
+      };
 
     it("is never fetched as a feed's itunes:new-feed-url", async () => {
       serve("/new.xml", episodesOf(5));
