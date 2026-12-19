@@ -1826,7 +1826,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
       {
         platform: "darwin",
         here: {
-          hostname: () => "mac.local",
+          hostname: () => "mac.home.arpa",
           addresses: () => ["127.0.0.1", "::1", "100.70.0.5"],
           lookup: (name) =>
             name === "mac.tailnet.example" && resolves.now
