@@ -4,11 +4,18 @@ import {
   type IncomingMessage,
 } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
-import { PassThrough, type Transform } from "node:stream";
+import { PassThrough, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
+import {
+  constants,
+  createBrotliDecompress,
+  createGunzip,
+  createInflate,
+  createInflateRaw,
+} from "node:zlib";
 import { SettingsRefused } from "./environment.js";
 import { guardedLookup, hostOf, isPrivate, RefusedAddress } from "./network.js";
+import { allows, issued, type PrivateHosts } from "./private-hosts.js";
 
 const defaultMaxBytes = 32 * 1024 * 1024;
 const defaultTimeoutMs = 60_000;
@@ -47,6 +54,21 @@ export class FetchRefused extends Error {
     readonly hop: number,
   ) {
     super(refusalText[reason]);
+  }
+}
+
+/**
+ * A connection the connector host's operating-system sandbox refused: on
+ * macOS the host keeps a connector off this machine, apart from Marfa, the
+ * Apple bridge and a telemetry collector, unless the connector's
+ * `<source>_private_hosts` setting names this machine. `hop` counts the
+ * requests before the refused one.
+ */
+export class SandboxRefused extends Error {
+  override name = "SandboxRefused";
+
+  constructor(readonly hop: number) {
+    super("the connector host's sandbox keeps the connector off this machine");
   }
 }
 
@@ -92,12 +114,12 @@ export interface GuardedRequest {
    */
   readonly redirect?: "follow" | "manual" | "error" | undefined;
   /**
-   * Hosts the owner allows to be this machine or a private network, as
-   * `privateHostSet` reads them or `providerAddress` gives them. A host named
-   * here is allowed for the first address and redirects to that same host,
-   * never as a redirect from another host.
+   * Hosts the owner allows to be this machine or a private network, from
+   * `privateHostSet` or `providerAddress`. A host named here is allowed for
+   * the first address and redirects that stay on it; once a redirect leaves
+   * it, no later address is allowed, the first host included.
    */
-  readonly privateHosts?: ReadonlySet<string> | undefined;
+  readonly privateHosts?: PrivateHosts | undefined;
   /** Allows `http` for the first address and every redirect. */
   readonly allowHttp?: boolean | undefined;
   /** 32 MiB unless set: the most bytes of the body, sent and decompressed. */
@@ -207,31 +229,106 @@ function checked(url: URL, allowHttp: boolean, hop: number): URL {
   return url;
 }
 
-// As Node's fetch does (Node 26.15), an encoding it does not know leaves the
-// body as it was sent.
-function decoderFor(encoding: string | undefined): Transform | undefined {
-  switch (encoding?.trim().toLowerCase()) {
-    case "gzip":
-    case "x-gzip":
-      return createGunzip();
-    case "deflate":
-      return createInflate();
-    case "br":
-      return createBrotliDecompress();
-    default:
-      return undefined;
+// As Node's fetch decodes (undici 8.14 in Node 26.15): the codings in reverse
+// order, at most five, each flushed leniently so an empty or cut body is not an
+// error, and `deflate` with or without its zlib header. A coding it does not
+// know leaves the body as it was sent.
+const maxCodings = 5;
+const lenient = {
+  flush: constants.Z_SYNC_FLUSH,
+  finishFlush: constants.Z_SYNC_FLUSH,
+};
+
+function decodersFor(header: string | undefined): Transform[] {
+  const codings =
+    header === undefined || header === ""
+      ? []
+      : header.toLowerCase().split(",");
+  if (codings.length > maxCodings) {
+    throw new TypeError("fetch failed", {
+      cause: new Error(
+        `too many content-encodings in response: ${String(codings.length)}, maximum allowed is ${String(maxCodings)}`,
+      ),
+    });
   }
+  const decoders: Transform[] = [];
+  for (const coding of codings.reverse()) {
+    switch (coding.trim()) {
+      case "gzip":
+      case "x-gzip":
+        decoders.push(createGunzip(lenient));
+        break;
+      case "deflate":
+        decoders.push(inflate());
+        break;
+      case "br":
+        decoders.push(
+          createBrotliDecompress({
+            flush: constants.BROTLI_OPERATION_FLUSH,
+            finishFlush: constants.BROTLI_OPERATION_FLUSH,
+          }),
+        );
+        break;
+      default:
+        return [];
+    }
+  }
+  return decoders;
 }
 
-function counted(maxBytes: number) {
-  return async function* (source: AsyncIterable<Buffer>) {
-    let size = 0;
-    for await (const chunk of source) {
+// A zlib stream's header is a first byte whose low four bits are 8; without
+// one the body is raw deflate, which some servers send as `deflate`.
+function inflate(): Transform {
+  let inner: Transform | undefined;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      if (inner === undefined) {
+        if (chunk.byteLength === 0) {
+          done();
+          return;
+        }
+        inner =
+          ((chunk[0] ?? 0) & 0x0f) === 8
+            ? createInflate(lenient)
+            : createInflateRaw(lenient);
+        inner.on("data", (data: Buffer) => this.push(data));
+        inner.on("error", (error) => this.destroy(error));
+      }
+      inner.write(chunk, () => {
+        done();
+      });
+    },
+    flush(done) {
+      if (inner === undefined) {
+        done();
+        return;
+      }
+      inner.once("end", () => {
+        done();
+      });
+      inner.end();
+    },
+  });
+}
+
+// `connect` fails with EPERM when the host's sandbox refuses the address; with
+// several addresses Node gathers each attempt's error in `errors`.
+function sandboxed(error: unknown): boolean {
+  const attempts = (error as { errors?: unknown } | null)?.errors;
+  return [error, ...(Array.isArray(attempts) ? attempts : [])].some(
+    (one) => (one as NodeJS.ErrnoException | null)?.code === "EPERM",
+  );
+}
+
+function counted(maxBytes: number): Transform {
+  let size = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
       size += chunk.byteLength;
-      if (size > maxBytes) throw new BodyTooLarge(maxBytes);
-      yield chunk;
-    }
-  };
+      if (size > maxBytes) done(new BodyTooLarge(maxBytes));
+      else done(null, chunk);
+    },
+  });
 }
 
 function headersOf(response: IncomingMessage): Headers {
@@ -268,7 +365,7 @@ export function guardedFetcher(
     let url = checked(new URL(input), allowHttp, 0);
     const first = url;
     const listed = hostOf(first);
-    const ownerAllows = init.privateHosts?.has(listed) === true;
+    let allowed = allows(init.privateHosts, listed);
     let method = (init.method ?? "GET").toUpperCase();
     let body = encoded(init.body);
     const headers = new Headers(init.headers);
@@ -319,12 +416,14 @@ export function guardedFetcher(
     try {
       for (let hop = 0; ; hop += 1) {
         const host = hostOf(url);
-        const allowed = ownerAllows && host === listed;
+        // Neither comes back once a hop leaves: the host it reached chooses
+        // every later hop, the way back included.
+        if (host !== listed) allowed = false;
+        if (url.origin !== first.origin) {
+          for (const name of credentialHeaders) headers.delete(name);
+        }
         if (!allowed && isPrivate(host)) throw new RefusedAddress(hop);
         const sent = new Headers(headers);
-        if (url.origin !== first.origin) {
-          for (const name of credentialHeaders) sent.delete(name);
-        }
         if (body !== undefined) {
           sent.set("content-length", String(body.bytes.byteLength));
         }
@@ -346,6 +445,7 @@ export function guardedFetcher(
         } catch (error) {
           if (stop.signal.aborted) throw why;
           if (error instanceof RefusedAddress) throw new RefusedAddress(hop);
+          if (sandboxed(error)) throw new SandboxRefused(hop);
           throw new TypeError("fetch failed", { cause: error });
         }
         const status = response.statusCode ?? 0;
@@ -399,10 +499,10 @@ export function guardedFetcher(
         ) {
           throw new BodyTooLarge(maxBytes);
         }
-        const decoder = decompress
-          ? decoderFor(response.headers["content-encoding"])
-          : undefined;
-        stream = bodyOf(response, decoder, maxBytes, stop.signal, settle, () =>
+        const decoders = decompress
+          ? decodersFor(response.headers["content-encoding"])
+          : [];
+        stream = bodyOf(response, decoders, maxBytes, stop.signal, settle, () =>
           stop.signal.aborted ? why : undefined,
         );
       }
@@ -430,19 +530,22 @@ export function guardedFetcher(
 
 function bodyOf(
   response: IncomingMessage,
-  decoder: Transform | undefined,
+  decoders: readonly Transform[],
   maxBytes: number,
   stop: AbortSignal,
   settle: () => void,
   stopped: () => unknown,
 ): ReadableStream<Uint8Array> {
   const out = new PassThrough();
-  const flowing =
-    decoder === undefined
-      ? pipeline(response, counted(maxBytes), out, { signal: stop })
-      : pipeline(response, counted(maxBytes), decoder, counted(maxBytes), out, {
-          signal: stop,
-        });
+  const flowing = pipeline(
+    [
+      response,
+      counted(maxBytes),
+      ...decoders.flatMap((decoder) => [decoder, counted(maxBytes)]),
+      out,
+    ],
+    { signal: stop },
+  );
   flowing.then(settle, settle);
   const chunks = out[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   return new ReadableStream<Uint8Array>(
@@ -473,10 +576,11 @@ function bodyOf(
  * refused with `RefusedAddress` unless the owner allowed it in `privateHosts`.
  *
  * Unless `allowHttp`, it sends only `https`, a redirect to `http` included. It
- * sends `Authorization` and `Cookie` only to the first address's origin, and
- * caps the body and the time as `GuardedRequest` says.
+ * sends `Authorization` and `Cookie` only until a redirect leaves the first
+ * address's origin, and caps the body and the time as `GuardedRequest` says.
  *
- * A failed connection rejects with a `TypeError` whose `cause` is the error.
+ * A connection the host's sandbox refused rejects with `SandboxRefused`; any
+ * other failed connection with a `TypeError` whose `cause` is the error.
  */
 export const guardedFetch = guardedFetcher({
   http: httpRequest,
@@ -491,7 +595,7 @@ export interface ProviderAddress {
    * is private, and `http` where the address is `http` on this machine.
    */
   readonly reach: {
-    readonly privateHosts: ReadonlySet<string>;
+    readonly privateHosts: PrivateHosts;
     readonly allowHttp: boolean;
   };
 }
@@ -529,7 +633,7 @@ export function providerAddress(
   return {
     url,
     reach: {
-      privateHosts: new Set([hostOf(url)]),
+      privateHosts: issued([hostOf(url)]),
       allowHttp: url.protocol === "http:",
     },
   };

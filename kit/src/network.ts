@@ -1,5 +1,8 @@
 import { lookup as resolve } from "node:dns";
 import { BlockList, isIP, type LookupFunction } from "node:net";
+import { issued, type PrivateHosts } from "./private-hosts.js";
+
+export type { PrivateHosts } from "./private-hosts.js";
 
 export class RefusedAddress extends Error {
   override name = "RefusedAddress";
@@ -148,7 +151,7 @@ export const guardedLookup: LookupFunction = (hostname, options, callback) => {
 export function privateHostSet(
   value: string | undefined,
   setting: string,
-): Set<string> {
+): PrivateHosts {
   const hosts = new Set<string>();
   for (const entry of (value ?? "")
     .split(/\s+/)
@@ -166,5 +169,5 @@ export function privateHostSet(
     }
     hosts.add(hostOf(url));
   }
-  return hosts;
+  return issued(hosts);
 }

@@ -13,7 +13,12 @@ import {
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import {
+  brotliCompressSync,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+} from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { SettingsRefused } from "../src/environment.js";
 import {
@@ -23,8 +28,13 @@ import {
   guardedFetch,
   guardedFetcher,
   providerAddress,
+  SandboxRefused,
 } from "../src/fetch.js";
-import { RefusedAddress } from "../src/network.js";
+import {
+  privateHostSet,
+  RefusedAddress,
+  type PrivateHosts,
+} from "../src/network.js";
 
 const directory = mkdtempSync(join(tmpdir(), "guarded-fetch-"));
 execFileSync(
@@ -135,7 +145,9 @@ const redirect =
     res.writeHead(status, { Location: to }).end();
   };
 
-const local = { allowHttp: true, privateHosts: new Set(["127.0.0.1"]) };
+const hosts = (value: string): PrivateHosts =>
+  privateHostSet(value, "test_private_hosts");
+const local = { allowHttp: true, privateHosts: hosts("127.0.0.1") };
 const trusting = guardedFetcher({
   http: httpRequest,
   https: ((url: URL, options: object) =>
@@ -192,11 +204,64 @@ describe("the address guard", () => {
     route(ports.a, "/end", answer("reached"));
     await expect(
       trusting(secure("/start"), {
-        privateHosts: new Set(["localhost", "127.0.0.1"]),
+        privateHosts: hosts("localhost 127.0.0.1"),
         allowHttp: true,
       }),
     ).rejects.toBeInstanceOf(RefusedAddress);
     expect(seen.map(({ path }) => path)).toEqual(["/start"]);
+  });
+
+  it("never lets a redirect back onto the allowed host once one has left it", async () => {
+    // `public.example` stands for a public host: the transport sends it to
+    // server b, past the guard as a public address would go.
+    const elsewhere = guardedFetcher({
+      http: ((url: URL, options: object) =>
+        httpRequest(
+          url.hostname === "public.example"
+            ? new URL(`${url.pathname}`, b("/"))
+            : url,
+          options,
+        )) as typeof httpRequest,
+      https: httpsRequest,
+    });
+    route(
+      ports.a,
+      "/start",
+      redirect(`http://public.example:${String(ports.b)}/away`),
+    );
+    route(ports.b, "/away", redirect(a("/home")));
+    route(ports.a, "/home", answer("home"));
+    const refused = elsewhere(a("/start"), local);
+    await expect(refused).rejects.toBeInstanceOf(RefusedAddress);
+    await expect(refused).rejects.toMatchObject({ hop: 2 });
+    expect(seen.map(({ path }) => path)).toEqual(["/start", "/away"]);
+    // Witness: a redirect that stays on the allowed host gets there.
+    route(ports.a, "/stay", redirect(a("/home")));
+    const stayed = await elsewhere(a("/stay"), local);
+    expect(await stayed.text()).toBe("home");
+  });
+
+  it("refuses a plain Set as private hosts, and sends nothing", async () => {
+    route(ports.a, "/", answer("reached"));
+    const plain = new Set(["127.0.0.1"]) as unknown as PrivateHosts;
+    await expect(
+      guardedFetch(a("/"), { allowHttp: true, privateHosts: plain }),
+    ).rejects.toThrow(
+      "privateHosts comes from privateHostSet or providerAddress",
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it("makes private hosts only through privateHostSet and providerAddress", () => {
+    const made = hosts("10.0.0.1");
+    const Made = made.constructor as new (
+      from: symbol,
+      hosts: Iterable<string>,
+    ) => PrivateHosts;
+    expect(() => new Made(Symbol("PrivateHosts"), ["10.0.0.2"])).toThrow(
+      "only privateHostSet and providerAddress make PrivateHosts",
+    );
+    expect([...made]).toEqual(["10.0.0.1"]);
   });
 });
 
@@ -216,7 +281,7 @@ describe("the scheme", () => {
       redirect(`http://localhost:${String(ports.tls)}/end`),
     );
     const refused = trusting(secure("/start"), {
-      privateHosts: new Set(["localhost"]),
+      privateHosts: hosts("localhost"),
     });
     await expect(refused).rejects.toBeInstanceOf(FetchRefused);
     await expect(refused).rejects.toMatchObject({
@@ -277,21 +342,28 @@ describe("redirects", () => {
     expect(seen).toHaveLength(4);
   });
 
-  it("drops credentials on a redirect to another origin, and sends them back home", async () => {
+  it("drops credentials on a redirect to another origin, and sends none again when one leads back", async () => {
     route(ports.a, "/start", redirect(b("/away")));
     route(ports.b, "/away", redirect(a("/home")));
     route(ports.a, "/home", answer("done"));
     const response = await guardedFetch(a("/start"), {
       ...local,
-      headers: { Authorization: "Bearer secret", Cookie: "c=1", "X-Kept": "1" },
+      headers: {
+        Authorization: "Bearer secret",
+        Cookie: "c=1",
+        "Proxy-Authorization": "Basic x",
+        "X-Kept": "1",
+      },
     });
     expect(await response.text()).toBe("done");
     const [start, away, home] = seen;
     expect(start?.headers.authorization).toBe("Bearer secret");
-    expect(away?.headers.authorization).toBeUndefined();
-    expect(away?.headers.cookie).toBeUndefined();
-    expect(away?.headers["x-kept"]).toBe("1");
-    expect(home?.headers.authorization).toBe("Bearer secret");
+    for (const hop of [away, home]) {
+      expect(hop?.headers.authorization).toBeUndefined();
+      expect(hop?.headers.cookie).toBeUndefined();
+      expect(hop?.headers["proxy-authorization"]).toBeUndefined();
+      expect(hop?.headers["x-kept"]).toBe("1");
+    }
   });
 
   it("turns a POST into a GET on a 303, and keeps it on a 307", async () => {
@@ -554,6 +626,56 @@ describe("what is sent and answered", () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  describe("decodes as Node's fetch does", () => {
+    const packed = (text: string): Buffer => gzipSync(text);
+    it.each([
+      ["an empty gzip body", "gzip", Buffer.alloc(0)],
+      ["a gzip body cut short", "gzip", packed("cut short").subarray(0, 15)],
+      ["raw deflate sent as deflate", "deflate", deflateRawSync("raw")],
+      ["zlib deflate", "deflate", deflateSync("wrapped")],
+      ["an empty deflate body", "deflate", Buffer.alloc(0)],
+      ["codings in the order applied", "deflate, gzip", packed("x")],
+      [
+        "two codings, each undone in turn",
+        "Deflate , GZIP",
+        gzipSync(deflateRawSync("layered")),
+      ],
+      ["brotli", "br", brotliCompressSync("brotli")],
+      ["an unknown coding among known ones", "gzip, base64", packed("as sent")],
+    ])("%s", async (_name, coding, body) => {
+      route(ports.a, "/", (_seen, res) => {
+        res.writeHead(200, { "Content-Encoding": coding }).end(body);
+      });
+      const expected = await fetch(a("/")).then(
+        async (response) => new Uint8Array(await response.arrayBuffer()),
+        (error: unknown) => error,
+      );
+      const got = await guardedFetch(a("/"), local).then(
+        async (response) => new Uint8Array(await response.arrayBuffer()),
+        (error: unknown) => error,
+      );
+      expect(got).toEqual(expected);
+    });
+
+    it("refuses more than five codings, as fetch does", async () => {
+      route(ports.a, "/", (_seen, res) => {
+        res
+          .writeHead(200, {
+            "Content-Encoding": "gzip, gzip, gzip, gzip, gzip, gzip",
+          })
+          .end("x");
+      });
+      const expected = await fetch(a("/")).catch((error: unknown) => error);
+      expect(expected).toBeInstanceOf(TypeError);
+      const got = guardedFetch(a("/"), local);
+      await expect(got).rejects.toBeInstanceOf(TypeError);
+      await expect(got).rejects.toMatchObject({
+        message: (expected as TypeError).message,
+        cause: { message: (expected as TypeError & { cause: Error }).cause.message },
+      });
+    });
+  });
+
   it("hands over a body in an unknown encoding as sent, as fetch does", async () => {
     route(ports.a, "/", answer("V0VCVlRU", { "Content-Encoding": "base64" }));
     const response = await guardedFetch(a("/"), local);
@@ -591,10 +713,46 @@ describe("what is sent and answered", () => {
     });
   });
 
+  it.each([
+    ["one address", (code: string) => Object.assign(new Error(code), { code })],
+    [
+      "each address Node tried",
+      (code: string) =>
+        new AggregateError([
+          Object.assign(new Error(code), { code }),
+          Object.assign(new Error(code), { code }),
+        ]),
+    ],
+  ])(
+    "names a connection the host's sandbox refused, for %s",
+    async (_name, failure) => {
+      const refusing = (code: string) =>
+        guardedFetcher({
+          http: ((url: URL, options: object) => {
+            const request = httpRequest(url, options);
+            process.nextTick(() => request.destroy(failure(code)));
+            return request;
+          }) as typeof httpRequest,
+          https: httpsRequest,
+        });
+      const refused = refusing("EPERM")(a("/"), local);
+      await expect(refused).rejects.toBeInstanceOf(SandboxRefused);
+      await expect(refused).rejects.toMatchObject({
+        hop: 0,
+        message:
+          "the connector host's sandbox keeps the connector off this machine",
+      });
+      // Witness: another code stays the TypeError fetch gives.
+      await expect(
+        refusing("ECONNRESET")(a("/"), local),
+      ).rejects.toBeInstanceOf(TypeError);
+    },
+  );
+
   it("reaches https through the transport it is given", async () => {
     route(ports.tls, "/", answer("secure"));
     const response = await trusting(secure("/"), {
-      privateHosts: new Set(["localhost"]),
+      privateHosts: hosts("localhost"),
     });
     expect(await response.text()).toBe("secure");
   });

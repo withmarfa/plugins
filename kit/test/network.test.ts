@@ -21,7 +21,7 @@ describe("privateHostSet", () => {
     expect([
       ...privateHostSet(" LOCALHOST.  bücher.example\n[::1] 10.0.0.2 ", "X"),
     ]).toEqual(["localhost", "xn--bcher-kva.example", "::1", "10.0.0.2"]);
-    expect(privateHostSet(undefined, "X").size).toBe(0);
+    expect([...privateHostSet(undefined, "X")]).toEqual([]);
   });
 
   it.each(["host:8080", "host/path", "user@host", "host?q", "host#h"])(

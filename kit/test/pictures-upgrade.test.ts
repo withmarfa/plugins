@@ -14,6 +14,7 @@ import {
   type PictureRefusal,
 } from "../src/pictures.js";
 import { guardedFetcher } from "../src/fetch.js";
+import { privateHostSet } from "../src/network.js";
 import {
   thumbnailFetcher,
   thumbnailKey,
@@ -115,7 +116,7 @@ const through = (trust: boolean) =>
     });
   }) as typeof httpsRequest);
 const trusting = through(true);
-const allowed = { privateHosts: new Set(["localhost"]) };
+const allowed = { privateHosts: privateHostSet("localhost", "test_private_hosts") };
 
 async function refusal(
   address: string,
@@ -195,7 +196,7 @@ describe("an http address with no port", () => {
     expect(await refusal("http://localhost/p")).toBe("private_address");
     expect(
       await refusal("http://localhost/p", {
-        privateHosts: new Set(["nas.example"]),
+        privateHosts: privateHostSet("nas.example", "test_private_hosts"),
       }),
     ).toBe("private_address");
     expect(await refusal("http://127.0.0.1/p", allowed)).toBe(

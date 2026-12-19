@@ -3,8 +3,9 @@ import {
   FetchRefused,
   FetchTimedOut,
   guardedFetch,
+  SandboxRefused,
 } from "./fetch.js";
-import { RefusedAddress } from "./network.js";
+import { RefusedAddress, type PrivateHosts } from "./network.js";
 import { isTracker } from "./trackers.js";
 
 export const maxPictureBytes = 25 * 1024 * 1024;
@@ -37,7 +38,8 @@ export type PictureType =
  * - `not_https`: the address, or a redirect, is not `https`. An `http` address
  *   with no port is asked for over `https`; one that names a port is refused.
  * - `private_address`: the host is, or resolves to, this machine or a private
- *   network that the connector did not allow.
+ *   network that the connector did not allow, or the connector host's sandbox
+ *   refused it.
  * - `tracker`: the address is a known tracker's counting pixel.
  * - `too_many_redirects`: more than four redirects.
  * - `bad_status`: the answer was not a 200. The refusal carries the answer's
@@ -96,11 +98,11 @@ export type Picture =
 export interface PictureOptions {
   /**
    * Hosts the connector's owner allows to resolve to this machine or a private
-   * network, as `privateHostSet` reads them. A host named here is allowed for the
-   * picture's own address and redirects to that same host, never as a redirect
-   * from another host.
+   * network, from `privateHostSet`. A host named here is allowed for the
+   * picture's own address and redirects that stay on it, never once a redirect
+   * has left it.
    */
-  readonly privateHosts?: ReadonlySet<string>;
+  readonly privateHosts?: PrivateHosts | undefined;
   readonly signal?: AbortSignal;
   /** Lowers the limit of 30 seconds; a higher value changes nothing. */
   readonly timeoutMs?: number;
@@ -478,7 +480,9 @@ export function pictureFetcher(
 
 function refusalOf(error: unknown): PictureRefusal {
   if (error instanceof FetchTimedOut) return "timed_out";
-  if (error instanceof RefusedAddress) return "private_address";
+  if (error instanceof RefusedAddress || error instanceof SandboxRefused) {
+    return "private_address";
+  }
   if (error instanceof BodyTooLarge) return "too_large";
   if (error instanceof FetchRefused) {
     if (error.reason === "credentials") return "invalid_address";
