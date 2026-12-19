@@ -8,10 +8,18 @@ import { join } from "node:path";
 import { createServer } from "node:tls";
 import { launchConnector } from "../src/launch.js";
 import { permissionFlags } from "../src/permission-flags.js";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { probeOperatingSystem } from "../src/probe.js";
+import {
+  pinnedNode,
+  pinnedNodeTimeout,
+} from "../../scripts/test/pinned-node.js";
 
-const node = process.env["MARFA_PROBE_NODE"] ?? process.execPath;
+let node: string;
+
+beforeAll(async () => {
+  node = await pinnedNode();
+}, pinnedNodeTimeout);
 
 describe("the operating-system probe", () => {
   it("denies a signal, an outside socket and a file the flags would allow, and the control allows them", async () => {

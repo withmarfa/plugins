@@ -3,10 +3,18 @@
 //   node --experimental-strip-types scripts/node-pin.ts update <version>   (a release of the same major version)
 //   node --experimental-strip-types scripts/node-pin.ts verify
 import { execFile as execFileCallback } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { root } from "./release/plugins.ts";
@@ -214,6 +222,62 @@ export async function fetchNode(
   const signed = known.startsWith("darwin-") && mac;
   if (signed) await checkMacSignature(made.node, exec);
   return { ...made, signed };
+}
+
+const cacheMarker = "archive.sha256";
+
+async function cachedIn(
+  dir: string,
+  sha256: string,
+): Promise<{ node: string; license: string } | undefined> {
+  const node = join(dir, "bin", "node");
+  const license = join(dir, "LICENSE");
+  const recorded = await readFile(join(dir, cacheMarker), "utf8").catch(
+    () => "",
+  );
+  return recorded.trim() === sha256 && existsSync(node) && existsSync(license)
+    ? { node, license }
+    : undefined;
+}
+
+export async function nodeFor(
+  platform: Platform,
+  pin?: Pin,
+  fetching: Fetching = {},
+): Promise<{ node: string; license: string }> {
+  const held = pin ?? (await readPin());
+  const chosen = process.env["MARFA_NODE_CACHE"];
+  const cache =
+    chosen !== undefined && chosen !== ""
+      ? chosen
+      : join(tmpdir(), "marfa-node-cache");
+  const dir = join(cache, held.version, platform);
+  const wanted = held.platforms[platform].sha256;
+  const found = await cachedIn(dir, wanted);
+  if (found !== undefined) return found;
+  await mkdir(dirname(dir), { recursive: true });
+  // Test workers fetch at once: each fills a folder of its own and renames it
+  // into place, so none runs or packs a node another is still writing.
+  const stage = await mkdtemp(`${dir}.stage-`);
+  try {
+    await fetchNode(platform, stage, held, fetching);
+    await writeFile(join(stage, cacheMarker), `${wanted}\n`);
+    try {
+      await rename(stage, dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+      if ((await cachedIn(dir, wanted)) === undefined) {
+        const discard = `${dir}.discard-${randomUUID()}`;
+        await rename(dir, discard);
+        await rm(discard, { recursive: true, force: true });
+        await rename(stage, dir);
+      }
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+  return { node: join(dir, "bin", "node"), license: join(dir, "LICENSE") };
 }
 
 export function parseShasums(text: string): Map<string, string> {

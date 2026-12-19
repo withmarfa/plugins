@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   bundleConnector,
   connectorsOf,
@@ -21,6 +21,7 @@ import { bundlesIn, helpOf } from "../check-bundles.js";
 import { readPin, type Pin } from "../node-pin.js";
 import { permissionFlags } from "@withmarfa/connector-host/permission-flags";
 import { bundleName } from "../bundle-files.js";
+import { pinnedNode, pinnedNodeTimeout } from "./pinned-node.js";
 import {
   gif,
   jpeg,
@@ -484,6 +485,12 @@ describe("the kit's thumbnails", () => {
 });
 
 describe("the connectors of this repository, built", () => {
+  let node: string;
+
+  beforeAll(async () => {
+    node = await pinnedNode();
+  }, pinnedNodeTimeout);
+
   it("each bundle is one file that answers --help under the permission flags, from an empty folder", async () => {
     const out = join(await scratch(), "bundles");
     const names = await connectorsOf();
@@ -495,7 +502,7 @@ describe("the connectors of this repository, built", () => {
     const bundles = await bundlesIn(out);
     expect(bundles).toHaveLength(names.length);
     for (const bundle of bundles) {
-      const { printed } = await helpOf(bundle);
+      const { printed } = await helpOf(bundle, node);
       expect(printed, bundle).toContain("MARFA_API_URL");
       expect(importsOf(await readFile(bundle, "utf8")), bundle).toEqual([]);
     }
@@ -508,6 +515,8 @@ describe("the connectors of this repository, built", () => {
     const folder = await scratch();
     const broken = join(folder, "broken-0.0.0.connector.mjs");
     await writeFile(broken, 'throw new Error("it does not start");');
-    await expect(helpOf(broken)).rejects.toThrow();
+    await expect(helpOf(broken, node)).rejects.toThrow(
+      "it does not start",
+    );
   });
 });
