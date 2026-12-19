@@ -323,7 +323,7 @@ reach all of this machine once you set that setting. The host reads it, with
 the connector's own key, each time it starts the connector, so a change
 applies at the connector's next start. To apply it now, pause the connector,
 and resume it once `marfa-connector-host status` on this machine shows it
-`paused by the owner` rather than finishing the run under way:
+`paused by the owner`, no longer followed by `finishing the run under way`:
 
 ```sh
 marfa plugins pause rss
