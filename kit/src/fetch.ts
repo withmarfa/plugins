@@ -613,9 +613,8 @@ const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
  * `setting`, for anything else.
  *
  * Only the owner sets it (a key with `connectors.manage`), so the kit allows
- * its host even where it is private; on macOS the host's sandbox still keeps
- * this machine closed (`SandboxRefused`). Spread `reach` into each
- * `guardedFetch` to it.
+ * its host even where it is private. Spread `reach` into each `guardedFetch`
+ * to it.
  */
 export function providerAddress(
   value: string,
