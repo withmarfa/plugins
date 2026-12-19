@@ -1,7 +1,7 @@
 import { realpathSync } from "node:fs";
 import { inputPaths, takeInputs, type Inputs } from "./inputs.js";
 import type { Log } from "./log.js";
-import { probeOperatingSystem } from "./probe.js";
+import { probeOperatingSystem, type Shortfalls } from "./probe.js";
 import { SandboxUnavailable } from "./sandbox-plan.js";
 import type { MachineReach } from "./this-machine.js";
 
@@ -19,7 +19,7 @@ export interface Decision {
 
 export interface Machine {
   inputPaths(node: string): Promise<string[]>;
-  probe(node: string, reach: MachineReach): Promise<string | undefined>;
+  probe(node: string, reach: MachineReach): Promise<Shortfalls>;
 }
 
 export class ConnectorSandbox {
@@ -50,14 +50,16 @@ export class ConnectorSandbox {
       const node = realpathSync(this.node);
       // Taken before the probe, so a change during it is seen later.
       const inputs = takeInputs(await this.machine.inputPaths(node));
-      const open = await this.machine.probe(node, {
+      const { open, lookups } = await this.machine.probe(node, {
         ports: await this.ports(),
       });
-      this.say("on", open);
+      const short = [open, lookups].filter((reason) => reason !== undefined);
+      const reason = short.length === 0 ? undefined : short.join("; ");
+      this.say("on", reason);
       return {
         mode: "on",
         inputs,
-        ...(open !== undefined && { reason: open }),
+        ...(reason !== undefined && { reason }),
       };
     } catch (error) {
       const mode = error instanceof SandboxUnavailable ? "off" : "unknown";

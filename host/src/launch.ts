@@ -1,7 +1,7 @@
 import { spawn, type StdioOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Readable } from "node:stream";
-import { probeOperatingSystem } from "./probe.js";
+import { probeOperatingSystem, type Shortfalls } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
 import type { MachineReach } from "./this-machine.js";
@@ -32,7 +32,7 @@ export interface LaunchInput {
 }
 
 // A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
-const probed = new Map<string, Promise<string | undefined>>();
+const probed = new Map<string, Promise<Shortfalls>>();
 
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
   let mode: SandboxMode;
@@ -41,11 +41,19 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
     const node = realpathSync(input.node);
     const probe = `${node} ${input.reach === "all" ? "all" : input.reach.ports.join(" ")}`;
     const pending =
-      probed.get(probe) ?? probeOperatingSystem(node, input.reach);
+      probed.get(probe) ??
+      probeOperatingSystem(node, input.reach).then((found) => {
+        // Not fatal: a connector that needs a hostname fails on its own.
+        if (found.lookups !== undefined)
+          process.stderr.write(
+            `The operating-system sandbox runs for this proof, but ${found.lookups}\n`,
+          );
+        return found;
+      });
     probed.set(probe, pending);
     let open: string | undefined;
     try {
-      open = await pending;
+      ({ open } = await pending);
     } catch (cause) {
       throw new Error(
         `The operating-system sandbox did not start for this proof: ${cause instanceof Error ? cause.message : String(cause)}`,

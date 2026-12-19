@@ -38,15 +38,21 @@ interface ProbeLine {
   cwd?: string;
 }
 
+// How a sandbox that runs falls short: why it leaves this machine open, and
+// why hostname lookups fail inside it.
+export interface Shortfalls {
+  open?: string;
+  lookups?: string;
+}
+
 // Throws unless this Node can run a connector inside the operating-system
 // sandbox: `SandboxUnavailable` when it cannot, and any other error when this
 // check cannot tell. It starts a program exactly as a connector is started,
-// with `reach`, and gives the reason when the sandbox runs but does not keep
-// this machine closed or cannot look up hostnames.
+// with `reach`.
 export async function probeOperatingSystem(
   node: string,
   reach: MachineReach,
-): Promise<string | undefined> {
+): Promise<Shortfalls> {
   const realNode = realpathSync(node);
   if (launcherFor(realNode) === undefined)
     throw new SandboxUnavailable("this machine has nothing to start it with");
@@ -88,7 +94,7 @@ async function exercise(
   socketPath: string,
   peers: ChildProcess[],
   servers: Server[],
-): Promise<string | undefined> {
+): Promise<Shortfalls> {
   const ports = reach === "all" ? [] : reach.ports;
   const denied = join(root, "denied");
   const sandboxMark = join(root, "sandbox-peer");
@@ -146,8 +152,10 @@ async function exercise(
     ),
     { MARFA_PROBE_PORT: String(port) },
   );
-  const reasons = [open, lookups].filter((reason) => reason !== undefined);
-  return reasons.length === 0 ? undefined : reasons.join("; ");
+  return {
+    ...(open !== undefined && { open }),
+    ...(lookups !== undefined && { lookups }),
+  };
 }
 
 // A nameserver answered outside the sandbox, so a lookup inside that got no answer was stopped by the sandbox.

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { checkContained, lookupsFailed } from "../src/probe.js";
+import {
+  checkContained,
+  lookupsFailed,
+  type Shortfalls,
+} from "../src/probe.js";
 import { ConnectorSandbox } from "../src/sandbox.js";
 import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
 import type { MachineReach } from "../src/this-machine.js";
 
-function probing(...outcomes: ("works" | { open: string } | Error)[]) {
+function probing(...outcomes: ("works" | Shortfalls | Error)[]) {
   const lines: string[] = [];
   const seen = { probes: 0, reaches: [] as MachineReach[] };
   const sandbox = new ConnectorSandbox(
@@ -19,7 +23,7 @@ function probing(...outcomes: ("works" | { open: string } | Error)[]) {
         const outcome = outcomes.shift();
         if (outcome === undefined) throw new Error("probed too often");
         if (outcome instanceof Error) return Promise.reject(outcome);
-        return Promise.resolve(outcome === "works" ? undefined : outcome.open);
+        return Promise.resolve(outcome === "works" ? {} : outcome);
       },
     },
   );
@@ -71,6 +75,14 @@ describe("deciding how a connector starts", () => {
       `connectors start in the operating-system sandbox, but ${reason}`,
       "connectors start in the operating-system sandbox again",
     ]);
+  });
+
+  it("gives both ways it falls short when this machine is open and lookups fail", async () => {
+    const open = "the sandbox did not refuse a port of this machine";
+    const lookups = "hostname lookups fail in the sandbox (EAI_AGAIN)";
+    const { sandbox } = probing({ open, lookups }, { lookups });
+    expect((await sandbox.decide()).reason).toBe(`${open}; ${lookups}`);
+    expect((await sandbox.decide()).reason).toBe(lookups);
   });
 
   it("shares one probe between starts at the same time", async () => {

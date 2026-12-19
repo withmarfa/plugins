@@ -291,8 +291,8 @@ console.log(JSON.stringify(answers));`,
         `exec '${launcher ?? ""}' "$node" "$code" --this-machine "$@"`,
       ].join("\n"),
     );
-    await expect(probeOperatingSystem(node, { ports: [443] })).resolves.toBe(
-      `this machine stays open: ${why}`,
+    await expect(probeOperatingSystem(node, { ports: [443] })).resolves.toEqual(
+      { open: `this machine stays open: ${why}` },
     );
     const decision = await new ConnectorSandbox(
       node,
@@ -305,8 +305,8 @@ console.log(JSON.stringify(answers));`,
     });
     // The witness: the launcher itself keeps this machine closed and says nothing.
     process.env["MARFA_SANDBOX_BIN"] = launcher;
-    await expect(
-      probeOperatingSystem(node, { ports: [443] }),
-    ).resolves.toBeUndefined();
+    await expect(probeOperatingSystem(node, { ports: [443] })).resolves.toEqual(
+      {},
+    );
   }, 90_000);
 });
