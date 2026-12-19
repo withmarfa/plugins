@@ -8,6 +8,7 @@ import {
 import {
   carry,
   createUnanswered,
+  preflight,
   readOnly,
   remake,
   outboundSettings,
@@ -15,6 +16,7 @@ import {
 import { followProjects, knowing, placedIn } from "./projects.js";
 import {
   accountOf,
+  asksPerRun,
   completed,
   entryOf,
   finerFields,
@@ -374,6 +376,9 @@ export function connector() {
     remake(change, context) {
       return remake(change, context, context.env.todoist_api_url);
     },
+    preflight(inventory, context) {
+      return preflight(inventory, context, context.env.todoist_api_url);
+    },
   });
 }
 
@@ -416,8 +421,6 @@ function unanswered(
   );
 }
 
-/** Well inside Todoist's 1000 requests in 15 minutes. */
-const asksPerRun = 200;
 const writtenEvery = 50;
 // Well inside what the instance keeps as a connector's state.
 const heldAtMost = 2000;
