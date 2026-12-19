@@ -269,7 +269,7 @@ describe("what a change runs beyond formatting and the scan", () => {
     ],
     [
       "a host archive the release builds",
-      ["scripts/release/host-archive.ts", "scripts/release/install-host.sh"],
+      ["scripts/release/host-archive.ts"],
       ["code", "tests", "proof"],
     ],
     [
