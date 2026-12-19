@@ -1,60 +1,59 @@
+import {
+  BodyTooLarge,
+  FetchTimedOut,
+  guardedFetch,
+  type GuardedRequest,
+} from "@withmarfa/connector/fetch";
 import { classify, GoogleError } from "./errors.js";
 import type { Settings } from "./endpoints.js";
 
 // So a broken peer cannot fill memory.
 export const largest = 16 * 1024 * 1024;
 
-export async function readText(
-  response: Response,
-  limit: number,
-): Promise<string> {
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
-    response.body?.getReader();
-  if (reader === undefined) return "";
-  const chunks: Uint8Array[] = [];
-  let size = 0;
+const tooLarge = (): GoogleError =>
+  new GoogleError(
+    "Google's answer is larger than this connector reads",
+    "passing",
+  );
+
+// `send` caps the body at `largest`.
+async function readText(response: Response): Promise<string> {
   try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      size += next.value.byteLength;
-      if (size > limit) {
-        throw new GoogleError(
-          "Google's answer is larger than this connector reads",
-          "passing",
-        );
-      }
-      chunks.push(next.value);
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
+    return await response.text();
+  } catch (error) {
+    if (error instanceof BodyTooLarge) throw tooLarge();
+    throw error;
   }
-  return Buffer.concat(chunks).toString("utf8");
 }
+
+/** What a request to Google may carry; the client sets the rest. */
+export type GoogleRequest = Pick<
+  GuardedRequest,
+  "method" | "headers" | "body" | "signal"
+>;
 
 export async function send(
   settings: Settings,
   signal: AbortSignal,
   what: string,
   url: string,
-  init: RequestInit,
+  init: GoogleRequest,
 ): Promise<Response> {
-  const limit = AbortSignal.timeout(settings.timeoutMs);
   try {
-    return await fetch(url, {
+    return await guardedFetch(url, {
       ...init,
+      ...settings.reach,
       redirect: "manual",
-      signal: AbortSignal.any([
-        signal,
-        limit,
-        ...(init.signal ? [init.signal] : []),
-      ]),
+      signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+      timeoutMs: settings.timeoutMs,
+      maxBytes: largest,
     });
   } catch (cause) {
     // The run stopping is its own, not a failure of Google's.
     signal.throwIfAborted();
+    if (cause instanceof BodyTooLarge) throw tooLarge();
     throw new GoogleError(
-      limit.aborted
+      cause instanceof FetchTimedOut
         ? `${what} did not answer within ${String(Math.round(settings.timeoutMs / 1000))} seconds`
         : `${what} could not be reached`,
       "passing",
@@ -69,7 +68,7 @@ export async function sendAuthorized(
   signal: AbortSignal,
   tokenFor: (stale: string | undefined) => Promise<string>,
   url: URL,
-  init: RequestInit,
+  init: GoogleRequest,
 ): Promise<Response> {
   let stale: string | undefined;
   for (let attempt = 0; ; attempt += 1) {
@@ -90,7 +89,7 @@ export async function parseJson(
   settings: Settings,
   response: Response,
 ): Promise<unknown> {
-  const text = await readText(response, largest);
+  const text = await readText(response);
   let body: unknown;
   try {
     body = text === "" ? undefined : JSON.parse(text);

@@ -15,7 +15,7 @@ import {
 } from "./endpoints.js";
 import { GoogleError } from "./errors.js";
 import { grantFor, type Grant } from "./grant.js";
-import { parseJson, sendAuthorized } from "./http.js";
+import { parseJson, sendAuthorized, type GoogleRequest } from "./http.js";
 
 /**
  * What a run hands a Google connector. A run's context also has `forScope`,
@@ -242,9 +242,12 @@ export class Google {
   /**
    * Sends a request with the access token, within the run's signal and a time
    * limit, once the account is checked. A 401 refreshes the token and sends once
-   * more; any other answer is returned as it is.
+   * more; any other answer is returned as it is, its body cut at 16 MiB.
    */
-  async fetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  async fetch(
+    input: string | URL,
+    init: GoogleRequest = {},
+  ): Promise<Response> {
     const url = trusted(input, this.settings);
     await this.account();
     return this.guarded(() => this.request(url, init));
@@ -254,7 +257,7 @@ export class Google {
    * The JSON Google answered, `undefined` for an empty body. Throws a
    * `GoogleError` for a non-success.
    */
-  async json(input: string | URL, init: RequestInit = {}): Promise<unknown> {
+  async json(input: string | URL, init: GoogleRequest = {}): Promise<unknown> {
     return this.parsed(await this.fetch(input, init));
   }
 
@@ -322,7 +325,7 @@ export class Google {
     return sub;
   }
 
-  private request(url: URL, init: RequestInit): Promise<Response> {
+  private request(url: URL, init: GoogleRequest): Promise<Response> {
     return sendAuthorized(
       this.settings,
       this.context.signal,
