@@ -377,8 +377,10 @@ export async function proveConnectorHost(
           );
           const { degraded } = JSON.parse(
             (await running.command(["status", "--json"])).stdout,
-          ) as { degraded: { reason: string | null; connectors: string[] } };
-          if (degraded.connectors.join() !== "rss" || degraded.reason === null)
+          ) as {
+            degraded: { reason: string | null; connectors: string[] } | null;
+          };
+          if (degraded?.connectors.join() !== "rss" || degraded.reason === null)
             throw new Error(
               `status --json did not read as degraded: ${JSON.stringify(degraded)}`,
             );
