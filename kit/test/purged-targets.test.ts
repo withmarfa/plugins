@@ -80,7 +80,6 @@ function waits(row: string): boolean {
   );
 }
 
-// What the runs since `from` asked Marfa about agreements and items.
 function readsSince(from: number): { agreements: number; items: number } {
   const later = harness.server.requests.slice(from);
   return {
@@ -101,7 +100,6 @@ function names(request: Request, link: string): boolean {
   return Array.isArray(links) && links.includes(link);
 }
 
-// Entry 1 names entry 2 while 2 is in the bin, so the connection waits.
 async function waitingOnTwo(): Promise<{ held: Vendor; one: string }> {
   const held = connected([entry(1), entry(2)]);
   expect(await harness.twoWay(held)).toBe(0);
