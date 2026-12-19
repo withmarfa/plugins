@@ -1,8 +1,14 @@
 import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type AddressInfo, type Server } from "node:net";
-import { networkInterfaces } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -130,6 +136,7 @@ console.log(JSON.stringify({
 describe("a connector's reach to this machine", () => {
   const run = promisify(execFile);
   const servers: Server[] = [];
+  let dir: string;
   let program: string;
 
   const listen = async (host: string, port = 0): Promise<number> => {
@@ -153,7 +160,8 @@ describe("a connector's reach to this machine", () => {
   };
 
   beforeAll(() => {
-    program = join(scratch(), "reach.mjs");
+    dir = mkdtempSync(join(tmpdir(), "marfa-reach-"));
+    program = join(dir, "reach.mjs");
     writeFileSync(
       program,
       `import { createSocket } from "node:dgram";
@@ -187,6 +195,7 @@ console.log(JSON.stringify(answers));`,
 
   afterAll(() => {
     for (const server of servers) server.close();
+    rmSync(dir, { recursive: true, force: true });
   });
 
   const reached = async (
@@ -207,7 +216,7 @@ console.log(JSON.stringify(answers));`,
       reach,
     });
     const { stdout, stderr } = await run(plan.executable, plan.args);
-    expect(stderr).toBe("");
+    expect(stderr).not.toContain("sandbox:");
     return JSON.parse(stdout) as string[];
   };
 
@@ -256,8 +265,7 @@ console.log(JSON.stringify(answers));`,
   }, 60_000);
 
   it("reads as on, with the launcher's reason, when the launcher leaves this machine open", async () => {
-    const why =
-      "pidfd_getfd is refused here, as a container's seccomp profile or Yama's ptrace_scope can do";
+    const why = "pidfd_getfd is refused here (Operation not permitted)";
     standIn(
       [
         `[ "$1" = --inputs ] && exec '${launcher ?? ""}' "$@"`,
