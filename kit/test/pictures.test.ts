@@ -13,6 +13,7 @@ import {
   pictureUserAgent,
   type PictureRefusal,
 } from "../src/pictures.js";
+import { guardedFetcher } from "../src/fetch.js";
 import { thumbnailFetcher } from "../src/thumbnails.js";
 
 // ---- Pictures: the smallest header each format's reader needs. ----
@@ -245,7 +246,20 @@ afterEach(() => {
   seen = [];
 });
 
-const trusting = pictureFetcher(((url: URL, options: object) =>
+
+// Every request the kit makes for a picture is an https one, so the http
+// transport throws.
+const pictured = (https: typeof httpsRequest) =>
+  pictureFetcher(
+    guardedFetcher({
+      http: () => {
+        throw new Error("a picture is never asked for over http");
+      },
+      https,
+    }),
+  );
+
+const trusting = pictured(((url: URL, options: object) =>
   httpsRequest(url, { ...options, ca: cert })) as typeof httpsRequest);
 const allowed = { privateHosts: new Set(["localhost"]) };
 

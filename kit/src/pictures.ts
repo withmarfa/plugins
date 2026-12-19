@@ -1,8 +1,10 @@
-import type { IncomingMessage } from "node:http";
-import { request as httpsRequest } from "node:https";
-import type { LookupFunction } from "node:net";
-import { pipeline } from "node:stream/promises";
-import { guardHost, hostOf, RefusedAddress } from "./network.js";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  FetchTimedOut,
+  guardedFetch,
+} from "./fetch.js";
+import { RefusedAddress } from "./network.js";
 import { isTracker } from "./trackers.js";
 
 export const maxPictureBytes = 25 * 1024 * 1024;
@@ -123,8 +125,6 @@ class Refuse extends Error {
   }
 }
 
-const redirects = new Set([301, 302, 303, 307, 308]);
-
 function lower(value: number | undefined, limit: number): number {
   if (value === undefined) return limit;
   if (!Number.isSafeInteger(value) || value <= 0) {
@@ -141,63 +141,6 @@ function checked(url: URL | null): URL {
   }
   url.hash = "";
   return url;
-}
-
-function get(
-  request: typeof httpsRequest,
-  url: URL,
-  lookup: LookupFunction | undefined,
-  signal: AbortSignal,
-  accept: string,
-): Promise<IncomingMessage> {
-  return new Promise((done, fail) => {
-    const sent = request(url, {
-      method: "GET",
-      // No cookie, authorization or referrer, ever.
-      headers: {
-        Accept: accept,
-        "Accept-Encoding": "identity",
-        "User-Agent": pictureUserAgent,
-      },
-      signal,
-      // A pooled socket was connected for another request, perhaps unguarded.
-      agent: false,
-      ...(lookup !== undefined && { lookup }),
-    });
-    sent.once("response", done);
-    sent.once("error", fail);
-    sent.end();
-  });
-}
-
-async function bodyOf(
-  response: IncomingMessage,
-  limit: number,
-  signal: AbortSignal,
-): Promise<Buffer> {
-  const declared = response.headers["content-length"];
-  if (
-    declared !== undefined &&
-    /^\d+$/.test(declared) &&
-    Number(declared) > limit
-  ) {
-    response.destroy();
-    throw new Refuse("too_large");
-  }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  await pipeline(
-    response,
-    async (source: AsyncIterable<Buffer>) => {
-      for await (const chunk of source) {
-        size += chunk.byteLength;
-        if (size > limit) throw new Refuse("too_large");
-        chunks.push(chunk);
-      }
-    },
-    { signal },
-  );
-  return Buffer.concat(chunks);
 }
 
 const ascii = (bytes: Uint8Array, from: number, to: number): string =>
@@ -454,84 +397,71 @@ function httpsRefusedBy(error: unknown): boolean {
   );
 }
 
-// Exported for tests, which supply a `request` that trusts their own server's
-// certificate; a connector uses `fetchPicture`.
+// Exported for tests, which supply a guarded fetch whose transport trusts their
+// own server's certificate; a connector uses `fetchPicture`.
 export function pictureFetcher(
-  request: typeof httpsRequest,
+  fetcher: typeof guardedFetch,
 ): (address: string, options?: PictureOptions) => Promise<Picture> {
   return async (address, options = {}) => {
-    const limit = lower(options.maxBytes, maxPictureBytes);
-    const timeout = AbortSignal.timeout(
-      lower(options.timeoutMs, pictureTimeoutMs),
-    );
-    const signal =
-      options.signal === undefined
-        ? timeout
-        : AbortSignal.any([options.signal, timeout]);
-    const privateHosts = options.privateHosts ?? new Set<string>();
+    const maxBytes = lower(options.maxBytes, maxPictureBytes);
+    const timeoutMs = lower(options.timeoutMs, pictureTimeoutMs);
     const accept = `${options.forThumbnail === true ? "" : "image/avif,"}image/webp,image/png,image/jpeg,image/gif,*/*;q=0.1`;
+    let hops = 0;
     try {
       const given = URL.parse(address);
       // Only the address a source gave may be `http`, and only without a port;
       // the parser drops a default `:80`.
       const upgraded = given?.protocol === "http:" && given.port === "";
       if (upgraded) given.protocol = "https:";
-      let url = checked(given);
-      // The owner's leave covers the host the address names and no other, so
-      // a picture on a public host cannot redirect onto a host named for
-      // another.
-      const listed = hostOf(url);
-      for (let hop = 0; ; hop += 1) {
-        if (isTracker(url.href)) throw new Refuse("tracker");
-        const host = hostOf(url);
-        const lookup = guardHost(
-          host,
-          privateHosts.has(listed) && host === listed,
-          hop,
-        );
-        const response = await get(request, url, lookup, signal, accept).catch(
-          (error: unknown) => {
-            if (
-              upgraded &&
-              hop === 0 &&
-              !signal.aborted &&
-              httpsRefusedBy(error)
-            ) {
-              throw new Refuse("https_unavailable");
-            }
-            throw error;
-          },
-        );
-        const status = response.statusCode ?? 0;
-        const location = response.headers.location;
-        if (redirects.has(status) && location !== undefined) {
-          response.destroy();
-          if (hop >= maxPictureRedirects)
-            throw new Refuse("too_many_redirects");
-          url = checked(URL.parse(location, url.href));
-          continue;
+      const url = checked(given);
+      if (isTracker(url.href)) throw new Refuse("tracker");
+      const response = await fetcher(url, {
+        // No cookie, authorization or referrer, ever.
+        headers: {
+          Accept: accept,
+          "Accept-Encoding": "identity",
+          "User-Agent": pictureUserAgent,
+        },
+        signal: options.signal,
+        privateHosts: options.privateHosts,
+        maxBytes,
+        timeoutMs,
+        maxRedirects: maxPictureRedirects,
+        onRedirect: (to) => {
+          hops += 1;
+          if (isTracker(to.href)) throw new Refuse("tracker");
+        },
+      }).catch((error: unknown) => {
+        if (
+          upgraded &&
+          hops === 0 &&
+          options.signal?.aborted !== true &&
+          error instanceof TypeError &&
+          httpsRefusedBy(error.cause)
+        ) {
+          throw new Refuse("https_unavailable");
         }
-        if (status !== 200) {
-          response.destroy();
-          throw new Refuse("bad_status", status);
-        }
-        const bytes = await bodyOf(response, limit, signal);
-        const found = readPicture(bytes);
-        if (typeof found === "string") throw new Refuse(found);
-        if (found.width <= 1 || found.height <= 1)
-          throw new Refuse("one_pixel");
-        if (found.width * found.height > maxPicturePixels) {
-          throw new Refuse("too_large_dimensions");
-        }
-        return {
-          ok: true,
-          bytes,
-          mime_type: found.type,
-          width: found.width,
-          height: found.height,
-          url: url.href,
-        };
+        throw error;
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel();
+        throw new Refuse("bad_status", response.status);
       }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const found = readPicture(bytes);
+      if (typeof found === "string") throw new Refuse(found);
+      if (found.width <= 1 || found.height <= 1) throw new Refuse("one_pixel");
+      if (found.width * found.height > maxPicturePixels) {
+        throw new Refuse("too_large_dimensions");
+      }
+      return {
+        ok: true,
+        bytes,
+        mime_type: found.type,
+        width: found.width,
+        height: found.height,
+        url: response.url,
+      };
     } catch (error) {
       if (error instanceof Refuse) {
         return {
@@ -541,13 +471,21 @@ export function pictureFetcher(
         };
       }
       if (options.signal?.aborted === true) throw options.signal.reason;
-      if (timeout.aborted) return { ok: false, reason: "timed_out" };
-      if (error instanceof RefusedAddress) {
-        return { ok: false, reason: "private_address" };
-      }
-      return { ok: false, reason: "fetch_failed" };
+      return { ok: false, reason: refusalOf(error) };
     }
   };
+}
+
+function refusalOf(error: unknown): PictureRefusal {
+  if (error instanceof FetchTimedOut) return "timed_out";
+  if (error instanceof RefusedAddress) return "private_address";
+  if (error instanceof BodyTooLarge) return "too_large";
+  if (error instanceof FetchRefused) {
+    if (error.reason === "credentials") return "invalid_address";
+    if (error.reason === "too_many_redirects") return "too_many_redirects";
+    return "not_https";
+  }
+  return "fetch_failed";
 }
 
 /**
@@ -563,4 +501,4 @@ export function pictureFetcher(
  * A first address that is `http` with no port is asked for over `https`;
  * `http` with a port, and a redirect to `http`, are refused as `not_https`.
  */
-export const fetchPicture = pictureFetcher(httpsRequest);
+export const fetchPicture = pictureFetcher(guardedFetch);
