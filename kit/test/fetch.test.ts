@@ -695,20 +695,19 @@ describe("what is sent and answered", () => {
         expect(await got.text()).toBe("plain");
       });
 
-      // Node 22's zstd decoder hands back what it could decode of a body cut short.
-      it.skipIf(Number(process.versions.node.split(".")[0]) < 24)(
-        "errors a body cut short",
-        async () => {
-          const whole = zlib.zstdCompressSync("cut short");
-          route(ports.a, "/", (_seen, res) => {
-            res
-              .writeHead(200, { "Content-Encoding": "zstd" })
-              .end(whole.subarray(0, whole.length - 4));
-          });
-          const got = await guardedFetch(a("/"), local);
-          await expect(got.text()).rejects.toThrow("unexpected end of file");
-        },
-      );
+      it("errors a body cut short where Node's decoder does", async () => {
+        const whole = zlib.zstdCompressSync("cut short");
+        route(ports.a, "/", (_seen, res) => {
+          res
+            .writeHead(200, { "Content-Encoding": "zstd" })
+            .end(whole.subarray(0, whole.length - 4));
+        });
+        const text = (await guardedFetch(a("/"), local)).text();
+        // Node 22's zstd decoder hands back what it could decode instead.
+        if (Number(process.versions.node.split(".")[0]) >= 24)
+          await expect(text).rejects.toThrow("unexpected end of file");
+        else expect("cut short".startsWith(await text)).toBe(true);
+      });
     });
 
     it("refuses more than five codings, as fetch does", async () => {
