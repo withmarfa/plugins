@@ -38,6 +38,12 @@
         "kind": "boolean",
         "default": false,
         "required": false
+      },
+      {
+        "name": "todoist_confirm_deletes",
+        "label": "Confirm a large batch of deletes",
+        "kind": "text",
+        "required": false
       }
     ],
     "runs": { "on": "host" }

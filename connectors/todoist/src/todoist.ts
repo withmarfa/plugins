@@ -57,6 +57,8 @@ const longestWaitMs = 60_000;
 const rateLimitWaits = 5;
 const serverErrorRetries = 3;
 const commandResends = 5;
+/** Well inside Todoist's 1000 requests in 15 minutes. */
+export const asksPerRun = 200;
 
 export class Unanswered extends Error {
   override name = "Unanswered";
