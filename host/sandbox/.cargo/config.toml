@@ -4,3 +4,9 @@ linker = "rust-lld"
 
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
+
+# The supervisor's tests fork from a test thread. A fork while another test
+# thread starts or ends can leave std's thread-info lock held in the child,
+# which then waits forever to start a thread of its own (Rust 1.100).
+[env]
+RUST_TEST_THREADS = "1"
