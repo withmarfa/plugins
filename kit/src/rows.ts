@@ -578,17 +578,24 @@ export class Rows {
     if (item.type === this.kind.type) this.index(item);
   }
 
-  async named(ids: readonly string[]): Promise<Map<string, Item>> {
+  // Only a tombstone proves an id's row purged: one with neither a row nor a
+  // tombstone may not be written yet.
+  async named(
+    ids: readonly string[],
+  ): Promise<{ found: Map<string, Item>; purged: Set<string> }> {
     const byLink = this.kind.link !== undefined;
     await this.know(byLink ? { links: ids } : { keys: ids });
     const found = new Map<string, Item>();
+    const purged = new Set<string>();
     for (const id of ids) {
       const row = this.byId.get(
         (byLink ? this.byLink.get(id) : this.byKey.get(id)) ?? "",
       );
       if (row !== undefined) found.set(id, row);
+      else if (this.buried.has(`${byLink ? "link" : "key"}:${id}`))
+        purged.add(id);
     }
-    return found;
+    return { found, purged };
   }
 
   private narrowed(given: Entry): Entry {

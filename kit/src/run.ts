@@ -3100,7 +3100,7 @@ export async function runOnce<E extends SettingsDeclaration>(
   const known: RunContext<E>["known"] = async (type, keys) => {
     const { rows, spec } = lane(type);
     if (spec.off !== undefined) return new Set<string>();
-    const found = await rows.named(keys);
+    const { found } = await rows.named(keys);
     const told = await rows.told([...found.values()]);
     return new Set(
       [...found].filter(([, row]) => told.has(row.id)).map(([key]) => key),
@@ -3118,7 +3118,9 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     const answer = new Map<string, Item[]>(targets.ids.map((id) => [id, []]));
     if (off(type) || off(targets.type)) return answer;
-    const held = await lane(targets.type).rows.named([...answer.keys()]);
+    const { found: held } = await lane(targets.type).rows.named([
+      ...answer.keys(),
+    ]);
     if (held.size === 0) return answer;
     const keyOf = new Map([...held].map(([key, row]) => [row.id, key]));
     const found = await setup.marfa.connectedTo(
@@ -3178,7 +3180,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (!connector.connections?.some((kind) => kind.id === connection))
       throw new Error(`the connector declares no connection ${connection}`);
     if (off(target.type)) return [];
-    const host = (await lane(target.type).rows.named([target.id])).get(
+    const host = (await lane(target.type).rows.named([target.id])).found.get(
       target.id,
     );
     if (host === undefined) return [];
