@@ -267,8 +267,8 @@ export function guardedFetcher(
     let method = (init.method ?? "GET").toUpperCase();
     let body = encoded(init.body);
     const headers = new Headers(init.headers);
-    // What Node's fetch sends when a caller names none (Node 26.15), so a
-    // vendor sees no change.
+    // As Node's fetch does when a caller names none (Node 26.15), so a vendor
+    // sees no change.
     if (!headers.has("accept")) headers.set("accept", "*/*");
     if (!headers.has("user-agent")) headers.set("user-agent", "node");
     const decompress = init.decompress !== false;

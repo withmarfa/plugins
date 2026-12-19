@@ -137,22 +137,6 @@ export const guardedLookup: LookupFunction = (hostname, options, callback) => {
 };
 
 /**
- * Throws `RefusedAddress` for a private or local address literal unless
- * `allowed`; a name that resolves to one is refused by the returned `lookup` as
- * the socket connects. Answers `undefined` for a host that needs no lookup: an
- * allowed host or an address literal.
- */
-export function guardHost(
-  host: string,
-  allowed: boolean,
-  hop: number,
-): LookupFunction | undefined {
-  if (allowed) return undefined;
-  if (isPrivate(host)) throw new RefusedAddress(hop);
-  return isIP(host) === 0 ? guardedLookup : undefined;
-}
-
-/**
  * Hosts an owner allows to resolve to this machine or a private network,
  * separated by whitespace, each read as a URL reads its host: lowercased,
  * an international name in its ASCII form, an IPv6 address in brackets or
