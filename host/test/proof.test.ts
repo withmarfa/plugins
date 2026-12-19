@@ -261,6 +261,25 @@ describe("Sigstore's trust root", () => {
     }
   });
 
+  it("lets two checks at once work apart, leaving the kept root whole and no working folder", async () => {
+    const { root, kept } = seeded();
+    const before = readFileSync(kept);
+    const server = await silent();
+    await server.close();
+    const trust = sigstoreTrust(root, { mirror: server.origin });
+    const both = await Promise.allSettled([
+      trust(new AbortController().signal, 30_000),
+      trust(new AbortController().signal, 30_000),
+    ]);
+    for (const one of both) {
+      expect(one.status).toBe("rejected");
+      if (one.status === "rejected")
+        expect(one.reason).toBeInstanceOf(ProofUnchecked);
+    }
+    expect(readFileSync(kept)).toEqual(before);
+    expect(readdirSync(join(root, "sigstore"))).toEqual(["root.json"]);
+  });
+
   it("makes its folder in the host's folder, readable only by the owner", async () => {
     const root = scratch();
     const server = await silent();
