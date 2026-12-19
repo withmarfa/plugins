@@ -38,14 +38,12 @@ import {
 import {
   maxProofBytes,
   ProofRefused,
-  ProofUnchecked,
   proofName,
-  sigstoreProof,
   type ReleaseProof,
 } from "../src/proof.js";
 import { tarGz } from "../../scripts/release/tar.js";
 import { marfaAnswer, scratch } from "./helpers.js";
-import { fixture, fixtureTrust, released } from "./proof-fixtures.js";
+import { fixture, released } from "./proof-fixtures.js";
 
 const repo = "withmarfa/plugins";
 
@@ -72,13 +70,13 @@ const standIn: ReleaseProof = {
       subjects: { name: string; sha256: string }[];
     };
     if (read.version !== expected.version)
-      return Promise.reject(new ProofRefused("its tag is not the release's"));
-    return Promise.resolve({
+      throw new ProofRefused("its tag is not the release's");
+    return {
       names: (name, sha256) =>
         read.subjects.some(
           (subject) => subject.name === name && subject.sha256 === sha256,
         ),
-    });
+    };
   },
 };
 
@@ -539,7 +537,6 @@ function releasedProof(
       repository: options.repository ?? repo,
       origin: server.origin,
       publisher: released.publisher,
-      proof: sigstoreProof(() => Promise.resolve(fixtureTrust)),
     },
   };
 }
@@ -583,7 +580,7 @@ describe("the proof of who built a release", () => {
         proof: { status: 200, body: fixture("v0.0.40.sigstore.json") },
       });
       expect((await refusal(updateRelease(request))).message).toMatch(
-        /^GitHub's proof that withmarfa\/plugins's release workflow built release 0\.0\.41 does not hold: its (signing workflow|tag) is not .*Nothing was changed\.$/,
+        /^GitHub's proof that withmarfa\/plugins's release workflow built release 0\.0\.41 does not hold: its (signing workflow|tag) is not .*\. Nothing was changed\. If this host is too old to know the keys Sigstore signs with now, update it in place, keeping its link and connectors: curl -fsSL https:\/\/raw\.githubusercontent\.com\/withmarfa\/plugins\/main\/host\/install\.sh \| sh -s -- --update$/,
       );
       expect(server.paths).not.toContain(archivePath);
       untouched(root);
@@ -675,23 +672,14 @@ describe("the proof of who built a release", () => {
     }
   });
 
-  it("waits when Sigstore's trust root cannot be fetched, records why, and clears it once a check goes through", async () => {
+  it("records why a check did not go through, and clears it once one does", async () => {
     const server = await listen();
     try {
-      const { root, request, archivePath } = releasedProof(server);
-      const offline = sigstoreProof(() =>
-        Promise.reject(
-          new ProofUnchecked(
-            "Sigstore's trust root could not be fetched (offline)",
-          ),
-        ),
-      );
+      const { root, request, archivePath } = releasedProof(server, {
+        proof: { status: 0 },
+      });
       const waited = await refusal(
-        updateRelease({ ...request, proof: offline }),
-      );
-      expect(waited).toBeInstanceOf(UpdateWaits);
-      expect(waited.message).toBe(
-        "Release 0.0.41 waits, since the proof of who built it could not be checked: Sigstore's trust root could not be fetched (offline). Nothing was changed.",
+        updateRelease({ ...request, deadlines: { firstByteMs: 100 } }),
       );
       expect(server.paths).not.toContain(archivePath);
       untouched(root);

@@ -191,6 +191,9 @@ importers:
       '@sigstore/bundle':
         specifier: 5.0.1
         version: 5.0.1
+      '@sigstore/protobuf-specs':
+        specifier: 0.5.2
+        version: 0.5.2
       '@sigstore/tuf':
         specifier: 5.0.2
         version: 5.0.2
@@ -200,10 +203,6 @@ importers:
       '@withmarfa/client':
         specifier: 0.0.154
         version: 0.0.154
-    devDependencies:
-      '@sigstore/protobuf-specs':
-        specifier: 0.5.2
-        version: 0.5.2
 
   kit:
     dependencies:

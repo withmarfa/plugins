@@ -1,28 +1,8 @@
-import { createServer } from "node:http";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  statSync,
-} from "node:fs";
-import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import {
-  judgeProof,
-  ProofRefused,
-  ProofUnchecked,
-  sigstoreTrust,
-} from "../src/proof.js";
-import { scratch } from "./helpers.js";
-import {
-  fixture,
-  fixtures,
-  fixtureTrust,
-  released,
-  releasedArchive,
-} from "./proof-fixtures.js";
+import dns from "node:dns";
+import net from "node:net";
+import { describe, expect, it, vi } from "vitest";
+import { judgeProof, ProofRefused, shippedTrust } from "../src/proof.js";
+import { fixture, released, releasedArchive } from "./proof-fixtures.js";
 
 type Json = Record<string, unknown>;
 
@@ -49,12 +29,14 @@ function refusal(run: () => unknown): string {
   throw new Error("the proof held");
 }
 
+const trust = shippedTrust();
+
 describe("the proof of a release", () => {
   it("holds for v0.0.41 and names its darwin-arm64 archive by name and SHA-256", () => {
     const vouched = judgeProof(
       fixture("v0.0.41.sigstore.json"),
       released,
-      fixtureTrust,
+      trust,
     );
     expect(vouched.names(releasedArchive.name, releasedArchive.sha256)).toBe(
       true,
@@ -65,7 +47,7 @@ describe("the proof of a release", () => {
     const vouched = judgeProof(
       fixture("v0.0.41.sigstore.json"),
       released,
-      fixtureTrust,
+      trust,
     );
     expect(vouched.names(releasedArchive.name, "0".repeat(64))).toBe(false);
     expect(
@@ -79,7 +61,7 @@ describe("the proof of a release", () => {
   it("is refused for another tag, though that release attested the same archive", () => {
     expect(
       refusal(() =>
-        judgeProof(fixture("v0.0.40.sigstore.json"), released, fixtureTrust),
+        judgeProof(fixture("v0.0.40.sigstore.json"), released, trust),
       ),
     ).toMatch(/signing workflow|tag/);
     expect(
@@ -87,7 +69,7 @@ describe("the proof of a release", () => {
         judgeProof(
           fixture("v0.0.41.sigstore.json"),
           { ...released, version: "0.0.40" },
-          fixtureTrust,
+          trust,
         ),
       ),
     ).toMatch(/signing workflow|tag/);
@@ -96,7 +78,7 @@ describe("the proof of a release", () => {
       judgeProof(
         fixture("v0.0.40.sigstore.json"),
         { ...released, version: "0.0.40" },
-        fixtureTrust,
+        trust,
       ).names(
         "marfa-connector-host-0.0.40-darwin-arm64.tar.gz",
         releasedArchive.sha256,
@@ -111,7 +93,7 @@ describe("the proof of a release", () => {
         judgeProof(
           proof,
           { ...released, repository: "someone/plugins" },
-          fixtureTrust,
+          trust,
         ),
       ),
     ).toMatch(/signing workflow|repository/);
@@ -123,7 +105,7 @@ describe("the proof of a release", () => {
             ...released,
             publisher: { ...released.publisher, repositoryId: "1" },
           },
-          fixtureTrust,
+          trust,
         ),
       ),
     ).toBe("its repository number is not 1");
@@ -132,7 +114,7 @@ describe("the proof of a release", () => {
         judgeProof(
           proof,
           { ...released, publisher: { ...released.publisher, ownerId: "2" } },
-          fixtureTrust,
+          trust,
         ),
       ),
     ).toBe("its owner number is not 2");
@@ -143,7 +125,7 @@ describe("the proof of a release", () => {
       for (const entry of entries(bundle)) delete entry["inclusionProof"];
     };
     expect(
-      refusal(() => judgeProof(edited(unproven), released, fixtureTrust)),
+      refusal(() => judgeProof(edited(unproven), released, trust)),
     ).toMatch(/not a Sigstore bundle/);
     // A v0.1 bundle may carry only the log's promise, which the library accepts.
     const promised = edited((bundle) => {
@@ -151,13 +133,13 @@ describe("the proof of a release", () => {
       bundle["mediaType"] =
         "application/vnd.dev.sigstore.bundle+json;version=0.1";
     });
-    expect(refusal(() => judgeProof(promised, released, fixtureTrust))).toBe(
+    expect(refusal(() => judgeProof(promised, released, trust))).toBe(
       "it does not prove its entry in a transparency log",
     );
     const unlogged = edited((bundle) => {
       (bundle["verificationMaterial"] as Json)["tlogEntries"] = [];
     });
-    expect(refusal(() => judgeProof(unlogged, released, fixtureTrust))).toBe(
+    expect(refusal(() => judgeProof(unlogged, released, trust))).toBe(
       "it does not prove its entry in a transparency log",
     );
   });
@@ -170,7 +152,7 @@ describe("the proof of a release", () => {
       Buffer.from("{}"),
       whole.subarray(0, whole.length / 2),
     ])
-      expect(refusal(() => judgeProof(bytes, released, fixtureTrust))).toMatch(
+      expect(refusal(() => judgeProof(bytes, released, trust))).toMatch(
         /not a Sigstore bundle/,
       );
     const changed = edited((bundle) => {
@@ -184,109 +166,37 @@ describe("the proof of a release", () => {
         "base64",
       );
     });
-    refusal(() => judgeProof(changed, released, fixtureTrust));
+    refusal(() => judgeProof(changed, released, trust));
   });
 });
 
-function silent(): Promise<{ origin: string; close: () => Promise<void> }> {
-  const server = createServer(() => undefined);
-  return new Promise((done) => {
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      done({
-        origin: `http://127.0.0.1:${String(port)}`,
-        close: () =>
-          new Promise((closed) => {
-            server.closeAllConnections();
-            server.close(() => {
-              closed();
-            });
-          }),
-      });
-    });
-  });
-}
-
-describe("Sigstore's trust root", () => {
-  // A mirror of our own needs a TUF root to start from, as the default one has the library's.
-  function seeded(): { root: string; kept: string } {
-    const root = scratch();
-    mkdirSync(join(root, "sigstore"), { mode: 0o700 });
-    const kept = join(root, "sigstore", "root.json");
-    copyFileSync(join(fixtures, "tuf-root.json"), kept);
-    return { root, kept };
-  }
-
-  async function unchecked(work: Promise<unknown>): Promise<string> {
+describe("the trust root the host carries", () => {
+  it("verifies v0.0.41's proof with no network at all", async () => {
+    const blocked = new Error("the network is blocked in this test");
+    const block = (): never => {
+      throw blocked;
+    };
+    const connect = vi
+      .spyOn(net.Socket.prototype, "connect")
+      .mockImplementation(block);
+    const lookup = vi.spyOn(dns, "lookup").mockImplementation(block);
+    vi.stubGlobal("fetch", block);
     try {
-      await work;
-    } catch (error) {
-      expect(error).toBeInstanceOf(ProofUnchecked);
-      return (error as Error).message;
-    }
-    throw new Error("the trust root arrived");
-  }
-
-  it("cannot be checked offline, keeps its root and leaves no working folder", async () => {
-    const { root, kept } = seeded();
-    const before = readFileSync(kept);
-    const server = await silent();
-    await server.close();
-    const trust = sigstoreTrust(root, { mirror: server.origin });
-    expect(
-      await unchecked(trust(new AbortController().signal, 30_000)),
-    ).toMatch(/could not be fetched/);
-    expect(readFileSync(kept)).toEqual(before);
-    expect(readdirSync(join(root, "sigstore"))).toEqual(["root.json"]);
-    expect(statSync(join(root, "sigstore")).mode & 0o777).toBe(0o700);
-  });
-
-  it("stops waiting for a mirror that never answers at its deadline, and when asked to stop", async () => {
-    const { root } = seeded();
-    const server = await silent();
-    try {
-      const trust = sigstoreTrust(root, { mirror: server.origin });
-      expect(await unchecked(trust(new AbortController().signal, 200))).toMatch(
-        /within 0.2 seconds/,
+      // The witness: the network is blocked.
+      expect(() => net.connect(443, "127.0.0.1")).toThrow(blocked);
+      const vouched = judgeProof(
+        fixture("v0.0.41.sigstore.json"),
+        released,
+        shippedTrust(),
       );
-      const stop = new AbortController();
-      const asked = trust(stop.signal, 60_000);
-      setTimeout(() => {
-        stop.abort();
-      }, 100);
-      expect(await unchecked(asked)).toMatch(/stopped/);
+      expect(vouched.names(releasedArchive.name, releasedArchive.sha256)).toBe(
+        true,
+      );
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(lookup).not.toHaveBeenCalled();
     } finally {
-      await server.close();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
     }
-  });
-
-  it("lets two checks at once work apart, leaving the kept root whole and no working folder", async () => {
-    const { root, kept } = seeded();
-    const before = readFileSync(kept);
-    const server = await silent();
-    await server.close();
-    const trust = sigstoreTrust(root, { mirror: server.origin });
-    const both = await Promise.allSettled([
-      trust(new AbortController().signal, 30_000),
-      trust(new AbortController().signal, 30_000),
-    ]);
-    for (const one of both) {
-      expect(one.status).toBe("rejected");
-      if (one.status === "rejected")
-        expect(one.reason).toBeInstanceOf(ProofUnchecked);
-    }
-    expect(readFileSync(kept)).toEqual(before);
-    expect(readdirSync(join(root, "sigstore"))).toEqual(["root.json"]);
-  });
-
-  it("makes its folder in the host's folder, readable only by the owner", async () => {
-    const root = scratch();
-    const server = await silent();
-    await server.close();
-    const trust = sigstoreTrust(root, { mirror: server.origin });
-    await unchecked(trust(new AbortController().signal, 30_000));
-    expect(existsSync(join(root, "sigstore"))).toBe(true);
-    expect(statSync(join(root, "sigstore")).mode & 0o777).toBe(0o700);
   });
 });

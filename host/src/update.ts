@@ -21,11 +21,10 @@ import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
 import {
   maxProofBytes,
   ProofRefused,
-  ProofUnchecked,
   proofName,
   releasePublisher,
+  shippedTrust,
   sigstoreProof,
-  sigstoreTrust,
   type Publisher,
   type ReleaseProof,
   type Vouched,
@@ -38,6 +37,10 @@ export function pluginsRepository(): string | undefined {
   return typeof MARFA_PLUGINS_REPOSITORY === "string"
     ? MARFA_PLUGINS_REPOSITORY
     : undefined;
+}
+
+export function inPlaceUpdate(repository: string): string {
+  return `curl -fsSL https://raw.githubusercontent.com/${repository}/main/host/install.sh | sh -s -- --update`;
 }
 
 export const hostPlatforms = [
@@ -547,10 +550,7 @@ async function vouchFor(
   const { version, repository, downloads } = release;
   const signal = request.signal ?? new AbortController().signal;
   const limits = { ...deadlines, ...request.deadlines };
-  const refused = (why: string): UpdateRefused =>
-    refuse(
-      `GitHub's proof that ${repository}'s release workflow built release ${version} does not hold: ${why}.`,
-    );
+  const holdsNot = `GitHub's proof that ${repository}'s release workflow built release ${version} does not hold`;
   const waits = (why: string): UpdateWaits =>
     wait(
       `Release ${version} waits, since the proof of who built it could not be checked: ${why}.`,
@@ -572,22 +572,19 @@ async function vouchFor(
         `Release ${version} has no proof of who built it (${proofName}), so it was refused.`,
       );
     if (error.answer === "too large")
-      throw refused(`it is larger than ${String(maxProofBytes)} bytes`);
+      throw refuse(
+        `${holdsNot}: it is larger than ${String(maxProofBytes)} bytes.`,
+      );
     throw waits(error.message);
   }
-  const proof = request.proof ?? sigstoreProof(sigstoreTrust(request.root));
   try {
-    return await proof.vouch(
-      bundle,
-      { repository, publisher, version },
-      signal,
-      limits.totalMs,
-    );
+    const proof = request.proof ?? sigstoreProof(shippedTrust());
+    return proof.vouch(bundle, { repository, publisher, version });
   } catch (error) {
-    if (signal.aborted) throw refuse("The update was stopped.");
-    if (error instanceof ProofRefused) throw refused(error.message);
-    if (error instanceof ProofUnchecked) throw waits(error.message);
-    throw waits(said(error));
+    if (!(error instanceof ProofRefused)) throw error;
+    throw new UpdateRefused(
+      `${holdsNot}: ${error.message}. ${unchanged} If this host is too old to know the keys Sigstore signs with now, update it in place, keeping its link and connectors: ${inPlaceUpdate(repository)}`,
+    );
   }
 }
 

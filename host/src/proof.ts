@@ -1,13 +1,6 @@
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-} from "node:fs";
-import { join } from "node:path";
 import { bundleFromJSON, type Bundle } from "@sigstore/bundle";
-import { getTrustedRoot } from "@sigstore/tuf";
+import { TrustedRoot } from "@sigstore/protobuf-specs";
+import seeds from "@sigstore/tuf/seeds.json" with { type: "json" };
 import {
   PolicyError,
   toSignedEntity,
@@ -15,8 +8,6 @@ import {
   Verifier,
   type TrustMaterial,
 } from "@sigstore/verify";
-import { readIfThere, writeWhole } from "./files.js";
-import { alive } from "./lock.js";
 
 // Defined by the release build (`bundleHost`) from the release run; absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY_ID: string | undefined;
@@ -62,22 +53,8 @@ export class ProofRefused extends Error {
   override name = "ProofRefused";
 }
 
-export class ProofUnchecked extends Error {
-  override name = "ProofUnchecked";
-}
-
-export type Trust = (
-  signal: AbortSignal,
-  deadlineMs: number,
-) => Promise<TrustMaterial>;
-
 export interface ReleaseProof {
-  vouch(
-    bundle: Buffer,
-    expected: Expected,
-    signal: AbortSignal,
-    deadlineMs: number,
-  ): Promise<Vouched>;
+  vouch(bundle: Buffer, expected: Expected): Vouched;
 }
 
 function said(error: unknown): string {
@@ -201,122 +178,30 @@ export function judgeProof(
   };
 }
 
-export function sigstoreProof(trust: Trust): ReleaseProof {
-  return {
-    async vouch(bundle, expected, signal, deadlineMs) {
-      return judgeProof(bundle, expected, await trust(signal, deadlineMs));
-    },
-  };
-}
+const production = "https://tuf-repo-cdn.sigstore.dev";
 
-function within<T>(
-  work: Promise<T>,
-  signal: AbortSignal,
-  deadlineMs: number,
-): Promise<T> {
-  // The library takes no signal, so its fetches end on their own deadlines after this stops waiting.
-  work.catch(() => undefined);
-  return new Promise((done, fail) => {
-    const timer = setTimeout(() => {
-      finish();
-      fail(
-        new ProofUnchecked(
-          `Sigstore's trust root did not arrive within ${String(deadlineMs / 1000)} seconds`,
-        ),
-      );
-    }, deadlineMs);
-    const stop = (): void => {
-      finish();
-      fail(new ProofUnchecked("the check was stopped"));
-    };
-    const finish = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", stop);
-    };
-    if (signal.aborted) {
-      stop();
-      return;
-    }
-    signal.addEventListener("abort", stop);
-    work.then(
-      (value) => {
-        finish();
-        done(value);
-      },
-      (error: unknown) => {
-        finish();
-        fail(
-          new ProofUnchecked(
-            `Sigstore's trust root could not be fetched (${said(error)})`,
-          ),
-        );
-      },
+// Sigstore's production trusted root as the pinned `@sigstore/tuf` ships it, so a check sends nothing anywhere.
+export function shippedTrust(): TrustMaterial {
+  const target = (
+    seeds as Record<string, { targets?: Record<string, string> } | undefined>
+  )[production]?.targets?.["trusted_root.json"];
+  if (target === undefined)
+    throw new ProofRefused("this host carries no Sigstore trusted root");
+  try {
+    return toTrustMaterial(
+      TrustedRoot.fromJSON(
+        JSON.parse(Buffer.from(target, "base64").toString("utf8")),
+      ),
     );
-  });
-}
-
-const checkName = /^\.check-(\d+)-/;
-
-function remove(path: string): void {
-  try {
-    rmSync(path, { recursive: true, force: true, maxRetries: 3 });
-  } catch {
-    // A later check removes it.
+  } catch (error) {
+    throw new ProofRefused(
+      `the Sigstore trusted root this host carries does not load (${said(error)})`,
+    );
   }
 }
 
-function readsAsJson(text: string | undefined): boolean {
-  if (text === undefined) return false;
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Each check works in a folder of its own and keeps only TUF's root, written whole, so two checks at once or one stopped part way never leave a root that cannot be read.
-export function sigstoreTrust(
-  root: string,
-  options: { mirror?: string } = {},
-): Trust {
-  return async (signal, deadlineMs) => {
-    const cache = join(root, "sigstore");
-    mkdirSync(cache, { recursive: true, mode: 0o700 });
-    chmodSync(cache, 0o700);
-    for (const name of readdirSync(cache)) {
-      const pid = Number(checkName.exec(name)?.[1]);
-      if (pid > 0 && (pid === process.pid || !alive(pid)))
-        remove(join(cache, name));
-    }
-    const kept = join(cache, "root.json");
-    const work = mkdtempSync(join(cache, `.check-${String(process.pid)}-`));
-    try {
-      const trusted = await within(
-        getTrustedRoot({
-          cachePath: work,
-          ...(options.mirror === undefined
-            ? {}
-            : { mirrorURL: options.mirror }),
-          ...(readsAsJson(readIfThere(kept)) ? { rootPath: kept } : {}),
-        }),
-        signal,
-        deadlineMs,
-      );
-      for (const name of readdirSync(work)) {
-        const fresh = readIfThere(join(work, name, "root.json"));
-        if (readsAsJson(fresh) && fresh !== undefined)
-          writeWhole(kept, fresh, 0o600);
-      }
-      try {
-        return toTrustMaterial(trusted);
-      } catch (error) {
-        throw new ProofUnchecked(
-          `Sigstore's trust root does not load (${said(error)})`,
-        );
-      }
-    } finally {
-      remove(work);
-    }
+export function sigstoreProof(trust: TrustMaterial): ReleaseProof {
+  return {
+    vouch: (bundle, expected) => judgeProof(bundle, expected, trust),
   };
 }
