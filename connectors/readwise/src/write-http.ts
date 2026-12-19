@@ -1,11 +1,13 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
-import type { Api } from "./http.js";
+import { guardedFetch, SandboxRefused } from "@withmarfa/connector/fetch";
+import type { Api, Reach } from "./http.js";
 import { pacerFor, type Budget } from "./pacing.js";
 
 export interface WriteVendor {
   readonly name: Api;
   readonly token: string;
   readonly signal: AbortSignal;
+  readonly reach: Reach;
 }
 
 /** The vendor answered and did not take the write, so nothing of it is uncertain. */
@@ -45,7 +47,8 @@ export async function sendWrite(
     response = await pacerFor(vendor.token, budget).run(
       async () => {
         try {
-          return await fetch(url, {
+          return await guardedFetch(url, {
+            ...vendor.reach,
             method,
             headers: {
               Authorization: `Token ${vendor.token}`,
@@ -54,14 +57,14 @@ export async function sendWrite(
             },
             ...(body !== undefined && { body: JSON.stringify(body) }),
             redirect: "manual",
-            signal: AbortSignal.any([
-              vendor.signal,
-              AbortSignal.timeout(30_000),
-            ]),
+            signal: vendor.signal,
+            timeoutMs: 30_000,
           });
-        } catch {
+        } catch (error) {
           throw new Unreachable(
-            `${name} write response was lost, so it is tried again next run`,
+            error instanceof SandboxRefused
+              ? `${name} was not asked, because ${error.message}, so it is tried again next run`
+              : `${name} write response was lost, so it is tried again next run`,
           );
         }
       },

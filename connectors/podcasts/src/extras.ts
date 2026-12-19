@@ -1,5 +1,6 @@
 import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
-import { hostOf } from "@withmarfa/connector/network";
+import { BodyTooLarge } from "@withmarfa/connector/fetch";
+import { hostOf, type PrivateHosts } from "@withmarfa/connector/network";
 import {
   heldThumbnail,
   rowThumbnail,
@@ -8,7 +9,7 @@ import {
   thumbnailTurns,
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
-import { hashed, streamFrom, TooLarge } from "@withmarfa/feeds";
+import { hashed, streamFrom } from "@withmarfa/feeds";
 import episodeType from "./podcast.episode.json" with { type: "json" };
 import showType from "./podcast.show.json" with { type: "json" };
 import { chaptersOf, podcastsAgent } from "./read.js";
@@ -28,17 +29,15 @@ const laterMs = 7 * 24 * 60 * 60 * 1000;
 
 // Only the host the owner listed for this feed, and only when the picture is on it too.
 export function privateHostsFor(
-  listed: ReadonlySet<string>,
+  listed: PrivateHosts,
   feedOrigin: string | undefined,
   address: string,
-): ReadonlySet<string> {
+): PrivateHosts | undefined {
   const feed = URL.parse(feedOrigin ?? "");
   const picture = URL.parse(address);
-  if (feed === null || picture === null) return new Set();
+  if (feed === null || picture === null) return undefined;
   const host = hostOf(picture);
-  return host === hostOf(feed) && listed.has(host)
-    ? new Set([host])
-    : new Set();
+  return host === hostOf(feed) && listed.has(host) ? listed : undefined;
 }
 
 export const showIdOfRow = (sourceId: string): string =>
@@ -79,7 +78,7 @@ export function thumbnailPass(
   context: Context,
   options: {
     kinds: { readonly shows: boolean; readonly episodes: boolean };
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     // Changed in place.
     refusals: ThumbnailRefusals;
     now?: () => number;
@@ -197,7 +196,7 @@ type ChaptersAnswer = { json: unknown } | "later" | "soon";
 
 export type GetChapters = (
   address: string,
-  privateHosts: ReadonlySet<string>,
+  privateHosts: PrivateHosts | undefined,
   signal: AbortSignal,
 ) => Promise<ChaptersAnswer>;
 
@@ -230,7 +229,7 @@ const gettingChapters: GetChapters = async (address, privateHosts, outer) => {
     }
   } catch (error) {
     if (outer.aborted) throw error;
-    return error instanceof TooLarge ? "later" : "soon";
+    return error instanceof BodyTooLarge ? "later" : "soon";
   }
 };
 
@@ -261,7 +260,7 @@ export function chaptersIn(
 export function chaptersPass(
   context: Context,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     refusals: Readonly<ChapterRefusals>;
     now?: () => number;
     get?: GetChapters;

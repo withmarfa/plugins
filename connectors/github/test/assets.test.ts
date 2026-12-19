@@ -1,3 +1,4 @@
+import type { GuardedRequest, guardedFetch } from "@withmarfa/connector/fetch";
 import { expect, it } from "vitest";
 import { assetUrl, openAsset, assetsIn } from "../src/assets.js";
 
@@ -28,9 +29,9 @@ it("refuses credentials in an otherwise allowed storage address", () => {
   expect(() => assetUrl(url.href)).toThrow();
 });
 it("follows only allowed redirects with no credential headers", async () => {
-  const seen: { url: string; init: RequestInit | undefined }[] = [];
-  const fetcher = ((url: string | URL | Request, init?: RequestInit) => {
-    seen.push({ url: url instanceof Request ? url.url : url.toString(), init });
+  const seen: { url: string; init: GuardedRequest | undefined }[] = [];
+  const fetcher = ((url: string | URL, init?: GuardedRequest) => {
+    seen.push({ url: url.toString(), init });
     return Promise.resolve(
       seen.length === 1
         ? new Response(null, {
@@ -41,7 +42,7 @@ it("follows only allowed redirects with no credential headers", async () => {
           })
         : new Response(png, { headers: { "content-type": "image/png" } }),
     );
-  }) as typeof fetch;
+  }) as typeof guardedFetch;
   const result = await openAsset(signed, AbortSignal.timeout(1000), {
     fetch: fetcher,
   });
@@ -52,9 +53,7 @@ it("follows only allowed redirects with no credential headers", async () => {
   expect(seen).toHaveLength(2);
   for (const { init } of seen) {
     expect(init?.headers).toBeUndefined();
-    expect(init?.credentials).toBe("omit");
     expect(init?.redirect).toBe("manual");
-    expect(init?.referrerPolicy).toBe("no-referrer");
   }
 });
 it("never requests a disallowed redirect destination", async () => {
@@ -67,7 +66,7 @@ it("never requests a disallowed redirect destination", async () => {
         headers: { location: "https://evil.test/private" },
       }),
     );
-  }) as typeof fetch;
+  }) as typeof guardedFetch;
   await expect(
     openAsset(signed, AbortSignal.timeout(1000), { fetch: fetcher }),
   ).rejects.toThrow();
@@ -88,7 +87,7 @@ it.each(["declared", "streamed", "incomplete", "empty", "html"])(
     if (kind === "declared") headers["content-length"] = "100";
     if (kind === "incomplete") headers["content-length"] = "10";
     const fetcher = (() =>
-      Promise.resolve(new Response(body, { headers }))) as typeof fetch;
+      Promise.resolve(new Response(body, { headers }))) as typeof guardedFetch;
     await expect(
       (async () => {
         const result = await openAsset(signed, AbortSignal.timeout(1000), {
@@ -113,7 +112,7 @@ it("bounds redirect cycles and accepts the verified S3 host pattern", async () =
     return Promise.resolve(
       new Response(null, { status: 302, headers: { location: "/again" } }),
     );
-  }) as typeof fetch;
+  }) as typeof guardedFetch;
   await expect(
     openAsset(signed, AbortSignal.timeout(1000), { fetch: fetcher }),
   ).rejects.toThrow("redirect limit");
@@ -129,7 +128,7 @@ it("cancels an over-limit response before consuming its bytes", async () => {
   const fetcher = (() =>
     Promise.resolve(
       new Response(stream, { headers: { "content-length": "100" } }),
-    )) as typeof fetch;
+    )) as typeof guardedFetch;
   await expect(
     openAsset(signed, AbortSignal.timeout(1000), {
       fetch: fetcher,
@@ -152,7 +151,7 @@ it("contains a late stream failure without exposing a signed address", async () 
   const fetcher = (() =>
     Promise.resolve(
       new Response(stream, { headers: { "content-type": "image/png" } }),
-    )) as typeof fetch;
+    )) as typeof guardedFetch;
   await expect(
     (async () => {
       const response = await openAsset(signed, AbortSignal.timeout(1000), {
@@ -174,7 +173,7 @@ it("bounds a stalled download and contains its transport error", async () => {
           once: true,
         },
       );
-    })) as typeof fetch;
+    })) as typeof guardedFetch;
   await expect(
     openAsset(signed, AbortSignal.timeout(1000), {
       fetch: fetcher,

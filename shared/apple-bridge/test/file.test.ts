@@ -327,21 +327,17 @@ describe("stopping", () => {
   it("ends a range in flight when the reader cancels", async () => {
     const bytes = bytesOf(100);
     serve(bytes, () => ({ status: 200, body: "", hang: true }));
-    const fetched = vi.spyOn(globalThis, "fetch");
-    try {
-      const reader = client().readFile(path, described(bytes)).getReader();
-      const pending = reader.read();
-      await vi.waitFor(() => {
-        expect(stub.seen).toHaveLength(1);
-      });
-      const sent = fetched.mock.calls[0]?.[1]?.signal;
-      expect(sent?.aborted).toBe(false);
-      await reader.cancel();
-      expect(await pending).toMatchObject({ done: true });
-      expect(sent?.aborted).toBe(true);
-    } finally {
-      fetched.mockRestore();
-    }
+    const reader = client().readFile(path, described(bytes)).getReader();
+    const pending = reader.read();
+    await vi.waitFor(() => {
+      expect(stub.seen).toHaveLength(1);
+    });
+    expect(stub.abandoned).toBe(0);
+    await reader.cancel();
+    expect(await pending).toMatchObject({ done: true });
+    await vi.waitFor(() => {
+      expect(stub.abandoned).toBe(1);
+    });
   });
 
   it("stops asking when the reader cancels", async () => {

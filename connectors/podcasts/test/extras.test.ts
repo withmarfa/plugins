@@ -15,6 +15,7 @@ import {
 } from "../src/extras.js";
 import type { ChapterRefusals } from "../src/extras.js";
 import type { Row } from "../src/rows.js";
+import { privateHosts } from "../src/settings.js";
 
 const made = new Map<string, string>();
 const madeFrom = (address: string): string => made.get(address) ?? "";
@@ -71,7 +72,7 @@ describe("making thumbnails", () => {
     const { context, derived } = recording();
     const pass = thumbnailPass(context, {
       kinds: { shows: true, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make: (address) => {
         asked.push(address);
@@ -106,7 +107,7 @@ describe("making thumbnails", () => {
     const episodesOnly = recording();
     await thumbnailPass(episodesOnly.context, {
       kinds: { shows: false, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make,
     }).visit(show, episodes);
@@ -118,7 +119,7 @@ describe("making thumbnails", () => {
     const showsOnly = recording();
     await thumbnailPass(showsOnly.context, {
       kinds: { shows: true, episodes: false },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make,
     }).visit(show, episodes);
@@ -137,7 +138,7 @@ describe("making thumbnails", () => {
     let fetched = 0;
     const pass = thumbnailPass(recording().context, {
       kinds: { shows: true, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make: (address) => {
         fetched += 1;
@@ -159,7 +160,7 @@ describe("making thumbnails", () => {
     );
     const pass = thumbnailPass(recording().context, {
       kinds: { shows: true, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make: () => Promise.resolve({ ok: false, reason: "invalid_address" }),
     });
@@ -179,7 +180,7 @@ describe("making thumbnails", () => {
     let asked = 0;
     const pass = thumbnailPass(recording().context, {
       kinds: { shows: true, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make: () => {
         asked += 1;
@@ -204,7 +205,7 @@ describe("making thumbnails", () => {
       );
       const pass = thumbnailPass(recording().context, {
         kinds: { shows: true, episodes: true },
-        privateHosts: new Set(),
+        privateHosts: privateHosts(undefined),
         refusals: {},
         make: () => Promise.resolve({ ok: false, reason: "not_https" }),
       });
@@ -224,7 +225,7 @@ describe("making thumbnails", () => {
     );
     const pass = thumbnailPass(recording().context, {
       kinds: { shows: true, episodes: true },
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       make: () => Promise.resolve({ ok: false, reason: "not_https" }),
     });
@@ -266,7 +267,7 @@ describe("fetching chapters", () => {
     const asked: string[] = [];
     const { context, derived } = recording();
     const pass = chaptersPass(context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       get: (address) => {
         asked.push(address);
@@ -310,7 +311,7 @@ describe("fetching chapters", () => {
     };
     const visit = async (refusals: ChapterRefusals) => {
       const pass = chaptersPass(recording().context, {
-        privateHosts: new Set(),
+        privateHosts: privateHosts(undefined),
         refusals,
         now,
         get: counting,
@@ -344,7 +345,7 @@ describe("fetching chapters", () => {
     );
     let asked = 0;
     const pass = chaptersPass(recording().context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       refusals: {},
       get: () => {
         asked += 1;
@@ -596,20 +597,20 @@ describe("sweeping the shows", () => {
 
 describe("the private hosts a picture may use", () => {
   it("allows only the listed host the feed itself is on", () => {
-    const listed = new Set(["media.home.arpa"]);
-    expect([
-      ...privateHostsFor(
+    const listed = privateHosts("media.home.arpa");
+    expect(
+      privateHostsFor(
         listed,
         "http://media.home.arpa:8080",
         "http://media.home.arpa/a.jpg",
       ),
-    ]).toEqual(["media.home.arpa"]);
+    ).toBe(listed);
     expect(
       privateHostsFor(
         listed,
         "https://feeds.example",
         "http://media.home.arpa/a.jpg",
-      ).size,
-    ).toBe(0);
+      ),
+    ).toBeUndefined();
   });
 });

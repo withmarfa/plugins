@@ -4,14 +4,15 @@ Reference for developers who build a connector on the kit. To start a connector,
 
 ## Package
 
-The package is private to the workspace and ships its built `dist/` only. It has six entry points:
+The package is private to the workspace and ships its built `dist/` only. It has eight entry points:
 
 | Import                            | Holds                                                                                                                                                                                                                                                                                                   |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `@withmarfa/connector`            | `defineConnector`, `main`, `exitCode`, the errors `Unreachable`, `Refused`, `Declined`, `LinkTaken`, `SettingsRefused`, `ConfigurationError` and `AccessTokenRefused`, `accessTokenRefused`, `verifyHmac`, `rowId`, `carriedTypes`, `edgeTypesOf`, `shippedConnection` and the types of the definition. |
 | `@withmarfa/connector/markdown`   | `htmlToMarkdown`, `markdownToHtml`, `NotConvertible`, `withinLimits`.                                                                                                                                                                                                                                   |
+| `@withmarfa/connector/fetch`      | `guardedFetch`, which every request a connector sends goes through, `providerAddress`, which reads a setting that names the vendor's address, and the errors `FetchRefused`, `SandboxRefused`, `BodyTooLarge` and `FetchTimedOut`.                                                                      |
 | `@withmarfa/connector/pictures`   | `fetchPicture`.                                                                                                                                                                                                                                                                                         |
-| `@withmarfa/connector/network`    | `privateHostSet` and the address guard `fetchPicture` uses.                                                                                                                                                                                                                                             |
+| `@withmarfa/connector/network`    | `privateHostSet`, the type `PrivateHosts`, `RefusedAddress` and the address checks `guardedFetch` uses.                                                                                                                                                                                                 |
 | `@withmarfa/connector/pacer`      | `Pacer`, which paces requests to one vendor.                                                                                                                                                                                                                                                            |
 | `@withmarfa/connector/thumbnails` | `makeThumbnail`, `thumbnailFromAddress` and `thumbnailKey`, which make a small picture for a `thumbnail` field, and `rowThumbnail` with its helpers, which keep a row's thumbnail and the refusals for it, and `thumbnailTurns`, which gives each row its turn.                                         |
 | `@withmarfa/connector/zones`      | `isZone`, `wallOf` and `instantOf`, which read what a clock in a time zone shows and the instant it shows it.                                                                                                                                                                                           |
@@ -264,7 +265,8 @@ A scope may opt into bounded retries of upserts the instance refused: `forScope(
 
 ### Calls to the vendor
 
-- **`signal`** aborts when the process is told to stop or the run's hold can no longer be trusted ([Hold](#hold)). Hand it to every call to the vendor, so a stop is prompt. The kit puts no limit on a run, so combine it with a time limit of the vendor's own, `AbortSignal.any([signal, AbortSignal.timeout(ms)])`, since a call that never ends stalls the run. A call that ran out of time is a failure to answer.
+- **Every request goes through `guardedFetch`** ([Fetching from the vendor](#fetching-from-the-vendor)), never `fetch`, `node:http` or a library's own transport.
+- **`signal`** aborts when the process is told to stop or the run's hold can no longer be trusted ([Hold](#hold)). Hand it to every call to the vendor, so a stop is prompt. The kit puts no limit on a run, but `guardedFetch` gives each request a time limit, 60 seconds unless `timeoutMs` says otherwise, since a call that never ends stalls the run. A call that ran out of time is a failure to answer.
 - **A retry deadline.** When a vendor returns one, throw `new Unreachable(message, { retryAt: deadline })` with an ISO timestamp. The kit persists the deadline before continuing and pauses all vendor callbacks, including `preflight` and the reader, until it expires. The deadline also works when a baseline read is throttled before an outbound intent exists. To resume the same callback with its in-memory page cache, await `context.waitUntil(deadline)` instead. The reader, its scoped contexts and the watch callbacks share this durable wait. It saves only acknowledged state, keeps draft state in memory, and resumes only after the deadline has passed and clearing it has been acknowledged. Cancellation or a lost state acknowledgment ends the callback without resuming vendor requests.
 
 ### Pacing requests
@@ -276,9 +278,10 @@ const pacer = new Pacer({ perMinute: 60 });
 
 const response = await pacer.run(
   () =>
-    fetch(url, {
+    guardedFetch(url, {
       headers,
-      signal: AbortSignal.any([context.signal, AbortSignal.timeout(30_000)]),
+      signal: context.signal,
+      timeoutMs: 30_000,
     }),
   { signal: context.signal, waitUntil: context.waitUntil },
 );
@@ -771,14 +774,28 @@ A connector runs under the connector host. A release of this repository installs
 - **`markdownToHtml(markdown)`** converts a body for a vendor that takes HTML. It throws `NotConvertible` for Markdown past 100,000 characters, nested deeper than the converter reads, or costly to convert.
 - **`NotConvertible.reason`** is `length`, `elements`, `depth`, `complexity` or `unreadable`. The connector handles it by leaving the field out when reading, and by refusing the write when sending.
 
+## Fetching from the vendor
+
+`guardedFetch` from `@withmarfa/connector/fetch` is the one way a connector reaches the network. It takes a web address and options as `fetch` does and answers a `Response`. The connector host's sandbox does not refuse a private address on another machine, so the kit refuses private and loopback addresses here, and that holds only while every request goes through it. `pnpm lint` refuses `fetch`, `WebSocket` and `EventSource`, also as properties of `globalThis`, `process.getBuiltinModule`, imports of `node:http`, `node:https`, `node:net`, `node:tls`, `node:dgram`, `node:http2`, `node:module` and `undici`, and an `import()` whose source is not a string literal, in `connectors/*/src`, `shared/*/src` and the template. A library that sends requests of its own is handed `guardedFetch` as its transport, as the GitHub connector hands it to Octokit.
+
+- **Addresses.** It refuses, with `RefusedAddress`, a host that is, or resolves as the socket connects to, this machine or a private network: loopback, private, shared, link-local (cloud metadata among them), multicast and reserved ranges, in IPv4 and IPv6, and the IPv4 addresses an IPv6 address carries. It checks the first address and every redirect's. A host the owner allowed in `privateHosts` passes, for the first address and redirects that stay on it; once a redirect leaves it, no later address is allowed, the first host included. `privateHosts` is a `PrivateHosts`, which only `privateHostSet` and `providerAddress` make, so nothing a vendor or a feed sends can add a host to it.
+- **Schemes.** It sends `https` only, a redirect to `http` included, unless `allowHttp`. It refuses a redirect to anything that is not a web address, and an address with a user name or password, with `FetchRefused`.
+- **Redirects.** It follows at most `maxRedirects` (5) and checks each hop as the first. `redirect: "manual"` hands a redirect back as the answer, and `redirect: "error"` refuses one. `onRedirect` sees each hop before it is followed and can refuse it by throwing. `Authorization`, `Cookie` and `Proxy-Authorization` go to the first address's origin only, and to no address after a redirect leaves it.
+- **Size.** It caps the body at `maxBytes` (32 MiB), on the wire and decompressed. A declared length over the cap rejects the fetch with `BodyTooLarge`; a body that grows past it errors where it is read, and is never read whole.
+- **Time.** `timeoutMs` (60 seconds) bounds the whole answer, body included, and `firstByteMs` (`timeoutMs` unless set, or 60 seconds where `timeoutMs` is `Infinity`) the wait for it to begin, redirects included. Either rejects or errors the body with `FetchTimedOut`, whose `name` is `TimeoutError` and whose `phase` says which ran out. `timeoutMs: Infinity` leaves a body untimed, for a download the connector times by its own reading. `signal` stops the request, or the body being read, with its reason.
+- **What it sends.** `Accept: */*` and `User-Agent: node`, as Node's `fetch` does, and `Accept-Encoding: gzip, deflate, br`, unless the connector names its own. It decompresses the body as Node's `fetch` does, unless `decompress: false`: gzip, deflate with or without its zlib header, Brotli and, on Node 22.15 or later, zstd, with a list of codings undone in reverse order and more than five refused. A body in an encoding it does not know, or in zstd on an older Node, is handed over as sent.
+- **Failures.** A connection to a loopback address that the operating system refuses rejects with `SandboxRefused`, so where the connector host's macOS sandbox keeps a connector off this machine, a connection there fails with it. Its message names the connector host's sandbox on macOS, and the operating system elsewhere. Any other connection that fails, one a firewall or content filter refuses to another machine included, rejects with a `TypeError` whose `cause` is the error, as `fetch` does.
+
+`providerAddress(value, setting)` reads a setting that names the vendor's address, such as a self-hosted server's. It takes an `https` address, or `http` on this machine for a stand-in, with no credentials, query or fragment, and throws `SettingsRefused`, naming the setting, for anything else. Only the owner sets it, with a key that has `connectors.manage`, so the kit allows its host even when it is private: spread its `reach` into each request to it. Where the connector host's macOS sandbox keeps a connector off this machine, a request to an address there fails with `SandboxRefused`. Call it in `checkEnv` too, so a wrong address stops the connector at start.
+
 ## Fetching pictures
 
 `fetchPicture` from `@withmarfa/connector/pictures` fetches a picture a vendor names by a web address. It returns the picture's `bytes` and `mime_type` for a `FileSource` to upload, or `{ ok: false, reason }`. For `bad_status` the result also carries the answer's `status`, so that a 404 can be told from a 429 or a 503.
 
-- It makes one `GET` over `https`, with a fixed `User-Agent` and no credentials, cookies or referrer, and follows at most four redirects. It never sends a plain `http` request.
+- It makes one `GET` over `https` through `guardedFetch`, with a fixed `User-Agent` and no credentials, cookies or referrer, and follows at most four redirects. It never sends a plain `http` request.
 - A first address that is `http` with no port (a `:80` counts as none) is asked for over `https` at the same host, path and query, and every check below applies to that address. An `http` address that names a port, and a redirect to `http`, are refused as `not_https`. If the first request is refused (`ECONNREFUSED`) or fails TLS or the certificate, the reason is `https_unavailable`; any other failure of that request, such as a reset, an unreachable network or a name that does not resolve, stays `fetch_failed`, and a timeout stays `timed_out`. The picture's `url` is the address that answered, so a connector keeps the address its source gave.
 - It asks for AVIF, WebP, PNG, JPEG and GIF, in that order. Set `forThumbnail` when the picture is fetched only to make a thumbnail: AVIF is then left out of what it asks for, since its decoder takes the most memory. A host may still send AVIF.
-- It refuses an address that is, or resolves to, this machine or a private network, at the first request and at every redirect, unless the connector passes the host in `privateHosts`. `privateHostSet` from `@withmarfa/connector/network` reads a setting's value into that set.
+- It refuses an address that is, or resolves to, this machine or a private network, at the first request and at every redirect, unless the connector passes the host in `privateHosts`. `privateHostSet` from `@withmarfa/connector/network` reads a setting's value into the `PrivateHosts` it takes. A connection to a loopback address that the operating system refuses (`SandboxRefused`) is `private_address` too.
 - It stops at 25 MiB, by the length the server declares and by the bytes it sends, and after 30 seconds.
 - It decides the type from the first bytes, never from the server's header: PNG, JPEG, GIF, WebP, AVIF and HEIC are pictures, and SVG never is.
 - It reads the size from those bytes, and refuses a picture one pixel wide or high, a picture that claims more than 100 million pixels, and the counting pixels of known trackers.

@@ -1,3 +1,6 @@
+import type { ProviderAddress } from "@withmarfa/connector/fetch";
+import { hostOf, privateHostSet } from "@withmarfa/connector/network";
+
 export interface GoogleEndpoints {
   readonly userinfo: string;
   /**
@@ -26,17 +29,29 @@ export interface Settings {
   readonly endpoints: GoogleEndpoints;
   readonly now: () => number;
   readonly timeoutMs: number;
+  // A stand-in the code names may be on this machine, and over http.
+  readonly reach: ProviderAddress["reach"];
 }
 
 export function settings(
   plugin: string,
   options: GoogleOptions = {},
 ): Settings {
+  const named = [options.endpoints?.api, options.endpoints?.userinfo].flatMap(
+    (value) => (value === undefined ? [] : [new URL(value)]),
+  );
   return {
     plugin,
     endpoints: { ...googleEndpoints, ...options.endpoints },
     now: options.now ?? Date.now,
     timeoutMs: options.timeoutMs ?? 30_000,
+    reach: {
+      privateHosts: privateHostSet(
+        named.map(hostOf).join(" "),
+        "the endpoints given",
+      ),
+      allowHttp: named.some((url) => url.protocol === "http:"),
+    },
   };
 }
 

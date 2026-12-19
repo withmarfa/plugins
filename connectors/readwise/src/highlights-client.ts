@@ -51,7 +51,7 @@ export class HighlightsClient extends Client {
   private readonly vendor: WriteVendor;
   constructor(base: string, token: string, signal: AbortSignal) {
     super(base, token, signal);
-    this.vendor = { name: "Readwise", token, signal };
+    this.vendor = { name: "Readwise", token, signal, reach: this.reach };
   }
 
   /** `made` is the new highlight, or undefined where the source already held one with this text. */

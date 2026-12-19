@@ -4,6 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import type { AddressInfo } from "node:net";
+import { privateHosts } from "../src/settings.js";
 
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void;
 
@@ -19,7 +20,7 @@ export async function stub(routes: Record<string, Handler>) {
   const port = (server.address() as AddressInfo).port;
   return {
     base: `http://127.0.0.1:${String(port)}`,
-    hosts: new Set(["127.0.0.1"]),
+    hosts: privateHosts("127.0.0.1"),
     stop: async () => {
       server.closeAllConnections();
       await new Promise((done) => server.close(done));

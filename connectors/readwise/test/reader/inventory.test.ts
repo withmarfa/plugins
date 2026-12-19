@@ -5,6 +5,20 @@ import {
   type ReaderPage,
 } from "../../src/readwise.js";
 import { completeInventory } from "../../src/reader/outbound.js";
+import type { GuardedRequest } from "@withmarfa/connector/fetch";
+
+// The connector's requests go to this stand-in in place of the network.
+const vendor = vi.hoisted(() => ({
+  fetch: undefined as
+    ((input: URL, init?: GuardedRequest) => Promise<Response>) | undefined,
+}));
+vi.mock("@withmarfa/connector/fetch", async (original) => ({
+  ...(await original<typeof import("@withmarfa/connector/fetch")>()),
+  guardedFetch: (input: URL, init?: GuardedRequest) => {
+    if (vendor.fetch === undefined) throw new Error("no stand-in vendor");
+    return vendor.fetch(input, init);
+  },
+}));
 
 beforeEach(() => {
   vi.useFakeTimers({
@@ -14,7 +28,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  vi.unstubAllGlobals();
+  vendor.fetch = undefined;
 });
 
 function fixture(count: number) {
@@ -27,7 +41,7 @@ function fixture(count: number) {
     id: String(index),
     category: "article",
   }));
-  vi.stubGlobal("fetch", (input: URL) => {
+  vendor.fetch = (input: URL) => {
     const now = Date.now();
     if (!input.searchParams.has("id"))
       attempts.push(input.searchParams.get("pageCursor"));
@@ -57,7 +71,7 @@ function fixture(count: number) {
         }),
       ),
     );
-  });
+  };
   return {
     starts,
     cursors,

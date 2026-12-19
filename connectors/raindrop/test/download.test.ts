@@ -1,24 +1,13 @@
 import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
+import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { describe, expect, it } from "vitest";
-import {
-  acceptable,
-  download,
-  limited,
-  StorageFailed,
-  TooLarge,
-  typeOf,
-} from "../src/download.js";
+import { endpoint } from "../src/client.js";
+import { download, limited, StorageFailed, typeOf } from "../src/download.js";
 
-const api = "https://api.raindrop.io/rest/v1/";
+const api = endpoint("https://api.raindrop.io/rest/v1/");
 
 describe("which addresses a file is fetched from", () => {
-  it("takes https at a public host", () => {
-    expect(acceptable("https://s3.example.com/a?sig=1", api)?.host).toBe(
-      "s3.example.com",
-    );
-  });
-
   it.each([
     ["not an address", "nothing"],
     ["plain http", "http://s3.example.com/a"],
@@ -26,17 +15,68 @@ describe("which addresses a file is fetched from", () => {
     ["a loopback address", "https://127.0.0.1/a"],
     ["credentials in the address", "https://user:pass@s3.example.com/a"],
     ["another scheme", "file:///etc/passwd"],
-  ])("refuses %s", (_, link) => {
-    expect(acceptable(link, api)).toBeUndefined();
+  ])("refuses %s before connecting", async (_, link) => {
+    await expect(
+      download(link, { api, max: 1000, signal: new AbortController().signal }),
+    ).rejects.toThrow("the address is not usable");
   });
 
-  it("takes http between two addresses on this machine, which a test's stand-in is", () => {
-    expect(
-      acceptable("http://127.0.0.1:9/storage/a", "http://127.0.0.1:8/rest/v1/"),
-    ).toBeDefined();
-    expect(
-      acceptable("http://example.com/a", "http://127.0.0.1:8/rest/v1/"),
-    ).toBeUndefined();
+  it("takes http only to this machine, and only from a stand-in on this machine", async () => {
+    const storage = createHttpServer((_, res) => {
+      res.writeHead(200, { "Content-Type": "text/html" }).end("kept");
+    });
+    await new Promise<void>((done) => storage.listen(0, "127.0.0.1", done));
+    const port = (storage.address() as AddressInfo).port;
+    const options = {
+      api: endpoint(`http://127.0.0.1:${String(port)}/rest/v1/`),
+      max: 1000,
+      signal: new AbortController().signal,
+    };
+    try {
+      const fetched = await download(
+        `http://127.0.0.1:${String(port)}/storage/a`,
+        options,
+      );
+      expect(fetched.type).toBe("text/html");
+      expect(await new Response(fetched.body).text()).toBe("kept");
+      await expect(download("http://example.com/a", options)).rejects.toThrow(
+        "the address is not usable",
+      );
+    } finally {
+      storage.closeAllConnections();
+      await new Promise((done) => storage.close(done));
+    }
+  });
+
+  it("never lets the link Raindrop gives name a host on this machine other than the API's", async () => {
+    let requests = 0;
+    const storage = createHttpServer((_, res) => {
+      requests += 1;
+      res.writeHead(200).end("kept");
+    });
+    await new Promise<void>((done) => storage.listen(0, "127.0.0.1", done));
+    const port = (storage.address() as AddressInfo).port;
+    const options = {
+      api: endpoint(`http://127.0.0.1:${String(port)}/rest/v1/`),
+      max: 1000,
+      signal: new AbortController().signal,
+    };
+    try {
+      await expect(
+        download(`http://localhost:${String(port)}/storage/a`, options),
+      ).rejects.toThrow("the address is not usable");
+      expect(requests).toBe(0);
+      // Witness: the same server, named as the API names it, is reached.
+      const fetched = await download(
+        `http://127.0.0.1:${String(port)}/storage/a`,
+        options,
+      );
+      expect(await new Response(fetched.body).text()).toBe("kept");
+      expect(requests).toBe(1);
+    } finally {
+      storage.closeAllConnections();
+      await new Promise((done) => storage.close(done));
+    }
   });
 });
 
@@ -59,7 +99,7 @@ describe("each hop of a download", () => {
   }
 
   const options = (from: string) => ({
-    api: from,
+    api: endpoint(from),
     max: 1000,
     signal: new AbortController().signal,
   });
@@ -73,7 +113,7 @@ describe("each hop of a download", () => {
     const port = await listening(target);
     try {
       await expect(
-        download(`https://localhost:${String(port)}/a`, options(api)),
+        download(`https://localhost:${String(port)}/a`, options(api.url.href)),
       ).rejects.toBeInstanceOf(StorageFailed);
       expect(connections).toBe(0);
     } finally {
@@ -108,7 +148,7 @@ describe("each hop of a download", () => {
   });
 });
 
-describe("a body kept to a limit", () => {
+describe("a body kept moving", () => {
   const stream = (chunks: number[]): ReadableStream<Uint8Array> =>
     new ReadableStream({
       start(controller) {
@@ -123,25 +163,31 @@ describe("a body kept to a limit", () => {
     return total;
   }
 
-  it("passes a body within the limit", async () => {
-    expect(await read(limited(stream([10, 10]), 20, 1000))).toBe(20);
+  it("passes a body through", async () => {
+    expect(await read(limited(stream([10, 10]), 1000))).toBe(20);
   });
 
-  it("ends with an error past the limit, and says so to the caller", async () => {
+  it("ends with the kit's error past the limit, and says so to the caller", async () => {
     let told: Error | undefined;
+    const cut = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(10));
+        controller.error(new BodyTooLarge(10));
+      },
+    });
     await expect(
       read(
-        limited(stream([10, 10, 10]), 20, 1000, (error) => {
+        limited(cut, 1000, (error) => {
           told = error;
         }),
       ),
-    ).rejects.toBeInstanceOf(TooLarge);
-    expect(told).toBeInstanceOf(TooLarge);
+    ).rejects.toBeInstanceOf(BodyTooLarge);
+    expect(told).toBeInstanceOf(BodyTooLarge);
   });
 
   it("ends with an error where the host sends nothing for too long", async () => {
     const silent = new ReadableStream<Uint8Array>();
-    await expect(read(limited(silent, 20, 20))).rejects.toBeInstanceOf(
+    await expect(read(limited(silent, 20))).rejects.toBeInstanceOf(
       StorageFailed,
     );
   });

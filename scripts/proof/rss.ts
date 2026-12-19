@@ -240,6 +240,8 @@ export async function proveRss(
     const key = await hostMintedKey(url, "rss");
     const runner = new ConnectorUnderProof("rss", url, key.key, {
       rss_feeds: `${served.url}/atom.xml\n${served.url}/rss.xml`,
+      // The feeds are served on this machine, which the owner's setting names.
+      rss_private_hosts: "127.0.0.1",
     });
     const runOnce = async (): Promise<void> => {
       const { code, output } = await runner.once();
@@ -474,6 +476,7 @@ export async function proveRss(
             `${served.url}/hop`,
             `${served.url}/atom.xml`,
           ].join("\n"),
+          rss_private_hosts: "127.0.0.1",
         });
         const before = await rows();
         const { code, output } = await hostile.once();
@@ -527,6 +530,7 @@ export async function proveRss(
             `${served.url}/dead.xml`,
             refused,
           ].join("\n"),
+          rss_private_hosts: "127.0.0.1",
         });
         const before = (await runsOf(manager, key.id)).length;
         const seen: string[] = [];
@@ -560,6 +564,7 @@ export async function proveRss(
       async () => {
         const failing = new ConnectorUnderProof("rss", url, key.key, {
           rss_feeds: [`${served.url}/dead.xml`, refused].join("\n"),
+          rss_private_hosts: "127.0.0.1",
         });
         const { code, output } = await failing.once();
         const last = await lastRun(manager, key.id);
@@ -598,6 +603,7 @@ export async function proveRss(
         }
         const heavy = new ConnectorUnderProof("rss", url, key.key, {
           rss_feeds: many.join("\n"),
+          rss_private_hosts: "127.0.0.1",
         });
         const before = (await runsOf(manager, key.id)).length;
         const { code, output } = await heavy.once();
@@ -629,6 +635,7 @@ export async function proveRss(
         served.feeds["/slow.xml"] = { body: "", etag: '"slow"', hang: arrived };
         const slow = new ConnectorUnderProof("rss", url, key.key, {
           rss_feeds: `${served.url}/atom.xml\n${served.url}/slow.xml`,
+          rss_private_hosts: "127.0.0.1",
         });
         const before = await runsOf(manager, key.id);
         const { code, output } = await slow.stopped(["--once"], () => fetching);

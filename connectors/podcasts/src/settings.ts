@@ -1,4 +1,7 @@
-import { privateHostSet } from "@withmarfa/connector/network";
+import {
+  privateHostSet,
+  type PrivateHosts,
+} from "@withmarfa/connector/network";
 import { feedKey, hashed } from "@withmarfa/feeds";
 import { DomUtils, parseDocument } from "htmlparser2";
 
@@ -86,6 +89,6 @@ export function feedName(feed: Pick<Feed, "position" | "url">): string {
   return `feed ${String(feed.position)} in podcasts_feeds (${new URL(feed.url).origin})`;
 }
 
-export function privateHosts(value: string | undefined): Set<string> {
+export function privateHosts(value: string | undefined): PrivateHosts {
   return privateHostSet(value, "podcasts_private_hosts");
 }

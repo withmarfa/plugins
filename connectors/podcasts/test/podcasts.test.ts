@@ -35,6 +35,8 @@ describe("the connector, run as a process", () => {
       MARFA_API_URL: marfa.url,
       MARFA_API_KEY: marfa.key,
       podcasts_feeds: list,
+      // The stub serves on this machine, which the owner's setting names.
+      podcasts_private_hosts: "127.0.0.1",
       ...more,
     });
 
@@ -183,6 +185,83 @@ describe("the connector, run as a process", () => {
     await once();
     expect(feeds.asked.map((one) => one.path)).toEqual(["/new.xml"]);
     expect(showRows()).toHaveLength(1);
+  });
+
+  describe("a private address the owner did not give", () => {
+    // The owner lists the stub as localhost; the same stub as 127.0.0.1 is a
+    // private address podcasts_private_hosts does not name.
+    const own = () => `http://localhost:${new URL(feeds.base).port}`;
+    const onlyOwn = { podcasts_private_hosts: "localhost" };
+    const both = { podcasts_private_hosts: "localhost 127.0.0.1" };
+    const asked = () => feeds.asked.map((one) => one.path);
+    const feedState = () =>
+      marfa.connectorState?.["state"] as {
+        feeds: Record<string, Record<string, unknown>>;
+        apple?: Record<string, unknown>;
+      };
+
+    it("is never fetched as a feed's itunes:new-feed-url", async () => {
+      serve("/new.xml", episodesOf(5));
+      serve("/show.xml", episodesOf(5), {
+        newFeedUrl: `${feeds.base}/new.xml`,
+      });
+      expect((await once(`${own()}/show.xml`, onlyOwn)).code).toBe(0);
+      expect((await once(`${own()}/show.xml`, onlyOwn)).code).toBe(0);
+      expect(asked()).toEqual(["/show.xml", "/show.xml"]);
+      // Witness: with its host named, the new address is fetched once the
+      // feed changes and is read again.
+      serve("/show.xml", episodesOf(6), {
+        newFeedUrl: `${feeds.base}/new.xml`,
+      });
+      feeds.asked = [];
+      expect((await once(`${own()}/show.xml`, both)).code).toBe(0);
+      expect(asked()).toEqual(["/show.xml", "/new.xml"]);
+    });
+
+    it("is never fetched as a move a past run stored", async () => {
+      serve("/moved.xml", episodesOf(5));
+      serve("/show.xml", episodesOf(5));
+      const address = `${own()}/show.xml`;
+      expect((await once(address, onlyOwn)).code).toBe(0);
+      const move = () => {
+        const held = feedState().feeds[feedKey(address)];
+        if (held === undefined) throw new Error("no state for the feed");
+        held["moved"] = `${feeds.base}/moved.xml`;
+      };
+      move();
+      feeds.asked = [];
+      expect((await once(address, onlyOwn)).code).toBe(0);
+      expect(asked()).toEqual(["/show.xml"]);
+      // Witness: with its host named, the stored move is fetched.
+      move();
+      feeds.asked = [];
+      expect((await once(address, both)).code).toBe(0);
+      expect(asked()).toEqual(["/moved.xml"]);
+    });
+
+    it("is never fetched as the feed Apple's lookup named", async () => {
+      serve("/show.xml", episodesOf(5));
+      serve("/apple.xml", episodesOf(5));
+      expect((await once(`${own()}/show.xml`, onlyOwn)).code).toBe(0);
+      // A lookup's answer, kept, so the run asks Apple nothing.
+      const cache = () => {
+        feedState().apple = {
+          "101": { u: `${feeds.base}/apple.xml`, t: Date.now() },
+        };
+      };
+      cache();
+      const link = "https://podcasts.apple.com/us/podcast/a/id101";
+      feeds.asked = [];
+      await once(link, onlyOwn);
+      expect(asked()).toEqual([]);
+      expect(summary()).toContain(
+        "is on this machine or a private network, which is read only when podcasts_private_hosts names its host",
+      );
+      // Witness: with its host named, the address the lookup gave is fetched.
+      cache();
+      expect((await once(link, both)).code).toBe(0);
+      expect(asked()).toEqual(["/apple.xml"]);
+    });
   });
 
   it("follows itunes:new-feed-url only to the same show at another address, and not one that leads back", async () => {

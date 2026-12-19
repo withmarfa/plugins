@@ -1,3 +1,4 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import { createHash } from "node:crypto";
 import { getFeed, type GetOptions } from "./fetch.js";
 
@@ -80,7 +81,7 @@ export function decodeFeed(
 export async function fetchFeed(
   feed: { url: string },
   validators: Validators | undefined,
-  allowed: ReadonlySet<string>,
+  allowed: PrivateHosts | undefined,
   signal: AbortSignal,
   options?: GetOptions,
 ): Promise<Fetched> {
@@ -101,10 +102,8 @@ export async function fetchFeed(
       ...(answer.movedTo !== undefined && { movedTo: answer.movedTo }),
     };
   }
-  const header = (name: string): string | undefined => {
-    const value = answer.headers[name];
-    return Array.isArray(value) ? value[0] : value;
-  };
+  const header = (name: string): string | undefined =>
+    answer.headers.get(name) ?? undefined;
   const kept = (name: string): string | undefined => {
     const value = header(name);
     return value !== undefined && value.length <= maxValidatorLength

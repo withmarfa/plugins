@@ -13,6 +13,7 @@ import {
 import type { Refusals } from "../src/files.js";
 import { toWebVtt } from "../src/vtt.js";
 import type { Row } from "../src/rows.js";
+import { privateHosts } from "../src/settings.js";
 import { must } from "./must.js";
 import { FakeScope } from "./fake-scope.js";
 import { stub } from "./http-stub.js";
@@ -72,7 +73,7 @@ async function pass(
 ): Promise<Transcribed> {
   const removed = new Set(more.removed);
   const one = transcriptsPass(scope.scope, {
-    privateHosts: new Set(),
+    privateHosts: privateHosts(undefined),
     refusals: more.refusals ?? {},
     removed,
     audio: more.audio ?? true,

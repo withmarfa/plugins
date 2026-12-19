@@ -472,8 +472,11 @@ export async function sync(
     context.env.readwise_content_max_bytes,
   );
   identity(account, "source", 1);
-  const base = endpoint(context.env.readwise_api_url);
-  const readerBase = endpoint(context.env.readwise_reader_api_url);
+  const base = endpoint(context.env.readwise_api_url, "readwise_api_url");
+  const readerBase = endpoint(
+    context.env.readwise_reader_api_url,
+    "readwise_reader_api_url",
+  );
   const reader =
     options.reader ??
     new ReaderClient(

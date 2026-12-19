@@ -1,3 +1,4 @@
+import { BodyTooLarge, guardedFetch } from "@withmarfa/connector/fetch";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 
 export const maxAssetBytes = 25 * 1024 * 1024;
@@ -151,27 +152,36 @@ function media(prefix: Uint8Array, declared: string | null): string {
 export async function openAsset(
   value: string,
   signal: AbortSignal,
-  options: { fetch?: typeof fetch; maxBytes?: number; timeoutMs?: number } = {},
+  options: {
+    fetch?: typeof guardedFetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+  } = {},
 ): Promise<{ bytes: ReadableStream<Uint8Array>; mime_type: string }> {
   const limit = options.maxBytes ?? maxAssetBytes;
   if (!Number.isSafeInteger(limit) || limit <= 0)
     throw new Error("Invalid GitHub asset byte limit");
-  const bounded = AbortSignal.any([
-    signal,
-    AbortSignal.timeout(options.timeoutMs ?? 30_000),
-  ]);
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   let url = assetUrl(value);
   let response: Response | undefined;
   for (let hop = 0; hop <= 4; hop++) {
     try {
-      response = await (options.fetch ?? fetch)(url, {
+      // The whole download is timed by `bounded`, across the hops.
+      response = await (options.fetch ?? guardedFetch)(url, {
         signal: bounded,
         redirect: "manual",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
+        maxBytes: limit,
+        firstByteMs: timeoutMs,
+        timeoutMs: Infinity,
       });
-    } catch {
-      throw new Error("GitHub asset download failed");
+    } catch (error) {
+      throw new Error(
+        error instanceof BodyTooLarge
+          ? "GitHub asset exceeds the byte limit"
+          : "GitHub asset download failed",
+        { cause: error },
+      );
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     await response.body?.cancel();

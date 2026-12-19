@@ -18,7 +18,8 @@ A connector is a small folder: `src/definition.ts` says what the connector is an
 1. Replace `src/example.item.json` with the type the connector writes, and write its guidance, at most 1,000 characters, in `plugin/types/<id>.md`.
 2. In `src/definition.ts`, name the connector and its plugin (`title`, an Iconify `mark` and `maker`), its `source` and the source's name and mark. Give it `kinds`, each with a `name`, a `direction` (`in`, `out` or `both`) and a type with the `fields` the vendor holds. Declare the `settings` it reads, each with a lowercase snake case `name`, a `label` and a `kind` (`text`, `number`, `boolean` or `choice`), and `secret`, `default`, `required` or `choices` where they apply. Write `run`, which reads the vendor and hands what it found to `upsert`, and what the vendor deleted to `archive`.
 3. Export the definition as `connector()` and read no `process.env` in it. The owner sets each setting in Marfa, and the kit reads it from there at the start of every run.
-4. To carry changes back, give each type a `link_field`, the property that holds the vendor's own id, and write `onChange`. A row made by hand in a type with a link goes to the vendor, so something meant to stay in Marfa belongs in a core type.
+4. Reach the vendor only through `guardedFetch` from `@withmarfa/connector/fetch`, never `fetch` or `node:http`, which `pnpm lint` refuses. Read a setting that names the vendor's address with `providerAddress`, in `checkEnv` and for each request, and spread its `reach` into the request, as `src/definition.ts` does. The [kit's README](../kit/README.md#fetching-from-the-vendor) says what the guarded fetch refuses and limits.
+5. To carry changes back, give each type a `link_field`, the property that holds the vendor's own id, and write `onChange`. A row made by hand in a type with a link goes to the vendor, so something meant to stay in Marfa belongs in a core type.
 
 ## Generate the plugin folder
 

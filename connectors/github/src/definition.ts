@@ -1,3 +1,4 @@
+import { providerAddress } from "@withmarfa/connector/fetch";
 import {
   defineConnector,
   verifyHmac,
@@ -607,6 +608,7 @@ export function connector(settings: Settings = {}) {
               !readOnly(values.github_read_only, kind.slice("github.".length)),
           ),
     checkEnv(values) {
+      providerAddress(values.github_api_url, "github_api_url");
       scopeOf(values.github_repositories);
       filesOf(values.github_files);
       readOnly(values.github_read_only);

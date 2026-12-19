@@ -13,6 +13,8 @@ import {
   pictureFetcher,
   type PictureRefusal,
 } from "../src/pictures.js";
+import { guardedFetcher } from "../src/fetch.js";
+import { privateHostSet } from "../src/network.js";
 import {
   thumbnailFetcher,
   thumbnailKey,
@@ -90,11 +92,22 @@ const serve: Handler = (res) => {
   res.writeHead(200).end(source);
 };
 
-// Every request the kit makes is an https one: `fetchPicture` imports no other.
+// Every request the kit makes for a picture is an https one, so the http
+// transport throws.
+const pictured = (https: typeof httpsRequest) =>
+  pictureFetcher(
+    guardedFetcher({
+      http: () => {
+        throw new Error("a picture is never asked for over http");
+      },
+      https,
+    }),
+  );
+
 // A real port in the address is kept as it is; one the kit left out is the
 // server's.
 const through = (trust: boolean) =>
-  pictureFetcher(((url: URL, options: object) => {
+  pictured(((url: URL, options: object) => {
     asked.push(url.href);
     return httpsRequest(url, {
       ...options,
@@ -103,7 +116,9 @@ const through = (trust: boolean) =>
     });
   }) as typeof httpsRequest);
 const trusting = through(true);
-const allowed = { privateHosts: new Set(["localhost"]) };
+const allowed = {
+  privateHosts: privateHostSet("localhost", "test_private_hosts"),
+};
 
 async function refusal(
   address: string,
@@ -183,7 +198,7 @@ describe("an http address with no port", () => {
     expect(await refusal("http://localhost/p")).toBe("private_address");
     expect(
       await refusal("http://localhost/p", {
-        privateHosts: new Set(["nas.example"]),
+        privateHosts: privateHostSet("nas.example", "test_private_hosts"),
       }),
     ).toBe("private_address");
     expect(await refusal("http://127.0.0.1/p", allowed)).toBe(
@@ -215,7 +230,7 @@ describe("an http address with no port", () => {
 
 describe("an http address whose https form does not answer", () => {
   it("is refused as unavailable over https when nothing listens", async () => {
-    const closed = pictureFetcher(((url: URL, options: object) => {
+    const closed = pictured(((url: URL, options: object) => {
       asked.push(url.href);
       return httpsRequest(url, { ...options, port: 1 });
     }) as typeof httpsRequest);
@@ -252,7 +267,7 @@ describe("an http address whose https form does not answer", () => {
     });
     await new Promise<void>((done) => plain.listen(0, done));
     try {
-      const speaking = pictureFetcher(((url: URL, options: object) =>
+      const speaking = pictured(((url: URL, options: object) =>
         httpsRequest(url, {
           ...options,
           port: (plain.address() as AddressInfo).port,
@@ -272,7 +287,7 @@ describe("an http address whose https form does not answer", () => {
         { address: "127.0.0.1", family: 4 },
       ]);
     };
-    const dual = pictureFetcher(((url: URL, options: object) =>
+    const dual = pictured(((url: URL, options: object) =>
       httpsRequest(url, {
         ...options,
         lookup,
@@ -289,7 +304,7 @@ describe("an http address whose https form does not answer", () => {
     });
     await new Promise<void>((done) => resetting.listen(0, done));
     try {
-      const reset = pictureFetcher(((url: URL, options: object) =>
+      const reset = pictured(((url: URL, options: object) =>
         httpsRequest(url, {
           ...options,
           port: (resetting.address() as AddressInfo).port,

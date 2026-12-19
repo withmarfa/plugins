@@ -7,12 +7,12 @@ import {
   type ScopedRunContext,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
+import { BodyTooLarge, type ProviderAddress } from "@withmarfa/connector/fetch";
 import { trash, type RaindropBookmark, type RaindropClient } from "./client.js";
 import {
   download,
   received,
   StorageRefused,
-  TooLarge,
   type DownloadOptions,
   type Fetched,
 } from "./download.js";
@@ -65,7 +65,7 @@ export interface FilesOptions {
   readonly client: RaindropClient;
   readonly account: string;
   readonly now: () => Date;
-  readonly api: string;
+  readonly api: ProviderAddress;
   readonly max: number;
   readonly pro: boolean | undefined;
   readonly copies: boolean;
@@ -448,7 +448,7 @@ export class Files {
       // A body that grows past the limit ends while it is read, after `load`
       // has returned.
       onError: (error) => {
-        if (error instanceof TooLarge) this.tooLarge(id, source, meter);
+        if (error instanceof BodyTooLarge) this.tooLarge(id, source, meter);
       },
     };
   }
@@ -518,7 +518,7 @@ export class Files {
             : type,
       };
     } catch (error) {
-      if (error instanceof TooLarge) this.tooLarge(id, source, meter);
+      if (error instanceof BodyTooLarge) this.tooLarge(id, source, meter);
       throw error;
     }
   }
@@ -534,7 +534,7 @@ export class Files {
         meter.called.add(source);
         const options = this.downloads(signal, id, source, meter);
         try {
-          const answer = await this.options.client.file(id);
+          const answer = await this.options.client.file(id, this.options.max);
           if (answer === undefined) {
             meter.outcome.set(source, "gone");
             throw new Gone();
@@ -542,7 +542,7 @@ export class Files {
           const fetched =
             "link" in answer
               ? await download(answer.link, options)
-              : await received(answer.bytes, options);
+              : received(answer.bytes, options);
           const type = fetched.type;
           return {
             bytes: this.counted(source, fetched.body, meter),
@@ -552,7 +552,7 @@ export class Files {
                 : (declared ?? "application/octet-stream"),
           };
         } catch (error) {
-          if (error instanceof TooLarge) this.tooLarge(id, source, meter);
+          if (error instanceof BodyTooLarge) this.tooLarge(id, source, meter);
           throw error;
         }
       },

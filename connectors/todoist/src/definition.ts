@@ -1,3 +1,4 @@
+import { providerAddress } from "@withmarfa/connector/fetch";
 import {
   defineConnector,
   type Entry,
@@ -74,6 +75,9 @@ export function connector() {
     ],
     settings: outboundSettings,
     carries: (env) => (readOnly(env) ? [] : [taskType]),
+    checkEnv(env) {
+      providerAddress(env.todoist_api_url, "todoist_api_url");
+    },
     async run({
       env,
       signal,

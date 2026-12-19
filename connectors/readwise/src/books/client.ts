@@ -1,5 +1,5 @@
 import { Refused } from "@withmarfa/connector";
-import { ReadwiseHttp } from "../http.js";
+import { ReadwiseHttp, reachOf } from "../http.js";
 import { pacerFor, type Budget } from "../pacing.js";
 import {
   sendWrite,
@@ -308,7 +308,12 @@ export class BooksClient {
     token: string,
     signal: AbortSignal,
   ) {
-    this.vendor = { name: "Readwise Books", token, signal };
+    this.vendor = {
+      name: "Readwise Books",
+      token,
+      signal,
+      reach: reachOf(base),
+    };
   }
 
   private endpoint(path: string, budget: Budget): Endpoint {

@@ -1,3 +1,4 @@
+import type { guardedFetch } from "@withmarfa/connector/fetch";
 import { afterEach, expect, it } from "vitest";
 import {
   defineConnector,
@@ -92,7 +93,7 @@ async function fixture(content = png, mime = "image/png") {
         headers: { "content-type": mime },
       }),
     );
-  }) as typeof fetch;
+  }) as typeof guardedFetch;
   const connector = defineConnector({
     name: "github",
     source: "github",

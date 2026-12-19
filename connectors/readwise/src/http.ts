@@ -1,23 +1,27 @@
 import { Unreachable } from "@withmarfa/connector";
+import {
+  BodyTooLarge,
+  guardedFetch,
+  providerAddress,
+  type ProviderAddress,
+} from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
 import { pacerFor, type Budget } from "./pacing.js";
 
-export function endpoint(value = "https://readwise.io/api/v2/"): string {
-  const url = new URL(value);
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    (url.protocol !== "https:" && !(local && url.protocol === "http:"))
-  ) {
-    throw new Error(
-      "readwise_api_url must use HTTPS (or local HTTP for tests), without credentials, query or fragment",
-    );
-  }
+export function endpoint(
+  value = "https://readwise.io/api/v2/",
+  setting = "readwise_api_url",
+): string {
+  const { url } = providerAddress(value, setting);
   if (!url.pathname.endsWith("/")) url.pathname += "/";
   return url.href;
+}
+
+export type Reach = ProviderAddress["reach"];
+
+/** The `guardedFetch` options that reach an address `endpoint` read. */
+export function reachOf(base: string): Reach {
+  return providerAddress(base, "readwise_api_url").reach;
 }
 /** The API as messages name it, and the scope a rate limit or a refused token waits on. */
 export type Api = "Reader" | "Readwise" | "Readwise Books";
@@ -53,6 +57,7 @@ export interface ReadwiseHttpOptions {
 }
 export class ReadwiseHttp {
   protected readonly base: string;
+  protected readonly reach: Reach;
   private readonly timeoutMs: number;
   private readonly maxBytes: number;
   private readonly waitUntil: ((retryAt: string) => Promise<void>) | undefined;
@@ -65,6 +70,7 @@ export class ReadwiseHttp {
     options: ReadwiseHttpOptions = {},
   ) {
     this.base = endpoint(base);
+    this.reach = reachOf(this.base);
     this.timeoutMs = options.timeoutMs ?? 30_000;
     this.maxBytes = options.maxBytes ?? 32 * 1024 * 1024;
     this.waitUntil = options.waitUntil;
@@ -92,7 +98,11 @@ export class ReadwiseHttp {
       )
         throw error;
       throw new ReadFailed(
-        error instanceof Error ? error.message : String(error),
+        error instanceof BodyTooLarge
+          ? "Readwise response exceeds the size limit"
+          : error instanceof Error
+            ? error.message
+            : String(error),
         { cause: error },
       );
     }
@@ -127,17 +137,17 @@ export class ReadwiseHttp {
     }
   }
   private send(url: URL): Promise<Response> {
-    return fetch(url, {
+    return guardedFetch(url, {
+      ...this.reach,
       method: "GET",
       headers: {
         Authorization: `Token ${this.token}`,
         Accept: "application/json",
       },
       redirect: "manual",
-      signal: AbortSignal.any([
-        this.signal,
-        AbortSignal.timeout(this.timeoutMs),
-      ]),
+      signal: this.signal,
+      timeoutMs: this.timeoutMs,
+      maxBytes: this.maxBytes,
     });
   }
   private async read(
@@ -162,27 +172,7 @@ export class ReadwiseHttp {
         `Readwise request failed (HTTP ${String(response.status)})`,
       );
     }
-    const reader = response.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    if (reader !== undefined) {
-      try {
-        for (;;) {
-          const result = await reader.read();
-          if (result.done) break;
-          const value: unknown = result.value;
-          if (!(value instanceof Uint8Array))
-            throw new Error("Readwise returned an invalid response chunk");
-          size += value.byteLength;
-          if (size > this.maxBytes)
-            throw new Error("Readwise response exceeds the size limit");
-          chunks.push(value);
-        }
-      } finally {
-        await reader.cancel().catch(() => undefined);
-      }
-    }
-    const text = Buffer.concat(chunks).toString("utf8");
+    const text = await response.text();
     if (
       hasCursor &&
       response.status === 400 &&

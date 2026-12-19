@@ -14,6 +14,7 @@ import {
   type PreflightContext,
   type WatchContext,
 } from "@withmarfa/connector";
+import { SandboxRefused } from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
 import {
   RaindropClient,
@@ -162,6 +163,7 @@ async function sameAccount(item: Item, session: Session): Promise<void> {
 
 function answerFor(error: unknown): unknown {
   if (error instanceof LinkTaken) return new Refused(error.message);
+  if (error instanceof SandboxRefused) return new Unreachable(error.message);
   if (!(error instanceof RaindropFailed)) return error;
   const { status } = error;
   if (status === undefined || status >= 500 || status === 429) {

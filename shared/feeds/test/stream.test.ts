@@ -6,9 +6,10 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
-import { RefusedAddress } from "@withmarfa/connector/network";
+import { privateHostSet, RefusedAddress } from "@withmarfa/connector/network";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fetchFeed, streamFrom, TooLarge } from "../src/index.js";
+import { BodyTooLarge } from "@withmarfa/connector/fetch";
+import { fetchFeed, streamFrom } from "../src/index.js";
 
 async function drain(body: AsyncIterable<Buffer> | undefined): Promise<Buffer> {
   if (body === undefined) throw new Error("no body");
@@ -25,7 +26,7 @@ describe("streaming a download", () => {
   let answer: (req: { url: string }, res: ServerResponse) => void;
   const limits = { maxBytes: 1024, firstByteMs: 5000 };
   // The test server is on this machine, so the owner's leave names it.
-  const listed: ReadonlySet<string> = new Set(["127.0.0.1"]);
+  const listed = privateHostSet("127.0.0.1", "test_private_hosts");
   const signal = (): AbortSignal => AbortSignal.timeout(30_000);
 
   beforeEach(async () => {
@@ -57,7 +58,7 @@ describe("streaming a download", () => {
     expect(got.status).toBe(200);
     expect(got.url).toBe(`${base}/final.mp3`);
     expect(got.moved).toBe(false);
-    expect(got.headers["content-type"]).toBe("audio/mpeg");
+    expect(got.headers.get("content-type")).toBe("audio/mpeg");
     expect((await drain(got.body)).toString()).toBe("sound");
     expect(seen[0]?.["accept-encoding"]).toBe("identity");
   });
@@ -76,7 +77,7 @@ describe("streaming a download", () => {
       res.writeHead(200).end("secret");
     };
     await expect(
-      streamFrom(`${base}/x`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/x`, {}, undefined, signal(), limits),
     ).rejects.toMatchObject({ name: "RefusedAddress", hop: 0 });
     // Witness: the same address with its host listed is fetched.
     const got = await streamFrom(`${base}/x`, {}, listed, signal(), limits);
@@ -148,7 +149,7 @@ describe("streaming a download", () => {
     };
     await expect(
       streamFrom(`${base}/again`, {}, listed, signal(), limits),
-    ).rejects.toMatchObject({ name: "TooManyRedirects" });
+    ).rejects.toMatchObject({ reason: "too_many_redirects" });
   });
 
   it("follows as many redirects as the caller allows", async () => {
@@ -160,7 +161,7 @@ describe("streaming a download", () => {
     };
     await expect(
       streamFrom(`${base}/0`, {}, listed, signal(), limits),
-    ).rejects.toMatchObject({ name: "TooManyRedirects" });
+    ).rejects.toMatchObject({ reason: "too_many_redirects" });
     const got = await streamFrom(`${base}/0`, {}, listed, signal(), {
       ...limits,
       maxRedirects: 8,
@@ -171,7 +172,7 @@ describe("streaming a download", () => {
         ...limits,
         maxRedirects: 7,
       }),
-    ).rejects.toMatchObject({ name: "TooManyRedirects" });
+    ).rejects.toMatchObject({ reason: "too_many_redirects" });
   });
 
   it("refuses a body whose declared length is past the cap, before reading it", async () => {
@@ -181,7 +182,7 @@ describe("streaming a download", () => {
     };
     await expect(
       streamFrom(`${base}/big`, {}, listed, signal(), limits),
-    ).rejects.toBeInstanceOf(TooLarge);
+    ).rejects.toBeInstanceOf(BodyTooLarge);
   });
 
   it("fails the stream once the bytes sent pass the cap, declared or not", async () => {
@@ -190,7 +191,7 @@ describe("streaming a download", () => {
       res.end(Buffer.alloc(2048, 0x61));
     };
     const got = await streamFrom(`${base}/big`, {}, listed, signal(), limits);
-    await expect(drain(got.body)).rejects.toBeInstanceOf(TooLarge);
+    await expect(drain(got.body)).rejects.toBeInstanceOf(BodyTooLarge);
   });
 
   it("lets a body of exactly the cap through", async () => {
@@ -217,7 +218,7 @@ describe("streaming a download", () => {
       decode: true,
     });
     expect(seen.at(-1)?.["accept-encoding"]).toBe("gzip, deflate, br");
-    await expect(drain(unpacked.body)).rejects.toBeInstanceOf(TooLarge);
+    await expect(drain(unpacked.body)).rejects.toBeInstanceOf(BodyTooLarge);
   });
 
   it("sends a listed address's credentials to its own origin alone", async () => {

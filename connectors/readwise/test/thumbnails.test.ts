@@ -71,7 +71,7 @@ describe("the thumbnail pass", () => {
     const make: Make = (address, options) => {
       asked.push({
         address,
-        hosts: options?.picture?.privateHosts?.size ?? -1,
+        hosts: [...(options?.picture?.privateHosts ?? [])].length,
       });
       return Promise.resolve({
         ok: true,

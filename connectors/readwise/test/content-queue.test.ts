@@ -1,3 +1,4 @@
+import type { guardedFetch } from "@withmarfa/connector/fetch";
 import { describe, expect, it, vi } from "vitest";
 import type { Entry, Item } from "@withmarfa/connector";
 import { drainContent } from "../src/content-queue.js";
@@ -114,7 +115,7 @@ describe("independent Reader content recovery", () => {
         f.files.get(`${f.canonical}:content:original`),
       );
       const changed = { ...document, updated_at: "2026-01-02T00:00:00Z" };
-      const fetcher = vi.fn<typeof fetch>(() =>
+      const fetcher = vi.fn<typeof guardedFetch>(() =>
         Promise.resolve(
           new Response(
             new ReadableStream({
@@ -207,7 +208,7 @@ describe("independent Reader content recovery", () => {
           `<img src="https://readwise-assets.s3.amazonaws.com/${String(index)}.png">`,
       ).join(""),
     };
-    const fetcher = vi.fn<typeof fetch>(() =>
+    const fetcher = vi.fn<typeof guardedFetch>(() =>
       Promise.resolve(new Response("image bytes")),
     );
     await enqueueContent(f.checkpoint, [
@@ -250,7 +251,7 @@ describe("independent Reader content recovery", () => {
           `<img src="https://readwise-assets.s3.amazonaws.com/${String(index)}.png">`,
       ).join(""),
     };
-    const fetcher = vi.fn<typeof fetch>((input) =>
+    const fetcher = vi.fn<typeof guardedFetch>((input) =>
       input instanceof URL && input.pathname === "/0.png"
         ? Promise.reject(new Error("network failed"))
         : Promise.resolve(new Response("image bytes")),
@@ -306,7 +307,7 @@ describe("independent Reader content recovery", () => {
         updated_at: "2026-01-02T00:00:00Z",
         html_content: "fresh HTML",
       };
-      const fetcher = vi.fn<typeof fetch>(() =>
+      const fetcher = vi.fn<typeof guardedFetch>(() =>
         Promise.resolve(new Response("")),
       );
       await enqueueContent(f.checkpoint, [{ ...job, revision: "new" }]);

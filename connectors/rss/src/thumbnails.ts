@@ -1,4 +1,5 @@
 import type { RunContext, SettingsDeclaration } from "@withmarfa/connector";
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import {
   forgetRefusals,
   heldThumbnail,
@@ -29,7 +30,7 @@ export interface Thumbnailed {
 export async function makeThumbnails(
   context: Context,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     rows: Map<string, Kept>;
     refusals: Readonly<ThumbnailRefusals>;
     cursor?: unknown;

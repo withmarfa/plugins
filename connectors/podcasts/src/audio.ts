@@ -1,3 +1,4 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import type { Entry, Item } from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
@@ -61,7 +62,7 @@ export interface Audio {
 export type GetAudio = (
   address: string,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts | undefined;
     capBytes: number;
     enclosureType: string | undefined;
     signal: AbortSignal;
@@ -126,7 +127,7 @@ export const gettingAudio: GetAudio = async (address, options) => {
     throw new WhyStatus(whyStatus(answer.status));
   }
   const minBytes = options.minBytes ?? 0;
-  if (Number(answer.headers["content-length"] ?? minBytes) < minBytes) {
+  if (Number(answer.headers.get("content-length") ?? minBytes) < minBytes) {
     body.destroy();
     throw new Short();
   }
@@ -154,7 +155,7 @@ export const gettingAudio: GetAudio = async (address, options) => {
     }
   };
   const first = await next();
-  const type = answer.headers["content-type"];
+  const type = answer.headers.get("content-type") ?? undefined;
   const mime =
     mediaType(type) ??
     (type?.toLowerCase().startsWith("text/") === true
@@ -214,7 +215,7 @@ const audioCurrent: Current = (item, address) => {
 export function audioPass(
   context: Scope,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     refusals: Readonly<Refusals>;
     // Hashes of the keys a person removed; the pass adds those it finds purged.
     removed: Set<string>;

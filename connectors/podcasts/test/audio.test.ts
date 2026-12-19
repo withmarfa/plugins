@@ -1,6 +1,12 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
+import { privateHosts } from "../src/settings.js";
 import { describe, expect, it } from "vitest";
 import { RefusedAddress } from "@withmarfa/connector/network";
-import { TooLarge, TooManyRedirects } from "@withmarfa/feeds";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import {
   gettingAudio,
   audioPass,
@@ -44,9 +50,9 @@ function serving(answers: Record<string, Buffer | "soon" | "later" | "large">) {
     if (typeof answer === "string") {
       return Promise.reject(
         answer === "large"
-          ? new TooLarge()
+          ? new BodyTooLarge(1)
           : answer === "later"
-            ? new TooManyRedirects()
+            ? new FetchRefused("too_many_redirects", 6)
             : new Error("broken"),
       );
     }
@@ -76,7 +82,7 @@ async function pass(
 ): Promise<Audioed> {
   const removed = new Set(more.removed);
   const one = audioPass(scope.scope, {
-    privateHosts: new Set(),
+    privateHosts: privateHosts(undefined),
     refusals: more.refusals ?? {},
     removed,
     capMb: more.capMb ?? 500,
@@ -256,6 +262,25 @@ describe("saving audio", () => {
     expect(done.made).toBe(1);
     expect(scope.of(type)).toHaveLength(1);
   });
+  it("asks again after 30 minutes when the connection to this machine was refused, since the owner can open it", async () => {
+    const scope = new FakeScope();
+    let clock = 1_000_000;
+    const episodes = new Map([library("s:1", "http://127.0.0.1/1.mp3")]);
+    const asked: string[] = [];
+    const get: GetAudio = (address) => {
+      asked.push(address);
+      return Promise.reject(new SandboxRefused(0));
+    };
+    const done = await pass(scope, episodes, get, { now: () => clock });
+    expect(done.refused).toBe(1);
+    clock += 35 * 60_000;
+    await pass(scope, episodes, get, {
+      now: () => clock,
+      refusals: done.refusals,
+    });
+    expect(asked).toHaveLength(2);
+  });
+
   it("carries an audio file attached to the episode under another key, and fetches nothing", async () => {
     const scope = new FakeScope();
     await scope.scope.upsert(type, [
@@ -301,7 +326,7 @@ describe("saving audio", () => {
 });
 
 describe("fetching audio over HTTP", () => {
-  const options = (hosts: ReadonlySet<string>, more = {}) => ({
+  const options = (hosts: PrivateHosts | undefined, more = {}) => ({
     privateHosts: hosts,
     capBytes: 10_000,
     enclosureType: undefined,
@@ -384,7 +409,7 @@ describe("fetching audio over HTTP", () => {
         gettingAudio(`${server.base}/hop0`, options(server.hosts)),
       ).resolves.toBeDefined();
       await expect(
-        gettingAudio(`${server.base}/hop0`, options(new Set())),
+        gettingAudio(`${server.base}/hop0`, options(undefined)),
       ).rejects.toBeInstanceOf(RefusedAddress);
     } finally {
       await server.stop();
@@ -398,7 +423,7 @@ describe("fetching audio over HTTP", () => {
     try {
       await expect(
         gettingAudio(`${server.base}/loop`, options(server.hosts)),
-      ).rejects.toBeInstanceOf(TooManyRedirects);
+      ).rejects.toMatchObject({ reason: "too_many_redirects" });
     } finally {
       await server.stop();
     }
@@ -425,12 +450,12 @@ describe("fetching audio over HTTP", () => {
     try {
       await expect(
         gettingAudio(`${server.base}/declared`, options(server.hosts)),
-      ).rejects.toBeInstanceOf(TooLarge);
+      ).rejects.toBeInstanceOf(BodyTooLarge);
       const streamed = await gettingAudio(
         `${server.base}/undeclared`,
         options(server.hosts),
       );
-      await expect(read(streamed.stream)).rejects.toBeInstanceOf(TooLarge);
+      await expect(read(streamed.stream)).rejects.toBeInstanceOf(BodyTooLarge);
       // The enclosure's own length is no judge: a small answer under a large claim is saved.
       const fine = await gettingAudio(
         `${server.base}/lies`,

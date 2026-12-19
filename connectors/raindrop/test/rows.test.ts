@@ -10,7 +10,7 @@ describe("the API address", () => {
     ["http://127.0.0.1:8080/rest/v1/", "http://127.0.0.1:8080/rest/v1/"],
     ["http://localhost/rest/v1/", "http://localhost/rest/v1/"],
   ])("takes %s", (given, kept) => {
-    expect(endpoint(given)).toBe(kept);
+    expect(endpoint(given).url.href).toBe(kept);
   });
 
   it.each([

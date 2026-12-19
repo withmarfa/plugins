@@ -32,6 +32,8 @@ export async function provePodcasts(
     const runner = (list: readonly string[], more: Given = {}) =>
       new ConnectorUnderProof("podcasts", url, key.key, {
         podcasts_feeds: listOf(list),
+        // The stub serves on this machine, which the owner's setting names.
+        podcasts_private_hosts: "127.0.0.1",
         ...more,
       });
     const once = async (
@@ -295,7 +297,6 @@ export async function provePodcasts(
     );
 
     const filesFeed = "/files.xml";
-    const withLoopback = { podcasts_private_hosts: "127.0.0.1" };
     const word = "zephyrine";
     feeds.served["/f-1.vtt"] = {
       bytes: Buffer.from(
@@ -355,7 +356,7 @@ export async function provePodcasts(
       "podcasts: an episode's transcript is saved as WebVTT, derived from it, and found by search once Marfa has read it",
       async () => {
         filesAt(2);
-        await ran([filesFeed], withLoopback);
+        await ran([filesFeed]);
         const saved = [...(await fileRows("podcast.transcript")).values()];
         const first = await fileEpisode("File 1");
         const [only] = saved;
@@ -408,7 +409,7 @@ export async function provePodcasts(
         };
         await tier(first, "library");
         filesAt(3);
-        await ran([filesFeed], withLoopback);
+        await ran([filesFeed]);
         const before = (await fileRows("podcast.audio")).size;
         const { error: enabled } = await owner.PUT(
           "/plugins/{name}/connector/mapping",
@@ -428,7 +429,7 @@ export async function provePodcasts(
             `the mapping was refused: ${JSON.stringify(enabled)}`,
           );
         filesAt(4);
-        await ran([filesFeed], withLoopback);
+        await ran([filesFeed]);
         const saved = [...(await fileRows("podcast.audio")).values()];
         const [only] = saved;
         if (
@@ -445,7 +446,7 @@ export async function provePodcasts(
         const library = await fileEpisode("File 1");
         await tier(library, "feed");
         filesAt(5);
-        await ran([filesFeed], withLoopback);
+        await ran([filesFeed]);
         const after = [...(await fileRows("podcast.audio")).values()];
         const fetched = feeds.asked.filter(
           (one) => one.path === "/f-1.mp3",
@@ -496,7 +497,7 @@ export async function provePodcasts(
         await restore(marfa, first.id);
         const restored = (await transcriptOf())?.state;
         filesAt(6);
-        await ran([filesFeed], withLoopback);
+        await ran([filesFeed]);
         const after = await transcriptOf();
         const still =
           after === undefined ? [] : await targetsOf(after, "attached-to");

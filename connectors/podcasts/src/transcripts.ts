@@ -1,3 +1,4 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import { createHash } from "node:crypto";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import type {
@@ -198,7 +199,7 @@ async function restored(
 
 export type GetTranscript = (
   address: string,
-  privateHosts: ReadonlySet<string>,
+  privateHosts: PrivateHosts | undefined,
   signal: AbortSignal,
 ) => Promise<{ bytes: Uint8Array } | Why>;
 
@@ -244,7 +245,10 @@ export const gettingTranscript: GetTranscript = async (
     const chunks: Buffer[] = [];
     for await (const chunk of answer.body) chunks.push(chunk as Buffer);
     return {
-      bytes: decoded(Buffer.concat(chunks), answer.headers["content-encoding"]),
+      bytes: decoded(
+        Buffer.concat(chunks),
+        answer.headers.get("content-encoding") ?? undefined,
+      ),
     };
   } catch (error) {
     if (outer.aborted) throw error;
@@ -256,7 +260,7 @@ export const gettingTranscript: GetTranscript = async (
 export function transcriptsPass(
   context: Scope,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     refusals: Readonly<Refusals>;
     // Hashes of the keys a person removed; the pass adds those it finds purged.
     removed: Set<string>;

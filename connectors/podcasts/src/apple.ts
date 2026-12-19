@@ -17,7 +17,7 @@ type Lookup = (
 ) => Promise<{ status: number; bytes?: Uint8Array }>;
 
 const lookingUp: Lookup = (address, signal) =>
-  getFeed(address, { Accept: "application/json" }, new Set(), signal, {
+  getFeed(address, { Accept: "application/json" }, undefined, signal, {
     maxBytes: maxAnswerBytes,
     userAgent: podcastsAgent,
   });

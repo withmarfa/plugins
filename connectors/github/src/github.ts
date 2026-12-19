@@ -7,6 +7,16 @@ import { retry } from "@octokit/plugin-retry";
 import { throttling } from "@octokit/plugin-throttling";
 import { RequestError } from "@octokit/request-error";
 import type { Secret } from "@withmarfa/connector";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  FetchTimedOut,
+  guardedFetch,
+  providerAddress,
+  SandboxRefused,
+  type GuardedRequest,
+} from "@withmarfa/connector/fetch";
+import { RefusedAddress } from "@withmarfa/connector/network";
 import Bottleneck from "bottleneck";
 import githubAppJwt from "universal-github-app-jwt";
 
@@ -14,7 +24,40 @@ export const defaultBase = "https://api.github.com";
 
 export const apiVersion = "2026-03-10";
 
-const Client = Octokit.plugin(paginateRest, throttling, retry);
+// @octokit/request 10 turns a failed fetch into a RequestError with status 500,
+// which plugin-retry retries; a refusal of the guarded fetch is final. Its hook
+// is registered first, so it runs before plugin-retry's.
+function refusedOnce(octokit: Octokit): void {
+  octokit.hook.error("request", (error) => {
+    const cause = (error as { cause?: unknown }).cause;
+    if (
+      cause instanceof RefusedAddress ||
+      cause instanceof FetchRefused ||
+      cause instanceof FetchTimedOut ||
+      cause instanceof BodyTooLarge ||
+      cause instanceof SandboxRefused
+    )
+      throw cause;
+    throw error;
+  });
+}
+
+// @octokit/request 10 reads a body that fails part way as an empty answer, so
+// the body is read here, where a cap or a time limit rejects the fetch.
+async function whole(url: string, init: GuardedRequest): Promise<Response> {
+  const response = await guardedFetch(url, init);
+  const read = new Response(
+    response.body === null ? null : await response.arrayBuffer(),
+    {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    },
+  );
+  return Object.defineProperty(read, "url", { value: response.url });
+}
+
+const Client = Octokit.plugin(refusedOnce, paginateRest, throttling, retry);
 export type Client = InstanceType<typeof Client>;
 
 export interface Origin {
@@ -79,9 +122,14 @@ function spacing(ms: number | undefined) {
 }
 
 function client(origin: Origin, signal: AbortSignal, auth?: object): Client {
+  const { reach } = providerAddress(origin.base, "github_api_url");
   const octokit = new Client({
     baseUrl: origin.base,
-    request: { signal },
+    request: {
+      signal,
+      fetch: (url: string, init: GuardedRequest) =>
+        whole(url, { ...init, ...reach }),
+    },
     ...auth,
     throttle: {
       ...spacing(origin.spacingMs),

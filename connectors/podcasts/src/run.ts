@@ -1,5 +1,13 @@
 import type { Entry, RunContext } from "@withmarfa/connector";
-import { RefusedAddress } from "@withmarfa/connector/network";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
+import {
+  RefusedAddress,
+  type PrivateHosts,
+} from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
   decodeFeed,
@@ -10,11 +18,9 @@ import {
   maxFieldLength,
   maxRedirects,
   maxResultChars,
-  TooLarge,
   TooManyAttributes,
   TooManyElements,
   TooManyEntries,
-  TooManyRedirects,
   type Fetched,
   type Validators,
 } from "@withmarfa/feeds";
@@ -166,7 +172,7 @@ const followers: readonly Follower[] = [
 ];
 
 function refusal(error: unknown): string | undefined {
-  if (error instanceof TooLarge) {
+  if (error instanceof BodyTooLarge) {
     return `is larger than ${String(maxPodcastBytes / 1024 / 1024)} MiB, so it is skipped`;
   }
   if (error instanceof TooManyEntries) {
@@ -178,12 +184,15 @@ function refusal(error: unknown): string | undefined {
   if (error instanceof TooManyAttributes) {
     return `holds more than ${maxPodcastAttributes.toLocaleString("en-US")} attributes, so it is skipped`;
   }
+  if (error instanceof SandboxRefused) {
+    return `could not be reached: ${error.message}, which the connector reaches only while podcasts_private_hosts names it`;
+  }
   if (error instanceof RefusedAddress) {
     return error.hop === 0
       ? "is on this machine or a private network, which is read only when podcasts_private_hosts names its host"
       : "redirected to an address on this machine or a private network, which is not followed";
   }
-  if (error instanceof TooManyRedirects) {
+  if (error instanceof FetchRefused && error.reason === "too_many_redirects") {
     return `redirected more than ${String(maxRedirects)} times, so it is skipped`;
   }
   return undefined;
@@ -1067,7 +1076,7 @@ async function extras(
   }: {
     shows: ReadonlyMap<string, Row>;
     written: ReadonlySet<string>;
-    allowed: ReadonlySet<string>;
+    allowed: PrivateHosts;
     now: number;
     kinds: { shows: boolean; episodes: boolean };
     chapters: boolean;
@@ -1313,7 +1322,7 @@ async function follow(
   move: Move,
   kept: Record<string, FeedState>,
   cache: AppleCache,
-  allowed: ReadonlySet<string>,
+  allowed: PrivateHosts,
   heldShow: (id: string, guid: string | undefined) => HeldShow,
   now: number,
 ): Promise<void> {
