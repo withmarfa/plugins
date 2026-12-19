@@ -90,6 +90,7 @@ async function startRunning(
       PROOF_ENTRIES_URL: notes,
     },
     stdio: ["ignore", "ignore", "pipe"],
+    reach: "all",
   });
   return new Running(launched);
 }

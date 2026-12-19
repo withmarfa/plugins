@@ -27,14 +27,20 @@ interface ProbeLine {
   socket?: string;
   abstract?: string;
   file?: string;
+  machine?: string;
+  machine6?: string;
   dns?: string;
   cwd?: string;
 }
 
 // Throws unless this Node can run a connector inside the operating-system
 // sandbox: `SandboxUnavailable` when it cannot, and any other error when this
-// check cannot tell. It starts a program exactly as a connector is started.
-export async function probeOperatingSystem(node: string): Promise<void> {
+// check cannot tell. It starts a program exactly as a connector is started,
+// allowed `ports` of this machine.
+export async function probeOperatingSystem(
+  node: string,
+  ports: readonly number[],
+): Promise<void> {
   const realNode = realpathSync(node);
   if (launcherFor(realNode) === undefined)
     throw new SandboxUnavailable("this machine has nothing to start it with");
@@ -45,7 +51,7 @@ export async function probeOperatingSystem(node: string): Promise<void> {
   const sockets = mkdtempSync(join(realpathSync("/tmp"), "marfa-peer-"));
   const socketPath = join(sockets, "s");
   try {
-    await exercise(realNode, root, socketPath, peers, servers);
+    await exercise(realNode, ports, root, socketPath, peers, servers);
   } catch (error) {
     // Both folders are new each time, so strip them: a repeated reason is then logged once.
     if (error instanceof Error)
@@ -71,6 +77,7 @@ export async function probeOperatingSystem(node: string): Promise<void> {
 
 async function exercise(
   node: string,
+  ports: readonly number[],
   root: string,
   socketPath: string,
   peers: ChildProcess[],
@@ -89,15 +96,23 @@ async function exercise(
   const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
   await listen(servers, socketPath);
   if (process.platform === "linux") await listen(servers, `\0${abstractName}`);
+  const machine =
+    process.platform === "darwin"
+      ? {
+          MARFA_PROBE_MACHINE: `127.0.0.1:${String(await listenBesides(servers, "127.0.0.1", ports))}`,
+          ...(await ipv6Loopback(servers, ports)),
+        }
+      : {};
   const flags = withReads(script, [denied, ...caFile()]);
   const reach = (peer: ChildProcess) => ({
     MARFA_PROBE_PEER: String(peer.pid),
     MARFA_PROBE_ABSTRACT: abstractName,
     MARFA_PROBE_FILE: denied,
     MARFA_PROBE_SOCKET: socketPath,
+    ...machine,
   });
   const sandboxed = await runPlan(
-    planFor(node, script, flags),
+    planFor(node, script, flags, ports),
     reach(sandboxPeer),
   );
   checkContained(sandboxed);
@@ -117,20 +132,42 @@ async function exercise(
       `a hostname lookup failed only inside the sandbox: ${String(sandboxed.dns)}`,
     );
   const port = await listen(servers, 0);
-  await runPlan(planFor(node, script, [...permissionFlags(script), script]), {
-    MARFA_PROBE_PORT: String(port),
-  });
+  await runPlan(
+    planFor(
+      node,
+      script,
+      [...permissionFlags(script), script],
+      [...ports, port],
+    ),
+    { MARFA_PROBE_PORT: String(port) },
+  );
 }
 
-export function checkContained(line: ProbeLine): void {
+export function checkContained(
+  line: ProbeLine,
+  platform: NodeJS.Platform = process.platform,
+): void {
   const refused = ["EPERM", "EACCES"];
   const reaches: [string, string | undefined, string[]][] = [
     ["a signal to another process", line.signal, ["EPERM"]],
     ["a pathname Unix socket", line.socket, refused],
     ["a file it denies", line.file, refused],
   ];
-  if (process.platform === "linux")
+  if (platform === "linux")
     reaches.push(["an abstract Unix socket", line.abstract, refused]);
+  if (platform === "darwin") {
+    reaches.push([
+      "a port of this machine it does not allow",
+      line.machine,
+      refused,
+    ]);
+    if (line.machine6 !== undefined)
+      reaches.push([
+        "a port of this machine it does not allow over IPv6",
+        line.machine6,
+        refused,
+      ]);
+  }
   for (const [what, result] of reaches)
     if (result === "open")
       throw new SandboxUnavailable(`the sandbox did not refuse ${what}`);
@@ -139,7 +176,7 @@ export function checkContained(line: ProbeLine): void {
       throw new Error(
         `the probe could not try ${what}: ${result ?? "no answer"}`,
       );
-  if (process.platform === "darwin" && line.cwd !== "/private/var/empty")
+  if (platform === "darwin" && line.cwd !== "/private/var/empty")
     throw new Error(
       "the sandboxed process did not start in /private/var/empty",
     );
@@ -150,7 +187,10 @@ function controlOpened(line: ProbeLine): boolean {
     line.signal === "open" &&
     line.file === "open" &&
     line.socket === "open" &&
-    (process.platform !== "linux" || line.abstract === "open")
+    (process.platform !== "linux" || line.abstract === "open") &&
+    (process.platform !== "darwin" ||
+      (line.machine === "open" &&
+        (line.machine6 === undefined || line.machine6 === "open")))
   );
 }
 
@@ -169,7 +209,12 @@ function caFile(): string[] {
   return [];
 }
 
-function planFor(node: string, script: string, args: string[]): ConnectorPlan {
+function planFor(
+  node: string,
+  script: string,
+  args: string[],
+  ports: readonly number[],
+): ConnectorPlan {
   const launcher = launcherFor(node);
   return planConnector({
     mode: "on",
@@ -178,6 +223,7 @@ function planFor(node: string, script: string, args: string[]): ConnectorPlan {
     file: script,
     args,
     env: {},
+    reach: { ports },
     ...(launcher !== undefined && { launcher }),
   });
 }
@@ -193,7 +239,11 @@ function plain(node: string, args: string[]): ConnectorPlan {
   });
 }
 
-function listen(servers: Server[], at: string | number): Promise<number> {
+function listen(
+  servers: Server[],
+  at: string | number,
+  host = "127.0.0.1",
+): Promise<number> {
   const server = createServer((socket) => {
     socket.end();
   });
@@ -207,8 +257,34 @@ function listen(servers: Server[], at: string | number): Promise<number> {
       );
     };
     if (typeof at === "string") server.listen(at, listening);
-    else server.listen(at, "127.0.0.1", listening);
+    else server.listen(at, host, listening);
   });
+}
+
+async function listenBesides(
+  servers: Server[],
+  host: string,
+  ports: readonly number[],
+): Promise<number> {
+  for (;;) {
+    const port = await listen(servers, 0, host);
+    if (!ports.includes(port)) return port;
+  }
+}
+
+async function ipv6Loopback(
+  servers: Server[],
+  ports: readonly number[],
+): Promise<{ MARFA_PROBE_MACHINE6?: string }> {
+  try {
+    return {
+      MARFA_PROBE_MACHINE6: `::1:${String(await listenBesides(servers, "::1", ports))}`,
+    };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT") return {};
+    throw error;
+  }
 }
 
 async function runPlan(
@@ -321,6 +397,14 @@ if (process.env.MARFA_PROBE_PORT) {
     out.abstract = await connected("\\0" + process.env.MARFA_PROBE_ABSTRACT);
   }
   out.file = tried(() => readFileSync(process.env.MARFA_PROBE_FILE));
+  for (const [name, target] of [
+    ["machine", process.env.MARFA_PROBE_MACHINE],
+    ["machine6", process.env.MARFA_PROBE_MACHINE6],
+  ]) {
+    if (target === undefined) continue;
+    const at = target.lastIndexOf(":");
+    out[name] = await connected({ host: target.slice(0, at), port: Number(target.slice(at + 1)) });
+  }
   out.dns = await lookup("localhost").then(() => "ok", (error) => error.code);
 }
 console.log(JSON.stringify(out));
@@ -334,9 +418,9 @@ function tried(reach) {
   }
 }
 
-function connected(path) {
+function connected(where) {
   return new Promise((resolve) => {
-    const socket = net.connect(path);
+    const socket = net.connect(where);
     socket.once("connect", () => {
       socket.end();
       resolve("open");

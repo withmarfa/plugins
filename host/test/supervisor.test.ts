@@ -1638,3 +1638,287 @@ describe("the connector host's supervisor", () => {
     expect(api.reports[0]?.readOnlyTypes).toEqual(["rss.entry"]);
   });
 });
+
+describe("what a sandboxed connector may reach on this machine", () => {
+  const privateHosts = {
+    name: "rss_private_hosts",
+    label: "Private hosts",
+    kind: "text" as const,
+    required: false,
+  };
+
+  // A key the host already holds, so a start mints none and the poll's key and registration are this key's.
+  const cached = (
+    host: ReturnType<typeof supervised>,
+    over: Partial<Assigned> = {},
+  ): Assigned => {
+    writeSecret(host.home.key("rss"), "cached-key");
+    writeWhole(
+      host.home.minted("rss"),
+      '{"version":"0.0.1","start_sequence":0}',
+    );
+    const base = assigned(
+      "rss",
+      "0.0.1",
+      host.server.serve("rss", connectorCode()),
+    );
+    return {
+      ...base,
+      key_id: "id-cached",
+      key_minted: true,
+      registration_id: "reg-1",
+      ...over,
+      connector: {
+        ...base.connector,
+        settings: [privateHosts],
+        ...over.connector,
+      },
+    };
+  };
+
+  const darwin = (
+    ports: () => readonly number[] = () => [443, 47219],
+    settingsMs?: number,
+  ) =>
+    supervised(undefined, () => Promise.resolve({ mode: "on" }), undefined, {
+      platform: "darwin",
+      ports,
+      ...(settingsMs !== undefined && { settingsMs }),
+    });
+
+  it("allows the Marfa and bridge ports, read again at each start", async () => {
+    const asked = { times: 0 };
+    const host = darwin(() => {
+      asked.times += 1;
+      return [443, 47000 + asked.times];
+    });
+    host.api.connectors = [
+      assigned(
+        "rss",
+        "0.0.1",
+        host.server.serve("rss", connectorCode({ exit: 1 })),
+      ),
+    ];
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    await until(() => host.lines.some((line) => line.includes("exited 1")));
+    host.clock.advance(5000);
+    await host.step();
+    await until(() => host.spawned("rss") === 2);
+    expect(host.reaches).toEqual([
+      { ports: [443, 47001] },
+      { ports: [443, 47002] },
+    ]);
+    expect(host.api.privateHostsReads).toEqual([]);
+  });
+
+  it("gives a connector no reach when it starts without the sandbox", async () => {
+    const host = supervised(
+      undefined,
+      () => Promise.resolve({ mode: "off", reason: "no sandbox here" }),
+      undefined,
+      { platform: "darwin" },
+    );
+    host.api.connectors = [cached(host)];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.reaches).toEqual([undefined]);
+    expect(host.api.privateHostsReads).toEqual([]);
+  });
+
+  it("allows all of this machine once the owner sets its private hosts, read with the connector's own key", async () => {
+    const host = darwin();
+    host.api.connectors = [cached(host)];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.reaches).toEqual(["all"]);
+    expect(host.api.privateHostsReads).toEqual([
+      {
+        registration: "reg-1",
+        key: "cached-key",
+        setting: "rss_private_hosts",
+      },
+    ]);
+  });
+
+  it("keeps this machine denied while the owner has not set them", async () => {
+    const host = darwin();
+    host.api.connectors = [cached(host)];
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toHaveLength(1);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+  });
+
+  it("reads no setting named for another source", async () => {
+    const host = darwin();
+    const entry = cached(host);
+    host.api.connectors = [
+      { ...entry, connector: { ...entry.connector, source: "feeds" } },
+    ];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toEqual([]);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+  });
+
+  it("reads nothing for a connector that declares no private hosts", async () => {
+    const host = darwin();
+    const entry = cached(host);
+    host.api.connectors = [
+      { ...entry, connector: { ...entry.connector, settings: [] } },
+    ];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toEqual([]);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+  });
+
+  it("reads nothing on Linux, whose sandbox cannot tell this machine apart", async () => {
+    const host = supervised(
+      undefined,
+      () => Promise.resolve({ mode: "on" }),
+      undefined,
+      { platform: "linux" },
+    );
+    host.api.connectors = [cached(host)];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toEqual([]);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+  });
+
+  it.each([
+    ["refused", new Error("503 unavailable")],
+    ["unanswered", "hang" as const],
+  ])(
+    "starts it with this machine denied when the read is %s, and says why once",
+    async (_, answer) => {
+      const host = darwin(undefined, 50);
+      host.api.connectors = [
+        cached(host, {
+          connector: {
+            ...assigned("rss", "0.0.1", undefined).connector,
+            code: host.server.serve("rss-exits", connectorCode({ exit: 1 })),
+          },
+        }),
+      ];
+      host.api.privateHostsAnswer = answer;
+      await host.step();
+      await until(() => host.spawned("rss") === 1);
+      await until(() => host.lines.some((line) => line.includes("exited 1")));
+      host.clock.advance(5000);
+      await host.step();
+      await until(() => host.spawned("rss") === 2);
+      expect(host.reaches).toEqual([
+        { ports: [443, 47219] },
+        { ports: [443, 47219] },
+      ]);
+      expect(host.api.privateHostsReads).toHaveLength(2);
+      expect(
+        host.lines.filter((line) =>
+          line.includes("could not read rss_private_hosts"),
+        ),
+      ).toEqual([
+        expect.stringContaining("; it runs with this machine denied"),
+      ]);
+    },
+  );
+
+  it("waits for a new key's registration, then starts it again once the owner allows this machine", async () => {
+    const host = darwin();
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      host.server.serve("rss", connectorCode()),
+      { registration_id: "reg-old", key_id: "id-old" },
+    );
+    const declared = {
+      ...entry,
+      connector: { ...entry.connector, settings: [privateHosts] },
+    };
+    host.api.connectors = [declared];
+    host.api.privateHostsAnswer = true;
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toEqual([]);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+    host.api.connectors = [
+      { ...declared, key_id: "id-1", key_minted: true, registration_id: null },
+    ];
+    await host.poll();
+    expect(host.api.privateHostsReads).toEqual([]);
+    host.api.connectors = [
+      {
+        ...declared,
+        key_id: "id-1",
+        key_minted: true,
+        registration_id: "reg-1",
+      },
+    ];
+    await host.poll();
+    await until(() => host.spawned("rss") === 2);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }, "all"]);
+    expect(host.api.privateHostsReads.map((read) => read.registration)).toEqual(
+      ["reg-1", "reg-1"],
+    );
+    expect(host.lines.join("\n")).toContain(
+      "stopping, since its owner allows it to reach this machine",
+    );
+    await host.poll();
+    expect(host.spawned("rss")).toBe(2);
+  });
+
+  it("leaves a connector running when its new registration shows no private hosts", async () => {
+    const host = darwin();
+    const entry = assigned(
+      "rss",
+      "0.0.1",
+      host.server.serve("rss", connectorCode()),
+    );
+    const declared = {
+      ...entry,
+      connector: { ...entry.connector, settings: [privateHosts] },
+    };
+    host.api.connectors = [declared];
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    host.api.connectors = [
+      {
+        ...declared,
+        key_id: "id-1",
+        key_minted: true,
+        registration_id: "reg-1",
+      },
+    ];
+    await host.poll();
+    await host.poll();
+    expect(host.api.privateHostsReads).toHaveLength(1);
+    expect(host.spawned("rss")).toBe(1);
+  });
+});
+
+describe("a connector running without the sandbox in status", () => {
+  it("says why", async () => {
+    const host = supervised(undefined, () =>
+      Promise.resolve({
+        mode: "off",
+        reason: "sandbox-exec: sandbox_apply: Operation not permitted",
+      }),
+    );
+    host.api.connectors = [
+      assigned("rss", "0.0.1", host.server.serve("rss", connectorCode())),
+    ];
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.supervisor.status().connectors[0]).toMatchObject({
+      state: "running",
+      sandboxReason: "sandbox-exec: sandbox_apply: Operation not permitted",
+    });
+  });
+});

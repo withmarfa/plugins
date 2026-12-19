@@ -132,6 +132,7 @@ describe("status as JSON", () => {
       pid: process.pid,
       polled_at: "2026-11-23T09:00:00.000Z",
       poll_error: null,
+      degraded: null,
     });
   });
 
@@ -163,6 +164,7 @@ describe("status as JSON", () => {
       pid: null,
       polled_at: null,
       poll_error: null,
+      degraded: null,
     });
   });
 
@@ -186,6 +188,7 @@ describe("status as JSON", () => {
       pid: null,
       polled_at: null,
       poll_error: null,
+      degraded: null,
     });
     expect(existsSync(home.root)).toBe(false);
   });
@@ -207,6 +210,69 @@ describe("status as JSON", () => {
       running: true,
       polled_at: "2026-11-23T09:00:00.000Z",
       poll_error: "fetch failed",
+    });
+  });
+
+  it("reads as degraded while a connector runs without the operating-system sandbox, and says why", () => {
+    const home = linkedHome();
+    const connector = (plugin: string, over: object) => ({
+      plugin,
+      version: "0.0.1",
+      state: "running",
+      detail: "running",
+      pid: 4242,
+      since: "2026-11-23T08:59:00.000Z",
+      ...over,
+    });
+    const report = whileRunning(
+      home,
+      {
+        connectors: [
+          connector("github", { sandboxed: true }),
+          connector("rss", {
+            sandboxed: false,
+            sandboxReason:
+              "sandbox-exec: sandbox_apply: Operation not permitted",
+          }),
+          connector("podcasts", { sandboxed: false }),
+          { ...connector("todoist", {}), state: "stopped", detail: "starting" },
+        ],
+      },
+      () => reported(home, { kind: "unsupported" }),
+    );
+    expect(report).toMatchObject({
+      degraded: {
+        reason: "sandbox-exec: sandbox_apply: Operation not permitted",
+        connectors: ["rss", "podcasts"],
+      },
+    });
+    const sandboxed = whileRunning(
+      home,
+      { connectors: [connector("github", { sandboxed: true })] },
+      () => reported(home, { kind: "unsupported" }),
+    );
+    expect(sandboxed).toMatchObject({ running: true, degraded: null });
+  });
+
+  it("gives no reason for a degraded host whose run did not say one", () => {
+    const home = linkedHome();
+    const report = whileRunning(
+      home,
+      {
+        connectors: [
+          {
+            plugin: "rss",
+            version: "0.0.1",
+            state: "running",
+            detail: "running",
+            sandboxed: false,
+          },
+        ],
+      },
+      () => reported(home, { kind: "unsupported" }),
+    );
+    expect(report).toMatchObject({
+      degraded: { reason: null, connectors: ["rss"] },
     });
   });
 

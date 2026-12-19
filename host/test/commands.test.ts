@@ -739,6 +739,8 @@ describe("the connector host's status, logs and uninstall", () => {
             since: "2026-11-23T08:59:00.000Z",
             launch: "/previous-release/lib/node",
             sandboxed: false,
+            sandboxReason:
+              "sandbox-exec: sandbox_apply: Operation not permitted",
           },
           {
             plugin: "github",
@@ -761,6 +763,7 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(io.lines.slice(3)).toEqual([
       `Running as process ${String(process.pid)}.`,
       "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
+      "Degraded: rss runs without the operating-system sandbox (sandbox-exec: sandbox_apply: Operation not permitted).",
       "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
       "  runs every 15 minutes",
       sandboxWarning,

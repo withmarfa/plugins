@@ -4,6 +4,7 @@ import type { Readable } from "node:stream";
 import { probeOperatingSystem } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
+import type { MachineReach } from "./this-machine.js";
 
 export interface Exit {
   code: number | null;
@@ -27,6 +28,7 @@ export interface LaunchInput {
   cwd?: string;
   stdio?: StdioOptions;
   mode?: "off";
+  reach: MachineReach;
 }
 
 // A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
@@ -37,8 +39,10 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
   if (input.mode === "off") mode = "off";
   else if (input.args.includes("--permission")) {
     const node = realpathSync(input.node);
-    const pending = probed.get(node) ?? probeOperatingSystem(node);
-    probed.set(node, pending);
+    const ports = input.reach === "all" ? [] : input.reach.ports;
+    const probe = `${node} ${ports.join(" ")}`;
+    const pending = probed.get(probe) ?? probeOperatingSystem(node, ports);
+    probed.set(probe, pending);
     try {
       await pending;
     } catch (cause) {
@@ -68,7 +72,10 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
   };
 }
 
-export function startConnector(input: LaunchInput, mode: SandboxMode) {
+export function startConnector(
+  input: Omit<LaunchInput, "reach"> & { reach?: MachineReach },
+  mode: SandboxMode,
+) {
   const node = realpathSync(input.node);
   const file = realpathSync(input.file);
   const args = realArguments(input.args, file);
@@ -82,6 +89,7 @@ export function startConnector(input: LaunchInput, mode: SandboxMode) {
     env: input.env,
     ...(input.cwd !== undefined && { cwd: input.cwd }),
     ...(launcher !== undefined && { launcher }),
+    ...(input.reach !== undefined && { reach: input.reach }),
   });
   const child = spawn(plan.executable, plan.args, {
     env: plan.env,

@@ -12,11 +12,13 @@ export type Mode = "on" | "off";
 export interface Decision {
   mode: Mode | "unknown";
   inputs?: Inputs;
+  // Why the sandbox is not on.
+  reason?: string;
 }
 
 export interface Machine {
   inputPaths(node: string): Promise<string[]>;
-  probe(node: string): Promise<void>;
+  probe(node: string, ports: readonly number[]): Promise<void>;
 }
 
 export class ConnectorSandbox {
@@ -26,6 +28,8 @@ export class ConnectorSandbox {
   constructor(
     private readonly node: string,
     private readonly log: Log,
+    // The ports of this machine a connector may reach, read again for each probe.
+    private readonly ports: () => readonly number[],
     private readonly machine: Machine = {
       inputPaths,
       probe: probeOperatingSystem,
@@ -45,13 +49,14 @@ export class ConnectorSandbox {
       const node = realpathSync(this.node);
       // Taken before the probe, so a change during it is seen later.
       const inputs = takeInputs(await this.machine.inputPaths(node));
-      await this.machine.probe(node);
+      await this.machine.probe(node, this.ports());
       this.say("on");
       return { mode: "on", inputs };
     } catch (error) {
       const mode = error instanceof SandboxUnavailable ? "off" : "unknown";
-      this.say(mode, error instanceof Error ? error.message : String(error));
-      return { mode };
+      const reason = error instanceof Error ? error.message : String(error);
+      this.say(mode, reason);
+      return { mode, reason };
     }
   }
 

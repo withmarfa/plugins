@@ -203,4 +203,109 @@ describe("the connector host's calls to Marfa", () => {
       },
     ]);
   });
+
+  describe("reading whether the owner set a connector's private hosts", () => {
+    const setting = (over: Record<string, unknown>) => ({
+      name: "rss_private_hosts",
+      kind: "text",
+      secret: false,
+      required: false,
+      multiline: false,
+      value: "nas.example",
+      set: true,
+      unreadable: false,
+      ...over,
+    });
+    const answered = async (settings: unknown[]) => {
+      const { send, sent } = recorder(
+        marfaAnswer(200, { plugin: "rss", settings, missing: [] }),
+      );
+      const allowed = await hostApi(
+        "https://marfa.example.com",
+        "marfa_k1_host",
+        send,
+      ).privateHosts(
+        "reg-1",
+        "marfa_k1_connector",
+        "rss_private_hosts",
+        AbortSignal.timeout(5000),
+      );
+      return { allowed, sent };
+    };
+
+    it("reads the connector's own settings with its own key", async () => {
+      const { allowed, sent } = await answered([
+        setting({ name: "rss_token", secret: true, value: "a secret" }),
+        setting({}),
+      ]);
+      expect(allowed).toBe(true);
+      expect(sent).toEqual([
+        {
+          method: "GET",
+          url: "https://marfa.example.com/connectors/reg-1/settings",
+          auth: "Bearer marfa_k1_connector",
+          body: undefined,
+        },
+      ]);
+    });
+
+    it.each([
+      ["defaulted", { set: false, value: "nas.example" }],
+      ["set but empty", { value: "" }],
+      ["set to spaces", { value: "  " }],
+      ["not text", { value: 1 }],
+      ["unreadable", { set: false, value: null, unreadable: true }],
+    ])("is not allowed while the setting is %s", async (_, over) => {
+      expect((await answered([setting(over)])).allowed).toBe(false);
+    });
+
+    it("is not allowed when the setting is not there", async () => {
+      expect(
+        (await answered([setting({ name: "podcasts_private_hosts" })])).allowed,
+      ).toBe(false);
+    });
+
+    it("throws when Marfa refuses the read", async () => {
+      const { send } = recorder(
+        marfaAnswer(404, { error: { code: "not_found", message: "no" } }),
+      );
+      await expect(
+        hostApi(
+          "https://marfa.example.com",
+          "marfa_k1_host",
+          send,
+        ).privateHosts(
+          "reg-1",
+          "marfa_k1_connector",
+          "rss_private_hosts",
+          AbortSignal.timeout(5000),
+        ),
+      ).rejects.toThrow("404 not_found");
+    });
+
+    it("stops at its deadline", async () => {
+      // A dependent signal that nothing holds can be collected before it aborts; fetch holds the one it is given.
+      const held: AbortSignal[] = [];
+      const send: typeof fetch = (input) =>
+        new Promise((_, reject) => {
+          const { signal } = input as Request;
+          held.push(signal);
+          signal.addEventListener("abort", () => {
+            reject(signal.reason as Error);
+          });
+        });
+      await expect(
+        hostApi(
+          "https://marfa.example.com",
+          "marfa_k1_host",
+          send,
+        ).privateHosts(
+          "reg-1",
+          "marfa_k1_connector",
+          "rss_private_hosts",
+          AbortSignal.timeout(50),
+        ),
+      ).rejects.toThrow();
+    });
+  });
 });

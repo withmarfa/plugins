@@ -180,9 +180,7 @@ describe("a program under the profile and a live process of the same user", () =
   it("cannot read its process information, and can read its own", async () => {
     const control = await withTarget((pid) => unsandboxed("procinfo", pid));
     expect(control.answer).toBe("done");
-    const held = await withTarget((pid) =>
-      confined(strict, "procinfo", pid),
-    );
+    const held = await withTarget((pid) => confined(strict, "procinfo", pid));
     expect(held.answer).toMatch(/^errno /);
     expect(await confined(strict, "procinfo", "self")).toBe("done");
   });
@@ -208,11 +206,7 @@ describe("a program under the profile and a live process of the same user", () =
     // The folder's own permissions refuse some users with 13, never with 1.
     const denied = '(deny file-write-create (prefix "/cores/"))';
     try {
-      const control = await confined(
-        strict.replace(denied, ""),
-        "core",
-        file,
-      );
+      const control = await confined(strict.replace(denied, ""), "core", file);
       expect(control).not.toBe("errno 1");
     } finally {
       await rm(file, { force: true });

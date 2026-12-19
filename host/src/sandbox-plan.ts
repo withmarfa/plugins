@@ -1,8 +1,4 @@
-import {
-  macosEmpty,
-  macosParameters,
-  macosProfile,
-} from "./macos-profile.js";
+import { macosEmpty, macosParameters, macosProfile } from "./macos-profile.js";
 import type { MachineReach } from "./this-machine.js";
 
 export type SandboxMode = "on" | "off" | "plain";

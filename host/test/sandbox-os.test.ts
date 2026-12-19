@@ -15,9 +15,11 @@ const node = process.env["MARFA_PROBE_NODE"] ?? process.execPath;
 
 describe("the operating-system probe", () => {
   it("denies a signal, an outside socket and a file the flags would allow, and the control allows them", async () => {
-    await expect(probeOperatingSystem(node)).resolves.toBeUndefined();
+    await expect(
+      probeOperatingSystem(node, [443, 47219]),
+    ).resolves.toBeUndefined();
   }, 90_000);
-  it("exchanges UDP and verified TLS data with local peers under the production flags", async () => {
+  it("exchanges UDP and verified TLS data with local peers on the ports it allows, under the production flags", async () => {
     const dir = await mkdtemp(join(tmpdir(), "probe-tls-"));
     const datagrams = createSocket("udp4");
     const tls = createServer();
@@ -59,15 +61,18 @@ describe("the operating-system probe", () => {
       await once(datagrams, "listening");
       const file = join(dir, "network.mjs");
       await copyFile(join(import.meta.dirname, "fixtures/network.js"), file);
+      const tlsPort = (tls.address() as AddressInfo).port;
+      const udpPort = datagrams.address().port;
       const child = await launchConnector({
         node,
         file,
         args: [...permissionFlags(file), file],
         env: {
           CA: ca,
-          TLS_PORT: String((tls.address() as AddressInfo).port),
-          UDP_PORT: String(datagrams.address().port),
+          TLS_PORT: String(tlsPort),
+          UDP_PORT: String(udpPort),
         },
+        reach: { ports: [tlsPort, udpPort] },
       });
       let errors = "";
       child.stderr?.on("data", (chunk) => {

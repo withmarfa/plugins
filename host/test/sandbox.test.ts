@@ -5,13 +5,15 @@ import { SandboxUnavailable, startFailure } from "../src/sandbox-plan.js";
 
 function probing(...outcomes: ("works" | Error)[]) {
   const lines: string[] = [];
-  const seen = { probes: 0 };
+  const seen = { probes: 0, ports: [] as (readonly number[])[] };
   const sandbox = new ConnectorSandbox(
     process.execPath,
     (line) => lines.push(line),
+    () => [443, 47219],
     {
       inputPaths: () => Promise.resolve([]),
-      probe: () => {
+      probe: (_, ports) => {
+        seen.ports.push(ports);
         seen.probes += 1;
         const outcome = outcomes.shift();
         if (outcome === undefined) throw new Error("probed too often");
@@ -37,6 +39,21 @@ describe("deciding how a connector starts", () => {
       modes.push((await sandbox.decide()).mode);
     expect(modes).toEqual(["on", "off", "unknown", "on"]);
     expect(seen.probes).toBe(4);
+    expect(seen.ports).toEqual(Array(4).fill([443, 47219]));
+  });
+
+  it("says why a connector starts without the sandbox", async () => {
+    const { sandbox } = probing(
+      new SandboxUnavailable(
+        "sandbox-exec: sandbox_apply: Operation not permitted",
+      ),
+      "works",
+    );
+    expect(await sandbox.decide()).toEqual({
+      mode: "off",
+      reason: "sandbox-exec: sandbox_apply: Operation not permitted",
+    });
+    expect((await sandbox.decide()).reason).toBeUndefined();
   });
 
   it("shares one probe between starts at the same time", async () => {
@@ -125,11 +142,19 @@ describe("what a program in the sandbox could reach", () => {
     socket: "EACCES",
     abstract: "EPERM",
     file: "EPERM",
+    machine: "EPERM",
+    machine6: "EPERM",
     cwd: "/private/var/empty",
   };
-  const judged = (over: Partial<typeof line>): unknown => {
+  const judged = (
+    over: Partial<Record<keyof typeof line, string | undefined>>,
+    platform: NodeJS.Platform = process.platform,
+  ): unknown => {
     try {
-      checkContained({ ...line, ...over });
+      checkContained(
+        { ...line, ...over } as Parameters<typeof checkContained>[0],
+        platform,
+      );
       return "contained";
     } catch (error) {
       return error;
@@ -161,5 +186,62 @@ describe("what a program in the sandbox could reach", () => {
         expect(answer, `${reach} ${String(error)}`).toBeInstanceOf(Error);
         expect(answer).not.toBeInstanceOf(SandboxUnavailable);
       }
+  });
+});
+
+describe("what a program in the macOS sandbox could reach on this machine", () => {
+  const line = {
+    signal: "EPERM",
+    socket: "EPERM",
+    abstract: "EPERM",
+    file: "EPERM",
+    machine: "EPERM",
+    machine6: "EPERM",
+    cwd: "/private/var/empty",
+  };
+  const judged = (
+    over: Partial<Record<keyof typeof line, string | undefined>>,
+    platform: NodeJS.Platform,
+  ): unknown => {
+    try {
+      checkContained(
+        { ...line, ...over } as Parameters<typeof checkContained>[0],
+        platform,
+      );
+      return "contained";
+    } catch (error) {
+      return error;
+    }
+  };
+
+  it("is not a sandbox when a port it does not allow was open", () => {
+    for (const reach of ["machine", "machine6"])
+      expect(judged({ [reach]: "open" }, "darwin"), reach).toBeInstanceOf(
+        SandboxUnavailable,
+      );
+  });
+
+  it("says nothing when one failed for another reason, or was never tried over IPv4", () => {
+    for (const error of ["ECONNREFUSED", "EMFILE", undefined]) {
+      const answer = judged({ machine: error }, "darwin");
+      expect(answer, String(error)).toBeInstanceOf(Error);
+      expect(answer).not.toBeInstanceOf(SandboxUnavailable);
+    }
+    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).not.toBeInstanceOf(
+      SandboxUnavailable,
+    );
+    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).toBeInstanceOf(
+      Error,
+    );
+  });
+
+  it("takes a machine with no IPv6 loopback as contained", () => {
+    expect(judged({ machine6: undefined }, "darwin")).toBe("contained");
+  });
+
+  it("leaves this machine to Linux, whose sandbox filters by port alone", () => {
+    expect(judged({ machine: "open", machine6: "open" }, "linux")).toBe(
+      "contained",
+    );
   });
 });

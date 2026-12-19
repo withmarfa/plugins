@@ -13,7 +13,7 @@ import { spawnConnector } from "./child.js";
 import { ConnectorSandbox, sandboxWarning } from "./sandbox.js";
 import { CodeStore, type Transport } from "./code.js";
 import { readIfThere, writeSecret, writeWhole } from "./files.js";
-import type { Home } from "./home.js";
+import { accountHome, type Home } from "./home.js";
 import { parseLink } from "./link.js";
 import { alive, holder, takeLock, type Lock } from "./lock.js";
 import { CappedLog, hostLog } from "./log.js";
@@ -28,6 +28,7 @@ import {
   type Service,
 } from "./service.js";
 import { Supervisor, type HostStatus } from "./supervisor.js";
+import { machinePorts } from "./this-machine.js";
 import {
   compareVersions,
   currentPointsElsewhere,
@@ -279,7 +280,9 @@ export async function run(options: RunOptions): Promise<number> {
   const { lock } = taken;
   const log = hostLog(new CappedLog(home.hostLog), options.echo);
   const logs = new Map<string, CappedLog>();
-  const sandbox = new ConnectorSandbox(options.execPath, log);
+  const account = accountHome();
+  const ports = (): number[] => machinePorts(host.origin, account);
+  const sandbox = new ConnectorSandbox(options.execPath, log, ports);
   const supervisor = new Supervisor({
     api: hostApi(host.origin, key, options.send),
     code: new CodeStore(home, options.transport),
@@ -296,6 +299,7 @@ export async function run(options: RunOptions): Promise<number> {
     log,
     origin: host.origin,
     env: options.env,
+    machinePorts: ports,
   });
   const asked = { stop: false };
   void options.stopped.then(() => {
@@ -448,6 +452,21 @@ export interface StatusReport {
   pid: number | null;
   polled_at: string | null;
   poll_error: string | null;
+  // While any connector runs without the operating-system sandbox.
+  degraded: { reason: string | null; connectors: string[] } | null;
+}
+
+function degradedBy(current: HostStatus | undefined): StatusReport["degraded"] {
+  const unsandboxed = (current?.connectors ?? []).filter(
+    (one) => one.state === "running" && one.sandboxed === false,
+  );
+  if (unsandboxed.length === 0) return null;
+  return {
+    reason:
+      unsandboxed.find((one) => one.sandboxReason !== undefined)
+        ?.sandboxReason ?? null,
+    connectors: unsandboxed.map((one) => one.plugin),
+  };
 }
 
 function readState(
@@ -488,6 +507,7 @@ function readState(
       pid: current === undefined ? null : (pid ?? null),
       polled_at: current?.polledAt ?? null,
       poll_error: current?.pollError ?? null,
+      degraded: degradedBy(current),
     },
   };
 }
@@ -547,6 +567,11 @@ export function status(
       ? `Could not reach Marfa: ${report.poll_error}`
       : `Last asked Marfa at ${report.polled_at ?? "not yet"}.`,
   );
+  const { degraded } = report;
+  if (degraded !== null)
+    io.out(
+      `Degraded: ${degraded.connectors.join(", ")} ${degraded.connectors.length === 1 ? "runs" : "run"} without the operating-system sandbox${degraded.reason === null ? "" : ` (${degraded.reason})`}.`,
+    );
   for (const line of connectorLines(current)) io.out(line);
 }
 
