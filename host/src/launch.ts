@@ -43,14 +43,19 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
     const pending =
       probed.get(probe) ?? probeOperatingSystem(node, input.reach);
     probed.set(probe, pending);
+    let open: string | undefined;
     try {
-      await pending;
+      open = await pending;
     } catch (cause) {
       throw new Error(
         `The operating-system sandbox did not start for this proof: ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
       );
     }
+    if (open !== undefined && input.reach !== "all")
+      throw new Error(
+        `The operating-system sandbox did not start for this proof: ${open}`,
+      );
     mode = "on";
   } else mode = "plain";
   const { child, launch } = startConnector(input, mode);
