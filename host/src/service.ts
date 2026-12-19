@@ -32,7 +32,7 @@ const launcher = join("current", "bin", "marfa-connector-host");
 export function installedProgram(root: string, moduleUrl: string): Program {
   if (installedVersion(root, moduleUrl) === undefined)
     throw new ServiceRefused(
-      `This copy is not a release installed in ${root}, so a service could not start it. Install with --no-service and run \`marfa-connector-host run\` under your own supervisor, or install a release with install-host.sh.`,
+      `This copy is not a release installed in ${root}, so a service could not start it. Install with --no-service and run \`marfa-connector-host run\` under your own supervisor, or install a release with the installer, host/install.sh.`,
     );
   const real = realpathSync.native(root);
   return { args: [join(real, launcher)], home: real };

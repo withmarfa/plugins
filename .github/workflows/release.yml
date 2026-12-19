@@ -164,7 +164,8 @@ jobs:
         with:
           subject-path: release-assets/*
       # A host installs or updates only a release that publishes the bundle,
-      # so publishing checks each host archive the draft holds against it.
+      # so publishing checks each host archive the draft holds against it,
+      # with gh and with the hosts' own check.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
