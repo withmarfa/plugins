@@ -1125,7 +1125,8 @@ mod linux {
                 unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
             assert_eq!(pair, 0);
             if filtered {
-                install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow).unwrap();
+                install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow)
+                    .unwrap();
             }
             let (call, command) = match way {
                 "F_SETOWN" => (libc::SYS_fcntl, F_SETOWN),
@@ -1182,8 +1183,12 @@ mod linux {
             let choose = |filtered: bool| {
                 forked(|| {
                     if filtered {
-                        install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow)
-                            .unwrap();
+                        install_filter(
+                            unsafe { libc::getpid() } as u32,
+                            INTERNET,
+                            Addressed::Allow,
+                        )
+                        .unwrap();
                     }
                     // A command is 32 bits: what is above them changes nothing.
                     [F_SETSIG as i64, F_SETSIG as i64 | 1 << 32]
@@ -1434,7 +1439,8 @@ mod linux {
                     // `listen` binds a socket that has no address yet.
                     let listened = unsafe { libc::listen(fd, 1) };
                     let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-                    let accepted = unsafe { libc::accept4(fd, ptr::null_mut(), ptr::null_mut(), 0) };
+                    let accepted =
+                        unsafe { libc::accept4(fd, ptr::null_mut(), ptr::null_mut(), 0) };
                     let error = io::Error::last_os_error().raw_os_error();
                     if filter {
                         listened == -1 && refused && accepted == -1 && error == Some(libc::EPERM)

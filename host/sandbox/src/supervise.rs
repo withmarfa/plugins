@@ -215,14 +215,12 @@ fn listener_refused(error: &io::Error) -> Option<String> {
 }
 
 enum Unchecked {
-    // Why this machine stays open.
     Open(String),
     Failed(Failure),
 }
 
 // Says 'S' once the child's sockets and memory can be read from here, and
 // returns the listener the child then sends; otherwise says why on stderr.
-// A failure that is not a refusal stops the start before the child says anything.
 fn supervise_or_say(
     pid: libc::pid_t,
     socket: &OwnedFd,
@@ -270,7 +268,9 @@ fn refused(call: &str, error: io::Error) -> Unchecked {
              Yama's ptrace_scope or a security module can do. In Docker, add --cap-add SYS_PTRACE, \
              or use a seccomp profile that is Docker's default plus pidfd_getfd"
         )),
-        _ => Unchecked::Failed(format!("could not supervise the connector: {call}: {error}").into()),
+        _ => {
+            Unchecked::Failed(format!("could not supervise the connector: {call}: {error}").into())
+        }
     }
 }
 
@@ -649,8 +649,13 @@ fn connect_within(socket: &OwnedFd, address: &[u8], wait: Option<Duration>) -> R
 }
 
 fn connect_to(fd: RawFd, address: &[u8]) -> Result<(), i32> {
-    let connected =
-        unsafe { libc::connect(fd, address.as_ptr().cast(), address.len() as libc::socklen_t) };
+    let connected = unsafe {
+        libc::connect(
+            fd,
+            address.as_ptr().cast(),
+            address.len() as libc::socklen_t,
+        )
+    };
     if connected == 0 {
         Ok(())
     } else {
@@ -702,7 +707,11 @@ fn routed_here(socket: &OwnedFd, ip: IpAddr, port: u16, scope: u32) -> io::Resul
     };
     // A link-local address's scope binds the socket to that interface.
     let link_local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
-    let out = if link_local && scope != 0 { scope } else { bound };
+    let out = if link_local && scope != 0 {
+        scope
+    } else {
+        bound
+    };
     let mut route = vec![family as u8, (destination.len() * 8) as u8];
     route.resize(RTMSG, 0);
     attribute(&mut route, libc::RTA_DST, &destination);
@@ -770,11 +779,25 @@ fn netlink<'a>(kind: u16, flags: i32, body: &[u8], reply: &'a mut [u8]) -> io::R
     request.extend_from_slice(&((libc::NLM_F_REQUEST | flags) as u16).to_ne_bytes());
     request.extend_from_slice(&[0; 8]);
     request.extend_from_slice(body);
-    let sent = unsafe { libc::send(socket.as_raw_fd(), request.as_ptr().cast(), request.len(), 0) };
+    let sent = unsafe {
+        libc::send(
+            socket.as_raw_fd(),
+            request.as_ptr().cast(),
+            request.len(),
+            0,
+        )
+    };
     if sent < 0 {
         return Err(io::Error::last_os_error());
     }
-    let got = unsafe { libc::recv(socket.as_raw_fd(), reply.as_mut_ptr().cast(), reply.len(), 0) };
+    let got = unsafe {
+        libc::recv(
+            socket.as_raw_fd(),
+            reply.as_mut_ptr().cast(),
+            reply.len(),
+            0,
+        )
+    };
     if got < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -1193,10 +1216,7 @@ mod tests {
     #[test]
     fn a_refused_pidfd_getfd_leaves_this_machine_open_and_says_how_to_fix_it() {
         for errno in [libc::EPERM, libc::EACCES, libc::ENOSYS] {
-            open_because(
-                || pidfd_getfd_answers(errno),
-                "pidfd_getfd is refused here",
-            );
+            open_because(|| pidfd_getfd_answers(errno), "pidfd_getfd is refused here");
         }
         open_because(
             || pidfd_getfd_answers(libc::EPERM),
@@ -1213,10 +1233,16 @@ mod tests {
         )
         .finish();
         // `run` returned its failure, which the test's stand-in for `main` says.
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 99, "{said}");
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 99,
+            "{said}"
+        );
         assert!(results.is_empty(), "the connector ran");
         let lack = io::Error::from_raw_os_error(libc::ENOMEM).to_string();
-        assert!(said.contains("pidfd_getfd") && said.contains(&lack), "{said}");
+        assert!(
+            said.contains("pidfd_getfd") && said.contains(&lack),
+            "{said}"
+        );
         assert!(!said.contains(OPEN_NOTE), "{said}");
     }
 
@@ -1229,7 +1255,13 @@ mod tests {
     }
 
     fn bind_to(fd: i32, address: &libc::sockaddr_storage, length: u32) -> i32 {
-        unsafe { libc::bind(fd, (address as *const libc::sockaddr_storage).cast(), length) }
+        unsafe {
+            libc::bind(
+                fd,
+                (address as *const libc::sockaddr_storage).cast(),
+                length,
+            )
+        }
     }
 
     // Each way a connector could take a connection from this machine.
@@ -1241,9 +1273,18 @@ mod tests {
         put(out, outcome(unsafe { libc::listen(tcp, 1) }));
         let mut bound: libc::sockaddr_in = unsafe { zeroed() };
         let mut size = size_of::<libc::sockaddr_in>() as u32;
-        unsafe { libc::getsockname(tcp, (&mut bound as *mut libc::sockaddr_in).cast(), &mut size) };
+        unsafe {
+            libc::getsockname(
+                tcp,
+                (&mut bound as *mut libc::sockaddr_in).cast(),
+                &mut size,
+            )
+        };
         let port = u16::from_be(bound.sin_port);
-        put(out, reach(at(Ipv4Addr::LOCALHOST, port), libc::SOCK_STREAM, |_| {}));
+        put(
+            out,
+            reach(at(Ipv4Addr::LOCALHOST, port), libc::SOCK_STREAM, |_| {}),
+        );
         let accepted = unsafe { libc::accept4(tcp, std::ptr::null_mut(), std::ptr::null_mut(), 0) };
         put(out, outcome(accepted));
         let unix = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM, 0) };
@@ -1254,7 +1295,8 @@ mod tests {
             *into = byte as libc::c_char;
         }
         let length = (size_of::<libc::sa_family_t>() + 1 + name.len()) as u32;
-        let bound = unsafe { libc::bind(unix, (&named as *const libc::sockaddr_un).cast(), length) };
+        let bound =
+            unsafe { libc::bind(unix, (&named as *const libc::sockaddr_un).cast(), length) };
         put(out, outcome(bound));
         let route = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE) };
         let mut kernel: libc::sockaddr_nl = unsafe { zeroed() };
@@ -1328,7 +1370,8 @@ mod tests {
             put(out, interrupted_after(longer, || blocking(silent)));
             put(out, blocking(working));
         };
-        let resolv_conf = scratch_file("resolv.conf", "nameserver 127.0.0.1\n");
+        let resolv_conf = std::env::temp_dir().join(format!("marfa-resolv-{}", std::process::id()));
+        std::fs::write(&resolv_conf, "nameserver 127.0.0.1\n").unwrap();
         let setup = Setup {
             resolv_conf: resolv_conf.clone(),
             ..Setup::supervised(vec![silent, working])
@@ -1341,12 +1384,6 @@ mod tests {
         assert_eq!(status, 0, "{said}");
         assert_eq!(results, vec![libc::ETIMEDOUT, 0]);
         let _ = std::fs::remove_file(resolv_conf);
-    }
-
-    fn scratch_file(name: &str, text: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("marfa-sandbox-{}-{name}", std::process::id()));
-        std::fs::write(&path, text).unwrap();
-        path
     }
 
     // Runs `body` in a network namespace of its own, with a route that makes
@@ -1372,7 +1409,12 @@ mod tests {
     fn enter_network_namespace() {
         let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
         let made = unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNET) };
-        assert_eq!(made, 0, "no network namespace: {}", io::Error::last_os_error());
+        assert_eq!(
+            made,
+            0,
+            "no network namespace: {}",
+            io::Error::last_os_error()
+        );
         std::fs::write("/proc/self/setgroups", "deny").unwrap();
         std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")).unwrap();
         std::fs::write("/proc/self/gid_map", format!("0 {gid} 1")).unwrap();
@@ -1423,7 +1465,8 @@ mod tests {
             // The witness: no interface has these addresses, yet each connects.
             let (status, outside, _) = start(Setup::outside(), || {}, tries).finish();
             assert_eq!((status, outside), (0, vec![0, 0]));
-            let (status, results, said) = start(Setup::supervised(Vec::new()), || {}, tries).finish();
+            let (status, results, said) =
+                start(Setup::supervised(Vec::new()), || {}, tries).finish();
             assert_eq!(status, 0, "{said}");
             assert_eq!(said, "");
             assert_eq!(results, vec![libc::EPERM, libc::EPERM]);
