@@ -42,6 +42,16 @@ describe("a connector's source", () => {
     'import { fetch } from "undici/index.js";',
     'await import("node:http");',
     'await import("undici");',
+    'new WebSocket("wss://vendor.example");',
+    'new EventSource("https://vendor.example");',
+    'new globalThis.WebSocket("wss://vendor.example");',
+    'process.getBuiltinModule("node:http");',
+    'import { createRequire } from "node:module";',
+    'import { createRequire } from "module";',
+    'await import("node:module");',
+    'const name = "node:http"; await import(name);',
+    "await import(`node:${String('http')}`);",
+    "await import(`node:http`);",
   ])("refuses %s", (code) => {
     expect(refusals(code)).toBe(1);
   });
@@ -53,6 +63,7 @@ describe("a connector's source", () => {
           'import { guardedFetch } from "@withmarfa/connector/fetch";',
           'await guardedFetch("https://vendor.example");',
           "await store.fetch(ids);",
+          'await import("./read.js");',
         ].join("\n"),
       ),
     ).toBe(0);
