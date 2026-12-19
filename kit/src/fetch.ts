@@ -228,9 +228,9 @@ function checked(url: URL, allowHttp: boolean, hop: number): URL {
 }
 
 // As Node's fetch decodes (undici 8.14 in Node 26.15): the codings in reverse
-// order, at most five, each flushed leniently so an empty or cut body is not an
-// error, and `deflate` with or without its zlib header. A coding it does not
-// know leaves the body as it was sent.
+// order, at most five, gzip and deflate flushed leniently so an empty or cut
+// body is not an error, and `deflate` with or without its zlib header. A
+// coding it does not know leaves the body as it was sent.
 const maxCodings = 5;
 const lenient = {
   flush: zlib.constants.Z_SYNC_FLUSH,
@@ -264,6 +264,17 @@ function decodersFor(header: string | undefined): Transform[] {
           zlib.createBrotliDecompress({
             flush: zlib.constants.BROTLI_OPERATION_FLUSH,
             finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH,
+          }),
+        );
+        break;
+      case "zstd":
+        // Node 22.12 has no zstd decoder (Node 22.15 added it).
+        if (typeof zlib.createZstdDecompress !== "function") return [];
+        decoders.push(
+          zlib.createZstdDecompress({
+            flush: zlib.constants.ZSTD_e_continue,
+            finishFlush: zlib.constants.ZSTD_e_end,
+            params: { [zlib.constants.ZSTD_d_windowLogMax]: 23 },
           }),
         );
         break;

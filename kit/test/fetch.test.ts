@@ -13,6 +13,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
+import * as zlib from "node:zlib";
 import {
   brotliCompressSync,
   deflateRawSync,
@@ -145,6 +146,7 @@ const redirect =
     res.writeHead(status, { Location: to }).end();
   };
 
+const hasZstd = typeof zlib.zstdCompressSync === "function";
 const hosts = (value: string): PrivateHosts =>
   privateHostSet(value, "test_private_hosts");
 const local = { allowHttp: true, privateHosts: hosts("127.0.0.1") };
@@ -532,6 +534,25 @@ describe("the size cap", () => {
     });
     await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
   });
+
+  it.skipIf(!hasZstd)(
+    "counts bytes decoded from zstd, so a zstd bomb stops at the cap",
+    async () => {
+      const bomb = zlib.zstdCompressSync(Buffer.alloc(8 << 20));
+      expect(bomb.byteLength).toBeLessThan(1 << 20);
+      route(ports.a, "/", (_seen, res) => {
+        res.writeHead(200, { "Content-Encoding": "zstd" }).end(bomb);
+      });
+      const response = await guardedFetch(a("/"), {
+        ...local,
+        maxBytes: 1 << 20,
+      });
+      await expect(response.text()).rejects.toBeInstanceOf(BodyTooLarge);
+      // Witness: under a cap the decoded body fits, it is read whole.
+      const whole = await guardedFetch(a("/"), { ...local, maxBytes: 9 << 20 });
+      expect((await whole.arrayBuffer()).byteLength).toBe(8 << 20);
+    },
+  );
 });
 
 describe("an abort signal", () => {
@@ -655,6 +676,40 @@ describe("what is sent and answered", () => {
         (error: unknown) => error,
       );
       expect(got).toEqual(expected);
+    });
+
+    // Node 22.12 has no zstd in zlib; Node 22.15 and later do.
+    describe.skipIf(!hasZstd)("zstd", () => {
+      it.each([
+        ["zstd", "zstd", () => zlib.zstdCompressSync("plain")],
+        [
+          "gzip, then zstd",
+          "gzip, zstd",
+          () => zlib.zstdCompressSync(gzipSync("plain")),
+        ],
+      ])("%s", async (_name, coding, body) => {
+        route(ports.a, "/", (_seen, res) => {
+          res.writeHead(200, { "Content-Encoding": coding }).end(body());
+        });
+        const expected = await fetch(a("/")).then((response) =>
+          response.text(),
+        );
+        expect(expected).toBe("plain");
+        const got = await guardedFetch(a("/"), local);
+        expect(await got.text()).toBe(expected);
+      });
+
+      it("errors a body cut short, as fetch does", async () => {
+        const whole = zlib.zstdCompressSync("cut short");
+        route(ports.a, "/", (_seen, res) => {
+          res
+            .writeHead(200, { "Content-Encoding": "zstd" })
+            .end(whole.subarray(0, whole.length - 4));
+        });
+        await expect(fetch(a("/")).then((r) => r.text())).rejects.toThrow();
+        const got = await guardedFetch(a("/"), local);
+        await expect(got.text()).rejects.toThrow("unexpected end of file");
+      });
     });
 
     it("refuses more than five codings, as fetch does", async () => {
