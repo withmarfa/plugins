@@ -1,4 +1,10 @@
 import { SettingsRefused } from "@withmarfa/connector";
+import {
+  BodyTooLarge,
+  guardedFetch,
+  providerAddress,
+  type ProviderAddress,
+} from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
 
 // Raindrop's own collection ids: 0 all but Trash, -1 Unsorted, -99 Trash.
@@ -94,27 +100,10 @@ export interface WriteOptions {
   readonly durable?: boolean;
 }
 
-export function endpoint(value: string): string {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new SettingsRefused("raindrop_api_url is not an address");
-  }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-  if (
-    url.username !== "" ||
-    url.password !== "" ||
-    url.search !== "" ||
-    url.hash !== "" ||
-    (url.protocol !== "https:" && !(local && url.protocol === "http:"))
-  ) {
-    throw new SettingsRefused(
-      "raindrop_api_url must be an https address (http only on this machine), without credentials, a query or a fragment",
-    );
-  }
-  if (!url.pathname.endsWith("/")) url.pathname += "/";
-  return url.href;
+export function endpoint(value: string): ProviderAddress {
+  const address = providerAddress(value, "raindrop_api_url");
+  if (!address.url.pathname.endsWith("/")) address.url.pathname += "/";
+  return address;
 }
 
 export interface ClientOptions {
@@ -129,30 +118,29 @@ export type FileAnswer =
   { readonly bytes: Response } | { readonly link: string } | undefined;
 
 export class RaindropClient {
+  private readonly address: ProviderAddress;
   private readonly base: string;
 
   constructor(private readonly options: ClientOptions) {
-    this.base = endpoint(options.base);
+    this.address = endpoint(options.base);
+    this.base = this.address.url.href;
   }
 
   // A 401, or a 403 on the account, is the token refused, which stops the run; a 403 on anything else is that one thing refused.
-  // `whole` limits the whole answer, body included, to the time; otherwise only the wait for the answer's headers, for a body that is a file.
+  // Without `file` the time limits the whole answer, body included; with it, only the wait for the answer's headers, for a body that is a file of at most `file.maxBytes`.
   private async send(
     url: URL,
     accept: string,
-    whole: boolean,
+    file?: { maxBytes: number },
     write?: { method: string; body?: unknown; durable: boolean },
   ): Promise<Response> {
     const { signal, token } = this.options;
     const response = await this.options.pacer.run(
       async () => {
         signal.throwIfAborted();
-        const limit = new AbortController();
-        const timer = setTimeout(() => {
-          limit.abort();
-        }, timeoutMs);
         try {
-          return await fetch(url, {
+          return await guardedFetch(url, {
+            ...this.address.reach,
             method: write?.method ?? "GET",
             headers: {
               Authorization: `Bearer ${token}`,
@@ -165,16 +153,18 @@ export class RaindropClient {
               body: JSON.stringify(write.body),
             }),
             redirect: "manual",
-            signal: AbortSignal.any([
-              signal,
-              whole ? AbortSignal.timeout(timeoutMs) : limit.signal,
-            ]),
+            signal,
+            ...(file === undefined
+              ? { timeoutMs }
+              : {
+                  firstByteMs: timeoutMs,
+                  timeoutMs: Infinity,
+                  maxBytes: file.maxBytes,
+                }),
           });
         } catch (error) {
-          if (signal.aborted) throw error;
+          if (signal.aborted || error instanceof BodyTooLarge) throw error;
           throw new RaindropFailed(undefined, url.pathname);
-        } finally {
-          clearTimeout(timer);
         }
       },
       write === undefined || write.durable
@@ -204,7 +194,7 @@ export class RaindropClient {
     for (const [name, value] of Object.entries(query)) {
       url.searchParams.set(name, value);
     }
-    const response = await this.send(url, "application/json", true);
+    const response = await this.send(url, "application/json");
     return this.answered(response, path, missing);
   }
 
@@ -244,7 +234,7 @@ export class RaindropClient {
     options: WriteOptions = {},
   ): Promise<Record<string, unknown> | undefined> {
     const url = new URL(path, this.base);
-    const response = await this.send(url, "application/json", true, {
+    const response = await this.send(url, "application/json", undefined, {
       method,
       body,
       durable: options.durable ?? true,
@@ -299,7 +289,7 @@ export class RaindropClient {
   async exists(urls: readonly string[]): Promise<number[]> {
     const path = "import/url/exists";
     const url = new URL(path, this.base);
-    const response = await this.send(url, "application/json", true, {
+    const response = await this.send(url, "application/json", undefined, {
       method: "POST",
       body: { urls },
       durable: true,
@@ -363,11 +353,11 @@ export class RaindropClient {
     return link;
   }
 
-  // A redirect is handed back as a link, for the caller to follow without the token.
-  async file(id: string): Promise<FileAnswer> {
+  // A redirect is handed back as a link, for the caller to follow without the token. A file over `maxBytes` throws the kit's `BodyTooLarge`.
+  async file(id: string, maxBytes: number): Promise<FileAnswer> {
     const path = `raindrop/${encodeURIComponent(id)}/file`;
     const url = new URL(path, this.base);
-    const response = await this.send(url, "*/*", false);
+    const response = await this.send(url, "*/*", { maxBytes });
     if (response.status === 404) {
       await response.body?.cancel();
       return undefined;
