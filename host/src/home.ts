@@ -56,6 +56,10 @@ export class Home {
     return join(this.root, "status.json");
   }
 
+  get updateError(): string {
+    return join(this.root, "update-error");
+  }
+
   get serviceRecord(): string {
     return join(this.root, "service.json");
   }

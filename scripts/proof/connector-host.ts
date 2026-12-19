@@ -57,7 +57,13 @@ async function archiveHost(work: string, home: string): Promise<string> {
     platform.startsWith("linux") && launcher
       ? { launcher: await readFile(launcher) }
       : {};
-  await writeHostRelease(version, work, "withmarfa/plugins", parts, [platform]);
+  await writeHostRelease(
+    version,
+    work,
+    { repository: "withmarfa/plugins" },
+    parts,
+    [platform],
+  );
   const stage = join(home, "versions", `.stage-${String(process.pid)}-proof`);
   await mkdir(stage, { recursive: true });
   await run("tar", [

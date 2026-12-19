@@ -133,6 +133,7 @@ describe("status as JSON", () => {
       polled_at: "2026-11-23T09:00:00.000Z",
       poll_error: null,
       degraded: null,
+      update_error: null,
     });
   });
 
@@ -165,6 +166,7 @@ describe("status as JSON", () => {
       polled_at: null,
       poll_error: null,
       degraded: null,
+      update_error: null,
     });
   });
 
@@ -189,6 +191,7 @@ describe("status as JSON", () => {
       polled_at: null,
       poll_error: null,
       degraded: null,
+      update_error: null,
     });
     expect(existsSync(home.root)).toBe(false);
   });
@@ -322,6 +325,20 @@ describe("status as JSON", () => {
         sandboxed: false,
       },
     });
+  });
+
+  it("says why the last update check did not go through, running or not, and prints it", () => {
+    const home = linkedHome();
+    const reason =
+      "Release 0.0.42 waits, since the proof of who built it could not be checked: Sigstore's trust root could not be fetched (offline). Nothing was changed.";
+    writeFileSync(home.updateError, `${reason}\n`);
+    expect(reported(home, { kind: "unsupported" })).toMatchObject({
+      running: false,
+      update_error: reason,
+    });
+    const io = printed();
+    status(home, io, { kind: "unsupported" });
+    expect(io.outs).toContain(`Last update check: ${reason}`);
   });
 
   it("prints the release in the text form from the same place", () => {

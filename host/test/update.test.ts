@@ -25,6 +25,7 @@ import { heldVersion, takeLock } from "../src/lock.js";
 import { updateExit } from "../src/service.js";
 import {
   activateRelease,
+  checkProof,
   dailyUpdate,
   dayMs,
   hostArchiveName,
@@ -32,10 +33,18 @@ import {
   updateLockName,
   UpdateRefused,
   updateRelease,
+  UpdateWaits,
   type UpdateRequest,
 } from "../src/update.js";
+import {
+  maxProofBytes,
+  ProofRefused,
+  proofName,
+  type ReleaseProof,
+} from "../src/proof.js";
 import { tarGz } from "../../scripts/release/tar.js";
 import { marfaAnswer, scratch } from "./helpers.js";
+import { fixture, released } from "./proof-fixtures.js";
 
 const repo = "withmarfa/plugins";
 
@@ -46,6 +55,33 @@ afterEach(() => {
 function sha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
+
+// Stands in for GitHub's proof, which only a release run can make: it names the files it vouches for.
+function standInProof(
+  version: string,
+  subjects: { name: string; sha256: string }[],
+): Buffer {
+  return Buffer.from(JSON.stringify({ version, subjects }));
+}
+
+const standIn: ReleaseProof = {
+  vouch(bundle, expected) {
+    const read = JSON.parse(bundle.toString()) as {
+      version: string;
+      subjects: { name: string; sha256: string }[];
+    };
+    if (read.version !== expected.version)
+      throw new ProofRefused("its tag is not the release's");
+    return {
+      names: (name, sha256) =>
+        read.subjects.some(
+          (subject) => subject.name === name && subject.sha256 === sha256,
+        ),
+    };
+  },
+};
+
+const vouched = { publisher: released.publisher, proof: standIn };
 
 interface Route {
   // 0 never answers.
@@ -113,7 +149,7 @@ function archiveFor(
 ): {
   name: string;
   bytes: Buffer;
-  checksums: Buffer;
+  proof: Buffer;
 } {
   const name = hostArchiveName(version, platform);
   const bytes = tarGz([
@@ -141,7 +177,7 @@ function archiveFor(
   return {
     name,
     bytes,
-    checksums: Buffer.from(`${sha256(bytes)}  ${name}\n`),
+    proof: standInProof(version, [{ name, sha256: sha256(bytes) }]),
   };
 }
 
@@ -190,7 +226,7 @@ function leftovers(root: string): string[] {
 }
 
 describe("updating the connector host", () => {
-  it("switches current only after the checksum matches, and drops older copies", async () => {
+  it("switches current only once the proof names the archive, and drops older copies", async () => {
     const platform = "darwin-arm64";
     const newest = "0.0.4";
     const packed = archiveFor(newest, platform);
@@ -212,13 +248,10 @@ describe("updating the connector host", () => {
           body: packed.bytes,
         },
       );
-      server.routes.set(
-        `${prefix}/releases/download/v${newest}/checksums.txt`,
-        {
-          status: 200,
-          body: packed.checksums,
-        },
-      );
+      server.routes.set(`${prefix}/releases/download/v${newest}/${proofName}`, {
+        status: 200,
+        body: packed.proof,
+      });
       const root = scratch();
       plant(root, ["0.0.0", "0.0.1", "0.0.2"], "0.0.1");
       const outcome = await updateRelease({
@@ -226,11 +259,15 @@ describe("updating the connector host", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
       });
       expect(outcome).toEqual({ kind: "updated", version: newest });
       expect(readlinkSync(join(root, "current"))).toBe(`versions/${newest}`);
       expect(versionsOf(root)).toEqual(["0.0.1", "0.0.2", "0.0.4"]);
+      expect(server.paths.some((path) => path.endsWith("/checksums.txt"))).toBe(
+        false,
+      );
       expect(leftovers(root)).toEqual([]);
       expect(
         readFileSync(join(root, "versions", newest, "lib", "host.mjs"), "utf8"),
@@ -240,7 +277,7 @@ describe("updating the connector host", () => {
     }
   });
 
-  it("leaves current where it is when the checksum does not match", async () => {
+  it("leaves current where it is when the proof does not name the archive", async () => {
     const platform = "linux-x64";
     const newest = "0.0.4";
     const packed = archiveFor(newest, platform);
@@ -262,13 +299,12 @@ describe("updating the connector host", () => {
           body: packed.bytes,
         },
       );
-      server.routes.set(
-        `${prefix}/releases/download/v${newest}/checksums.txt`,
-        {
-          status: 200,
-          body: Buffer.from(`${"ab".repeat(32)}  ${packed.name}\n`),
-        },
-      );
+      server.routes.set(`${prefix}/releases/download/v${newest}/${proofName}`, {
+        status: 200,
+        body: standInProof(newest, [
+          { name: packed.name, sha256: "ab".repeat(32) },
+        ]),
+      });
       const root = scratch();
       plant(root, ["0.0.1"], "0.0.1");
       const request: UpdateRequest = {
@@ -276,10 +312,13 @@ describe("updating the connector host", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
       };
       await expect(updateRelease(request)).rejects.toThrow(UpdateRefused);
-      await expect(updateRelease(request)).rejects.toThrow(/does not match/);
+      await expect(updateRelease(request)).rejects.toThrow(
+        /does not name marfa-connector-host-0\.0\.4-linux-x64\.tar\.gz/,
+      );
       await expect(updateRelease(request)).rejects.toThrow(
         /Nothing was changed\.$/,
       );
@@ -318,6 +357,8 @@ describe("updating the connector host", () => {
           version: "0.0.1",
           platform,
           repository: repo,
+          ...vouched,
+          ...vouched,
           origin: server.origin,
         }),
       ).rejects.toThrow(/Nothing was changed\.$/);
@@ -347,6 +388,7 @@ describe("updating the connector host", () => {
         version: "0.0.1",
         platform: "darwin-x64",
         repository: repo,
+        ...vouched,
         origin: server.origin,
       });
       expect(outcome).toEqual({ kind: "stay" });
@@ -381,13 +423,10 @@ describe("updating the connector host", () => {
           body: packed.bytes,
         },
       );
-      server.routes.set(
-        `${prefix}/releases/download/v${newest}/checksums.txt`,
-        {
-          status: 200,
-          body: packed.checksums,
-        },
-      );
+      server.routes.set(`${prefix}/releases/download/v${newest}/${proofName}`, {
+        status: 200,
+        body: packed.proof,
+      });
       const root = scratch();
       plant(root, ["0.0.1"], "0.0.1");
       const request = {
@@ -395,6 +434,7 @@ describe("updating the connector host", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
         env: { MARFA_CONNECTOR_HOST_NO_UPDATE: "1" },
       };
@@ -435,6 +475,7 @@ describe("updating the connector host", () => {
         version: "0.0.1",
         platform: "darwin-arm64",
         repository: repo,
+        ...vouched,
         origin: server.origin,
         env: {},
         now,
@@ -456,6 +497,273 @@ describe("updating the connector host", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+// v0.0.41's real proof, served as the newest release beside a stand-in archive.
+function releasedProof(
+  server: Server,
+  options: { proof?: Route; archive?: Buffer; repository?: string } = {},
+): { root: string; request: UpdateRequest; archivePath: string } {
+  const platform = "darwin-arm64";
+  const version = released.version;
+  const prefix = `/${options.repository ?? repo}`;
+  const archivePath = `${prefix}/releases/download/v${version}/${hostArchiveName(version, platform)}`;
+  server.routes.set(`${prefix}/releases/latest`, {
+    status: 302,
+    location: `${prefix}/releases/tag/v${version}`,
+  });
+  server.routes.set(`${prefix}/releases/tag/v${version}`, {
+    status: 200,
+    body: Buffer.from("release"),
+  });
+  server.routes.set(`${prefix}/releases/download/v${version}/${proofName}`, {
+    status: 200,
+    body: fixture("v0.0.41.sigstore.json"),
+    ...options.proof,
+  });
+  server.routes.set(archivePath, {
+    status: 200,
+    body: options.archive ?? archiveFor(version, platform).bytes,
+  });
+  const root = scratch();
+  plant(root, ["0.0.40"], "0.0.40");
+  return {
+    root,
+    archivePath,
+    request: {
+      root,
+      version: "0.0.40",
+      platform,
+      repository: options.repository ?? repo,
+      origin: server.origin,
+      publisher: released.publisher,
+    },
+  };
+}
+
+async function refusal(update: Promise<unknown>): Promise<Error> {
+  try {
+    await update;
+  } catch (error) {
+    expect(error).toBeInstanceOf(UpdateRefused);
+    return error as Error;
+  }
+  throw new Error("the update went through");
+}
+
+function untouched(root: string): void {
+  expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.40");
+  expect(readdirSync(join(root, "versions"))).toEqual(["0.0.40"]);
+}
+
+describe("the proof of who built a release", () => {
+  it("refuses the genuine proof beside a swapped archive", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server);
+      const refused = await refusal(updateRelease(request));
+      expect(refused).not.toBeInstanceOf(UpdateWaits);
+      expect(refused.message).toBe(
+        "GitHub's proof that withmarfa/plugins's release workflow built release 0.0.41 does not hold: it does not name marfa-connector-host-0.0.41-darwin-arm64.tar.gz at the SHA-256 downloaded. Nothing was changed.",
+      );
+      expect(server.paths).toContain(archivePath);
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a proof from another tag before it downloads the archive", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server, {
+        proof: { status: 200, body: fixture("v0.0.40.sigstore.json") },
+      });
+      expect((await refusal(updateRelease(request))).message).toMatch(
+        /^GitHub's proof that withmarfa\/plugins's release workflow built release 0\.0\.41 does not hold: its (signing workflow|tag) is not .*\. Nothing was changed\. If this host is too old to know the keys Sigstore signs with now, update it in place, keeping its link and connectors: curl -fsSL https:\/\/raw\.githubusercontent\.com\/withmarfa\/plugins\/main\/host\/install\.sh \| sh -s -- --update$/,
+      );
+      expect(server.paths).not.toContain(archivePath);
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses the proof of another repository's release", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server, {
+        repository: "someone/plugins",
+      });
+      expect((await refusal(updateRelease(request))).message).toMatch(
+        /someone\/plugins's release workflow built release 0\.0\.41 does not hold/,
+      );
+      expect(server.paths).not.toContain(archivePath);
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a release with no proof, and never takes the checksums instead", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server, {
+        proof: { status: 404 },
+      });
+      server.routes.set(`/${repo}/releases/download/v0.0.41/checksums.txt`, {
+        status: 200,
+        body: fixture("v0.0.41.sigstore.json"),
+      });
+      const refused = await refusal(updateRelease(request));
+      expect(refused).not.toBeInstanceOf(UpdateWaits);
+      expect(refused.message).toBe(
+        `Release 0.0.41 has no proof of who built it (${proofName}), so it was refused. Nothing was changed.`,
+      );
+      expect(server.paths).not.toContain(archivePath);
+      expect(server.paths.some((path) => path.endsWith("/checksums.txt"))).toBe(
+        false,
+      );
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses a malformed proof and one larger than a proof is", async () => {
+    const server = await listen();
+    try {
+      for (const body of [
+        Buffer.from("{"),
+        Buffer.alloc(maxProofBytes + 1, " "),
+      ]) {
+        const { root, request, archivePath } = releasedProof(server, {
+          proof: { status: 200, body },
+        });
+        const refused = await refusal(updateRelease(request));
+        expect(refused).not.toBeInstanceOf(UpdateWaits);
+        expect(refused.message).toMatch(
+          /does not hold: (it is not a Sigstore bundle|it is larger than 1048576 bytes)/,
+        );
+        expect(server.paths).not.toContain(archivePath);
+        untouched(root);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("waits on a proof that does not arrive within its deadline", async () => {
+    const server = await listen();
+    try {
+      const { root, request } = releasedProof(server, {
+        proof: { status: 0 },
+      });
+      const waited = await refusal(
+        updateRelease({ ...request, deadlines: { firstByteMs: 100 } }),
+      );
+      expect(waited).toBeInstanceOf(UpdateWaits);
+      expect(waited.message).toMatch(
+        /^Release 0\.0\.41 waits, since the proof of who built it could not be checked: .*did not answer within 0\.1 seconds\. Nothing was changed\.$/,
+      );
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("records why a check did not go through, and clears it once one does", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server, {
+        proof: { status: 0 },
+      });
+      const waited = await refusal(
+        updateRelease({ ...request, deadlines: { firstByteMs: 100 } }),
+      );
+      expect(server.paths).not.toContain(archivePath);
+      untouched(root);
+      const recorded = new Home(root).updateError;
+      expect(readFileSync(recorded, "utf8")).toBe(`${waited.message}\n`);
+      server.routes.set(`/${repo}/releases/latest`, {
+        status: 302,
+        location: `/${repo}/releases/tag/v0.0.40`,
+      });
+      server.routes.set(`/${repo}/releases/tag/v0.0.40`, {
+        status: 200,
+        body: Buffer.from("release"),
+      });
+      expect(await updateRelease(request)).toEqual({ kind: "stay" });
+      expect(existsSync(recorded)).toBe(false);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("cannot update a copy built outside a release", async () => {
+    const server = await listen();
+    try {
+      const { root, request, archivePath } = releasedProof(server);
+      const unbuilt = { ...request, publisher: undefined };
+      expect((await refusal(updateRelease(unbuilt))).message).toBe(
+        "This copy was not built by a release, so it cannot update. Nothing was changed.",
+      );
+      expect(server.paths).not.toContain(archivePath);
+      untouched(root);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("the check the release runs before it publishes", () => {
+  const checksums = fixture("v0.0.41/checksums.txt");
+  const named = { name: "checksums.txt", sha256: sha256(checksums) };
+  const built = {
+    repository: released.repository,
+    publisher: released.publisher,
+  };
+
+  function refused(check: () => unknown): string {
+    try {
+      check();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ProofRefused);
+      return (error as Error).message;
+    }
+    throw new Error("the proof held");
+  }
+
+  it("holds for v0.0.41's proof and a file it names, with the root the host carries", () => {
+    expect(() => {
+      checkProof("0.0.41", fixture("v0.0.41.sigstore.json"), [named], built);
+    }).not.toThrow();
+  });
+
+  it("is refused for a file the proof does not name, another tag's proof, and a copy built outside a release", () => {
+    expect(
+      refused(() => {
+        checkProof(
+          "0.0.41",
+          fixture("v0.0.41.sigstore.json"),
+          [named, { name: "checksums.txt", sha256: "0".repeat(64) }],
+          built,
+        );
+      }),
+    ).toBe("it does not name checksums.txt at its SHA-256");
+    expect(
+      refused(() => {
+        checkProof("0.0.41", fixture("v0.0.40.sigstore.json"), [named], built);
+      }),
+    ).toMatch(/signing workflow|tag/);
+    expect(
+      refused(() => {
+        checkProof("0.0.41", fixture("v0.0.41.sigstore.json"), [named]);
+      }),
+    ).toBe(
+      "this copy was not built by a release, so it has no repository to hold the proof to",
+    );
   });
 });
 
@@ -539,9 +847,9 @@ function serveRelease(server: Server, version: string, platform: string): void {
     status: 200,
     body: packed.bytes,
   });
-  server.routes.set(`${prefix}/releases/download/v${version}/checksums.txt`, {
+  server.routes.set(`${prefix}/releases/download/v${version}/${proofName}`, {
     status: 200,
-    body: packed.checksums,
+    body: packed.proof,
   });
 }
 
@@ -569,6 +877,8 @@ describe("one update at a time", () => {
           version: "0.0.1",
           platform: "darwin-arm64",
           repository: repo,
+          ...vouched,
+          ...vouched,
           origin: server.origin,
           deadlines: { firstByteMs: 100 },
         }),
@@ -595,6 +905,7 @@ describe("one update at a time", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
         deadlines: { archiveTotalMs: 150 },
       };
@@ -637,6 +948,7 @@ describe("one update at a time", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
       });
       expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.4");
@@ -667,6 +979,9 @@ describe("one update at a time", () => {
             version: "0.0.1",
             platform,
             repository: repo,
+            ...vouched,
+            ...vouched,
+            ...vouched,
             origin: server.origin,
             lockWaitMs: 100,
           }),
@@ -693,6 +1008,7 @@ describe("one update at a time", () => {
         version: "0.0.1",
         platform,
         repository: repo,
+        ...vouched,
         origin: server.origin,
       };
       const outcomes = await Promise.all([
@@ -1037,5 +1353,41 @@ describe("the daily check in run", () => {
     stop();
     await expect(running).resolves.toBe(0);
     expect(signal?.aborted).toBe(true);
+  });
+  it("tries a check that failed again after the retry interval while it runs", async () => {
+    const home = linked();
+    let stop = (): void => undefined;
+    let started = 0;
+    const running = run({
+      home,
+      env: {},
+      execPath: process.execPath,
+      stopped: new Promise((done) => {
+        stop = done;
+      }),
+      version: "0.0.1",
+      tickMs: 10,
+      checkEveryMs: dayMs,
+      retryMs: 50,
+      maintain: () => {
+        started += 1;
+        return started === 1
+          ? Promise.reject(new UpdateWaits("offline"))
+          : Promise.resolve({ kind: "stay" });
+      },
+      send: () =>
+        Promise.resolve(
+          marfaAnswer(200, {
+            id: "host-1",
+            name: "Studio Mac",
+            connectors: [],
+          }),
+        ),
+    });
+    await new Promise((done) => setTimeout(done, 400));
+    // Once a check goes through, the next waits a day.
+    expect(started).toBe(2);
+    stop();
+    await expect(running).resolves.toBe(0);
   });
 });

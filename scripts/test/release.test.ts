@@ -1,20 +1,38 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { parse } from "yaml";
 import type { Platform } from "../node-pin.js";
 import { platforms } from "../node-pin.js";
-import { hostArchiveName, installHostName } from "../release/host-archive.js";
+import {
+  hostArchiveName,
+  nodeFor,
+  writeHostRelease,
+} from "../release/host-archive.js";
 import type { Index } from "../release/only-adds.js";
 import {
   assertAbsent,
+  assertInstallerNames,
   build,
   checksumsFile,
+  hostCheck,
+  proofFile,
   publish,
   versionOf,
   versionOfTag,
+  type HostCheck,
 } from "../release/release.js";
 import { emptyTree, remove, writePlugin } from "./plugin-fixtures.js";
 
@@ -49,8 +67,9 @@ async function standInNode(
 
 const parts = {
   node: standInNode,
-  async bundleHost(file: string): Promise<void> {
+  async bundleHost(file: string): Promise<string> {
     await writeFile(file, "console.log('host')\n");
+    return "";
   },
   launcher: Buffer.from("#!/bin/sh\nexit 0\n"),
 };
@@ -68,7 +87,6 @@ function releaseFiles(version = "0.0.13"): string[] {
     "alpha.plugin.json",
     "beta.plugin.json",
     checksumsFile,
-    installHostName,
     ...platforms.map((platform) => hostArchiveName(version, platform)),
     "plugins.json",
   ];
@@ -184,6 +202,20 @@ describe("publishing", () => {
   let fake: string;
   let log: string;
   let state: string;
+  let proof: string;
+  let previous: string;
+
+  // Logs beside gh's calls, so the order shows, and refuses when FAKE_CHECK_FAIL names the archive's version.
+  const check: HostCheck = (archive, version, bundle, files) => {
+    appendFileSync(
+      log,
+      `check ${archive} ${version} ${bundle} ${files.join(" ")}\n`,
+    );
+    return process.env["FAKE_CHECK_FAIL"] !== undefined &&
+      archive.includes(`-${process.env["FAKE_CHECK_FAIL"]}-`)
+      ? Promise.reject(new Error("the host refuses the proof"))
+      : Promise.resolve();
+  };
 
   function fakeGh(view: "absent" | "draft" | "published" | "error"): void {
     writeFileSync(state, `${view}\n`);
@@ -195,6 +227,12 @@ describe("publishing", () => {
     fake = join(folder, "gh");
     log = join(folder, "calls.log");
     state = join(folder, "state");
+    proof = join(folder, "attestation.jsonl");
+    await writeFile(proof, '{"mediaType":"bundle"}\n');
+    const assets = join(folder, "assets");
+    await mkdir(assets);
+    previous = join(folder, "previous");
+    await mkdir(previous);
     await writeFile(
       fake,
       [
@@ -203,6 +241,7 @@ describe("publishing", () => {
         'state=$(cat "$FAKE_GH_STATE")',
         'case "$1 $2" in',
         '  "release view")',
+        '    case "$*" in *tagName*) printf "%s\\n" "$FAKE_GH_LATEST"; exit 0 ;; esac',
         '    case "$state" in',
         "      draft) echo '{\"isDraft\":true}' ;;",
         "      published) echo '{\"isDraft\":false}' ;;",
@@ -211,6 +250,22 @@ describe("publishing", () => {
         "    esac ;;",
         '  "release create") echo draft > "$FAKE_GH_STATE" ;;',
         '  "release delete") echo absent > "$FAKE_GH_STATE" ;;',
+        '  "release upload") shift 3; cp "$@" "$FAKE_GH_ASSETS/" ;;',
+        '  "release download")',
+        "    shift 2; tag=$1; shift",
+        '    from=$FAKE_GH_ASSETS; [ "$tag" = v0.0.12 ] && from=$FAKE_GH_PREVIOUS',
+        "    while [ $# -gt 0 ]; do",
+        '      case "$1" in',
+        "        --dir) dir=$2; shift 2 ;;",
+        '        --pattern) for file in "$from"/$2; do [ -e "$file" ] && cp "$file" "$dir/"; done; shift 2 ;;',
+        "        *) shift ;;",
+        "      esac",
+        "    done ;;",
+        '  "attestation verify")',
+        '    case "${FAKE_GH_FAIL:-}" in',
+        '      verify) echo "verification failed" >&2; exit 1 ;;',
+        '      verify-previous) case "$3" in *-0.0.12-*) echo "verification failed" >&2; exit 1 ;; esac ;;',
+        "    esac ;;",
         '  "release edit")',
         '    case "${FAKE_GH_FAIL:-}" in',
         '      edit) echo "edit failed" >&2; exit 1 ;;',
@@ -225,6 +280,12 @@ describe("publishing", () => {
     await chmod(fake, 0o755);
     vi.stubEnv("FAKE_GH_STATE", state);
     vi.stubEnv("FAKE_GH_LOG", log);
+    vi.stubEnv("FAKE_GH_ASSETS", assets);
+    vi.stubEnv("FAKE_GH_PREVIOUS", previous);
+    vi.stubEnv(
+      "FAKE_GH_LATEST",
+      JSON.stringify({ tagName: "v0.0.9", assets: [{ name: "plugins.json" }] }),
+    );
     fakeGh("absent");
     await releaseBuild();
   });
@@ -251,13 +312,23 @@ describe("publishing", () => {
   it("refuses a tag no later than the latest release, creating nothing, and publishes a later one", async () => {
     for (const version of ["0.0.13", "0.0.20"]) {
       await expect(
-        publish("v0.0.13", out, { gh: fake, published: listing(version) }),
+        publish("v0.0.13", out, {
+          gh: fake,
+          check,
+          proof,
+          published: listing(version),
+        }),
       ).rejects.toThrow(`alpha at ${version}`);
     }
     expect(
       (await calls()).filter((call) => call.startsWith("release create")),
     ).toEqual([]);
-    await publish("v0.0.13", out, { gh: fake, published: listing("0.0.9") });
+    await publish("v0.0.13", out, {
+      gh: fake,
+      check,
+      proof,
+      published: listing("0.0.9"),
+    });
     expect(
       (await calls()).some((call) => call.startsWith("release create")),
     ).toBe(true);
@@ -270,8 +341,13 @@ describe("publishing", () => {
       .filter(Boolean);
 
   it("creates the release of the tag with every asset, marked latest, never overwriting", async () => {
-    const files = await publish("v0.0.13", out, { gh: fake, published: none });
-    expect(files).toEqual(releaseFiles());
+    const files = await publish("v0.0.13", out, {
+      gh: fake,
+      check,
+      proof,
+      published: none,
+    });
+    expect(files).toEqual([...releaseFiles(), proofFile]);
     const all = await calls();
     expect(all[0]).toBe("release view v0.0.13 --json isDraft");
     const create = all[1] ?? "";
@@ -283,20 +359,227 @@ describe("publishing", () => {
     for (const file of files) expect(create).not.toContain(join(out, file));
     const upload = all[2] ?? "";
     expect(upload).toMatch(/^release upload v0\.0\.13 /);
-    for (const file of files) expect(upload).toContain(join(out, file));
-    expect(all[3]).toBe("release edit v0.0.13 --draft=false --latest");
-    expect(all).toHaveLength(4);
+    for (const file of releaseFiles())
+      expect(upload).toContain(join(out, file));
+    expect(upload).toMatch(new RegExp(`/${proofFile} |/${proofFile}$`));
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
+  });
+
+  it("publishes the attestation's bundle outside the checksums, and checks each host archive the draft holds against the copy it holds first", async () => {
+    await publish("v0.0.13", out, { gh: fake, check, proof, published: none });
+    const all = await calls();
+    const download = all.findIndex((call) =>
+      call.startsWith("release download"),
+    );
+    expect(all[download]).toContain(`--pattern ${proofFile}`);
+    expect(all[download]).toContain("--pattern marfa-connector-host-*.tar.gz");
+    const verified = all.filter((call) =>
+      call.startsWith("attestation verify"),
+    );
+    expect(verified).toHaveLength(platforms.length);
+    for (const [index, platform] of platforms.entries()) {
+      const call = verified[index] ?? "";
+      expect(call).toContain(`/${hostArchiveName("0.0.13", platform)} `);
+      expect(call).toMatch(new RegExp(`--bundle \\S+/${proofFile} `));
+      expect(call).toContain("--repo withmarfa/plugins");
+      expect(call).toContain(
+        "--cert-identity https://github.com/withmarfa/plugins/.github/workflows/release.yml@refs/tags/v0.0.13",
+      );
+      expect(call).toContain(
+        "--cert-oidc-issuer https://token.actions.githubusercontent.com",
+      );
+      expect(call).toContain("--source-ref refs/tags/v0.0.13");
+      expect(call).toContain("--deny-self-hosted-runners");
+    }
+    expect(download).toBeGreaterThan(
+      all.findIndex((call) => call.startsWith("release upload")),
+    );
+    expect(
+      all.findIndex((call) => call.startsWith("release edit")),
+    ).toBeGreaterThan(
+      all.findLastIndex((call) => call.startsWith("attestation verify")),
+    );
+    expect(await readFile(join(out, checksumsFile), "utf8")).not.toContain(
+      proofFile,
+    );
+  });
+
+  it("deletes the draft when a host archive does not hold up against the bundle, publishing nothing", async () => {
+    vi.stubEnv("FAKE_GH_FAIL", "verify");
+    await expect(
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
+    ).rejects.toThrow(/does not hold up against .*attestation\.sigstore\.json/);
+    const all = await calls();
+    expect(all.some((call) => call.startsWith("release edit"))).toBe(false);
+    expect(all.slice(-2)).toEqual([
+      "release view v0.0.13 --json isDraft",
+      "release delete v0.0.13 --yes",
+    ]);
+  });
+
+  const here = platforms.find(
+    (platform) => platform === `${process.platform}-${process.arch}`,
+  );
+  const checks = async (): Promise<string[]> =>
+    (await calls()).filter((call) => call.startsWith("check "));
+
+  it("runs this release's own host on the bundle and every host archive the draft holds, before it publishes", async () => {
+    await publish("v0.0.13", out, { gh: fake, check, proof, published: none });
+    const all = await calls();
+    const [ran, ...more] = await checks();
+    expect(more).toEqual([]);
+    const [, archive, version, bundle, ...files] = (ran ?? "").split(" ");
+    expect(archive).toMatch(
+      new RegExp(`/${hostArchiveName("0.0.13", here ?? "linux-x64")}$`),
+    );
+    expect(version).toBe("0.0.13");
+    expect(bundle).toMatch(new RegExp(`/${proofFile}$`));
+    expect(files.map((file) => file.split("/").at(-1))).toEqual(
+      platforms.map((platform) => hostArchiveName("0.0.13", platform)),
+    );
+    expect(all.indexOf(ran ?? "")).toBeGreaterThan(
+      all.findLastIndex((call) => call.startsWith("attestation verify")),
+    );
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
+  });
+
+  it("deletes the draft when this release's host refuses the bundle, publishing nothing", async () => {
+    vi.stubEnv("FAKE_CHECK_FAIL", "0.0.13");
+    await expect(
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
+    ).rejects.toThrow("the host refuses the proof");
+    const all = await calls();
+    expect(all.some((call) => call.startsWith("release edit"))).toBe(false);
+    expect(all.slice(-2)).toEqual([
+      "release view v0.0.13 --json isDraft",
+      "release delete v0.0.13 --yes",
+    ]);
+  });
+
+  async function previousRelease(withProof: boolean): Promise<string> {
+    const name = hostArchiveName("0.0.12", here ?? "linux-x64");
+    await writeFile(join(previous, name), "the host at 0.0.12\n");
+    if (withProof) await writeFile(join(previous, proofFile), "{}\n");
+    vi.stubEnv(
+      "FAKE_GH_LATEST",
+      JSON.stringify({
+        tagName: "v0.0.12",
+        assets: [
+          { name },
+          ...(withProof ? [{ name: proofFile }] : []),
+          { name: "plugins.json" },
+        ],
+      }),
+    );
+    return name;
+  }
+
+  it("also runs the previous release's host, once its archive holds up against its own bundle at its own tag", async () => {
+    const name = await previousRelease(true);
+    await publish("v0.0.13", out, {
+      gh: fake,
+      check,
+      proof,
+      published: listing("0.0.12"),
+    });
+    const all = await calls();
+    const download = all.find((call) =>
+      call.startsWith("release download v0.0.12 "),
+    );
+    expect(download).toContain(`--pattern ${proofFile}`);
+    expect(download).toContain(`--pattern ${name}`);
+    const verified = all.find(
+      (call) =>
+        call.startsWith(`attestation verify `) && call.includes(`/${name} `),
+    );
+    expect(verified).toMatch(new RegExp(`--bundle \\S+/${proofFile} `));
+    expect(verified).toContain(
+      "--cert-identity https://github.com/withmarfa/plugins/.github/workflows/release.yml@refs/tags/v0.0.12",
+    );
+    expect(verified).toContain("--source-ref refs/tags/v0.0.12");
+    const [mine, theirs, ...more] = await checks();
+    expect(more).toEqual([]);
+    expect(mine).toContain("0.0.13");
+    const [, archive, version, bundle, ...files] = (theirs ?? "").split(" ");
+    expect(archive).toMatch(new RegExp(`/${name}$`));
+    expect(version).toBe("0.0.13");
+    expect(bundle).toBe((mine ?? "").split(" ")[3]);
+    expect(files).toEqual((mine ?? "").split(" ").slice(4));
+    expect(all.indexOf(theirs ?? "")).toBeGreaterThan(
+      all.indexOf(verified ?? ""),
+    );
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
+  });
+
+  it("runs no previous host when the previous release publishes no bundle, as v0.0.41 and earlier", async () => {
+    await previousRelease(false);
+    await publish("v0.0.13", out, {
+      gh: fake,
+      check,
+      proof,
+      published: listing("0.0.12"),
+    });
+    const all = await calls();
+    expect(all).toContain("release view --json tagName,assets");
+    expect(
+      all.some((call) => call.startsWith("release download v0.0.12")),
+    ).toBe(false);
+    expect(await checks()).toHaveLength(1);
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
+  });
+
+  it("deletes the draft when the previous release's host refuses the bundle, or its archive does not hold up", async () => {
+    await previousRelease(true);
+    for (const fail of ["FAKE_CHECK_FAIL", "FAKE_GH_FAIL"]) {
+      vi.stubEnv(
+        fail,
+        fail === "FAKE_CHECK_FAIL" ? "0.0.12" : "verify-previous",
+      );
+      await expect(
+        publish("v0.0.13", out, {
+          gh: fake,
+          check,
+          proof,
+          published: listing("0.0.12"),
+        }),
+      ).rejects.toThrow(
+        fail === "FAKE_CHECK_FAIL"
+          ? "the host refuses the proof"
+          : /0\.0\.12.*does not hold up against/,
+      );
+      const all = await calls();
+      expect(all.some((call) => call.startsWith("release edit"))).toBe(false);
+      expect(all.at(-1)).toBe("release delete v0.0.13 --yes");
+      vi.unstubAllEnvs();
+      vi.stubEnv("FAKE_GH_STATE", state);
+      vi.stubEnv("FAKE_GH_LOG", log);
+      vi.stubEnv("FAKE_GH_ASSETS", join(log, "..", "assets"));
+      vi.stubEnv("FAKE_GH_PREVIOUS", previous);
+      await previousRelease(true);
+    }
+  });
+
+  it("refuses to publish without the attestation's bundle, creating nothing", async () => {
+    await expect(
+      publish("v0.0.13", out, {
+        gh: fake,
+        check,
+        proof: join(out, "missing.json"),
+        published: none,
+      }),
+    ).rejects.toThrow("missing.json");
+    await expect(
+      publish("v0.0.13", out, { gh: fake, check, published: none }),
+    ).rejects.toThrow("--proof");
+    expect(await calls()).toEqual([]);
   });
 
   it("deletes the draft when publishing it fails, and leaves nothing published", async () => {
     vi.stubEnv("FAKE_GH_FAIL", "edit");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("gh release edit v0.0.13 exited");
-    expect(await calls()).toEqual([
-      "release view v0.0.13 --json isDraft",
-      expect.stringMatching(/^release create v0\.0\.13 /),
-      expect.stringMatching(/^release upload v0\.0\.13 /),
+    expect((await calls()).slice(-3)).toEqual([
       "release edit v0.0.13 --draft=false --latest",
       "release view v0.0.13 --json isDraft",
       "release delete v0.0.13 --yes",
@@ -306,7 +589,7 @@ describe("publishing", () => {
   it("keeps a release the failed edit published, and says it is published", async () => {
     vi.stubEnv("FAKE_GH_FAIL", "edit-after-publishing");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow(/v0\.0\.13 is published/);
     const all = await calls();
     expect(all.some((call) => call.startsWith("release delete"))).toBe(false);
@@ -315,21 +598,27 @@ describe("publishing", () => {
 
   it("deletes a draft a stopped run left for the tag, then publishes", async () => {
     fakeGh("draft");
-    await publish("v0.0.13", out, { gh: fake, published: none });
-    expect(await calls()).toEqual([
+    await publish("v0.0.13", out, { gh: fake, check, proof, published: none });
+    const all = await calls();
+    expect(all.slice(0, 5)).toEqual([
       "release view v0.0.13 --json isDraft",
       "release delete v0.0.13 --yes",
       "release view v0.0.13 --json isDraft",
       expect.stringMatching(/^release create v0\.0\.13 /),
       expect.stringMatching(/^release upload v0\.0\.13 /),
-      "release edit v0.0.13 --draft=false --latest",
     ]);
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
   });
 
   it("lets a draft through without deleting it when it only asks, or in a dry run", async () => {
     fakeGh("draft");
     await expect(assertAbsent("v0.0.13", fake)).resolves.toBeUndefined();
-    await publish("v0.0.13", out, { gh: fake, dryRun: true, published: none });
+    await publish("v0.0.13", out, {
+      gh: fake,
+      check,
+      dryRun: true,
+      published: none,
+    });
     expect(await calls()).toEqual([
       "release view v0.0.13 --json isDraft",
       "release view v0.0.13 --json isDraft",
@@ -339,6 +628,7 @@ describe("publishing", () => {
   it("publishes nothing in a dry run, which still checks everything", async () => {
     const files = await publish("v0.0.13", out, {
       gh: fake,
+      check,
       dryRun: true,
       published: none,
     });
@@ -349,7 +639,7 @@ describe("publishing", () => {
   it("fails when a release exists for the tag, and creates nothing", async () => {
     fakeGh("published");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("a release for v0.0.13 exists; it is never overwritten");
     expect(await calls()).toEqual(["release view v0.0.13 --json isDraft"]);
   });
@@ -357,7 +647,7 @@ describe("publishing", () => {
   it("fails when it cannot ask whether the release exists, and creates nothing", async () => {
     fakeGh("error");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("could not ask whether a release for v0.0.13 exists");
     expect(await calls()).toEqual(["release view v0.0.13 --json isDraft"]);
   });
@@ -371,14 +661,14 @@ describe("publishing", () => {
   it("refuses a folder whose files are not the ones the checksums list, creating nothing", async () => {
     await writeFile(join(out, "alpha.plugin.json"), "{}");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("are not the ones checksums.txt lists");
     expect(await calls()).toEqual([]);
   });
 
   it("refuses a tag other than the version the plugins were built at, creating nothing", async () => {
     await expect(
-      publish("v0.0.14", out, { gh: fake, published: none }),
+      publish("v0.0.14", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("is version 0.0.13, and the tag is v0.0.14");
     expect(await calls()).toEqual([]);
   });
@@ -387,12 +677,95 @@ describe("publishing", () => {
     const bare = await emptyTree();
     made.push(bare);
     await expect(
-      publish("v0.0.13", bare, { gh: fake, published: none }),
+      publish("v0.0.13", bare, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("holds no plugins.json");
     await expect(
-      publish("main", out, { gh: fake, published: none }),
+      publish("main", out, { gh: fake, check, proof, published: none }),
     ).rejects.toThrow("is not a tag");
     expect(await calls()).toEqual([]);
+  });
+});
+
+describe("the host check the release runs", () => {
+  const fixtures = join(root, "host", "test", "fixtures", "release-proof");
+  let folder: string;
+  let archive: string;
+
+  // v0.0.41's host as the release builds it, with GitHub's numbers for this repository and its owner.
+  beforeAll(async () => {
+    const platform = platforms.find(
+      (one) => one === `${process.platform}-${process.arch}`,
+    );
+    if (platform === undefined)
+      throw new Error("no host build for this system");
+    folder = await emptyTree();
+    await writeHostRelease(
+      "0.0.41",
+      folder,
+      {
+        repository: "withmarfa/plugins",
+        repositoryId: "1386397592",
+        ownerId: "271266828",
+      },
+      { node: nodeFor, launcher: Buffer.from("#!/bin/sh\n") },
+      [platform],
+    );
+    archive = join(folder, hostArchiveName("0.0.41", platform));
+  }, 180_000);
+
+  afterAll(async () => {
+    await remove(folder);
+  });
+
+  it("holds for v0.0.41's real proof and a file it names, with the network closed to the host", async () => {
+    await expect(
+      hostCheck(archive, "0.0.41", join(fixtures, "v0.0.41.sigstore.json"), [
+        join(fixtures, "v0.0.41", "checksums.txt"),
+      ]),
+    ).resolves.toBeUndefined();
+    // The witness: the Node the host carries, under the same permission flag, reaches no network.
+    const unpacked = await emptyTree();
+    made.push(unpacked);
+    execFileSync("tar", [
+      "-xzf",
+      archive,
+      "-C",
+      unpacked,
+      "--strip-components=1",
+    ]);
+    const tried = execFileSync(
+      join(unpacked, "lib", "node"),
+      [
+        "--permission",
+        "--eval",
+        "require('node:net').connect(9, '127.0.0.1').on('error', (error) => console.log(error.code))",
+      ],
+      { encoding: "utf8", env: {} },
+    );
+    expect(tried.trim()).toBe("ERR_ACCESS_DENIED");
+  });
+
+  it("refuses what the host refuses: another tag's proof, and a file the proof does not name", async () => {
+    await expect(
+      hostCheck(archive, "0.0.41", join(fixtures, "v0.0.40.sigstore.json"), [
+        join(fixtures, "v0.0.41", "checksums.txt"),
+      ]),
+    ).rejects.toThrow(
+      /refuses .*does not hold: its (signing workflow|tag) is not/,
+    );
+    const changed = join(await emptyTree(), "checksums.txt");
+    made.push(join(changed, ".."));
+    await writeFile(
+      changed,
+      `${await readFile(join(fixtures, "v0.0.41", "checksums.txt"), "utf8")} `,
+    );
+    await expect(
+      hostCheck(archive, "0.0.41", join(fixtures, "v0.0.41.sigstore.json"), [
+        changed,
+      ]),
+    ).rejects.toThrow(
+      "does not hold: it does not name checksums.txt at its SHA-256",
+    );
   });
 });
 
@@ -431,6 +804,7 @@ describe("the release workflow", () => {
       name?: string;
       uses?: string;
       run?: string;
+      env?: Record<string, string>;
       with?: Record<string, string>;
     }[];
   }
@@ -471,7 +845,7 @@ describe("the release workflow", () => {
     expect(workflow.jobs["sign"]?.if).toBeUndefined();
   });
 
-  it("attests the assets before it publishes them", () => {
+  it("attests the assets before it publishes them, with the attestation's bundle beside them", () => {
     const steps = workflow.jobs["publish"]?.steps ?? [];
     const attest = steps.findIndex((step) =>
       step.uses?.startsWith("actions/attest-build-provenance@"),
@@ -481,6 +855,20 @@ describe("the release workflow", () => {
     );
     expect(attest).toBeGreaterThan(-1);
     expect(create).toBeGreaterThan(attest);
+    expect(steps[attest]?.with?.["subject-path"]).toBe("release-assets/*");
+    const id = steps[attest]?.id ?? "";
+    expect(id).not.toBe("");
+    expect(steps[create]?.env?.["BUNDLE"]).toBe(
+      `\${{ steps.${id}.outputs.bundle-path }}`,
+    );
+    expect(steps[create]?.run).toContain('--proof "${BUNDLE}"');
+  });
+
+  it("builds the host for the repository the run releases, whose numbers the run gives it", () => {
+    const step = workflow.jobs["build"]?.steps.find((one) =>
+      one.run?.includes("release.ts build"),
+    );
+    expect(step?.env?.["GH_REPO"]).toBe("${{ github.repository }}");
   });
 
   it("builds on the Node the connector host carries, read from the pin and not written here", () => {
@@ -519,5 +907,19 @@ describe("the release workflow", () => {
     for (const job of Object.values(workflow.jobs)) {
       expect(["ubuntu-latest", "macos-latest"]).toContain(job["runs-on"]);
     }
+  });
+});
+
+describe("the installer's repository", () => {
+  it("is the one the release is for", async () => {
+    await expect(
+      assertInstallerNames("withmarfa/plugins"),
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses a release for another repository until install.sh names it", async () => {
+    await expect(assertInstallerNames("someone/plugins")).rejects.toThrow(
+      "host/install.sh does not name REPOSITORY=someone/plugins",
+    );
   });
 });

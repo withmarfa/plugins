@@ -37,6 +37,7 @@ import {
   hostPlatform,
   installedVersion,
   newestRelease,
+  retryMs,
   updatesOff,
   type ReleaseSource,
   type UpdateOutcome,
@@ -259,6 +260,7 @@ export interface RunOptions {
   version?: string;
   maintain?: (version: string, signal: AbortSignal) => Promise<UpdateOutcome>;
   checkEveryMs?: number;
+  retryMs?: number;
 }
 
 export async function run(options: RunOptions): Promise<number> {
@@ -374,10 +376,11 @@ export async function run(options: RunOptions): Promise<number> {
               if (outcome.kind === "updated") updatedTo = outcome.version;
             },
             (error: unknown) => {
-              if (!checks.signal.aborted)
-                log(
-                  `could not check for an update: ${error instanceof Error ? error.message : String(error)}`,
-                );
+              if (checks.signal.aborted) return;
+              nextCheck = performance.now() + (options.retryMs ?? retryMs);
+              log(
+                `could not check for an update: ${error instanceof Error ? error.message : String(error)}`,
+              );
             },
           )
           .finally(() => {
@@ -463,6 +466,7 @@ export interface StatusReport {
     connectors: string[];
     sandboxed: boolean;
   } | null;
+  update_error: string | null;
 }
 
 // Connectors without the sandbox come first: they have lost more than this machine.
@@ -500,6 +504,7 @@ function readState(
       : (JSON.parse(text) as HostStatus);
   const service = owned.kind === "service" ? owned.service : undefined;
   const installed = service !== undefined && existsSync(service.file);
+  const updateError = readIfThere(home.updateError)?.trim();
   return {
     current,
     report: {
@@ -524,6 +529,8 @@ function readState(
       polled_at: current?.polledAt ?? null,
       poll_error: current?.pollError ?? null,
       degraded: degradedBy(current),
+      update_error:
+        updateError === undefined || updateError === "" ? null : updateError,
     },
   };
 }
@@ -571,6 +578,8 @@ export function status(
   io.out(`Files: ${report.files}`);
   if (report.release !== null) io.out(`Release: ${report.release}`);
   io.out(`Daily update check: ${report.daily_updates ? "on" : "off"}`);
+  if (report.update_error !== null)
+    io.out(`Last update check: ${report.update_error}`);
   const line = serviceLine(owned, report.service?.installed === true);
   if (line !== undefined) io.out(line);
   if (current === undefined) {
