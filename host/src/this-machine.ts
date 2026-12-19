@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { hostOf, privateHostSet } from "@withmarfa/connector/network";
 
 // What a connector in the macOS sandbox may reach on this machine: only
-// these ports, or all of it once its owner allows it private hosts.
+// these ports, or all of it once its private-hosts setting names this machine.
 export type MachineReach = "all" | { ports: readonly number[] };
 
 export function isPort(value: unknown): value is number {
