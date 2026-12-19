@@ -1,7 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -346,6 +353,39 @@ describe("the cache of the pinned Node", () => {
     );
     expect(made.node.startsWith(`${cache}/`)).toBe(true);
     expect(statSync(cache).mode & 0o777).toBe(0o700);
+  });
+
+  it("refuses a cache folder others can write to, before it uses any copy there", async () => {
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const cache = await scratch();
+    vi.stubEnv("MARFA_NODE_CACHE", cache);
+    await nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    await chmod(cache, 0o777);
+    await expect(
+      nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+    ).rejects.toThrow(`${cache} keeps the pinned Node only as a folder`);
+    await chmod(cache, 0o755);
+    await expect(
+      nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+    ).resolves.toBeDefined();
+  });
+
+  it("fetches even when a stopped fetch left a stage it cannot remove", async () => {
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const cache = await scratch();
+    vi.stubEnv("MARFA_NODE_CACHE", cache);
+    const stuck = join(cache, ".stage-2147483646-stuck", "bin");
+    await mkdir(join(stuck, "inner"), { recursive: true });
+    await chmod(stuck, 0o000);
+    try {
+      await expect(
+        nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+      ).resolves.toBeDefined();
+    } finally {
+      await chmod(stuck, 0o755);
+    }
   });
 
   it("is MARFA_NODE_CACHE when set, else the platform's cache folder", () => {

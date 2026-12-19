@@ -289,8 +289,28 @@ async function clearStoppedStages(cache: string): Promise<void> {
   for (const name of await readdir(cache)) {
     const pid = /^\.stage-(\d+)-/.exec(name)?.[1];
     if (pid !== undefined && !running(Number(pid))) {
-      await rm(join(cache, name), { recursive: true, force: true });
+      // Only tidying: a stage this user cannot remove must not stop the fetch.
+      await rm(join(cache, name), { recursive: true, force: true }).catch(
+        () => undefined,
+      );
     }
+  }
+}
+
+// The cache's copy is trusted by its record, whose SHA-256 is public, so no
+// one else may be able to write there.
+async function ownCache(cache: string): Promise<void> {
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const info = await lstat(cache);
+  const uid = process.getuid?.();
+  if (
+    !info.isDirectory() ||
+    (uid !== undefined && info.uid !== uid) ||
+    (info.mode & 0o022) !== 0
+  ) {
+    throw new Error(
+      `${cache} keeps the pinned Node only as a folder this user owns that no one else can write to. Use another folder, or set MARFA_NODE_CACHE to one.`,
+    );
   }
 }
 
@@ -303,12 +323,12 @@ export async function nodeFor(
   const cache = nodeCache();
   const wanted = held.platforms[platform].sha256;
   const dir = join(cache, `node-v${held.version}-${platform}-${wanted}`);
+  await ownCache(cache);
   if (await present(dir)) {
     const found = await cachedIn(dir, wanted);
     if (found === undefined) throw damaged(dir);
     return found;
   }
-  await mkdir(cache, { recursive: true, mode: 0o700 });
   await clearStoppedStages(cache);
   // Test workers fetch at once. The folder at `dir` comes only from renaming a
   // whole, checked stage into place, so it is complete from the moment it
