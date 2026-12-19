@@ -9,7 +9,7 @@ import type {
   RunContext,
   TypeDefinition,
 } from "@withmarfa/connector";
-import { hostOf } from "@withmarfa/connector/network";
+import { hostOf, type PrivateHosts } from "@withmarfa/connector/network";
 import { fetchPicture, type PictureType } from "@withmarfa/connector/pictures";
 import { heldThumbnail } from "@withmarfa/connector/thumbnails";
 import rssEntry from "./rss.entry.json" with { type: "json" };
@@ -176,17 +176,15 @@ type Context = Pick<
 
 // The owner's leave is for the feed it was given for, so a feed's text cannot send the connector to an internal host listed for another.
 export function privateHostsFor(
-  listed: ReadonlySet<string>,
+  listed: PrivateHosts,
   feedOrigin: unknown,
   address: string,
-): ReadonlySet<string> {
+): PrivateHosts | undefined {
   const feed = typeof feedOrigin === "string" ? URL.parse(feedOrigin) : null;
   const picture = URL.parse(address);
-  if (feed === null || picture === null) return new Set();
+  if (feed === null || picture === null) return undefined;
   const host = hostOf(picture);
-  return host === hostOf(feed) && listed.has(host)
-    ? new Set([host])
-    : new Set();
+  return host === hostOf(feed) && listed.has(host) ? listed : undefined;
 }
 
 function isAttached(picture: Item, entryRow: string): boolean {
@@ -288,7 +286,7 @@ export interface Saved {
 export async function savePictures(
   context: Context,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     now?: () => number;
     fetch?: typeof fetchPicture;
   },

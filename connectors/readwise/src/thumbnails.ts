@@ -195,7 +195,7 @@ export async function makeThumbnails(
       refusals,
       now,
       ...(options.make !== undefined && { make: options.make }),
-      picture: { privateHosts: new Set(), signal: context.signal },
+      picture: { signal: context.signal },
     });
     if (got.state === "refused") result.refused += 1;
     if (got.state !== "made") continue;

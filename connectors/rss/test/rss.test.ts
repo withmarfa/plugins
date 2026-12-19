@@ -434,7 +434,7 @@ describe("reading a feed", () => {
       "fd00::1",
       "10.0.0.2",
     ]);
-    expect(privateHosts(undefined).size).toBe(0);
+    expect([...privateHosts(undefined)]).toEqual([]);
     for (const bad of [
       "http://nas.example",
       "nas.example:8080",
@@ -2036,6 +2036,9 @@ describe("the connector, run as a process", () => {
           MARFA_API_URL: marfa.url,
           MARFA_API_KEY: marfa.key,
           rss_feeds: feedList,
+          // The feeds are served on this machine, which the owner's setting
+          // names.
+          rss_private_hosts: "127.0.0.1",
           ...env,
         }),
         timeout: 15_000,
@@ -2822,6 +2825,21 @@ describe("the connector, run as a process", () => {
     });
   });
 
+  it("reads a feed whose address is a private literal only when rss_private_hosts names its host", async () => {
+    const listed = `${base}/rss.xml`;
+    expect(
+      (await once([], ["--once"], listed, { rss_private_hosts: "nas.example" }))
+        .code,
+    ).toBe(1);
+    expect(asked).toHaveLength(0);
+    expect(marfa.runs.at(-1)?.summary).toContain(
+      `feed 1 in rss_feeds (${base}) is on this machine or a private network, which is read only when rss_private_hosts names its host`,
+    );
+    expect((await once([], ["--once"], listed)).code).toBe(0);
+    expect(asked).toHaveLength(1);
+    expect(marfa.rows).toHaveLength(2);
+  });
+
   it("reads a feed whose host resolves to this machine only when rss_private_hosts names it, and follows its redirects there", async () => {
     const port = new URL(base).port;
     served["/via-name"] = {
@@ -2857,7 +2875,7 @@ describe("the connector, run as a process", () => {
           [],
           ["--once"],
           `${base}/onto-named\nhttp://localhost.:${port}/atom.xml`,
-          { rss_private_hosts: "localhost" },
+          { rss_private_hosts: "localhost 127.0.0.1" },
         )
       ).code,
     ).toBe(0);

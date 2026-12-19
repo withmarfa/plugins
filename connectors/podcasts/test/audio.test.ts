@@ -1,3 +1,5 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
+import { privateHosts } from "../src/settings.js";
 import { describe, expect, it } from "vitest";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
@@ -76,7 +78,7 @@ async function pass(
 ): Promise<Audioed> {
   const removed = new Set(more.removed);
   const one = audioPass(scope.scope, {
-    privateHosts: new Set(),
+    privateHosts: privateHosts(undefined),
     refusals: more.refusals ?? {},
     removed,
     capMb: more.capMb ?? 500,
@@ -301,7 +303,7 @@ describe("saving audio", () => {
 });
 
 describe("fetching audio over HTTP", () => {
-  const options = (hosts: ReadonlySet<string>, more = {}) => ({
+  const options = (hosts: PrivateHosts | undefined, more = {}) => ({
     privateHosts: hosts,
     capBytes: 10_000,
     enclosureType: undefined,
@@ -384,7 +386,7 @@ describe("fetching audio over HTTP", () => {
         gettingAudio(`${server.base}/hop0`, options(server.hosts)),
       ).resolves.toBeDefined();
       await expect(
-        gettingAudio(`${server.base}/hop0`, options(new Set())),
+        gettingAudio(`${server.base}/hop0`, options(undefined)),
       ).rejects.toBeInstanceOf(RefusedAddress);
     } finally {
       await server.stop();

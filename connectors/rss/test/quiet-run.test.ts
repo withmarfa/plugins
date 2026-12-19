@@ -40,6 +40,7 @@ quietRun({
             MARFA_API_URL: marfa.url,
             MARFA_API_KEY: marfa.key,
             rss_feeds: url,
+            rss_private_hosts: "127.0.0.1",
           }),
         });
       },

@@ -451,10 +451,7 @@ async function picturesOf(
     budget.take();
     let got: Picture;
     try {
-      got = await options.fetch(address, {
-        privateHosts: new Set(),
-        signal: context.signal,
-      });
+      got = await options.fetch(address, { signal: context.signal });
     } catch {
       context.signal.throwIfAborted();
       got = { ok: false, reason: "fetch_failed" };

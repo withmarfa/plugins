@@ -1,6 +1,9 @@
 import type { Entry, RunContext } from "@withmarfa/connector";
 import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
-import { RefusedAddress } from "@withmarfa/connector/network";
+import {
+  RefusedAddress,
+  type PrivateHosts,
+} from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
   decodeFeed,
@@ -1066,7 +1069,7 @@ async function extras(
   }: {
     shows: ReadonlyMap<string, Row>;
     written: ReadonlySet<string>;
-    allowed: ReadonlySet<string>;
+    allowed: PrivateHosts;
     now: number;
     kinds: { shows: boolean; episodes: boolean };
     chapters: boolean;
@@ -1312,7 +1315,7 @@ async function follow(
   move: Move,
   kept: Record<string, FeedState>,
   cache: AppleCache,
-  allowed: ReadonlySet<string>,
+  allowed: PrivateHosts,
   heldShow: (id: string, guid: string | undefined) => HeldShow,
   now: number,
 ): Promise<void> {

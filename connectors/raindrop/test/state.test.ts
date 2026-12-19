@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Log } from "@withmarfa/connector";
-import type { RaindropBookmark, RaindropClient } from "../src/client.js";
+import {
+  endpoint,
+  type RaindropBookmark,
+  type RaindropClient,
+} from "../src/client.js";
 import { Files, maxQueued } from "../src/files.js";
 import { progressOf, type Progress } from "../src/progress.js";
 import { maxCandidates } from "../src/read.js";
@@ -35,7 +39,7 @@ describe("the state at 100,000 bookmarks", () => {
       client: {} as unknown as RaindropClient,
       account: "1",
       now: () => new Date("2026-12-01T00:00:00Z"),
-      api: "https://api.raindrop.io/rest/v1/",
+      api: endpoint("https://api.raindrop.io/rest/v1/"),
       max: 1024 ** 3,
       pro: true,
       copies: true,

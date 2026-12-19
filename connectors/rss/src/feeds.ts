@@ -1,5 +1,8 @@
 import type { Entry } from "@withmarfa/connector";
-import { privateHostSet } from "@withmarfa/connector/network";
+import {
+  privateHostSet,
+  type PrivateHosts,
+} from "@withmarfa/connector/network";
 import {
   atomTextOf,
   baseOf,
@@ -78,7 +81,7 @@ export function feedName(feed: Feed): string {
   return `feed ${String(feed.position)} in rss_feeds (${new URL(feed.url).origin})`;
 }
 
-export function privateHosts(value: string | undefined): Set<string> {
+export function privateHosts(value: string | undefined): PrivateHosts {
   return privateHostSet(value, "rss_private_hosts");
 }
 

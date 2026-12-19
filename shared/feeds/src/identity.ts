@@ -1,3 +1,4 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import { createHash } from "node:crypto";
 import { getFeed, type GetOptions } from "./fetch.js";
 
@@ -80,7 +81,7 @@ export function decodeFeed(
 export async function fetchFeed(
   feed: { url: string },
   validators: Validators | undefined,
-  allowed: ReadonlySet<string>,
+  allowed: PrivateHosts | undefined,
   signal: AbortSignal,
   options?: GetOptions,
 ): Promise<Fetched> {

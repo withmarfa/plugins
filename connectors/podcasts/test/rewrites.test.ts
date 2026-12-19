@@ -53,6 +53,7 @@ describe("writing again the episodes a feed changed", () => {
           MARFA_API_URL: marfa.url,
           MARFA_API_KEY: marfa.key,
           podcasts_feeds: list,
+          podcasts_private_hosts: "127.0.0.1",
           ...more,
         }),
         timeout: 60_000,

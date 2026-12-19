@@ -1,5 +1,5 @@
 import type { ProviderAddress } from "@withmarfa/connector/fetch";
-import { hostOf } from "@withmarfa/connector/network";
+import { hostOf, privateHostSet } from "@withmarfa/connector/network";
 
 export interface GoogleEndpoints {
   readonly userinfo: string;
@@ -46,7 +46,10 @@ export function settings(
     now: options.now ?? Date.now,
     timeoutMs: options.timeoutMs ?? 30_000,
     reach: {
-      privateHosts: new Set(named.map(hostOf)),
+      privateHosts: privateHostSet(
+        named.map(hostOf).join(" "),
+        "the endpoints given",
+      ),
       allowHttp: named.some((url) => url.protocol === "http:"),
     },
   };

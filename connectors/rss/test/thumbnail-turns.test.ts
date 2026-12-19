@@ -5,6 +5,7 @@ import {
 } from "@withmarfa/connector/thumbnails";
 import { describe, expect, it } from "vitest";
 import { thumbnailFrom } from "../../../kit/test/picture-fixtures.js";
+import { privateHosts } from "../src/feeds.js";
 import { carrying, type Kept } from "../src/pictures.js";
 import { makeThumbnails, maxThumbnailsPerRun } from "../src/thumbnails.js";
 
@@ -60,7 +61,7 @@ describe("the turns of the thumbnail pass", () => {
         clock += 60_000;
         const now = clock;
         const done = await makeThumbnails(context, {
-          privateHosts: new Set(),
+          privateHosts: privateHosts(undefined),
           rows,
           refusals: state.refusals,
           cursor: state.cursor,
@@ -100,7 +101,7 @@ describe("a thumbnail and the picture it was made from", () => {
       signal: new AbortController().signal,
     };
     await makeThumbnails(context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       rows: new Map([["entry", { image: good, state: "active" }]]),
       refusals: {},
       make,
@@ -157,7 +158,7 @@ describe("a refusal kept by an earlier release", () => {
       return make(address);
     };
     const first = await makeThumbnails(context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       rows,
       refusals: old,
       make: counting,
@@ -173,7 +174,7 @@ describe("a refusal kept by an earlier release", () => {
     // The rest take the next run, and nothing already refused again is asked.
     asked.length = 0;
     const second = await makeThumbnails(context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       rows,
       refusals: first.refusals,
       cursor: first.cursor,
@@ -183,7 +184,7 @@ describe("a refusal kept by an earlier release", () => {
     expect(second.left).toBe(0);
     asked.length = 0;
     await makeThumbnails(context, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       rows,
       refusals: second.refusals,
       make: counting,
@@ -205,7 +206,7 @@ describe("a refusal kept by an earlier release", () => {
         signal: new AbortController().signal,
       },
       {
-        privateHosts: new Set(),
+        privateHosts: privateHosts(undefined),
         rows: new Map<string, Kept>([
           ["entry", { image: address, thumbnail, state: "active" }],
         ]),

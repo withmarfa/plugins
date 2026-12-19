@@ -12,6 +12,7 @@ import {
   type ThumbnailRefusals,
 } from "@withmarfa/connector/thumbnails";
 import {
+  endpoint,
   everything,
   pageSize,
   trash,
@@ -154,7 +155,7 @@ export async function read(
       client,
       account,
       now,
-      api: options.apiUrl,
+      api: endpoint(options.apiUrl),
       max: options.maxBytes,
       pro: user.pro,
       copies: context.written(copyType.id).length > 0,

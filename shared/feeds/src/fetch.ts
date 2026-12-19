@@ -1,5 +1,5 @@
 import { FetchRefused, guardedFetch } from "@withmarfa/connector/fetch";
-import { hostOf, isPrivate } from "@withmarfa/connector/network";
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import { Readable } from "node:stream";
 
 const fetchTimeoutMs = 60_000;
@@ -66,7 +66,6 @@ interface Reached {
 
 interface Reach {
   readonly agent: string;
-  readonly ownerTyped: boolean;
   readonly maxBytes: number;
   readonly maxRedirects: number;
   readonly firstByteMs?: number;
@@ -78,7 +77,7 @@ interface Reach {
 async function reach(
   configured: string,
   headers: Readonly<Record<string, string>>,
-  privateHosts: ReadonlySet<string>,
+  privateHosts: PrivateHosts | undefined,
   signal: AbortSignal,
   how: Reach,
 ): Promise<Reached> {
@@ -89,13 +88,6 @@ async function reach(
       : undefined;
   start.username = "";
   start.password = "";
-  const listed = hostOf(start);
-  // A private address the owner typed is leave too; one a feed's author wrote
-  // never is.
-  const allowed =
-    how.ownerTyped && isPrivate(listed)
-      ? new Set([...privateHosts, listed])
-      : privateHosts;
   let hop = 0;
   let moved = false;
   let movedTo: string | undefined;
@@ -106,7 +98,7 @@ async function reach(
       ...(credentials !== undefined && { Authorization: credentials }),
     },
     signal,
-    privateHosts: allowed,
+    privateHosts,
     allowHttp: true,
     maxBytes: how.maxBytes,
     maxRedirects: how.maxRedirects,
@@ -137,7 +129,7 @@ export interface Answer {
 export async function getFeed(
   configured: string,
   headers: Readonly<Record<string, string>>,
-  privateHosts: ReadonlySet<string>,
+  privateHosts: PrivateHosts | undefined,
   signal: AbortSignal,
   { maxBytes = maxFeedBytes, userAgent: agent = userAgent }: GetOptions = {},
 ): Promise<Answer> {
@@ -148,7 +140,6 @@ export async function getFeed(
     signal,
     {
       agent,
-      ownerTyped: true,
       maxBytes,
       maxRedirects,
       timeoutMs: fetchTimeoutMs,
@@ -193,7 +184,7 @@ export interface Streamed {
 export async function streamFrom(
   configured: string,
   headers: Readonly<Record<string, string>>,
-  privateHosts: ReadonlySet<string>,
+  privateHosts: PrivateHosts | undefined,
   signal: AbortSignal,
   {
     maxBytes,
@@ -210,7 +201,6 @@ export async function streamFrom(
     signal,
     {
       agent,
-      ownerTyped: false,
       maxBytes,
       maxRedirects: redirectLimit,
       firstByteMs,

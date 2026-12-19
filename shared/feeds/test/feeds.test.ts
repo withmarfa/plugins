@@ -1,6 +1,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
+import {
+  privateHostSet,
+  RefusedAddress,
+} from "@withmarfa/connector/network";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   canonicalFeedUrl,
@@ -84,10 +88,15 @@ describe("decoding a feed", () => {
 describe("fetching a feed", () => {
   let server: Server;
   let base: string;
+  let requests: number;
   let answer: (res: import("node:http").ServerResponse) => void;
+  // The test server is on this machine, so the owner's setting names it.
+  const listed = privateHostSet("127.0.0.1", "test_private_hosts");
 
   beforeEach(async () => {
+    requests = 0;
     server = createServer((_, res) => {
+      requests += 1;
       answer(res);
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -97,6 +106,32 @@ describe("fetching a feed", () => {
   afterEach(async () => {
     server.closeAllConnections();
     await new Promise((done) => server.close(done));
+  });
+
+  it("reads a private address only when the private hosts name its host, however it was given", async () => {
+    answer = (res) => {
+      res.writeHead(200, { "Content-Type": "application/xml" }).end("<rss/>");
+    };
+    const refused = getFeed(
+      `${base}/feed.xml`,
+      {},
+      privateHostSet("nas.example", "test_private_hosts"),
+      AbortSignal.timeout(30_000),
+    );
+    await expect(refused).rejects.toBeInstanceOf(RefusedAddress);
+    await expect(
+      getFeed(`${base}/feed.xml`, {}, undefined, AbortSignal.timeout(30_000)),
+    ).rejects.toBeInstanceOf(RefusedAddress);
+    expect(requests).toBe(0);
+    // Witness: with its host named, the same address is read.
+    const read = await getFeed(
+      `${base}/feed.xml`,
+      {},
+      listed,
+      AbortSignal.timeout(30_000),
+    );
+    expect(read.status).toBe(200);
+    expect(requests).toBe(1);
   });
 
   it("stops a compressed bomb at the cap, holding memory to a fraction of what it unpacks to", async () => {
@@ -113,7 +148,7 @@ describe("fetching a feed", () => {
     };
     const before = process.resourceUsage().maxRSS;
     await expect(
-      getFeed(`${base}/bomb.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
+      getFeed(`${base}/bomb.xml`, {}, listed, AbortSignal.timeout(30_000)),
     ).rejects.toBeInstanceOf(BodyTooLarge);
     const grewKiB = process.resourceUsage().maxRSS - before;
     expect(grewKiB * 1024).toBeLessThan(unpacked / 8);
@@ -131,7 +166,7 @@ describe("fetching a feed", () => {
         res.end(big);
       };
       await expect(
-        getFeed(`${base}/big.xml`, {}, new Set(), AbortSignal.timeout(30_000)),
+        getFeed(`${base}/big.xml`, {}, listed, AbortSignal.timeout(30_000)),
       ).rejects.toBeInstanceOf(BodyTooLarge);
     }
   });

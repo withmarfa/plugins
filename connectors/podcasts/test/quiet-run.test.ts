@@ -27,6 +27,7 @@ quietRun({
             MARFA_API_URL: marfa.url,
             MARFA_API_KEY: marfa.key,
             podcasts_feeds: `${feeds.base}/show.xml`,
+            podcasts_private_hosts: "127.0.0.1",
             podcasts_back_catalogue: true,
           }),
         });

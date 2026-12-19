@@ -25,6 +25,7 @@ import {
   it,
 } from "vitest";
 import { guardedFetcher } from "../../../kit/src/fetch.js";
+import { privateHostSet } from "../../../kit/src/network.js";
 import { pictureFetcher } from "../../../kit/src/pictures.js";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import type { Item as Row } from "@withmarfa/connector";
@@ -41,6 +42,7 @@ import {
   textHash,
   titleOf,
 } from "../src/pictures.js";
+import { privateHosts } from "../src/feeds.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -204,10 +206,11 @@ describe("the pictures an entry points to", () => {
 
   async function once(
     paths = ["/one.json"],
+    more: Record<string, unknown> = {},
   ): Promise<{ code: number | null; output: string }> {
     try {
       const { stderr } = await run("node", [built, "--once"], {
-        env: marfa.processEnv(environment(paths)),
+        env: marfa.processEnv({ ...environment(paths), ...more }),
         timeout: 60_000,
         maxBuffer: 16 * 1024 * 1024,
       });
@@ -915,7 +918,15 @@ describe("the pictures an entry points to", () => {
       { id: "e2", title: "Two", content_html: img(at("/b.png")) },
     ];
     const other = `http://127.0.0.1:${String(port)}/two.json`;
-    expect((await once(["/one.json", other])).code).toBe(0);
+    // Both hosts are listed, so the second feed is read; its picture is on
+    // localhost, which is listed but is not that feed's host.
+    expect(
+      (
+        await once(["/one.json", other], {
+          rss_private_hosts: "localhost 127.0.0.1",
+        })
+      ).code,
+    ).toBe(0);
 
     expect(filesOf("e1")).toHaveLength(1);
     expect(manifest("e1").saved).toEqual([at("/a.png")]);
@@ -961,7 +972,7 @@ describe("the addresses an entry points to", () => {
 });
 
 describe("the hosts a picture may be fetched from", () => {
-  const listed = new Set(["feeds.internal.example"]);
+  const listed = privateHosts("feeds.internal.example");
 
   it("allows a listed host for a picture on the host of the entry's own feed", () => {
     expect(
@@ -970,12 +981,12 @@ describe("the hosts a picture may be fetched from", () => {
         "https://feeds.internal.example:8443",
         "https://feeds.internal.example/a.png",
       ),
-    ).toEqual(new Set(["feeds.internal.example"]));
+    ).toBe(listed);
   });
 
   it("allows nothing for a picture on another host, a feed that names none, or an address that is not one", () => {
     const own = "https://feeds.internal.example";
-    const none = new Set<string>();
+    const none = undefined;
     expect(
       privateHostsFor(
         listed,
@@ -995,7 +1006,11 @@ describe("the hosts a picture may be fetched from", () => {
     ).toEqual(none);
     expect(privateHostsFor(listed, own, "not an address")).toEqual(none);
     expect(
-      privateHostsFor(new Set(), own, "https://feeds.internal.example/a.png"),
+      privateHostsFor(
+        privateHosts(undefined),
+        own,
+        "https://feeds.internal.example/a.png",
+      ),
     ).toEqual(none);
   });
 });
@@ -1075,8 +1090,10 @@ describe("a picture listed at an http address", () => {
       manifest: () => entry.properties["rss_pictures"],
       run: () =>
         savePictures(context as never, {
-          privateHosts: new Set(["localhost"]),
-          fetch,
+          // From the kit's source, as the fetch above is: its fetch reads
+          // only private hosts its own module made.
+          privateHosts: privateHostSet("localhost", "rss_private_hosts") as never,
+          fetch: fetch as never,
         }),
     };
   }
@@ -1241,7 +1258,7 @@ describe("the time a pass over pictures may take", () => {
       },
     };
     const done = await savePictures(context as never, {
-      privateHosts: new Set(),
+      privateHosts: privateHosts(undefined),
       now: () => clock,
       fetch: () => {
         clock += minutes * 60_000;

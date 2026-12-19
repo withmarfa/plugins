@@ -7,7 +7,10 @@ import {
   type ScopedRunContext,
   type SettingsDeclaration,
 } from "@withmarfa/connector";
-import { BodyTooLarge } from "@withmarfa/connector/fetch";
+import {
+  BodyTooLarge,
+  type ProviderAddress,
+} from "@withmarfa/connector/fetch";
 import { trash, type RaindropBookmark, type RaindropClient } from "./client.js";
 import {
   download,
@@ -65,7 +68,7 @@ export interface FilesOptions {
   readonly client: RaindropClient;
   readonly account: string;
   readonly now: () => Date;
-  readonly api: string;
+  readonly api: ProviderAddress;
   readonly max: number;
   readonly pro: boolean | undefined;
   readonly copies: boolean;

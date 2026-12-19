@@ -2,9 +2,10 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer, type AddressInfo, type Server } from "node:net";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { describe, expect, it } from "vitest";
+import { endpoint } from "../src/client.js";
 import { download, limited, StorageFailed, typeOf } from "../src/download.js";
 
-const api = "https://api.raindrop.io/rest/v1/";
+const api = endpoint("https://api.raindrop.io/rest/v1/");
 
 describe("which addresses a file is fetched from", () => {
   it.each([
@@ -27,7 +28,7 @@ describe("which addresses a file is fetched from", () => {
     await new Promise<void>((done) => storage.listen(0, "127.0.0.1", done));
     const port = (storage.address() as AddressInfo).port;
     const options = {
-      api: `http://127.0.0.1:${String(port)}/rest/v1/`,
+      api: endpoint(`http://127.0.0.1:${String(port)}/rest/v1/`),
       max: 1000,
       signal: new AbortController().signal,
     };
@@ -41,6 +42,37 @@ describe("which addresses a file is fetched from", () => {
       await expect(download("http://example.com/a", options)).rejects.toThrow(
         "the address is not usable",
       );
+    } finally {
+      storage.closeAllConnections();
+      await new Promise((done) => storage.close(done));
+    }
+  });
+
+  it("never lets the link Raindrop gives name a host on this machine other than the API's", async () => {
+    let requests = 0;
+    const storage = createHttpServer((_, res) => {
+      requests += 1;
+      res.writeHead(200).end("kept");
+    });
+    await new Promise<void>((done) => storage.listen(0, "127.0.0.1", done));
+    const port = (storage.address() as AddressInfo).port;
+    const options = {
+      api: endpoint(`http://127.0.0.1:${String(port)}/rest/v1/`),
+      max: 1000,
+      signal: new AbortController().signal,
+    };
+    try {
+      await expect(
+        download(`http://localhost:${String(port)}/storage/a`, options),
+      ).rejects.toThrow("the address is not usable");
+      expect(requests).toBe(0);
+      // Witness: the same server, named as the API names it, is reached.
+      const fetched = await download(
+        `http://127.0.0.1:${String(port)}/storage/a`,
+        options,
+      );
+      expect(await new Response(fetched.body).text()).toBe("kept");
+      expect(requests).toBe(1);
     } finally {
       storage.closeAllConnections();
       await new Promise((done) => storage.close(done));
@@ -67,7 +99,7 @@ describe("each hop of a download", () => {
   }
 
   const options = (from: string) => ({
-    api: from,
+    api: endpoint(from),
     max: 1000,
     signal: new AbortController().signal,
   });
@@ -81,7 +113,7 @@ describe("each hop of a download", () => {
     const port = await listening(target);
     try {
       await expect(
-        download(`https://localhost:${String(port)}/a`, options(api)),
+        download(`https://localhost:${String(port)}/a`, options(api.url.href)),
       ).rejects.toBeInstanceOf(StorageFailed);
       expect(connections).toBe(0);
     } finally {

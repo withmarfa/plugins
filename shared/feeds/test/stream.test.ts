@@ -6,7 +6,7 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { gzipSync } from "node:zlib";
-import { RefusedAddress } from "@withmarfa/connector/network";
+import { privateHostSet, RefusedAddress } from "@withmarfa/connector/network";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { BodyTooLarge } from "@withmarfa/connector/fetch";
 import { fetchFeed, streamFrom } from "../src/index.js";
@@ -26,7 +26,7 @@ describe("streaming a download", () => {
   let answer: (req: { url: string }, res: ServerResponse) => void;
   const limits = { maxBytes: 1024, firstByteMs: 5000 };
   // The test server is on this machine, so the owner's leave names it.
-  const listed: ReadonlySet<string> = new Set(["127.0.0.1"]);
+  const listed = privateHostSet("127.0.0.1", "test_private_hosts");
   const signal = (): AbortSignal => AbortSignal.timeout(30_000);
 
   beforeEach(async () => {
@@ -77,7 +77,7 @@ describe("streaming a download", () => {
       res.writeHead(200).end("secret");
     };
     await expect(
-      streamFrom(`${base}/x`, {}, new Set(), signal(), limits),
+      streamFrom(`${base}/x`, {}, undefined, signal(), limits),
     ).rejects.toMatchObject({ name: "RefusedAddress", hop: 0 });
     // Witness: the same address with its host listed is fetched.
     const got = await streamFrom(`${base}/x`, {}, listed, signal(), limits);

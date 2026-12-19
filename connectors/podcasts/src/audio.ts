@@ -1,3 +1,4 @@
+import type { PrivateHosts } from "@withmarfa/connector/network";
 import type { Entry, Item } from "@withmarfa/connector";
 import { hashed, streamFrom } from "@withmarfa/feeds";
 import {
@@ -61,7 +62,7 @@ export interface Audio {
 export type GetAudio = (
   address: string,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts | undefined;
     capBytes: number;
     enclosureType: string | undefined;
     signal: AbortSignal;
@@ -214,7 +215,7 @@ const audioCurrent: Current = (item, address) => {
 export function audioPass(
   context: Scope,
   options: {
-    privateHosts: ReadonlySet<string>;
+    privateHosts: PrivateHosts;
     refusals: Readonly<Refusals>;
     // Hashes of the keys a person removed; the pass adds those it finds purged.
     removed: Set<string>;

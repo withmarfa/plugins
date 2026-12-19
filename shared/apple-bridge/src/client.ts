@@ -3,7 +3,9 @@ import {
   BodyTooLarge,
   FetchRefused,
   guardedFetch,
+  SandboxRefused,
 } from "@withmarfa/connector/fetch";
+import { privateHostSet } from "@withmarfa/connector/network";
 import {
   approveMessage,
   BridgeConflict,
@@ -101,6 +103,7 @@ interface Limits {
 
 // The bridge listens on this machine alone.
 const bridgeHost = "127.0.0.1";
+const bridgeHosts = privateHostSet(bridgeHost, "the bridge's host");
 
 function parse(body: Uint8Array): unknown {
   try {
@@ -172,7 +175,7 @@ export function connectBridge(options: BridgeOptions): Bridge {
           ...(method === "POST" && { body }),
           redirect: "error",
           signal,
-          privateHosts: new Set([bridgeHost]),
+          privateHosts: bridgeHosts,
           allowHttp: true,
           timeoutMs,
           maxBytes: largest,
@@ -191,6 +194,8 @@ export function connectBridge(options: BridgeOptions): Bridge {
       if (cause instanceof FetchRefused) {
         throw new NotTheBridge(port, "The answer is a redirect.");
       }
+      // Refused before anything was sent, so no write was made.
+      if (cause instanceof SandboxRefused) throw cause;
       // A write that was sent may have been made, whatever ended the wait
       // for its answer.
       if (method === "POST" && !connectionRefused(cause)) {

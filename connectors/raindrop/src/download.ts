@@ -2,8 +2,10 @@ import {
   BodyTooLarge,
   FetchRefused,
   guardedFetch,
+  SandboxRefused,
+  type ProviderAddress,
 } from "@withmarfa/connector/fetch";
-import { hostOf, RefusedAddress } from "@withmarfa/connector/network";
+import { RefusedAddress } from "@withmarfa/connector/network";
 
 const headerMs = 30_000;
 const idleMs = 60_000;
@@ -24,11 +26,11 @@ export class StorageFailed extends Error {
 const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 // Not https is refused, except between two addresses on this machine, which a test's stand-in is.
-function usable(url: URL, api: string): boolean {
+function usable(url: URL, api: ProviderAddress): boolean {
   return (
     url.protocol === "https:" ||
     (url.protocol === "http:" &&
-      new URL(api).protocol === "http:" &&
+      api.url.protocol === "http:" &&
       thisMachine.has(url.hostname))
   );
 }
@@ -39,7 +41,8 @@ export interface Fetched {
 }
 
 export interface DownloadOptions {
-  readonly api: string;
+  /** A private host is reached only where it is the API's own. */
+  readonly api: ProviderAddress;
   readonly max: number;
   readonly signal: AbortSignal;
   readonly headerMs?: number;
@@ -55,12 +58,11 @@ export async function download(
   if (url === null || !usable(url, options.api)) {
     throw new StorageFailed("the address is not usable");
   }
-  const local = url.protocol === "http:";
   let response: Response;
   try {
     response = await guardedFetch(url, {
       signal: options.signal,
-      ...(local && { allowHttp: true, privateHosts: new Set([hostOf(url)]) }),
+      ...options.api.reach,
       maxBytes: options.max,
       firstByteMs: options.headerMs ?? headerMs,
       timeoutMs: Infinity,
@@ -80,6 +82,7 @@ export async function download(
     ) {
       throw error;
     }
+    if (error instanceof SandboxRefused) throw new StorageFailed(error.message);
     if (error instanceof FetchRefused) {
       throw new StorageFailed(
         error.reason === "too_many_redirects"
