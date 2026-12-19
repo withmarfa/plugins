@@ -207,68 +207,68 @@ describe("what a program in the sandbox could reach", () => {
   });
 });
 
-describe("what a program in the macOS sandbox could reach on this machine", () => {
-  const line = {
-    signal: "EPERM",
-    socket: "EPERM",
-    abstract: "EPERM",
-    file: "EPERM",
-    machine: "EPERM",
-    machine6: "EPERM",
-    cwd: "/private/var/empty",
-  };
-  const judged = (
-    over: Partial<Record<keyof typeof line, string | undefined>>,
-    platform: NodeJS.Platform,
-  ): unknown => {
-    try {
-      return (
-        checkContained(
-          { ...line, ...over } as Parameters<typeof checkContained>[0],
-          platform,
-        ) ?? "contained"
+describe.each(["darwin", "linux"] as const)(
+  "what a program in the %s sandbox could reach on this machine",
+  (platform) => {
+    const line = {
+      signal: "EPERM",
+      socket: "EPERM",
+      abstract: "EPERM",
+      file: "EPERM",
+      machine: "EPERM",
+      machine6: "EPERM",
+      cwd: "/private/var/empty",
+    };
+    const judged = (
+      over: Partial<Record<keyof typeof line | "open", string | undefined>>,
+    ): unknown => {
+      try {
+        return (
+          checkContained(
+            { ...line, ...over } as Parameters<typeof checkContained>[0],
+            platform,
+          ) ?? "contained"
+        );
+      } catch (error) {
+        return error;
+      }
+    };
+
+    it("is still a sandbox, one that leaves this machine open, when a port it does not allow was open", () => {
+      expect(judged({ machine: "open" })).toBe(
+        "the sandbox did not refuse a port of this machine it does not allow",
       );
-    } catch (error) {
-      return error;
-    }
-  };
+      expect(judged({ machine6: "open" })).toBe(
+        "the sandbox did not refuse a port of this machine it does not allow over IPv6",
+      );
+    });
 
-  it("is still a sandbox, one that leaves this machine open, when a port it does not allow was open", () => {
-    expect(judged({ machine: "open" }, "darwin")).toBe(
-      "the sandbox did not refuse a port of this machine it does not allow",
-    );
-    expect(judged({ machine6: "open" }, "darwin")).toBe(
-      "the sandbox did not refuse a port of this machine it does not allow over IPv6",
-    );
-  });
+    it("gives the reason the launcher printed for leaving this machine open", () => {
+      const open = "pidfd_getfd is refused here";
+      expect(judged({ machine: "open", open })).toBe(open);
+      expect(judged({ open })).toBe("contained");
+    });
 
-  it("is not a sandbox when something else it must refuse was open, whatever this machine's ports did", () => {
-    expect(judged({ machine: "open", file: "open" }, "darwin")).toBeInstanceOf(
-      SandboxUnavailable,
-    );
-  });
+    it("is not a sandbox when something else it must refuse was open, whatever this machine's ports did", () => {
+      expect(judged({ machine: "open", file: "open" })).toBeInstanceOf(
+        SandboxUnavailable,
+      );
+    });
 
-  it("says nothing when one failed for another reason, or was never tried over IPv4", () => {
-    for (const error of ["ECONNREFUSED", "EMFILE", undefined]) {
-      const answer = judged({ machine: error }, "darwin");
-      expect(answer, String(error)).toBeInstanceOf(Error);
-      expect(answer).not.toBeInstanceOf(SandboxUnavailable);
-    }
-    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).not.toBeInstanceOf(
-      SandboxUnavailable,
-    );
-    expect(judged({ machine6: "ECONNREFUSED" }, "darwin")).toBeInstanceOf(
-      Error,
-    );
-  });
+    it("says nothing when one failed for another reason, or was never tried over IPv4", () => {
+      for (const error of ["ECONNREFUSED", "EMFILE", undefined]) {
+        const answer = judged({ machine: error });
+        expect(answer, String(error)).toBeInstanceOf(Error);
+        expect(answer).not.toBeInstanceOf(SandboxUnavailable);
+      }
+      expect(judged({ machine6: "ECONNREFUSED" })).not.toBeInstanceOf(
+        SandboxUnavailable,
+      );
+      expect(judged({ machine6: "ECONNREFUSED" })).toBeInstanceOf(Error);
+    });
 
-  it("takes a machine with no IPv6 loopback as contained", () => {
-    expect(judged({ machine6: undefined }, "darwin")).toBe("contained");
-  });
-
-  it("leaves this machine to Linux, whose sandbox filters by port alone", () => {
-    expect(judged({ machine: "open", machine6: "open" }, "linux")).toBe(
-      "contained",
-    );
-  });
-});
+    it("takes a machine with no IPv6 loopback as contained", () => {
+      expect(judged({ machine6: undefined })).toBe("contained");
+    });
+  },
+);

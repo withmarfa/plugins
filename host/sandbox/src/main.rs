@@ -2,8 +2,14 @@
 //!
 //! The process that reaches `exec` has both restrictions. A failure before
 //! that exits without them, so a connector is never left partly sandboxed.
+//! Unless the connector may reach all of this machine, this process stays
+//! as its supervisor and decides each `connect` (`supervise.rs`).
 
 #![cfg_attr(not(target_os = "linux"), allow(unused))]
+
+mod machine;
+#[cfg(target_os = "linux")]
+mod supervise;
 
 use std::env;
 use std::ffi::{CString, OsString};
@@ -63,6 +69,9 @@ fn run() -> Result<(), Failure> {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::machine::Reach;
+    use crate::supervise::{self, Connect, Policy};
+    use std::os::fd::{FromRawFd, OwnedFd};
     use std::ptr;
 
     const EXECUTE: u64 = 1 << 0;
@@ -77,6 +86,8 @@ mod linux {
     const SECCOMP_SET_MODE_FILTER: i64 = 1;
     const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
     const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+    const SECCOMP_RET_USER_NOTIF: u32 = 0x7fc0_0000;
+    const SECCOMP_FILTER_FLAG_NEW_LISTENER: i64 = 1 << 3;
     const EPERM: u32 = 1;
     const ENOSYS: u32 = 38;
     const NAMESPACES: u32 = (libc::CLONE_NEWNS
@@ -87,6 +98,7 @@ mod linux {
         | libc::CLONE_NEWPID
         | libc::CLONE_NEWNET) as u32;
     const BPF_LD_W_ABS: u16 = 0x20;
+    const BPF_ALU_AND_K: u16 = 0x54;
     const BPF_JMP_JEQ_K: u16 = 0x15;
     const BPF_JMP_JSET_K: u16 = 0x45;
     const BPF_RET_K: u16 = 0x06;
@@ -99,6 +111,9 @@ mod linux {
     const F_SETOWN_EX: u32 = 15;
     const FIOSETOWN: u32 = 0x8901;
     const SIOCSPGRP: u32 = 0x8902;
+    const PR_SET_PDEATHSIG: u32 = 1;
+    const MSG_FASTOPEN: u32 = 0x2000_0000;
+    const SOCKET_FLAGS: u32 = (libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC) as u32;
 
     #[cfg(target_arch = "x86_64")]
     const AUDIT_ARCH: u32 = 0xC000_003E;
@@ -134,7 +149,7 @@ mod linux {
         // mean the kernel lacks or forbids it. A connector can bring about
         // others, such as `ENOMEM`, or `ENOTSUPP` when its sockets hold the
         // memory the kernel keeps for filters.
-        fn of(what: &str, error: io::Error) -> Self {
+        pub(crate) fn of(what: &str, error: io::Error) -> Self {
             let unavailable = matches!(
                 error.raw_os_error(),
                 Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL | libc::EPERM)
@@ -162,10 +177,28 @@ mod linux {
         }
         let node = PathBuf::from(&first);
         let code = PathBuf::from(args.next().ok_or_else(usage)?);
-        let dash = args.next().ok_or_else(usage)?;
-        if dash != "--" {
-            return Err(usage().into());
+        let mut ports = Vec::new();
+        let mut all = false;
+        loop {
+            let next = args.next().ok_or_else(usage)?;
+            if next == "--" {
+                break;
+            }
+            if next == "--this-machine" {
+                all = true;
+            } else if next == "--port" {
+                let port = args.next().ok_or_else(usage)?;
+                let port = port
+                    .to_str()
+                    .and_then(|text| text.parse::<u16>().ok())
+                    .filter(|&port| port != 0)
+                    .ok_or_else(usage)?;
+                ports.push(port);
+            } else {
+                return Err(usage().into());
+            }
         }
+        let reach = if all { Reach::All } else { Reach::Ports(ports) };
         let argv: Vec<OsString> = args.collect();
         if argv.is_empty() {
             return Err(usage().into());
@@ -178,12 +211,61 @@ mod linux {
             ));
         }
         let inputs = Inputs::find(&node, abi)?;
+        let sockets = Sockets {
+            unix: abi >= UNIX_ABI,
+            route: inputs.resolver.route,
+        };
+        let confine = || confine(abi, &node, &code, &inputs);
+        let filter = |connect: Connect| install_filter(own_pid(), sockets, connect);
+        let exec = || {
+            // The filter refuses internet datagrams, so glibc asks nameservers over TCP.
+            let options = env::var("RES_OPTIONS").unwrap_or_default();
+            env::set_var("RES_OPTIONS", format!("{options} use-vc").trim_start());
+            exec_argv(&argv)
+        };
+        match reach {
+            Reach::All => {
+                confine()?;
+                filter(Connect::Allow)
+                    .map_err(|error| Failure::of("could not install the seccomp filter", error))?;
+                Err(exec().into())
+            }
+            Reach::Ports(ports) => {
+                // The sockets `confine` allows, since the supervisor connects them.
+                let unix = inputs
+                    .resolver
+                    .sockets
+                    .iter()
+                    .copied()
+                    .filter(|path| sockets.unix && Path::new(path).exists())
+                    .collect();
+                supervise::run(
+                    Policy { ports, unix },
+                    supervise::Child {
+                        confine,
+                        filter,
+                        exec,
+                    },
+                )
+            }
+        }
+    }
+
+    fn usage() -> String {
+        "usage: sandbox <node> <code> [--port <port>]... [--this-machine] -- <argv>... | --abi | --inputs <node>".to_string()
+    }
+
+    fn own_pid() -> u32 {
+        unsafe { libc::getpid() as u32 }
+    }
+
+    fn confine(abi: i32, node: &Path, code: &Path, inputs: &Inputs) -> Result<(), Failure> {
         let mut ruleset = Ruleset::create(abi)?;
-        ruleset.allow(&node, EXECUTE | READ_FILE)?;
+        ruleset.allow(node, EXECUTE | READ_FILE)?;
         for library in &inputs.libraries {
             ruleset.allow(library, EXECUTE | READ_FILE)?;
         }
-        ruleset.allow(&code, READ_FILE)?;
+        ruleset.allow(code, READ_FILE)?;
         for path in DATA_FILES.iter().chain(&inputs.resolver.files) {
             let file = Path::new(path);
             if file.exists() {
@@ -200,21 +282,7 @@ mod linux {
         if zoneinfo.is_dir() {
             ruleset.allow(zoneinfo, READ_FILE | READ_DIR)?;
         }
-        ruleset.restrict()?;
-        let pid = unsafe { libc::getpid() };
-        if pid <= 0 {
-            return Err("this process has no pid".to_string().into());
-        }
-        let sockets = Sockets {
-            unix: abi >= UNIX_ABI,
-            route: inputs.resolver.route,
-        };
-        install_filter(pid as u32, sockets)?;
-        Ok(exec_argv(&argv)?)
-    }
-
-    fn usage() -> String {
-        "usage: sandbox <node> <code> -- <argv>... | --abi | --inputs <node>".to_string()
+        ruleset.restrict()
     }
 
     fn landlock_abi() -> Result<i32, Failure> {
@@ -524,28 +592,33 @@ mod linux {
             .map_err(|_| format!("{} holds a NUL byte", path.display()))
     }
 
-    fn exec_argv(argv: &[OsString]) -> Result<(), String> {
+    fn exec_argv(argv: &[OsString]) -> String {
         let mut strings = Vec::with_capacity(argv.len());
         for arg in argv {
-            strings.push(
-                CString::new(arg.as_bytes())
-                    .map_err(|_| "an argument holds a NUL byte".to_string())?,
-            );
+            match CString::new(arg.as_bytes()) {
+                Ok(arg) => strings.push(arg),
+                Err(_) => return "an argument holds a NUL byte".to_string(),
+            }
         }
         let mut pointers: Vec<*const libc::c_char> =
             strings.iter().map(|arg| arg.as_ptr()).collect();
         pointers.push(ptr::null());
         unsafe { libc::execvp(pointers[0], pointers.as_ptr()) };
-        Err("could not start the connector".to_string())
+        "could not start the connector".to_string()
     }
 
     #[derive(Clone, Copy)]
-    struct Sockets {
-        unix: bool,
-        route: bool,
+    pub(crate) struct Sockets {
+        pub(crate) unix: bool,
+        pub(crate) route: bool,
     }
 
-    fn install_filter(pid: u32, sockets: Sockets) -> Result<(), Failure> {
+    // The listener when `connect` goes to the supervisor.
+    pub(crate) fn install_filter(
+        pid: u32,
+        sockets: Sockets,
+        connect: Connect,
+    ) -> Result<Option<OwnedFd>, io::Error> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
         // Use the same refusal for an unsupported architecture as for an unknown syscall.
@@ -555,13 +628,28 @@ mod linux {
         for number in [libc::SYS_socket, libc::SYS_socketpair] {
             program.extend(socket_family(number, sockets));
         }
+        let (on_connect, flags) = match connect {
+            Connect::Allow => (SECCOMP_RET_ALLOW, 0),
+            Connect::Notify => (SECCOMP_RET_USER_NOTIF, SECCOMP_FILTER_FLAG_NEW_LISTENER),
+        };
+        program.push(insn(BPF_JMP_JEQ_K, 0, 1, libc::SYS_connect as u32));
+        program.push(insn(BPF_RET_K, 0, 0, on_connect));
+        // `MSG_FASTOPEN` connects a TCP socket to an address in memory the
+        // filter cannot read. A socket set to `TCP_FASTOPEN_CONNECT` sends
+        // to the address its `connect` named.
+        program.extend(refuse_flag(libc::SYS_sendto, 3, MSG_FASTOPEN));
+        program.extend(refuse_flag(libc::SYS_sendmsg, 2, MSG_FASTOPEN));
+        program.extend(refuse_flag(libc::SYS_sendmmsg, 3, MSG_FASTOPEN));
         // Each of these names a process, or a signal, for the kernel to send
         // when a file is ready. Landlock stops that signal only from ABI 6.
         program.extend(refuse_commands(
             libc::SYS_fcntl,
+            1,
             &[F_SETOWN, F_SETOWN_EX, F_SETSIG],
         ));
-        program.extend(refuse_commands(libc::SYS_ioctl, &[FIOSETOWN, SIOCSPGRP]));
+        program.extend(refuse_commands(libc::SYS_ioctl, 1, &[FIOSETOWN, SIOCSPGRP]));
+        // Without its death signal, a connector would outlive its supervisor.
+        program.extend(refuse_commands(libc::SYS_prctl, 0, &[PR_SET_PDEATHSIG]));
         program.extend(threads_only());
         // Its flags are in memory, which a filter cannot read. glibc uses
         // `clone` where this is missing.
@@ -580,17 +668,14 @@ mod linux {
         program.extend(priority_block(libc::SYS_setpriority, pid));
         program.extend(priority_block(libc::SYS_getpriority, pid));
         program.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM));
-        if program.len() > 4096 {
-            return Err("the seccomp filter is too long".to_string().into());
-        }
-        apply(program.as_mut_slice())
+        assert!(program.len() <= 4096, "the seccomp filter is too long");
+        let listener = apply(program.as_mut_slice(), flags)?;
+        Ok(listener)
     }
 
-    fn apply(program: &mut [libc::sock_filter]) -> Result<(), Failure> {
-        let set = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
-        if set != 0 {
-            let error = io::Error::last_os_error();
-            return Err(Failure::of("could not refuse new privileges", error));
+    fn apply(program: &mut [libc::sock_filter], flags: i64) -> Result<Option<OwnedFd>, io::Error> {
+        if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            return Err(io::Error::last_os_error());
         }
         let mut filter = libc::sock_fprog {
             len: program.len() as u16,
@@ -600,27 +685,27 @@ mod linux {
             libc::syscall(
                 libc::SYS_seccomp,
                 SECCOMP_SET_MODE_FILTER,
-                0,
+                flags,
                 &mut filter as *mut libc::sock_fprog,
             )
         };
-        if installed != 0 {
-            let error = io::Error::last_os_error();
-            return Err(Failure::of("could not install the seccomp filter", error));
+        if installed < 0 {
+            return Err(io::Error::last_os_error());
         }
-        Ok(())
+        Ok((flags & SECCOMP_FILTER_FLAG_NEW_LISTENER != 0)
+            .then(|| unsafe { OwnedFd::from_raw_fd(installed as i32) }))
     }
 
     fn insn(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
         libc::sock_filter { code, jt, jf, k }
     }
 
-    // Allows a call unless its second argument is one of `commands`. The
+    // Allows a call unless the argument at `at` is one of `commands`. The
     // kernel reads that argument as 32 bits, so its high half is ignored.
-    fn refuse_commands(number: i64, commands: &[u32]) -> Vec<libc::sock_filter> {
+    fn refuse_commands(number: i64, at: u32, commands: &[u32]) -> Vec<libc::sock_filter> {
         let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
-            insn(BPF_LD_W_ABS, 0, 0, 24),
+            insn(BPF_LD_W_ABS, 0, 0, argument(at)),
         ];
         for command in commands {
             block.push(insn(BPF_JMP_JEQ_K, 0, 1, *command));
@@ -628,6 +713,22 @@ mod linux {
         }
         block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
         finish(block)
+    }
+
+    // Allows a call unless the flags at `at`, an `int`, hold `flag`.
+    fn refuse_flag(number: i64, at: u32, flag: u32) -> Vec<libc::sock_filter> {
+        finish(vec![
+            insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
+            insn(BPF_LD_W_ABS, 0, 0, argument(at)),
+            insn(BPF_JMP_JSET_K, 0, 1, flag),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+        ])
+    }
+
+    // The low half of an argument, where a little-endian `seccomp_data` keeps it.
+    fn argument(at: u32) -> u32 {
+        16 + 8 * at
     }
 
     // Allows `clone` to start a thread. The flags are its first argument,
@@ -682,17 +783,25 @@ mod linux {
         finish(block)
     }
 
+    // An internet socket is TCP alone: a datagram, or another protocol's
+    // message, can name its address in memory the filter cannot read.
     fn socket_family(number: i64, sockets: Sockets) -> Vec<libc::sock_filter> {
-        let mut families = vec![libc::AF_INET as u32, libc::AF_INET6 as u32];
-        if sockets.unix {
-            families.push(AF_UNIX);
-        }
         let mut block = vec![
             insn(BPF_JMP_JEQ_K, 0, 0, number as u32),
-            insn(BPF_LD_W_ABS, 0, 0, 16),
+            insn(BPF_LD_W_ABS, 0, 0, argument(0)),
+            insn(BPF_JMP_JEQ_K, 1, 0, libc::AF_INET as u32),
+            insn(BPF_JMP_JEQ_K, 0, 8, libc::AF_INET6 as u32),
+            insn(BPF_LD_W_ABS, 0, 0, argument(1)),
+            insn(BPF_ALU_AND_K, 0, 0, !SOCKET_FLAGS),
+            insn(BPF_JMP_JEQ_K, 0, 4, libc::SOCK_STREAM as u32),
+            insn(BPF_LD_W_ABS, 0, 0, argument(2)),
+            insn(BPF_JMP_JEQ_K, 1, 0, 0),
+            insn(BPF_JMP_JEQ_K, 0, 1, libc::IPPROTO_TCP as u32),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW),
+            insn(BPF_RET_K, 0, 0, SECCOMP_RET_ERRNO | EPERM),
         ];
-        for family in families {
-            block.push(insn(BPF_JMP_JEQ_K, 0, 1, family));
+        if sockets.unix {
+            block.push(insn(BPF_JMP_JEQ_K, 0, 1, AF_UNIX));
             block.push(insn(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
         }
         if sockets.route {
@@ -767,17 +876,13 @@ mod linux {
             libc::SYS_openat,
             libc::SYS_newfstatat,
             libc::SYS_statx,
-            libc::SYS_connect,
             libc::SYS_accept4,
             libc::SYS_bind,
             libc::SYS_listen,
             libc::SYS_getsockname,
             libc::SYS_getpeername,
-            libc::SYS_sendto,
             libc::SYS_recvfrom,
-            libc::SYS_sendmsg,
             libc::SYS_recvmsg,
-            libc::SYS_sendmmsg,
             libc::SYS_recvmmsg,
             libc::SYS_shutdown,
             libc::SYS_setsockopt,
@@ -886,6 +991,7 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::mem::size_of;
 
         const INTERNET: Sockets = Sockets {
             unix: false,
@@ -1016,7 +1122,7 @@ mod linux {
                 unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
             assert_eq!(pair, 0);
             if filtered {
-                install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
+                install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow).unwrap();
             }
             let (call, command) = match way {
                 "F_SETOWN" => (libc::SYS_fcntl, F_SETOWN),
@@ -1073,7 +1179,8 @@ mod linux {
             let choose = |filtered: bool| {
                 forked(|| {
                     if filtered {
-                        install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
+                        install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow)
+                            .unwrap();
                     }
                     // A command is 32 bits: what is above them changes nothing.
                     [F_SETSIG as i64, F_SETSIG as i64 | 1 << 32]
@@ -1114,7 +1221,8 @@ mod linux {
         fn filtered(filter: bool, body: impl FnOnce() -> bool) -> bool {
             forked(|| {
                 if filter {
-                    install_filter(unsafe { libc::getpid() } as u32, INTERNET).unwrap();
+                    install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow)
+                        .unwrap();
                 }
                 body()
             }) == 0
@@ -1189,24 +1297,161 @@ mod linux {
 
         #[test]
         fn only_the_sockets_a_lookup_needs_can_be_made() {
-            let makes = |sockets: Sockets, family: i32, protocol: i32| {
+            let makes = |sockets: Sockets, family: i32, kind: i32, protocol: i32| {
                 forked(|| {
-                    install_filter(unsafe { libc::getpid() } as u32, sockets).unwrap();
-                    let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM, protocol) };
+                    install_filter(unsafe { libc::getpid() } as u32, sockets, Connect::Allow)
+                        .unwrap();
+                    let fd = unsafe { libc::socket(family, kind, protocol) };
                     let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
                     assert!(fd >= 0 || refused);
                     fd >= 0
                 }) == 0
             };
             const SOCK_DIAG: i32 = 4;
+            let stream = libc::SOCK_STREAM;
+            let datagram = libc::SOCK_DGRAM;
             for (unix, route) in [(false, false), (true, false), (false, true), (true, true)] {
                 let sockets = Sockets { unix, route };
-                assert!(makes(sockets, libc::AF_INET, 0));
-                assert!(makes(sockets, libc::AF_INET6, 0));
-                assert_eq!(makes(sockets, libc::AF_UNIX, 0), unix);
-                assert_eq!(makes(sockets, libc::AF_NETLINK, 0), route);
-                assert!(!makes(sockets, libc::AF_NETLINK, SOCK_DIAG));
+                assert!(makes(sockets, libc::AF_INET, stream, 0));
+                assert!(makes(sockets, libc::AF_INET6, stream, libc::IPPROTO_TCP));
+                assert_eq!(makes(sockets, libc::AF_UNIX, datagram, 0), unix);
+                assert_eq!(makes(sockets, libc::AF_NETLINK, datagram, 0), route);
+                assert!(!makes(sockets, libc::AF_NETLINK, datagram, SOCK_DIAG));
             }
+        }
+
+        #[test]
+        fn an_internet_socket_is_tcp_alone() {
+            const IPPROTO_MPTCP: i32 = 262;
+            let flags = libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+            // The filter answers EPERM before the kernel reads the call.
+            let refused = |filter: bool, family: i32, kind: i32, protocol: i32| {
+                filtered(filter, || {
+                    let fd = unsafe { libc::socket(family, kind, protocol) };
+                    fd < 0 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+                })
+            };
+            for family in [libc::AF_INET, libc::AF_INET6] {
+                assert!(!refused(true, family, libc::SOCK_STREAM | flags, 0));
+                assert!(!refused(true, family, libc::SOCK_STREAM, libc::IPPROTO_TCP));
+                // The witness: outside the filter the kernel makes each, or
+                // refuses it for a reason of its own.
+                for (kind, protocol) in [
+                    (libc::SOCK_DGRAM, 0),
+                    (libc::SOCK_DGRAM | flags, libc::IPPROTO_UDP),
+                    (libc::SOCK_STREAM, IPPROTO_MPTCP),
+                    (libc::SOCK_STREAM, libc::IPPROTO_UDP),
+                ] {
+                    assert!(
+                        !refused(false, family, kind, protocol),
+                        "{family} {kind:#x} {protocol}"
+                    );
+                    assert!(
+                        refused(true, family, kind, protocol),
+                        "{family} {kind:#x} {protocol}"
+                    );
+                }
+            }
+        }
+
+        // A listener on 127.0.0.1, and a TCP socket of this process.
+        fn listening() -> (std::net::TcpListener, i32) {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let socket = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+            assert!(socket >= 0);
+            (server, socket)
+        }
+
+        fn address_of(server: &std::net::TcpListener) -> libc::sockaddr_in {
+            let std::net::SocketAddr::V4(at) = server.local_addr().unwrap() else {
+                panic!("not IPv4");
+            };
+            libc::sockaddr_in {
+                sin_family: libc::AF_INET as u16,
+                sin_port: at.port().to_be(),
+                sin_addr: libc::in_addr {
+                    s_addr: u32::from(*at.ip()).to_be(),
+                },
+                sin_zero: [0; 8],
+            }
+        }
+
+        #[test]
+        fn fast_open_connects_through_connect_alone() {
+            for filter in [false, true] {
+                let (server, socket) = listening();
+                let to = address_of(&server);
+                let sent = filtered(filter, || {
+                    let sent = unsafe {
+                        libc::sendto(
+                            socket,
+                            b"x".as_ptr().cast(),
+                            1,
+                            libc::MSG_FASTOPEN,
+                            (&to as *const libc::sockaddr_in).cast(),
+                            size_of::<libc::sockaddr_in>() as u32,
+                        )
+                    };
+                    let error = io::Error::last_os_error().raw_os_error();
+                    // The witness connects, through Fast Open or the usual handshake.
+                    if filter {
+                        sent == -1 && error == Some(libc::EPERM)
+                    } else {
+                        sent == 1
+                    }
+                });
+                assert!(sent, "filtered: {filter}");
+            }
+            for call in ["sendmsg", "sendmmsg"] {
+                let (_server, socket) = listening();
+                assert!(
+                    filtered(true, || {
+                        let sent = unsafe {
+                            if call == "sendmsg" {
+                                let header: libc::msghdr = std::mem::zeroed();
+                                libc::sendmsg(socket, &header, libc::MSG_FASTOPEN) as i32
+                            } else {
+                                let mut one: libc::mmsghdr = std::mem::zeroed();
+                                libc::sendmmsg(socket, &mut one, 1, libc::MSG_FASTOPEN as _)
+                            }
+                        };
+                        sent == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+                    }),
+                    "{call}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_connector_has_no_io_uring() {
+            let setup = || {
+                let mut params = [0u8; 120];
+                let fd = unsafe { libc::syscall(libc::SYS_io_uring_setup, 1, params.as_mut_ptr()) };
+                if fd >= 0 {
+                    0
+                } else {
+                    io::Error::last_os_error().raw_os_error().unwrap()
+                }
+            };
+            // Where the kernel or a container gives it, the witness has one.
+            let outside = forked(|| setup() == 0) == 0;
+            assert!(
+                filtered(true, || setup() == libc::EPERM),
+                "outside: {outside}"
+            );
+        }
+
+        #[test]
+        fn a_connector_keeps_its_death_signal() {
+            let set = |signal: i32| unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, signal, 0, 0, 0) };
+            assert!(filtered(false, || set(0) == 0));
+            assert!(filtered(true, || {
+                set(0) == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+            }));
+            let name = c"connector";
+            assert!(filtered(true, || unsafe {
+                libc::prctl(libc::PR_SET_NAME, name.as_ptr(), 0, 0, 0) == 0
+            }));
         }
     }
 }

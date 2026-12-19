@@ -1,5 +1,5 @@
 import { macosEmpty, macosParameters, macosProfile } from "./macos-profile.js";
-import type { MachineReach } from "./this-machine.js";
+import { isPort, type MachineReach } from "./this-machine.js";
 
 export type SandboxMode = "on" | "off" | "plain";
 
@@ -98,12 +98,32 @@ export function planConnector(input: PlanInput): ConnectorPlan {
     if (input.launcher === undefined) {
       throw new Error("the Linux sandbox has no launcher");
     }
+    if (input.reach === undefined) {
+      throw new Error(
+        "the Linux sandbox does not say what it may reach on this machine",
+      );
+    }
     return {
       executable: input.launcher,
-      args: [input.node, input.file, "--", input.node, ...input.args],
+      args: [
+        input.node,
+        input.file,
+        ...linuxReach(input.reach),
+        "--",
+        input.node,
+        ...input.args,
+      ],
       env,
       ...cwd,
     };
   }
   throw new Error(`no operating-system sandbox on ${input.platform}`);
+}
+
+function linuxReach(reach: MachineReach): string[] {
+  if (reach === "all") return ["--this-machine"];
+  return reach.ports.flatMap((port) => {
+    if (!isPort(port)) throw new Error(`${String(port)} is not a port`);
+    return ["--port", String(port)];
+  });
 }

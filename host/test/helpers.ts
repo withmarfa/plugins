@@ -270,7 +270,6 @@ export function supervised(
   decision?: Mode | (() => Promise<Decision>),
   previous?: { home: Home; api: ScriptedApi },
   machine: {
-    platform?: NodeJS.Platform;
     ports?: () => readonly number[];
     settingsMs?: number;
     here?: ThisMachine;
@@ -314,7 +313,6 @@ export function supervised(
     log: (line) => lines.push(line),
     origin: "https://marfa.example.com",
     machinePorts: () => Promise.resolve(machine.ports?.() ?? [443, 47219]),
-    platform: machine.platform ?? process.platform,
     ...(machine.settingsMs !== undefined && {
       settingsMs: machine.settingsMs,
     }),

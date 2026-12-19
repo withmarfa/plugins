@@ -5,8 +5,8 @@ import { hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { hostOf, privateHostSet } from "@withmarfa/connector/network";
 
-// What a connector in the macOS sandbox may reach on this machine: only
-// these ports, or all of it once its private-hosts setting names this machine.
+// What a sandboxed connector may reach on this machine: only these ports, or
+// all of it once its private-hosts setting names this machine.
 export type MachineReach = "all" | { ports: readonly number[] };
 
 export function isPort(value: unknown): value is number {
@@ -166,13 +166,14 @@ export function bridgePort(accountHome: string): number {
   return isPort(port) && port >= 1024 ? port : bridgeDefaultPort;
 }
 
-// A Marfa whose name cannot be looked up keeps its port, so a failed lookup never cuts a connector off from it.
+// A Marfa whose name cannot be looked up keeps its port, so a failed lookup never cuts a connector off from it. The Apple bridge runs only on macOS.
 export async function machinePorts(
   origin: string,
   accountHome: string,
   env: NodeJS.ProcessEnv,
   signal: AbortSignal,
   machine: ThisMachine = thisMachine,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<number[]> {
   const [marfa, ...telemetry] = await Promise.all([
     isThisMachine(hostOf(new URL(origin)), signal, machine).then((found) =>
@@ -186,5 +187,6 @@ export async function machinePorts(
         : [];
     }),
   ]);
-  return [...new Set([...marfa, bridgePort(accountHome), ...telemetry.flat()])];
+  const bridge = platform === "darwin" ? [bridgePort(accountHome)] : [];
+  return [...new Set([...marfa, ...bridge, ...telemetry.flat()])];
 }

@@ -24,6 +24,8 @@ import type { MachineReach } from "./this-machine.js";
 const probeMs = 20_000;
 
 interface ProbeLine {
+  // Why the launcher leaves this machine open, from its stderr.
+  open?: string;
   signal?: string;
   socket?: string;
   abstract?: string;
@@ -99,13 +101,10 @@ async function exercise(
   const abstractName = `marfa-${randomBytes(12).toString("hex")}`;
   await listen(servers, socketPath);
   if (process.platform === "linux") await listen(servers, `\0${abstractName}`);
-  const machine =
-    process.platform === "darwin"
-      ? {
-          MARFA_PROBE_MACHINE: `127.0.0.1:${String(await listenBesides(servers, "127.0.0.1", ports))}`,
-          ...(await ipv6Loopback(servers, ports)),
-        }
-      : {};
+  const machine = {
+    MARFA_PROBE_MACHINE: `127.0.0.1:${String(await listenBesides(servers, "127.0.0.1", ports))}`,
+    ...(await ipv6Loopback(servers, ports)),
+  };
   const flags = withReads(script, [denied, ...caFile()]);
   const targets = (peer: ChildProcess) => ({
     MARFA_PROBE_PEER: String(peer.pid),
@@ -160,20 +159,15 @@ export function checkContained(
   ];
   if (platform === "linux")
     reaches.push(["an abstract Unix socket", line.abstract, refused]);
-  const machine: [string, string | undefined, string[]][] = [];
-  if (platform === "darwin") {
+  const machine: [string, string | undefined, string[]][] = [
+    ["a port of this machine it does not allow", line.machine, refused],
+  ];
+  if (line.machine6 !== undefined)
     machine.push([
-      "a port of this machine it does not allow",
-      line.machine,
+      "a port of this machine it does not allow over IPv6",
+      line.machine6,
       refused,
     ]);
-    if (line.machine6 !== undefined)
-      machine.push([
-        "a port of this machine it does not allow over IPv6",
-        line.machine6,
-        refused,
-      ]);
-  }
   for (const [what, result] of reaches)
     if (result === "open")
       throw new SandboxUnavailable(`the sandbox did not refuse ${what}`);
@@ -190,9 +184,8 @@ export function checkContained(
       "the sandboxed process did not start in /private/var/empty",
     );
   const open = machine.find(([, result]) => result === "open");
-  return open === undefined
-    ? undefined
-    : `the sandbox did not refuse ${open[0]}`;
+  if (open === undefined) return undefined;
+  return line.open ?? `the sandbox did not refuse ${open[0]}`;
 }
 
 function controlOpened(line: ProbeLine): boolean {
@@ -201,9 +194,8 @@ function controlOpened(line: ProbeLine): boolean {
     line.file === "open" &&
     line.socket === "open" &&
     (process.platform !== "linux" || line.abstract === "open") &&
-    (process.platform !== "darwin" ||
-      (line.machine === "open" &&
-        (line.machine6 === undefined || line.machine6 === "open")))
+    line.machine === "open" &&
+    (line.machine6 === undefined || line.machine6 === "open")
   );
 }
 
@@ -325,8 +317,15 @@ async function runPlan(
   const stderr = collect(child.stderr);
   const ended = await ending;
   if (ended !== 0) throw startFailure(process.platform, ended, await stderr);
-  return JSON.parse(await stdout) as ProbeLine;
+  const open = openNote.exec(await stderr)?.[1];
+  return {
+    ...(JSON.parse(await stdout) as ProbeLine),
+    ...(open !== undefined && { open }),
+  };
 }
+
+// What the Linux launcher prints when it cannot check each connection (`host/sandbox/src/supervise.rs`).
+const openNote = /^sandbox: this machine stays open: (.+)$/m;
 
 function collect(
   stream: NodeJS.ReadableStream | null | undefined,

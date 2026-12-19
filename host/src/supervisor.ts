@@ -248,7 +248,6 @@ export interface SupervisorOptions {
   env: NodeJS.ProcessEnv;
   // The ports of this machine a sandboxed connector may always reach.
   machinePorts: () => Promise<readonly number[]>;
-  platform?: NodeJS.Platform;
   settingsMs?: number;
   here?: ThisMachine;
   now?: () => number;
@@ -715,7 +714,6 @@ export class Supervisor {
     slot.again = true;
   }
 
-  // Only the macOS profile tells this machine apart from other addresses.
   private async reachOf(
     slot: Slot,
     key: string,
@@ -724,12 +722,7 @@ export class Supervisor {
     const ports = { ports: await this.options.machinePorts() };
     const { entry } = slot;
     const setting = privateHostsSetting(entry);
-    if (
-      (this.options.platform ?? process.platform) !== "darwin" ||
-      setting === undefined ||
-      keyId === null
-    )
-      return { reach: ports };
+    if (setting === undefined || keyId === null) return { reach: ports };
     // A registration answers only the key that made it, and the poll can still name the key before one minted just now.
     if (entry.key_id !== keyId || entry.registration_id === null)
       return { reach: ports, awaits: { keyId, key } };
