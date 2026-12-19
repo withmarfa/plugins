@@ -173,18 +173,15 @@ async function github(releases: string): Promise<GitHub> {
     if (path === `${prefix}/latest`) {
       if (newest === undefined) response.writeHead(404).end();
       else
-        response
-          .writeHead(302, { location: `${prefix}/tag/v${newest}` })
-          .end();
+        response.writeHead(302, { location: `${prefix}/tag/v${newest}` }).end();
       return;
     }
     if (path.startsWith(`${prefix}/tag/v`)) {
       response.writeHead(200).end("release");
       return;
     }
-    const download = /^\/[^/]+\/[^/]+\/releases\/download\/v([\d.]+)\/([\w.-]+)$/.exec(
-      path,
-    );
+    const download =
+      /^\/[^/]+\/[^/]+\/releases\/download\/v([\d.]+)\/([\w.-]+)$/.exec(path);
     const file =
       download?.[1] === undefined || download[2] === undefined
         ? undefined
@@ -383,9 +380,7 @@ describe("host/install.sh", () => {
       expect(readlinkSync(join(rootFor(home, sys), "current"))).toBe(
         "versions/0.0.12",
       );
-      expect(server.paths.some((path) => path.endsWith("/latest"))).toBe(
-        false,
-      );
+      expect(server.paths.some((path) => path.endsWith("/latest"))).toBe(false);
       for (const named of ["0.0", "v0.0.12", "0.0.12; rm -rf /"]) {
         const refused = await run(["the-link"], {
           ...env,
@@ -429,8 +424,7 @@ describe("host/install.sh", () => {
         const ran = await run(["the-link"], env);
         expect(ran.code).not.toBe(0);
         expect(ran.stderr).toContain(`the system library ${library}`);
-        if (packaged === undefined)
-          expect(ran.stderr).not.toContain("apt-get");
+        if (packaged === undefined) expect(ran.stderr).not.toContain("apt-get");
         else expect(ran.stderr).toContain(`apt-get install ${packaged}`);
         expect(ran.stderr).toContain("The link was not used");
         expect(existsSync(join(rootFor(home, sys), "versions", version))).toBe(
@@ -540,7 +534,10 @@ describe("host/install.sh", () => {
       archive[archive.length - 1] = (archive[archive.length - 1] ?? 0) ^ 1;
       await writeFile(file, archive);
       for (const tool of ["gh", "cosign"] as const) {
-        const ran = await run(["the-link"], { ...env, PATH: await tools(tool) });
+        const ran = await run(["the-link"], {
+          ...env,
+          PATH: await tools(tool),
+        });
         expect(ran.code).not.toBe(0);
         expect(ran.stderr).toContain(
           `GitHub's proof that withmarfa/plugins's release workflow built ${name} does not hold, checked with ${tool}:`,
@@ -659,7 +656,9 @@ describe("host/install.sh", () => {
       server.latest(undefined);
       const ran = await run(["the-link"], env);
       expect(ran.code).not.toBe(0);
-      expect(ran.stderr).toContain("Could not ask GitHub for the newest release");
+      expect(ran.stderr).toContain(
+        "Could not ask GitHub for the newest release",
+      );
       expect(ran.stderr).toContain("The link was not used.");
     } finally {
       await server.close();

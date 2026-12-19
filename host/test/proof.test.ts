@@ -171,7 +171,7 @@ describe("the proof of a release", () => {
 });
 
 describe("the trust root the host carries", () => {
-  it("verifies v0.0.41's proof with no network at all", async () => {
+  it("verifies v0.0.41's proof with no network at all", () => {
     const blocked = new Error("the network is blocked in this test");
     const block = (): never => {
       throw blocked;
