@@ -3,17 +3,23 @@ import {
   LinkTaken,
   Refused,
   Unreachable,
+  overHold,
   type Change,
+  type Deleting,
+  type DeletingFrom,
   type JsonValue,
   type OutboundIntent,
+  type PreflightContext,
   type SettingsDeclaration,
   type Item,
   type WatchContext,
 } from "@withmarfa/connector";
 import {
+  asksPerRun,
   describeError,
   dueFor,
   dueOf,
+  firstSync,
   getProject,
   getTask,
   langOf,
@@ -21,6 +27,7 @@ import {
   namedZoneOf,
   priorityFor,
   recurrenceTextOf,
+  sync as syncTodoist,
   send,
   defaultBase,
   timezoneOf,
@@ -58,6 +65,11 @@ export const outboundSettings = [
     label: "Read only",
     kind: "boolean",
     default: false,
+  },
+  {
+    name: "todoist_confirm_deletes",
+    label: "Confirm a large batch of deletes",
+    kind: "text",
   },
 ] as const satisfies SettingsDeclaration;
 
@@ -381,6 +393,128 @@ export function remake(
     await settled(change.item.id, context);
     return made;
   });
+}
+
+export async function preflight(
+  inventory: {
+    readonly purges: readonly Change[];
+    readonly trashes: readonly Change[];
+  },
+  context: PreflightContext<OutboundSettings>,
+  base: string,
+): Promise<void> {
+  if (readOnly(context.env)) return;
+  const going = new Map<string, boolean>();
+  const unanswered: Deleting[] = [];
+  for (const { item, kind } of [...inventory.purges, ...inventory.trashes]) {
+    const trashed = kind === "trashed";
+    const held = context.outbound.get(item.id);
+    if (held !== undefined) {
+      if (createUnanswered(held)) unanswered.push({ id: item.id, trashed });
+      continue;
+    }
+    const link = linkOf(item);
+    if (link !== undefined)
+      going.set(link, going.get(link) === true || trashed);
+  }
+  if (going.size === 0 && unanswered.length === 0) return;
+  const from = await delivering(() =>
+    deleting(
+      going,
+      unanswered,
+      new Door(base, context.env.todoist_api_token, context.signal),
+    ),
+  );
+  context.holdDeletes({ vendor: "Todoist", things: "tasks", from });
+}
+
+async function deleting(
+  going: ReadonlyMap<string, boolean>,
+  unanswered: readonly Deleting[],
+  todoist: Door,
+): Promise<DeletingFrom[]> {
+  const { items, projects } = await todoist.everything();
+  const open = new Map(
+    items
+      .filter((task) => task.is_deleted !== true)
+      .map((task) => [task.id, task]),
+  );
+  const named = new Map(
+    (projects ?? [])
+      .filter((project) => !isGone(project))
+      .map((project) => [project.id, project.name ?? project.id]),
+  );
+  const children = new Map<string, string[]>();
+  const sizes = new Map<string, number>();
+  for (const task of open.values()) {
+    if (typeof task.parent_id === "string") {
+      const siblings = children.get(task.parent_id);
+      if (siblings === undefined) children.set(task.parent_id, [task.id]);
+      else siblings.push(task.id);
+    }
+    if (typeof task.project_id === "string")
+      sizes.set(task.project_id, (sizes.get(task.project_id) ?? 0) + 1);
+  }
+  // Todoist's item_delete deletes the task's subtasks too (developer.todoist.com/api/v1, read 2026-12-19).
+  // A subtask deleted in the batch counts its own.
+  const takes = (id: string): string[] => {
+    const below = new Set<string>();
+    const walk = [id];
+    for (const parent of walk)
+      for (const child of children.get(parent) ?? [])
+        if (!going.has(child) && !below.has(child)) {
+          below.add(child);
+          walk.push(child);
+        }
+    return [...below];
+  };
+  const byProject = new Map<string, Deleting[]>();
+  const inAccount = [...unanswered];
+  const place = (
+    id: string,
+    project: string | null | undefined,
+    trashed: boolean,
+  ): void => {
+    const one = { id, takes: takes(id), trashed };
+    if (typeof project !== "string" || !named.has(project)) {
+      inAccount.push(one);
+      return;
+    }
+    const inProject = byProject.get(project);
+    if (inProject === undefined) byProject.set(project, [one]);
+    else inProject.push(one);
+  };
+  const unlisted: string[] = [];
+  for (const [id, trashed] of going) {
+    const task = open.get(id);
+    if (task === undefined) unlisted.push(id);
+    else place(id, task.project_id, trashed);
+  }
+  let accountSize = open.size + unanswered.length;
+  // A task the full sync leaves out may be completed, or already deleted.
+  for (const [at, id] of unlisted.entries()) {
+    const found = at < asksPerRun ? await todoist.task(id) : undefined;
+    if (found === "deleted" || found === "unknown") continue;
+    accountSize += 1;
+    const project = typeof found === "object" ? found.project_id : undefined;
+    place(id, project, going.get(id) === true);
+    if (typeof project === "string" && named.has(project))
+      sizes.set(project, (sizes.get(project) ?? 0) + 1);
+  }
+  const all = [...[...byProject.values()].flat(), ...inAccount];
+  const count = all.reduce((sum, one) => sum + 1 + (one.takes?.length ?? 0), 0);
+  if (overHold(count, accountSize))
+    return [{ where: "in the account", size: accountSize, deletes: all }];
+  return [
+    ...[...byProject].map(([project, deletes]) => ({
+      where: `in ${named.get(project) ?? project}`,
+      size: sizes.get(project) ?? 0,
+      deletes,
+    })),
+    ...(inAccount.length > 0
+      ? [{ where: "in the account", size: accountSize, deletes: inAccount }]
+      : []),
+  ];
 }
 
 // A create kept in the journal is settled once everything the row asked of the task has landed, so a run that stops half way sends the same create again.
@@ -970,6 +1104,10 @@ class Door {
 
   task(id: string): Promise<TaskAnswer> {
     return getTask(this.base, this.token, id, this.signal);
+  }
+
+  everything(): Promise<SyncAnswer> {
+    return syncTodoist(this.base, this.token, firstSync, this.signal);
   }
 
   project(id: string): Promise<ProjectAnswer> {

@@ -22,6 +22,18 @@ A task's Todoist labels are its Marfa tags, in both directions. A tag added or r
 
 When you change a task in Marfa and Todoist changes the same field before the next run, the later change wins. Where Todoist's is later, the task takes Todoist's value and your change is kept as a conflicted copy: a row tagged `conflicted-copy` beside the task, holding the task as you left it, with a condition that names it. Copy what you need into the task in Todoist, then put the copy in the bin. The connector never makes a conflicted copy in Todoist, even if you remove its tag.
 
+## A large batch of deletes
+
+Moving a task to the bin in Marfa, or purging it, deletes the task in Todoist, and Todoist deletes its subtasks with it. Before a run sends any delete, the connector counts what the run's trashes and purges would delete, subtasks included, for each project and for the account. A run that would delete more than 20 tasks and more than a quarter of a project or of the account, or more than 100 tasks whatever their share, deletes nothing in Todoist and stops with the condition `deletes-held`. Until the batch is settled, nothing else is sent to Todoist and nothing is read from it. A project or the account is counted as its open tasks and the completed tasks the batch would delete. A task that Todoist has already deleted isn't counted, so purging rows whose tasks a confirmed batch deleted is never held.
+
+To delete the batch, set the value the condition names:
+
+```sh
+marfa plugins settings todoist --set todoist_confirm_deletes=<value>
+```
+
+The batch is deleted at the next scheduled run, or at once with `marfa plugins run todoist`. The value confirms that batch once. A later batch needs the new value its own condition names, even if you leave the setting as it is. To keep the tasks instead, restore their rows from the bin in Marfa.
+
 ## When Todoist's answer to a create is lost
 
 A task you make in Marfa is sent to Todoist as a command with a `uuid` and a `temp_id`. The connector saves both in its outbound journal before it sends the command. If the connection drops before the answer arrives, the next run sends the saved command again. Todoist skips a command whose `uuid` it already ran and answers with the task it made, so the row is linked to that task and no second task is made. Todoist keeps a `uuid` for at least 14 days, so a command sent again after longer than that can make a second task.
