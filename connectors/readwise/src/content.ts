@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { CheckpointState, FileSource } from "@withmarfa/connector";
-import { BodyTooLarge, guardedFetch } from "@withmarfa/connector/fetch";
+import {
+  BodyTooLarge,
+  guardedFetch,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import type { ReaderDocument, TextFilePlan } from "./reader.js";
 
 export const digest = (value: string | Uint8Array): string =>
@@ -104,7 +108,12 @@ export async function download(
       });
     } catch (error) {
       if (error instanceof BodyTooLarge) throw new StorageLimitExceeded(max);
-      throw new Error("Readwise storage download failed", { cause: error });
+      throw new Error(
+        error instanceof SandboxRefused
+          ? `Readwise storage download failed: ${error.message}`
+          : "Readwise storage download failed",
+        { cause: error },
+      );
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
     await response.body?.cancel();

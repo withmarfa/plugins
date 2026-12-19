@@ -3,6 +3,7 @@ import {
   BodyTooLarge,
   guardedFetch,
   providerAddress,
+  SandboxRefused,
   type ProviderAddress,
 } from "@withmarfa/connector/fetch";
 import type { Pacer } from "@withmarfa/connector/pacer";
@@ -163,7 +164,12 @@ export class RaindropClient {
                 }),
           });
         } catch (error) {
-          if (signal.aborted || error instanceof BodyTooLarge) throw error;
+          if (
+            signal.aborted ||
+            error instanceof BodyTooLarge ||
+            error instanceof SandboxRefused
+          )
+            throw error;
           throw new RaindropFailed(undefined, url.pathname);
         }
       },

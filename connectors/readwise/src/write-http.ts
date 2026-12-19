@@ -1,5 +1,5 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
-import { guardedFetch } from "@withmarfa/connector/fetch";
+import { guardedFetch, SandboxRefused } from "@withmarfa/connector/fetch";
 import type { Api, Reach } from "./http.js";
 import { pacerFor, type Budget } from "./pacing.js";
 
@@ -60,9 +60,11 @@ export async function sendWrite(
             signal: vendor.signal,
             timeoutMs: 30_000,
           });
-        } catch {
+        } catch (error) {
           throw new Unreachable(
-            `${name} write response was lost, so it is tried again next run`,
+            error instanceof SandboxRefused
+              ? `${name} was not asked, because ${error.message}, so it is tried again next run`
+              : `${name} write response was lost, so it is tried again next run`,
           );
         }
       },

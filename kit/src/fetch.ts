@@ -58,11 +58,9 @@ export class FetchRefused extends Error {
 }
 
 /**
- * A connection the connector host's operating-system sandbox refused: on
- * macOS the host keeps a connector off this machine, apart from Marfa, the
- * Apple bridge and a telemetry collector, unless the connector's
- * `<source>_private_hosts` setting names this machine. `hop` counts the
- * requests before the refused one.
+ * A connection the connector host's operating-system sandbox refused. On
+ * macOS it keeps a connector off this machine, apart from Marfa, the Apple
+ * bridge and a telemetry collector. `hop` counts the requests before it.
  */
 export class SandboxRefused extends Error {
   override name = "SandboxRefused";
@@ -608,9 +606,10 @@ const thisMachine = new Set(["localhost", "127.0.0.1", "[::1]"]);
  * no credentials, query or fragment. Throws `SettingsRefused`, naming
  * `setting`, for anything else.
  *
- * Only the owner sets it (a key with `connectors.manage`), so its host is
- * allowed even where it is private: a server on the owner's network keeps
- * working. Spread `reach` into each `guardedFetch` to it.
+ * Only the owner sets it (a key with `connectors.manage`), so the kit allows
+ * its host even where it is private; on macOS the host's sandbox still keeps
+ * this machine closed (`SandboxRefused`). Spread `reach` into each
+ * `guardedFetch` to it.
  */
 export function providerAddress(
   value: string,

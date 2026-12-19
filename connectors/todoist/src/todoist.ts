@@ -1,7 +1,11 @@
 import { recurrenceRules } from "./recurrence.js";
 import { createHash } from "node:crypto";
 import type { Entry } from "@withmarfa/connector";
-import { guardedFetch, providerAddress } from "@withmarfa/connector/fetch";
+import {
+  guardedFetch,
+  providerAddress,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 
 // The Sync API sends every item whole, a delta included, so a field an item leaves out is one the task does not have, and is cleared.
 export interface TodoistItem {
@@ -114,6 +118,9 @@ async function request(
       });
     } catch (error) {
       if (signal.aborted) throw error;
+      if (error instanceof SandboxRefused) {
+        throw new Unanswered(`Todoist was not asked: ${error.message}`);
+      }
       throw new Unanswered(
         `Todoist did not answer: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },

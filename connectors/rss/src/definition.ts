@@ -1,5 +1,9 @@
 import { defineConnector, type TypeDefinition } from "@withmarfa/connector";
-import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import { RefusedAddress } from "@withmarfa/connector/network";
 import type { ThumbnailRefusals } from "@withmarfa/connector/thumbnails";
 import {
@@ -76,6 +80,9 @@ function refusal(error: unknown): string | undefined {
   }
   if (error instanceof TooManyAttributes) {
     return `holds more than ${String(maxFeedAttributes)} attributes, so it is skipped`;
+  }
+  if (error instanceof SandboxRefused) {
+    return "is on this machine, which the connector host's sandbox keeps closed to the connector until rss_private_hosts names it";
   }
   if (error instanceof RefusedAddress) {
     return error.hop === 0

@@ -1,4 +1,8 @@
-import { FetchRefused, guardedFetch } from "@withmarfa/connector/fetch";
+import {
+  FetchRefused,
+  guardedFetch,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import type { PrivateHosts } from "@withmarfa/connector/network";
 import { Readable } from "node:stream";
 
@@ -45,7 +49,9 @@ export function failureOf(error: unknown): string {
     if (at.name === "TimeoutError") {
       return `it did not answer within ${String(fetchTimeoutMs / 1000)} seconds`;
     }
-    if (at instanceof FetchRefused) return at.message;
+    if (at instanceof FetchRefused || at instanceof SandboxRefused) {
+      return at.message;
+    }
     const code = (at as NodeJS.ErrnoException).code;
     if (typeof code === "string")
       return `${plainly[code] ?? "it failed"} (${code})`;

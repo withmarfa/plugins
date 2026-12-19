@@ -1,5 +1,9 @@
 import type { Entry, RunContext } from "@withmarfa/connector";
-import { BodyTooLarge, FetchRefused } from "@withmarfa/connector/fetch";
+import {
+  BodyTooLarge,
+  FetchRefused,
+  SandboxRefused,
+} from "@withmarfa/connector/fetch";
 import {
   RefusedAddress,
   type PrivateHosts,
@@ -179,6 +183,9 @@ function refusal(error: unknown): string | undefined {
   }
   if (error instanceof TooManyAttributes) {
     return `holds more than ${maxPodcastAttributes.toLocaleString("en-US")} attributes, so it is skipped`;
+  }
+  if (error instanceof SandboxRefused) {
+    return "is on this machine, which the connector host's sandbox keeps closed to the connector until podcasts_private_hosts names it";
   }
   if (error instanceof RefusedAddress) {
     return error.hop === 0
