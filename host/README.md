@@ -365,9 +365,10 @@ process, with one exception on macOS: the kernel can still send `SIGIO` or
 them, so they can't end a process. The sandbox blocks outside Unix sockets
 except those the system's resolver needs.
 On Linux, the sandbox also stops a connector from starting another process or
-making a namespace. It can still start threads. On Linux, `lib/sandbox` stays
-running beside the connector and decides each connection the connector opens,
-so `ps` shows both processes; the connector ends when `lib/sandbox` does.
+making a namespace. It can still start threads. Unless the connector's
+private-hosts setting opens this machine to it, `lib/sandbox` stays running
+beside the connector and decides each connection the connector opens, so `ps`
+shows both processes; the connector ends when `lib/sandbox` does.
 
 ### What a connector can reach on this machine
 

@@ -48,8 +48,8 @@ const ADDRESS_MAX: usize = size_of::<libc::sockaddr_storage>();
 // A value the parent reads back from the child's copy of its memory.
 static WITNESS: AtomicU64 = AtomicU64::new(0x6d61_7266_612d_7362);
 
-/// Never returns in this process: it ends as the child ends, with its exit
-/// code or by its signal.
+/// Returns only a failure from before the fork. Otherwise this process ends as
+/// the child ends, with its exit code or by its signal.
 pub fn run<C, F, E>(policy: Policy, child: Child<C, F, E>) -> Result<(), Failure>
 where
     C: FnOnce() -> Result<(), Failure>,
