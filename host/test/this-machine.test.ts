@@ -104,14 +104,21 @@ describe("whether private hosts name this machine", () => {
   const names = (value: string, machine = mac()) =>
     namesThisMachine(value, "rss_private_hosts", soon(), machine);
 
+  const none = { named: false, unresolved: [] };
+
   it("does not for hosts of other machines alone", async () => {
-    expect(await names("nas.home.arpa")).toBe(false);
     expect(
       await names(
         "nas.home.arpa 192.168.1.30",
         mac({ "nas.home.arpa": ["192.168.1.30"] }),
       ),
-    ).toBe(false);
+    ).toEqual(none);
+  });
+
+  it("cannot tell while a name does not resolve and no entry is this machine", async () => {
+    expect(await names("nas.home.arpa 192.168.1.30 printer.home.arpa")).toEqual(
+      { named: false, unresolved: ["nas.home.arpa", "printer.home.arpa"] },
+    );
   });
 
   it.each([
@@ -121,7 +128,7 @@ describe("whether private hosts name this machine", () => {
     ["192.168.1.20"],
     ["nas.home.arpa\n127.0.0.1"],
   ])("does once an entry is this machine: %s", async (value) => {
-    expect(await names(value)).toBe(true);
+    expect(await names(value)).toMatchObject({ named: true });
   });
 
   it("does for a name that resolves to this machine", async () => {
@@ -130,12 +137,12 @@ describe("whether private hosts name this machine", () => {
         "mac.tailnet.example",
         mac({ "mac.tailnet.example": ["100.70.0.5"] }),
       ),
-    ).toBe(true);
+    ).toMatchObject({ named: true });
   });
 
   it("does not for a value the connector itself refuses", async () => {
-    expect(await names("127.0.0.1:8080")).toBe(false);
-    expect(await names("http://localhost")).toBe(false);
+    expect(await names("127.0.0.1:8080")).toEqual(none);
+    expect(await names("http://localhost")).toEqual(none);
   });
 });
 

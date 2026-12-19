@@ -1762,7 +1762,7 @@ describe("what a sandboxed connector may reach on this machine", () => {
       },
     );
     host.api.connectors = [cached(host)];
-    host.api.privateHostsAnswer = "nas.home.arpa\nprinter.home.arpa";
+    host.api.privateHostsAnswer = "nas.home.arpa\n192.168.1.40";
     await host.step();
     await until(() => host.spawned("rss") === 1);
     expect(host.api.privateHostsReads).toHaveLength(1);
@@ -1797,6 +1797,68 @@ describe("what a sandboxed connector may reach on this machine", () => {
         line.includes("could not read rss_private_hosts"),
       ),
     ).toHaveLength(1);
+  });
+
+  it("reads a setting it could not read only once for each look, however often the host ticks", async () => {
+    const host = darwin();
+    host.api.connectors = [cached(host)];
+    host.api.privateHostsAnswer = new Error("503 unavailable");
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.api.privateHostsReads).toHaveLength(1);
+    for (let tick = 0; tick < 3; tick++) await host.step();
+    expect(host.api.privateHostsReads).toHaveLength(1);
+    await host.poll();
+    expect(host.api.privateHostsReads).toHaveLength(2);
+    for (let tick = 0; tick < 3; tick++) await host.step();
+    expect(host.api.privateHostsReads).toHaveLength(2);
+    await host.poll();
+    expect(host.api.privateHostsReads).toHaveLength(3);
+    expect(host.spawned("rss")).toBe(1);
+  });
+
+  it("looks up a name it could not resolve again at each look, says so once, and starts it again once the name is this machine", async () => {
+    const resolves = { now: false };
+    const host = supervised(
+      undefined,
+      () => Promise.resolve({ mode: "on" }),
+      undefined,
+      {
+        platform: "darwin",
+        here: {
+          hostname: () => "mac.local",
+          addresses: () => ["127.0.0.1", "::1", "100.70.0.5"],
+          lookup: (name) =>
+            name === "mac.tailnet.example" && resolves.now
+              ? Promise.resolve(["100.70.0.5"])
+              : Promise.reject(new Error("not found")),
+        },
+      },
+    );
+    host.api.connectors = [cached(host)];
+    host.api.privateHostsAnswer = "nas.home.arpa mac.tailnet.example";
+    await host.step();
+    await until(() => host.spawned("rss") === 1);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }]);
+    for (let tick = 0; tick < 3; tick++) await host.step();
+    expect(host.api.privateHostsReads).toHaveLength(1);
+    await host.poll();
+    expect(host.api.privateHostsReads).toHaveLength(2);
+    expect(host.spawned("rss")).toBe(1);
+    resolves.now = true;
+    await host.poll();
+    await until(() => host.spawned("rss") === 2);
+    expect(host.reaches).toEqual([{ ports: [443, 47219] }, "all"]);
+    expect(host.api.privateHostsReads).toHaveLength(4);
+    await host.poll();
+    expect(host.api.privateHostsReads).toHaveLength(4);
+    const unresolved = host.lines.filter((line) =>
+      line.includes("could not resolve"),
+    );
+    expect(unresolved).toEqual([
+      expect.stringContaining("rss: could not resolve nas.home.arpa"),
+      expect.stringContaining("rss: could not resolve mac.tailnet.example"),
+    ]);
   });
 
   it("stops reading once a read answers that the owner set none", async () => {

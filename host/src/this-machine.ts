@@ -107,17 +107,20 @@ export async function namesThisMachine(
   setting: string,
   signal: AbortSignal,
   machine: ThisMachine = thisMachine,
-): Promise<boolean> {
-  let hosts: Set<string>;
+): Promise<{ named: boolean; unresolved: string[] }> {
+  let hosts: string[];
   try {
-    hosts = privateHostSet(value, setting);
+    hosts = [...privateHostSet(value, setting)];
   } catch {
-    return false;
+    return { named: false, unresolved: [] };
   }
   const found = await Promise.all(
-    [...hosts].map((host) => isThisMachine(host, signal, machine)),
+    hosts.map((host) => isThisMachine(host, signal, machine)),
   );
-  return found.includes(true);
+  return {
+    named: found.includes(true),
+    unresolved: hosts.filter((_, at) => found[at] === undefined),
+  };
 }
 
 // The kit sends telemetry only while the general endpoint is set (`kit/src/telemetry.ts`).

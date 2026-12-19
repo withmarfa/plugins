@@ -162,8 +162,8 @@ interface Running {
   inputs?: Inputs | undefined;
   replaced?: { inputs: string; since: number } | undefined;
   sandboxReason?: string | undefined;
-  // Started before its private hosts were read: its key had no registration yet, or the read failed.
-  reachAwaits?: { keyId: string; key: string } | undefined;
+  // Started before its private hosts were read: its key had no registration yet, or the read failed. A failed read is tried again only once a later poll has answered.
+  reachAwaits?: { keyId: string; key: string; failedAt?: number } | undefined;
   reopen?: boolean;
 }
 
@@ -203,6 +203,7 @@ interface Slot {
   unchecked: number;
   uncheckedUntil?: number | undefined;
   reachError?: string | undefined;
+  unresolved: Set<string>;
   noCodeVersion?: string | undefined;
   intervalRefused?: string | undefined;
   // A non-zero exit not yet weighed against `registration_id`.
@@ -361,6 +362,7 @@ export class Supervisor {
           codeFailures: 0,
           fenceChecks: 0,
           unchecked: 0,
+          unresolved: new Set(),
           busy: false,
           again: false,
           work: Promise.resolve(),
@@ -686,7 +688,13 @@ export class Supervisor {
     const awaits = running.reachAwaits;
     const { entry } = slot;
     const registration = entry.registration_id;
-    if (entry.key_id !== awaits?.keyId || registration === null) return;
+    if (
+      entry.key_id !== awaits?.keyId ||
+      registration === null ||
+      awaits.failedAt === slot.seenAt
+    )
+      return;
+    const seen = slot.seenAt;
     const setting = privateHostsSetting(entry);
     const allowed =
       setting === undefined
@@ -697,7 +705,10 @@ export class Supervisor {
             awaits.key,
             setting,
           );
-    if (allowed === undefined) return;
+    if (allowed === undefined) {
+      awaits.failedAt = seen;
+      return;
+    }
     running.reachAwaits = undefined;
     if (!allowed) return;
     running.reopen = true;
@@ -722,17 +733,19 @@ export class Supervisor {
     // A registration answers only the key that made it, and the poll can still name the key before one minted just now.
     if (entry.key_id !== keyId || entry.registration_id === null)
       return { reach: ports, awaits: { keyId, key } };
+    const seen = slot.seenAt;
     const allowed = await this.reachesThisMachine(
       slot,
       entry.registration_id,
       key,
       setting,
     );
-    if (allowed === undefined) return { reach: ports, awaits: { keyId, key } };
+    if (allowed === undefined)
+      return { reach: ports, awaits: { keyId, key, failedAt: seen } };
     return { reach: allowed ? "all" : ports };
   }
 
-  // Undefined when the setting could not be read.
+  // Undefined when the setting could not be read, or when no entry is this machine and a name could not be resolved.
   private async reachesThisMachine(
     slot: Slot,
     registration: string,
@@ -760,12 +773,22 @@ export class Supervisor {
       return undefined;
     }
     if (value === undefined) return false;
-    return namesThisMachine(
+    const { named, unresolved } = await namesThisMachine(
       value,
       setting,
       within(lookupMs),
       this.options.here,
     );
+    if (named) return true;
+    if (unresolved.length === 0) return false;
+    for (const name of unresolved) {
+      if (slot.unresolved.has(name) || this.stopping) continue;
+      slot.unresolved.add(name);
+      this.log(
+        `${slot.plugin}: could not resolve ${name}, named in ${setting}; it runs with this machine denied, and the host looks the name up again at each poll`,
+      );
+    }
+    return undefined;
   }
 
   private fenceWait(slot: Slot): number {
