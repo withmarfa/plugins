@@ -125,7 +125,6 @@ async function thirdPartyLicenses(metafile: Metafile): Promise<string> {
 const defined = (value: string | undefined): string =>
   value === undefined ? "undefined" : JSON.stringify(value);
 
-// Returns the licenses of the packages the bundle carries.
 export async function bundleHost(
   file: string,
   identity: ReleaseIdentity,
