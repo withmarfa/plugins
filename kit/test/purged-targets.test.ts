@@ -22,7 +22,8 @@ const blocks: ConnectionDefinition = {
   to_type_constraints: ["test.entry"],
 };
 
-// Two-way kinds read the linked type, so a target is named by its link.
+// The harness's two-way connector writes the linked type, so a target is
+// named by its link.
 function entry(n: number, blocked: number[] = []): Entry {
   return {
     source_id: `a:${String(n)}`,
@@ -36,8 +37,8 @@ function entry(n: number, blocked: number[] = []): Entry {
   };
 }
 
-// One-way kinds read the type with no link, so a target is named by its
-// natural key.
+// Its one-way connector writes the type with no link, so a target is named by
+// its natural key.
 function keyed(n: number, blocked: number[] = []): Entry {
   return {
     source_id: `a:${String(n)}`,
@@ -170,14 +171,20 @@ describe("a pending connection to a purged target", () => {
           "service_unavailable",
         );
       } else {
-        harness.requestTimeoutMs = 200;
+        harness.requestTimeoutMs = 500;
         // Answered only once the kit has given up on it.
         harness.server.beforeAnswer = (request) =>
           names(request, "v2")
-            ? new Promise((done) => setTimeout(done, 1000))
+            ? new Promise((done) => setTimeout(done, 2000))
             : undefined;
       }
+      const from = harness.server.requests.length;
       expect(await harness.twoWay(held)).toBe(1);
+      expect(
+        harness.server.requests
+          .slice(from)
+          .some((request) => names(request, "v2")),
+      ).toBe(true);
       expect(harness.lastRun().outcome).toBe("failed");
       expect(harness.lastRun().error).toContain(
         failure === "refused" ? "service_unavailable" : "timeout",
