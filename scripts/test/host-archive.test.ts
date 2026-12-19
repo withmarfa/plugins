@@ -291,19 +291,25 @@ describe("bundling the host", () => {
     const file = join(await emptyTree(), "host.mjs");
     made.push(join(file, ".."));
     const licenses = await bundleHost(file, { repository: defaultRepository });
+    const entries = new Map(
+      licenses.split(`\n\n${"-".repeat(72)}\n\n`).map((entry) => {
+        const [title = "", ...text] = entry.split("\n\n");
+        return [title.split(" ")[0] ?? "", { title, text: text.join("\n\n") }];
+      }),
+    );
     for (const [name, words] of [
-      ["@sigstore/verify", "Apache License"],
       ["@sigstore/bundle", "Apache License"],
       ["@sigstore/tuf", "Apache License"],
       ["@sigstore/core", "Apache License"],
+      ["@sigstore/verify", "Apache License 2.0 is in LICENSE"],
       ["tuf-js", "MIT"],
       ["@tufjs/models", "MIT"],
       ["minimatch", "Blue Oak"],
-    ] as const) {
-      const at = licenses.indexOf(`${name} `);
-      expect(at, name).toBeGreaterThan(-1);
-      expect(licenses.slice(at, at + 20_000), name).toContain(words);
-    }
+      ["@withmarfa/client", "Apache License"],
+    ] as const)
+      expect(entries.get(name)?.text, name).toContain(words);
+    for (const [name, entry] of entries)
+      expect(entry.text.length, name).toBeGreaterThan(40);
   });
 });
 

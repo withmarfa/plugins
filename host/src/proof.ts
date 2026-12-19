@@ -58,12 +58,10 @@ export interface Vouched {
   names(name: string, sha256: string): boolean;
 }
 
-// The proof was read, and it does not hold.
 export class ProofRefused extends Error {
   override name = "ProofRefused";
 }
 
-// The proof could not be checked now, so it is neither held nor refused.
 export class ProofUnchecked extends Error {
   override name = "ProofUnchecked";
 }

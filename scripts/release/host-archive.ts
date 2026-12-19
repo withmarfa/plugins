@@ -85,7 +85,6 @@ function packageFolder(input: string): string | undefined {
 
 const licenseFile = /^(licen[cs]e|copying)(\.|$)/i;
 
-// Every package with code in the bundle, and the license it came with, since the archive carries their code.
 async function thirdPartyLicenses(metafile: Metafile): Promise<string> {
   const folders = new Set<string>();
   for (const input of Object.keys(metafile.inputs)) {
@@ -103,13 +102,17 @@ async function thirdPartyLicenses(metafile: Metafile): Promise<string> {
     const texts = await Promise.all(
       files.sort().map((name) => readFile(join(folder, name), "utf8")),
     );
-    if (texts.length === 0 && manifest.license === undefined)
+    // The archive's LICENSE is the Apache License 2.0, so a package under it that ships no copy is still covered.
+    if (texts.length === 0 && manifest.license !== "Apache-2.0")
       throw new Error(
-        `${relative(root, folder)} names no license, so the host cannot carry it`,
+        `${relative(root, folder)} carries no license text, so the host cannot carry it`,
       );
     entries.push({
-      title: `${String(manifest.name)} ${String(manifest.version)} (${manifest.license ?? "see below"})`,
-      text: texts.join("\n").trim(),
+      title: `${String(manifest.name)} ${String(manifest.version)} (${String(manifest.license)})`,
+      text:
+        texts.length === 0
+          ? "The text of the Apache License 2.0 is in LICENSE, beside this file."
+          : texts.join("\n").trim(),
     });
   }
   return entries

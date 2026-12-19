@@ -65,7 +65,6 @@ export class UpdateRefused extends Error {
   override name = "UpdateRefused";
 }
 
-// Nothing was found wrong with the release; it could not be checked now.
 export class UpdateWaits extends UpdateRefused {
   override name = "UpdateWaits";
 }
@@ -260,7 +259,7 @@ function wait(message: string): UpdateWaits {
 class FetchFailed extends Error {
   constructor(
     message: string,
-    readonly status?: number,
+    readonly answer?: number | "too large",
   ) {
     super(message);
   }
@@ -393,7 +392,10 @@ async function readWithin(
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel();
-    throw new FetchFailed(`${url} is larger than ${String(maxBytes)} bytes`);
+    throw new FetchFailed(
+      `${url} is larger than ${String(maxBytes)} bytes`,
+      "too large",
+    );
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -405,7 +407,10 @@ async function readWithin(
     size += read.value.byteLength;
     if (size > maxBytes) {
       await reader?.cancel();
-      throw new FetchFailed(`${url} is larger than ${String(maxBytes)} bytes`);
+      throw new FetchFailed(
+        `${url} is larger than ${String(maxBytes)} bytes`,
+        "too large",
+      );
     }
     chunks.push(read.value);
   }
@@ -562,11 +567,11 @@ async function vouchFor(
     ));
   } catch (error) {
     if (!(error instanceof FetchFailed)) throw error;
-    if (error.status === 404)
+    if (error.answer === 404)
       throw refuse(
         `Release ${version} has no proof of who built it (${proofName}), so it was refused.`,
       );
-    if (error.message.endsWith(`is larger than ${String(maxProofBytes)} bytes`))
+    if (error.answer === "too large")
       throw refused(`it is larger than ${String(maxProofBytes)} bytes`);
     throw waits(error.message);
   }
