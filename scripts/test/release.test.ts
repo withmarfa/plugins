@@ -12,6 +12,7 @@ import {
   assertAbsent,
   build,
   checksumsFile,
+  proofFile,
   publish,
   versionOf,
   versionOfTag,
@@ -49,8 +50,9 @@ async function standInNode(
 
 const parts = {
   node: standInNode,
-  async bundleHost(file: string): Promise<void> {
+  async bundleHost(file: string): Promise<string> {
     await writeFile(file, "console.log('host')\n");
+    return "";
   },
   launcher: Buffer.from("#!/bin/sh\nexit 0\n"),
 };
@@ -184,6 +186,7 @@ describe("publishing", () => {
   let fake: string;
   let log: string;
   let state: string;
+  let proof: string;
 
   function fakeGh(view: "absent" | "draft" | "published" | "error"): void {
     writeFileSync(state, `${view}\n`);
@@ -195,6 +198,10 @@ describe("publishing", () => {
     fake = join(folder, "gh");
     log = join(folder, "calls.log");
     state = join(folder, "state");
+    proof = join(folder, "attestation.jsonl");
+    await writeFile(proof, '{"mediaType":"bundle"}\n');
+    const assets = join(folder, "assets");
+    await mkdir(assets);
     await writeFile(
       fake,
       [
@@ -211,6 +218,20 @@ describe("publishing", () => {
         "    esac ;;",
         '  "release create") echo draft > "$FAKE_GH_STATE" ;;',
         '  "release delete") echo absent > "$FAKE_GH_STATE" ;;',
+        '  "release upload") shift 3; cp "$@" "$FAKE_GH_ASSETS/" ;;',
+        '  "release download")',
+        "    shift 2; tag=$1; shift",
+        "    while [ $# -gt 0 ]; do",
+        '      case "$1" in',
+        "        --dir) dir=$2; shift 2 ;;",
+        '        --pattern) for file in "$FAKE_GH_ASSETS"/$2; do [ -e "$file" ] && cp "$file" "$dir/"; done; shift 2 ;;',
+        "        *) shift ;;",
+        "      esac",
+        "    done ;;",
+        '  "attestation verify")',
+        '    case "${FAKE_GH_FAIL:-}" in',
+        '      verify) echo "verification failed" >&2; exit 1 ;;',
+        "    esac ;;",
         '  "release edit")',
         '    case "${FAKE_GH_FAIL:-}" in',
         '      edit) echo "edit failed" >&2; exit 1 ;;',
@@ -225,6 +246,7 @@ describe("publishing", () => {
     await chmod(fake, 0o755);
     vi.stubEnv("FAKE_GH_STATE", state);
     vi.stubEnv("FAKE_GH_LOG", log);
+    vi.stubEnv("FAKE_GH_ASSETS", assets);
     fakeGh("absent");
     await releaseBuild();
   });
@@ -251,13 +273,21 @@ describe("publishing", () => {
   it("refuses a tag no later than the latest release, creating nothing, and publishes a later one", async () => {
     for (const version of ["0.0.13", "0.0.20"]) {
       await expect(
-        publish("v0.0.13", out, { gh: fake, published: listing(version) }),
+        publish("v0.0.13", out, {
+          gh: fake,
+          proof,
+          published: listing(version),
+        }),
       ).rejects.toThrow(`alpha at ${version}`);
     }
     expect(
       (await calls()).filter((call) => call.startsWith("release create")),
     ).toEqual([]);
-    await publish("v0.0.13", out, { gh: fake, published: listing("0.0.9") });
+    await publish("v0.0.13", out, {
+      gh: fake,
+      proof,
+      published: listing("0.0.9"),
+    });
     expect(
       (await calls()).some((call) => call.startsWith("release create")),
     ).toBe(true);
@@ -270,8 +300,12 @@ describe("publishing", () => {
       .filter(Boolean);
 
   it("creates the release of the tag with every asset, marked latest, never overwriting", async () => {
-    const files = await publish("v0.0.13", out, { gh: fake, published: none });
-    expect(files).toEqual(releaseFiles());
+    const files = await publish("v0.0.13", out, {
+      gh: fake,
+      proof,
+      published: none,
+    });
+    expect(files).toEqual([...releaseFiles(), proofFile]);
     const all = await calls();
     expect(all[0]).toBe("release view v0.0.13 --json isDraft");
     const create = all[1] ?? "";
@@ -283,20 +317,84 @@ describe("publishing", () => {
     for (const file of files) expect(create).not.toContain(join(out, file));
     const upload = all[2] ?? "";
     expect(upload).toMatch(/^release upload v0\.0\.13 /);
-    for (const file of files) expect(upload).toContain(join(out, file));
-    expect(all[3]).toBe("release edit v0.0.13 --draft=false --latest");
-    expect(all).toHaveLength(4);
+    for (const file of releaseFiles())
+      expect(upload).toContain(join(out, file));
+    expect(upload).toMatch(new RegExp(`/${proofFile} |/${proofFile}$`));
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
+  });
+
+  it("publishes the attestation's bundle outside the checksums, and checks each host archive the draft holds against the copy it holds first", async () => {
+    await publish("v0.0.13", out, { gh: fake, proof, published: none });
+    const all = await calls();
+    const download = all.findIndex((call) =>
+      call.startsWith("release download"),
+    );
+    expect(all[download]).toContain(`--pattern ${proofFile}`);
+    expect(all[download]).toContain("--pattern marfa-connector-host-*.tar.gz");
+    const verified = all.filter((call) =>
+      call.startsWith("attestation verify"),
+    );
+    expect(verified).toHaveLength(platforms.length);
+    for (const [index, platform] of platforms.entries()) {
+      const call = verified[index] ?? "";
+      expect(call).toContain(`/${hostArchiveName("0.0.13", platform)} `);
+      expect(call).toMatch(new RegExp(`--bundle \\S+/${proofFile} `));
+      expect(call).toContain("--repo withmarfa/plugins");
+      expect(call).toContain(
+        "--cert-identity https://github.com/withmarfa/plugins/.github/workflows/release.yml@refs/tags/v0.0.13",
+      );
+      expect(call).toContain(
+        "--cert-oidc-issuer https://token.actions.githubusercontent.com",
+      );
+      expect(call).toContain("--source-ref refs/tags/v0.0.13");
+      expect(call).toContain("--deny-self-hosted-runners");
+    }
+    expect(download).toBeGreaterThan(
+      all.findIndex((call) => call.startsWith("release upload")),
+    );
+    expect(
+      all.findIndex((call) => call.startsWith("release edit")),
+    ).toBeGreaterThan(
+      all.findLastIndex((call) => call.startsWith("attestation verify")),
+    );
+    expect(await readFile(join(out, checksumsFile), "utf8")).not.toContain(
+      proofFile,
+    );
+  });
+
+  it("deletes the draft when a host archive does not hold up against the bundle, publishing nothing", async () => {
+    vi.stubEnv("FAKE_GH_FAIL", "verify");
+    await expect(
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
+    ).rejects.toThrow(/does not hold up against .*attestation\.sigstore\.json/);
+    const all = await calls();
+    expect(all.some((call) => call.startsWith("release edit"))).toBe(false);
+    expect(all.slice(-2)).toEqual([
+      "release view v0.0.13 --json isDraft",
+      "release delete v0.0.13 --yes",
+    ]);
+  });
+
+  it("refuses to publish without the attestation's bundle, creating nothing", async () => {
+    await expect(
+      publish("v0.0.13", out, {
+        gh: fake,
+        proof: join(out, "missing.json"),
+        published: none,
+      }),
+    ).rejects.toThrow("missing.json");
+    await expect(
+      publish("v0.0.13", out, { gh: fake, published: none }),
+    ).rejects.toThrow("--proof");
+    expect(await calls()).toEqual([]);
   });
 
   it("deletes the draft when publishing it fails, and leaves nothing published", async () => {
     vi.stubEnv("FAKE_GH_FAIL", "edit");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("gh release edit v0.0.13 exited");
-    expect(await calls()).toEqual([
-      "release view v0.0.13 --json isDraft",
-      expect.stringMatching(/^release create v0\.0\.13 /),
-      expect.stringMatching(/^release upload v0\.0\.13 /),
+    expect((await calls()).slice(-3)).toEqual([
       "release edit v0.0.13 --draft=false --latest",
       "release view v0.0.13 --json isDraft",
       "release delete v0.0.13 --yes",
@@ -306,7 +404,7 @@ describe("publishing", () => {
   it("keeps a release the failed edit published, and says it is published", async () => {
     vi.stubEnv("FAKE_GH_FAIL", "edit-after-publishing");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow(/v0\.0\.13 is published/);
     const all = await calls();
     expect(all.some((call) => call.startsWith("release delete"))).toBe(false);
@@ -315,15 +413,16 @@ describe("publishing", () => {
 
   it("deletes a draft a stopped run left for the tag, then publishes", async () => {
     fakeGh("draft");
-    await publish("v0.0.13", out, { gh: fake, published: none });
-    expect(await calls()).toEqual([
+    await publish("v0.0.13", out, { gh: fake, proof, published: none });
+    const all = await calls();
+    expect(all.slice(0, 5)).toEqual([
       "release view v0.0.13 --json isDraft",
       "release delete v0.0.13 --yes",
       "release view v0.0.13 --json isDraft",
       expect.stringMatching(/^release create v0\.0\.13 /),
       expect.stringMatching(/^release upload v0\.0\.13 /),
-      "release edit v0.0.13 --draft=false --latest",
     ]);
+    expect(all.at(-1)).toBe("release edit v0.0.13 --draft=false --latest");
   });
 
   it("lets a draft through without deleting it when it only asks, or in a dry run", async () => {
@@ -349,7 +448,7 @@ describe("publishing", () => {
   it("fails when a release exists for the tag, and creates nothing", async () => {
     fakeGh("published");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("a release for v0.0.13 exists; it is never overwritten");
     expect(await calls()).toEqual(["release view v0.0.13 --json isDraft"]);
   });
@@ -357,7 +456,7 @@ describe("publishing", () => {
   it("fails when it cannot ask whether the release exists, and creates nothing", async () => {
     fakeGh("error");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("could not ask whether a release for v0.0.13 exists");
     expect(await calls()).toEqual(["release view v0.0.13 --json isDraft"]);
   });
@@ -371,14 +470,14 @@ describe("publishing", () => {
   it("refuses a folder whose files are not the ones the checksums list, creating nothing", async () => {
     await writeFile(join(out, "alpha.plugin.json"), "{}");
     await expect(
-      publish("v0.0.13", out, { gh: fake, published: none }),
+      publish("v0.0.13", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("are not the ones checksums.txt lists");
     expect(await calls()).toEqual([]);
   });
 
   it("refuses a tag other than the version the plugins were built at, creating nothing", async () => {
     await expect(
-      publish("v0.0.14", out, { gh: fake, published: none }),
+      publish("v0.0.14", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("is version 0.0.13, and the tag is v0.0.14");
     expect(await calls()).toEqual([]);
   });
@@ -387,10 +486,10 @@ describe("publishing", () => {
     const bare = await emptyTree();
     made.push(bare);
     await expect(
-      publish("v0.0.13", bare, { gh: fake, published: none }),
+      publish("v0.0.13", bare, { gh: fake, proof, published: none }),
     ).rejects.toThrow("holds no plugins.json");
     await expect(
-      publish("main", out, { gh: fake, published: none }),
+      publish("main", out, { gh: fake, proof, published: none }),
     ).rejects.toThrow("is not a tag");
     expect(await calls()).toEqual([]);
   });
@@ -431,6 +530,7 @@ describe("the release workflow", () => {
       name?: string;
       uses?: string;
       run?: string;
+      env?: Record<string, string>;
       with?: Record<string, string>;
     }[];
   }
@@ -471,7 +571,7 @@ describe("the release workflow", () => {
     expect(workflow.jobs["sign"]?.if).toBeUndefined();
   });
 
-  it("attests the assets before it publishes them", () => {
+  it("attests the assets before it publishes them, with the attestation's bundle beside them", () => {
     const steps = workflow.jobs["publish"]?.steps ?? [];
     const attest = steps.findIndex((step) =>
       step.uses?.startsWith("actions/attest-build-provenance@"),
@@ -481,6 +581,20 @@ describe("the release workflow", () => {
     );
     expect(attest).toBeGreaterThan(-1);
     expect(create).toBeGreaterThan(attest);
+    expect(steps[attest]?.with?.["subject-path"]).toBe("release-assets/*");
+    const id = steps[attest]?.id ?? "";
+    expect(id).not.toBe("");
+    expect(steps[create]?.env?.["BUNDLE"]).toBe(
+      `\${{ steps.${id}.outputs.bundle-path }}`,
+    );
+    expect(steps[create]?.run).toContain('--proof "${BUNDLE}"');
+  });
+
+  it("builds the host for the repository the run releases, whose numbers the run gives it", () => {
+    const step = workflow.jobs["build"]?.steps.find((one) =>
+      one.run?.includes("release.ts build"),
+    );
+    expect(step?.env?.["GH_REPO"]).toBe("${{ github.repository }}");
   });
 
   it("builds on the Node the connector host carries, read from the pin and not written here", () => {

@@ -1,8 +1,8 @@
 //   node --experimental-strip-types scripts/release/release.ts build --version 0.0.13 --out <folder>
 //   node --experimental-strip-types scripts/release/release.ts absent --tag v0.0.13
-//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> [--dry-run]
+//   node --experimental-strip-types scripts/release/release.ts publish --tag v0.0.13 --dir <folder> --proof <bundle> [--dry-run]
 // `build` needs `marfa` (`scripts/monorepo.sh`, or `MARFA_BIN`). `absent` and `publish` need `gh`, with `GH_TOKEN` and `GH_REPO` set where it has no checkout.
-// Publishing creates a draft, uploads every asset and then publishes it, so the release is never left without its files and an immutable release can take them.
+// Publishing creates a draft, uploads every asset and the attestation's bundle, checks each host archive the draft holds against the bundle it holds, and then publishes it, so the release is never left without its files and an immutable release can take them.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -26,10 +26,13 @@ import {
   type Index as PublishedIndex,
 } from "./only-adds.ts";
 import { findPlugins, root, runMarfa, type Plugin } from "./plugins.ts";
-import { downloadUrl, repository } from "./repository.ts";
+import { downloadUrl, releaseIdentity, repository } from "./repository.ts";
 import type { Index } from "./only-adds.ts";
 
 export const checksumsFile = "checksums.txt";
+
+// The host's update reads this name; it is neither a subject of the attestation nor in the checksums.
+export const proofFile = "attestation.sigstore.json";
 
 export type { ReleaseParts };
 
@@ -191,12 +194,12 @@ export async function build(
     throw new Error(`${out} is not empty`);
   }
   const pin = await readPin();
-  const repo = repository();
+  const identity = releaseIdentity();
   for (const plugin of plugins) {
-    await bundlePlugin(plugin, version, out, base, repo, pin);
+    await bundlePlugin(plugin, version, out, base, identity.repository, pin);
   }
   const { writeHostRelease } = await import("./host-archive.ts");
-  await writeHostRelease(version, out, repo, parts);
+  await writeHostRelease(version, out, identity, parts);
   const indexed = await runMarfa(["plugins", "index", out]);
   if (indexed.code !== 0) {
     throw new Error(
@@ -323,16 +326,82 @@ export function assertNewer(
   }
 }
 
+const hostArchives = /^marfa-connector-host-\d+\.\d+\.\d+-[a-z0-9-]+\.tar\.gz$/;
+
+// Read from the draft, not the folder, so what is checked is what the release holds.
+async function verifyHeld(
+  tag: string,
+  program: string,
+  expected: readonly string[],
+): Promise<void> {
+  const held = await mkdtemp(join(tmpdir(), "release-held-"));
+  try {
+    const downloaded = await gh(program, [
+      "release",
+      "download",
+      tag,
+      "--dir",
+      held,
+      "--pattern",
+      proofFile,
+      "--pattern",
+      "marfa-connector-host-*.tar.gz",
+    ]);
+    if (downloaded.code !== 0)
+      throw new Error(
+        `gh release download ${tag} exited ${String(downloaded.code)}: ${downloaded.stderr.trim()}`,
+      );
+    const names = (await readdir(held)).sort();
+    const archives = names.filter((name) => hostArchives.test(name));
+    if (!names.includes(proofFile) || archives.join() !== expected.join())
+      throw new Error(
+        `the draft for ${tag} holds ${names.join(", ") || "nothing"}, and it should hold ${[...expected, proofFile].join(", ")}`,
+      );
+    const repo = repository();
+    for (const archive of archives) {
+      const verified = await gh(program, [
+        "attestation",
+        "verify",
+        join(held, archive),
+        "--bundle",
+        join(held, proofFile),
+        "--repo",
+        repo,
+        "--cert-identity",
+        `https://github.com/${repo}/.github/workflows/release.yml@refs/tags/${tag}`,
+        "--cert-oidc-issuer",
+        "https://token.actions.githubusercontent.com",
+        "--source-ref",
+        `refs/tags/${tag}`,
+        "--deny-self-hosted-runners",
+      ]);
+      if (verified.code !== 0)
+        throw new Error(
+          `${archive} does not hold up against ${proofFile} (gh exited ${String(verified.code)}): ${verified.stderr.trim()}`,
+        );
+    }
+  } finally {
+    await rm(held, { recursive: true, force: true });
+  }
+}
+
 export async function publish(
   tag: string,
   dir: string,
   options: {
     dryRun?: boolean;
     gh?: string;
+    proof?: string;
     published?: () => Promise<PublishedIndex | undefined>;
   } = {},
 ): Promise<string[]> {
   const version = versionOfTag(tag);
+  if (options.proof === undefined && options.dryRun !== true)
+    throw new Error(
+      "--proof names nothing: give the bundle the attestation step wrote",
+    );
+  const proof =
+    options.proof === undefined ? undefined : await readFile(options.proof);
   const files = (await readdir(dir)).sort();
   for (const needed of ["plugins.json", checksumsFile]) {
     if (!files.includes(needed)) throw new Error(`${dir} holds no ${needed}`);
@@ -356,11 +425,37 @@ export async function publish(
       );
     }
   }
+  if (files.includes(proofFile))
+    throw new Error(`${dir} holds ${proofFile}, which the release adds itself`);
   const program = options.gh ?? "gh";
   await assertAbsent(tag, program, { deleteDrafts: options.dryRun !== true });
   assertNewer(version, await (options.published ?? readPublished)());
-  if (options.dryRun === true) return files;
-  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, install-host.sh, plugins.json and ${checksumsFile}.`;
+  if (options.dryRun === true || proof === undefined) return files;
+  const proofFolder = await mkdtemp(join(tmpdir(), "release-proof-"));
+  try {
+    await writeFile(join(proofFolder, proofFile), proof);
+    await createAndPublish(
+      tag,
+      dir,
+      files,
+      join(proofFolder, proofFile),
+      program,
+    );
+  } finally {
+    await rm(proofFolder, { recursive: true, force: true });
+  }
+  return [...files, proofFile];
+}
+
+async function createAndPublish(
+  tag: string,
+  dir: string,
+  files: readonly string[],
+  proof: string,
+  program: string,
+): Promise<void> {
+  const version = versionOfTag(tag);
+  const notes = `Plugin bundles at ${version}, each connector's code, the connector host, install-host.sh, plugins.json, ${checksumsFile} and ${proofFile}, the Sigstore bundle of the release's build attestation.`;
   const created = await gh(program, [
     "release",
     "create",
@@ -382,10 +477,23 @@ export async function publish(
     "upload",
     tag,
     ...files.map((name) => join(dir, name)),
+    proof,
   ]);
   if (uploaded.code !== 0) {
     throw new Error(
       `gh release upload ${tag} exited ${String(uploaded.code)}: ${uploaded.stderr.trim()}; ${await withdraw(tag, program)}`,
+    );
+  }
+  try {
+    await verifyHeld(
+      tag,
+      program,
+      files.filter((name) => hostArchives.test(name)),
+    );
+  } catch (error) {
+    throw new Error(
+      `${error instanceof Error ? error.message : String(error)}; ${await withdraw(tag, program)}`,
+      { cause: error },
     );
   }
   const edited = await gh(program, [
@@ -400,7 +508,6 @@ export async function publish(
       `gh release edit ${tag} exited ${String(edited.code)}: ${edited.stderr.trim()}; ${await withdraw(tag, program)}`,
     );
   }
-  return files;
 }
 
 function option(name: string): string | undefined {
@@ -428,7 +535,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(`no published release for ${required("tag")}`);
     } else if (command === "publish") {
       const dryRun = process.argv.includes("--dry-run");
-      const files = await publish(required("tag"), required("dir"), { dryRun });
+      const proof = option("proof");
+      const files = await publish(required("tag"), required("dir"), {
+        dryRun,
+        ...(proof === undefined ? {} : { proof }),
+      });
       console.log(
         `${dryRun ? "would publish" : "published"} ${required("tag")}: ${files.join(", ")}`,
       );

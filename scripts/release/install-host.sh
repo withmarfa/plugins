@@ -1,10 +1,11 @@
 #!/bin/sh
 # The version and the repository are written in when the release is built, so
 # a script fetched from releases/latest never downloads another tag's files.
-# MARFA_CONNECTOR_HOST_RELEASE_BASE replaces the download address, for tests
-# only. The archive and checksums.txt then both come from that address, so it
-# chooses which release is trusted; nothing is installed until the archive's
-# SHA-256 is the one in that checksums.txt.
+# Nothing is installed until GitHub's attestation proves that this
+# repository's release workflow built the archive at this version's tag,
+# checked with the GitHub CLI or cosign against the bundle the release
+# publishes. MARFA_CONNECTOR_HOST_RELEASE_BASE replaces the download address,
+# for tests only: the archive and the bundle then both come from it.
 set -eu
 
 VERSION=@VERSION@
@@ -37,6 +38,43 @@ case "$sys:$mach" in
 esac
 
 archive="marfa-connector-host-${VERSION}-${platform}.tar.gz"
+proof=attestation.sigstore.json
+tag="v${VERSION}"
+issuer="https://token.actions.githubusercontent.com"
+identity="https://github.com/${REPOSITORY}/.github/workflows/release.yml@refs/tags/${tag}"
+
+# An older gh has no `attestation` command, and an older cosign cannot read GitHub's bundles.
+gh_can_check() {
+  command -v gh >/dev/null 2>&1 || return 1
+  help=$(gh attestation verify --help 2>&1) || return 1
+  for flag in --bundle --repo --cert-identity --cert-oidc-issuer --source-ref --deny-self-hosted-runners; do
+    case "$help" in *"$flag"*) ;; *) return 1 ;; esac
+  done
+  [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ] || gh auth token >/dev/null 2>&1
+}
+
+cosign_can_check() {
+  command -v cosign >/dev/null 2>&1 || return 1
+  help=$(cosign verify-blob-attestation --help 2>&1) || return 1
+  case "$help" in *--certificate-github-workflow-trigger*) ;; *) return 1 ;; esac
+  newer=
+  case "$help" in *--new-bundle-format*) newer=--new-bundle-format ;; esac
+  if [ -z "$newer" ]; then
+    # cosign 3 reads the new bundle format without the flag.
+    major=$(cosign version 2>&1 | sed -n 's/^GitVersion:[[:space:]]*v\{0,1\}\([0-9]\{1,\}\).*/\1/p' | head -n 1)
+    [ "${major:-0}" -ge 3 ] || return 1
+  fi
+}
+
+tool=
+if gh_can_check; then
+  tool=gh
+elif cosign_can_check; then
+  tool=cosign
+fi
+if [ -z "$tool" ]; then
+  fail "This machine can't check who built release ${VERSION}: it needs the GitHub CLI, 2.68 or later and signed in, or a recent cosign. Install the GitHub CLI from https://cli.github.com and run \`gh auth login\`, or install cosign from https://docs.sigstore.dev/cosign/system_config/installation/, then run this again. Nothing was installed. The link was not used."
+fi
 
 if [ -n "${MARFA_CONNECTOR_HOST_HOME:-}" ]; then
   root=$MARFA_CONNECTOR_HOST_HOME
@@ -54,26 +92,42 @@ work=$(mktemp -d)
 stage=
 trap 'rm -rf "$work" ${stage:+"$stage"}' EXIT
 
+status=$(curl -sSL -o "$work/$proof" -w '%{http_code}' "$BASE/$proof" 2>"$work/proof.log") ||
+  fail "Could not download ${proof}, the proof of who built release ${VERSION}: $(tr '\n' ' ' <"$work/proof.log")Nothing was installed. The link was not used."
+case "$status" in
+  200) ;;
+  # curl reports 000 for the file:// address the script's tests use.
+  000) case "$BASE" in file://*) ;; *) fail "GitHub answered ${status} when asked for ${proof}. Nothing was installed. The link was not used." ;; esac ;;
+  404) fail "Release ${VERSION} has no proof of who built it (${proof}). Nothing was installed. The link was not used." ;;
+  *) fail "GitHub answered ${status} when asked for ${proof}. Nothing was installed. The link was not used." ;;
+esac
+[ -s "$work/$proof" ] || fail "${proof} of release ${VERSION} is empty. Nothing was installed. The link was not used."
+
 if ! curl -fsSL "$BASE/$archive" -o "$work/$archive"; then
   fail "Could not download ${archive}. Nothing was installed."
 fi
-if ! curl -fsSL "$BASE/checksums.txt" -o "$work/checksums.txt"; then
-  fail "Could not download checksums.txt. Nothing was installed."
-fi
 
-wanted=$(awk -v name="$archive" '$2 == name { print $1; exit }' "$work/checksums.txt")
-if [ -z "$wanted" ]; then
-  fail "checksums.txt does not list ${archive}. Nothing was installed."
-fi
-if command -v shasum >/dev/null 2>&1; then
-  found=$(shasum -a 256 "$work/$archive" | awk '{ print $1 }')
-elif command -v sha256sum >/dev/null 2>&1; then
-  found=$(sha256sum "$work/$archive" | awk '{ print $1 }')
-else
-  fail "Neither shasum nor sha256sum is installed. Nothing was installed."
-fi
-if [ "$found" != "$wanted" ]; then
-  fail "The checksum of ${archive} does not match. Nothing was installed."
+case $tool in
+  gh)
+    gh attestation verify "$work/$archive" --bundle "$work/$proof" --repo "$REPOSITORY" \
+      --cert-identity "$identity" --cert-oidc-issuer "$issuer" \
+      --source-ref "refs/tags/$tag" --deny-self-hosted-runners >"$work/proof.log" 2>&1 ||
+      checked=no
+    ;;
+  cosign)
+    # shellcheck disable=SC2086
+    cosign verify-blob-attestation --bundle "$work/$proof" $newer \
+      --type slsaprovenance1 \
+      --certificate-oidc-issuer "$issuer" \
+      --certificate-identity "$identity" \
+      --certificate-github-workflow-repository "$REPOSITORY" \
+      --certificate-github-workflow-trigger push \
+      "$work/$archive" >"$work/proof.log" 2>&1 ||
+      checked=no
+    ;;
+esac
+if [ "${checked:-}" = no ]; then
+  fail "GitHub's proof that ${REPOSITORY}'s release workflow built ${archive} does not hold, checked with ${tool}: $(tail -n 3 "$work/proof.log" | tr '\n' ' ')Nothing was installed. The link was not used."
 fi
 
 # The copy is unpacked into a folder of its own, and the host it holds puts

@@ -18,6 +18,18 @@ import { promisify } from "node:util";
 import { readIfThere, writeWhole } from "./files.js";
 import { Home } from "./home.js";
 import { alive, heldVersion, holder, takeLock, type Lock } from "./lock.js";
+import {
+  maxProofBytes,
+  ProofRefused,
+  ProofUnchecked,
+  proofName,
+  releasePublisher,
+  sigstoreProof,
+  sigstoreTrust,
+  type Publisher,
+  type ReleaseProof,
+  type Vouched,
+} from "./proof.js";
 
 // Defined by the release build (`bundleHost`); absent in a copy built outside a release.
 declare const MARFA_PLUGINS_REPOSITORY: string | undefined;
@@ -39,6 +51,8 @@ export type HostPlatform = (typeof hostPlatforms)[number];
 
 export const dayMs = 24 * 60 * 60 * 1000;
 
+export const retryMs = 60 * 60 * 1000;
+
 export const updateLockName = "update.lock";
 
 const checkedName = "update-checked";
@@ -49,6 +63,11 @@ const semver = /^\d+\.\d+\.\d+$/;
 
 export class UpdateRefused extends Error {
   override name = "UpdateRefused";
+}
+
+// Nothing was found wrong with the release; it could not be checked now.
+export class UpdateWaits extends UpdateRefused {
+  override name = "UpdateWaits";
 }
 
 export type UpdateOutcome =
@@ -232,6 +251,21 @@ function refuse(message: string): UpdateRefused {
   );
 }
 
+function wait(message: string): UpdateWaits {
+  return new UpdateWaits(
+    message.endsWith(unchanged) ? message : `${message} ${unchanged}`,
+  );
+}
+
+class FetchFailed extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
+
 function said(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -351,13 +385,42 @@ export async function activateRelease(
   await placeRelease({ root, version, stage, lockWaitMs: wait });
 }
 
+async function readWithin(
+  response: Response,
+  url: string,
+  maxBytes: number,
+): Promise<Buffer> {
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel();
+    throw new FetchFailed(`${url} is larger than ${String(maxBytes)} bytes`);
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
+    response.body?.getReader();
+  for (;;) {
+    const read = await reader?.read();
+    if (read === undefined || read.done) break;
+    size += read.value.byteLength;
+    if (size > maxBytes) {
+      await reader?.cancel();
+      throw new FetchFailed(`${url} is larger than ${String(maxBytes)} bytes`);
+    }
+    chunks.push(read.value);
+  }
+  return Buffer.concat(chunks);
+}
+
+// Throws `FetchFailed` with a reason that ends in no full stop, or a refusal when the host stops.
 async function fetchWithin(
   url: string,
   get: typeof fetch,
   signal: AbortSignal,
   firstByteMs: number,
   totalMs: number,
-): Promise<{ url: string; bytes?: Buffer }> {
+  maxBytes = Number.POSITIVE_INFINITY,
+): Promise<{ url: string; bytes: Buffer }> {
   const first = new AbortController();
   const total = AbortSignal.timeout(totalMs);
   const timer = setTimeout(() => {
@@ -369,26 +432,40 @@ async function fetchWithin(
     clearTimeout(timer);
     if (!response.ok) {
       await response.body?.cancel();
-      throw refuse(`${url} answered ${String(response.status)}.`);
+      throw new FetchFailed(
+        `${url} answered ${String(response.status)}`,
+        response.status,
+      );
     }
     return {
       url: response.url,
-      bytes: Buffer.from(await response.arrayBuffer()),
+      bytes: await readWithin(response, url, maxBytes),
     };
   } catch (error) {
-    if (error instanceof UpdateRefused) throw error;
     if (signal.aborted) throw refuse("The update was stopped.");
+    if (error instanceof FetchFailed) throw error;
     if (first.signal.aborted)
-      throw refuse(
-        `${url} did not answer within ${String(firstByteMs / 1000)} seconds.`,
+      throw new FetchFailed(
+        `${url} did not answer within ${String(firstByteMs / 1000)} seconds`,
       );
     if (total.aborted)
-      throw refuse(
-        `${url} took longer than ${String(totalMs / 1000)} seconds.`,
+      throw new FetchFailed(
+        `${url} took longer than ${String(totalMs / 1000)} seconds`,
       );
-    throw refuse(said(error));
+    throw new FetchFailed(said(error));
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function fetchOrWait(
+  ...args: Parameters<typeof fetchWithin>
+): Promise<{ url: string; bytes: Buffer }> {
+  try {
+    return await fetchWithin(...args);
+  } catch (error) {
+    if (error instanceof FetchFailed) throw wait(`${error.message}.`);
+    throw error;
   }
 }
 
@@ -409,8 +486,10 @@ export interface UpdateRequest {
   version: string;
   platform: string;
   repository?: string | undefined;
+  publisher?: Publisher | undefined;
   origin?: string;
   fetch?: typeof fetch;
+  proof?: ReleaseProof;
   signal?: AbortSignal;
   deadlines?: Partial<Deadlines>;
   lockWaitMs?: number;
@@ -423,6 +502,7 @@ export type ReleaseSource = Pick<
 
 export async function newestRelease(source: ReleaseSource): Promise<{
   version: string;
+  repository: string;
   downloads: string;
 }> {
   const repo = source.repository ?? pluginsRepository();
@@ -430,7 +510,7 @@ export async function newestRelease(source: ReleaseSource): Promise<{
     throw refuse("This copy was not built by a release, so it cannot update.");
   const releases = `${source.origin ?? "https://github.com"}/${repo}/releases`;
   const limits = { ...deadlines, ...source.deadlines };
-  const latest = await fetchWithin(
+  const latest = await fetchOrWait(
     `${releases}/latest`,
     source.fetch ?? fetch,
     source.signal ?? new AbortController().signal,
@@ -447,44 +527,93 @@ export async function newestRelease(source: ReleaseSource): Promise<{
   } catch {
     throw refuse(`The latest release did not name a version (${latest.url}).`);
   }
-  return { version, downloads: `${releases}/download/v${version}` };
+  return {
+    version,
+    repository: repo,
+    downloads: `${releases}/download/v${version}`,
+  };
 }
 
-export async function updateRelease(
+async function vouchFor(
   request: UpdateRequest,
-): Promise<UpdateOutcome> {
+  release: { version: string; repository: string; downloads: string },
+  publisher: Publisher,
+): Promise<Vouched> {
+  const { version, repository, downloads } = release;
+  const signal = request.signal ?? new AbortController().signal;
+  const limits = { ...deadlines, ...request.deadlines };
+  const refused = (why: string): UpdateRefused =>
+    refuse(
+      `GitHub's proof that ${repository}'s release workflow built release ${version} does not hold: ${why}.`,
+    );
+  const waits = (why: string): UpdateWaits =>
+    wait(
+      `Release ${version} waits, since the proof of who built it could not be checked: ${why}.`,
+    );
+  let bundle: Buffer;
+  try {
+    ({ bytes: bundle } = await fetchWithin(
+      `${downloads}/${proofName}`,
+      request.fetch ?? fetch,
+      signal,
+      limits.firstByteMs,
+      limits.totalMs,
+      maxProofBytes,
+    ));
+  } catch (error) {
+    if (!(error instanceof FetchFailed)) throw error;
+    if (error.status === 404)
+      throw refuse(
+        `Release ${version} has no proof of who built it (${proofName}), so it was refused.`,
+      );
+    if (error.message.endsWith(`is larger than ${String(maxProofBytes)} bytes`))
+      throw refused(`it is larger than ${String(maxProofBytes)} bytes`);
+    throw waits(error.message);
+  }
+  const proof = request.proof ?? sigstoreProof(sigstoreTrust(request.root));
+  try {
+    return await proof.vouch(
+      bundle,
+      { repository, publisher, version },
+      signal,
+      limits.totalMs,
+    );
+  } catch (error) {
+    if (signal.aborted) throw refuse("The update was stopped.");
+    if (error instanceof ProofRefused) throw refused(error.message);
+    if (error instanceof ProofUnchecked) throw waits(error.message);
+    throw waits(said(error));
+  }
+}
+
+async function installNewest(request: UpdateRequest): Promise<UpdateOutcome> {
   if (!hostPlatforms.some((known) => known === request.platform)) {
     throw refuse(
       `This system (${request.platform}) has no connector host build.`,
     );
   }
-  const { version: newest, downloads: base } = await newestRelease(request);
+  const publisher = request.publisher ?? releasePublisher();
+  if (publisher === undefined)
+    throw refuse("This copy was not built by a release, so it cannot update.");
+  const release = await newestRelease(request);
+  const { version: newest, downloads: base } = release;
   const get = request.fetch ?? fetch;
   const signal = request.signal ?? new AbortController().signal;
   const limits = { ...deadlines, ...request.deadlines };
   if (compareVersions(newest, request.version) <= 0) return { kind: "stay" };
+  const vouched = await vouchFor(request, release, publisher);
   const name = hostArchiveName(newest, request.platform);
-  const archive = await fetchWithin(
+  const { bytes } = await fetchOrWait(
     `${base}/${name}`,
     get,
     signal,
     limits.firstByteMs,
     limits.archiveTotalMs,
   );
-  const checksums = await fetchWithin(
-    `${base}/checksums.txt`,
-    get,
-    signal,
-    limits.firstByteMs,
-    limits.totalMs,
-  );
-  const wanted = listedChecksum(checksums.bytes?.toString("utf8") ?? "", name);
-  const bytes = archive.bytes ?? Buffer.alloc(0);
-  if (
-    wanted === undefined ||
-    createHash("sha256").update(bytes).digest("hex") !== wanted
-  ) {
-    throw refuse(`The checksum of ${name} does not match.`);
+  if (!vouched.names(name, createHash("sha256").update(bytes).digest("hex"))) {
+    throw refuse(
+      `GitHub's proof that ${release.repository}'s release workflow built release ${newest} does not hold: it does not name ${name} at the SHA-256 downloaded.`,
+    );
   }
   const dir = join(request.root, "versions");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -524,12 +653,25 @@ export async function updateRelease(
   }
 }
 
-export function listedChecksum(text: string, name: string): string | undefined {
-  for (const line of text.split("\n")) {
-    const match = /^([0-9a-f]{64}) {2}(\S+)$/.exec(line);
-    if (match?.[2] === name) return match[1];
+// `status` and `update` give the latest check's reason, so a refusal or a wait is kept until a check goes through.
+export async function updateRelease(
+  request: UpdateRequest,
+): Promise<UpdateOutcome> {
+  const record = new Home(request.root).updateError;
+  try {
+    const outcome = await installNewest(request);
+    rmSync(record, { force: true });
+    return outcome;
+  } catch (error) {
+    if (request.signal?.aborted !== true) {
+      try {
+        writeWhole(record, `${said(error)}\n`, 0o600);
+      } catch {
+        // The record only explains; the update has already failed.
+      }
+    }
+    throw error;
   }
-  return undefined;
 }
 
 export interface DailyRequest extends UpdateRequest {
@@ -537,7 +679,7 @@ export interface DailyRequest extends UpdateRequest {
   now?: number;
 }
 
-// A failure leaves no record, so the next process tries again.
+// A failure writes no time, so the next check tries again.
 export async function dailyUpdate(
   request: DailyRequest,
 ): Promise<UpdateOutcome> {

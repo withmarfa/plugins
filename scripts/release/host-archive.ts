@@ -1,9 +1,16 @@
 // The shell program in an archive is what a service runs, so an update moves `current` and leaves the service file alone.
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { build } from "esbuild";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { build, type Metafile } from "esbuild";
 import {
   fetchNode,
   nodeTarget,
@@ -14,6 +21,7 @@ import {
 } from "../node-pin.ts";
 import { root } from "./plugins.ts";
 import { compileLauncher } from "./compile-launcher.ts";
+import type { ReleaseIdentity } from "./repository.ts";
 import { tarGz, type TarFile } from "./tar.ts";
 
 export const installHostName = "install-host.sh";
@@ -67,10 +75,61 @@ export async function nodeFor(
   return { node: fetched.node, license: fetched.license };
 }
 
-export async function bundleHost(file: string, repo: string): Promise<void> {
+function packageFolder(input: string): string | undefined {
+  const parts = resolve(root, input).split(sep);
+  const at = parts.lastIndexOf("node_modules");
+  if (at === -1) return undefined;
+  const scoped = parts[at + 1]?.startsWith("@") === true;
+  return parts.slice(0, at + (scoped ? 3 : 2)).join(sep);
+}
+
+const licenseFile = /^(licen[cs]e|copying)(\.|$)/i;
+
+// Every package with code in the bundle, and the license it came with, since the archive carries their code.
+async function thirdPartyLicenses(metafile: Metafile): Promise<string> {
+  const folders = new Set<string>();
+  for (const input of Object.keys(metafile.inputs)) {
+    const folder = packageFolder(input);
+    if (folder !== undefined) folders.add(folder);
+  }
+  const entries: { title: string; text: string }[] = [];
+  for (const folder of folders) {
+    const manifest = JSON.parse(
+      await readFile(join(folder, "package.json"), "utf8"),
+    ) as { name?: string; version?: string; license?: string };
+    const files = (await readdir(folder)).filter((name) =>
+      licenseFile.test(name),
+    );
+    const texts = await Promise.all(
+      files.sort().map((name) => readFile(join(folder, name), "utf8")),
+    );
+    if (texts.length === 0 && manifest.license === undefined)
+      throw new Error(
+        `${relative(root, folder)} names no license, so the host cannot carry it`,
+      );
+    entries.push({
+      title: `${String(manifest.name)} ${String(manifest.version)} (${manifest.license ?? "see below"})`,
+      text: texts.join("\n").trim(),
+    });
+  }
+  return entries
+    .sort((a, b) => a.title.localeCompare(b.title))
+    .map(({ title, text }) => `${title}\n\n${text}`.trim())
+    .join(`\n\n${"-".repeat(72)}\n\n`)
+    .concat("\n");
+}
+
+const defined = (value: string | undefined): string =>
+  value === undefined ? "undefined" : JSON.stringify(value);
+
+// Returns the licenses of the packages the bundle carries.
+export async function bundleHost(
+  file: string,
+  identity: ReleaseIdentity,
+): Promise<string> {
   const pin = await readPin();
   await mkdir(dirname(file), { recursive: true });
-  await build({
+  const result = await build({
     entryPoints: [join(root, "host/src/main.ts")],
     bundle: true,
     format: "esm",
@@ -79,7 +138,16 @@ export async function bundleHost(file: string, repo: string): Promise<void> {
     outfile: file,
     logLevel: "silent",
     legalComments: "none",
-    define: { MARFA_PLUGINS_REPOSITORY: JSON.stringify(repo) },
+    metafile: true,
+    // The CommonJS packages it carries (Sigstore's) call `require`, which an ES module lacks: https://github.com/evanw/esbuild/issues/1921
+    banner: {
+      js: 'import { createRequire as hostRequire } from "node:module";\nconst require = hostRequire(import.meta.url);',
+    },
+    define: {
+      MARFA_PLUGINS_REPOSITORY: JSON.stringify(identity.repository),
+      MARFA_PLUGINS_REPOSITORY_ID: defined(identity.repositoryId),
+      MARFA_PLUGINS_OWNER_ID: defined(identity.ownerId),
+    },
     plugins: [
       {
         name: "resolve-typescript",
@@ -97,6 +165,7 @@ export async function bundleHost(file: string, repo: string): Promise<void> {
       },
     ],
   });
+  return thirdPartyLicenses(result.metafile);
 }
 
 function quote(value: string): string {
@@ -128,21 +197,23 @@ export async function renderInstallHost(
 
 export interface ReleaseParts {
   node?: (platform: Platform) => Promise<{ node: string; license: string }>;
-  bundleHost?: (file: string, repo: string) => Promise<void>;
+  bundleHost?: (file: string, identity: ReleaseIdentity) => Promise<string>;
   launcher?: Buffer;
 }
 
 export async function writeHostRelease(
   version: string,
   out: string,
-  repo: string,
+  identity: ReleaseIdentity,
   parts: ReleaseParts = {},
   targets: readonly Platform[] = platforms,
 ): Promise<void> {
   const scratch = await mkdtemp(join(tmpdir(), "host-bundle-"));
   try {
     const bundled = join(scratch, "host.mjs");
-    await (parts.bundleHost ?? bundleHost)(bundled, repo);
+    const licenses = Buffer.from(
+      await (parts.bundleHost ?? bundleHost)(bundled, identity),
+    );
     const hostBytes = await readFile(bundled);
     const license = await readFile(join(root, "LICENSE"));
     const wrapper = Buffer.from(wrapperScript);
@@ -184,13 +255,18 @@ export async function writeHostRelease(
           bytes: await readFile(fetched.license),
           mode: 0o644,
         },
+        {
+          path: `${archiveDirectory}/LICENSE.third-party`,
+          bytes: licenses,
+          mode: 0o644,
+        },
       );
       const archive = tarGz(files);
       await writeFile(join(out, hostArchiveName(version, platform)), archive);
     }
     await writeFile(
       join(out, installHostName),
-      await renderInstallHost(version, repo),
+      await renderInstallHost(version, identity.repository),
       {
         mode: 0o755,
       },
