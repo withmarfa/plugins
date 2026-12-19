@@ -607,7 +607,7 @@ describe("the mapping", () => {
 
 describe("the API address", () => {
   it.each([
-    ["credentials", "https://user:secret@api.todoist.com"],
+    ["credentials", "https://user:secret@todoist.example.com"],
     ["http to another machine", "http://api.todoist.com"],
     ["a query", "https://api.todoist.com/?a=b"],
     ["no address at all", "api.todoist.com"],

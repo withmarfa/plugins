@@ -602,7 +602,7 @@ describe("what is sent and answered", () => {
 
 describe("providerAddress", () => {
   it.each([
-    ["credentials", "https://user:pass@api.example/"],
+    ["credentials", "https://user:pass@api.example.com/"],
     ["http to another machine", "http://api.example/"],
     ["a query", "https://api.example/?token=x"],
     ["a fragment", "https://api.example/#x"],

@@ -4,7 +4,7 @@ import { anonymous } from "../src/github.js";
 
 describe("github_api_url", () => {
   it.each([
-    ["credentials", "https://user:secret@github.example/api/v3"],
+    ["credentials", "https://user:secret@github.example.com/api/v3"],
     ["http to another machine", "http://github.example/api/v3"],
     ["a query", "https://github.example/api/v3?a=b"],
     ["no address at all", "github.example"],
