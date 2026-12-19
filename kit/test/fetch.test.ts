@@ -379,11 +379,21 @@ describe("time limits", () => {
     ).rejects.toMatchObject({ phase: "first_byte" });
   });
 
+  it("takes a byte cap past the longest timer, which time limits may not pass", async () => {
+    route(ports.a, "/", answer("ok"));
+    const response = await guardedFetch(a("/"), {
+      ...local,
+      maxBytes: 4 * 1024 * 1024 * 1024,
+    });
+    expect(await response.text()).toBe("ok");
+  });
+
   it("refuses a limit that is not a positive whole number", async () => {
     for (const limits of [
       { maxBytes: 0 },
       { firstByteMs: -1 },
       { timeoutMs: 1.5 },
+      { timeoutMs: 2_147_483_648 },
       { maxRedirects: -1 },
     ]) {
       await expect(

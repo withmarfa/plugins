@@ -104,7 +104,8 @@ export interface GuardedRequest {
   readonly maxBytes?: number | undefined;
   /**
    * Milliseconds until the answer begins, redirects included: `timeoutMs`
-   * unless set, or 60 seconds where that is `Infinity`.
+   * unless set, or 60 seconds where that is `Infinity`. A time limit is at
+   * most 2,147,483,647, the longest timer Node holds.
    */
   readonly firstByteMs?: number | undefined;
   /**
@@ -163,11 +164,11 @@ function limit(
   value: number | undefined,
   fallback: number,
   least: number,
-  endless = false,
+  most = Number.MAX_SAFE_INTEGER,
 ): number {
   if (value === undefined) return fallback;
-  if (endless && value === Infinity) return value;
-  if (!Number.isSafeInteger(value) || value < least || value > longestTimer) {
+  if (most === Infinity && value === Infinity) return value;
+  if (!Number.isSafeInteger(value) || value < least || value > most) {
     throw new RangeError("a fetch limit is a positive whole number");
   }
   return value;
@@ -249,11 +250,15 @@ export function guardedFetcher(
 ): (input: string | URL, init?: GuardedRequest) => Promise<Response> {
   return async (input, init = {}) => {
     const maxBytes = limit(init.maxBytes, defaultMaxBytes, 1);
-    const timeoutMs = limit(init.timeoutMs, defaultTimeoutMs, 1, true);
+    const timeoutMs = limit(init.timeoutMs, defaultTimeoutMs, 1, Infinity);
+    if (timeoutMs !== Infinity && timeoutMs > longestTimer) {
+      throw new RangeError("a time limit is at most 2147483647 milliseconds");
+    }
     const firstByteMs = limit(
       init.firstByteMs,
       timeoutMs === Infinity ? defaultTimeoutMs : timeoutMs,
       1,
+      longestTimer,
     );
     const maxRedirects = limit(init.maxRedirects, defaultMaxRedirects, 0);
     const outer = init.signal ?? undefined;
