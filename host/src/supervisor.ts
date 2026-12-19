@@ -20,6 +20,12 @@ import {
 } from "./start-sequence.js";
 import type { Inputs } from "./inputs.js";
 import type { ConnectorSandbox, Mode } from "./sandbox.js";
+import {
+  lookupMs,
+  namesThisMachine,
+  type MachineReach,
+  type ThisMachine,
+} from "./this-machine.js";
 
 const second = 1000;
 const minute = 60 * second;
@@ -43,6 +49,8 @@ const jumpMs = 30 * second;
 
 const uncheckedRetryMs = 5 * second;
 const longestUncheckedRetryMs = 5 * minute;
+
+const settingsReadMs = 10 * second;
 
 const fenceCheckMs = minute;
 const longestFenceCheckMs = 60 * minute;
@@ -114,6 +122,13 @@ const inputsReplacedReason =
   "a system file its sandbox was given has been replaced";
 const fenceReason = "the operating-system sandbox can start again";
 
+function privateHostsSetting(entry: Assigned): string | undefined {
+  const name = `${entry.connector.source}_private_hosts`;
+  return entry.connector.settings?.some((setting) => setting.name === name)
+    ? name
+    : undefined;
+}
+
 type Hold =
   | {
       kind: "definition";
@@ -146,6 +161,10 @@ interface Running {
   fenceCheckAt?: number | undefined;
   inputs?: Inputs | undefined;
   replaced?: { inputs: string; since: number } | undefined;
+  sandboxReason?: string | undefined;
+  // Started before its private hosts were read: its key had no registration yet, or the read failed. A failed read is tried again only once a later poll has answered.
+  reachAwaits?: { keyId: string; key: string; failedAt?: number } | undefined;
+  reopen?: boolean;
 }
 
 interface Slot {
@@ -183,6 +202,8 @@ interface Slot {
   replacements?: { count: number; at: number };
   unchecked: number;
   uncheckedUntil?: number | undefined;
+  reachError?: string | undefined;
+  unresolved: Set<string>;
   noCodeVersion?: string | undefined;
   intervalRefused?: string | undefined;
   // A non-zero exit not yet weighed against `registration_id`.
@@ -203,6 +224,7 @@ export interface ConnectorStatus {
   pid?: number;
   launch?: string;
   sandboxed?: boolean;
+  sandboxReason?: string;
   since?: string;
   lastExit?: string;
   nextStart?: string;
@@ -224,6 +246,11 @@ export interface SupervisorOptions {
   log: Log;
   origin: string;
   env: NodeJS.ProcessEnv;
+  // The ports of this machine a sandboxed connector may always reach.
+  machinePorts: () => Promise<readonly number[]>;
+  platform?: NodeJS.Platform;
+  settingsMs?: number;
+  here?: ThisMachine;
   now?: () => number;
   monotonic?: () => number;
   pollMs?: number;
@@ -335,6 +362,7 @@ export class Supervisor {
           codeFailures: 0,
           fenceChecks: 0,
           unchecked: 0,
+          unresolved: new Set(),
           busy: false,
           again: false,
           work: Promise.resolve(),
@@ -535,11 +563,18 @@ export class Supervisor {
       const replaced = current && this.inputsReplaced(slot, running, now);
       const waiting = slot.codeRetryAt !== undefined && now < slot.codeRetryAt;
       if (
-        (current && !replaced && running.fence !== true && !everyChanged) ||
+        (current &&
+          !replaced &&
+          running.fence !== true &&
+          running.reopen !== true &&
+          !everyChanged) ||
         waiting
       ) {
         if (asked) this.wakeFor(slot, request, now);
-        if (current) await this.checkFence(slot, running, now);
+        if (current) {
+          await this.checkFence(slot, running, now);
+          await this.checkReach(slot, running);
+        }
         return;
       }
       const file = await this.fetchCode(slot, code);
@@ -556,7 +591,9 @@ export class Supervisor {
             ? `version ${entry.version} replaces ${running.version}`
             : running.fence === true
               ? fenceReason
-              : `its run interval changed from ${String(running.everyMinutes)} to ${String(everyMinutes)} minutes`,
+              : running.reopen === true
+                ? "its owner allows it to reach this machine"
+                : `its run interval changed from ${String(running.everyMinutes)} to ${String(everyMinutes)} minutes`,
       );
       if (replaced)
         slot.replacements = {
@@ -645,6 +682,113 @@ export class Supervisor {
     if (decision?.mode !== "on") return;
     running.fence = true;
     slot.again = true;
+  }
+
+  private async checkReach(slot: Slot, running: Running): Promise<void> {
+    const awaits = running.reachAwaits;
+    const { entry } = slot;
+    const registration = entry.registration_id;
+    if (
+      entry.key_id !== awaits?.keyId ||
+      registration === null ||
+      awaits.failedAt === slot.seenAt
+    )
+      return;
+    const seen = slot.seenAt;
+    const setting = privateHostsSetting(entry);
+    const allowed =
+      setting === undefined
+        ? false
+        : await this.reachesThisMachine(
+            slot,
+            registration,
+            awaits.key,
+            setting,
+          );
+    if (allowed === undefined) {
+      awaits.failedAt = seen;
+      return;
+    }
+    running.reachAwaits = undefined;
+    if (!allowed) return;
+    running.reopen = true;
+    slot.again = true;
+  }
+
+  // Only the macOS profile tells this machine apart from other addresses.
+  private async reachOf(
+    slot: Slot,
+    key: string,
+    keyId: string | null,
+  ): Promise<{ reach: MachineReach; awaits?: Running["reachAwaits"] }> {
+    const ports = { ports: await this.options.machinePorts() };
+    const { entry } = slot;
+    const setting = privateHostsSetting(entry);
+    if (
+      (this.options.platform ?? process.platform) !== "darwin" ||
+      setting === undefined ||
+      keyId === null
+    )
+      return { reach: ports };
+    // A registration answers only the key that made it, and the poll can still name the key before one minted just now.
+    if (entry.key_id !== keyId || entry.registration_id === null)
+      return { reach: ports, awaits: { keyId, key } };
+    const seen = slot.seenAt;
+    const allowed = await this.reachesThisMachine(
+      slot,
+      entry.registration_id,
+      key,
+      setting,
+    );
+    if (allowed === undefined)
+      return { reach: ports, awaits: { keyId, key, failedAt: seen } };
+    return { reach: allowed ? "all" : ports };
+  }
+
+  // Undefined when the setting could not be read, or when no entry is this machine and a name could not be resolved.
+  private async reachesThisMachine(
+    slot: Slot,
+    registration: string,
+    key: string,
+    setting: string,
+  ): Promise<boolean | undefined> {
+    const within = (ms: number): AbortSignal =>
+      AbortSignal.any([this.halt.signal, AbortSignal.timeout(ms)]);
+    let value: string | undefined;
+    try {
+      value = await this.options.api.privateHosts(
+        registration,
+        key,
+        setting,
+        within(this.options.settingsMs ?? settingsReadMs),
+      );
+      slot.reachError = undefined;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      if (slot.reachError !== reason && !this.stopping)
+        this.log(
+          `${slot.plugin}: could not read ${setting} (${reason}); it runs with this machine denied until a read succeeds`,
+        );
+      slot.reachError = reason;
+      return undefined;
+    }
+    if (value === undefined) return false;
+    const { named, unresolved } = await namesThisMachine(
+      value,
+      setting,
+      within(lookupMs),
+      this.options.here,
+    );
+    if (named) return true;
+    if (unresolved.length === 0) return false;
+    for (const name of unresolved) {
+      if (slot.unresolved.has(name) || this.stopping) continue;
+      slot.unresolved.add(name);
+      this.log(
+        `${slot.plugin}: could not resolve ${name}, named in ${setting}; it runs with this machine denied, and the host looks the name up again at each poll`,
+      );
+    }
+    return undefined;
   }
 
   private fenceWait(slot: Slot): number {
@@ -841,6 +985,9 @@ export class Supervisor {
     }
     slot.unchecked = 0;
     slot.uncheckedUntil = undefined;
+    const reached =
+      mode === "on" ? await this.reachOf(slot, key, keyId) : undefined;
+    if (cancelled()) return;
     slot.sandboxReport?.pending?.abort();
     delete slot.sandboxReport;
     let sequence: number | undefined;
@@ -868,6 +1015,7 @@ export class Supervisor {
       childEnvironment(this.options.env, this.options.origin, key),
       everyMinutes,
       mode,
+      reached?.reach,
     );
     const running: Running = {
       child,
@@ -879,6 +1027,8 @@ export class Supervisor {
       stopping: false,
       pauseWoken: false,
       inputs: decision?.inputs,
+      sandboxReason: decision?.reason,
+      reachAwaits: reached?.awaits,
     };
     if (mode === "off")
       running.fenceCheckAt = running.startedAt + this.fenceWait(slot);
@@ -1080,6 +1230,9 @@ export class Supervisor {
             }),
             ...(running.child.sandboxed !== undefined && {
               sandboxed: running.child.sandboxed,
+            }),
+            ...(running.sandboxReason !== undefined && {
+              sandboxReason: running.sandboxReason,
             }),
             since: iso(running.startedOn),
           };

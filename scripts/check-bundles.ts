@@ -40,6 +40,7 @@ export async function helpOf(
       args: [...permissionFlags(bundle), bundle, "--help"],
       env: {},
       cwd: folder,
+      reach: { ports: [] },
     });
     const [stdout, stderr, exit] = await Promise.all([
       textOf(launched.stdout),

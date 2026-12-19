@@ -3,6 +3,7 @@ import { inputPaths, takeInputs, type Inputs } from "./inputs.js";
 import type { Log } from "./log.js";
 import { probeOperatingSystem } from "./probe.js";
 import { SandboxUnavailable } from "./sandbox-plan.js";
+import type { MachineReach } from "./this-machine.js";
 
 export const sandboxWarning =
   "This connector is running without the operating-system sandbox, because it could not be started on this machine. It still has the host's usual limits.";
@@ -12,11 +13,13 @@ export type Mode = "on" | "off";
 export interface Decision {
   mode: Mode | "unknown";
   inputs?: Inputs;
+  // Why it is not `on`, or why `on` does not keep this machine closed.
+  reason?: string;
 }
 
 export interface Machine {
   inputPaths(node: string): Promise<string[]>;
-  probe(node: string): Promise<void>;
+  probe(node: string, reach: MachineReach): Promise<string | undefined>;
 }
 
 export class ConnectorSandbox {
@@ -26,6 +29,8 @@ export class ConnectorSandbox {
   constructor(
     private readonly node: string,
     private readonly log: Log,
+    // The ports of this machine a connector may reach, read again for each probe.
+    private readonly ports: () => Promise<readonly number[]>,
     private readonly machine: Machine = {
       inputPaths,
       probe: probeOperatingSystem,
@@ -45,27 +50,40 @@ export class ConnectorSandbox {
       const node = realpathSync(this.node);
       // Taken before the probe, so a change during it is seen later.
       const inputs = takeInputs(await this.machine.inputPaths(node));
-      await this.machine.probe(node);
-      this.say("on");
-      return { mode: "on", inputs };
+      const open = await this.machine.probe(node, {
+        ports: await this.ports(),
+      });
+      this.say("on", open);
+      return {
+        mode: "on",
+        inputs,
+        ...(open !== undefined && { reason: open }),
+      };
     } catch (error) {
       const mode = error instanceof SandboxUnavailable ? "off" : "unknown";
-      this.say(mode, error instanceof Error ? error.message : String(error));
-      return { mode };
+      const reason = error instanceof Error ? error.message : String(error);
+      this.say(mode, reason);
+      return { mode, reason };
     }
   }
 
   private say(mode: Decision["mode"], reason?: string): void {
     const before = this.said;
     this.said =
-      mode === "on"
+      mode === "on" && reason === undefined
         ? undefined
         : `${mode} ${reason?.replace(/\d+/g, "") ?? ""}`;
     if (this.said === before) return;
+    const how = {
+      on: "connectors start in the operating-system sandbox, but it does not keep this machine closed",
+      off: "connectors start without the operating-system sandbox, under the host's usual limits",
+      unknown:
+        "no connector starts until the host can check the operating-system sandbox",
+    }[mode];
     this.log(
-      mode === "on"
+      this.said === undefined
         ? "connectors start in the operating-system sandbox again"
-        : `${mode === "off" ? "connectors start without the operating-system sandbox, under the host's usual limits" : "no connector starts until the host can check the operating-system sandbox"}: ${reason ?? ""}`,
+        : `${how}: ${reason ?? ""}`,
     );
   }
 }

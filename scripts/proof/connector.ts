@@ -69,6 +69,8 @@ export async function launchProof(input: {
     env,
     ...(input.stdio !== undefined && { stdio: input.stdio }),
     ...(input.mode !== undefined && { mode: input.mode }),
+    // Marfa and the vendors a proof stands in for are servers on this machine.
+    reach: "all",
   });
 }
 

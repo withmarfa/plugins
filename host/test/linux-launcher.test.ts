@@ -85,7 +85,11 @@ console.log(JSON.stringify({
 
   it("decides off only for what the launcher says no connector caused, and on once it works", async () => {
     const lines: string[] = [];
-    const sandbox = new ConnectorSandbox(node, (line) => lines.push(line));
+    const sandbox = new ConnectorSandbox(
+      node,
+      (line) => lines.push(line),
+      () => Promise.resolve([443, 47219]),
+    );
     const mode = async () => (await sandbox.decide()).mode;
     standIn(`echo 'sandbox: the hosts line uses wins' >&2; exit 69`);
     expect(await mode()).toBe("off");

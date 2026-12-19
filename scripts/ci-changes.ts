@@ -93,7 +93,7 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
     // the launcher and the scripts that compile it, which the host, the proof
     // and the `Bundles` job share. That job also runs the launcher's tests.
     [
-      /^host\/(src\/(permission-flags|launch|probe|sandbox-plan|sandbox-paths|macos-profile)\.ts$|sandbox\/)/,
+      /^host\/(src\/(permission-flags|launch|probe|sandbox-plan|sandbox-paths|macos-profile|this-machine)\.ts$|sandbox\/)/,
       ["code", "tests", "proof", "bundles"],
     ],
     [

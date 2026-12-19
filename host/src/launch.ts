@@ -4,6 +4,7 @@ import type { Readable } from "node:stream";
 import { probeOperatingSystem } from "./probe.js";
 import { planConnector, type SandboxMode } from "./sandbox-plan.js";
 import { launcherFor } from "./sandbox-paths.js";
+import type { MachineReach } from "./this-machine.js";
 
 export interface Exit {
   code: number | null;
@@ -27,26 +28,34 @@ export interface LaunchInput {
   cwd?: string;
   stdio?: StdioOptions;
   mode?: "off";
+  reach: MachineReach;
 }
 
 // A proof is one short run that fails without the sandbox, so it probes once. The host probes for each start.
-const probed = new Map<string, Promise<void>>();
+const probed = new Map<string, Promise<string | undefined>>();
 
 export async function launchConnector(input: LaunchInput): Promise<Launched> {
   let mode: SandboxMode;
   if (input.mode === "off") mode = "off";
   else if (input.args.includes("--permission")) {
     const node = realpathSync(input.node);
-    const pending = probed.get(node) ?? probeOperatingSystem(node);
-    probed.set(node, pending);
+    const probe = `${node} ${input.reach === "all" ? "all" : input.reach.ports.join(" ")}`;
+    const pending =
+      probed.get(probe) ?? probeOperatingSystem(node, input.reach);
+    probed.set(probe, pending);
+    let open: string | undefined;
     try {
-      await pending;
+      open = await pending;
     } catch (cause) {
       throw new Error(
         `The operating-system sandbox did not start for this proof: ${cause instanceof Error ? cause.message : String(cause)}`,
         { cause },
       );
     }
+    if (open !== undefined && input.reach !== "all")
+      throw new Error(
+        `The operating-system sandbox did not start for this proof: ${open}`,
+      );
     mode = "on";
   } else mode = "plain";
   const { child, launch } = startConnector(input, mode);
@@ -68,7 +77,10 @@ export async function launchConnector(input: LaunchInput): Promise<Launched> {
   };
 }
 
-export function startConnector(input: LaunchInput, mode: SandboxMode) {
+export function startConnector(
+  input: Omit<LaunchInput, "reach"> & { reach?: MachineReach },
+  mode: SandboxMode,
+) {
   const node = realpathSync(input.node);
   const file = realpathSync(input.file);
   const args = realArguments(input.args, file);
@@ -82,6 +94,7 @@ export function startConnector(input: LaunchInput, mode: SandboxMode) {
     env: input.env,
     ...(input.cwd !== undefined && { cwd: input.cwd }),
     ...(launcher !== undefined && { launcher }),
+    ...(input.reach !== undefined && { reach: input.reach }),
   });
   const child = spawn(plan.executable, plan.args, {
     env: plan.env,

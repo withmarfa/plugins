@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir } from "node:os";
 import { basename } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
@@ -20,7 +20,7 @@ import {
   updateCheck,
   type Io,
 } from "./commands.js";
-import { Home, homeFolder, safePluginName } from "./home.js";
+import { accountHome, Home, homeFolder, safePluginName } from "./home.js";
 import { LinkRefused } from "./link.js";
 import { RedeemRefused } from "./marfa.js";
 import {
@@ -71,15 +71,6 @@ const io: Io = {
     process.stderr.write(`${line}\n`);
   },
 };
-
-// The password database's home, not `HOME`: a host run with another `HOME` is not the default host. A process whose user has no entry there, as in some containers, has only `HOME`.
-function accountHome(): string {
-  try {
-    return userInfo().homedir;
-  } catch {
-    return homedir();
-  }
-}
 
 const here: Place = {
   platform: process.platform,

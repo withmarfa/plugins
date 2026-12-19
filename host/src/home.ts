@@ -1,4 +1,14 @@
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
+
+// The password database's home, not `HOME`: a host run with another `HOME` is not the default host. A process whose user has no entry there, as in some containers, has only `HOME`.
+export function accountHome(): string {
+  try {
+    return userInfo().homedir;
+  } catch {
+    return homedir();
+  }
+}
 
 export function homeFolder(
   env: NodeJS.ProcessEnv,

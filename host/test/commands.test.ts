@@ -739,6 +739,8 @@ describe("the connector host's status, logs and uninstall", () => {
             since: "2026-11-23T08:59:00.000Z",
             launch: "/previous-release/lib/node",
             sandboxed: false,
+            sandboxReason:
+              "sandbox-exec: sandbox_apply: Operation not permitted",
           },
           {
             plugin: "github",
@@ -761,12 +763,45 @@ describe("the connector host's status, logs and uninstall", () => {
     expect(io.lines.slice(3)).toEqual([
       `Running as process ${String(process.pid)}.`,
       "Last asked Marfa at 2026-11-23T09:00:00.000Z.",
+      "Degraded: rss runs without the operating-system sandbox (sandbox-exec: sandbox_apply: Operation not permitted).",
       "rss 0.0.1: running as process 4242 since 2026-11-23T08:59:00.000Z",
       "  runs every 15 minutes",
       sandboxWarning,
       "github 0.0.3: running as process 4243 since 2026-11-23T08:59:00.000Z",
       "  runs every 5 minutes",
     ]);
+  });
+
+  it("reads as degraded while connectors run in a sandbox that does not keep this machine closed", async () => {
+    const home = await linked();
+    const running = (plugin: string, pid: number) => ({
+      plugin,
+      version: "0.0.1",
+      state: "running",
+      detail: "running",
+      pid,
+      since: "2026-11-23T08:59:00.000Z",
+      launch: "/usr/bin/sandbox-exec",
+      sandboxed: true,
+      sandboxReason:
+        "the sandbox did not refuse a port of this machine it does not allow",
+    });
+    writeFileSync(
+      home.status,
+      JSON.stringify({
+        pid: process.pid,
+        polledAt: "2026-11-23T09:00:00.000Z",
+        connectors: [running("rss", 4242), running("podcasts", 4243)],
+      }),
+    );
+    const taken = takeLock(home.lock);
+    const io = printed();
+    status(home, io, unsupported);
+    if ("lock" in taken) taken.lock.release();
+    expect(io.lines[5]).toBe(
+      "Degraded: rss, podcasts run in the operating-system sandbox, but it does not keep this machine closed to them (the sandbox did not refuse a port of this machine it does not allow).",
+    );
+    expect(io.lines.join("\n")).not.toContain(sandboxWarning);
   });
 
   it("prints the host's log or one connector's", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { macosProfile } from "../src/macos-profile.js";
+import { macosParameters, macosProfile } from "../src/macos-profile.js";
 import { planConnector } from "../src/sandbox-plan.js";
 import { sandboxWarning } from "../src/sandbox.js";
 
@@ -27,20 +27,98 @@ describe("planning a connector start", () => {
       args: flags,
       env: { MARFA_API_URL: "https://marfa.example" },
       cwd: "/opt/owner",
+      reach: { ports: [443, 47219] },
     });
     expect(plan.executable).toBe("/usr/bin/sandbox-exec");
     expect(plan.cwd).toBe("/private/var/empty");
     expect(plan.args).toEqual([
       "-p",
-      macosProfile(),
+      macosProfile({ ports: [443, 47219] }),
       "-D",
       `NODE=${node}`,
       "-D",
       `CODE=${file}`,
+      "-D",
+      "PORT_0=443",
+      "-D",
+      "PORT_1=47219",
       node,
       ...flags,
     ]);
     expect(plan.env).toEqual({ MARFA_API_URL: "https://marfa.example" });
+  });
+
+  it("denies this machine on macOS except the ports it allows, each after the deny", () => {
+    const profile = macosProfile({ ports: [443, 47219] });
+    const deny = profile.indexOf(
+      '(deny network-outbound (remote ip "localhost:*"))',
+    );
+    expect(deny).toBeGreaterThan(
+      profile.indexOf('(allow network-outbound (remote ip "*:*"))'),
+    );
+    for (const at of ["0", "1"])
+      expect(
+        profile.indexOf(
+          `(allow network-outbound (remote ip (string-append "localhost:" (param "PORT_${at}"))))`,
+        ),
+      ).toBeGreaterThan(deny);
+    expect(macosProfile({ ports: [] })).toContain(
+      '(deny network-outbound (remote ip "localhost:*"))',
+    );
+    expect(macosParameters({ ports: [] })).toEqual([]);
+  });
+
+  it("leaves this machine reachable on macOS once the owner allows it", () => {
+    const plan = planConnector({
+      mode: "on",
+      platform: "darwin",
+      node,
+      file,
+      args: flags,
+      env: {},
+      reach: "all",
+    });
+    expect(plan.args.slice(0, 6)).toEqual([
+      "-p",
+      macosProfile("all"),
+      "-D",
+      `NODE=${node}`,
+      "-D",
+      `CODE=${file}`,
+    ]);
+    expect(plan.args[6]).toBe(node);
+    expect(macosProfile("all")).not.toContain("localhost");
+    expect(macosParameters("all")).toEqual([]);
+  });
+
+  it.each([0, 65536, 1.5, Number.NaN, -1])(
+    "refuses %s as a port before it reaches the profile",
+    (port) => {
+      expect(() =>
+        planConnector({
+          mode: "on",
+          platform: "darwin",
+          node,
+          file,
+          args: flags,
+          env: {},
+          reach: { ports: [443, port] },
+        }),
+      ).toThrow("is not a port");
+    },
+  );
+
+  it("refuses a macOS start that does not say what it may reach on this machine", () => {
+    expect(() =>
+      planConnector({
+        mode: "on",
+        platform: "darwin",
+        node,
+        file,
+        args: flags,
+        env: {},
+      }),
+    ).toThrow("does not say what it may reach on this machine");
   });
 
   it("starts Linux under the shipped launcher", () => {
