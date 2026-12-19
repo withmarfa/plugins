@@ -1,3 +1,4 @@
+import type { guardedFetch } from "@withmarfa/connector/fetch";
 import { createHash } from "node:crypto";
 import type {
   SettingsDeclaration,
@@ -232,7 +233,7 @@ async function keep(
   context: Context,
   parent: Item,
   asset: Asset,
-  options: { fetch?: typeof fetch; repository: Repository },
+  options: { fetch?: typeof guardedFetch; repository: Repository },
 ): Promise<{ reason: string; pending: boolean } | undefined> {
   const prior = await existing(context, asset.id);
   if (prior.removed)
@@ -319,7 +320,7 @@ export async function preserveFiles(
   client: Client,
   repository: Repository,
   options: {
-    fetch?: typeof fetch;
+    fetch?: typeof guardedFetch;
     checkpoint?: (parent: string) => Promise<boolean>;
     reached?: (parent: string) => void;
   } = {},

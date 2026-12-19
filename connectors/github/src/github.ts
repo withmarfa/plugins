@@ -7,6 +7,11 @@ import { retry } from "@octokit/plugin-retry";
 import { throttling } from "@octokit/plugin-throttling";
 import { RequestError } from "@octokit/request-error";
 import type { Secret } from "@withmarfa/connector";
+import {
+  guardedFetch,
+  providerAddress,
+  type GuardedRequest,
+} from "@withmarfa/connector/fetch";
 import Bottleneck from "bottleneck";
 import githubAppJwt from "universal-github-app-jwt";
 
@@ -79,9 +84,14 @@ function spacing(ms: number | undefined) {
 }
 
 function client(origin: Origin, signal: AbortSignal, auth?: object): Client {
+  const { reach } = providerAddress(origin.base, "github_api_url");
   const octokit = new Client({
     baseUrl: origin.base,
-    request: { signal },
+    request: {
+      signal,
+      fetch: (url: string, init: GuardedRequest) =>
+        guardedFetch(url, { ...init, ...reach }),
+    },
     ...auth,
     throttle: {
       ...spacing(origin.spacingMs),
