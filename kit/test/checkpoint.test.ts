@@ -295,6 +295,45 @@ it("drains applicable edges and durably retains missing target identity before p
   ).toBeUndefined();
 });
 
+it("draws a connection left waiting at a checkpoint once a later scope writes its target", async () => {
+  harness.server.grants = {
+    type_permissions: { "test.entry": "write" },
+    edge_permissions: { "test.blocks": "write" },
+  };
+  const held = vendor();
+  held.connections = [
+    {
+      id: "test.blocks",
+      cardinality: "many-to-many",
+      from_type_constraints: [testType.id],
+      to_type_constraints: [testType.id],
+    },
+  ];
+  held.read = async (context) => {
+    const a = context.forScope("A");
+    await a.upsert(testType.id, [
+      {
+        source_id: "source",
+        properties: { title: "source" },
+        connections: { "test.blocks": [{ type: testType.id, id: "later" }] },
+      },
+    ]);
+    expect(await a.state.checkpoint("A", 1)).toEqual({ committed: true });
+    const b = context.forScope("B");
+    await b.upsert(testType.id, [
+      { source_id: "later", properties: { title: "later" } },
+    ]);
+    expect(await b.state.checkpoint("B", 1)).toEqual({ committed: true });
+  };
+  expect(await harness.once(held)).toBe(0);
+  const source = harness.server.row("source").id;
+  expect(harness.server.targetsOf(source, "test.blocks")).toEqual([
+    harness.server.row("later").id,
+  ]);
+  expect(harness.agreement(source)?.["pending"]).toBeUndefined();
+  expect(harness.agreement(source)?.["waiting"]).toBeUndefined();
+});
+
 it("treats intentional trash and unchanged purge entries as terminal no-ops", async () => {
   const held = vendor([
     { source_id: "trashed", properties: { title: "trash" } },

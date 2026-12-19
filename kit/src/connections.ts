@@ -335,6 +335,7 @@ export class Connections {
     retry: readonly string[],
     incoming: ReadonlyMap<string, Entry> = new Map(),
     carrying: readonly string[] = [],
+    { checkpoint = false }: { checkpoint?: boolean } = {},
   ): Promise<void> {
     const ids = [...new Set([...named.keys(), ...retry])].filter(
       (id) =>
@@ -371,6 +372,7 @@ export class Connections {
           edges.get(id)?.edges ?? [],
           entry,
           carried,
+          checkpoint,
         );
         if (plan !== undefined) plans.push(plan);
       }
@@ -457,6 +459,7 @@ export class Connections {
     edges: readonly Edge[],
     entry: Entry | undefined,
     carried: ReadonlySet<string>,
+    checkpoint: boolean,
   ): Promise<Plan | undefined> {
     const { item, spec } = found;
     const kind = this.kinds.get(type);
@@ -483,8 +486,12 @@ export class Connections {
             .filter((key) => !named.some((target) => keyOf(target) === key))
             .map(targetOf)
         : [];
-    const known = await this.resolve([...named, ...owed]);
-    const held = named.flatMap((target): [string, Item][] => {
+    const { found: known, purged } = await this.resolve([...named, ...owed]);
+    // A later scope may still bring a purged target back.
+    const sought = checkpoint
+      ? named
+      : named.filter((target) => !purged.has(keyOf(target)));
+    const held = sought.flatMap((target): [string, Item][] => {
       const row = known.get(keyOf(target));
       return row === undefined ? [] : [[keyOf(target), row]];
     });
@@ -503,12 +510,20 @@ export class Connections {
     const standing = binned.filter(([, row]) => current.has(row.id));
     for (const [, row] of standing) wanted.add(row.id);
     const resolved = new Map([...live, ...standing]);
-    const unresolved = named
+    const unresolved = sought
       .map((target) => keyOf(target))
       .filter((key) => !resolved.has(key));
     const mirror =
       !this.isRetired(spec.type, type) &&
       (this.mirrored(spec, type) || seeding);
+    // An edge a purge took is no change a person made: it is let go, never
+    // put back.
+    if (said === undefined && mirror) {
+      const gone = await this.absent(
+        [...agreed].filter((target) => !current.has(target)),
+      );
+      for (const target of gone) wanted.delete(target);
+    }
     const add = [...wanted].filter(
       (target) => !current.has(target) && (mirror || !agreed.has(target)),
     );
@@ -519,7 +534,7 @@ export class Connections {
       .map(([target, edge]): [string, string] => [target, edge.id]);
     const told = new Map<string, { key: string; position: number }>();
     const pendingAt: Record<string, number> = {};
-    for (const target of named) {
+    for (const target of sought) {
       const key = keyOf(target);
       const position = said === undefined ? waitedAt[key] : target.position;
       if (position === undefined || !takesPosition(kind)) continue;
@@ -1248,8 +1263,9 @@ export class Connections {
 
   private async resolve(
     targets: readonly Target[],
-  ): Promise<Map<string, Item>> {
+  ): Promise<{ found: Map<string, Item>; purged: Set<string> }> {
     const found = new Map<string, Item>();
+    const purged = new Set<string>();
     const byType = new Map<string, Target[]>();
     for (const target of targets) {
       byType.set(target.type, [...(byType.get(target.type) ?? []), target]);
@@ -1259,11 +1275,12 @@ export class Connections {
       if (rows === undefined) continue;
       const held = await rows.named(named.map((target) => target.id));
       for (const target of named) {
-        const row = held.get(target.id);
+        const row = held.found.get(target.id);
         if (row !== undefined) found.set(keyOf(target), row);
+        else if (held.purged.has(target.id)) purged.add(keyOf(target));
       }
     }
-    return found;
+    return { found, purged };
   }
 
   private async rows(ids: readonly string[]): Promise<Map<string, Item>> {
