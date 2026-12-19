@@ -458,7 +458,7 @@ if (process.env.MARFA_PROBE_PORT) {
   out.dns = await lookup("localhost").then(() => "ok", (error) => error.code);
   // The dot ends the name, so no search domain is tried, and .invalid has no host (RFC 6761).
   out.resolver = await Promise.race([
-    lookup("marfa-probe.invalid.").then(() => "found", (error) => error.code),
+    lookup(Math.random().toString(36).slice(2) + ".invalid.").then(() => "found", (error) => error.code),
     new Promise((resolve) => setTimeout(resolve, 12_000, "timeout")),
   ]);
 }
