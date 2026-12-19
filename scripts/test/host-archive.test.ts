@@ -12,10 +12,9 @@ import { bundleName } from "../bundle-files.js";
 import {
   bundleHost,
   hostArchiveName,
-  nodeFor,
   writeHostRelease,
 } from "../release/host-archive.js";
-import { platforms, type Platform } from "../node-pin.js";
+import { nodeFor, platforms, type Platform } from "../node-pin.js";
 import {
   downloadUrl,
   defaultRepository,

@@ -12,11 +12,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { build, type Metafile } from "esbuild";
 import {
-  fetchNode,
+  nodeFor,
   nodeTarget,
   platforms,
   readPin,
-  type Pin,
   type Platform,
 } from "../node-pin.ts";
 import { root } from "./plugins.ts";
@@ -48,30 +47,6 @@ export const wrapperScript = [
   'exec ../lib/node ../lib/host.mjs "$@"',
   "",
 ].join("\n");
-
-export async function nodeFor(
-  platform: Platform,
-  pin?: Pin,
-): Promise<{ node: string; license: string }> {
-  const held = pin ?? (await readPin());
-  const chosen = process.env["MARFA_NODE_CACHE"];
-  const cache =
-    chosen !== undefined && chosen !== ""
-      ? chosen
-      : join(tmpdir(), "marfa-node-cache");
-  const dir = join(cache, held.version, platform);
-  const marker = join(dir, "archive.sha256");
-  const node = join(dir, "bin", "node");
-  const license = join(dir, "LICENSE");
-  const wanted = held.platforms[platform].sha256;
-  const recorded = await readFile(marker, "utf8").catch(() => "");
-  if (recorded.trim() === wanted && existsSync(node) && existsSync(license)) {
-    return { node, license };
-  }
-  const fetched = await fetchNode(platform, dir, held);
-  await writeFile(marker, `${wanted}\n`);
-  return { node: fetched.node, license: fetched.license };
-}
 
 function packageFolder(input: string): string | undefined {
   const parts = resolve(root, input).split(sep);

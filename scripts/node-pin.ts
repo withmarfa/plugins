@@ -4,9 +4,19 @@
 //   node --experimental-strip-types scripts/node-pin.ts verify
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import {
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { root } from "./release/plugins.ts";
@@ -214,6 +224,132 @@ export async function fetchNode(
   const signed = known.startsWith("darwin-") && mac;
   if (signed) await checkMacSignature(made.node, exec);
   return { ...made, signed };
+}
+
+const cacheMarker = "archive.sha256";
+
+export function nodeCache(
+  env: NodeJS.ProcessEnv = process.env,
+  system: NodeJS.Platform = process.platform,
+  home: string = homedir(),
+): string {
+  const chosen = env["MARFA_NODE_CACHE"];
+  if (chosen !== undefined && chosen !== "") return resolve(chosen);
+  // The XDG Base Directory spec says to ignore a relative XDG_CACHE_HOME.
+  const xdg = env["XDG_CACHE_HOME"];
+  const base =
+    system === "darwin"
+      ? join(home, "Library", "Caches")
+      : xdg !== undefined && isAbsolute(xdg)
+        ? xdg
+        : join(home, ".cache");
+  return join(base, "withmarfa", "node");
+}
+
+async function cachedIn(
+  dir: string,
+  sha256: string,
+): Promise<{ node: string; license: string } | undefined> {
+  const node = join(dir, "bin", "node");
+  const license = join(dir, "LICENSE");
+  const recorded = await readFile(join(dir, cacheMarker), "utf8").catch(
+    () => "",
+  );
+  return recorded.trim() === sha256 && existsSync(node) && existsSync(license)
+    ? { node, license }
+    : undefined;
+}
+
+const damaged = (dir: string): Error =>
+  new Error(
+    `${dir} is not a whole copy of the pinned Node: it lacks bin/node, LICENSE or the record of the archive's SHA-256. Delete that folder and run again.`,
+  );
+
+async function present(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: the process exists and belongs to another user.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function clearStoppedStages(cache: string): Promise<void> {
+  for (const name of await readdir(cache)) {
+    const pid = /^\.stage-(\d+)-/.exec(name)?.[1];
+    if (pid !== undefined && !running(Number(pid))) {
+      // Only tidying: a stage this user cannot remove must not stop the fetch.
+      await rm(join(cache, name), { recursive: true, force: true }).catch(
+        () => undefined,
+      );
+    }
+  }
+}
+
+// The cache's copy is trusted by its record, whose SHA-256 is public, so no
+// one else may be able to write there.
+async function ownCache(cache: string): Promise<void> {
+  await mkdir(cache, { recursive: true, mode: 0o700 });
+  const info = await lstat(cache);
+  const uid = process.getuid?.();
+  if (
+    !info.isDirectory() ||
+    (uid !== undefined && info.uid !== uid) ||
+    (info.mode & 0o022) !== 0
+  ) {
+    throw new Error(
+      `${cache} keeps the pinned Node only as a folder this user owns that no one else can write to. Use another folder, or set MARFA_NODE_CACHE to one.`,
+    );
+  }
+}
+
+export async function nodeFor(
+  platform: Platform,
+  pin?: Pin,
+  fetching: Fetching = {},
+): Promise<{ node: string; license: string }> {
+  const held = pin ?? (await readPin());
+  const cache = nodeCache();
+  const wanted = held.platforms[platform].sha256;
+  const dir = join(cache, `node-v${held.version}-${platform}-${wanted}`);
+  await ownCache(cache);
+  if (await present(dir)) {
+    const found = await cachedIn(dir, wanted);
+    if (found === undefined) throw damaged(dir);
+    return found;
+  }
+  await clearStoppedStages(cache);
+  // Test workers fetch at once. The folder at `dir` comes only from renaming a
+  // whole, checked stage into place, so it is complete from the moment it
+  // exists and never changes, and a worker that loses the rename uses the
+  // winner's copy. Moving a folder aside here would race with that.
+  const stage = await mkdtemp(join(cache, `.stage-${String(process.pid)}-`));
+  try {
+    await fetchNode(platform, stage, held, fetching);
+    await writeFile(join(stage, cacheMarker), `${wanted}\n`);
+    try {
+      await rename(stage, dir);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+  const placed = await cachedIn(dir, wanted);
+  if (placed === undefined) throw damaged(dir);
+  return placed;
 }
 
 export function parseShasums(text: string): Map<string, string> {

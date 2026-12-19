@@ -10,13 +10,20 @@ import { macosEmpty, macosProfile } from "../src/macos-profile.js";
 import { permissionFlags } from "../src/permission-flags.js";
 import { planConnector } from "../src/sandbox-plan.js";
 import type { MachineReach } from "../src/this-machine.js";
+import {
+  pinnedNode,
+  pinnedNodeTimeout,
+} from "../../scripts/test/pinned-node.js";
 
 const strict = macosProfile({ ports: [] });
 
+let node: string;
+
+beforeAll(async () => {
+  node = await pinnedNode();
+}, pinnedNodeTimeout);
+
 it("restricts file and socket grants inherited from the system profile", async () => {
-  const node = await realpath(
-    process.env["MARFA_PROBE_NODE"] ?? process.execPath,
-  );
   const dir = await mkdtemp(join(await realpath("/tmp"), "marfa-profile-"));
   const code = join(dir, "read.mjs");
   const data = join(dir, "public.txt");
@@ -224,7 +231,6 @@ describe("a connector's reach to this machine", () => {
   const servers: Server[] = [];
   let dir: string;
   let program: string;
-  let node: string;
 
   const listen = async (host: string, port = 0): Promise<number> => {
     const server = createServer((connection) => connection.end());
@@ -235,7 +241,6 @@ describe("a connector's reach to this machine", () => {
   };
 
   beforeAll(async () => {
-    node = await realpath(process.env["MARFA_PROBE_NODE"] ?? process.execPath);
     dir = await mkdtemp(join(await realpath("/tmp"), "marfa-machine-"));
     program = join(dir, "reach.mjs");
     await writeFile(

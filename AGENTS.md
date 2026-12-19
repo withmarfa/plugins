@@ -17,7 +17,7 @@ For connectors: a small kit makes a connector a page of code, a template to copy
 
 ## Commands
 
-Use Node 22.13 or later for pnpm 11; the connector runtime supports Node 22.12 or later, and the connector host carries the Node 26 release in `host/node.json`. `pnpm install --frozen-lockfile` installs the published client pinned exactly in the kit and scripts manifests. Then run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` and `pnpm test`. No server checkout is needed for those commands; `pnpm test` also runs the pinned `marfa`, so run `scripts/monorepo.sh` before it too.
+Use Node 22.13 or later for pnpm 11; the connector runtime supports Node 22.12 or later, and the connector host carries the Node 26 release in `host/node.json`. `pnpm install --frozen-lockfile` installs the published client pinned exactly in the kit and scripts manifests. Then run `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm format:check` and `pnpm test`. No server checkout is needed for those commands; `pnpm test` also runs the pinned `marfa`, so run `scripts/monorepo.sh` before it too. The first `pnpm test` also fetches the Node the host carries, for the sandbox tests (`scripts/README.md`).
 
 Before `pnpm test` and `pnpm proof`, run `scripts/monorepo.sh`: it downloads `marfa-server` and `marfa` from the withmarfa/marfa release whose tag names `scripts/monorepo.commit`. Bundling the connectors, the proof, the checks of the plugins and the release build are in `scripts/README.md`.
 

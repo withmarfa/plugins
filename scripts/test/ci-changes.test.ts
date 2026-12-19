@@ -139,9 +139,9 @@ describe("what a change runs beyond formatting and the scan", () => {
       ["code", "tests", "bundles"],
     ],
     [
-      "the script that fetches the pinned Node",
+      "the script that fetches and keeps the pinned Node, which the tests, the host's proof and the bundles use",
       ["scripts/node-pin.ts"],
-      ["code", "tests", "bundles"],
+      ["code", "tests", "proof", "bundles"],
     ],
     [
       "where a bundle is found",

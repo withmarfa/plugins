@@ -75,11 +75,15 @@ export const RULES: readonly (readonly [RegExp, readonly Job[], Connector?])[] =
       [],
     ],
 
+    // The script that fetches and keeps the pinned Node: the bundles are made
+    // for its pin, the sandbox tests run the Node it keeps, and the proof's
+    // connector-host group packs that Node into the host it runs.
+    [/^scripts\/node-pin\.ts$/, ["code", "tests", "proof", "bundles"]],
     // The scripts that make a bundle and find it, and the one that runs each
     // bundle's `--help`. The unit tests import them, and so does the proof,
     // which starts a connector from its bundle only when asked to.
     [
-      /^scripts\/(bundle-connectors|bundle-files|check-bundles|node-pin)\.ts$/,
+      /^scripts\/(bundle-connectors|bundle-files|check-bundles)\.ts$/,
       ["code", "tests", "bundles"],
     ],
     // The proof runs every connector from what `pnpm build` makes, and the

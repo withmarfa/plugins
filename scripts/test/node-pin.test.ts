@@ -1,10 +1,17 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { basename, join, resolve } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import {
   archiveAddress,
   checkMacSignature,
@@ -12,6 +19,8 @@ import {
   clearSignedText,
   fetchNode,
   majorOf,
+  nodeCache,
+  nodeFor,
   nodeTarget,
   parsePin,
   parseShasums,
@@ -207,6 +216,195 @@ describe("fetching an archive", () => {
     expect(made.signed).toBe(true);
     expect(calls[0]).toEqual(["--verify", "--strict", made.node]);
     expect(calls[1]).toEqual(["-dvv", made.node]);
+  });
+});
+
+describe("the cache of the pinned Node", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const identity = (file: string): string => {
+    const held = statSync(file);
+    return `${String(held.ino)} ${String(held.ctimeMs)}`;
+  };
+
+  async function cached(): Promise<{
+    cache: string;
+    archive: Buffer;
+    pin: Pin;
+    folder: string;
+  }> {
+    const cache = await scratch();
+    vi.stubEnv("MARFA_NODE_CACHE", cache);
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const folder = join(
+      cache,
+      `node-v26.13.1-linux-x64-${pin.platforms["linux-x64"].sha256}`,
+    );
+    return { cache, archive, pin, folder };
+  }
+
+  const refusing: typeof fetch = () =>
+    Promise.reject(new Error("the cache was not used"));
+
+  it("never rewrites a node it handed out when another fetch of it finishes later", async () => {
+    const { cache, archive, pin, folder } = await cached();
+    const first = nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    let laterFetched = false;
+    // The later fetch misses the cache, then answers only once the first has
+    // placed its node and handed it out.
+    const later = nodeFor("linux-x64", pin, {
+      fetch: async () => {
+        laterFetched = true;
+        await first;
+        return new Response(archive);
+      },
+    });
+    const handed = (await first).node;
+    const before = identity(handed);
+    expect(handed).toBe(join(folder, "bin", "node"));
+    expect((await later).node).toBe(handed);
+    expect(laterFetched).toBe(true);
+    expect(identity(handed)).toBe(before);
+    expect(await readdir(cache)).toEqual([basename(folder)]);
+  });
+
+  it.each([2, 8])(
+    "hands %i calls that fetch at once on an empty cache one whole copy",
+    async (calls) => {
+      const { cache, archive, pin, folder } = await cached();
+      const made = await Promise.all(
+        Array.from({ length: calls }, () =>
+          nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+        ),
+      );
+      expect(new Set(made.map((one) => one.node))).toEqual(
+        new Set([join(folder, "bin", "node")]),
+      );
+      expect(readFileSync(join(folder, "bin", "node"), "utf8")).toBe(
+        "#!/bin/sh\necho node\n",
+      );
+      expect(await readdir(cache)).toEqual([basename(folder)]);
+      const again = await nodeFor("linux-x64", pin, { fetch: refusing });
+      expect(again.node).toBe(made[0]?.node);
+    },
+  );
+
+  it.each([1, 2, 8])(
+    "refuses %i calls that meet a folder at the cache's name that is not a whole copy, and leaves it",
+    async (calls) => {
+      const { cache, pin, folder } = await cached();
+      await mkdir(join(folder, "bin"), { recursive: true });
+      await writeFile(join(folder, "bin", "node"), "half");
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: calls }, () =>
+          nodeFor("linux-x64", pin, { fetch: refusing }),
+        ),
+      );
+      for (const outcome of outcomes) {
+        expect(outcome.status).toBe("rejected");
+        expect(String((outcome as PromiseRejectedResult).reason)).toContain(
+          `${folder} is not a whole copy of the pinned Node`,
+        );
+      }
+      expect(readFileSync(join(folder, "bin", "node"), "utf8")).toBe("half");
+      expect(await readdir(cache)).toEqual([basename(folder)]);
+    },
+  );
+
+  it("never meets a folder another pin or another archive left", async () => {
+    const { cache, archive, pin, folder } = await cached();
+    const old = join(cache, "26.13.1", "linux-x64");
+    await mkdir(join(old, "bin"), { recursive: true });
+    await writeFile(join(old, "bin", "node"), "half");
+    const made = await nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    expect(made.node).toBe(join(folder, "bin", "node"));
+    expect(readFileSync(join(old, "bin", "node"), "utf8")).toBe("half");
+  });
+
+  it("deletes the stage a stopped fetch left, and keeps one a running process fills", async () => {
+    const { cache, archive, pin } = await cached();
+    // A process that has ended stands in for the stopped fetch.
+    const ended = spawnSync(process.execPath, ["-e", ""]).pid;
+    const stopped = join(cache, `.stage-${String(ended)}-abcdef`);
+    const filling = join(cache, `.stage-${String(process.pid)}-ghijkl`);
+    await mkdir(join(stopped, "bin"), { recursive: true });
+    await mkdir(join(filling, "bin"), { recursive: true });
+    await nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    expect(existsSync(stopped)).toBe(false);
+    expect(existsSync(filling)).toBe(true);
+  });
+
+  it("keeps the Node in a folder only its user can open, in the user's cache folder by default", async () => {
+    const home = await scratch();
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("MARFA_NODE_CACHE", "");
+    vi.stubEnv("XDG_CACHE_HOME", "relative/cache");
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const made = await nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    const cache = nodeCache();
+    expect(cache).toBe(
+      process.platform === "darwin"
+        ? join(home, "Library", "Caches", "withmarfa", "node")
+        : join(home, ".cache", "withmarfa", "node"),
+    );
+    expect(made.node.startsWith(`${cache}/`)).toBe(true);
+    expect(statSync(cache).mode & 0o777).toBe(0o700);
+  });
+
+  it("refuses a cache folder others can write to, before it uses any copy there", async () => {
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const cache = await scratch();
+    vi.stubEnv("MARFA_NODE_CACHE", cache);
+    await nodeFor("linux-x64", pin, { fetch: serving(archive) });
+    await chmod(cache, 0o777);
+    await expect(
+      nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+    ).rejects.toThrow(`${cache} keeps the pinned Node only as a folder`);
+    await chmod(cache, 0o755);
+    await expect(
+      nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+    ).resolves.toBeDefined();
+  });
+
+  it("fetches even when a stopped fetch left a stage it cannot remove", async () => {
+    const archive = await archiveOf("linux-x64", "26.13.1");
+    const pin = pinFor("26.13.1", archive, "linux-x64");
+    const cache = await scratch();
+    vi.stubEnv("MARFA_NODE_CACHE", cache);
+    const stuck = join(cache, ".stage-2147483646-stuck", "bin");
+    await mkdir(join(stuck, "inner"), { recursive: true });
+    await chmod(stuck, 0o000);
+    try {
+      await expect(
+        nodeFor("linux-x64", pin, { fetch: serving(archive) }),
+      ).resolves.toBeDefined();
+    } finally {
+      await chmod(stuck, 0o755);
+    }
+  });
+
+  it("is MARFA_NODE_CACHE when set, else the platform's cache folder", () => {
+    const home = "/u/someone";
+    expect(
+      nodeCache({ MARFA_NODE_CACHE: "/var/cache/node" }, "linux", home),
+    ).toBe("/var/cache/node");
+    expect(nodeCache({}, "darwin", home)).toBe(
+      "/u/someone/Library/Caches/withmarfa/node",
+    );
+    expect(nodeCache({}, "linux", home)).toBe(
+      "/u/someone/.cache/withmarfa/node",
+    );
+    expect(nodeCache({ XDG_CACHE_HOME: "/data/cache" }, "linux", home)).toBe(
+      "/data/cache/withmarfa/node",
+    );
+    expect(nodeCache({ XDG_CACHE_HOME: "cache" }, "linux", home)).toBe(
+      "/u/someone/.cache/withmarfa/node",
+    );
   });
 });
 
