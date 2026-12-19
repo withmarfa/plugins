@@ -315,6 +315,10 @@ No key is printed, logged or passed on a command line.
 - `POST /connector-hosts/self/connectors/<plugin>/key`, to mint a connector's
   key when it has none, after Marfa refused it, or for a new version.
 - `PUT /connector-hosts/self/connectors/<plugin>/sandbox`, to report the launch mode with the host's key. For a cached connector key, the host first confirms its ID with `GET /keys/current` using that credential.
+- On macOS, `GET /connectors/<id>/settings` with a connector's own key, when
+  its plugin declares a private-hosts setting, to learn whether that setting
+  names this machine (see
+  [What a connector can reach on this machine](#what-a-connector-can-reach-on-this-machine)).
 - Each connector's code, from the `https` address its plugin names. The host
   stops a download that passes the plugin's stated size and keeps the file
   only when its SHA-256 matches.
