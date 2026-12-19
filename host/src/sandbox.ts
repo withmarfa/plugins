@@ -12,7 +12,6 @@ export type Mode = "on" | "off";
 export interface Decision {
   mode: Mode | "unknown";
   inputs?: Inputs;
-  // Why the sandbox is not on.
   reason?: string;
 }
 
