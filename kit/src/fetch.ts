@@ -472,11 +472,11 @@ function bodyOf(
  * is, or resolves as it connects to, this machine or a private network is
  * refused with `RefusedAddress` unless the owner allowed it in `privateHosts`.
  *
- * It sends only `https` unless `allowHttp`, refuses a redirect from `https` to
- * `http` with it, sends `Authorization` and `Cookie` only to the first
- * address's origin, and caps the body and the time as `GuardedRequest` says.
- * A failed connection rejects with a `TypeError` whose `cause` is the error, as
- * `fetch` does.
+ * Unless `allowHttp`, it sends only `https`, a redirect to `http` included. It
+ * sends `Authorization` and `Cookie` only to the first address's origin, and
+ * caps the body and the time as `GuardedRequest` says.
+ *
+ * A failed connection rejects with a `TypeError` whose `cause` is the error.
  */
 export const guardedFetch = guardedFetcher({
   http: httpRequest,
