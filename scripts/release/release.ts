@@ -208,7 +208,6 @@ export async function build(
   }
   const pin = await readPin();
   const identity = releaseIdentity();
-  await assertInstallerNames(identity.repository);
   for (const plugin of plugins) {
     await bundlePlugin(plugin, version, out, base, identity.repository, pin);
   }
@@ -568,6 +567,7 @@ export async function publish(
   } = {},
 ): Promise<string[]> {
   const version = versionOfTag(tag);
+  await assertInstallerNames(repository());
   if (options.proof === undefined && options.dryRun !== true)
     throw new Error(
       "--proof names nothing: give the bundle the attestation step wrote",
