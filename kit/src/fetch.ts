@@ -5,7 +5,6 @@ import {
 } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { networkInterfaces } from "node:os";
 import { PassThrough, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import * as zlib from "node:zlib";
@@ -54,7 +53,7 @@ export class FetchRefused extends Error {
 }
 
 /**
- * A connection to this machine that the operating system refused. Where the
+ * A connection to a loopback address that the operating system refused. Where the
  * connector host's macOS sandbox keeps a connector off this machine, a
  * connection there fails with it. `hop` counts the requests before it.
  */
@@ -327,26 +326,14 @@ loopback.addAddress("0.0.0.0", "ipv4");
 loopback.addAddress("::1", "ipv6");
 loopback.addAddress("::", "ipv6");
 
+// A connector is given no use of node:os, so this machine's other addresses are not known here.
 function onThisMachine(address: unknown): boolean {
   if (typeof address !== "string") return false;
   const bare = address.replace(/%.*$/, "");
   const version = isIP(bare);
   if (version === 0) return false;
   const family = version === 4 ? "ipv4" : "ipv6";
-  if (loopback.check(bare, family)) return true;
-  const own = new BlockList();
-  try {
-    for (const one of Object.values(networkInterfaces()).flat()) {
-      if (one === undefined) continue;
-      own.addAddress(
-        one.address.replace(/%.*$/, ""),
-        one.family === "IPv4" ? "ipv4" : "ipv6",
-      );
-    }
-  } catch {
-    return false;
-  }
-  return own.check(bare, family);
+  return loopback.check(bare, family);
 }
 
 // The host's sandbox refuses `connect` to this machine with EPERM, but a
@@ -626,7 +613,7 @@ function bodyOf(
  * sends `Authorization` and `Cookie` only until a redirect leaves the first
  * address's origin, and caps the body and the time as `GuardedRequest` says.
  *
- * A connection to this machine that the operating system refused rejects
+ * A connection to a loopback address that the operating system refused rejects
  * with `SandboxRefused`; any other failed connection with a `TypeError` whose
  * `cause` is the error.
  */

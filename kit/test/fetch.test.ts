@@ -11,7 +11,7 @@ import {
   request as httpsRequest,
 } from "node:https";
 import type { AddressInfo } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
 import {
@@ -678,7 +678,7 @@ describe("what is sent and answered", () => {
       expect(got).toEqual(expected);
     });
 
-    // Node 22.12 has no zstd in zlib; Node 22.15 and later do.
+    // Node 22.12 has no zstd in zlib; Node 22.15 and later do. Node 22's own fetch decodes no zstd, so these expect Node 26's answer.
     describe.skipIf(!hasZstd)("zstd", () => {
       it.each([
         ["zstd", "zstd", () => zlib.zstdCompressSync("plain")],
@@ -691,22 +691,17 @@ describe("what is sent and answered", () => {
         route(ports.a, "/", (_seen, res) => {
           res.writeHead(200, { "Content-Encoding": coding }).end(body());
         });
-        const expected = await fetch(a("/")).then((response) =>
-          response.text(),
-        );
-        expect(expected).toBe("plain");
         const got = await guardedFetch(a("/"), local);
-        expect(await got.text()).toBe(expected);
+        expect(await got.text()).toBe("plain");
       });
 
-      it("errors a body cut short, as fetch does", async () => {
+      it("errors a body cut short", async () => {
         const whole = zlib.zstdCompressSync("cut short");
         route(ports.a, "/", (_seen, res) => {
           res
             .writeHead(200, { "Content-Encoding": "zstd" })
             .end(whole.subarray(0, whole.length - 4));
         });
-        await expect(fetch(a("/")).then((r) => r.text())).rejects.toThrow();
         const got = await guardedFetch(a("/"), local);
         await expect(got.text()).rejects.toThrow("unexpected end of file");
       });
@@ -811,10 +806,6 @@ describe("a connection the operating system refused", () => {
       if (real !== undefined) Object.defineProperty(process, "platform", real);
     }
   };
-  const interfaceAddress = Object.values(networkInterfaces())
-    .flat()
-    .find((one) => one !== undefined && !one.internal)?.address;
-
   it.each([
     ["a loopback address", refused("127.0.0.1")],
     ["the IPv6 loopback", refused("::1")],
@@ -829,15 +820,6 @@ describe("a connection the operating system refused", () => {
     await expect(answered).rejects.toBeInstanceOf(SandboxRefused);
     await expect(answered).rejects.toMatchObject({ hop: 0 });
   });
-
-  it.skipIf(interfaceAddress === undefined)(
-    "names one to an address of this machine's own interfaces",
-    async () => {
-      await expect(
-        refusedBy(refused(interfaceAddress ?? ""))(a("/"), local),
-      ).rejects.toBeInstanceOf(SandboxRefused);
-    },
-  );
 
   it.each([
     ["to another machine", refused("203.0.113.5")],
