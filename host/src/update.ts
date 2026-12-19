@@ -588,7 +588,7 @@ async function vouchFor(
   }
 }
 
-// The release runs this before it publishes, with this release's host and the one before, so it never publishes a release a host would refuse.
+// Must judge as `vouchFor` does: the release runs it from each host before it publishes.
 export function checkProof(
   version: string,
   bundle: Buffer,
