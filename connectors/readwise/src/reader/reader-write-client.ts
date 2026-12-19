@@ -15,7 +15,7 @@ export class ReaderWriteClient extends ReaderClient {
   constructor(base: string, token: string, signal: AbortSignal) {
     super(base, token, signal);
     this.writeBase = endpoint(base);
-    this.vendor = { name: "Reader", token, signal };
+    this.vendor = { name: "Reader", token, signal, reach: this.reach };
   }
   /** `made` is false where Reader already held what the save names. */
   async save(body: ReaderBody): Promise<{ id: string; made: boolean }> {

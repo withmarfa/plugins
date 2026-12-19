@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { CheckpointState, FileSource } from "@withmarfa/connector";
+import { BodyTooLarge, guardedFetch } from "@withmarfa/connector/fetch";
 import type { ReaderDocument, TextFilePlan } from "./reader.js";
 
 export const digest = (value: string | Uint8Array): string =>
@@ -79,25 +80,30 @@ function mime(bytes: Uint8Array, declared: string | null): string {
 export async function download(
   value: string,
   signal: AbortSignal,
-  options: { fetch?: typeof fetch; maxBytes?: number; timeoutMs?: number } = {},
+  options: {
+    fetch?: typeof guardedFetch;
+    maxBytes?: number;
+    timeoutMs?: number;
+  } = {},
 ): ReturnType<FileSource["load"]> {
-  const fetcher = options.fetch ?? fetch;
+  const fetcher = options.fetch ?? guardedFetch;
   const max = contentMaxBytes(options.maxBytes);
-  const bounded = AbortSignal.any([
-    signal,
-    AbortSignal.timeout(options.timeoutMs ?? 120_000),
-  ]);
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   let url = storageUrl(value);
   let response: Response | undefined;
   for (let hop = 0; hop <= 4; hop++) {
     try {
+      // The whole download is timed by `bounded`, across the hops.
       response = await fetcher(url, {
         signal: bounded,
         redirect: "manual",
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
+        maxBytes: max,
+        firstByteMs: timeoutMs,
+        timeoutMs: Infinity,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof BodyTooLarge) throw new StorageLimitExceeded(max);
       throw new Error("Readwise storage download failed");
     }
     if (![301, 302, 303, 307, 308].includes(response.status)) break;
@@ -150,6 +156,7 @@ export async function download(
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     if (error instanceof StorageLimitExceeded) throw error;
+    if (error instanceof BodyTooLarge) throw new StorageLimitExceeded(max);
     throw new Error("Readwise storage stream failed", { cause: error });
   }
   if (total === 0) {
@@ -189,7 +196,9 @@ export async function download(
         controller.error(
           error instanceof StorageLimitExceeded
             ? error
-            : new Error("Readwise storage stream failed"),
+            : error instanceof BodyTooLarge
+              ? new StorageLimitExceeded(max)
+              : new Error("Readwise storage stream failed"),
         );
       }
     },

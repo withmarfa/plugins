@@ -1,3 +1,4 @@
+import type { guardedFetch } from "@withmarfa/connector/fetch";
 import { describe, expect, it, vi } from "vitest";
 import {
   storageUrl,
@@ -33,7 +34,7 @@ describe("Reader content boundaries", () => {
   it.each([0, -1, 1.5, NaN, Infinity, 1073741825, Number.MAX_SAFE_INTEGER + 1])(
     "rejects invalid resource limit %s before fetching",
     async (maximum) => {
-      const fetcher = vi.fn<typeof fetch>();
+      const fetcher = vi.fn<typeof guardedFetch>();
       await expect(
         download(allowed, signal, { fetch: fetcher, maxBytes: maximum }),
       ).rejects.toThrow("readwise_content_max_bytes");
@@ -120,7 +121,7 @@ describe("Reader content boundaries", () => {
       expect(() => storageUrl(url)).toThrow("verified Readwise");
   });
   it("revalidates redirects and never sends credentials to storage", async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
+    const fetcher = vi.fn<typeof guardedFetch>().mockResolvedValueOnce(
       new Response(null, {
         status: 302,
         headers: { location: "https://evil.test/track" },
@@ -134,7 +135,7 @@ describe("Reader content boundaries", () => {
     expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe("manual");
   });
   it("bounds a chunked download and detects a generic PDF from its bytes", async () => {
-    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
+    const fetcher = vi.fn<typeof guardedFetch>().mockResolvedValueOnce(
       new Response("%PDF-1.7\nbody", {
         headers: { "content-type": "application/octet-stream" },
       }),
@@ -146,7 +147,7 @@ describe("Reader content boundaries", () => {
     ).toBe("%PDF-1.7\nbody");
     const excessive = await download(allowed, signal, {
       maxBytes: 300,
-      fetch: vi.fn<typeof fetch>().mockResolvedValue(
+      fetch: vi.fn<typeof guardedFetch>().mockResolvedValue(
         new Response(
           new ReadableStream({
             start(controller) {

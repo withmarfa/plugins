@@ -5,13 +5,29 @@ import {
   ReadwiseThrottleError,
   ReadwiseAuthorizationError,
 } from "../src/readwise.js";
+import { BodyTooLarge, type GuardedRequest } from "@withmarfa/connector/fetch";
+
+// The connector's requests go to this stand-in in place of the network.
+const vendor = vi.hoisted(() => ({
+  fetch: undefined as
+    ((input: URL, init?: GuardedRequest) => Promise<Response>) | undefined,
+}));
+vi.mock("@withmarfa/connector/fetch", async (original) => ({
+  ...(await original<typeof import("@withmarfa/connector/fetch")>()),
+  guardedFetch: (input: URL, init?: GuardedRequest) => {
+    if (vendor.fetch === undefined) throw new Error("no stand-in vendor");
+    return vendor.fetch(input, init);
+  },
+}));
 afterEach(() => {
-  vi.unstubAllGlobals();
+  vendor.fetch = undefined;
   vi.useRealTimers();
 });
 function respond(response: Response) {
-  const mock = vi.fn<typeof fetch>(() => Promise.resolve(response));
-  vi.stubGlobal("fetch", mock);
+  const mock = vi.fn<NonNullable<typeof vendor.fetch>>(() =>
+    Promise.resolve(response),
+  );
+  vendor.fetch = mock;
   return mock;
 }
 /** The pacer is shared by every client of a token, so each client takes a
@@ -29,7 +45,7 @@ describe("Reader GET transport", () => {
   it("counts each retried GET against the shared LIST budget", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const mock = vi
-      .fn<typeof fetch>()
+      .fn<NonNullable<typeof vendor.fetch>>()
       .mockImplementation(() =>
         Promise.resolve(
           Response.json({ count: 0, nextPageCursor: null, results: [] }),
@@ -40,7 +56,7 @@ describe("Reader GET transport", () => {
         new Response(null, { status: 429, headers: { "Retry-After": "0" } }),
       ),
     );
-    vi.stubGlobal("fetch", mock);
+    vendor.fetch = mock;
     const reader = new ReaderClient(
       "https://example.com/api/v3/",
       "retry-budget",
@@ -159,7 +175,11 @@ describe("Reader GET transport", () => {
       }),
     );
     await expect(client().document("id")).rejects.toThrow("HTTP 302");
-    respond(new Response("12345"));
+    // The kit's guarded fetch caps the body at the limit the client hands it.
+    vendor.fetch = (_input, init) =>
+      init?.maxBytes === 4
+        ? Promise.reject(new BodyTooLarge(4))
+        : Promise.resolve(new Response("12345"));
     await expect(client({ maxBytes: 4 }).document("id")).rejects.toThrow(
       "size limit",
     );

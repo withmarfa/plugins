@@ -1,11 +1,13 @@
 import { Refused, Unreachable } from "@withmarfa/connector";
-import type { Api } from "./http.js";
+import { guardedFetch } from "@withmarfa/connector/fetch";
+import type { Api, Reach } from "./http.js";
 import { pacerFor, type Budget } from "./pacing.js";
 
 export interface WriteVendor {
   readonly name: Api;
   readonly token: string;
   readonly signal: AbortSignal;
+  readonly reach: Reach;
 }
 
 /** The vendor answered and did not take the write, so nothing of it is uncertain. */
@@ -45,7 +47,8 @@ export async function sendWrite(
     response = await pacerFor(vendor.token, budget).run(
       async () => {
         try {
-          return await fetch(url, {
+          return await guardedFetch(url, {
+            ...vendor.reach,
             method,
             headers: {
               Authorization: `Token ${vendor.token}`,
@@ -54,10 +57,8 @@ export async function sendWrite(
             },
             ...(body !== undefined && { body: JSON.stringify(body) }),
             redirect: "manual",
-            signal: AbortSignal.any([
-              vendor.signal,
-              AbortSignal.timeout(30_000),
-            ]),
+            signal: vendor.signal,
+            timeoutMs: 30_000,
           });
         } catch {
           throw new Unreachable(

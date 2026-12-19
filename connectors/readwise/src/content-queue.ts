@@ -1,3 +1,4 @@
+import type { guardedFetch } from "@withmarfa/connector/fetch";
 import type {
   CheckpointState,
   Entry,
@@ -275,7 +276,7 @@ async function preserve(
   client: ReaderReader,
   job: ContentJob,
   options: {
-    fetch?: typeof fetch;
+    fetch?: typeof guardedFetch;
     exportClient?: ExportClient;
     maxBytes?: number;
     pictures?: PictureListing;
@@ -550,7 +551,7 @@ export async function drainContent(
   client: ReaderReader,
   state: CheckpointState,
   options: {
-    fetch?: typeof fetch;
+    fetch?: typeof guardedFetch;
     exportClient?: ExportClient;
     maxJobs?: number;
     now?: () => number;

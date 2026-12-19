@@ -16,7 +16,23 @@ import {
 } from "../src/readwise.js";
 import { sync, type ReadContext, type ReadScope } from "../src/export-sync.js";
 import { sync as readerSync, type ReaderContext } from "../src/reader/sync.js";
-afterEach(() => vi.unstubAllGlobals());
+import type { GuardedRequest, guardedFetch } from "@withmarfa/connector/fetch";
+
+// The connector's requests go to this stand-in in place of the network.
+const vendor = vi.hoisted(() => ({
+  fetch: undefined as
+    ((input: URL, init?: GuardedRequest) => Promise<Response>) | undefined,
+}));
+vi.mock("@withmarfa/connector/fetch", async (original) => ({
+  ...(await original<typeof import("@withmarfa/connector/fetch")>()),
+  guardedFetch: (input: URL, init?: GuardedRequest) => {
+    if (vendor.fetch === undefined) throw new Error("no stand-in vendor");
+    return vendor.fetch(input, init);
+  },
+}));
+afterEach(() => {
+  vendor.fetch = undefined;
+});
 
 function fixture(size: number) {
   const rows = new Map<string, Item>();
@@ -238,14 +254,14 @@ it("uses the export's download limit and retries pending content after the bound
     return answer;
   };
   const bytes = "%PDF-1.7 content";
-  const fetcher = vi.fn<typeof fetch>(() =>
+  const fetcher = vi.fn<typeof guardedFetch>(() =>
     Promise.resolve(
       new Response(bytes, {
         headers: { "content-length": String(bytes.length) },
       }),
     ),
   );
-  vi.stubGlobal("fetch", fetcher);
+  vendor.fetch = fetcher;
   await f.run();
   const pending = contentQueue(f.scope("reader-content").state)[0];
   expect(pending?.due).toBeDefined();
@@ -750,7 +766,7 @@ it("reports without requests, resources, or writes when the job limit is zero", 
   const known = vi.spyOn(f.context, "known");
   const page = vi.spyOn(f.reader, "page");
   const document = vi.spyOn(f.reader, "document");
-  const fetch = vi.fn<typeof globalThis.fetch>();
+  const fetch = vi.fn<typeof guardedFetch>();
   if (f.context.known === undefined) throw new Error("missing fixture lookup");
   const context = { ...f.context, known: f.context.known };
   await drainContent(context, f.reader, state, { maxJobs: 0, fetch });

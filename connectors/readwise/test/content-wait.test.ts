@@ -9,6 +9,20 @@ import { contentQueue, digest, enqueueContent } from "../src/content.js";
 import { readerFileFields, readerFileType } from "../src/content-types.js";
 import { ReaderClient } from "../src/reader-client.js";
 import { sourceFields, sourceType } from "../src/types.js";
+import type { GuardedRequest } from "@withmarfa/connector/fetch";
+
+// The connector's requests go to this stand-in in place of the network.
+const vendor = vi.hoisted(() => ({
+  fetch: undefined as
+    ((input: URL, init?: GuardedRequest) => Promise<Response>) | undefined,
+}));
+vi.mock("@withmarfa/connector/fetch", async (original) => ({
+  ...(await original<typeof import("@withmarfa/connector/fetch")>()),
+  guardedFetch: (input: URL, init?: GuardedRequest) => {
+    if (vendor.fetch === undefined) throw new Error("no stand-in vendor");
+    return vendor.fetch(input, init);
+  },
+}));
 
 it("refreshes expired storage outside the kit row write and resumes after its durable wait", async () => {
   const server = await new ScriptedServer("readwise", {
@@ -20,7 +34,6 @@ it("refreshes expired storage outside the kit row write and resumes after its du
   const bytes = "%PDF-1.7 retained bytes";
   const requests: string[] = [];
   const storage: string[] = [];
-  const realFetch = fetch;
   const retryAt = new Date(harness.clock.now().getTime() + 1000).toISOString();
   let releaseAck: () => void = () => undefined;
   const ack = new Promise<void>((resolve) => {
@@ -36,10 +49,8 @@ it("refreshes expired storage outside the kit row write and resumes after its du
     title: "Retained PDF",
     raw_source_url: "https://readwise-assets.s3.amazonaws.com/old.pdf",
   };
-  const fetcher: typeof fetch = (input, init) => {
-    const url = input instanceof Request ? input.url : String(input);
-    if (!url.startsWith("https://reader.example.com/"))
-      return realFetch(input, init);
+  vendor.fetch = (input) => {
+    const url = String(input);
     requests.push(url);
     if (requests.length === 2)
       return Promise.resolve(
@@ -61,7 +72,6 @@ it("refreshes expired storage outside the kit row write and resumes after its du
       }),
     );
   };
-  vi.stubGlobal("fetch", fetcher);
   server.beforeAnswer = async (request) => {
     if (
       request.method === "PUT" &&
@@ -178,7 +188,7 @@ it("refreshes expired storage outside the kit row write and resumes after its du
     releaseAck();
     harness.stop();
     await running;
-    vi.unstubAllGlobals();
+    vendor.fetch = undefined;
     await harness.close();
   }
 });
