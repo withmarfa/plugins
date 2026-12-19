@@ -11,15 +11,26 @@ pub enum Reach {
 pub struct Rule<'a> {
     pub ports: &'a [u16],
     pub nameservers: &'a [IpAddr],
-    pub own: &'a [IpAddr],
 }
 
 impl Rule<'_> {
-    pub fn allows(&self, ip: IpAddr, port: u16) -> bool {
+    // `routed_here` asks the kernel whether it would deliver to this machine.
+    pub fn allows<E>(
+        &self,
+        ip: IpAddr,
+        port: u16,
+        routed_here: impl FnOnce(IpAddr) -> Result<bool, E>,
+    ) -> Result<bool, E> {
         let ip = plain(ip);
-        !on_this_machine(ip, self.own)
-            || self.ports.contains(&port)
-            || (port == 53 && self.nameservers.iter().any(|&server| plain(server) == ip))
+        if self.ports.contains(&port) || (port == 53 && self.is_nameserver(ip)) {
+            return Ok(true);
+        }
+        Ok(!(ip.is_unspecified() || ip.is_loopback() || routed_here(ip)?))
+    }
+
+    pub fn is_nameserver(&self, ip: IpAddr) -> bool {
+        let ip = plain(ip);
+        self.nameservers.iter().any(|&server| plain(server) == ip)
     }
 }
 
@@ -33,19 +44,10 @@ fn plain(ip: IpAddr) -> IpAddr {
     }
 }
 
-// A link-local address of this machine counts whatever scope it names: on
-// Linux 7.2, one on `eth0` named with the loopback's scope reached a listener here.
-fn on_this_machine(ip: IpAddr, own: &[IpAddr]) -> bool {
-    let local = match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4 == Ipv4Addr::UNSPECIFIED,
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified(),
-    };
-    local || own.iter().any(|&address| plain(address) == ip)
-}
-
-// The `nameserver` lines of resolv.conf(5). A scope after `%` names the way out.
+// The `nameserver` lines of resolv.conf(5). A scope after `%` names the way
+// out. With none, glibc 2.36 asks 127.0.0.1.
 pub fn nameservers(resolv_conf: &str) -> Vec<IpAddr> {
-    resolv_conf
+    let named: Vec<IpAddr> = resolv_conf
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -55,28 +57,37 @@ pub fn nameservers(resolv_conf: &str) -> Vec<IpAddr> {
             let address = words.next()?;
             address.split('%').next()?.parse().ok()
         })
-        .collect()
+        .collect();
+    if named.is_empty() {
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
+    } else {
+        named
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::convert::Infallible;
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
     }
 
-    const OWN: &[&str] = &["192.168.1.20", "2001:db8::20", "fe80::1c2b:3aff:fe4d:5e6f"];
+    // Stands in for the kernel: these are routed here.
+    const ROUTED_HERE: &[&str] = &["192.168.1.20", "2001:db8::20", "fe80::1c2b:3aff:fe4d:5e6f"];
 
     fn with(ports: &[u16], nameservers: &[&str], target: &str, port: u16) -> bool {
-        let own: Vec<IpAddr> = OWN.iter().map(|text| ip(text)).collect();
         let nameservers: Vec<IpAddr> = nameservers.iter().map(|text| ip(text)).collect();
+        let here = |address: IpAddr| -> Result<bool, Infallible> {
+            Ok(ROUTED_HERE.iter().any(|text| ip(text) == address))
+        };
         Rule {
             ports,
             nameservers: &nameservers,
-            own: &own,
         }
-        .allows(ip(target), port)
+        .allows(ip(target), port, here)
+        .unwrap()
     }
 
     #[test]
@@ -162,6 +173,8 @@ mod tests {
             nameservers(text),
             vec![ip("127.0.0.53"), ip("::1"), ip("fe80::1")]
         );
-        assert!(nameservers("").is_empty());
+        for none in ["", "options timeout:1\n", "nameserver not-an-address\n"] {
+            assert_eq!(nameservers(none), vec![ip("127.0.0.1")], "{none}");
+        }
     }
 }

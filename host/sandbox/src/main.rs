@@ -3,7 +3,7 @@
 //! The process that reaches `exec` has both restrictions. A failure before
 //! that exits without them, so a connector is never left partly sandboxed.
 //! Unless the connector may reach all of this machine, this process stays
-//! as its supervisor and decides each `connect` (`supervise.rs`).
+//! as its supervisor and decides each `connect` and `bind` (`supervise.rs`).
 
 #![cfg_attr(not(target_os = "linux"), allow(unused))]
 
@@ -70,7 +70,7 @@ fn run() -> Result<(), Failure> {
 mod linux {
     use super::*;
     use crate::machine::Reach;
-    use crate::supervise::{self, Connect, Policy};
+    use crate::supervise::{self, Addressed, Policy};
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::ptr;
 
@@ -216,7 +216,7 @@ mod linux {
             route: inputs.resolver.route,
         };
         let confine = || confine(abi, &node, &code, &inputs);
-        let filter = |connect: Connect| install_filter(own_pid(), sockets, connect);
+        let filter = |addressed: Addressed| install_filter(own_pid(), sockets, addressed);
         let exec = || {
             // The filter refuses internet datagrams, so glibc asks nameservers over TCP.
             let options = env::var("RES_OPTIONS").unwrap_or_default();
@@ -226,7 +226,7 @@ mod linux {
         match reach {
             Reach::All => {
                 confine()?;
-                filter(Connect::Allow)
+                filter(Addressed::Allow)
                     .map_err(|error| Failure::of("could not install the seccomp filter", error))?;
                 Err(exec().into())
             }
@@ -240,7 +240,11 @@ mod linux {
                     .filter(|path| sockets.unix && Path::new(path).exists())
                     .collect();
                 supervise::run(
-                    Policy { ports, unix },
+                    Policy {
+                        ports,
+                        unix,
+                        resolv_conf: PathBuf::from("/etc/resolv.conf"),
+                    },
                     supervise::Child {
                         confine,
                         filter,
@@ -613,11 +617,11 @@ mod linux {
         pub(crate) route: bool,
     }
 
-    // The listener when `connect` goes to the supervisor.
+    // The listener when `connect` and `bind` go to the supervisor.
     pub(crate) fn install_filter(
         pid: u32,
         sockets: Sockets,
-        connect: Connect,
+        addressed: Addressed,
     ) -> Result<Option<OwnedFd>, io::Error> {
         let mut program = Vec::new();
         program.push(insn(BPF_LD_W_ABS, 0, 0, 4));
@@ -628,12 +632,14 @@ mod linux {
         for number in [libc::SYS_socket, libc::SYS_socketpair] {
             program.extend(socket_family(number, sockets));
         }
-        let (on_connect, flags) = match connect {
-            Connect::Allow => (SECCOMP_RET_ALLOW, 0),
-            Connect::Notify => (SECCOMP_RET_USER_NOTIF, SECCOMP_FILTER_FLAG_NEW_LISTENER),
+        let (on_addressed, flags) = match addressed {
+            Addressed::Allow => (SECCOMP_RET_ALLOW, 0),
+            Addressed::Notify => (SECCOMP_RET_USER_NOTIF, SECCOMP_FILTER_FLAG_NEW_LISTENER),
         };
-        program.push(insn(BPF_JMP_JEQ_K, 0, 1, libc::SYS_connect as u32));
-        program.push(insn(BPF_RET_K, 0, 0, on_connect));
+        for number in [libc::SYS_connect, libc::SYS_bind] {
+            program.push(insn(BPF_JMP_JEQ_K, 0, 1, number as u32));
+            program.push(insn(BPF_RET_K, 0, 0, on_addressed));
+        }
         // `MSG_FASTOPEN` connects a TCP socket to an address in memory the
         // filter cannot read. A socket set to `TCP_FASTOPEN_CONNECT` sends
         // to the address its `connect` named.
@@ -876,9 +882,6 @@ mod linux {
             libc::SYS_openat,
             libc::SYS_newfstatat,
             libc::SYS_statx,
-            libc::SYS_accept4,
-            libc::SYS_bind,
-            libc::SYS_listen,
             libc::SYS_getsockname,
             libc::SYS_getpeername,
             libc::SYS_recvfrom,
@@ -1122,7 +1125,7 @@ mod linux {
                 unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, ends.as_mut_ptr()) };
             assert_eq!(pair, 0);
             if filtered {
-                install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow).unwrap();
+                install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow).unwrap();
             }
             let (call, command) = match way {
                 "F_SETOWN" => (libc::SYS_fcntl, F_SETOWN),
@@ -1179,7 +1182,7 @@ mod linux {
             let choose = |filtered: bool| {
                 forked(|| {
                     if filtered {
-                        install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow)
+                        install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow)
                             .unwrap();
                     }
                     // A command is 32 bits: what is above them changes nothing.
@@ -1221,7 +1224,7 @@ mod linux {
         fn filtered(filter: bool, body: impl FnOnce() -> bool) -> bool {
             forked(|| {
                 if filter {
-                    install_filter(unsafe { libc::getpid() } as u32, INTERNET, Connect::Allow)
+                    install_filter(unsafe { libc::getpid() } as u32, INTERNET, Addressed::Allow)
                         .unwrap();
                 }
                 body()
@@ -1299,7 +1302,7 @@ mod linux {
         fn only_the_sockets_a_lookup_needs_can_be_made() {
             let makes = |sockets: Sockets, family: i32, kind: i32, protocol: i32| {
                 forked(|| {
-                    install_filter(unsafe { libc::getpid() } as u32, sockets, Connect::Allow)
+                    install_filter(unsafe { libc::getpid() } as u32, sockets, Addressed::Allow)
                         .unwrap();
                     let fd = unsafe { libc::socket(family, kind, protocol) };
                     let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
@@ -1420,6 +1423,28 @@ mod linux {
                     "{call}"
                 );
             }
+        }
+
+        #[test]
+        fn a_connector_listens_for_no_connection() {
+            let listens = |filter: bool| {
+                filtered(filter, || {
+                    let kind = libc::SOCK_STREAM | libc::SOCK_NONBLOCK;
+                    let fd = unsafe { libc::socket(libc::AF_INET, kind, 0) };
+                    // `listen` binds a socket that has no address yet.
+                    let listened = unsafe { libc::listen(fd, 1) };
+                    let refused = io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                    let accepted = unsafe { libc::accept4(fd, ptr::null_mut(), ptr::null_mut(), 0) };
+                    let error = io::Error::last_os_error().raw_os_error();
+                    if filter {
+                        listened == -1 && refused && accepted == -1 && error == Some(libc::EPERM)
+                    } else {
+                        listened == 0 && accepted == -1 && error == Some(libc::EAGAIN)
+                    }
+                })
+            };
+            assert!(listens(false));
+            assert!(listens(true));
         }
 
         #[test]
