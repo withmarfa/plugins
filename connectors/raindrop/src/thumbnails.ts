@@ -56,16 +56,24 @@ export function heldThumbnails(
   });
 }
 
+export interface Made {
+  made: number;
+  left: number;
+  unwritten: number;
+  error?: string;
+}
+
 export async function makeThumbnails(
   covers: Covers,
   write: (id: string, uri: string, address: string) => Promise<void>,
-): Promise<{ made: number; left: number }> {
+): Promise<Made> {
   const now = (): number => covers.now().getTime();
   const turns = thumbnailTurns(covers.waiting.keys(), covers.cursor);
   const failures = new Map<string, number>();
   let left = coversPerRun;
   let next = 0;
-  const result = { made: 0, left: 0 };
+  const result: Made = { made: 0, left: 0, unwritten: 0 };
+  let writing: Promise<unknown> = Promise.resolve();
   const worker = async (): Promise<void> => {
     for (;;) {
       covers.signal.throwIfAborted();
@@ -91,14 +99,30 @@ export async function makeThumbnails(
         picture: { signal: covers.signal },
       });
       if (got.state === "made" || got.state === "held") {
-        await write(id, got.uri, address);
-        result.made += 1;
+        // The kit refuses a scoped write while another is in flight, so writes take turns while pictures are made in parallel.
+        const turn = writing.then(() => write(id, got.uri, address));
+        writing = turn.catch(() => undefined);
+        try {
+          await turn;
+          result.made += 1;
+        } catch (error) {
+          covers.signal.throwIfAborted();
+          result.unwritten += 1;
+          result.error ??=
+            error instanceof Error ? error.message : String(error);
+        }
       } else if (got.state === "failed") {
         failures.set(host, (failures.get(host) ?? 0) + 1);
       }
     }
   };
-  await Promise.all(Array.from({ length: pool }, worker));
+  const workers = await Promise.allSettled(
+    Array.from({ length: pool }, worker),
+  );
+  // No write may follow the pass, whose scope closes after it.
+  await writing;
+  const thrown = workers.find((one) => one.status === "rejected");
+  if (thrown !== undefined) throw thrown.reason;
   covers.waiting.clear();
   return result;
 }

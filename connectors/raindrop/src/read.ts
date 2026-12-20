@@ -280,7 +280,7 @@ async function thumbnailPass(scope: Scope, shared: Shared): Promise<void> {
       ),
     );
     scope.log.info(
-      `thumbnails: ${String(done.made)} made, ${String(done.left)} left for the next run`,
+      `thumbnails: ${String(done.made)} made, ${String(done.left)} left for the next run${done.error === undefined ? "" : `, ${String(done.unwritten)} not written: ${done.error}`}`,
     );
   } catch (error) {
     if (scope.signal.aborted) throw error;
