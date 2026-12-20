@@ -439,20 +439,20 @@ async function readAll(
           coverage.reached(`repository-lost:${node}`);
       }
       for (const repository of repositories) {
-        coverage.reached(`repository-lost:${repository.node_id}`);
-        const assessed =
-          kept[repository.node_id] !== undefined ||
-          scope === undefined ||
-          scope.admits(repository.full_name);
-        if (assessed) coverage.reached(`issues-off:${repository.node_id}`);
-        if (issuesOn && repository.has_issues === false && assessed) {
+        coverage.reached(
+          `repository-lost:${repository.node_id}`,
+          `issues-off:${repository.node_id}`,
+        );
+        const admitted =
+          scope === undefined || scope.admits(repository.full_name);
+        if (issuesOn && repository.has_issues === false && admitted) {
           log.condition(
             `issues-off:${repository.node_id}`,
             `${repository.full_name} has its issues turned off on GitHub, so its issues and comments are left as they are, bar the private marker, which follows its visibility`,
           );
         }
         seen.push(repository.full_name);
-        if (scope !== undefined && !scope.admits(repository.full_name)) {
+        if (!admitted) {
           outside.set(repository.node_id, {
             repository,
             installation: installation.id,

@@ -907,18 +907,24 @@ describe("read check coverage", () => {
     expect(conditions()).not.toHaveProperty(`issues-off:${a.node}`);
   });
 
-  it("preserves excluded identities unknown to saved progress", async () => {
-    const repository = github.addRepository("someone/tracker", {
+  it("lifts disabled-issues evidence for repositories github_repositories leaves out, and keeps it for one it names", async () => {
+    const named = github.addRepository("someone/tracker", { issuesOff: true });
+    const left = github.addRepository("someone/left", { issuesOff: true });
+    const forgotten = github.addRepository("someone/forgotten", {
       issuesOff: true,
     });
     await ok();
-    (envelope()["state"] as Record<string, unknown>)["repositories"] = {};
-    const result = await once({ github_repositories: "someone/other" });
+    expect(conditions()).toHaveProperty(`issues-off:${left.node}`);
+    expect(conditions()).toHaveProperty(`issues-off:${forgotten.node}`);
+    const repositories = (envelope()["state"] as Record<string, unknown>)[
+      "repositories"
+    ] as Record<string, unknown>;
+    Reflect.deleteProperty(repositories, forgotten.node);
+    const result = await once({ github_repositories: "someone/tracker" });
     expect(result.code, result.output).toBe(0);
-    expect(conditions()).toHaveProperty(`issues-off:${repository.node}`);
-    repository.issuesOff = false;
-    await ok();
-    expect(conditions()).not.toHaveProperty(`issues-off:${repository.node}`);
+    expect(conditions()).toHaveProperty(`issues-off:${named.node}`);
+    expect(conditions()).not.toHaveProperty(`issues-off:${left.node}`);
+    expect(conditions()).not.toHaveProperty(`issues-off:${forgotten.node}`);
   });
 
   it.each(["unsettled", "reserve", "paused", "disabled"] as const)(
