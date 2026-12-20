@@ -586,6 +586,7 @@ describe("settings the connector's carries refuses", () => {
   function carrying(
     carries: (env: { test_token: string; test_address: string }) => string[],
     runs: { count: number },
+    checkEnv?: (env: { test_token: string; test_address: string }) => void,
   ) {
     return defineConnector({
       name: "test",
@@ -600,6 +601,7 @@ describe("settings the connector's carries refuses", () => {
       ],
       settings: addressSettings,
       carries,
+      ...(checkEnv === undefined ? {} : { checkEnv }),
       onChange: () => Promise.resolve(undefined),
       run() {
         runs.count += 1;
@@ -654,6 +656,39 @@ describe("settings the connector's carries refuses", () => {
     expect(thrown).toContain(secretToken);
     expect(harness.lastRun().error).toContain("the vendor ended the token");
     expect(everything()).not.toContain(secretToken);
+  });
+
+  it("asks checkEnv first, so a value both refuse ends as a refused setting, not a failed run", async () => {
+    const runs = { count: 0 };
+    harness.server.settings = {
+      test_token: secretToken,
+      test_address: "my account",
+    };
+    const plain = ({ test_address }: { test_address: string }) => {
+      if (test_address.includes(" "))
+        throw new Error("test_address holds a space");
+    };
+    const code = await start(
+      carrying(
+        (env) => {
+          plain(env);
+          return [linkedType.id];
+        },
+        runs,
+        plain,
+      ),
+      harness.runtime(["--once"]),
+    );
+    expect(code).toBe(exitCode.settings);
+    expect(runs.count).toBe(0);
+    const run = harness.lastRun();
+    expect(run.outcome).toBe("failed");
+    expect(run.error).toContain("test_address holds a space");
+    const log = harness.lines.join("\n");
+    expect(log).toContain(
+      "the connector cannot run with its settings: test_address holds a space",
+    );
+    expect(log).not.toContain("could not be worked out");
   });
 
   it("witness: an ordinary error from carries is not taken for a refused setting", async () => {

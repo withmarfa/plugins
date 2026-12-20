@@ -1124,6 +1124,17 @@ async function serve<E extends SettingsDeclaration>(
       end("settings", error);
       return undefined;
     }
+    // Before `carries`, which `shapeProblem` asks: a value both refuse is the
+    // owner's to mend, not a failed run.
+    try {
+      await shaped.checkEnv?.(values);
+    } catch (error) {
+      await refuseStart(
+        `the connector cannot run with its settings: ${describe(error)}`,
+      );
+      end("settings", error);
+      return undefined;
+    }
     let definitionProblem: string | undefined;
     try {
       definitionProblem = shapeProblem(connector, shaped, values);
@@ -1143,15 +1154,6 @@ async function serve<E extends SettingsDeclaration>(
     if (definitionProblem !== undefined) {
       await refuseStart(definitionProblem);
       end("definition");
-      return undefined;
-    }
-    try {
-      await shaped.checkEnv?.(values);
-    } catch (error) {
-      await refuseStart(
-        `the connector cannot run with its settings: ${describe(error)}`,
-      );
-      end("settings", error);
       return undefined;
     }
     setup.connector = shaped;

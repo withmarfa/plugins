@@ -72,7 +72,7 @@ export function readOnly(value: string | undefined, kind?: string): boolean {
   if (value === "true") return true;
   const kinds = value.split(",").map((one) => one.trim());
   const unknown = kinds.filter((one) => !kindsOf.includes(one));
-  // Only the whole-value check refuses; `carries` asks per kind before the settings are checked.
+  // Only the whole-value check refuses: `checkEnv` makes it before `carries` asks per kind.
   if (kind === undefined && unknown.length > 0)
     throw new Error(
       `github_read_only holds an unknown kind (${unknown.join(", ")}); use true, false, or a comma-separated list of ${kindsOf.join(", ")}`,
