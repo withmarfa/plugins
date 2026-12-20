@@ -100,32 +100,43 @@ export class Pictures {
     );
     let next = 0;
     let failures = 0;
+    let stopped = false;
     const worker = async (): Promise<void> => {
-      while (next < picturesPerRun && failures < mostFailures) {
-        context.signal.throwIfAborted();
-        const id = turns[next];
-        const one = waiting.get(id ?? "");
-        if (id === undefined || one === undefined) return;
-        next += 1;
-        this.cursor = id;
-        const got = await rowThumbnail(id, one.address, {
-          thumbnail: one.thumbnail,
-          refusals,
-          now: session.now,
-          make: session.memory.picture,
-          picture: { signal: context.signal },
-        });
-        if (got.state === "failed") failures += 1;
-        else if (got.state !== "refused")
-          await context.derive(
-            personType,
-            [id],
-            { thumbnail: got.uri },
-            { when: { image_url: one.address } },
-          );
+      try {
+        while (!stopped && next < picturesPerRun && failures < mostFailures) {
+          context.signal.throwIfAborted();
+          const id = turns[next];
+          const one = waiting.get(id ?? "");
+          if (id === undefined || one === undefined) return;
+          next += 1;
+          this.cursor = id;
+          const got = await rowThumbnail(id, one.address, {
+            thumbnail: one.thumbnail,
+            refusals,
+            now: session.now,
+            make: session.memory.picture,
+            picture: { signal: context.signal },
+          });
+          if (got.state === "failed") failures += 1;
+          else if (got.state !== "refused")
+            await context.derive(
+              personType,
+              [id],
+              { thumbnail: got.uri },
+              { when: { image_url: one.address } },
+            );
+        }
+      } catch (error) {
+        stopped = true;
+        throw error;
       }
     };
-    await Promise.all(Array.from({ length: atOnce }, worker));
+    // The read ends once the pass returns, and the kit fails a run whose write is still in flight then.
+    const workers = await Promise.allSettled(
+      Array.from({ length: atOnce }, worker),
+    );
+    const thrown = workers.find((one) => one.status === "rejected");
+    if (thrown !== undefined) throw thrown.reason;
     context.state.setFromRead(picturesKey, {
       refusals,
       ...(this.cursor !== undefined && { cursor: this.cursor }),
