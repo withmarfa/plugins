@@ -226,6 +226,7 @@ else
   if [ "${checked:-}" = no ]; then
     fail "GitHub's proof that ${REPOSITORY}'s release workflow built ${archive} does not hold, checked with ${tool}: $(tail -n 3 "$work/proof.log" | tr '\n' ' ')${nothing}"
   fi
+  printf '%s\n' "GitHub's proof holds: the ${REPOSITORY} release workflow built ${archive} at ${tag}"
 fi
 
 # The copy is unpacked into a folder of its own, and the host it holds puts

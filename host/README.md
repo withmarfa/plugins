@@ -29,9 +29,12 @@ GitHub for the newest release, or takes the one
 release's archive for this machine (`darwin-arm64`, `darwin-x64`,
 `linux-x64` or `linux-arm64`) and its `attestation.sigstore.json`. It checks
 that GitHub's build attestation proves this repository's release workflow
-built the archive at that release's tag, unpacks the archive into a folder
-of its own beside any older copy, puts it in place and links
-`marfa-connector-host` on your `PATH` (`~/.local/bin`). It then runs
+built the archive at that release's tag, and prints so in the words
+`marfa plugins install` uses, such as `GitHub's proof holds: the
+withmarfa/plugins release workflow built
+marfa-connector-host-0.0.44-darwin-arm64.tar.gz at v0.0.44`. Then it unpacks
+the archive into a folder of its own beside any older copy, puts it in place,
+links `marfa-connector-host` on your `PATH` (`~/.local/bin`) and runs
 `marfa-connector-host install '<link>'`.
 
 The check needs one of these tools:
@@ -55,7 +58,8 @@ the release and `MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256` to the SHA-256 of
 its `checksums.txt`. The installer then needs neither tool: it refuses a
 `checksums.txt` with another SHA-256, and an archive whose SHA-256 isn't the
 one `checksums.txt` lists, and otherwise installs, or updates with
-`--update`, as above. It refuses a value that isn't 64 lowercase hexadecimal
+`--update`, as above, without the line that says GitHub's proof holds, since
+it checked no proof itself. It refuses a value that isn't 64 lowercase hexadecimal
 digits before it downloads anything.
 
 ### Update a host in place

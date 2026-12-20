@@ -331,6 +331,10 @@ async function served(
   };
 }
 
+function proofHolds(platform: string, at = version): string {
+  return `GitHub's proof holds: the ${defaultRepository} release workflow built ${hostArchiveName(at, platform)} at v${at}`;
+}
+
 const installer = `curl -fsSL https://raw.githubusercontent.com/${defaultRepository}/main/host/install.sh`;
 
 describe("host/install.sh", () => {
@@ -342,6 +346,7 @@ describe("host/install.sh", () => {
       const ran = await run([link], env);
       expect(ran.stderr).toBe("");
       expect(ran.code).toBe(0);
+      expect(ran.stdout.split("\n")).toContain(proofHolds(platform));
       expect(server.paths[0]).toBe(`/${defaultRepository}/releases/latest`);
       const root = rootFor(home, sys);
       expect(readlinkSync(join(root, "current"))).toBe(`versions/${version}`);
@@ -555,6 +560,7 @@ describe("host/install.sh", () => {
         expect(ran.stderr).toMatch(
           /Nothing was installed\. The link was not used\.$/m,
         );
+        expect(ran.stdout).not.toContain("GitHub's proof holds");
         expect(existsSync(join(rootFor(home, sys), "versions"))).toBe(false);
         expect(existsSync(log)).toBe(false);
       }
@@ -570,6 +576,7 @@ describe("host/install.sh", () => {
       const ran = await run(["the-link"], env);
       expect(ran.stderr).toBe("");
       expect(ran.code).toBe(0);
+      expect(ran.stdout.split("\n")).toContain(proofHolds(platform));
       const calls = (await readFile(toolLog, "utf8")).split("\n");
       const checked = calls.find((line) =>
         line.startsWith("cosign verify-blob-attestation --bundle "),
@@ -594,6 +601,7 @@ describe("host/install.sh", () => {
     try {
       const ran = await run(["the-link"], { ...env, PATH: await tools() });
       expect(ran.code).not.toBe(0);
+      expect(ran.stdout).not.toContain("GitHub's proof holds");
       expect(ran.stderr).toContain("https://cli.github.com");
       expect(ran.stderr).toContain("2.68 or later");
       expect(ran.stderr).toContain("cosign, 2.4.0 or later");
@@ -691,6 +699,7 @@ describe("host/install.sh with MARFA_CONNECTOR_HOST_CHECKSUMS_SHA256", () => {
       });
       expect(ran.stderr).toBe("");
       expect(ran.code).toBe(0);
+      expect(ran.stdout).not.toContain("GitHub's proof holds");
       const root = rootFor(home, sys);
       expect(readlinkSync(join(root, "current"))).toBe(`versions/${version}`);
       expect(await readFile(log, "utf8")).toContain("install\nthe-link\n");
@@ -915,7 +924,7 @@ describe("host/install.sh --update", () => {
       const ran = await run(["--update"], env);
       expect(ran.stderr).toBe("");
       expect(ran.code).toBe(0);
-      expect(ran.stdout).toContain("0.0.14");
+      expect(ran.stdout.split("\n")).toContain(proofHolds(platform, "0.0.14"));
       const root = rootFor(home, sys);
       expect(readlinkSync(join(root, "current"))).toBe("versions/0.0.14");
       const recorded = (await readFile(log, "utf8")).split("\n");
