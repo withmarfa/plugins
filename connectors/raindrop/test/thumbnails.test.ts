@@ -135,6 +135,34 @@ describe("a bookmark's cover", () => {
     );
   });
 
+  it("lands on every bookmark when their covers finish at the same moment", async () => {
+    await w.close();
+    const make = thumbnailFetcher(stubPictures());
+    const names = ["one.png", "two.png", "three.png"];
+    const held: (() => void)[] = [];
+    w = await world({
+      thumbnail: async (address, options) => {
+        const made = await make(address, options);
+        // Held until every cover is made, so their writes start in the same turn.
+        await new Promise<void>((resolve) => {
+          held.push(resolve);
+          if (held.length === names.length) for (const go of held) go();
+        });
+        return made;
+      },
+    });
+    const ones = names.map((name, at) =>
+      covered(`Bookmark ${String(at)}`, name),
+    );
+    await ok();
+    for (const one of ones) {
+      expect(thumbnailOf(one._id)).toEqual(
+        expect.stringMatching(/^data:image\//),
+      );
+    }
+    expect(Object.keys(w.harness.problems())).toEqual([]);
+  });
+
   it("keeps the thumbnail of a bookmark in Trash and brings it back without a fetch", async () => {
     const one = covered("One", "one.png");
     await ok();
