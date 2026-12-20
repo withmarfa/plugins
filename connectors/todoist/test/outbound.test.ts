@@ -396,7 +396,7 @@ describe("a row Todoist has not been told about", () => {
     expect(todoist.commands("item_close").map((c) => c.args["id"])).toEqual([
       "made-2",
     ]);
-    expect(summary()).toMatch(/pushed 2, own 0, conflicts 0/);
+    expect(summary()).toMatch(/pushed 2, its own writes 0, conflicts 0/);
     expect(todoist.received.filter((r) => r.syncToken === "*")).toHaveLength(2);
   });
 
@@ -519,7 +519,7 @@ describe("a row Todoist has not been told about", () => {
     marfa.transition(archived.id, "archived");
     await landed();
     expect(todoist.commands()).toEqual([]);
-    expect(summary()).toMatch(/pushed 0, own 0/);
+    expect(summary()).toMatch(/pushed 0, its own writes 0/);
   });
 
   it("keeps a create Todoist took without naming the task it made waiting, and says so", async () => {
@@ -796,7 +796,7 @@ describe("a row Todoist knows", () => {
       todoist.received.filter((r) => /^\/api\/v1\/tasks\/[^/]+$/.test(r.path)),
     ).toHaveLength(0);
     expect(todoist.commands()).toEqual([]);
-    expect(summary()).toMatch(/pushed 0, own 2, conflicts 0/);
+    expect(summary()).toMatch(/pushed 0, its own writes 2, conflicts 0/);
   });
 
   it("refuses an edit to a task Todoist answers 404 for, leaves the row active, and the run lands", async () => {
@@ -1124,18 +1124,18 @@ describe("an echo", () => {
     expect(marfa.byId(row.id).properties["title"]).toBe("Made in Marfa");
     expect(marfa.byId(row.id).version).toBe(3);
     expect(summary()).toMatch(
-      /^created 1, updated 1, .*pushed 1, own 0, conflicts 0/,
+      /^created 1, updated 1, .*pushed 1, its own writes 0, conflicts 0/,
     );
 
     await landed();
     expect(marfa.byId(row.id).version).toBe(3);
     expect(todoist.commands()).toHaveLength(1);
-    expect(summary()).toMatch(/pushed 0, own 2, conflicts 0/);
+    expect(summary()).toMatch(/pushed 0, its own writes 2, conflicts 0/);
 
     await landed();
     expect(marfa.byId(row.id).version).toBe(3);
     expect(todoist.commands()).toHaveLength(1);
-    expect(summary()).toMatch(/pushed 0, own 0, conflicts 0/);
+    expect(summary()).toMatch(/pushed 0, its own writes 0, conflicts 0/);
   });
 });
 
@@ -1163,7 +1163,7 @@ describe("a conflict", () => {
     expect(marfa.byId(row.id).properties["title"]).toBe("Task a, from Todoist");
     expect(todoist.tasks.get("a")?.content).toBe("Task a, from Todoist");
     expect(todoist.commands()).toEqual([]);
-    expect(summary()).toMatch(/pushed 0, own 1, conflicts 1/);
+    expect(summary()).toMatch(/pushed 0, its own writes 1, conflicts 1/);
     expect(summary()).toContain(
       `the vendor's change to title on ${row.id} is the later one, so the change made in Marfa is not carried back`,
     );

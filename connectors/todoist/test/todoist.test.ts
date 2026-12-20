@@ -650,7 +650,7 @@ describe("the connector, run as a process", () => {
     ]);
     expect(marfa.requestsTo("POST", "/types")).toEqual([]);
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 2, updated 0, archived 0, unchanged 0, skipped 0, pushed 0, own 0, conflicts 0",
+      "created 2, updated 0, archived 0, unchanged 0, skipped 0, pushed 0, its own writes 0, conflicts 0",
     );
     expect(state()).toEqual({
       account: "2671355",
@@ -701,7 +701,7 @@ describe("the connector, run as a process", () => {
     expect(marfa.row("2671355:c").state).toBe("archived");
     expect(marfa.row("2671355:d").version).toBe(1);
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 2, archived 1, unchanged 0, skipped 0, pushed 0, own 4, conflicts 0",
+      "created 0, updated 2, archived 1, unchanged 0, skipped 0, pushed 0, its own writes 4, conflicts 0",
     );
     expect(state()).toEqual({
       account: "2671355",

@@ -86,7 +86,7 @@ describe("the connector's own row", () => {
     held.changes.length = 0;
     await harness.twoWay(held);
     expect(held.changes).toHaveLength(0);
-    expect(harness.lastRun().summary).toMatch(/own 1/);
+    expect(harness.lastRun().summary).toMatch(/its own writes 1/);
   });
 });
 
@@ -118,7 +118,7 @@ describe("setLink", () => {
     held.changes.length = 0;
     await harness.twoWay(held);
     expect(held.changes).toHaveLength(0);
-    expect(harness.lastRun().summary).toMatch(/pushed 0, own 1/);
+    expect(harness.lastRun().summary).toMatch(/pushed 0, its own writes 1/);
   });
 
   it("retries once at the current version when the row moved since the change", async () => {
@@ -265,7 +265,7 @@ describe("a vendor that lists every entry", () => {
     );
     expect(held.changes.map((change) => change.kind)).toEqual(["updated"]);
     expect(harness.lastRun().summary).toMatch(
-      /^created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, own 1, conflicts 0$/,
+      /^created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, its own writes 1, conflicts 0$/,
     );
 
     held.entries = [
@@ -284,7 +284,9 @@ describe("a vendor that lists every entry", () => {
     expect(
       held.changes.map((change) => change.item.properties["title"]),
     ).toEqual(["One, by a person, twice"]);
-    expect(harness.lastRun().summary).toMatch(/pushed 1, own 0, conflicts 0$/);
+    expect(harness.lastRun().summary).toMatch(
+      /pushed 1, its own writes 0, conflicts 0$/,
+    );
 
     harness.server.edit(row.id, { title: "One, by a person again" });
     held.entries = [
@@ -466,7 +468,9 @@ describe("what the two sides agree on, after each kind of agreement", () => {
       "One, by a person",
     );
     expect(held.changes.map((change) => change.kind)).toEqual(["updated"]);
-    expect(harness.lastRun().summary).toMatch(/pushed 1, own 1, conflicts 0$/);
+    expect(harness.lastRun().summary).toMatch(
+      /pushed 1, its own writes 1, conflicts 0$/,
+    );
   });
 
   it("is the vendor's entry as found unchanged, which a row made in Marfa gains once the vendor lists it", async () => {
@@ -496,7 +500,9 @@ describe("what the two sides agree on, after each kind of agreement", () => {
       "Theirs, by a person",
     );
     expect(held.changes.map((change) => change.kind)).toEqual(["updated"]);
-    expect(harness.lastRun().summary).toMatch(/pushed 1, own 0, conflicts 0$/);
+    expect(harness.lastRun().summary).toMatch(
+      /pushed 1, its own writes 0, conflicts 0$/,
+    );
   });
 });
 

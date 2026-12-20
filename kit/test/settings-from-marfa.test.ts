@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { defineConnector, type SettingsDeclaration } from "../src/define.js";
 import { SettingsRefused } from "../src/environment.js";
 import { exitCode } from "../src/exit.js";
+import { providerAddress } from "../src/fetch.js";
 import { start } from "./installed.js";
 import {
   Harness,
   closedUrl,
+  linkedType,
   secretToken,
   testConnector,
   testFields,
@@ -564,6 +566,128 @@ describe("a run only the owner can mend", () => {
     });
     expect(await Promise.race([every, pause])).toBe("still running");
     expect(runs.count).toBe(2);
+    harness.stop();
+    expect(await every).toBe(exitCode.stopped);
+  });
+});
+
+describe("settings the connector's carries refuses", () => {
+  const addressSettings = [
+    {
+      name: "test_token",
+      label: "Test token",
+      kind: "text",
+      secret: true,
+      required: true,
+    },
+    { name: "test_address", label: "Address", kind: "text", required: true },
+  ] as const satisfies SettingsDeclaration;
+
+  function carrying(
+    carries: (env: { test_token: string; test_address: string }) => string[],
+    runs: { count: number },
+  ) {
+    return defineConnector({
+      name: "test",
+      source: "test",
+      types: [
+        {
+          name: "entry",
+          direction: "both",
+          type: linkedType,
+          fields: testFields,
+        },
+      ],
+      settings: addressSettings,
+      carries,
+      onChange: () => Promise.resolve(undefined),
+      run() {
+        runs.count += 1;
+        return Promise.resolve();
+      },
+    });
+  }
+
+  it("ends the run as a refused setting does: exit 4, a failed run with the refusal, and no stack in the log", async () => {
+    const runs = { count: 0 };
+    harness.server.settings = {
+      test_token: secretToken,
+      test_address: "http://10.0.0.5:8080",
+    };
+    const code = await start(
+      carrying(({ test_address }) => {
+        providerAddress(test_address, "test_address");
+        return [linkedType.id];
+      }, runs),
+      harness.runtime(["--every", "15m"]),
+    );
+    expect(code).toBe(exitCode.settings);
+    expect(runs.count).toBe(0);
+    expect(harness.server.rows).toEqual([]);
+    const run = harness.lastRun();
+    expect(run.outcome).toBe("failed");
+    expect(run.error).toContain(
+      "test_address must be an https address (http only on this machine)",
+    );
+    const log = harness.lines.join("\n");
+    expect(log).toContain("test_address must be an https address");
+    expect(log).not.toMatch(/^\s+at /m);
+  });
+
+  it("keeps a secret the refusal quotes out of the log and the report", async () => {
+    harness.server.settings = {
+      test_token: secretToken,
+      test_address: "https://vendor.example",
+    };
+    let thrown = "";
+    const code = await start(
+      carrying(
+        ({ test_token }) => {
+          thrown = `the vendor ended the token ${test_token}`;
+          throw new SettingsRefused(thrown);
+        },
+        { count: 0 },
+      ),
+      harness.runtime(["--once"]),
+    );
+    expect(code).toBe(exitCode.settings);
+    expect(thrown).toContain(secretToken);
+    expect(harness.lastRun().error).toContain("the vendor ended the token");
+    expect(everything()).not.toContain(secretToken);
+  });
+
+  it("witness: an ordinary error from carries is not taken for a refused setting", async () => {
+    harness.server.settings = {
+      test_token: secretToken,
+      test_address: "https://vendor.example",
+    };
+    const code = await start(
+      carrying(
+        () => {
+          throw new Error("carries has a bug");
+        },
+        { count: 0 },
+      ),
+      harness.runtime(["--once"]),
+    );
+    expect(code).toBe(exitCode.failed);
+    const run = harness.lastRun();
+    expect(run.outcome).toBe("failed");
+    expect(run.error).toContain("carries has a bug");
+
+    const reported = harness.server.runs.length;
+    const every = start(
+      carrying(
+        () => {
+          throw new Error("carries has a bug");
+        },
+        { count: 0 },
+      ),
+      harness.runtime(["--every", "15m"]),
+    );
+    await harness.clock.wake(30 * minute);
+    await harness.clock.sleeping(60 * minute);
+    expect(harness.server.runs.length - reported).toBe(2);
     harness.stop();
     expect(await every).toBe(exitCode.stopped);
   });

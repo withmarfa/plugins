@@ -1124,7 +1124,22 @@ async function serve<E extends SettingsDeclaration>(
       end("settings", error);
       return undefined;
     }
-    const definitionProblem = shapeProblem(connector, shaped, values);
+    let definitionProblem: string | undefined;
+    try {
+      definitionProblem = shapeProblem(connector, shaped, values);
+    } catch (error) {
+      if (!settingsRefused(error)) {
+        await refuseStart(
+          `the types the connector carries back could not be worked out, so this run does not start: ${describe(error)}`,
+        );
+        return failedOn(error);
+      }
+      await refuseStart(
+        `the connector cannot run with its settings: ${describe(error)}`,
+      );
+      end("settings", error);
+      return undefined;
+    }
     if (definitionProblem !== undefined) {
       await refuseStart(definitionProblem);
       end("definition");
@@ -1410,7 +1425,8 @@ async function serve<E extends SettingsDeclaration>(
           logger.info(`the next run is in ${describeDuration(wait)}`);
         }
         const next = clock.now().getTime() + wait;
-        if (!looks(setup.connector, setup.values) || !run.settled) {
+        // Only a settled run prepared the settings that `looks` reads.
+        if (!run.settled || !looks(setup.connector, setup.values)) {
           await wake.sleep(wait, lasting);
           continue;
         }

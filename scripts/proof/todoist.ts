@@ -162,7 +162,7 @@ export async function proveTodoist(
           );
         }
         const reported = String(found.last_run.summary);
-        if (!reported.includes("pushed 0, own 0, conflicts 0")) {
+        if (!reported.includes("pushed 0, its own writes 0, conflicts 0")) {
           throw new Error(`the summary reads ${reported}`);
         }
         return `"${found.name}", source ${found.source}, heartbeat ${found.last_heartbeat_at}, last run ${found.last_run.outcome}: ${reported}`;
@@ -180,7 +180,7 @@ export async function proveTodoist(
         if (
           changed.length > 0 ||
           !reported.startsWith("created 0, updated 0, archived 0") ||
-          !reported.includes("pushed 0, own 5, conflicts 0") ||
+          !reported.includes("pushed 0, its own writes 5, conflicts 0") ||
           todoist.commands().length !== sent
         ) {
           throw new Error(
@@ -382,7 +382,9 @@ export async function proveTodoist(
         if (
           changed.length > 0 ||
           todoist.commands().length !== sent ||
-          !/unchanged 1, .*pushed 0, own 0, conflicts 0/.test(reported)
+          !/unchanged 1, .*pushed 0, its own writes 0, conflicts 0/.test(
+            reported,
+          )
         ) {
           throw new Error(
             `moved ${changed.join(", ") || "nothing"}; ${String(todoist.commands().length - sent)} commands sent; reported ${reported}`,
