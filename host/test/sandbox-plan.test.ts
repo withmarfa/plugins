@@ -9,6 +9,7 @@ const flags = [
   "--permission",
   `--allow-fs-read=${file}`,
   "--allow-net",
+  "--disable-warning=ExperimentalWarning",
   "--no-experimental-sqlite",
   "--no-experimental-ffi",
   "--max-old-space-size=512",

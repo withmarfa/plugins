@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:tls";
+import { spawnConnector } from "../src/child.js";
 import { launchConnector } from "../src/launch.js";
+import { CappedLog } from "../src/log.js";
 import { permissionFlags } from "../src/permission-flags.js";
 import { beforeAll, describe, expect, it } from "vitest";
 import { probeOperatingSystem } from "../src/probe.js";
@@ -96,6 +98,56 @@ describe("the operating-system probe", () => {
     } finally {
       tls.close();
       datagrams.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
+describe("a connector's log", () => {
+  it("carries the warnings a connector raises, and none of Node's for the flags the host starts it with", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "connector-warnings-"));
+    try {
+      const file = join(dir, "warns.mjs");
+      await writeFile(
+        file,
+        'process.emitWarning("a deprecation", "DeprecationWarning");\n',
+      );
+      const log = new CappedLog(join(dir, "connector.log"));
+      const child = spawnConnector(node, () => log)(
+        "warns",
+        file,
+        {},
+        15,
+        "on",
+        { ports: [443] },
+      );
+      expect((await child.exited).code, child.lastError()).toBe(0);
+      const logged = await readFile(log.path, "utf8");
+      expect(logged).toContain("DeprecationWarning: a deprecation");
+      expect(logged).not.toContain("ExperimentalWarning");
+      expect(logged).not.toContain("--trace-warnings");
+
+      // The witness: the same start without the flag that turns them off logs both.
+      const flags = permissionFlags(file).filter(
+        (flag) => flag !== "--disable-warning=ExperimentalWarning",
+      );
+      const unquiet = await launchConnector({
+        node,
+        file,
+        args: [...flags, file],
+        env: {},
+        reach: { ports: [443] },
+      });
+      let errors = "";
+      unquiet.stderr?.on("data", (chunk) => {
+        errors += String(chunk);
+      });
+      expect((await unquiet.exited).code, errors).toBe(0);
+      expect(errors).toContain(
+        "ExperimentalWarning: The flag --allow-net is under experimental phase",
+      );
+      expect(errors).toContain("--trace-warnings");
+    } finally {
       await rm(dir, { recursive: true, force: true });
     }
   }, 90_000);
