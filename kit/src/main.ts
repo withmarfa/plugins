@@ -1425,7 +1425,8 @@ async function serve<E extends SettingsDeclaration>(
           logger.info(`the next run is in ${describeDuration(wait)}`);
         }
         const next = clock.now().getTime() + wait;
-        // Only a settled run prepared the settings that `looks` reads.
+        // Settled first: a run that failed before its settings were read can
+        // leave `setup.values` empty, and `looks` calls `carries` with them.
         if (!run.settled || !looks(setup.connector, setup.values)) {
           await wake.sleep(wait, lasting);
           continue;
