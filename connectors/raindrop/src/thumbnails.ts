@@ -116,11 +116,10 @@ export async function makeThumbnails(
       }
     }
   };
+  // Every worker, and so every write, ends before the pass, whose scope closes after it.
   const workers = await Promise.allSettled(
     Array.from({ length: pool }, worker),
   );
-  // No write may follow the pass, whose scope closes after it.
-  await writing;
   const thrown = workers.find((one) => one.status === "rejected");
   if (thrown !== undefined) throw thrown.reason;
   covers.waiting.clear();
