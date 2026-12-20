@@ -237,12 +237,12 @@ describe("the template, run as a process", () => {
       ["acct:2", "feed", { example_id: "2", title: "Two", note: "a note" }],
     ]);
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 2, updated 0, archived 0, unchanged 0, skipped 0, pushed 0, own 0, conflicts 0",
+      "created 2, updated 0, archived 0, unchanged 0, skipped 0, pushed 0, its own writes 0, conflicts 0",
     );
 
     expect((await once()).code).toBe(0);
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 0, archived 0, unchanged 2, skipped 0, pushed 0, own 2, conflicts 0",
+      "created 0, updated 0, archived 0, unchanged 2, skipped 0, pushed 0, its own writes 2, conflicts 0",
     );
     expect(writes).toEqual([]);
   });
@@ -254,7 +254,7 @@ describe("the template, run as a process", () => {
     expect((await once()).code).toBe(0);
     expect(marfa.row("acct:1").state).toBe("archived");
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 0, archived 1, unchanged 0, skipped 0, pushed 0, own 1, conflicts 0",
+      "created 0, updated 0, archived 1, unchanged 0, skipped 0, pushed 0, its own writes 1, conflicts 0",
     );
   });
 
@@ -587,7 +587,7 @@ describe("the template, run as a process", () => {
     marfa.edit(marfa.row("acct:1").id, { title: "One, edited in Marfa" });
     expect((await once()).code).toBe(0);
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, own 1, conflicts 0",
+      "created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, its own writes 1, conflicts 0",
     );
     expect(items[0]?.title).toBe("One, edited in Marfa");
   });
@@ -611,11 +611,11 @@ describe("the template, run as a process", () => {
     expect(items[0]?.title).toBe("B");
     expect(marfa.byId(mine.id).properties["title"]).toBe("B");
     expect(marfa.runs.at(-1)?.summary).toBe(
-      "created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, own 0, conflicts 0",
+      "created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 1, its own writes 0, conflicts 0",
     );
     expect((await once()).code).toBe(0);
     expect(marfa.runs.at(-1)?.summary).toMatch(
-      /^created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 0, own 0, conflicts 0$/,
+      /^created 0, updated 0, archived 0, unchanged 1, skipped 0, pushed 0, its own writes 0, conflicts 0$/,
     );
   });
 
@@ -625,7 +625,9 @@ describe("the template, run as a process", () => {
     marfa.trash(marfa.row("acct:1").id);
     refuseNextWrite = 404;
     expect((await once()).code).toBe(0);
-    expect(marfa.runs.at(-1)?.summary).toMatch(/pushed 1, own 1, conflicts 0$/);
+    expect(marfa.runs.at(-1)?.summary).toMatch(
+      /pushed 1, its own writes 1, conflicts 0$/,
+    );
 
     const theirs = marfa.insert(
       undefined,

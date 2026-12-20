@@ -248,7 +248,7 @@ function tally(
   let summary = `created ${String(counts.created)}, updated ${String(counts.updated)}, archived ${String(counts.archived)}, unchanged ${String(counts.unchanged)}, skipped ${String(counts.skipped)}`;
   if (counts.purged > 0) summary += `, purged ${String(counts.purged)}`;
   if (outbound !== undefined) {
-    summary += `, pushed ${String(outbound.pushed)}, own ${String(outbound.own)}, conflicts ${String(counts.conflicts)}`;
+    summary += `, pushed ${String(outbound.pushed)}, its own writes ${String(outbound.own)}, conflicts ${String(counts.conflicts)}`;
   }
   if (deliveries !== undefined) {
     summary += `; deliveries processed ${String(deliveries.processed)}, rejected ${String(deliveries.rejected)}, duplicate ${String(deliveries.duplicate)}`;

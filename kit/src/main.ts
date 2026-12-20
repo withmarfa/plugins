@@ -1124,12 +1124,8 @@ async function serve<E extends SettingsDeclaration>(
       end("settings", error);
       return undefined;
     }
-    const definitionProblem = shapeProblem(connector, shaped, values);
-    if (definitionProblem !== undefined) {
-      await refuseStart(definitionProblem);
-      end("definition");
-      return undefined;
-    }
+    // Before `carries`, which `shapeProblem` asks: a value both refuse is the
+    // owner's to mend, not a failed run.
     try {
       await shaped.checkEnv?.(values);
     } catch (error) {
@@ -1137,6 +1133,27 @@ async function serve<E extends SettingsDeclaration>(
         `the connector cannot run with its settings: ${describe(error)}`,
       );
       end("settings", error);
+      return undefined;
+    }
+    let definitionProblem: string | undefined;
+    try {
+      definitionProblem = shapeProblem(connector, shaped, values);
+    } catch (error) {
+      if (!settingsRefused(error)) {
+        await refuseStart(
+          `the types the connector carries back could not be worked out, so this run does not start: ${describe(error)}`,
+        );
+        return failedOn(error);
+      }
+      await refuseStart(
+        `the connector cannot run with its settings: ${describe(error)}`,
+      );
+      end("settings", error);
+      return undefined;
+    }
+    if (definitionProblem !== undefined) {
+      await refuseStart(definitionProblem);
+      end("definition");
       return undefined;
     }
     setup.connector = shaped;
@@ -1410,7 +1427,9 @@ async function serve<E extends SettingsDeclaration>(
           logger.info(`the next run is in ${describeDuration(wait)}`);
         }
         const next = clock.now().getTime() + wait;
-        if (!looks(setup.connector, setup.values) || !run.settled) {
+        // Settled first: a run that failed before its settings were read can
+        // leave `setup.values` empty, and `looks` calls `carries` with them.
+        if (!run.settled || !looks(setup.connector, setup.values)) {
           await wake.sleep(wait, lasting);
           continue;
         }

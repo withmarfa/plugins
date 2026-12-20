@@ -57,7 +57,9 @@ describe("the cursor", () => {
 
     expect(await quietRun(held)).toBe(0);
     expect(watchState().cursor).toBe(String(harness.server.head));
-    expect(harness.lastRun().summary).toMatch(/pushed 0, own 2, conflicts 0/);
+    expect(harness.lastRun().summary).toMatch(
+      /pushed 0, its own writes 2, conflicts 0/,
+    );
     expect(held.changes).toHaveLength(0);
     expect(streams()[1]?.headers["last-event-id"]).toBe("0");
 
@@ -134,7 +136,7 @@ describe("what is carried back", () => {
     expect(
       held.changes.map((change) => [change.kind, change.item.version]),
     ).toEqual([["updated", 2]]);
-    expect(harness.lastRun().summary).toMatch(/pushed 1, own 1/);
+    expect(harness.lastRun().summary).toMatch(/pushed 1, its own writes 1/);
   });
 
   it("is a person's transition, which moves no version", async () => {
@@ -612,7 +614,7 @@ describe("what was agreed", () => {
     held.entries = [];
     await quietRun(held);
     expect(held.changes).toHaveLength(0);
-    expect(harness.lastRun().summary).toMatch(/own 1/);
+    expect(harness.lastRun().summary).toMatch(/its own writes 1/);
   });
 
   it("keeps a person's change pending where the read was cut short before showing it", async () => {
@@ -702,7 +704,7 @@ describe("what was agreed", () => {
     held.entries = [];
     await quietRun(held);
     expect(held.changes).toHaveLength(0);
-    expect(harness.lastRun().summary).toMatch(/pushed 0, own 1/);
+    expect(harness.lastRun().summary).toMatch(/pushed 0, its own writes 1/);
   });
 });
 
@@ -765,7 +767,7 @@ describe("a row purged or transitioned in Marfa", () => {
     expect(harness.lastRun().summary).toMatch(/archived 1/);
     await quietRun(held);
     expect(held.changes).toHaveLength(0);
-    expect(harness.lastRun().summary).toMatch(/own 1/);
+    expect(harness.lastRun().summary).toMatch(/its own writes 1/);
   });
 });
 
@@ -901,7 +903,9 @@ describe("what echoes after a conflict", () => {
 
     await quietRun(held);
     expect(held.changes).toEqual([]);
-    expect(harness.lastRun().summary).toMatch(/pushed 0, own 1, conflicts 0/);
+    expect(harness.lastRun().summary).toMatch(
+      /pushed 0, its own writes 1, conflicts 0/,
+    );
   });
 });
 
@@ -918,7 +922,7 @@ describe("a purge and a transition met by what was agreed", () => {
     harness.server.purgeById(row.id);
     await quietRun(held);
     expect(held.changes.map((change) => change.kind)).toEqual(["purged"]);
-    expect(harness.lastRun().summary).toMatch(/pushed 1, own 0/);
+    expect(harness.lastRun().summary).toMatch(/pushed 1, its own writes 0/);
     expect(harness.server.agreements.get(row.id)).toBeUndefined();
   });
 

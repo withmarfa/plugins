@@ -929,7 +929,10 @@ export interface Connector<
    * unnamed connection stays on an older row.
    */
   readonly retired?: readonly { type: string; connection: string }[];
-  /** Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not. */
+  /**
+   * Types whose changes go back to the vendor, by settings, so any kind can run read only; every type when `onChange` is set and this is not.
+   * Asked at each run start once `checkEnv` accepts the settings: a `SettingsRefused` it throws stops the run and the process exits 4, and any other error fails the run.
+   */
   readonly carries?: (env: SettingValues<E>) => readonly string[];
   readonly settings?: E;
   readonly signIn?: SignIn;
