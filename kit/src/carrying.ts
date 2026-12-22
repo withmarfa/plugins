@@ -34,6 +34,8 @@ export interface Moving {
   readonly to: string;
   readonly carried: readonly string[];
   readonly ids: readonly string[];
+  // The fields the owner or another app filled in that the move leaves out.
+  readonly left?: Readonly<Record<string, readonly string[]>>;
 }
 
 function carryingOf(spec: Spec, target: string): Omit<Carrying, "id"> {

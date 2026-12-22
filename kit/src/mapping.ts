@@ -235,6 +235,15 @@ export class FieldMap {
     return this.back.get(field) === field ? field : undefined;
   }
 
+  // Every field of the target the mapping writes, by the target's own name.
+  get filled(): string[] {
+    return [
+      ...this.from.keys(),
+      ...this.values.keys(),
+      ...(this.heldLink === undefined ? [] : [this.heldLink]),
+    ];
+  }
+
   placeOf(field: string): string {
     if (this.isStatus(field) && this.targetStatus !== undefined)
       return this.targetStatus.field;

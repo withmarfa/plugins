@@ -240,7 +240,9 @@ function movingOf(value: unknown): Moving | undefined {
     typeof value["type"] === "string" &&
     typeof value["to"] === "string" &&
     texts(value["carried"]) &&
-    texts(value["ids"])
+    texts(value["ids"]) &&
+    (value["left"] === undefined ||
+      (isRecord(value["left"]) && Object.values(value["left"]).every(texts)))
     ? (value as unknown as Moving)
     : undefined;
 }
