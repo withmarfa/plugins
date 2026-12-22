@@ -80,7 +80,7 @@ The connector also finds repositories this way when you turn the `repository` ki
 
 An item whose repository isn't known stays in Marfa when its repository is taken out of the installation. The condition `unplaced` and the connector's log say so.
 
-Before the connector archives an item with its repository, or changes its `private` field, it asks GitHub where the item is if only a name places it, because another repository can take a name that a renamed one gave up. An item that GitHub shows in another repository is left alone. One that GitHub no longer shows at all counts as in the repository that it names. While an installation that Marfa holds items from is suspended or can't be read, such an item stays, because it may be in that installation.
+Before the connector archives an item with its repository, or changes its `private` field, it asks GitHub where the item is if only a name places it, because another repository can take a name that a renamed one gave up. An item that GitHub shows in another repository is left alone. One that GitHub no longer shows at all counts as in the repository that it names. While an installation that Marfa holds items from is suspended or can't be read, such an item stays, because it may be in that installation. An item that Marfa still connects to the repository counts as in it when GitHub can't say where it is, so a rename doesn't keep its rows after the repository is taken out.
 
 Some cases need more than that:
 

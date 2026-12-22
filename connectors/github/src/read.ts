@@ -111,6 +111,7 @@ import {
 import {
   commentsUnder,
   listingOnce,
+  type Listing,
   provenIn,
   refused,
   rowsIn,
@@ -805,11 +806,12 @@ async function readAll(
     Reflect.deleteProperty(next[node], "paused");
     Reflect.deleteProperty(next[node], "leaving");
   }
+  const listing: Listing = new Map();
   const readUnlisted = async (
     node: string,
     repository: Kept,
   ): Promise<void> => {
-    const scoped = context.forScope(`repository:${node}`);
+    const scoped = listingOnce(context.forScope(`repository:${node}`), listing);
     const left = outside.get(node)?.repository;
     if (left !== undefined) {
       if (repository.paused !== true) {
@@ -1202,15 +1204,21 @@ async function takeOut(
 ): Promise<boolean> {
   const { archive, log } = context;
   const repository = { node, name };
+  const archived = new Map<string, Set<string>>();
+  const take = async (type: string, keys: readonly string[]): Promise<void> => {
+    const taken = archived.get(type) ?? new Set<string>();
+    archived.set(type, taken);
+    for (const key of keys) taken.add(key);
+    await archive(type, keys);
+  };
   for (const type of [commentType, issueType, discussionType, pullRequestType])
-    await archive(
+    await take(
       type,
       (
         await rowsProvenIn(context, homesOf, type, repository, [undefined])
       ).flatMap((row) => linkOf(row) ?? []),
     );
-  await takeOutFiles(context, repository);
-  // Read after the archives above, so it is what they left active.
+  await takeOutFiles({ ...context, archive: take }, repository);
   let remaining = await takeOutReleases(context, releases);
   for (const type of [
     commentType,
@@ -1228,7 +1236,11 @@ async function takeOut(
       [undefined, refused],
       { rows: "all" },
     );
-    remaining += rows.filter((row) => row.state === "active").length;
+    remaining += rows.filter(
+      (row) =>
+        row.state === "active" &&
+        !archived.get(type)?.has(linkOf(row) ?? row.source_id ?? ""),
+    ).length;
   }
   // A starred repository keeps its row and its `synced`, since another process may still sync it: a lost star then only unmarks it.
   if (!starred && remaining === 0) await archive(repositoryType, [node]);

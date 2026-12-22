@@ -180,6 +180,12 @@ function checkDue(): void {
     Reflect.deleteProperty(repository, "checked");
 }
 
+const repositories = (): Record<string, unknown> =>
+  (
+    marfa.states.get("github")?.["state"] as
+      { repositories?: Record<string, unknown> } | undefined
+  )?.repositories ?? {};
+
 // Closed for longer than the connector lists.
 function age(issue: Issue): void {
   const then = github.ago(100);
@@ -367,6 +373,63 @@ describe("a kind mapped onto a type its connections do not take", () => {
     expect(archived()).toEqual([mine.node, taker.node].sort());
     for (const { node } of [issue, comment, talk, said, other])
       expect(row(node).state).toBe("active");
+  });
+
+  it("archives every row of a renamed repository taken out, and settles, while another installation is uninstalled", async () => {
+    const tracker = github.addRepository("someone/tracker");
+    const away = github.addRepository("someone/away", { installation: 2 });
+    github.installations.push({ id: 2, login: "elsewhere" });
+    const issue = github.addIssue(tracker, { title: "Old", ...closed() });
+    const kept = github.addComment(issue, "Kept");
+    const gone = github.addComment(issue, "Gone");
+    const beside = github.addIssue(away, { title: "Beside" });
+    await ok();
+    age(issue);
+    tracker.name = "renamed";
+    gone.deleted = true;
+    github.installations = github.installations.filter((one) => one.id === 1);
+    checkDue();
+    await ok();
+    expect(archived()).toEqual([gone.node]);
+    Object.assign(row(kept.node).properties, { repository: "someone/tracker" });
+    tracker.installation = 3;
+    checkDue();
+    await ok();
+    expect(archived()).toEqual(
+      [gone.node, kept.node, issue.node, tracker.node].sort(),
+    );
+    for (let runs = 0; runs < 2; runs += 1) {
+      checkDue();
+      await ok();
+    }
+    expect(Object.keys(repositories())).not.toContain(tracker.node);
+    expect(row(beside.node).state).toBe("active");
+  });
+
+  it("lists the rows it holds once for all the repositories taken out in a run", async () => {
+    const listings = async (taken: number): Promise<number> => {
+      const repositories = Array.from({ length: taken }, (_, at) =>
+        github.addRepository(`someone/r${String(taken)}-${String(at)}`),
+      );
+      for (const repository of repositories)
+        github.addComment(github.addIssue(repository), "Said");
+      await ok();
+      for (const repository of repositories) repository.installation = 9;
+      marfa.requests.length = 0;
+      await ok();
+      expect(archived()).toHaveLength(taken * 3 + previous);
+      previous += taken * 3;
+      return marfa.requests.filter(
+        (one) =>
+          one.method === "GET" &&
+          one.path === "/items" &&
+          !one.query.has("filter"),
+      ).length;
+    };
+    let previous = 0;
+    const one = await listings(1);
+    expect(one).toBeGreaterThan(0);
+    expect(await listings(4)).toBe(one);
   });
 
   it("asks GitHub where a closed issue is once its connection is kept again, and archives it only with its own repository", async () => {

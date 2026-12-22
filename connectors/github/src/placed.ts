@@ -214,12 +214,20 @@ async function agreed(
   return rows.filter((row) => {
     if (isSure(row)) return true;
     const home = homes.get(linkOf(row) ?? "");
-    return home === repository.node || also.includes(home);
+    return (
+      home === repository.node ||
+      also.includes(home) ||
+      (home === refused && connected.has(row.id))
+    );
   });
 }
 
-export function listingOnce<T extends Pick<Run, "held">>(context: T): T {
-  const listed = new Map<string, Promise<Item[]>>();
+export type Listing = Map<string, Promise<Item[]>>;
+
+export function listingOnce<T extends Pick<Run, "held">>(
+  context: T,
+  listed: Listing = new Map(),
+): T {
   return {
     ...context,
     held: (type, options) => {
