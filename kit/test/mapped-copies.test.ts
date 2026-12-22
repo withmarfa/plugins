@@ -59,7 +59,7 @@ function service(entries: Entry[] = [plan]): Vendor {
       properties: {
         ...change.item.properties,
         vendor_id: link,
-      } as Entry["properties"],
+      },
       changed_at: change.item.updated_at,
     };
     return held.entries[at];
@@ -222,6 +222,24 @@ it("sends nothing for a copy put in the bin and purged before any run saw it", a
   harness.server.purgeById(copy.id);
   expect(await run(held)).toEqual([]);
   await syncs(held);
+});
+
+it("starts no run for a copy made and purged between two looks", async () => {
+  const held = service();
+  const exit = harness.twoWayRunning(held, ["--every", "15m"]);
+  const look = async (): Promise<void> => {
+    await harness.clock.sleeping(10_000);
+    await harness.clock.wake(10_000);
+    await harness.clock.sleeping(10_000);
+  };
+  await look();
+  const copy = marfaCopies();
+  harness.server.trash(copy.id);
+  harness.server.purgeById(copy.id);
+  await look();
+  expect(held.runs).toBe(1);
+  harness.stop();
+  expect(await exit).toBe(0);
 });
 
 it("sends nothing for the purge of a copy where the log no longer shows it was made", async () => {
@@ -388,6 +406,22 @@ it("creates an untagged copy as an item of its own where its kind creates copies
     item: { id: copy.id, properties: { vendor_id: link } },
   });
   await syncs(held, copy, "Its own");
+});
+
+it("creates an untagged copy once where the log that made it is read again", async () => {
+  const held = service();
+  held.conflictedCopy = undefined;
+  await run(held);
+  const copy = marfaCopies();
+  harness.server.setTags(copy.id, []);
+  const cursor = harness.kept()["cursor"];
+  expect((await run(held)).map(({ kind }) => kind)).toEqual(["created"]);
+  // As a run that ended before it saved the cursor leaves it.
+  harness.kept()["cursor"] = cursor;
+  expect(await run(held)).toEqual([]);
+  expect(harness.agreement(copy.id)).toMatchObject({
+    link: `made-${copy.id}`,
+  });
 });
 
 it("keeps a copy of an owner's item apart from it", async () => {

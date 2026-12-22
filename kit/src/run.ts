@@ -5335,10 +5335,26 @@ export async function runOnce<E extends SettingsDeclaration>(
   };
   // What the log says of a copy is read again without its original's link. A
   // row it names that is new under its link, or in the bin, is first looked for
-  // beside the others under that link.
-  const partLoggedCopies = async (logged: Map<string, Seen>): Promise<void> => {
+  // beside the others under that link, and so is one it shows tagged that was
+  // agreed since: the log is read again after a run that ended early, which may
+  // have created the copy as an item of its own.
+  const partLoggedCopies = async ({
+    rows: logged,
+    copies: tagged,
+  }: LogRead): Promise<void> => {
     const map = applied.plan?.map;
     if (map?.sift === undefined) return;
+    for (const id of tagged) {
+      const last = logged.get(id)?.frames.at(-1)?.item;
+      const agreement = store.get(id);
+      if (
+        last !== undefined &&
+        map.holdsLink(last.type) &&
+        !map.copies.has(id) &&
+        agreement?.link === undefined
+      )
+        map.copies.set(id, agreement?.linking);
+    }
     const links = new Map<string, Set<string>>();
     for (const [id, { frames, purged }] of logged) {
       const last = frames.at(-1)?.item;
@@ -5348,7 +5364,9 @@ export async function runOnce<E extends SettingsDeclaration>(
         link === undefined ||
         purged ||
         last.source !== connector.source ||
-        (last.state !== "trashed" && store.get(id)?.link === link)
+        (last.state !== "trashed" &&
+          !tagged.has(id) &&
+          store.get(id)?.link === link)
       )
         continue;
       links.set(last.type, (links.get(last.type) ?? new Set()).add(link));
@@ -6432,7 +6450,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
       ...outbound.keys(),
     ]);
-    await partLoggedCopies(read.rows);
+    await partLoggedCopies(read);
     const connected = new Map(read.connected);
     const left = await connections.leftBehind(read.updated);
     for (const [id, since] of left) {
@@ -7903,7 +7921,11 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     const spec = forRow(declared, last);
     if (spec.owned === false) return false;
     if (seen.purged) {
-      if (!spec.twoWay) return false;
+      if (
+        !spec.twoWay ||
+        (read.copies.has(id) && plan?.map.holdsLink(last.type) === true)
+      )
+        return false;
       const link =
         spec.link === undefined ? undefined : last.properties[spec.link];
       return !cascaded(last) && typeof link === "string" && link !== "";

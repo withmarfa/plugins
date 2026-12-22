@@ -1,5 +1,10 @@
 import type { Item } from "./define.js";
-import { MarfaUnreachable, type Edge, type Marfa } from "./marfa.js";
+import {
+  conflictedCopyTag,
+  MarfaUnreachable,
+  type Edge,
+  type Marfa,
+} from "./marfa.js";
 import { frames } from "./sse.js";
 
 export interface Frame {
@@ -26,6 +31,8 @@ export interface LogRead {
   readonly connected: Map<string, string>;
   readonly updated: Updated[];
   readonly tagged: Map<string, string>;
+  // The rows a frame showed tagged as conflicted copies, whatever they are now.
+  readonly copies: Set<string>;
   readonly cursor: string | undefined;
   readonly resync: boolean;
   readonly incomplete: string | undefined;
@@ -128,6 +135,7 @@ export class Watch {
         connected: new Map(),
         updated: [],
         tagged: new Map(),
+        copies: new Set(),
         cursor: this.cursor,
         resync: false,
         incomplete: undefined,
@@ -137,6 +145,7 @@ export class Watch {
     const connected = new Map<string, string>();
     const updated: Updated[] = [];
     const tagged = new Map<string, string>();
+    const copies = new Set<string>();
     let resync = this.cursor === undefined;
     let incomplete: string | undefined;
     let cursor: string | undefined;
@@ -175,7 +184,7 @@ export class Watch {
       }
       merged.sort((a, b) => order(a.at, b.at));
       for (const frame of merged)
-        this.take(frame, { rows, connected, updated, tagged });
+        this.take(frame, { rows, connected, updated, tagged, copies });
     }
 
     if (resync) {
@@ -196,6 +205,7 @@ export class Watch {
         connected: every,
         updated: [],
         tagged: new Map(),
+        copies: new Set(),
         cursor: head,
         resync: true,
         incomplete:
@@ -212,6 +222,7 @@ export class Watch {
       connected,
       updated,
       tagged,
+      copies,
       cursor: furthest(cursor, this.cursor),
       resync: false,
       incomplete,
@@ -242,18 +253,15 @@ export class Watch {
       }
       for (const { id, event, data } of part.frames) {
         if (event !== "item.purged" || !wanted.has(Number(id))) continue;
-        const item = this.itemOf(data);
+        const frame = parse(data);
+        const read = frame["item"] as Item | undefined;
+        const item =
+          read === undefined ? undefined : this.marfa.seen(read, tagsOf(frame));
         if (item !== undefined && this.types.has(item.type))
           items.set(Number(id), item);
       }
       return { items, after };
     }
-  }
-
-  private itemOf(data: string): Item | undefined {
-    const read = parse(data);
-    const item = read["item"] as Item | undefined;
-    return item === undefined ? undefined : this.marfa.seen(item, tagsOf(read));
   }
 
   private groups(): string[][] {
@@ -347,9 +355,10 @@ export class Watch {
       connected: Map<string, string>;
       updated: Updated[];
       tagged: Map<string, string>;
+      copies: Set<string>;
     },
   ): void {
-    const { rows, connected, updated, tagged } = into;
+    const { rows, connected, updated, tagged, copies } = into;
     if (edgeEvents.has(frame.event)) {
       const data = parse(frame.data);
       const edge = data["edge"] as Edge | undefined;
@@ -374,14 +383,18 @@ export class Watch {
       }
       return;
     }
+    const data = parse(frame.data);
+    const read = data["item"] as Item | undefined;
+    if (read !== undefined && tagsOf(data).includes(conflictedCopyTag))
+      copies.add(read.id);
     if (frame.event === "metadata.changed") {
-      const item = this.itemOf(frame.data);
+      const item = read === undefined ? undefined : this.marfa.seen(read);
       if (item !== undefined && this.types.has(item.type))
         tagged.set(item.id, item.type);
       return;
     }
     if (!itemEvents.has(frame.event)) return;
-    const item = this.itemOf(frame.data);
+    const item = read === undefined ? undefined : this.marfa.seen(read);
     // The filter admits each type's subtree; a row of a subtype is not
     // this connector's.
     if (item === undefined || !this.types.has(item.type)) return;
