@@ -455,19 +455,14 @@ export class Marfa {
   }
 
   // Every row read from Marfa comes through here, with its tags where the read
-  // answers them, so a conflicted copy never shows its original's link.
-  seen<T extends Item>(item: T, tags: readonly string[] = []): T {
-    this.noteCopy(item, tags);
+  // answers them.
+  seen<T extends Item>(item: T, tags?: readonly string[], created = false): T {
+    if (tags !== undefined) this.noteTags(item.id, tags, created);
     return this.types?.item(item) ?? item;
   }
 
-  private noteCopy(item: Item, tags: readonly string[]): void {
-    if (
-      tags.includes(conflictedCopyTag) &&
-      this.types?.heldLink(item.type) !== undefined &&
-      !this.types.copies.has(item.id)
-    )
-      this.types.copies.set(item.id, undefined);
+  private noteTags(id: string, tags: readonly string[], created = false): void {
+    this.types?.noteTag(id, tags.includes(conflictedCopyTag), created);
   }
 
   // Before the kit writes the link on a row, so the answer shows it.
@@ -481,7 +476,7 @@ export class Marfa {
   }
 
   // The rows tagged as conflicted copies where the link is a plain property.
-  async conflictedCopies(type: string): Promise<Item[]> {
+  async taggedCopies(type: string): Promise<Item[]> {
     if (this.types?.holdsLink(type) !== true) return [];
     const rows: Item[] = [];
     const target = this.out(type);
@@ -569,7 +564,7 @@ export class Marfa {
           "any",
           "metadata",
         )) {
-          this.noteCopy(row, tags);
+          this.noteTags(row.id, tags);
           const link = this.types?.linkBy(row);
           if (row.type === target && link !== undefined)
             ids.set(link, (ids.get(link) ?? new Set()).add(row.id));
@@ -1191,7 +1186,7 @@ export class Marfa {
     edges = false,
     bound?: { most: number; counts: (row: Item) => boolean },
   ): Promise<Item[]> {
-    const rows: Item[] = [];
+    let rows: Item[] = [];
     let counted = 0;
     const tagged = this.types?.holdsLink(type) === true;
     const walk = this.walkReads(
@@ -1207,9 +1202,12 @@ export class Marfa {
       bound?.most,
     );
     for await (const { item, tags } of walk) {
-      const row = this.seen(item, tags);
+      const row = this.seen(item, tagged ? tags : undefined);
       rows.push(row);
-      if (bound?.counts(row) === true && (counted += 1) >= bound.most) break;
+      if (bound?.counts(row) !== true || (counted += 1) < bound.most) continue;
+      rows = await this.sifted(rows);
+      counted = rows.filter((one) => bound.counts(one)).length;
+      if (counted >= bound.most) return rows;
     }
     return this.sifted(rows);
   }
@@ -1686,12 +1684,9 @@ export class Marfa {
     properties: Record<string, unknown>,
   ): Promise<Item> {
     const type = this.types?.servedAs(original.id) ?? this.out(original.type);
-    const held = {
-      ...(this.types?.properties(properties, { id: original.id }) ??
-        properties),
-    };
+    const view = { ...properties };
     const link = this.types?.heldLink(type);
-    if (link !== undefined) Reflect.deleteProperty(held, link);
+    if (link !== undefined) Reflect.deleteProperty(view, link);
     const { data, error, response } = await this.client.POST("/items", {
       body: {
         id,
@@ -1699,7 +1694,7 @@ export class Marfa {
         type,
         ...(original.tier !== undefined && { tier: original.tier }),
         occurred_at: original.occurred_at,
-        properties: held,
+        properties: this.types?.properties(view, { id: original.id }) ?? view,
       },
     });
     if (data === undefined) throw refusal(response, error);

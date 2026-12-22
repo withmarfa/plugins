@@ -1498,8 +1498,19 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               .map((one) => one.properties);
             if (versions.length === 0) {
               left = true;
+              const copied =
+                typeof row.source_id !== "string" &&
+                (store.get(row.id)?.copy === true ||
+                  (await marfa.tags(row.id))?.includes(conflictedCopyTag) ===
+                    true);
               unfinished.push(
-                `${row.id} is left on ${former}, since ${history.length === row.version - 1 ? `it was never on ${planned.own}` : `no readable retained version holds its fields on ${planned.own}`}`,
+                `${row.id} is left on ${former}, since ${
+                  copied
+                    ? "it is a conflicted copy, and putting it in the bin finishes the rewrite"
+                    : history.length === row.version - 1
+                      ? `it was never on ${planned.own}`
+                      : `no readable retained version holds its fields on ${planned.own}`
+                }`,
               );
               continue;
             }
@@ -4094,12 +4105,17 @@ export async function runOnce<E extends SettingsDeclaration>(
   // the agreed one here, which its purge would otherwise lose with the
   // agreement; so does a binned row. A row whose create got no link back keeps
   // that none was agreed, so its purge carries no link a person may have typed.
+  // So does a copy, whose purge would carry its original's.
   const keepAgreedLink = (kind: Spec, item: Item, agreement: Agreement) => {
     const own = lane(kind.type).rows.linkOf(item.properties);
+    const copied =
+      agreement.copy === true &&
+      applied.plan?.map.holdsLink(kind.type) === true;
     if (
-      kind.link === undefined ||
-      own === agreement.link ||
-      (agreement.link === undefined && agreement.attempted === undefined)
+      !copied &&
+      (kind.link === undefined ||
+        own === agreement.link ||
+        (agreement.link === undefined && agreement.attempted === undefined))
     ) {
       relinked.delete(item.id);
       return;
@@ -4212,7 +4228,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       const kind = forRow(spec, item);
       const link = rows.linkOf(item.properties);
       const held = store.get(id);
-      if (kind.owned === false || held?.copy === true) continue;
+      if (kind.owned === false) continue;
+      if (held?.copy === true) {
+        if (
+          kind.copies?.create !== false &&
+          held.attempted === undefined &&
+          fromBefore(item.updated_at, begun)
+        )
+          store.set(id, {
+            vendor: {},
+            marfa: sideOf(watchedFields(kind), item.properties),
+            state: agreedState(item.state),
+            copy: true,
+          });
+        continue;
+      }
       if (outbound.get(id)?.rejected !== undefined) outbound.delete(id);
       if (
         kind.link !== undefined &&
@@ -5250,44 +5280,81 @@ export async function runOnce<E extends SettingsDeclaration>(
     );
     return true;
   };
-  // Where a kind lands on another type, the link is a plain property, which a
-  // copy holds beside its original. Nothing is agreed with the vendor for one,
-  // whatever an earlier run took it for, unless a create of its own was sent.
-  const agreeCopies = async (copies: readonly Item[]): Promise<void> => {
+  // Which of the rows that hold one link is the vendor's item, where the kind
+  // lands on a type that holds the link as a plain property. The rest are
+  // copies of it. A copy has its original's source and no `source_id`, as Marfa
+  // writes each (`versions/copy-source`, `versions/copy-no-key`). A row agreed
+  // under another link is neither: a person typed this one, and it is put back.
+  const partCopies = (
+    map: TypeMap,
+    held: readonly Item[],
+  ): { item: Item | undefined; copies: Item[] } => {
+    const ranks = new Map<Item, number>();
+    for (const row of held) {
+      const link = map.linkBy(row);
+      const { link: had, linking } = store.get(row.id) ?? {};
+      const agreed = had === link || linking === link;
+      if (had !== undefined && !agreed) continue;
+      ranks.set(
+        row,
+        typeof row.source_id === "string"
+          ? 0
+          : (map.isTagged(row.id) ? 3 : 1) + (agreed ? 0 : 1),
+      );
+    }
+    const [first] = [...ranks].sort(
+      ([one, rank], [other, against]) =>
+        rank - against || (madeBefore(one, other) ? -1 : 1),
+    );
+    // Tagged and never agreed, so its item is gone.
+    const item = first === undefined || first[1] === 4 ? undefined : first[0];
+    const copies = [...ranks].flatMap(([row, rank]) =>
+      row.id !== item?.id &&
+      rank > 0 &&
+      (rank > 2 || row.source === connector.source)
+        ? [row]
+        : [],
+    );
+    return { item, copies };
+  };
+  // Nothing is agreed with the vendor for a copy, whatever an earlier run took
+  // it for, unless a create of its own was sent.
+  const holdCopies = async (
+    map: TypeMap,
+    copies: readonly Item[],
+  ): Promise<void> => {
     await store.fetch(copies.map(({ id }) => id));
-    for (const item of copies) {
-      const { id } = item;
-      const kind = forRow(lane(item.type).spec, item);
+    for (const row of copies) {
+      const { id } = row;
       const had = store.get(id);
-      if (kind.owned === false || had?.copy === true) continue;
-      if (
+      map.copies.set(id, had?.linking);
+      const item = map.apart(row);
+      const kind = forRow(lane(item.type).spec, item);
+      if (kind.owned === false) continue;
+      const sent =
         making(outbound.get(id)) ||
-        (had?.attempted !== undefined && had.link === undefined)
-      ) {
-        if (had !== undefined) store.set(id, { ...had, copy: true });
-        continue;
-      }
-      outbound.delete(id);
-      if (had !== undefined) store.clear(id);
-      if (!kind.twoWay) continue;
-      store.set(id, {
-        vendor: {},
-        marfa: {},
-        ...(item.state === "trashed"
-          ? { state: "trashed" }
-          : {
-              state: "active",
-              waiting: {
-                [createKey]: had?.waiting?.[createKey] ?? item.updated_at,
-              },
-            }),
-        copy: true,
-      });
+        (had?.attempted !== undefined && had.link === undefined);
+      if (had?.copy !== true && !sent) {
+        outbound.delete(id);
+        if (had !== undefined) store.clear(id);
+        if (kind.twoWay)
+          store.set(id, {
+            vendor: {},
+            marfa: {},
+            state: item.state === "trashed" ? "trashed" : "active",
+            ...(item.state !== "trashed" &&
+              !fromBefore(item.updated_at, carriedKinds[kind.type]) && {
+                waiting: {
+                  [createKey]: had?.waiting?.[createKey] ?? item.updated_at,
+                },
+              }),
+            copy: true,
+          });
+      } else if (had !== undefined) store.set(id, { ...had, copy: true });
+      const agreement = store.get(id);
+      if (agreement !== undefined) keepAgreedLink(kind, item, agreement);
     }
   };
-  // Two of the connector's rows under one link are an item and a copy whose tag
-  // a person removed. The item is the one agreed under the link, or the older,
-  // since a copy is made after its original.
   const siftCopies = async (
     map: TypeMap,
     rows: readonly Item[],
@@ -5295,25 +5362,19 @@ export async function runOnce<E extends SettingsDeclaration>(
     const sharing = new Map<string, Item[]>();
     for (const row of rows) {
       const link = map.linkBy(row);
-      if (link === undefined || row.source !== connector.source) continue;
-      const key = `${row.type}\n${link}`;
+      if (link === undefined) continue;
+      const key = JSON.stringify([row.type, row.source, link]);
       sharing.set(key, [...(sharing.get(key) ?? []), row]);
     }
-    const shared = [...sharing.values()].filter((held) => held.length > 1);
-    if (shared.length === 0) return;
-    await store.fetch(shared.flat().map(({ id }) => id));
-    const copies: Item[] = [];
-    for (const held of shared) {
-      const agreed = held.filter(
-        (row) => store.get(row.id)?.link === map.linkBy(row),
-      );
-      const item = (agreed.length > 0 ? agreed : held).reduce((one, other) =>
-        madeBefore(other, one) ? other : one,
-      );
-      copies.push(...held.filter((row) => row !== item));
-    }
-    for (const { id } of copies) map.copies.set(id, undefined);
-    await agreeCopies(copies.map((row) => map.apart(row)));
+    const unsure = [...sharing.values()].filter(
+      (held) => held.length > 1 || held.some(({ id }) => map.isTagged(id)),
+    );
+    if (unsure.length === 0) return;
+    await store.fetch(unsure.flat().map(({ id }) => id));
+    await holdCopies(
+      map,
+      unsure.flatMap((held) => partCopies(map, held).copies),
+    );
   };
   // Before any row is read, since a row's view shows its link or not.
   const knowCopies = async (): Promise<void> => {
@@ -5330,111 +5391,119 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (agreement?.copy === true)
         map.copies.set(id, agreement.linking ?? agreement.link);
     }
-    for (const { type } of holding)
-      await agreeCopies(await setup.marfa.conflictedCopies(type));
+    for (const { type } of holding) {
+      const tagged = (await setup.marfa.taggedCopies(type)).filter(
+        ({ source_id: key }) => typeof key !== "string",
+      );
+      await store.fetch(tagged.map(({ id }) => id));
+      // One agreed under its link is a copy only where another row holds it.
+      const links = tagged.flatMap((row) => {
+        const link = map.linkBy(row);
+        return link !== undefined && store.get(row.id)?.link === link
+          ? [link]
+          : [];
+      });
+      if (links.length > 0) await setup.marfa.lookup(type, { links });
+      await siftCopies(map, tagged);
+    }
   };
-  // What the log says of a copy is read again without its original's link. A
-  // row it names that is new under its link, or in the bin, is first looked for
-  // beside the others under that link, and so is one it shows tagged that was
-  // agreed since: the log is read again after a run that ended early, which may
-  // have created the copy as an item of its own.
-  const partLoggedCopies = async ({
-    rows: logged,
-    copies: tagged,
-  }: LogRead): Promise<void> => {
+  // The log shows a copy with its original's link, and may name rows no run has
+  // judged. Each is judged beside the others under its link.
+  const partLoggedCopies = async (logged: Map<string, Seen>): Promise<void> => {
     const map = applied.plan?.map;
     if (map?.sift === undefined) return;
-    for (const id of tagged) {
-      const last = logged.get(id)?.frames.at(-1)?.item;
-      const agreement = store.get(id);
-      if (
-        last !== undefined &&
-        map.holdsLink(last.type) &&
-        !map.copies.has(id) &&
-        agreement?.link === undefined
-      )
-        map.copies.set(id, agreement?.linking);
-    }
-    const links = new Map<string, Set<string>>();
+    const unsure: Item[] = [];
     for (const [id, { frames, purged }] of logged) {
       const last = frames.at(-1)?.item;
       const link = last === undefined ? undefined : map.linkBy(last);
       if (
         last === undefined ||
         link === undefined ||
-        purged ||
-        last.source !== connector.source ||
-        (last.state !== "trashed" &&
-          !tagged.has(id) &&
-          store.get(id)?.link === link)
+        typeof last.source_id === "string"
       )
         continue;
-      links.set(last.type, (links.get(last.type) ?? new Set()).add(link));
+      if (purged) {
+        // Its agreement went with it. A link that changed may be its own, so
+        // its purge is left to be named.
+        const known = relinked.get(id);
+        if (
+          (map.born.has(id) ||
+            (map.isTagged(id) &&
+              known !== undefined &&
+              known.link === undefined)) &&
+          frames.every(({ item }) => map.linkBy(item) === link)
+        )
+          map.copies.set(id, undefined);
+        continue;
+      }
+      if (
+        map.isTagged(id) ||
+        (last.source === connector.source &&
+          (last.state === "trashed" || store.get(id)?.link !== link))
+      )
+        unsure.push(last);
     }
-    for (const [type, named] of links)
-      await setup.marfa.lookup(type, { links: [...named] });
-    const copies: Item[] = [];
-    for (const [id, seen] of logged) {
-      if (!map.copies.has(id)) continue;
-      const parted = partFrames(map, seen);
-      logged.set(id, parted);
-      const last = parted.frames.at(-1)?.item;
-      if (last !== undefined && !seen.purged) copies.push(last);
+    for (const type of new Set(unsure.map((row) => row.type))) {
+      const rows = unsure.filter((row) => row.type === type);
+      const { data } = await setup.marfa.lookup(type, {
+        links: rows.flatMap((row) => map.linkBy(row) ?? []),
+      });
+      const found = new Set(data.map(({ id }) => id));
+      await siftCopies(map, [
+        ...data,
+        ...rows.filter(({ id }) => !found.has(id)),
+      ]);
     }
-    await agreeCopies(copies);
+    for (const [id, seen] of logged)
+      if (map.copies.has(id)) logged.set(id, partFrames(map, seen));
   };
   // A purge takes the row's agreement and may come after its tag was removed,
   // so what says that a purged row was a copy is the item still standing under
-  // its link.
+  // its link. A row made since it went to the bin says nothing: the vendor's
+  // item, not deleted yet, came back as that row.
   const dropCopiesPurges = async (logged: Map<string, Seen>): Promise<void> => {
     const map = applied.plan?.map;
     if (map?.sift === undefined) return;
-    const links = new Map<string, Map<string, Purge[]>>();
-    for (const purge of purged.values()) {
-      const link = map.linkBy(purge);
-      if (
-        link === undefined ||
-        purge.source !== connector.source ||
-        specs.get(purge.type)?.off !== undefined ||
-        making(outbound.get(purge.id)) ||
-        outbound.get(purge.id)?.acknowledged === true
-      )
-        continue;
-      const named = links.get(purge.type) ?? new Map<string, Purge[]>();
-      links.set(
-        purge.type,
-        named.set(link, [...(named.get(link) ?? []), purge]),
-      );
-    }
-    for (const [type, named] of links) {
-      const found = await setup.marfa.lookup(type, {
-        links: [...named.keys()],
+    const unsure = [...purged.values()].filter(
+      (purge) =>
+        map.linkBy(purge) !== undefined &&
+        purge.source === connector.source &&
+        specs.get(purge.type)?.off === undefined &&
+        !making(outbound.get(purge.id)) &&
+        outbound.get(purge.id)?.acknowledged !== true,
+    );
+    for (const type of new Set(unsure.map((purge) => purge.type))) {
+      const purges = unsure.filter((purge) => purge.type === type);
+      const { data } = await setup.marfa.lookup(type, {
+        links: purges.flatMap((purge) => map.linkBy(purge) ?? []),
       });
-      await store.fetch(found.data.map(({ id }) => id));
-      for (const row of found.data) {
-        const link = map.linkBy(row);
-        if (link === undefined || row.source !== connector.source) continue;
-        const held = named.get(link) ?? [];
-        if (
-          store.get(row.id)?.link !== link &&
-          held.some((purge) => madeBefore(purge, row))
-        ) {
-          map.copies.set(row.id, undefined);
-          await agreeCopies([map.apart(row)]);
-          continue;
-        }
-        for (const { id } of held) {
-          purged.delete(id);
-          outbound.delete(id);
-          refusedOutbound.delete(id);
-          map.copies.set(id, undefined);
-          const seen = logged.get(id);
-          if (seen !== undefined) logged.set(id, partFrames(map, seen));
-          raised.set(
-            `purge-of-copy:${id}`,
-            `the purge of ${id} is not carried, since ${row.id} is the vendor's item under the link ${link} that both held, so the vendor keeps it`,
-          );
-        }
+      await store.fetch(data.map(({ id }) => id));
+      for (const purge of purges) {
+        const { id } = purge;
+        const link = map.linkBy(purge);
+        const binned = Date.parse(purge.trashed_at ?? purge.updated_at);
+        const standing = data.filter(
+          (row) =>
+            row.source === connector.source &&
+            map.linkBy(row) === link &&
+            Date.parse(row.created_at) < binned,
+        );
+        const { item, copies } = partCopies(map, [purge, ...standing]);
+        await holdCopies(
+          map,
+          copies.filter((copy) => copy !== purge),
+        );
+        if (item === undefined || item === purge) continue;
+        purged.delete(id);
+        outbound.delete(id);
+        refusedOutbound.delete(id);
+        map.copies.set(id, undefined);
+        const seen = logged.get(id);
+        if (seen !== undefined) logged.set(id, partFrames(map, seen));
+        raised.set(
+          `purge-of-copy:${id}`,
+          `the purge of ${id} is not carried, since ${item.id} is the vendor's item under the link ${String(link)} that both held, so the vendor keeps it`,
+        );
       }
     }
   };
@@ -6450,7 +6519,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
       ...outbound.keys(),
     ]);
-    await partLoggedCopies(read);
+    await partLoggedCopies(read.rows);
     const connected = new Map(read.connected);
     const left = await connections.leftBehind(read.updated);
     for (const [id, since] of left) {
@@ -7923,7 +7992,7 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
     if (seen.purged) {
       if (
         !spec.twoWay ||
-        (read.copies.has(id) && plan?.map.holdsLink(last.type) === true)
+        (plan?.map.born.has(id) === true && plan.map.holdsLink(last.type))
       )
         return false;
       const link =

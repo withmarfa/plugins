@@ -497,6 +497,9 @@ export class TypeMap {
   // each with the link the kit wrote on it. Any other link one holds is its
   // original's, so no view of the copy shows it.
   readonly copies = new Map<string, string | undefined>();
+  private readonly tagged = new Set<string>();
+  // Shown tagged by their creation, as only a copy Marfa writes is.
+  readonly born = new Set<string>();
   // Finds the copies no tag tells among rows of a target.
   sift: ((rows: readonly Item[]) => Promise<void>) | undefined;
 
@@ -542,13 +545,12 @@ export class TypeMap {
       onTarget === undefined ? this.onOwn.get(item.type) : undefined;
     if (type === undefined && onTarget === undefined && onOwn === undefined)
       return item;
-    const shown = this.apart(item);
     let properties =
       onTarget !== undefined
-        ? onTarget.read(shown.properties, this.raise, item.id)
+        ? onTarget.read(item.properties, this.raise, item.id)
         : onOwn !== undefined
           ? onOwn.readUnmoved(item.properties)
-          : shown.properties;
+          : item.properties;
     const map = onTarget ?? onOwn;
     if (map !== undefined) {
       properties = { ...properties, [statusTypeKey]: item.type };
@@ -558,7 +560,7 @@ export class TypeMap {
         if (typeof raw === "string") properties[statusLiteralKey] = raw;
       }
     }
-    return { ...item, type: type ?? item.type, properties };
+    return this.apart({ ...item, type: type ?? item.type, properties });
   }
 
   properties(
@@ -572,18 +574,27 @@ export class TypeMap {
 
   view(
     id: string,
-    held: Readonly<Record<string, unknown>>,
+    properties: Readonly<Record<string, unknown>>,
   ): Record<string, unknown> {
     const served = this.served.get(id);
-    if (served === undefined) return { ...held };
-    const { properties } = this.apart({ id, type: served, properties: held });
-    const onTarget = this.onTarget.get(served);
-    if (onTarget !== undefined) return onTarget.read(properties);
-    return this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    if (served === undefined) return { ...properties };
+    const view = this.onTarget.get(served)?.read(properties) ??
+      this.onOwn.get(served)?.readUnmoved(properties) ?? { ...properties };
+    return this.apart({ id, type: served, properties: view }).properties;
   }
 
   heldLink(target: string): string | undefined {
     return this.held.get(target);
+  }
+
+  noteTag(id: string, tagged: boolean, created: boolean): void {
+    if (tagged) this.tagged.add(id);
+    else this.tagged.delete(id);
+    if (tagged && created) this.born.add(id);
+  }
+
+  isTagged(id: string): boolean {
+    return this.tagged.has(id) || this.born.has(id);
   }
 
   holdsLink(type: string): boolean {
@@ -606,6 +617,8 @@ export class TypeMap {
       : link;
   }
 
+  // Taken from a view and not from what the row holds: another field the
+  // mapping fills from the link would give it back.
   apart<T extends Pick<Item, "id" | "type" | "properties">>(item: T): T {
     const field = this.fieldOf(item.type);
     if (

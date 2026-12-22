@@ -13,6 +13,7 @@ import {
   purge,
   registration,
   restore,
+  setTags,
   trash,
   type Item,
 } from "./connector.js";
@@ -630,7 +631,7 @@ export async function proveGoogleTasks(
     );
 
     await check(
-      "google-tasks: with tasks mapped onto another type, the conflicted copies the kit and Marfa make are binned and deleted for good, and the task stands in Google with its latest text",
+      "google-tasks: with tasks mapped onto another type, the conflicted copies the kit and Marfa make are binned and deleted for good, and the task stands in Google with its latest text until its own row, tagged as a copy by hand, is binned",
       async () => {
         const mapping = await createClient({
           baseUrl: url,
@@ -688,10 +689,12 @@ export async function proveGoogleTasks(
         assert.deepEqual([task.deleted, task.notes], [false, "Kept in Marfa"]);
         assert.equal(await problems(), "");
 
+        // A tag put on the task's own row by hand makes it no copy.
+        await setTags(marfa, row.id, ["conflicted-copy"]);
         await trash(marfa, row.id);
         await run();
         assert.equal(task.deleted, true);
-        return `Marfa's copy held the link ${task.id} and the kit's none; neither sent anything, and the task went only with its own row`;
+        return `Marfa's copy held the link ${task.id} and the kit's none; neither sent anything, and the task went only with its own row, which a person had tagged as a copy`;
       },
     );
     await proveListsOnACollection({ marfa, url, google, settled, problems });
