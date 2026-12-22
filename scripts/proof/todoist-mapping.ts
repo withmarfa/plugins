@@ -230,6 +230,55 @@ export async function proveTodoistMapping(
         return `sent ${JSON.stringify(sent)}`;
       },
     );
+
+    await check(
+      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, is cleared in Todoist",
+      async () => {
+        await save({
+          enabled: true,
+          target_type: "core.note",
+          tier: "library",
+          fields: {
+            title: { from: "title" },
+            body: { from: "description" },
+          },
+        });
+        todoist.put(todoist.task("d", { content: "Pack" }));
+        await runOnce();
+        const note = async (): Promise<Item> => {
+          const found = (await rowsOf(marfa, "core.note", "todoist")).get(
+            `${account}:d`,
+          );
+          if (found === undefined) throw new Error("d is not on core.note");
+          return found;
+        };
+        todoist.edit("d", { description: "From Todoist" });
+        await edit(marfa, await note(), { body: "From Marfa" });
+        // As many as one run tries.
+        for (let tries = 0; tries < 4; tries += 1)
+          todoist.refuseNext(503, {
+            when: (request) => request.commands !== undefined,
+          });
+        await runOnce();
+        const waited = (await note()).properties["body"];
+        const between = todoist.tasks.get("d")?.description;
+        await edit(marfa, await note(), { title: "Pack light" }, ["body"]);
+        await runOnce();
+        const task = todoist.tasks.get("d");
+        const body = (await note()).properties["body"];
+        if (
+          waited !== "From Marfa" ||
+          between !== "From Todoist" ||
+          task?.content !== "Pack light" ||
+          task.description !== "" ||
+          body !== undefined
+        )
+          throw new Error(
+            `Marfa held ${JSON.stringify(waited)} and Todoist ${JSON.stringify(between)}; then d holds ${JSON.stringify(task)} and its row ${JSON.stringify(body)}`,
+          );
+        return "Todoist holds no description, and neither does the row";
+      },
+    );
   } finally {
     await todoist.close();
   }

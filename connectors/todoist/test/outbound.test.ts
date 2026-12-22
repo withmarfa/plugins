@@ -645,6 +645,75 @@ describe("a mapping that leaves fields out", () => {
   });
 });
 
+describe("a field cleared in Marfa that Todoist filled and Marfa did not take", () => {
+  it("is sent as empty after an outage kept the person's own value waiting", async () => {
+    const row = await synced("a");
+    todoist.put(
+      todoist.task("a", {
+        content: "Task a",
+        description: "Todoist's",
+        due: { date: "2026-12-30" },
+      }),
+    );
+    marfa.edit(row.id, {
+      description: "Mine",
+      due_at: "2026-12-24T00:00:00.000Z",
+      precision: "day",
+    });
+    for (let i = 0; i < 4; i += 1)
+      todoist.refuseNext(503, {
+        when: (request) => request.commands !== undefined,
+      });
+    await landed();
+    const before = todoist.commands("item_update").length;
+    marfa.edit(row.id, {
+      title: "New",
+      description: null,
+      due_at: null,
+      precision: null,
+    });
+    await landed();
+    expect(
+      todoist
+        .commands("item_update")
+        .slice(before)
+        .map(({ args }) => args),
+    ).toEqual([{ id: "a", content: "New", description: "", due: null }]);
+    await landed();
+    const { properties } = marfa.byId(row.id);
+    expect(properties).not.toHaveProperty("description");
+    expect(properties).not.toHaveProperty("due_at");
+  }, 20_000);
+
+  it("is sent as empty after Todoist could not read the recurrence a task was made with", async () => {
+    todoist.put(todoist.task("seed"));
+    const row = personsRow({
+      title: "Stretch",
+      status: "not_started",
+      recurrence_text: "zzqx blorp",
+      due_at: "2026-10-05T00:00:00.000Z",
+      precision: "day",
+    });
+    await landed();
+    await landed();
+    const before = todoist.commands("item_update").length;
+    marfa.edit(row.id, {
+      due_at: null,
+      precision: null,
+      recurrence_text: null,
+    });
+    await landed();
+    const made = String(marfa.byId(row.id).properties["todoist_id"]);
+    expect(
+      todoist
+        .commands("item_update")
+        .slice(before)
+        .map(({ args }) => args),
+    ).toEqual([{ id: made, due: null }]);
+    expect(todoist.tasks.get(made)?.due).toBeNull();
+  });
+});
+
 describe("a row Todoist knows", () => {
   it("sends only the fields that changed, a cleared description as empty and a lost due date as null", async () => {
     const row = await synced("a");

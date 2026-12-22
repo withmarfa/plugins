@@ -537,3 +537,36 @@ test("a time zone set with the date left out keeps the date in Google", async ()
   await w.once();
   expect(task).toMatchObject({ title: "New", due: "2026-12-24T00:00:00.000Z" });
 });
+
+test("a task completed after its completion time was set completes at that time", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  const completed_at = "2026-09-20T10:00:00.000Z";
+  w.marfa.edit(w.row(task).id, { completed_at });
+  await w.once();
+  expect(task.status).toBe("needsAction");
+  w.marfa.edit(w.row(task).id, { status: "completed" });
+  await w.once();
+  expect(task).toMatchObject({ status: "completed", completed: completed_at });
+  await w.settled();
+  expect(w.row(task).properties["completed_at"]).toBe(completed_at);
+});
+
+test("what a person clears after Google was down is cleared in Google, which filled it meanwhile", async () => {
+  const task = w.tasks.add("Task");
+  await w.once();
+  w.tasks.edit(task, { notes: "Google", due: "2026-12-24T00:00:00.000Z" });
+  w.later();
+  w.marfa.edit(w.row(task).id, { body: "Marfa", due_at: "2026-12-30" });
+  w.tasks.arm(/^PATCH /, { kind: "down" }, 20);
+  await w.once();
+  w.tasks.disarm();
+  expect([task.notes, w.row(task).properties["body"]]).toEqual([
+    "Google",
+    "Marfa",
+  ]);
+  w.marfa.edit(w.row(task).id, { body: null, due_at: null, precision: null });
+  await w.settled();
+  expect([task.notes, task.due]).toEqual([undefined, undefined]);
+  expect(w.row(task).properties["body"] ?? null).toBeNull();
+});

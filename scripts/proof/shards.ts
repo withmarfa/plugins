@@ -47,10 +47,10 @@ export const GROUPS = [
   { name: "plugins", instance: "own", statements: 5, seconds: 2 },
   { name: "google-contacts", instance: "hooks", statements: 12, seconds: 20 },
   { name: "google-sign-in", instance: "hooks", statements: 5, seconds: 2 },
-  { name: "google-tasks", instance: "hooks", statements: 13 },
+  { name: "google-tasks", instance: "hooks", statements: 14 },
   { name: "youtube", instance: "hooks", statements: 7 },
   { name: "control", instance: "hooks", statements: 4, seconds: 3 },
-  { name: "todoist-mapping", instance: "own", statements: 7, seconds: 10 },
+  { name: "todoist-mapping", instance: "own", statements: 8, seconds: 20 },
   { name: "owner-items", instance: "own", statements: 11 },
   { name: "connector-host", instance: "own", statements: 9, seconds: 420 },
   {

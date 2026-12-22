@@ -195,6 +195,38 @@ describe("each field both ways", () => {
     });
   });
 
+  it("clears what a person clears after the bridge was unavailable, where Reminders filled it meanwhile", async () => {
+    const one = w.bridge.reminder("Plan", w.inbox);
+    await ok(w);
+    const { id } = reminderRow(w, one.id);
+    w.bridge.edit(one.id, {
+      notes: "Reminders",
+      due: { date: "2031-01-10", time: null, timeZone: null },
+    });
+    w.marfa.advance(24 * 60 * 60 * 1000);
+    w.marfa.edit(id, {
+      description: "Marfa",
+      due_at: "2031-01-20T00:00:00.000Z",
+      precision: "day",
+    });
+    w.bridge.beforeWrite = () => {
+      w.bridge.unavailable = "full_disk_access";
+    };
+    await ok(w);
+    w.bridge.beforeWrite = undefined;
+    w.bridge.unavailable = undefined;
+    expect(w.bridge.reminders.get(one.id)?.notes).toBe("Reminders");
+    expect(w.marfa.byId(id).properties["description"]).toBe("Marfa");
+    w.marfa.edit(id, { description: null, due_at: null, precision: null });
+    await ok(w);
+    await ok(w);
+    expect(w.bridge.reminders.get(one.id)).toMatchObject({
+      notes: null,
+      due: null,
+    });
+    expect(w.marfa.byId(id).properties["description"] ?? null).toBeNull();
+  });
+
   it("never writes a due date equal to the one Reminders holds", async () => {
     const one = w.bridge.reminder("Same", w.inbox, {
       due: { date: "2031-02-02", time: "10:00", timeZone: "America/New_York" },

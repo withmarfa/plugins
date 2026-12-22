@@ -259,6 +259,23 @@ export function unchangedAtVendor(
   );
 }
 
+// A value the vendor set while a person's own waited, with nothing agreed before
+// either: the row without one was cleared by the person, though it holds what
+// was agreed. Elsewhere such a row was agreed as it stood.
+function clearedInMarfa(
+  agreement: Agreement,
+  field: string,
+  properties: Readonly<Record<string, unknown>>,
+): boolean {
+  return (
+    mark(held(properties, field)) === "" &&
+    at(agreement.marfa, field) === "" &&
+    at(agreement.vendor, field) !== "" &&
+    agreement.waiting?.[field] !== undefined &&
+    (agreement.moved?.[field] !== undefined || agreement.made !== undefined)
+  );
+}
+
 export function changedInMarfa(
   agreement: Agreement,
   fields: readonly string[],
@@ -268,7 +285,8 @@ export function changedInMarfa(
   return fields.filter(
     (field) =>
       !unread.has(field) &&
-      mark(held(properties, field)) !== at(agreement.marfa, field),
+      (mark(held(properties, field)) !== at(agreement.marfa, field) ||
+        clearedInMarfa(agreement, field, properties)),
   );
 }
 
@@ -358,7 +376,11 @@ export function merge(input: MergeInput): Merged {
     if (agreed !== "") marfa[field] = agreed;
     const from = agreement.moved?.[field];
     if (from !== undefined) moved[field] = from;
-    if (mark(held(properties, field)) !== agreed && since !== undefined) {
+    if (
+      since !== undefined &&
+      (mark(held(properties, field)) !== agreed ||
+        clearedInMarfa(agreement, field, properties))
+    ) {
       waiting[field] = since;
       const last = at(agreement.vendor, field);
       // Nothing was agreed for the fields of a create whose answer was lost.
@@ -386,11 +408,15 @@ export function merge(input: MergeInput): Merged {
       (unread.has(field) ? undefined : agreement?.moved?.[field]) ??
       at(agreement?.vendor ?? {}, field);
     const observing = input.observe?.(field) === true;
+    const marfaChanged =
+      agreement !== undefined &&
+      (marfaNow !== at(agreement.marfa, field) ||
+        (!unread.has(field) && clearedInMarfa(agreement, field, properties)));
     if (
       input.adopt === true &&
       agreement !== undefined &&
       (observing || !readOnly(field)) &&
-      marfaNow !== at(agreement.marfa, field)
+      marfaChanged
     ) {
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
@@ -406,7 +432,7 @@ export function merge(input: MergeInput): Merged {
         agreement !== undefined &&
         !observing &&
         !readOnly(field) &&
-        marfaNow !== at(agreement.marfa, field)
+        marfaChanged
       )
         keep(field, agreement.waiting?.[field] ?? row.updated_at);
       else if (marfaNow !== "") marfa[field] = marfaNow;
@@ -418,7 +444,7 @@ export function merge(input: MergeInput): Merged {
       input.finer?.has(field) === true &&
       (agreement === undefined ||
         (vendorNow !== before &&
-          marfaNow === at(agreement.marfa, field) &&
+          !marfaChanged &&
           ["", marfaNow].includes(before)))
     ) {
       finerKept.push(field);
@@ -460,7 +486,6 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     const vendorChanged = vendorNow !== at(agreement.vendor, field);
-    const marfaChanged = marfaNow !== at(agreement.marfa, field);
     const since = agreement.waiting?.[field] ?? row.updated_at;
     if (!marfaChanged) {
       if (vendorNow === before && input.unreadable?.(field) !== true) {

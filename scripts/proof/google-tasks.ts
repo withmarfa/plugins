@@ -626,6 +626,28 @@ export async function proveGoogleTasks(
         return `it waited two runs as ${value}, then went with its 2 tasks, whose rows are archived`;
       },
     );
+
+    await check(
+      "google-tasks: a task completed a run after its completion time was set completes in Google at that time",
+      async () => {
+        const task = google.add("Return the books");
+        await settled();
+        const completed_at = "2026-09-20T10:00:00.000Z";
+        await edit(marfa, await rowOf(task), { completed_at });
+        await run();
+        assert.equal(task.status, "needsAction");
+        await edit(marfa, await rowOf(task), { status: "completed" });
+        await settled();
+        assert.equal(task.status, "completed");
+        for (const at of [
+          task.completed,
+          (await rowOf(task)).properties["completed_at"],
+        ])
+          assert.equal(Date.parse(String(at)), Date.parse(completed_at));
+        return `both hold it completed at ${String(task.completed)}`;
+      },
+    );
+
     await proveListsOnACollection({ marfa, url, google, settled, problems });
     await proveCompletionAlone(marfa, url, google, run);
   } finally {

@@ -158,9 +158,11 @@ export function bodyFor(
   if (fields.has("status") || fields.has("completed_at")) {
     const done =
       fields.has("status") || held === undefined ? isDone(row) : held.done;
-    const at = fields.has("completed_at") ? row["completed_at"] : undefined;
+    const at = row["completed_at"];
     const restated =
-      typeof at === "string" && !sameInstant(at, held?.completed);
+      fields.has("completed_at") &&
+      typeof at === "string" &&
+      !sameInstant(at, held?.completed);
     if (done && (held?.done !== true || restated)) {
       body["status"] = "completed";
       if (typeof at === "string") body["completed"] = at;
