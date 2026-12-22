@@ -140,12 +140,24 @@ const unsure = (what: string) =>
     `Readwise Books has more than one ${what} that this one may have made. Delete there those you don't want, and it is settled next run`,
   );
 
+const shelfOf = (from: unknown): string | undefined => {
+  const shelf = (from as { shelf?: unknown } | null | undefined)?.shelf;
+  return typeof shelf === "string" && shelf !== "" ? shelf : undefined;
+};
+
 /** The shelf that brings a book back, since nothing can be put on none or back to unsorted. */
-function shelfBack(row: Item["properties"]): string {
-  const shelf = row["shelf"];
-  return typeof shelf === "string" && shelf !== "" && shelf !== "unsorted"
-    ? shelf
-    : "want_to_read";
+function shelfBack(
+  { item, kind, beforeTrash }: Change,
+  context: OutboundContext,
+): string {
+  const shelf = shelfOf(item.properties) ?? shelfOf(beforeTrash);
+  if (shelf !== undefined && shelf !== "unsorted") return shelf;
+  if (shelf === undefined && kind === "restored")
+    context.log.condition(
+      `readwise:books-shelf:${item.id}`,
+      `Which shelf "${text(item, "title")}" was on isn't known, so it was put on Want to Read in Readwise Books`,
+    );
+  return "want_to_read";
 }
 
 // Books names the end of two dates out of order, whichever of them was sent.
@@ -296,7 +308,7 @@ async function createBook(
   const { id, status } = await takeBook(change, context, session, library);
   const wanted = asked(item, own, status);
   if (remake || status === deletedShelf)
-    wanted.fields.status ??= shelfBack(row);
+    wanted.fields.status ??= shelfBack(change, context);
   await sendFields(id, wanted, own, session.client);
   if (remake) await rejoin(item, id, context, session);
   else await sendMemberships(change, id, wanted.refused, session);
@@ -327,9 +339,9 @@ async function updateBook(
   const id = bookId(item, session.account);
   if (id === undefined)
     throw new Refused("It names no book of this Readwise account");
-  const wanted = asked(item, changed);
+  const wanted = asked(item, changed, shelfOf(change.beforeTrash));
   if (kind === "restored" && !wanted.refused.has("shelf"))
-    wanted.fields.status ??= shelfBack(item.properties);
+    wanted.fields.status ??= shelfBack(change, context);
   await sendFields(id, wanted, changed, session.client);
   if (kind === "restored") await rejoin(item, id, context, session);
   await sendMemberships(change, id, wanted.refused, session);
@@ -341,6 +353,19 @@ async function updateBook(
   });
 }
 
+/** Kept before the delete, which leaves the book on no shelf but the deleted one. */
+async function keepShelf(
+  { item }: Change,
+  id: number,
+  context: OutboundContext,
+  { client }: Session,
+): Promise<void> {
+  const shelf =
+    shelfOf(item.properties) ?? (await client.books([id]))[0]?.status;
+  if (shelf !== undefined && shelf !== deletedShelf)
+    await context.keepBeforeTrash(item, { shelf });
+}
+
 async function removeBook(
   change: Change,
   context: OutboundContext,
@@ -349,8 +374,10 @@ async function removeBook(
   const { item, kind } = change;
   const id = bookId(item, session.account);
   const making = pendingMaking(change, context);
-  if (id !== undefined) await session.client.remove(id);
-  else if (making?.op === "create-book") {
+  if (id !== undefined) {
+    if (kind === "trashed") await keepShelf(change, id, context, session);
+    await session.client.remove(id);
+  } else if (making?.op === "create-book") {
     // Books answers two creates of one book with the same book, which the other row may have taken.
     const taken = new Set(remembered("taken", context));
     const { like, untitled } = booksMadeBy(

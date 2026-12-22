@@ -219,6 +219,54 @@ describe("a book both ways", () => {
     expect(run.problems()).toEqual({});
   });
 
+  // Lands books on a type of the owner's with a title and no shelf.
+  async function unshelved(status: string) {
+    const run = await shelves();
+    run.marfa.types.set("owner.book", {
+      id: "owner.book",
+      fields: { title: { type: "string" } },
+    });
+    run.marfa.mapping.version = 1;
+    run.marfa.mapping.kinds["book"] = {
+      enabled: true,
+      target_type: "owner.book",
+      tier: "feed",
+    };
+    const book = run.books.book({ title: "Paper", status });
+    await run.once();
+    const row = run.marfa.rows.find(({ type }) => type === "owner.book");
+    if (row === undefined) throw new Error("no row");
+    run.marfa.trash(row.id);
+    await run.once();
+    expect(book.status).toBe("deleted");
+    run.sent();
+    return { run, book, id: row.id };
+  }
+
+  it("puts a restored book back on its shelf when the mapping has no shelf", async () => {
+    const { run, book, id } = await unshelved("finished");
+    run.marfa.restore(id);
+    await run.once();
+    expect(run.sent()).toEqual([
+      ["PATCH books", { items: [{ id: book.id, status: "finished" }] }],
+    ]);
+    expect(run.problems()).not.toHaveProperty(`readwise:books-shelf:${id}`);
+  });
+
+  it("says that a restored book whose shelf nobody kept went to Want to Read", async () => {
+    const { run, book, id } = await unshelved("finished");
+    Reflect.deleteProperty(
+      run.marfa.agreements.get(id)?.record ?? {},
+      "beforeTrash",
+    );
+    run.marfa.restore(id);
+    await run.once();
+    expect(book.status).toBe("want_to_read");
+    expect(run.problems()[`readwise:books-shelf:${id}`]).toContain(
+      "isn't known",
+    );
+  });
+
   it("archives a book deleted in Books with its last shelf, and brings back a binned one put on a shelf there", async () => {
     const run = await shelves();
     run.books.book();
