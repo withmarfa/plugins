@@ -3,7 +3,7 @@ export interface KnownFailure {
   readonly setup?: string;
   readonly kind: string;
   readonly target: "parent" | "plain";
-  /** Each is part of a fault that the runs give, and they give no other. */
+  // Each is part of a fault that the runs give, and they give no other.
   readonly seen: readonly string[];
 }
 

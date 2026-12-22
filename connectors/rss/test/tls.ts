@@ -32,7 +32,7 @@ export const tls: ServerOptions = {
   key: readFileSync(join(directory, "key.pem")),
   cert: readFileSync(join(directory, "cert.pem")),
 };
-/** What `NODE_EXTRA_CA_CERTS` names, so a run trusts `tls`. */
+// What `NODE_EXTRA_CA_CERTS` names, so a run trusts `tls`.
 export const certificate = join(directory, "cert.pem");
 
 export function removeCertificate(): void {

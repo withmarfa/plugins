@@ -3,7 +3,6 @@ import { ProofServer } from "../../scripts/dist/proof/server.js";
 
 export type ServedType = Record<string, unknown> & { readonly id: string };
 
-/** Marfa's own `core.*` types, as the pinned server answers them. */
 export async function readCoreTypes(): Promise<ServedType[]> {
   const server = new ProofServer();
   try {

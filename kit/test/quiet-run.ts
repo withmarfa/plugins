@@ -11,15 +11,15 @@ export interface Held {
 }
 
 export interface QuietRun {
-  /** `mapped` where the kinds are mapped, which counts no requests. */
+  // `mapped` where the kinds are mapped, which counts no requests.
   hold(size: number, mapped?: boolean): Promise<Held>;
   sizes: readonly [number, number];
   settle?: number;
-  /** Tells apart two of these for one connector. */
+  // Tells apart two of these for one connector.
   setup?: string;
-  /** The kinds that `hold` brings no row of, each with the reason. */
+  // The kinds that `hold` brings no row of, each with the reason.
   without?: Readonly<Record<string, string>>;
-  /** The conditions that a run raises whatever the mapping. */
+  // The conditions that a run raises whatever the mapping.
   conditions?: readonly string[];
 }
 
@@ -50,7 +50,8 @@ export async function quietCost(
 
 // Every connector runs this: a run that finds nothing new at the vendor sends
 // Marfa no more than one request more for each 200 rows Marfa holds, and runs
-// succeed with each kind mapped onto another type.
+// with each kind mapped onto another type fail only as
+// `known-mapped-failures.ts` lists.
 export function quietRun(connector: QuietRun): void {
   describe("a run with nothing new at the vendor", () => {
     it("sends Marfa few requests, whatever it holds", async () => {

@@ -66,7 +66,8 @@ quietRun({
     }
     const [first] = issues;
     if (first === undefined) throw new Error("no issue");
-    // With a comment on an issue, a quiet run looks every issue up once more.
+    // With a comment on an issue, a quiet run looks every issue up once more,
+    // which passes the limit on requests, so the count has no comment.
     if (mapped === true) github.addComment(first, "A comment");
     github.addPullRequest(repository);
     const discussion = github.addDiscussion(repository);
