@@ -3,10 +3,13 @@ import { createClient, type MarfaClient } from "@withmarfa/client";
 import { check } from "./check.js";
 import {
   ConnectorUnderProof,
+  create,
+  purge,
   registration,
   rowsOf,
   setTags,
   tagsOf,
+  trash,
   type Item,
 } from "./connector.js";
 import { enrichmentPollMs, type ProofServer } from "./server.js";
@@ -1194,6 +1197,98 @@ export async function proveReadwiseWithReader(
         assert.equal(after.length, 2);
         assert.equal(after[0]?.properties["title"], "Edited in Marfa");
         return "two documents, two articles over five runs; the title and a highlight's note edited in Marfa are in Reader";
+      },
+    );
+    await verify(
+      "reader fixture: with highlights mapped onto core.highlight too, a color and a passage's formatting stay, reading progress goes both ways, and a purge deletes only a document the connector read",
+      async () => {
+        const owner = createClient({
+          baseUrl: url,
+          credential: installerKeyAt(url),
+        });
+        const path = { path: { name: "readwise" } };
+        const mapping = await owner.GET("/plugins/{name}/connector/mapping", {
+          params: path,
+        });
+        assert.ok(mapping.data, JSON.stringify(mapping.error));
+        const kind = (target: string, fields: string[]) => ({
+          enabled: true,
+          target_type: target,
+          tier: "feed" as const,
+          fields: Object.fromEntries(
+            fields.map((field) => [field, { from: field }]),
+          ),
+        });
+        const saved = await owner.PUT("/plugins/{name}/connector/mapping", {
+          params: path,
+          body: {
+            version: mapping.data.version,
+            kinds: {
+              source: kind("core.media.article", ["title", "url", "progress"]),
+              highlight: kind("core.highlight", ["text", "note", "color"]),
+            },
+          },
+        });
+        assert.ok(saved.data, JSON.stringify(saved.error));
+        const [source] = vendor.sources;
+        const [exported] = source?.highlights ?? [];
+        const document = vendor.documents.get("mapped-1");
+        assert.ok(exported && document);
+        exported.color = "yellow";
+        exported.text = "**Passage** 1";
+        document.reading_progress = 0.3;
+        vendor.documents.set("feed-1", {
+          id: "feed-1",
+          category: "article",
+          title: "In the feed",
+          location: "feed",
+          updated_at: stamp,
+        });
+        const marksKey = await key();
+        const runner = (reader: boolean) =>
+          new ConnectorUnderProof("readwise", url, marksKey.key, {
+            ...options("marks", reader),
+            readwise_reader_propagate_purge: true,
+          });
+        const on = runner(true);
+        const held = async (type: string, natural: string) => {
+          const value = (await rowsOf(admin, type, "readwise")).get(natural);
+          assert.ok(value, `Missing ${natural}`);
+          return value;
+        };
+        const article = () => held("core.media.article", "marks:source:201");
+        const mark = () => held("core.highlight", "marks:highlight:211");
+        await once(on);
+        await once(on);
+        assert.equal((await mark()).properties["color"], "yellow");
+        assert.equal((await mark()).properties["text"], "**Passage** 1");
+        assert.equal((await article()).properties["progress"], "started");
+        await patch(await mark(), { color: "blue" });
+        await patch(await article(), { progress: "finished" });
+        await once(on);
+        assert.equal(exported.color, "blue");
+        assert.equal(document.reading_progress, 1);
+        document.reading_progress = 0.5;
+        await once(on);
+        assert.equal((await article()).properties["progress"], "started");
+        await once(runner(false));
+        await once(runner(false));
+        assert.equal((await mark()).properties["color"], "blue");
+        assert.equal((await mark()).properties["text"], "**Passage** 1");
+        const byHand = await create(admin, "core.media.article", {
+          title: "By hand",
+          canonical_key: "marks:reader-document:feed-1",
+        });
+        await once(on);
+        await once(on);
+        for (const { id } of [byHand, await article()]) {
+          await trash(admin, id);
+          await purge(admin, id);
+        }
+        await once(on);
+        assert.ok(vendor.documents.has("feed-1"));
+        assert.ok(!vendor.documents.has("mapped-1"));
+        return "yellow, then blue from Marfa; started, finished from Marfa, then started; one document deleted in Reader, and the one linked by hand is still there";
       },
     );
     if (failures.length)

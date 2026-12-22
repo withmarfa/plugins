@@ -787,6 +787,7 @@ export class ReaderIdentities {
         "Reader identity conflict: export parent differs from Reader parent",
       );
     let exportText: string | undefined;
+    let exportColor: string | null | undefined;
     if (kind === "highlight" && alias?.sourceId !== undefined) {
       const sources = await this.sourceEvidence(alias.sourceId);
       try {
@@ -833,6 +834,9 @@ export class ReaderIdentities {
         throw error;
       }
       this.exportSources.set(alias.sourceId, sources);
+      exportColor = sources
+        .flatMap(({ highlights }) => highlights)
+        .find(({ id }) => id === Number(alias.readwiseId))?.color;
     }
     const linked = await this.context.inspect(type, { links: [canonical] });
     const existing = (this.existing.get(canonical) ?? []).filter(
@@ -886,6 +890,8 @@ export class ReaderIdentities {
       );
     const properties = {
       ...this.enriched.get(canonical),
+      // A mapped type can lack `readwise_color`, and Reader never says the color.
+      ...(exportColor && { readwise_color: exportColor }),
       ...row?.properties,
       ...(exportText !== undefined ? { readwise_text: exportText } : {}),
       ...(alias

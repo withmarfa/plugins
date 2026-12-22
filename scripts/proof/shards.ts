@@ -56,7 +56,7 @@ export const GROUPS = [
   {
     name: "readwise-with-reader",
     instance: "own",
-    statements: 17,
+    statements: 18,
     seconds: 120,
   },
   { name: "readwise-books", instance: "own", statements: 14, seconds: 95 },

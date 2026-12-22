@@ -273,6 +273,12 @@ export class SharedRows {
     // An export key and passage never replace Reader's established canonical fields.
     if (type === "readwise.highlight" && exportEntry !== undefined)
       enrichment.properties["readwise_text"] = exportEntry.properties["text"];
+    // A mapped type can lack `readwise_text`, and its own text then holds the export's formatting.
+    else if (
+      type === "readwise.highlight" &&
+      properties["account"] === undefined
+    )
+      properties["readwise_text"] ??= properties["text"];
     const mapped =
       type === "readwise.source"
         ? mapReaderSource(this.account, document, enrichment)

@@ -200,4 +200,239 @@ describe("with Reader on and sources on another type", () => {
     await made.once();
     expect(exported.highlights[0]?.color).toBe("blue");
   });
+
+  it.each([true, false])(
+    "takes a passage Readwise already holds, once Reader is off again, with an item of its own=%s",
+    async (imported) => {
+      const made = await fixture(readerOn, true);
+      map(made, "source", "core.media.article");
+      await made.once();
+      const off = { readwise_reader: false };
+      const old = "2026-01-01T00:00:00.000Z";
+      made.vendor.documents.set("hi-3", {
+        id: "hi-3",
+        category: "highlight",
+        parent_id: "doc-1",
+        content: "Third passage",
+        updated_at: old,
+      });
+      const [source] = made.vendor.sources;
+      if (source === undefined) throw new Error("no source");
+      const exported = {
+        id: 13,
+        external_id: "hi-3",
+        text: "Third passage",
+        color: "yellow",
+        ...(!imported && { updated_at: old }),
+      };
+      source.highlights.push(exported);
+      if (imported) await made.once(off);
+      const { id } = made.marfa.insert(
+        undefined,
+        { text: "Third passage", account: "primary", color: "blue" },
+        "readwise.highlight",
+      );
+      made.marfa.drawEdge(id, only(made, document).id, "excerpt-of");
+      await made.once(off);
+      await made.once(off);
+      const link = made.marfa.byId(id).properties["canonical_key"];
+      if (imported) {
+        expect(only(made, "primary:highlight:13").id).not.toBe(id);
+        expect(link).toBeUndefined();
+        expect(problems(made)).toEqual([`change-refused:${id}`]);
+      } else {
+        expect(link).toBe("primary:reader-highlight:hi-3");
+        expect(exported.color).toBe("blue");
+        expect(problems(made)).toEqual([]);
+      }
+    },
+  );
 });
+
+const progressWords = [
+  { value: "planned", group: "not_started" },
+  { value: "started", group: "in_progress" },
+  { value: "finished", group: "completed" },
+  { value: "abandoned", group: "canceled" },
+];
+
+describe("the progress of a document on another type", () => {
+  const reading = async (
+    category: string,
+    fraction: number,
+    fields: Record<string, { from: string }> = {
+      title: { from: "title" },
+      progress: { from: "progress" },
+    },
+  ) => {
+    const made = await fixture(readerOn);
+    const progress = { type: "status", status_values: progressWords };
+    // The parent of readwise.source, which gives it the status.
+    made.marfa.types.set("core.media", {
+      id: "core.media",
+      fields: { progress },
+    });
+    made.marfa.types.set("core.media.article", {
+      id: "core.media.article",
+      fields: {
+        title: { type: "string" },
+        progress,
+        read: { type: "number" },
+      },
+    });
+    made.marfa.mapping.version += 1;
+    made.marfa.mapping.kinds["source"] = {
+      enabled: true,
+      target_type: "core.media.article",
+      tier: "feed",
+      fields,
+    };
+    made.marfa.saveMapping();
+    const read = made.vendor.documents.get("doc-1");
+    if (read === undefined) throw new Error("no document");
+    Object.assign(read, { category, reading_progress: fraction });
+    await made.once();
+    return { made, read, row: () => only(made, document) };
+  };
+
+  it("follows what is read on in Reader", async () => {
+    const { made, read, row } = await reading("article", 0.3);
+    expect(row().properties["progress"]).toBe("started");
+    read.reading_progress = 0.97;
+    await made.once();
+    expect(row().properties["progress"]).toBe("finished");
+  });
+
+  it.each([
+    ["finished", 1],
+    ["planned", 0],
+    ["abandoned", 0.3],
+  ])("keeps %s set in Marfa, with %s in Reader", async (progress, fraction) => {
+    const { made, read, row } = await reading("article", 0.3);
+    made.marfa.edit(row().id, { progress });
+    await made.once();
+    await made.once();
+    expect(row().properties["progress"]).toBe(progress);
+    expect(read.reading_progress).toBe(fraction);
+  });
+
+  it.each(["finished", "planned"])(
+    "keeps %s set while Reader is off, and never sends it",
+    async (progress) => {
+      const { made, read, row } = await reading("article", 0.3);
+      made.marfa.edit(row().id, { progress });
+      for (const readwise_reader of [false, false, true, true])
+        await made.once({ readwise_reader });
+      expect(row().properties["progress"]).toBe(progress);
+      expect(read.reading_progress).toBe(0.3);
+    },
+  );
+
+  it("never sends a PDF's, and takes Reader's once it moves", async () => {
+    const { made, read, row } = await reading("pdf", 0.3, {
+      title: { from: "title" },
+      read: { from: "reader_reading_progress" },
+    });
+    made.marfa.edit(row().id, { read: 0.8, title: "Mine" });
+    await made.once();
+    made.marfa.edit(row().id, { read: 0.9 });
+    await made.once();
+    await made.once();
+    expect(read).toMatchObject({ reading_progress: 0.3, title: "Mine" });
+    expect(row().properties).toMatchObject({ read: 0.9, title: "Mine" });
+    read.reading_progress = 0.5;
+    await made.once();
+    expect(row().properties["read"]).toBe(0.5);
+    expect(problems(made)).toEqual([]);
+  });
+});
+
+describe("what only the export says of highlights on core.highlight", () => {
+  const colored = async () => {
+    const made = await fixture(readerOn, true);
+    map(made, "highlight", "core.highlight");
+    const old = "2026-01-01T00:00:00.000Z";
+    for (const source of made.vendor.sources) {
+      source.updated_at = old;
+      for (const one of source.highlights) one.updated_at = old;
+    }
+    for (const read of made.vendor.documents.values()) read.updated_at = old;
+    const [exported] = made.vendor.sources[0]?.highlights ?? [];
+    const read = made.vendor.documents.get("hi-1");
+    if (exported === undefined || read === undefined) throw new Error("none");
+    exported.color = "yellow";
+    exported.text = "**Reader** passage";
+    await made.once();
+    return {
+      made,
+      exported,
+      read,
+      color: () => only(made, highlight).properties["color"],
+    };
+  };
+
+  it.each([true, false])(
+    "stays where the export lists only changes, and an edit to the color is sent, with Reader on=%s",
+    async (readwise_reader) => {
+      const { made, exported, read, color } = await colored();
+      const run = async () => {
+        // Reader lists the highlight again, and the export does not.
+        read.updated_at = new Date().toISOString();
+        await made.once({ readwise_reader });
+      };
+      expect(color()).toBe("yellow");
+      await run();
+      await run();
+      expect(only(made, highlight).properties["text"]).toBe(
+        "**Reader** passage",
+      );
+      expect(color()).toBe("yellow");
+      made.marfa.edit(only(made, highlight).id, { color: "blue" });
+      await run();
+      expect(exported.color).toBe("blue");
+      await run();
+      await run();
+      expect(color()).toBe("blue");
+      expect(problems(made)).toEqual([]);
+      exported.color = "green";
+      exported.updated_at = new Date().toISOString();
+      const [source] = made.vendor.sources;
+      if (source !== undefined) source.updated_at = exported.updated_at;
+      await run();
+      expect(color()).toBe("green");
+    },
+  );
+});
+
+it.each(["core.media.article", undefined] as const)(
+  "purges no document the connector never read, with sources on %s",
+  async (target) => {
+    const made = await fixture({
+      ...readerOn,
+      readwise_reader_propagate_purge: true,
+    });
+    if (target !== undefined) map(made, "source", target);
+    made.vendor.documents.set("doc-9", {
+      id: "doc-9",
+      category: "article",
+      title: "In the feed",
+      location: "feed",
+    });
+    const { id } = made.marfa.insert(
+      undefined,
+      { title: "By hand", canonical_key: "primary:reader-document:doc-9" },
+      target ?? "readwise.source",
+    );
+    await made.once();
+    await made.once();
+    const read = only(made, document).id;
+    made.marfa.purgeById(id);
+    await made.once();
+    await made.once();
+    expect(made.vendor.documents.has("doc-9")).toBe(true);
+    expect(problems(made)).toEqual([]);
+    made.marfa.purgeById(read);
+    await made.once();
+    expect(made.vendor.documents.has("doc-1")).toBe(false);
+  },
+);

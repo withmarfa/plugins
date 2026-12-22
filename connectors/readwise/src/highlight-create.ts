@@ -22,6 +22,7 @@ import {
 } from "./outbound-vendor.js";
 import { ownSourceType, sentSource } from "./own-source.js";
 import { readerIdentity, readerIdOf } from "./reader.js";
+import { exportIdOf } from "./reader/identity.js";
 import type { ReturnedState } from "./returned.js";
 import { linkSource } from "./source-outbound.js";
 import { written } from "./replaced.js";
@@ -217,6 +218,14 @@ async function take(
   }
 }
 
+function exportedSource(
+  change: Change,
+  { state }: OutboundContext,
+): number | undefined {
+  const source = sourceOf(change);
+  return readwiseId(source) ?? (source && exportIdOf(source, state));
+}
+
 async function send(
   attempt: Try,
   change: Change,
@@ -233,7 +242,7 @@ async function send(
     if (!made) {
       note = (await readerHighlight(id, vendor))?.notes;
       // With Reader off, the row that holds it is linked by its Highlights ID.
-      const sourceId = readwiseId(sourceOf(change));
+      const sourceId = exportedSource(change, context);
       const exported =
         sourceId === undefined
           ? undefined
@@ -352,7 +361,7 @@ async function fillInReader(
   const color = wantedColor(item);
   let colored = false;
   if (color !== undefined) {
-    const sourceId = readwiseId(sourceOf(change));
+    const sourceId = exportedSource(change, context);
     const since = Date.parse(step.since);
     const found = await findHighlight(
       vendor,

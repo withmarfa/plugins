@@ -296,7 +296,15 @@ function progressOf(
   const status = readingStatus(row.reading_progress);
   const before = old["reader_metadata"] as
     Readonly<Record<string, unknown>> | undefined;
-  if (before?.["progress"] === undefined) return old["progress"] ?? status;
+  if (before?.["progress"] === undefined) {
+    const held = old["progress"];
+    // A mapped type keeps no word of what Reader last said. Answering with the row's own would pass a person's edit for one Reader already has.
+    return isReaderManaged("readwise.source", old) &&
+      row.category !== "pdf" &&
+      ["planned", "started", "finished"].includes(String(held))
+      ? (status ?? held)
+      : (held ?? status);
+  }
   return readingStatus(before["reading_progress"]) === status
     ? before["progress"]
     : status;
@@ -314,6 +322,8 @@ function mapped(
     Object.entries(old).filter(
       ([key]) =>
         !key.startsWith("reader_") &&
+        // The kit's own keys on a mapped row: an entry that holds one says nothing of the status.
+        !key.startsWith("@") &&
         !(kind === "highlight" && key === "body") &&
         ![
           "canonical_key",

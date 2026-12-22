@@ -4,6 +4,7 @@ import {
   type Change,
   type DeletingFrom,
   type Entry,
+  type Item,
   type JsonValue,
   type OutboundIntent,
   type WatchContext,
@@ -273,6 +274,13 @@ export async function completeInventory(
     "Reader inventory exceeds the complete traversal limit",
   );
 }
+// A link alone can be typed onto any row, so it is no proof that the connector read the document.
+function deletable(item: Item, account: string): string | undefined {
+  const id = readerIdOf(item.type, item.properties, account);
+  return item.source_id != null || item.properties["reader_id"] === id
+    ? id
+    : undefined;
+}
 // Reader deletes a document's highlights with it, so each purge counts what the complete listing shows under it.
 export async function documentDeletes(
   changes: readonly Change[],
@@ -289,7 +297,7 @@ export async function documentDeletes(
   let from: DeletingFrom | undefined;
   if (config.reader && !config.inboundOnly && config.propagatePurge) {
     for (const { item } of changes) {
-      const id = readerIdOf(item.type, item.properties, config.account);
+      const id = deletable(item, config.account);
       if (id !== undefined) purges.add(id);
     }
     if (purges.size > 0) {
@@ -588,7 +596,12 @@ async function performChange(
     throw new Refused(
       "Reader does not own this row or its explicit create request",
     );
-  if (change.kind === "purged" && !config.propagatePurge) return;
+  if (
+    change.kind === "purged" &&
+    (!config.propagatePurge ||
+      deletable(change.item, config.account) === undefined)
+  )
+    return;
   // A change of tags alone comes outside a batch, so it has no preflight; it purges nothing, so a client with no purge approved serves.
   if (
     approved.get(context) === undefined &&
@@ -689,12 +702,16 @@ async function performChange(
           ? tagsAfter(before, change)
           : undefined;
       if (tags !== undefined) updates["tags"] = [...tags];
+      if (before?.category === "pdf")
+        Reflect.deleteProperty(updates, "reading_progress");
       const fraction = fractionFor(change, before);
       if (fraction !== undefined) updates["reading_progress"] = fraction;
       // Nothing to send. A change of tags or progress is answered with what Reader holds, so the kit does not take it for done.
       if (change.kind !== "purged" && Object.keys(updates).length === 0)
         return before !== undefined &&
-          (change.tags !== undefined || change.changed.has("progress"))
+          (change.tags !== undefined ||
+            change.changed.has("progress") ||
+            change.changed.has("reader_reading_progress"))
           ? answer(change, before, config)
           : undefined;
       baseline =
