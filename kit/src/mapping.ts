@@ -235,7 +235,6 @@ export class FieldMap {
     return this.back.get(field) === field ? field : undefined;
   }
 
-  // Every field of the target the mapping writes, by the target's own name.
   get filled(): string[] {
     return [
       ...this.from.keys(),

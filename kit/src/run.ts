@@ -698,7 +698,6 @@ interface Landing {
   readonly faults: ReadonlyMap<string, string>;
 }
 
-// What a rewrite knows of the type rows leave and the one they enter.
 interface Leaving {
   readonly wrote: ReadonlySet<string>;
   readonly former: ResolvedType | undefined;
@@ -711,7 +710,6 @@ function landedOn(row: Item, landing: Landing): Record<string, unknown> {
   return { ...properties, ...landing.properties };
 }
 
-// The fields of a row's own that Marfa named as it refused the move.
 function refusedFields(error: unknown, kept: readonly string[]): string[] {
   if (!(error instanceof Refusal) || error.code !== "invalid_properties")
     return [];
@@ -968,7 +966,6 @@ function carryingBy(
   return by;
 }
 
-// How many rows a rewrite moves on one record of them.
 const movedAtOnce = 500;
 
 // Settles the rows a rewrite moved for the fields their former type did not
@@ -1002,7 +999,6 @@ async function settleMoved(
       .withTypes(plan.map)
       .lookup(moving.type, { ids: moving.ids });
     await store.fetch(data.map(({ id }) => id));
-    // The mapping's own values are rendered anew on the type a row enters.
     const fresh = Object.keys(now.fields).filter(
       (field) =>
         !moving.carried.includes(field) ||
