@@ -14,7 +14,7 @@ import {
   inCalendar,
 } from "../src/config.js";
 import { connector } from "../src/definition.js";
-import { CalendarStub } from "./calendar-stub.js";
+import { CalendarStub } from "../../../scripts/proof/google-calendar-stub.js";
 
 const me = "me@example.com";
 
