@@ -7,15 +7,7 @@ import { ScriptedServer } from "../../../kit/test/scripted-server.js";
 import { stubKey } from "../../../scripts/proof/apple-bridge-stub.js";
 import { connector } from "../src/definition.js";
 import { MusicStub, type StubAlbum, type StubSong } from "./bridge.js";
-import {
-  albumType,
-  coreTypes,
-  edges,
-  folderType,
-  playlistType,
-  songType,
-  types,
-} from "./world.js";
+import { coreTypes, edges, types } from "./world.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -27,12 +19,6 @@ quietRun({
       types,
       edges,
     }).start();
-    marfa.kindTypes = {
-      song: songType,
-      album: albumType,
-      playlist: playlistType,
-      folder: folderType,
-    };
     coreTypes(marfa);
     marfa.install(connector());
     const bridge = await new MusicStub().start();

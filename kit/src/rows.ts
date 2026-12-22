@@ -181,6 +181,13 @@ export function ownersItem(kind: Spec, item: Item): boolean {
   );
 }
 
+function clearedFrom(kind: Spec, row: Item): readonly string[] {
+  return kind.ownerItems === undefined ||
+    kind.ownerItems.servedAs(row.id) === kind.type
+    ? kind.retired
+    : [];
+}
+
 export function suspended(
   kind: Spec,
   item: Item | undefined,
@@ -1245,7 +1252,7 @@ export class Rows {
       readOnly: (field) => mirrors(kind, field, row.properties),
       unreadable: (field) => unreadableIn(kind, field, row.properties),
       observe: (field) => kind.observed?.has(field) === true,
-      retired: kind.retired,
+      retired: clearedFrom(kind, row),
       preserveFirst: kind.firstAgreement === "preserve",
       firstHold: kind.firstAgreement === "hold",
       adopt: kind.adopt,

@@ -84,11 +84,6 @@ export class World {
       types: [videoType, channelType, playlistType],
       edges: ["in-collection"],
     }).start();
-    marfa.kindTypes = {
-      video: videoType,
-      channel: channelType,
-      playlist: playlistType,
-    };
     coreTypes(marfa);
     const google = await new GoogleStub().start();
     google.scope = `openid ${youtubeScope}`;

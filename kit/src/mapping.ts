@@ -227,6 +227,14 @@ export class FieldMap {
     ];
   }
 
+  // The view's name for a field of the target, or none where the mapping fills
+  // it from elsewhere.
+  unfilled(field: string): string | undefined {
+    if (!this.from.has(field) && !this.values.has(field))
+      return `${targetPrefix}${field}`;
+    return this.back.get(field) === field ? field : undefined;
+  }
+
   private isStatus(own: string): boolean {
     return this.ownStatus?.field === own;
   }
@@ -847,9 +855,9 @@ export async function planKinds<E extends SettingsDeclaration>(
       );
       continue;
     }
-    const lacking = fileFields.filter(
-      (field) => kind.fields.includes(field) && !resolved.fields.has(field),
-    );
+    const lacking = kind.fields.includes("blob_ref")
+      ? fileFields.filter((field) => !resolved.fields.has(field))
+      : [];
     if (lacking.length > 0) {
       stop(
         "mapping-target",

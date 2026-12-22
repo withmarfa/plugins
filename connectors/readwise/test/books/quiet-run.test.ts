@@ -2,7 +2,11 @@ import { expect, it } from "vitest";
 import { quietRun } from "../../../../kit/test/quiet-run.js";
 import { shelves } from "./shelves.js";
 
+const readerOff = "Reader is off";
+
 quietRun({
+  setup: "Books on",
+  without: { file: readerOff, picture: readerOff },
   sizes: [10, 210],
   async hold(size) {
     const run = await shelves();

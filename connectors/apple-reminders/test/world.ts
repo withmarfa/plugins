@@ -67,7 +67,6 @@ export async function world(): Promise<World> {
     types,
     edges,
   }).start();
-  marfa.kindTypes = { reminder: reminderType, list: listType };
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new AppleBridgeStub().start();
