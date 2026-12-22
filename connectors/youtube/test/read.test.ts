@@ -359,3 +359,17 @@ test.each([
     }
   },
 );
+
+test("a like that came in while playlists were off stays past the list once they are on again", async () => {
+  turnPlaylistsOff();
+  for (const id of ["old", "unliked", "new"]) w.youtube.liked(id);
+  await w.once();
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds = {};
+  w.marfa.saveMapping();
+  w.youtube.window = 1;
+  w.youtube.unlike("unliked");
+  expect(await w.once()).toBe(0);
+  expect(archived()).toEqual(["unliked"]);
+  expect(Object.keys(w.placesOf("old"))).toEqual(["LL"]);
+});

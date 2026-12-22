@@ -73,7 +73,7 @@ export async function commentsUnder(
     : top;
 }
 
-/** The repository GitHub shows each node in, `refused` where no token may read it, and nothing where GitHub shows it to none. */
+/** The repository GitHub shows each node in, `refused` where a token that could show it was not let to, and nothing where GitHub shows it to none. */
 export type HomesOf = (
   ids: readonly string[],
 ) => Promise<ReadonlyMap<string, string>>;
@@ -156,13 +156,15 @@ export async function rowsIn(
 
 // Another repository can take a name, and a connection can be from before a
 // mapping that dropped it, so GitHub is asked about each row on which the two do
-// not agree. `shown` also leaves out one that GitHub shows to nobody.
+// not agree. `also` holds the answers to take beside the repository itself:
+// `undefined` for a row that GitHub shows to nobody, and `refused`.
 export async function rowsProvenIn(
   context: Placing,
   homesOf: HomesOf,
   type: string,
   repository: Home,
-  options: Options & { shown?: boolean } = {},
+  also: readonly (string | undefined)[],
+  options: Options = {},
 ): Promise<Item[]> {
   const connected = await connectedIn(context, type, repository, options);
   const rows = new Map(
@@ -171,21 +173,37 @@ export async function rowsProvenIn(
       ...(await namedIn(context, type, repository, options)),
     ].map((row) => [row.id, row]),
   );
-  return provenIn(
+  return agreed(
     homesOf,
     repository,
     [...rows.values()],
     new Set(connected?.map((row) => row.id)),
-    options.shown,
+    also,
   );
 }
 
-export async function provenIn(
+/** Those of the rows `rowsIn` answered that GitHub shows in no other repository. */
+export const provenIn = (
+  context: Placing,
+  homesOf: HomesOf,
+  type: string,
+  repository: Home,
+  rows: readonly Item[],
+): Promise<Item[]> =>
+  agreed(
+    homesOf,
+    repository,
+    rows,
+    new Set(context.drops(type, inRepository) ? [] : rows.map((row) => row.id)),
+    [undefined],
+  );
+
+async function agreed(
   homesOf: HomesOf,
   repository: Home,
   rows: readonly Item[],
   connected: ReadonlySet<string>,
-  shown = false,
+  also: readonly (string | undefined)[],
 ): Promise<Item[]> {
   const isSure = (row: Item): boolean =>
     isKeyed(row, repository) ||
@@ -196,7 +214,7 @@ export async function provenIn(
   return rows.filter((row) => {
     if (isSure(row)) return true;
     const home = homes.get(linkOf(row) ?? "");
-    return home === repository.node || (home === undefined && !shown);
+    return home === repository.node || also.includes(home);
   });
 }
 

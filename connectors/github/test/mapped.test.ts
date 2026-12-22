@@ -335,6 +335,40 @@ describe("a kind mapped onto a type its connections do not take", () => {
     expect(archived()).toEqual([mine.node, taker.node].sort());
   });
 
+  it("leaves rows alone that a repository in another installation may hold, and settles them once that one answers", async () => {
+    map("repository");
+    const old = github.addRepository("someone/app");
+    const issue = github.addIssue(old, { title: "Old", ...closed() });
+    const comment = github.addComment(issue, "On the old one");
+    const talk = github.addDiscussion(old, { title: "Old talk" });
+    const said = github.addDiscussionComment(talk, "Said");
+    await ok();
+    age(issue);
+    const away = { id: 2, login: "elsewhere", suspended: true };
+    github.installations.push(away);
+    old.name = "app-old";
+    old.installation = 2;
+    const state = marfa.states.get("github")?.["state"] as {
+      repositories: Record<string, { installation: number }>;
+    };
+    Object.assign(state.repositories[old.node] ?? {}, { installation: 2 });
+    const taker = github.addRepository("someone/app");
+    const mine = github.addIssue(taker, { title: "Mine" });
+    const other = github.addRepository("someone/other");
+    await ok();
+    checkDue();
+    await ok();
+    expect(archived()).toEqual([]);
+    taker.installation = 3;
+    expect(await ok()).toContain("GitHub does not place");
+    expect(archived()).toEqual([]);
+    away.suspended = false;
+    await ok();
+    expect(archived()).toEqual([mine.node, taker.node].sort());
+    for (const { node } of [issue, comment, talk, said, other])
+      expect(row(node).state).toBe("active");
+  });
+
   it("asks GitHub where a closed issue is once its connection is kept again, and archives it only with its own repository", async () => {
     const source = github.addRepository("someone/source");
     const target = github.addRepository("someone/target");

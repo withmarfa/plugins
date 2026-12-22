@@ -187,7 +187,7 @@ export async function read(
     ]),
   );
 
-  // A like the list does not show is asked for, as is a video new to Marfa that is in no list of likes while the list is cut.
+  // A like the list does not show is asked for, as is a video new to Marfa that is in no list of likes while the list is cut, and a held video in no list, whose place in Liked videos an earlier mapping may have dropped.
   const cut = counted?.count !== undefined && counted.count > liked.length;
   const unlisted = [...(members.get(likes) ?? [])]
     .filter((key) => !likedNow.has(key))
@@ -197,7 +197,10 @@ export async function read(
         (id) => !likedNow.has(videoKey(account, id)) && !heldVideos.has(id),
       )
     : [];
-  const ratings = await api.ratings([...new Set([...unlisted, ...beyond])]);
+  const loose = [...heldVideos.keys()].filter((id) => !seen.has(id));
+  const ratings = await api.ratings([
+    ...new Set([...unlisted, ...beyond, ...loose]),
+  ]);
 
   // Unliked only when the video is still shown, since a deleted video answers `none` too.
   // A held video no list read is asked for if it lacks its length or is marked unavailable, which YouTube may have undone.

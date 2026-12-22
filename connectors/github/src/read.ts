@@ -186,10 +186,12 @@ function lostAccess(error: unknown): boolean {
 }
 
 // Each installation's token shows the private repositories of that installation
-// alone, and the read token refuses all private discussions.
+// alone, and the read token refuses all private discussions. Unless `every`
+// installation answered, one of the others may hold what no token shows.
 function homesWith(
   readers: ReadonlySet<Client>,
   discussionReaders: ReadonlySet<Client>,
+  every: boolean,
 ): HomesOf {
   return async (ids) => {
     const homes = new Map<string, string>();
@@ -215,8 +217,8 @@ function homesWith(
         unread = true;
       }
     }
-    if (unread)
-      for (const id of discussions) if (!homes.has(id)) homes.set(id, refused);
+    for (const id of every ? (unread ? discussions : []) : ids)
+      if (!homes.has(id)) homes.set(id, refused);
     return homes;
   };
 }
@@ -623,6 +625,7 @@ async function readAll(
   const homesOf = homesWith(
     new Set(clients.values()),
     new Set(discussionClients.values()),
+    Object.values(kept).every((one) => answered.has(one.installation)),
   );
   const releases = releaseOn(context);
   const releaseClients = new Map<number, Client>();
@@ -879,6 +882,7 @@ async function readAll(
         { node, owner, name, hidden: privateIn(privacy, node) },
         repository.discussions,
         check,
+        homesOf,
       );
       coverage.reached(`discussions-unreadable:${node}`);
       return since === undefined
@@ -1201,9 +1205,9 @@ async function takeOut(
   for (const type of [commentType, issueType, discussionType, pullRequestType])
     await archive(
       type,
-      (await rowsProvenIn(context, homesOf, type, repository)).flatMap(
-        (row) => linkOf(row) ?? [],
-      ),
+      (
+        await rowsProvenIn(context, homesOf, type, repository, [undefined])
+      ).flatMap((row) => linkOf(row) ?? []),
     );
   await takeOutFiles(context, repository);
   // Read after the archives above, so it is what they left active.
@@ -1216,9 +1220,14 @@ async function takeOut(
     repositoryFileType,
     directoryType,
   ]) {
-    const rows = await rowsProvenIn(context, homesOf, type, repository, {
-      rows: "all",
-    });
+    const rows = await rowsProvenIn(
+      context,
+      homesOf,
+      type,
+      repository,
+      [undefined, refused],
+      { rows: "all" },
+    );
     remaining += rows.filter((row) => row.state === "active").length;
   }
   // A starred repository keeps its row and its `synced`, since another process may still sync it: a lost star then only unmarks it.
@@ -1232,7 +1241,7 @@ async function takeOut(
       : []),
     ...(remaining > 0
       ? [
-          `${String(remaining)} active ${remaining === 1 ? "row" : "rows"} under it that this process did not archive, which another process may still sync`,
+          `${String(remaining)} active ${remaining === 1 ? "row" : "rows"} under it that this process did not archive, which another process may still sync or GitHub does not place`,
         ]
       : []),
     ...(starred
@@ -1637,7 +1646,7 @@ async function syncRepository(
     );
   }
   if (!options.check) return kept;
-  await checkComments(context, octokit, where, wrote);
+  await checkComments(context, octokit, where, options.homesOf, wrote);
   return { ...kept, checked: started.toISOString() };
 }
 
@@ -1750,9 +1759,13 @@ async function markRows(
     discussionType,
   ]) {
     // GitHub shows everyone what is in a public repository.
-    const rows = await rowsProvenIn(context, homesOf, type, repository, {
-      shown: !hidden,
-    });
+    const rows = await rowsProvenIn(
+      context,
+      homesOf,
+      type,
+      repository,
+      hidden ? [undefined, refused] : [],
+    );
     await context.derive(
       type,
       rows.flatMap((row) => linkOf(row) ?? []),
@@ -1846,12 +1859,11 @@ async function checkIssues(
     return !closed || quiet >= where.windowStart;
   });
   const unlisted = await provenIn(
+    context,
     homesOf,
+    issueType,
     repository,
     absent,
-    new Set(
-      context.drops(issueType, inRepository) ? [] : absent.map((row) => row.id),
-    ),
   );
   await archiveGone(context, octokit, where, unlisted, follower);
   // A row left out as closed and quiet was not checked, and keeps its conditions.
@@ -1978,6 +1990,7 @@ async function checkComments(
     scope: ReadonlySet<number>;
     hidden: boolean;
   },
+  homesOf: HomesOf,
   written: ReadonlySet<string>,
 ): Promise<void> {
   const repository = {
@@ -2040,9 +2053,19 @@ async function checkComments(
     where,
     rows.filter((row) => absent.includes(linkOf(row) ?? "")),
   );
+  const gone = new Set(
+    absent.filter((link) => !still.has(link) && !moved.has(link)),
+  );
+  const proven = await provenIn(
+    context,
+    homesOf,
+    commentType,
+    repository,
+    rows.filter((row) => gone.has(linkOf(row) ?? "")),
+  );
   await context.archive(
     commentType,
-    absent.filter((link) => !still.has(link) && !moved.has(link)),
+    proven.flatMap((row) => linkOf(row) ?? []),
   );
 }
 

@@ -1,6 +1,10 @@
 import { GraphqlResponseError } from "@octokit/graphql";
 import { RequestError } from "@octokit/request-error";
-import type { SettingsDeclaration, RunContext } from "@withmarfa/connector";
+import type {
+  Item,
+  RunContext,
+  SettingsDeclaration,
+} from "@withmarfa/connector";
 import {
   commentType,
   discussionCommentEntry,
@@ -16,8 +20,10 @@ import { loginOf } from "./graph.js";
 import {
   commentsUnder,
   listingOnce,
+  provenIn,
   rowsIn,
   type Home,
+  type HomesOf,
   type Placing,
 } from "./placed.js";
 
@@ -549,12 +555,12 @@ async function heldComments(
 }
 
 // Read before anything is written: rows written by this run have no connection yet.
-async function heldIn(
+async function heldOn(
   context: Placing,
-  repository: Home,
+  rows: readonly Item[],
 ): Promise<Map<string, string[]>> {
   const held = new Map<string, string[]>();
-  for (const row of await rowsIn(context, discussionType, repository)) {
+  for (const row of rows) {
     const link = linkOf(row);
     if (link === undefined) continue;
     held.set(link, await heldComments(context, link));
@@ -627,6 +633,7 @@ export async function syncDiscussions(
   where: { node: string; owner: string; name: string; hidden: boolean },
   last: { since: string } | undefined,
   full: boolean,
+  homesOf: HomesOf,
 ): Promise<{ since: string } | undefined> {
   const everything = full || last === undefined;
   const started = new Date().toISOString();
@@ -643,7 +650,10 @@ export async function syncDiscussions(
     node: where.node,
     name: `${where.owner}/${where.name}`,
   };
-  const held = everything ? await heldIn(context, repository) : undefined;
+  const rows = everything
+    ? await rowsIn(context, discussionType, repository)
+    : [];
+  const held = everything ? await heldOn(context, rows) : undefined;
   if (held !== undefined && context.drops(discussionType, inRepository))
     for (const { node } of listing.found)
       if (!held.has(node)) held.set(node, await heldComments(context, node));
@@ -663,7 +673,15 @@ export async function syncDiscussions(
     where.hidden,
   );
   if (held !== undefined) {
-    await archiveGone(context, octokit, held, comments, listing.found);
+    await archiveGone(context, octokit, held, comments, listing.found, (gone) =>
+      provenIn(
+        context,
+        homesOf,
+        discussionType,
+        repository,
+        rows.filter((row) => gone.has(linkOf(row) ?? "")),
+      ),
+    );
   }
   return {
     since: listing.found.reduce(
@@ -679,13 +697,16 @@ async function archiveGone(
   held: ReadonlyMap<string, readonly string[]>,
   comments: ReadonlyMap<string, readonly DiscussionComment[]>,
   listed: readonly Discussion[],
+  proven: (gone: ReadonlySet<string>) => Promise<Item[]>,
 ): Promise<void> {
   const returned = new Set(listed.map((one) => one.node));
   const absent = [...held.keys()].filter((link) => !returned.has(link));
   const still = new Set(
     (await discussionsByNode(octokit, absent)).map((one) => one.node),
   );
-  const goneDiscussions = absent.filter((link) => !still.has(link));
+  const goneDiscussions = (
+    await proven(new Set(absent.filter((link) => !still.has(link))))
+  ).flatMap((row) => linkOf(row) ?? []);
   const goneComments = goneDiscussions.flatMap((link) => held.get(link) ?? []);
   await context.archive(commentType, [
     ...goneComments,
@@ -812,7 +833,13 @@ export async function readNamedDiscussions(
     if (!where.synced.has(node)) continue;
     const octokit = where.clients.get(installation);
     if (octokit === undefined) continue;
-    const held = await heldIn(listing, { node, name: repository.full_name });
+    const held = await heldOn(
+      listing,
+      await rowsIn(listing, discussionType, {
+        node,
+        name: repository.full_name,
+      }),
+    );
     const gone = [...held.keys()].filter((link) => unseen.has(link));
     if (gone.length === 0) continue;
     settle(gone.flatMap((link) => held.get(link) ?? []));
