@@ -847,9 +847,9 @@ export async function planKinds<E extends SettingsDeclaration>(
       );
       continue;
     }
-    const lacking = fileFields.filter(
-      (field) => kind.fields.includes(field) && !resolved.fields.has(field),
-    );
+    const lacking = kind.fields.includes("blob_ref")
+      ? fileFields.filter((field) => !resolved.fields.has(field))
+      : [];
     if (lacking.length > 0) {
       stop(
         "mapping-target",
