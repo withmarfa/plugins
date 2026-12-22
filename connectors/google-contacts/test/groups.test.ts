@@ -455,7 +455,7 @@ const labelRows = () =>
 
 const mappingProblem = "mapping-connection:person:in-collection";
 
-test("with labels on a type that holds nobody, a labelled contact in the bin stays in Google with a condition, changed there or not, and one without a label is deleted", async () => {
+test("with labels on a type that holds nobody, a labeled contact in the bin stays in Google with a condition, changed there or not, and one without a label is deleted", async () => {
   labelsHoldNobody();
   const club = w.people.addGroup("Club");
   const changed = w.people.add(named("Changed"), [club]);
