@@ -5405,7 +5405,15 @@ export async function runOnce<E extends SettingsDeclaration>(
       agreement = agreed;
       store.set(item.id, agreement);
     }
-    const withdrawn = withdrawnFields(forRow(spec, item), item, agreement);
+    // One the agreement had no room for keeps waiting: a run for named rows is
+    // then handed this one, and reads its entry.
+    const withdrawn = withdrawnFields(
+      forRow(spec, item),
+      item,
+      agreement,
+    ).filter(
+      (field) => rows.vendorValue(item.id, field, agreement) !== undefined,
+    );
     if (withdrawn.length > 0) {
       await rows.putBack(item.id, withdrawn);
       item = rows.known(item.id) ?? item;

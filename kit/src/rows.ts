@@ -331,7 +331,7 @@ export function withdrawnFields(
     (field) =>
       field !== status &&
       field !== kind.link &&
-      agreement.moved?.[field] !== undefined &&
+      held(agreement.moved ?? {}, field) !== undefined &&
       mark(held(item.properties, field)) === "" &&
       !changed.includes(field) &&
       !mirrors(kind, field, item.properties),
@@ -2186,7 +2186,7 @@ export class Rows {
     return [];
   }
 
-  private vendorValue(
+  vendorValue(
     id: string,
     field: string,
     agreement: Agreement,

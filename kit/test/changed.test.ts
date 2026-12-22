@@ -835,11 +835,30 @@ describe("the fields a change names, where the vendor holds a value Marfa never 
     expect(note()).toBe("by the vendor");
   });
 
+  // Too long for the agreement to keep.
+  const long = "by the vendor".repeat(1000);
+  const lengthy = { ...bare, properties: { ...bare.properties, note: long } };
+
+  it("leave out one cleared whose value the agreement can't keep, which waits for a run that reads the item", async () => {
+    const held = await conflicted(lengthy);
+    held.entries = [];
+    harness.server.edit(id(), { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(harness.server.agreements.get(id())?.record["waiting"]).toEqual({
+      note: expect.any(String) as string,
+    });
+    held.entries = [lengthy];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    expect(note()).toBe(long);
+    expect(harness.server.agreements.get(id())?.record).not.toHaveProperty(
+      "waiting",
+    );
+  });
+
   it("leave out one a put-back emptied before its agreement was saved", async () => {
-    // Too long for the agreement to keep, so the put-back has only the empty note.
-    const long = "by the vendor".repeat(1000);
-    const entry = { ...bare, properties: { ...bare.properties, note: long } };
-    const held = await conflicted(entry);
+    const held = await conflicted(lengthy);
     held.entries = [];
     held.declined = new Set([id()]);
     let stopped = true;
@@ -856,7 +875,7 @@ describe("the fields a change names, where the vendor holds a value Marfa never 
     held.changes.length = 0;
     expect(await harness.twoWay(held)).toBe(0);
     expect(named(held)).toEqual([]);
-    held.entries = [entry];
+    held.entries = [lengthy];
     expect(await harness.twoWay(held)).toBe(0);
     expect(named(held)).toEqual([]);
     expect(note()).toBe(long);
