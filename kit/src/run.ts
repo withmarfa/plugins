@@ -115,6 +115,7 @@ import {
   type KindPlan,
   type Mapping,
   type Plan,
+  type TypeMap,
 } from "./mapping.js";
 import { readOnlyTypesOf } from "./read-only-types.js";
 import type { Clock } from "./runtime.js";
@@ -486,6 +487,22 @@ function tagged(
 ): { tags: TagChoice } | undefined {
   const tags = tagChoiceOf(kind, mapped, since);
   return tags === undefined ? undefined : { tags };
+}
+
+function madeBefore(one: Item, other: Item): boolean {
+  return one.created_at === other.created_at
+    ? one.id < other.id
+    : Date.parse(one.created_at) < Date.parse(other.created_at);
+}
+
+function partFrames(map: TypeMap, seen: Seen): Seen {
+  return {
+    ...seen,
+    frames: seen.frames.map((frame) => ({
+      ...frame,
+      item: map.apart(frame.item),
+    })),
+  };
 }
 
 export function observe(
@@ -4339,6 +4356,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     }
     if (
       agreement?.waiting === undefined ||
+      agreement.copy === true ||
       found === undefined ||
       found.spec.owned === false ||
       found.item.state === "trashed"
@@ -4665,6 +4683,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     };
     Reflect.deleteProperty(next, "linking");
     Reflect.deleteProperty(next, "attempted");
+    Reflect.deleteProperty(next, "copy");
     if (attempted === undefined) return next;
     if (agreement.link === undefined) return { ...next, made: attempted };
     // A remake's object is live at the vendor, and which two-way connections
@@ -5230,6 +5249,176 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${item.id} ${tagged ? `is tagged ${conflictedCopyTag}, which Marfa gives the copy it writes when two edits collide` : "was kept as a conflicted copy"}, so it is not created at the vendor: keep what you want from it in the original and put it in the bin${never ? "" : ", or remove the tag to have it created as a new item"}`,
     );
     return true;
+  };
+  // Where a kind lands on another type, the link is a plain property, which a
+  // copy holds beside its original. Nothing is agreed with the vendor for one,
+  // whatever an earlier run took it for, unless a create of its own was sent.
+  const agreeCopies = async (copies: readonly Item[]): Promise<void> => {
+    await store.fetch(copies.map(({ id }) => id));
+    for (const item of copies) {
+      const { id } = item;
+      const kind = forRow(lane(item.type).spec, item);
+      const had = store.get(id);
+      if (kind.owned === false || had?.copy === true) continue;
+      if (
+        making(outbound.get(id)) ||
+        (had?.attempted !== undefined && had.link === undefined)
+      ) {
+        if (had !== undefined) store.set(id, { ...had, copy: true });
+        continue;
+      }
+      outbound.delete(id);
+      if (had !== undefined) store.clear(id);
+      if (!kind.twoWay) continue;
+      store.set(id, {
+        vendor: {},
+        marfa: {},
+        ...(item.state === "trashed"
+          ? { state: "trashed" }
+          : {
+              state: "active",
+              waiting: {
+                [createKey]: had?.waiting?.[createKey] ?? item.updated_at,
+              },
+            }),
+        copy: true,
+      });
+    }
+  };
+  // Two of the connector's rows under one link are an item and a copy whose tag
+  // a person removed. The item is the one agreed under the link, or the older,
+  // since a copy is made after its original.
+  const siftCopies = async (
+    map: TypeMap,
+    rows: readonly Item[],
+  ): Promise<void> => {
+    const sharing = new Map<string, Item[]>();
+    for (const row of rows) {
+      const link = map.linkBy(row);
+      if (link === undefined || row.source !== connector.source) continue;
+      const key = `${row.type}\n${link}`;
+      sharing.set(key, [...(sharing.get(key) ?? []), row]);
+    }
+    const shared = [...sharing.values()].filter((held) => held.length > 1);
+    if (shared.length === 0) return;
+    await store.fetch(shared.flat().map(({ id }) => id));
+    const copies: Item[] = [];
+    for (const held of shared) {
+      const agreed = held.filter(
+        (row) => store.get(row.id)?.link === map.linkBy(row),
+      );
+      const item = (agreed.length > 0 ? agreed : held).reduce((one, other) =>
+        madeBefore(other, one) ? other : one,
+      );
+      copies.push(...held.filter((row) => row !== item));
+    }
+    for (const { id } of copies) map.copies.set(id, undefined);
+    await agreeCopies(copies.map((row) => map.apart(row)));
+  };
+  // Before any row is read, since a row's view shows its link or not.
+  const knowCopies = async (): Promise<void> => {
+    const map = applied.plan?.map;
+    const holding = [...specs.values()].filter(
+      ({ off, type }) => off === undefined && map?.holdsLink(type) === true,
+    );
+    if (map === undefined || holding.length === 0) return;
+    map.sift = (rows) => siftCopies(map, rows);
+    const listed = await store.waiting(setup.signal);
+    await store.fetch(listed);
+    for (const id of listed) {
+      const agreement = store.get(id);
+      if (agreement?.copy === true)
+        map.copies.set(id, agreement.linking ?? agreement.link);
+    }
+    for (const { type } of holding)
+      await agreeCopies(await setup.marfa.conflictedCopies(type));
+  };
+  // What the log says of a copy is read again without its original's link. A
+  // row it names that is new under its link, or in the bin, is first looked for
+  // beside the others under that link.
+  const partLoggedCopies = async (logged: Map<string, Seen>): Promise<void> => {
+    const map = applied.plan?.map;
+    if (map?.sift === undefined) return;
+    const links = new Map<string, Set<string>>();
+    for (const [id, { frames, purged }] of logged) {
+      const last = frames.at(-1)?.item;
+      const link = last === undefined ? undefined : map.linkBy(last);
+      if (
+        last === undefined ||
+        link === undefined ||
+        purged ||
+        last.source !== connector.source ||
+        (last.state !== "trashed" && store.get(id)?.link === link)
+      )
+        continue;
+      links.set(last.type, (links.get(last.type) ?? new Set()).add(link));
+    }
+    for (const [type, named] of links)
+      await setup.marfa.lookup(type, { links: [...named] });
+    const copies: Item[] = [];
+    for (const [id, seen] of logged) {
+      if (!map.copies.has(id)) continue;
+      const parted = partFrames(map, seen);
+      logged.set(id, parted);
+      const last = parted.frames.at(-1)?.item;
+      if (last !== undefined && !seen.purged) copies.push(last);
+    }
+    await agreeCopies(copies);
+  };
+  // A purge takes the row's agreement and may come after its tag was removed,
+  // so what says that a purged row was a copy is the item still standing under
+  // its link.
+  const dropCopiesPurges = async (logged: Map<string, Seen>): Promise<void> => {
+    const map = applied.plan?.map;
+    if (map?.sift === undefined) return;
+    const links = new Map<string, Map<string, Purge[]>>();
+    for (const purge of purged.values()) {
+      const link = map.linkBy(purge);
+      if (
+        link === undefined ||
+        purge.source !== connector.source ||
+        specs.get(purge.type)?.off !== undefined ||
+        making(outbound.get(purge.id)) ||
+        outbound.get(purge.id)?.acknowledged === true
+      )
+        continue;
+      const named = links.get(purge.type) ?? new Map<string, Purge[]>();
+      links.set(
+        purge.type,
+        named.set(link, [...(named.get(link) ?? []), purge]),
+      );
+    }
+    for (const [type, named] of links) {
+      const found = await setup.marfa.lookup(type, {
+        links: [...named.keys()],
+      });
+      await store.fetch(found.data.map(({ id }) => id));
+      for (const row of found.data) {
+        const link = map.linkBy(row);
+        if (link === undefined || row.source !== connector.source) continue;
+        const held = named.get(link) ?? [];
+        if (
+          store.get(row.id)?.link !== link &&
+          held.some((purge) => madeBefore(purge, row))
+        ) {
+          map.copies.set(row.id, undefined);
+          await agreeCopies([map.apart(row)]);
+          continue;
+        }
+        for (const { id } of held) {
+          purged.delete(id);
+          outbound.delete(id);
+          refusedOutbound.delete(id);
+          map.copies.set(id, undefined);
+          const seen = logged.get(id);
+          if (seen !== undefined) logged.set(id, partFrames(map, seen));
+          raised.set(
+            `purge-of-copy:${id}`,
+            `the purge of ${id} is not carried, since ${row.id} is the vendor's item under the link ${link} that both held, so the vendor keeps it`,
+          );
+        }
+      }
+    }
   };
   const loggedTags = (): Map<string, Spec> => {
     const logged = new Map<string, Spec>();
@@ -6087,6 +6276,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       )
     )
       await unscoped(saveOutbound);
+    await knowCopies();
     // A batch of archives an earlier run released and a stop cut short is
     // finished before this run writes anything else.
     await holds.finish(settling);
@@ -6242,6 +6432,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       ...waitingIds,
       ...outbound.keys(),
     ]);
+    await partLoggedCopies(read.rows);
     const connected = new Map(read.connected);
     const left = await connections.leftBehind(read.updated);
     for (const [id, since] of left) {
@@ -6456,6 +6647,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       store.set(id, next);
       if (carriable(next.waiting)) order.add(id);
     }
+    await dropCopiesPurges(read.rows);
     // Every row is in hand after a whole read of the log: past the cap only
     // where this one's rows overflowed it again.
     if (read.resync && read.incomplete === undefined) overflowed = overflowing;
@@ -7678,6 +7870,8 @@ export async function waitingInMarfa<E extends SettingsDeclaration>(
           narrowed: narrowedBy(plan, given.narrowed),
         };
   const specs = specsOf(setup.connector, setup.values, setup.narrowed, plan);
+  // It would write to the agreements of the run that planned the kinds.
+  if (plan !== undefined) plan.map.sift = undefined;
   const read = await new Watch(
     setup.marfa,
     [...specs.values()]

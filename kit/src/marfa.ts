@@ -454,8 +454,46 @@ export class Marfa {
     return this.types?.out(type) ?? type;
   }
 
-  seen<T extends Item>(item: T): T {
+  // Every row read from Marfa comes through here, with its tags where the read
+  // answers them, so a conflicted copy never shows its original's link.
+  seen<T extends Item>(item: T, tags: readonly string[] = []): T {
+    this.noteCopy(item, tags);
     return this.types?.item(item) ?? item;
+  }
+
+  private noteCopy(item: Item, tags: readonly string[]): void {
+    if (
+      tags.includes(conflictedCopyTag) &&
+      this.types?.heldLink(item.type) !== undefined &&
+      !this.types.copies.has(item.id)
+    )
+      this.types.copies.set(item.id, undefined);
+  }
+
+  // Before the kit writes the link on a row, so the answer shows it.
+  ownLink(id: string, link: string): void {
+    if (this.types?.copies.has(id) === true) this.types.copies.set(id, link);
+  }
+
+  private async sifted(rows: readonly Item[]): Promise<Item[]> {
+    await this.types?.sift?.(rows);
+    return rows.map((row) => this.types?.apart(row) ?? row);
+  }
+
+  // The rows tagged as conflicted copies where the link is a plain property.
+  async conflictedCopies(type: string): Promise<Item[]> {
+    if (this.types?.holdsLink(type) !== true) return [];
+    const rows: Item[] = [];
+    const target = this.out(type);
+    for await (const { item, tags } of this.raw.walkOwnRows(
+      target,
+      "any",
+      "metadata",
+      undefined,
+      conflictedCopyTag,
+    ))
+      if (item.type === target) rows.push(this.seen(item, tags));
+    return rows;
   }
 
   private unmapped: Marfa | undefined;
@@ -481,12 +519,11 @@ export class Marfa {
     const found = { data: [] as Item[], tombstones: [] as Tombstone[] };
     const seen = new Set<string>();
     for (const read of "ids" in by ? reads.slice(0, 1) : reads) {
-      const held = this.types?.heldLink(read);
       let answer: { data: Item[]; tombstones: Tombstone[] };
-      if (held !== undefined && "links" in by) {
+      if (this.types?.heldLink(read) !== undefined && "links" in by) {
         // The target finds no row by a link it does not name as its own, so
         // the rows are read by id and kept where they hold the link now.
-        const ids = await this.linksOf(read, held);
+        const ids = await this.linksOf(read);
         const named = new Set(by.links);
         const listed = await this.raw.lookup(read, {
           ids: [
@@ -494,17 +531,22 @@ export class Marfa {
           ],
         });
         answer = {
-          data: listed.data.filter((row) => {
-            const link = row.properties[held];
-            return typeof link === "string" && named.has(link);
+          data: (
+            await this.sifted(listed.data.map((row) => this.seen(row)))
+          ).filter((row) => {
+            const link = this.types?.linkBy(row);
+            return link !== undefined && named.has(link);
           }),
           tombstones: [],
         };
-      } else answer = await this.raw.lookup(read, by);
+      } else {
+        const listed = await this.raw.lookup(read, by);
+        answer = { ...listed, data: listed.data.map((row) => this.seen(row)) };
+      }
       for (const row of answer.data) {
         if (seen.has(row.id)) continue;
         seen.add(row.id);
-        found.data.push(this.seen(row));
+        found.data.push(row);
       }
       found.tombstones.push(...answer.tombstones);
     }
@@ -517,32 +559,19 @@ export class Marfa {
     Promise<Map<string, Set<string>>>
   >();
 
-  private linksOf(
-    target: string,
-    field: string,
-  ): Promise<Map<string, Set<string>>> {
+  private linksOf(target: string): Promise<Map<string, Set<string>>> {
     let held = this.heldLinks.get(target);
     if (held === undefined) {
       held = (async () => {
         const ids = new Map<string, Set<string>>();
-        const walk = pages(async (cursor) => {
-          const { data, error, response } = await this.client.GET("/items", {
-            params: {
-              query: {
-                type: target,
-                state: "any",
-                limit: listingPage,
-                ...(cursor !== undefined && { cursor }),
-              },
-            },
-          });
-          if (data === undefined) throw refusal(response, error);
-          return data;
-        });
-        for await (const listed of walk) {
-          const row = "item" in listed ? listed.item : listed;
-          const link = row.properties[field];
-          if (row.type === target && typeof link === "string")
+        for await (const { item: row, tags } of this.raw.walkOwnRows(
+          target,
+          "any",
+          "metadata",
+        )) {
+          this.noteCopy(row, tags);
+          const link = this.types?.linkBy(row);
+          if (row.type === target && link !== undefined)
             ids.set(link, (ids.get(link) ?? new Set()).add(row.id));
         }
         return ids;
@@ -554,13 +583,12 @@ export class Marfa {
   }
 
   private noteLink(item: Item): void {
-    const field = this.types?.heldLink(item.type);
     const held = this.heldLinks.get(item.type);
-    if (field === undefined || held === undefined) return;
-    const link = item.properties[field];
+    if (held === undefined) return;
+    const link = this.types?.linkBy(item);
     void held.then((ids) => {
       for (const holders of ids.values()) holders.delete(item.id);
-      if (typeof link === "string")
+      if (link !== undefined)
         ids.set(link, (ids.get(link) ?? new Set()).add(item.id));
     });
   }
@@ -1163,19 +1191,25 @@ export class Marfa {
   ): Promise<Item[]> {
     const rows: Item[] = [];
     let counted = 0;
+    const tagged = this.types?.holdsLink(type) === true;
     const walk = this.walkReads(
       type,
       state,
-      edges ? "edges" : undefined,
+      edges
+        ? tagged
+          ? "edges,metadata"
+          : "edges"
+        : tagged
+          ? "metadata"
+          : undefined,
       bound?.most,
     );
-    for await (const { item } of walk) {
-      const row = this.seen(item);
+    for await (const { item, tags } of walk) {
+      const row = this.seen(item, tags);
       rows.push(row);
-      if (bound?.counts(row) === true && (counted += 1) >= bound.most)
-        return rows;
+      if (bound?.counts(row) === true && (counted += 1) >= bound.most) break;
     }
-    return rows;
+    return this.sifted(rows);
   }
 
   async taggedRows(type: string): Promise<TaggedRow[]> {
@@ -1185,14 +1219,15 @@ export class Marfa {
       "any",
       "metadata",
     ))
-      rows.push({ item: this.seen(raw), raw, tags });
-    return rows;
+      rows.push({ item: this.seen(raw, tags), raw, tags });
+    const items = await this.sifted(rows.map(({ item }) => item));
+    return rows.map((row, at) => ({ ...row, item: items[at] ?? row.item }));
   }
 
   private async *walkReads(
     type: string,
     state: "any" | "active",
-    include: "edges" | "metadata" | undefined,
+    include: "edges" | "metadata" | "edges,metadata" | undefined,
     first?: number,
   ): AsyncGenerator<{ item: Item; tags: string[] }> {
     for (const read of this.types?.reads(type) ?? [type])
@@ -1207,8 +1242,9 @@ export class Marfa {
   private async *walkOwnRows(
     type: string,
     state: "any" | "active",
-    include: "edges" | "metadata" | undefined,
+    include: "edges" | "metadata" | "edges,metadata" | undefined,
     first = listingPage,
+    tag?: string,
   ): AsyncGenerator<{ item: Item; tags: string[] }> {
     const walk = pages(async (cursor) => {
       const { data, error, response } = await this.client.GET("/items", {
@@ -1217,6 +1253,7 @@ export class Marfa {
             type,
             state,
             ...(include !== undefined && { include }),
+            ...(tag !== undefined && { tags: tag }),
             limit:
               cursor === undefined ? Math.min(first, listingPage) : listingPage,
             ...(cursor !== undefined && { cursor }),
@@ -1449,7 +1486,7 @@ export class Marfa {
     });
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);
-    return this.seen(data.item);
+    return this.seen(data.item, data.metadata.tags);
   }
 
   async tags(id: string): Promise<string[] | undefined> {
@@ -1468,7 +1505,7 @@ export class Marfa {
     if (response.status === 404) return undefined;
     if (data === undefined) throw refusal(response, error);
     return {
-      item: this.seen(data.item),
+      item: this.seen(data.item, data.metadata.tags),
       raw: data.item,
       tags: data.metadata.tags,
     };
@@ -1491,11 +1528,8 @@ export class Marfa {
       if (metadata.length !== data.data.length)
         throw new Error("a bulk read answered without each item's metadata");
       data.data.forEach((raw, at) => {
-        found.set(raw.id, {
-          item: this.seen(raw),
-          raw,
-          tags: metadata[at]?.tags ?? [],
-        });
+        const tags = metadata[at]?.tags ?? [];
+        found.set(raw.id, { item: this.seen(raw, tags), raw, tags });
       });
     }
     return found;
@@ -1649,20 +1683,26 @@ export class Marfa {
     id: string,
     properties: Record<string, unknown>,
   ): Promise<Item> {
+    const type = this.types?.servedAs(original.id) ?? this.out(original.type);
+    const held = {
+      ...(this.types?.properties(properties, { id: original.id }) ??
+        properties),
+    };
+    const link = this.types?.heldLink(type);
+    if (link !== undefined) Reflect.deleteProperty(held, link);
     const { data, error, response } = await this.client.POST("/items", {
       body: {
         id,
         conflicted_copy_of: original.id,
-        type: this.types?.servedAs(original.id) ?? this.out(original.type),
+        type,
         ...(original.tier !== undefined && { tier: original.tier }),
         occurred_at: original.occurred_at,
-        properties:
-          this.types?.properties(properties, { id: original.id }) ?? properties,
+        properties: held,
       },
     });
     if (data === undefined) throw refusal(response, error);
     if (data.acknowledged !== true) this.landed.writes += 1;
-    return this.seen(data.item);
+    return this.seen(data.item, data.metadata.tags);
   }
 
   // Replaces a row's properties at the version read; on a moved version the

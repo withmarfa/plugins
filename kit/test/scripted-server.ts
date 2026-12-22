@@ -94,7 +94,12 @@ export interface EdgeRow {
 }
 
 export type Event =
-  | { id: number; event: string; item: Row }
+  | {
+      id: number;
+      event: string;
+      item: Row;
+      metadata?: Record<string, unknown>;
+    }
   | {
       id: number;
       event: string;
@@ -1408,7 +1413,12 @@ export class ScriptedServer {
   }
 
   private announce(event: string, row: Row): void {
-    this.log.push({ id: this.log.length + 1, event, item: { ...row } });
+    this.log.push({
+      id: this.log.length + 1,
+      event,
+      item: { ...row },
+      metadata: this.metadata(row),
+    });
   }
 
   private announceEdge(
@@ -3007,6 +3017,12 @@ export class ScriptedServer {
         (query.get("source") === null || row.source === query.get("source")) &&
         (state === "any" || row.state === state) &&
         (query.get("tier") === null || row.tier === query.get("tier")) &&
+        (query.get("tags") ?? "")
+          .split(",")
+          .every(
+            (tag) =>
+              tag === "" || this.tags.get(row.id)?.includes(tag) === true,
+          ) &&
         (terms === undefined ||
           terms.some(
             (term) =>
@@ -3140,7 +3156,11 @@ export class ScriptedServer {
                 purged_with: event.purged_with,
               }),
             }
-          : { event_type: event.event, item: this.wire(event.item) },
+          : {
+              event_type: event.event,
+              item: this.wire(event.item),
+              metadata: event.metadata,
+            },
         event.id,
       );
       sent += 1;
