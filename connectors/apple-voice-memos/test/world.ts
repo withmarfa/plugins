@@ -40,7 +40,6 @@ export async function world(): Promise<World> {
     types,
     edges,
   }).start();
-  marfa.kindTypes = { recording: recordingType, folder: folderType };
   coreTypes(marfa);
   const harness = new Harness(marfa);
   const bridge = await new VoiceMemosStub().start();

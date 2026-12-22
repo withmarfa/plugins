@@ -190,6 +190,30 @@ describe("a kind mapped onto another type", () => {
       "common.gone, which the instance does not hold",
     );
   });
+
+  it.each(["blob_ref", "mime_type"])(
+    "stops a kind that holds a file where the target lacks %s",
+    async (lacked) => {
+      const text = { type: "string" as const };
+      const fields = { ...linkedType.fields, blob_ref: text, mime_type: text };
+      harness.server.types.set(linkedType.id, { ...linkedType, fields });
+      harness.server.types.set("common.half", {
+        id: "common.half",
+        fields: Object.fromEntries(
+          Object.entries(fields).filter(([name]) => name !== lacked),
+        ),
+      });
+      mapTo("common.half");
+      const held = vendor([one]);
+      held.kindType = { ...linkedType, fields };
+      held.kindFields = [...Object.keys(fields)];
+      expect(await harness.twoWay(held)).toBe(0);
+      expect(harness.server.rows).toEqual([]);
+      expect(harness.problems()["mapping-target:entry"]).toContain(
+        `common.half, which lacks ${lacked}`,
+      );
+    },
+  );
 });
 
 describe("a kind turned off", () => {

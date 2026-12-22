@@ -65,7 +65,7 @@ export const GROUPS = [
   { name: "apple-notes", instance: "own", statements: 17, seconds: 11 },
   { name: "apple-reminders", instance: "own", statements: 9, seconds: 5 },
   { name: "tags", instance: "own", statements: 8, seconds: 200 },
-  { name: "podcasts", instance: "own", statements: 11 },
+  { name: "podcasts", instance: "own", statements: 12 },
 ] as const satisfies readonly Group[];
 
 export type GroupName = (typeof GROUPS)[number]["name"];

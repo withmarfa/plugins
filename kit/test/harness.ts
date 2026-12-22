@@ -612,7 +612,11 @@ export class Harness {
 
   constructor(readonly server: ScriptedServer) {
     server.settings = { test_token: secretToken };
-    server.kindTypes = { entry: testType.id, note: noteType.id };
+    server.kindTypes = {
+      entry: testType.id,
+      note: noteType.id,
+      ...server.kindTypes,
+    };
   }
 
   static async create(): Promise<Harness> {
