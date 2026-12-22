@@ -129,6 +129,7 @@ import {
   reasonBytes,
   Store,
   beforeTrashBytes,
+  restoreBytes,
   withRefusal,
   purgeOf,
   purgeRefusalLimit,
@@ -173,6 +174,7 @@ import { checkedJson, intentOf as checkedEntry } from "./inbound-retry.js";
 import { accessTokenOf } from "./access-token.js";
 import {
   captureChange,
+  withoutKept,
   restoreChange,
   publicIntent,
   outboundToken,
@@ -3440,7 +3442,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           request: intent.request,
           baseline: intent.baseline,
           operation: activeOutbound.operation,
-          ...(agreement !== undefined && { agreement }),
+          ...(agreement !== undefined && {
+            agreement: withoutKept(agreement),
+          }),
           ...(activeOutbound.moved !== undefined && {
             moved: activeOutbound.moved,
           }),
@@ -3575,7 +3579,9 @@ export async function runOnce<E extends SettingsDeclaration>(
           acknowledged: true,
           ...(entry !== undefined && { answer: entry }),
           ...(confirmationAgreement !== undefined && {
-            confirmationAgreement: structuredClone(confirmationAgreement),
+            confirmationAgreement: structuredClone(
+              withoutKept(confirmationAgreement),
+            ),
           }),
           ...(activeOutbound.supersedes === true && {
             superseding: captureChange(activeOutbound.change),
@@ -3615,8 +3621,8 @@ export async function runOnce<E extends SettingsDeclaration>(
           // Sent next, so it may land unanswered.
           ...(trashing && { doubted: true as const }),
         };
-        if (!fits(next)) Reflect.deleteProperty(next, "theirs");
-        if (!fits(next)) return false;
+        if (!fits(next, restoreBytes)) Reflect.deleteProperty(next, "theirs");
+        if (!fits(next, restoreBytes)) return false;
         store.set(item.id, next);
         try {
           await store.flush([item.id], check);
@@ -3979,6 +3985,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     await saveOutbound();
     return true;
   };
+  const journaled = ({ change }: OutboundRecord): Change =>
+    restoreChange(change, store.get(change.item.id)?.beforeTrash);
   const finishOutbound = async (id: string): Promise<void> => {
     if (!outbound.has(id)) return;
     check();
@@ -6629,7 +6637,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       if (!connected.has(id)) connected.set(id, since);
     }
     for (const record of outbound.values()) {
-      const change = restoreChange(record.change);
+      const change = journaled(record);
       if (record.rejected !== undefined)
         refusedOutbound.set(change.item.id, {
           change,
@@ -6964,7 +6972,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         const found = live.get(id);
         const over = making(record)
           ? await overtaken(record, found)
-          : restoreChange(record.change);
+          : journaled(record);
         if (over === undefined) await madeAgain(record, found);
         if (typeof over !== "object" || over.kind !== "trashed") continue;
         if (replayUnproven(over, found) !== undefined) continue;
@@ -7069,7 +7077,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       await finishOutbound(id);
     };
     const replay = async (record: OutboundRecord): Promise<void> => {
-      const captured = restoreChange(record.change);
+      const captured = journaled(record);
       const id = captured.item.id;
       recovered.add(id);
       const suspend = (reason: string): void => {

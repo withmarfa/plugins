@@ -175,8 +175,11 @@ const recordBytes = 16 * 1024;
 // later refusal's reason still fits beside them.
 export const theirsBytes = recordBytes / 2;
 
-// The same half, for what `keepBeforeTrash` keeps.
+// The same half, for what `keepBeforeTrash` keeps, and the room left beside it
+// for what edits in the bin and the restore add: a time for each field, and a
+// refusal with its reason.
 export const beforeTrashBytes = recordBytes / 2;
+export const restoreBytes = recordBytes / 4;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -374,8 +377,8 @@ export function capBytes(text: string, bytes: number): string {
   return kept;
 }
 
-export function fits(agreement: Agreement): boolean {
-  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes;
+export function fits(agreement: Agreement, spare = 0): boolean {
+  return Buffer.byteLength(JSON.stringify(agreement)) <= recordBytes - spare;
 }
 
 // The reason goes first where both would pass the instance's cap, and nothing

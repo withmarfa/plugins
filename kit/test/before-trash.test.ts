@@ -4,6 +4,7 @@ import {
   type Change,
   type ConnectionDefinition,
   type JsonValue,
+  type OutboundContext,
 } from "../src/define.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
@@ -40,11 +41,31 @@ const colorOf = (value: JsonValue | undefined): string =>
 function fixture(quotes: Record<string, Quote>) {
   const held = new Map(Object.entries(quotes));
   const changes: Change[] = [];
-  const fault: { sent?: "before" | "after"; carriesFrom?: string } = {};
+  const fault: {
+    sent?: "before" | "after";
+    down?: boolean;
+    journals?: boolean;
+    carriesFrom?: string;
+  } = {};
   const lose = (at: "before" | "after") => {
     if (fault.sent !== at) return;
     delete fault.sent;
     throw new Unreachable("the answer was lost");
+  };
+  const journaled = async (
+    change: Change,
+    { outbound }: OutboundContext,
+    send: () => void | Promise<void>,
+  ): Promise<void> => {
+    const { id } = change.item;
+    const intent =
+      fault.journals === true
+        ? (outbound.get(id) ??
+          (await outbound.save(change, { request: null, baseline: null })))
+        : undefined;
+    if (fault.down === true) throw new Unreachable("the vendor is down");
+    await send();
+    if (intent !== undefined) await outbound.acknowledge(id, intent.token);
   };
   const linkOf = ({ item }: Pick<Change, "item">) =>
     String(item.properties["vendor_id"]);
@@ -84,7 +105,10 @@ function fixture(quotes: Record<string, Quote>) {
             quote.title = String(change.item.properties["title"]);
           return undefined;
         }
-        if (quote === undefined) return undefined;
+        if (quote === undefined) {
+          await journaled(change, context, () => undefined);
+          return undefined;
+        }
         const under = [...held].filter(([, one]) => one.under === link);
         const { items } = await context.inspect(linkedType.id, {
           links: under.map(([id]) => id),
@@ -98,22 +122,26 @@ function fixture(quotes: Record<string, Quote>) {
         ])
           if (!(await context.keepBeforeTrash(item, { color })))
             throw new Declined("its color would be lost");
-        lose("before");
-        held.delete(link);
-        for (const [id] of under) held.delete(id);
-        lose("after");
+        await journaled(change, context, () => {
+          lose("before");
+          held.delete(link);
+          for (const [id] of under) held.delete(id);
+          lose("after");
+        });
         return undefined;
       },
       async remake(change, context) {
         changes.push(change);
         const link = linkOf(change);
         if (held.has(link)) return false;
-        const id = `${link}+`;
-        held.set(id, {
-          title: String(change.item.properties["title"]),
-          color: colorOf(change.beforeTrash),
+        await journaled(change, context, async () => {
+          const id = `${link}+`;
+          held.set(id, {
+            title: String(change.item.properties["title"]),
+            color: colorOf(change.beforeTrash),
+          });
+          await context.setLink(change.item, id);
         });
-        await context.setLink(change.item, id);
         return true;
       },
     });
@@ -152,22 +180,29 @@ it("gives a restore what the vendor held, and drops it once the restore is answe
   expect(kept("a")).toBeUndefined();
 });
 
-it("keeps it through a trash whose answer was lost, for the trash sent again and the restore", async () => {
-  const f = await seeded();
-  harness.server.trash(row("a").id);
-  f.fault.sent = "after";
-  await f.once();
-  expect([...f.held]).toEqual([]);
-  f.changes();
-  await f.once();
-  expect(f.changes().map((one) => [one.kind, one.beforeTrash])).toEqual([
-    ["trashed", { color: "red" }],
-  ]);
+it.each([
+  ["", false],
+  [", from the outbound journal", true],
+])(
+  "keeps it through a trash whose answer was lost, for the trash sent again%s and the restore",
+  async (_, journals) => {
+    const f = await seeded();
+    f.fault.journals = journals;
+    harness.server.trash(row("a").id);
+    f.fault.sent = "after";
+    await f.once();
+    expect([...f.held]).toEqual([]);
+    f.changes();
+    await f.once();
+    expect(f.changes().map((one) => [one.kind, one.beforeTrash])).toEqual([
+      ["trashed", { color: "red" }],
+    ]);
 
-  harness.server.restore(row("a").id);
-  await f.once();
-  expect(f.held.get("a+")?.color).toBe("red");
-});
+    harness.server.restore(row("a").id);
+    await f.once();
+    expect(f.held.get("a+")?.color).toBe("red");
+  },
+);
 
 it.each([
   ["after", "a+"],
@@ -276,4 +311,44 @@ it("says before the delete that a value over the limit is not kept", async () =>
   expect(harness.problems()[`declined:${row("a").id}`]).toContain(
     "its color would be lost",
   );
+});
+
+it.each([
+  ["declines a trash with no room left for the edit and restore of", 8000, "a"],
+  ["keeps what fits beside the edit and restore of", 2000, "a+"],
+] as const)("%s a row whose agreement is half full", async (_, size, left) => {
+  const color = "r".repeat(size);
+  const f = await seeded({ a: { title: "One", color } });
+  const { id } = row("a");
+  Object.assign(harness.agreement(id) ?? {}, {
+    tags: { marfa: ["t".repeat(8050)] },
+  });
+  harness.server.trash(id);
+  await f.once();
+  harness.server.edit(id, { title: "Mine" });
+  await f.once();
+  harness.server.restore(id);
+  await f.once();
+  expect([...f.held.keys()]).toEqual([left]);
+  expect(f.held.get(left)?.title).toBe("Mine");
+  expect(f.held.get(left)?.color === color).toBe(true);
+});
+
+it("carries many journaled restores after a run that finds the vendor down", async () => {
+  const color = "r".repeat(3000);
+  const ids = Array.from({ length: 100 }, (_, at) => `q${String(at)}`);
+  const f = await seeded(
+    Object.fromEntries(ids.map((id) => [id, { title: id, color }])),
+  );
+  for (const id of ids) harness.server.trash(row(id).id);
+  await f.once();
+  expect(f.held.size).toBe(0);
+  for (const id of ids) harness.server.restore(row(id).id);
+  Object.assign(f.fault, { journals: true, down: true });
+  await f.once();
+  expect(harness.kept()["outbound"]).toHaveLength(100);
+  f.fault.down = false;
+  await f.once();
+  expect([...f.held.keys()]).toEqual(ids.map((id) => `${id}+`));
+  expect([...f.held.values()].every((one) => one.color === color)).toBe(true);
 });

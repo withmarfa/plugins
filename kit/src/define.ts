@@ -515,6 +515,7 @@ export interface Change {
 
 export interface OutboundIntent {
   readonly token: string;
+  /** Without `beforeTrash`, which the change handed to the replay has. */
   readonly change: Change;
   readonly request: JsonValue;
   readonly baseline: JsonValue;
@@ -578,9 +579,9 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * the row trashed, or one in the bin with it.
    *
    * `false` keeps nothing: the value is over 8 KiB, or the row has no room for
-   * it, so decline a delete the vendor cannot undo. Where the vendor no longer
-   * shows the object as it was, leave what an earlier try kept. Only while a
-   * trash is carried.
+   * it beside what a restore adds, so decline a delete the vendor cannot undo.
+   * Where the vendor no longer shows the object as it was, leave what an
+   * earlier try kept. Only while a trash is carried.
    */
   readonly keepBeforeTrash: (item: Item, value: JsonValue) => Promise<boolean>;
   /**

@@ -76,8 +76,18 @@ export interface OriginalStep {
   requestNotApplied?: true;
 }
 
+// What `keepBeforeTrash` kept stays in the row's agreement in Marfa alone: the
+// state that holds the journal has no room for one a row.
+export function withoutKept<Holds extends { beforeTrash?: JsonValue }>(
+  holds: Holds,
+): Holds {
+  const left = { ...holds };
+  Reflect.deleteProperty(left, "beforeTrash");
+  return left;
+}
+
 export function captureChange(change: Change): CapturedChange {
-  const { changed, unagreed, connections, ...rest } = change;
+  const { changed, unagreed, connections, ...rest } = withoutKept(change);
   return JSON.parse(
     JSON.stringify({
       ...rest,
@@ -103,10 +113,14 @@ export function captureChange(change: Change): CapturedChange {
   ) as CapturedChange;
 }
 
-export function restoreChange(change: CapturedChange): Change {
+export function restoreChange(
+  change: CapturedChange,
+  beforeTrash?: JsonValue,
+): Change {
   const { changed, unagreed, connections, ...rest } = structuredClone(change);
   return {
     ...rest,
+    ...(beforeTrash !== undefined && { beforeTrash }),
     changed: new Set(changed),
     ...(unagreed !== undefined && { unagreed: new Set(unagreed) }),
     ...(connections !== undefined && {
