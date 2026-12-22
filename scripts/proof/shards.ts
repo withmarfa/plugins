@@ -29,6 +29,7 @@ export const GROUPS = [
   { name: "github-coverage", instance: "shared", statements: 5, seconds: 62 },
   { name: "github-relations", instance: "shared", statements: 1, seconds: 45 },
   { name: "github-releases", instance: "own", statements: 6, seconds: 20 },
+  { name: "github-mapping", instance: "own", statements: 4, seconds: 20 },
   {
     name: "connection-evolution",
     instance: "shared",

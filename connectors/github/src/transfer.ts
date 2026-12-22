@@ -8,10 +8,8 @@ import { RequestError } from "@octokit/request-error";
 import {
   commentEntry,
   commentType,
-  inRepository,
   commentsOn,
   issueType,
-  repositoryType,
   type Comment,
   type Issue,
   type Relations,
@@ -19,15 +17,13 @@ import {
 } from "./entries.js";
 import { status, type Client } from "./github.js";
 import { issuesByNode, nodesOfNumbers } from "./graph.js";
+import { rowsIn, whereOf, type Placing } from "./placed.js";
 
 // A transfer gives an issue a new node, number and address and keeps its comments. The old address answering 301 to the new issue is the proof; titles are never matched.
 // Live check, 2026-12-04, three transfers between private repositories: the new issue keeps its `created_at` and answers at once, and the target's issue list omits it for several seconds more. Its comments are copied a moment after, with new ids and node ids and the old `created_at`, `updated_at` and text. The `TransferredEvent` (REST timeline and GraphQL alike) shows 3 to 15 seconds after, as the old issue address turns from 200 to 301 and an old comment address from 200 to 404, never 301. Old node ids no longer resolve in GraphQL.
 // Not seen: the event before the 301, a lag past `transferWindow`, and whether the copies keep their author (one account made every item). Those stay guarded.
 
-type Context = Pick<
-  RunContext<SettingsDeclaration>,
-  "linked" | "known" | "log"
->;
+type Context = Placing & Pick<RunContext<SettingsDeclaration>, "log">;
 
 // How long GitHub may take to record a transfer on the new issue's timeline (15 seconds at most in the live check): an issue Marfa has no row for, changed within it and made earlier, with no transfer on its timeline, waits for the next run.
 export const transferWindow = 2 * 60 * 1000;
@@ -153,20 +149,20 @@ export async function movedFrom(
     const [owner = "", name = ""] = from.name.split("/");
     let rows = held.get(from.id);
     if (rows === undefined) {
-      rows = await context.linked(issueType, inRepository, {
-        type: repositoryType,
-        id: from.id,
+      rows = await rowsIn(context, issueType, {
+        node: from.id,
+        name: from.name,
       });
       held.set(from.id, rows);
     }
     for (const row of rows) {
       const link = linkOf(row);
-      const number = row.properties["number"];
+      const { number } = whereOf(row);
       if (
         link === undefined ||
         link === issue.node ||
         claimed.has(link) ||
-        typeof number !== "number" ||
+        number === undefined ||
         !sameInstant(row.occurred_at, issue.createdAt)
       ) {
         continue;
@@ -204,14 +200,13 @@ export async function movedNamed(
   const { items } = await context.inspect(issueType, { links: [...unseen] });
   for (const row of items) {
     const link = linkOf(row);
-    const number = row.properties["number"];
-    const repository = row.properties["repository"];
+    const { number, repository } = whereOf(row);
     if (
       row.state !== "active" ||
       link === undefined ||
       !unseen.includes(link) ||
-      typeof number !== "number" ||
-      typeof repository !== "string"
+      number === undefined ||
+      repository === undefined
     ) {
       continue;
     }
@@ -247,6 +242,13 @@ export function withMoves(
   });
 }
 
+const commentsOnIssue = async (
+  context: Pick<Placing, "linked">,
+  id: string,
+): Promise<Item[]> =>
+  (await context.linked(commentType, commentsOn, { type: issueType, id })) ??
+  [];
+
 // The copies keep author, time and text, so those find each one. A row edited in Marfa is found by author and time only once every exact match is made, so the order of the copies does not matter.
 export async function withMovedComments(
   context: Context,
@@ -267,10 +269,7 @@ export async function withMovedComments(
         .filter((one) => wanted(one) === issue)
         .map((one) => one.source_id),
     );
-    const rows = await context.linked(commentType, commentsOn, {
-      type: issueType,
-      id: issue,
-    });
+    const rows = await commentsOnIssue(context, issue);
     // A row already under a copy's own node is that copy's.
     for (const row of rows) {
       const link = linkOf(row);
@@ -278,12 +277,7 @@ export async function withMovedComments(
     }
     const old = oldThreads.get(issue);
     const replaced =
-      old === undefined
-        ? rows
-        : await context.linked(commentType, commentsOn, {
-            type: issueType,
-            id: old,
-          });
+      old === undefined ? rows : await commentsOnIssue(context, old);
     threads.set(
       issue,
       replaced.filter((row) => !own.has(linkOf(row) ?? "")),

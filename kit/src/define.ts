@@ -339,20 +339,29 @@ export interface RunContext<E extends SettingsDeclaration> {
    *
    * Connections a run names are written when it ends, so they show from the
    * next run, and a row this run moves elsewhere is left out now.
+   *
+   * `undefined` where the owner's mapping dropped the connection: which rows it
+   * would hold is not known, so none of them may be taken as gone.
    */
   readonly linked: (
     type: string,
     connection: string,
     target: Target,
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<Item[]>;
+  ) => Promise<Item[] | undefined>;
   /** `linked` for many targets of one type, keyed by id (empty where none), in a few requests. */
   readonly linkedEach: (
     type: string,
     connection: string,
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ) => Promise<ReadonlyMap<string, Item[]>>;
+  ) => Promise<ReadonlyMap<string, Item[]> | undefined>;
+  /**
+   * Whether the owner's mapping dropped this connection of the type, because
+   * the edge type does not take the type one of its ends lands on. Throws for a
+   * connection the type does not declare.
+   */
+  readonly drops: (type: string, connection: string) => boolean;
   /**
    * Of the natural keys (vendor IDs for a linked type) asked, those whose rows
    * have an agreement: active, archived or trashed, never missing, purged or
@@ -572,15 +581,24 @@ export interface WatchContext<E extends SettingsDeclaration> {
    */
   readonly linked: RunContext<E>["linked"];
   /**
+   * As `RunContext.drops` does. `change.connections` and `change.placement`
+   * leave a dropped connection out, which says nothing of where the row sits.
+   */
+  readonly drops: RunContext<E>["drops"];
+  /**
    * Every active row connected that way to the row `target` names, whoever
    * wrote it, with its `position` (`null` if none), in no set order: a list's
    * whole order in Marfa. Empty where Marfa lacks the target; a row of a type
    * the key cannot read is left out, since Marfa hides its connection.
+   *
+   * `undefined` where the owner's mapping dropped the connection, as `linked`.
    */
   readonly members: (
     connection: string,
     target: Target,
-  ) => Promise<{ readonly item: Item; readonly position: number | null }[]>;
+  ) => Promise<
+    { readonly item: Item; readonly position: number | null }[] | undefined
+  >;
   /** As `RunContext.inspect` does, such as to tell the rows a trash took with it. */
   readonly inspect: RunContext<E>["inspect"];
 }

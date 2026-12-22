@@ -43,7 +43,10 @@ export interface Reading {
   /** The videos it was asked about. */
   readonly asked: ReadonlySet<string>;
   readonly ratings: ReadonlyMap<string, Rating>;
-  /** The videos Marfa holds in Liked videos and in each skipped playlist, by playlist ID. */
+  /**
+   * The videos Marfa holds in Liked videos and in each skipped playlist, by
+   * playlist ID, or those it may hold there where the mapping dropped the connection.
+   */
   readonly members: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
@@ -53,21 +56,18 @@ interface Linking {
     connection: string,
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
-  ): Promise<ReadonlyMap<string, Item[]>>;
+  ): Promise<ReadonlyMap<string, Item[]> | undefined>;
+  written(type: string): readonly string[];
 }
 
 function active(items: ReadonlyMap<string, Item>): Item[] {
   return [...items.values()].filter((item) => item.state === "active");
 }
 
-function heldIds(
-  items: ReadonlyMap<string, Item>,
-  field: string,
-  only?: (item: Item) => boolean,
-): string[] {
-  return active(items)
-    .filter((item) => only?.(item) ?? true)
-    .flatMap((item) => text(item, field) ?? []);
+function heldIds(items: ReadonlyMap<string, Item>): string[] {
+  return active(items).flatMap((item) =>
+    item.source_id === undefined ? [] : [idOf(item.source_id)],
+  );
 }
 
 /**
@@ -95,11 +95,9 @@ export async function read(
 
   // A playlist Marfa holds that the list leaves out is asked for by its ID: only an empty answer says it is gone.
   const listed = new Set(own.map((one) => one.id));
-  const missing = heldIds(
-    held.playlists,
-    "playlist_id",
-    (item) => text(item, "playlist_type") === "own",
-  ).filter((id) => !listed.has(id));
+  const missing = heldIds(held.playlists).filter(
+    (id) => id !== likes && !listed.has(id),
+  );
   const gone: string[] = [];
   if (missing.length > 0) {
     const found = new Map(
@@ -125,9 +123,7 @@ export async function read(
 
   // The same for a subscription: the list reaches 1,000, so one it leaves out is asked for.
   const unsubscribed: string[] = [];
-  const absent = heldIds(held.channels, "channel_id").filter(
-    (id) => !subscriptions.has(id),
-  );
+  const absent = heldIds(held.channels).filter((id) => !subscriptions.has(id));
   if (absent.length > 0) {
     const still = new Map(
       (await api.subscriptionsTo(absent)).map((one) => [one.channel, one]),
@@ -138,13 +134,25 @@ export async function read(
       else subscriptions.set(id, one);
     }
   }
-  const heldChannels = new Set(heldIds(held.channels, "channel_id"));
+  const heldChannels = new Set(heldIds(held.channels));
   const channels = new Map(
     (
       await api.channels(
         [...subscriptions.keys()].filter((id) => !heldChannels.has(id)),
       )
     ).map((one) => [one.id, one]),
+  );
+
+  const likedNow = new Set(liked.map((one) => videoKey(account, one.video)));
+  const seen = new Set<string>();
+  for (const entries of [liked, ...contents.values()])
+    for (const one of entries) seen.add(one.video);
+  const heldVideos = new Map(
+    active(held.videos).flatMap((item) =>
+      item.source_id === undefined
+        ? []
+        : [[idOf(item.source_id), item] as const],
+    ),
   );
 
   // What Marfa holds in the lists whose entries stand in for what was not read.
@@ -158,27 +166,26 @@ export async function read(
     },
     { rows: "all" },
   );
+  const likesNamed = context.written(videoType).includes("liked_at");
+  const mayBeIn = (list: string): string[] =>
+    [...heldVideos]
+      .filter(([id, item]) =>
+        list === likes && likesNamed
+          ? text(item, "liked_at") !== undefined
+          : !seen.has(id),
+      )
+      .map(([id]) => videoKey(account, id));
   const members = new Map<string, ReadonlySet<string>>(
     targets.map((id) => [
       id,
       new Set(
-        (found.get(playlistKey(account, id)) ?? []).flatMap(
-          (item) => item.source_id ?? [],
-        ),
+        found === undefined
+          ? mayBeIn(id)
+          : (found.get(playlistKey(account, id)) ?? []).flatMap(
+              (item) => item.source_id ?? [],
+            ),
       ),
     ]),
-  );
-
-  const likedNow = new Set(liked.map((one) => videoKey(account, one.video)));
-  const seen = new Set<string>();
-  for (const entries of [liked, ...contents.values()])
-    for (const one of entries) seen.add(one.video);
-  const heldVideos = new Map(
-    active(held.videos).flatMap((item) =>
-      item.source_id === undefined
-        ? []
-        : [[idOf(item.source_id), item] as const],
-    ),
   );
 
   // A like the list does not show is asked for, as is a video new to Marfa that is in no list of likes while the list is cut.

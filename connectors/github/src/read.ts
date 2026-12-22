@@ -9,6 +9,7 @@ import {
   relatesTo,
   commentEntry,
   commentType,
+  commentsOn,
   discussionType,
   inRepository,
   issueEntry,
@@ -56,7 +57,6 @@ import {
 } from "./graph.js";
 import {
   discussionsRefusal,
-  heldIn,
   readNamedDiscussions,
   syncDiscussions,
 } from "./discussions.js";
@@ -107,6 +107,14 @@ import {
   type KeptReleases,
   type Where,
 } from "./releases.js";
+import {
+  commentsUnder,
+  listingOnce,
+  rowsIn,
+  unplacedKinds,
+  whereOf,
+  type Home,
+} from "./placed.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
 import {
@@ -386,6 +394,12 @@ async function readAll(
       ? [{ id: 0, account: { login: "the personal token" } }]
       : await asApp(app, signal).paginate("GET /app/installations");
   coverage.reached("clock-skew");
+  const unplaced = light ? [] : unplacedKinds(context);
+  if (unplaced.length > 0)
+    log.condition(
+      "unplaced",
+      `your mapping keeps neither the repository nor the address of ${unplaced.join(" or ")}, so one deleted on GitHub, or whose repository is taken out, stays in Marfa. Map \`repository\` or \`url\` to a field to have it archived`,
+    );
   // A person who archived or trashed a row has settled a duplicate it was in. This reads every issue and comment row, so a delivery leaves it to the scheduled run.
   if (context.hints === undefined && !light)
     coverage.reached(...(await settledDuplicates(context)));
@@ -1120,24 +1134,16 @@ async function takeOut(
   starred: boolean,
   releases: KeptReleases | undefined,
 ): Promise<boolean> {
-  const { linked, archive, log } = context;
-  const under = { type: repositoryType, id: node };
-  const links = (rows: Item[]): string[] =>
-    rows.flatMap((row) => linkOf(row) ?? []);
-  await archive(
-    commentType,
-    links(await linked(commentType, inRepository, under)),
-  );
-  await archive(issueType, links(await linked(issueType, inRepository, under)));
-  await archive(
-    discussionType,
-    links(await linked(discussionType, inRepository, under)),
-  );
-  await archive(
-    pullRequestType,
-    links(await linked(pullRequestType, inRepository, under)),
-  );
-  await takeOutFiles(context, node);
+  const { archive, log } = context;
+  const repository = { node, name };
+  for (const type of [commentType, issueType, discussionType, pullRequestType])
+    await archive(
+      type,
+      (await rowsIn(context, type, repository)).flatMap(
+        (row) => linkOf(row) ?? [],
+      ),
+    );
+  await takeOutFiles(context, repository);
   // Read after the archives above, so it is what they left active.
   let remaining = await takeOutReleases(context, releases);
   for (const type of [
@@ -1148,7 +1154,7 @@ async function takeOut(
     repositoryFileType,
     directoryType,
   ]) {
-    const rows = await linked(type, inRepository, under, { rows: "all" });
+    const rows = await rowsIn(context, type, repository, { rows: "all" });
     remaining += rows.filter((row) => row.state === "active").length;
   }
   // A starred repository keeps its row and its `synced`, since another process may still sync it: a lost star then only unmarks it.
@@ -1257,7 +1263,7 @@ async function syncRepository(
     for (const connection of [subIssueOf, blockedBy, relatesTo]) {
       for (const rows of (
         await context.linkedEach(issueType, connection, under)
-      ).values()) {
+      )?.values() ?? []) {
         for (const row of rows) {
           const link = linkOf(row);
           if (link !== undefined) held.push(link);
@@ -1513,7 +1519,7 @@ async function syncRepository(
     new Map(listed.map((issue) => [issue.number, issue.node_id])),
   );
   if (repository.comments !== undefined && repository.private !== hidden) {
-    await markRows(context, node, hidden);
+    await markRows(context, at, hidden);
   }
 
   const kept: Kept = {
@@ -1584,9 +1590,9 @@ async function writeComments(
       ? new Set<string>()
       : new Set(
           (
-            await context.linked(commentType, inRepository, {
-              type: repositoryType,
-              id: where.node,
+            await rowsIn(context, commentType, {
+              node: where.node,
+              name: `${where.owner}/${where.name}`,
             })
           ).flatMap((row) => linkOf(row) ?? []),
         );
@@ -1644,7 +1650,8 @@ async function marked(
     new Map([[node, { name: repository.name, private: hidden }]]),
     { complete: false },
   );
-  if (repository.private !== hidden) await markRows(context, node, hidden);
+  if (repository.private !== hidden)
+    await markRows(context, { node, name: repository.name }, hidden);
   const releases = await markReleasesPrivate(
     context,
     repository.releases,
@@ -1659,25 +1666,24 @@ async function marked(
 
 async function markRows(
   context: Context,
-  node: string,
+  repository: Home,
   hidden: boolean,
 ): Promise<void> {
-  const under = { type: repositoryType, id: node };
   for (const type of [
     issueType,
     commentType,
     pullRequestType,
     discussionType,
   ]) {
-    const links = (await context.linked(type, inRepository, under)).flatMap(
+    const links = (await rowsIn(context, type, repository)).flatMap(
       (row) => linkOf(row) ?? [],
     );
     await context.derive(type, links, { private: hidden });
   }
   // These have no link: they are held by natural key.
   for (const type of [repositoryFileType, directoryType]) {
-    const keys = (await context.linked(type, inRepository, under)).flatMap(
-      (row) => (row.source_id === undefined ? [] : [row.source_id]),
+    const keys = (await rowsIn(context, type, repository)).flatMap((row) =>
+      row.source_id === undefined ? [] : [row.source_id],
     );
     if (keys.length > 0) await context.derive(type, keys, { private: hidden });
   }
@@ -1742,16 +1748,17 @@ async function checkIssues(
   reached: (keys: readonly string[]) => void,
   follower: Follower,
 ): Promise<void> {
-  const under = { type: repositoryType, id: where.node };
-  const rows = await context.linked(issueType, inRepository, under);
-  const listed = (row: Item): boolean => {
-    const number = row.properties["number"];
-    return typeof number === "number" && where.scope.has(number);
+  const repository = {
+    node: where.node,
+    name: `${where.owner}/${where.name}`,
   };
+  const rows = await rowsIn(context, issueType, repository);
+  const listed = (row: Item): boolean =>
+    where.scope.has(whereOf(row).number ?? Number.NaN);
   const unlisted = rows.filter((row) => {
-    if (typeof row.properties["number"] !== "number" || listed(row))
-      return false;
-    const updated = row.properties["github_updated_at"];
+    if (whereOf(row).number === undefined || listed(row)) return false;
+    const updated =
+      row.properties["github_updated_at"] ?? row.properties["completed_at"];
     const quiet = typeof updated === "string" ? updated : "";
     const closed = ["completed", "canceled", "duplicate"].includes(
       String(row.properties["status"]),
@@ -1762,26 +1769,18 @@ async function checkIssues(
   // A row left out as closed and quiet was not checked, and keeps its conditions.
   const asked = new Set(unlisted);
   const checked = rows.filter((row) => listed(row) || asked.has(row));
-  const numbers = new Set(
-    checked.flatMap((row) => {
-      const number = row.properties["number"];
-      return typeof number === "number" ? [number] : [];
-    }),
-  );
+  const numbers = new Set(checked.flatMap((row) => whereOf(row).number ?? []));
   // A comment of an issue no active row holds raises nothing either.
-  const active = new Set(
-    rows.flatMap((row) => {
-      const number = row.properties["number"];
-      return typeof number === "number" ? [number] : [];
-    }),
+  const active = new Set(rows.flatMap((row) => whereOf(row).number ?? []));
+  const comments = (await rowsIn(context, commentType, repository)).filter(
+    (row) => {
+      // A discussion comment's address names no issue.
+      const number = issueNumberOf(row);
+      return (
+        number !== undefined && (numbers.has(number) || !active.has(number))
+      );
+    },
   );
-  const comments = (
-    await context.linked(commentType, inRepository, under)
-  ).filter((row) => {
-    // A discussion comment's address names no issue.
-    const number = issueNumberOf(row);
-    return number !== undefined && (numbers.has(number) || !active.has(number));
-  });
   reached([
     ...checked.flatMap((row) => {
       const link = linkOf(row);
@@ -1808,9 +1807,9 @@ async function archiveGone(
   const gone: string[] = [];
   const followed: Extract<Followed, { kind: "followed" }>[] = [];
   for (const row of rows) {
-    const number = row.properties["number"];
+    const { number } = whereOf(row);
     const link = linkOf(row);
-    if (typeof number !== "number" || link === undefined) continue;
+    if (number === undefined || link === undefined) continue;
     const said = await askIssue(octokit, where.owner, where.name, number);
     const here = `${where.owner}/${where.name}#${String(number)}`;
     if (said.kind === "deleted") {
@@ -1893,16 +1892,27 @@ async function checkComments(
   },
   written: ReadonlySet<string>,
 ): Promise<void> {
-  const { linked, archive } = context;
-  const under = { type: repositoryType, id: where.node };
-  const rows = await linked(commentType, inRepository, under);
+  const repository = {
+    node: where.node,
+    name: `${where.owner}/${where.name}`,
+  };
+  const rows = await rowsIn(context, commentType, repository);
   const all = (await octokit.paginate(
     "GET /repos/{owner}/{repo}/issues/comments",
     { owner: where.owner, repo: where.name, per_page: 100 },
   )) as RestComment[];
   // Discussion comments are not in this listing and are checked with their discussions.
+  const discussions = context.drops(discussionType, inRepository)
+    ? await context.held(discussionType)
+    : await rowsIn(context, discussionType, repository);
   const discussionComments = new Set(
-    [...(await heldIn(context, where.node)).values()].flat(),
+    (
+      await commentsUnder(
+        context,
+        discussionType,
+        discussions.flatMap((row) => linkOf(row) ?? []),
+      )
+    ).flatMap((row) => linkOf(row) ?? []),
   );
   // Rows this run wrote have no connection to the repository until it ends.
   const held = new Set([
@@ -1942,7 +1952,7 @@ async function checkComments(
     where,
     rows.filter((row) => absent.includes(linkOf(row) ?? "")),
   );
-  await archive(
+  await context.archive(
     commentType,
     absent.filter((link) => !still.has(link) && !moved.has(link)),
   );
@@ -1958,17 +1968,17 @@ async function movedThreads(
   if (commentRows.length === 0) return kept;
   const issues = await issuesOfComments(
     context,
-    { type: repositoryType, id: where.node },
+    { node: where.node, name: `${where.owner}/${where.name}` },
     commentRows,
   );
-  for (const issue of issues) {
-    const number = issue.properties["number"];
-    if (typeof number !== "number") continue;
+  for (const [issue, comments] of issues) {
+    const { number } = whereOf(issue);
+    if (number === undefined) continue;
     const said = await askIssue(octokit, where.owner, where.name, number);
     if (said.kind !== "moved") continue;
-    for (const row of commentRows) {
+    for (const row of comments) {
       const link = linkOf(row);
-      if (link !== undefined && issueNumberOf(row) === number) kept.add(link);
+      if (link !== undefined) kept.add(link);
     }
   }
   return kept;
@@ -2015,7 +2025,7 @@ async function readRelatedSources(
       type: issueType,
       ids: unchecked,
     });
-    for (const [node, rows] of held) {
+    for (const [node, rows] of held ?? []) {
       for (const row of rows) {
         const source = linkOf(row);
         if (source !== undefined && source < node) wanted.add(source);
@@ -2037,21 +2047,40 @@ function issueNumberOf(row: Item): number | undefined {
   return found?.[1] === undefined ? undefined : Number(found[1]);
 }
 
+// The active issues the comments are on, by the number in a comment's address, or by its connection where the mapping leaves the address out.
 async function issuesOfComments(
   context: Context,
-  under: { type: string; id: string },
+  repository: Home,
   commentRows: readonly Item[],
-  asked: ReadonlySet<string | undefined> = new Set(),
-): Promise<Item[]> {
-  const numbers = new Set(
-    commentRows.flatMap((row) => issueNumberOf(row) ?? []),
-  );
-  return (await context.linked(issueType, inRepository, under)).filter(
-    (row) =>
-      row.state === "active" &&
-      numbers.has(Number(row.properties["number"])) &&
-      !asked.has(linkOf(row)),
-  );
+): Promise<Map<Item, Item[]>> {
+  const issues = await rowsIn(context, issueType, repository);
+  const found = new Map<Item, Item[]>();
+  const add = (issue: Item, comments: readonly Item[]): void => {
+    if (comments.length > 0)
+      found.set(issue, [...(found.get(issue) ?? []), ...comments]);
+  };
+  const numbered = new Map<number, Item[]>();
+  const unnumbered = new Map<string, Item>();
+  for (const row of commentRows) {
+    const number = issueNumberOf(row);
+    if (number === undefined) unnumbered.set(row.id, row);
+    else numbered.set(number, [...(numbered.get(number) ?? []), row]);
+  }
+  for (const issue of issues)
+    add(issue, numbered.get(whereOf(issue).number ?? Number.NaN) ?? []);
+  if (unnumbered.size === 0) return found;
+  const on = await context.linkedEach(commentType, commentsOn, {
+    type: issueType,
+    ids: issues.flatMap((issue) => linkOf(issue) ?? []),
+  });
+  for (const issue of issues)
+    add(
+      issue,
+      (on?.get(linkOf(issue) ?? "") ?? []).flatMap(
+        (row) => unnumbered.get(row.id) ?? [],
+      ),
+    );
+  return found;
 }
 
 async function readNamed(
@@ -2452,12 +2481,13 @@ async function readNamed(
   const unseenComments = new Set(
     namedComments.filter((id) => !shown.has(id) && !notIssueComments.has(id)),
   );
+  const listing = listingOnce(context);
   for (const [node, { repository, installation }] of listed) {
     if (unseenIssues.size === 0 && unseenComments.size === 0) break;
     if (deferred.size > 0) break;
     const octokit = clients.get(installation);
     if (octokit === undefined || repository.has_issues === false) continue;
-    const under = { type: repositoryType, id: node };
+    const at = { node, name: repository.full_name };
     const held = (rows: Item[], unseen: Set<string>): Item[] =>
       rows.filter((row) => {
         const link = linkOf(row);
@@ -2466,17 +2496,11 @@ async function readNamed(
     const issueRows =
       unseenIssues.size === 0
         ? []
-        : held(
-            await context.linked(issueType, inRepository, under),
-            unseenIssues,
-          );
+        : held(await rowsIn(listing, issueType, at), unseenIssues);
     const commentRows =
       unseenComments.size === 0
         ? []
-        : held(
-            await context.linked(commentType, inRepository, under),
-            unseenComments,
-          );
+        : held(await rowsIn(listing, commentType, at), unseenComments);
     if (issueRows.length === 0 && commentRows.length === 0) continue;
     // After a transfer the old issue address answers 301 and an old comment address 404 (live check, 2026-12-04). Ask the
     // issue, so the row follows the copy before it is archived with an edit
@@ -2484,11 +2508,8 @@ async function readNamed(
     const owners =
       commentRows.length === 0
         ? []
-        : await issuesOfComments(
-            context,
-            under,
-            commentRows,
-            new Set(issueRows.map((row) => linkOf(row))),
+        : [...(await issuesOfComments(listing, at, commentRows)).keys()].filter(
+            (issue) => !issueRows.some((row) => linkOf(row) === linkOf(issue)),
           );
     const [owner = "", name = ""] = repository.full_name.split("/");
     await attempt(installation, async () => {

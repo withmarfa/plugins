@@ -122,6 +122,55 @@ describe("the connector, run as a process", () => {
     expect(marfa.problems.get(marfa.keySource) ?? {}).toEqual({});
   });
 
+  it("with shows on a type that holds nothing, keeps every episode whose key changes, and archives an unfollowed show alone", async () => {
+    marfa.types.set("user.show", {
+      id: "user.show",
+      fields: { title: { type: "string" } },
+    });
+    marfa.mapping.version = 1;
+    marfa.mapping.kinds["show"] = {
+      enabled: true,
+      target_type: "user.show",
+      tier: "feed",
+    };
+    serve("/show.xml", episodesOf(3));
+    serve("/other.xml", otherShow(2), { title: "Other" });
+    const both = `${feeds.base}/show.xml\n${feeds.base}/other.xml`;
+    for (let runs = 0; runs < 3; runs += 1) {
+      const ran = await once(both);
+      expect(ran.code, ran.output).toBe(0);
+      expect(ran.output).not.toContain("not all done this run");
+    }
+    const before = episodeRows();
+    expect(before).toHaveLength(5);
+    expect(marfa.edges).toEqual([]);
+    expect(Object.keys(marfa.problems.get(marfa.keySource) ?? {})).toEqual([
+      "mapping-connection:episode:in-collection",
+    ]);
+
+    serve("/show.xml", episodesOf(3, "new"));
+    const rekeyed = await once(both);
+    expect(rekeyed.code, rekeyed.output).toBe(0);
+    expect(episodeRows().map((row) => row.id)).toEqual(
+      before.map((row) => row.id),
+    );
+    expect(
+      episodeRows().filter((row) => row.source_id?.includes(":new-")),
+    ).toHaveLength(3);
+
+    await once();
+    const shows = marfa.rows.filter((row) => row.type === "user.show");
+    expect(
+      Object.fromEntries(
+        shows.map((row) => [String(row.properties["title"]), row.state]),
+      ),
+    ).toMatchObject({ Other: "archived" });
+    expect(shows.filter((row) => row.state === "active")).toHaveLength(1);
+    expect(episodeRows().map((row) => row.state)).toEqual(
+      Array(5).fill("active"),
+    );
+  });
+
   it("writes the show and its newest 10 episodes, each in the show's collection", async () => {
     serve("/show.xml", episodesOf(25), {
       title: "The Show",

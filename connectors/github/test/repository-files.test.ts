@@ -363,6 +363,37 @@ describe("repository files", () => {
     );
   });
 
+  it.each(["repository", "repository_file", "directory"])(
+    "with the kind %s on a type that holds nothing, archives a file that is gone, and every file of a repository taken out",
+    async (kind) => {
+      marfa.types.set("owner.other", {
+        id: "owner.other",
+        fields: { title: { type: "string" } },
+      });
+      marfa.mapping.version = 1;
+      marfa.mapping.kinds[kind] = {
+        enabled: true,
+        target_type: "owner.other",
+        tier: "feed",
+      };
+      const under = (state: string) =>
+        marfa.rows
+          .filter((one) => one.state === state)
+          .flatMap((one) => one.source_id?.split(":")[1] ?? [])
+          .sort();
+      for (let runs = 0; runs < 3; runs += 1) await sync();
+      expect(under("active")).toHaveLength(8);
+      expect(under("archived")).toEqual([]);
+      files().delete("runbooks/access.md");
+      await sync();
+      expect(under("archived")).toEqual(["runbooks/access.md"]);
+      github.personalRepositories = new Set();
+      await sync();
+      expect(under("active")).toEqual([]);
+      expect(under("archived")).toHaveLength(8);
+    },
+  );
+
   it("leaves a trashed directory in the bin, and the files in it in place", async () => {
     await sync();
     const skills = folder("skills/skills");
