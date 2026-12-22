@@ -37,10 +37,11 @@ The install adds the connector to `pnpm-lock.yaml`, so commit the lockfile with 
 
 ## Run it under a host
 
-A connector starts from the key its connector host mints for it, never from a key you make by hand. Install the plugin, link a host and assign the connector to it, as [Run a plugin's connector on a connector host](https://docs.marfa.so/use/run-a-plugin-connector) says:
+A connector starts from the key its connector host mints for it, never from a key you make by hand. Install the plugin, link a host and assign the connector to it, as [Run a plugin's connector on a connector host](https://docs.marfa.so/use/run-a-plugin-connector) says. Linking a host needs a sign-in from the last fifteen minutes:
 
 ```bash
 marfa plugins install connectors/<name>/plugin
+marfa login --fresh-sign-in
 marfa hosts add "<machine>"
 marfa plugins assign <name> --host "<machine>"
 ```

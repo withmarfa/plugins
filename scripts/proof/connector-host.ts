@@ -27,7 +27,7 @@ import {
 import { runMarfa } from "../release/plugins.ts";
 import { check } from "./check.js";
 import { rowsOf } from "./connector.js";
-import { reportedSandboxWarning, setSettings } from "./host.js";
+import { makeHostAt, reportedSandboxWarning, setSettings } from "./host.js";
 import { installerKeyAt, installPlugin } from "./install.js";
 import { serveFeeds } from "./rss.js";
 
@@ -261,13 +261,7 @@ export async function proveConnectorHost(
       rss_feeds: `${feeds.url}/atom.xml`,
       rss_private_hosts: "127.0.0.1",
     });
-    const made = await manager.POST("/connector-hosts", {
-      body: { name: "proof machine" },
-    });
-    if (made.data === undefined)
-      throw new Error(`the host was refused: ${JSON.stringify(made.error)}`);
-    const link = made.data.link;
-    const hostId = made.data.host.id;
+    const { link, id: hostId } = await makeHostAt(url, "proof machine");
     const home = join(work, "home");
     host = new Host(await archiveHost(work, home), {
       PATH: process.env["PATH"] ?? "",
