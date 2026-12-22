@@ -326,3 +326,36 @@ test("with playlists on a type that holds nothing and likes undated, a like past
   expect(await w.once()).toBe(0);
   expect(archived()).toEqual(["unliked"]);
 });
+
+function turnPlaylistsOff(): void {
+  w.marfa.mapping.version = 1;
+  w.marfa.mapping.kinds["playlist"] = { enabled: false };
+  w.marfa.saveMapping();
+}
+
+test.each([
+  [
+    "on a type that holds nothing",
+    () => {
+      mapOntoNothing("playlist");
+    },
+  ],
+  ["turned off", turnPlaylistsOff],
+])(
+  "with playlists %s, a like past the list stays, dated or brought in by a playlist, until YouTube says it is gone",
+  async (_, choose) => {
+    choose();
+    for (const id of ["listed", "unliked", "dated", "new"]) w.youtube.liked(id);
+    w.youtube.playlist("PLmine", ["listed", "unliked"], "Mine");
+    w.youtube.window = 2;
+    expect(await w.once()).toBe(0);
+    expect(w.row("video", "listed").properties["liked_at"]).toBeUndefined();
+    w.youtube.window = 1;
+    w.youtube.playlist("PLmine", [], "Mine");
+    w.youtube.unlike("unliked");
+    for (let runs = 0; runs < 2; runs += 1) {
+      expect(await w.once()).toBe(0);
+      expect(archived()).toEqual(["unliked"]);
+    }
+  },
+);

@@ -2684,7 +2684,10 @@ export async function runOnce<E extends SettingsDeclaration>(
     if (spec.unfit?.has(connection) === true) return true;
     if (!spec.connections.has(connection))
       throw new Error(`${type} declares no connection ${connection}`);
-    return false;
+    const ends =
+      connector.connections?.find((kind) => kind.id === connection)
+        ?.to_type_constraints ?? [];
+    return off(type) || (ends.length > 0 && ends.every(off));
   };
   const inLane = (
     id: string,
@@ -3122,9 +3125,8 @@ export async function runOnce<E extends SettingsDeclaration>(
     options,
   ) => {
     const { rows } = lane(type);
-    if (drops(type, connection)) return undefined;
+    if (drops(type, connection) || off(targets.type)) return undefined;
     const answer = new Map<string, Item[]>(targets.ids.map((id) => [id, []]));
-    if (off(type) || off(targets.type)) return answer;
     const { found: held } = await lane(targets.type).rows.named([
       ...answer.keys(),
     ]);
@@ -3192,7 +3194,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       )
     )
       return undefined;
-    if (off(target.type)) return [];
+    if (off(target.type)) return undefined;
     const host = (await lane(target.type).rows.named([target.id])).found.get(
       target.id,
     );
@@ -3294,7 +3296,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     return listed.filter(owned).map((row) => structuredClone(row));
   };
   const heldRows: RunContext<E>["held"] = (type, options) =>
-    listHeld(type, options);
+    listHeld(type, options, options?.most);
   const callChange = (change: Change) => {
     if (connector.onChange === undefined)
       throw new Error("no outbound handler");

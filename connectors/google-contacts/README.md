@@ -60,7 +60,7 @@ A change you make in Marfa reaches Google Contacts at the next run, which starts
 
 - Before it deletes, the connector reads the contact again, and deletes it only if the row is enough to make it again. Otherwise the contact stays in Google, and a condition says what to do:
   - **Google holds something that the row doesn't,** such as a phone number or label added there since, or an entry that you took out of a list just before the delete. Restore the row, let the next run bring the two together, and delete it again.
-  - **Your mapping leaves out something that Google holds.** Marfa never deletes that contact. Delete it in Google Contacts. The same goes for a contact with a label when you map labels onto a type that isn't a collection, because Marfa then doesn't keep who has them.
+  - **Your mapping leaves out something that Google holds.** Marfa never deletes that contact. Delete it in Google Contacts. The same goes for a contact with a label when you turn labels off or map them onto a type that isn't a collection, because Marfa then doesn't keep who has them.
 - A single value that you replace just before the delete, such as the job title, doesn't stop it. A restore brings back your value.
 - A star added in Google just before the delete doesn't stop it either, and a restore doesn't bring it back.
 - A contact you purge in Marfa is deleted only if it hasn't changed in Google since Marfa last read it.

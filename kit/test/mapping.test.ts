@@ -800,6 +800,43 @@ describe("a connection after a mapping", () => {
     );
   });
 
+  it("is not known where the kind at either end is off", async () => {
+    const about: ConnectionDefinition = {
+      id: "test.about",
+      cardinality: "many-to-many",
+      from_type_constraints: ["test.entry"],
+      to_type_constraints: ["test.note"],
+    };
+    const held = vendor();
+    held.notes = [];
+    held.connections = [about];
+    harness.server.types.set(noteType.id, { ...noteType });
+    harness.server.grants = {
+      type_permissions: { "test.entry": "write", "test.note": "write" },
+      edge_permissions: { "test.about": "write" },
+    };
+    const answers: unknown[] = [];
+    held.twoWayRead = async (context) => {
+      const to = { type: "test.note", id: "v2" };
+      answers.push([
+        context.drops("test.entry", "test.about"),
+        await context.linked("test.entry", "test.about", to),
+      ]);
+    };
+    for (const off of [undefined, "note", "entry"]) {
+      harness.server.mapping.version += 1;
+      harness.server.mapping.kinds = {
+        ...(off !== undefined && { [off]: { enabled: false } }),
+      };
+      expect(await harness.twoWay(held), harness.lines.join("\n")).toBe(0);
+    }
+    expect(answers).toEqual([
+      [false, []],
+      [true, undefined],
+      [true, undefined],
+    ]);
+  });
+
   it.each([
     ["is drawn while the mapping keeps it", false, 1],
     ["is not tried once the mapping dropped it", true, 0],

@@ -504,3 +504,18 @@ test("with labels on a type that holds nobody, a label binned and restored is ma
     "made again in Google Contacts without its people",
   );
 });
+
+test("with labels turned off, a labeled contact in the bin stays in Google, and one without a label is deleted", async () => {
+  const club = w.people.addGroup("Club");
+  const labeled = w.people.add(named("Labeled"), [club]);
+  const alone = w.people.add(named("Alone"));
+  await w.once();
+  w.marfa.mapping.version += 1;
+  w.marfa.mapping.kinds["group"] = { enabled: false };
+  expect(await w.once()).toBe(0);
+  for (const one of [labeled, alone]) w.marfa.trash(w.row(one).id);
+  w.soon();
+  expect(await w.once()).toBe(0);
+  expect([labeled.gone, alone.gone]).toEqual([undefined, "binned"]);
+  expect(w.problems).toContain("Your mapping leaves out some of what Google");
+});

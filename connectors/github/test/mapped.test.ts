@@ -12,7 +12,11 @@ import {
   vi,
 } from "vitest";
 import { ScriptedServer } from "../../../kit/test/scripted-server.js";
-import { appKey, GitHubStub } from "../../../scripts/proof/github-stub.js";
+import {
+  appKey,
+  GitHubStub,
+  type Issue,
+} from "../../../scripts/proof/github-stub.js";
 
 const run = promisify(execFile);
 const built = resolve(import.meta.dirname, "../dist/main.js");
@@ -176,6 +180,28 @@ function checkDue(): void {
     Reflect.deleteProperty(repository, "checked");
 }
 
+// Closed for longer than the connector lists.
+function age(issue: Issue): void {
+  const then = github.ago(100);
+  issue.updated_at = then;
+  Object.assign(row(issue.node).properties, {
+    github_updated_at: then,
+    completed_at: then,
+  });
+}
+
+const closed = () => ({
+  state: "closed" as const,
+  state_reason: "completed" as const,
+  closed_at: github.ago(5),
+  updated_at: github.ago(5),
+});
+
+function unmap(kind: string): void {
+  Reflect.deleteProperty(marfa.mapping.kinds, kind);
+  marfa.mapping.version += 1;
+}
+
 describe("a kind mapped onto a type its connections do not take", () => {
   it.each([
     [[]],
@@ -283,13 +309,102 @@ describe("a kind mapped onto a type its connections do not take", () => {
     expect(archived()).toEqual([]);
   });
 
+  it("leaves another repository's rows alone where a new repository takes its old name", async () => {
+    map("repository");
+    const old = github.addRepository("someone/app");
+    const issue = github.addIssue(old, { title: "Old", ...closed() });
+    const comment = github.addComment(issue, "On the old one");
+    await ok();
+    age(issue);
+    old.name = "app-old";
+    const taker = github.addRepository("someone/app");
+    const mine = github.addIssue(taker, { title: "Mine" });
+    await ok();
+    taker.private = false;
+    checkDue();
+    await ok();
+    const hidden = (node: string) => row(node).properties["private"];
+    expect([issue, comment, mine].map(({ node }) => hidden(node))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    taker.installation = 2;
+    checkDue();
+    await ok();
+    expect(archived()).toEqual([mine.node, taker.node].sort());
+  });
+
+  it("asks GitHub where a closed issue is once its connection is kept again, and archives it only with its own repository", async () => {
+    const source = github.addRepository("someone/source");
+    const target = github.addRepository("someone/target");
+    const moving = github.addIssue(source, { title: "Moves", ...closed() });
+    github.addComment(moving, "With it");
+    await ok();
+    map("repository");
+    const moved = github.transfer(moving, target);
+    const unconnected = github.addIssue(source, { title: "New", ...closed() });
+    await ok();
+    expect(row(moved.node).properties["repository"]).toBe("someone/target");
+    age(moved);
+    age(unconnected);
+    unmap("repository");
+    await ok();
+    source.installation = 2;
+    await ok();
+    expect(archived()).toEqual([source.node, unconnected.node].sort());
+  });
+
+  it("keeps a comment while its issue's row, which names no repository, stays after a transfer", async () => {
+    map("issue", undefined, {
+      title: { from: "title" },
+      status: { from: "status" },
+    });
+    const source = github.addRepository("someone/source");
+    const target = github.addRepository("someone/target");
+    const moving = github.addIssue(source, { title: "Moving" });
+    const comment = github.addComment(moving, "With it");
+    const gone = github.addComment(github.addIssue(source), "Gone");
+    await ok();
+    github.transfer(moving, target);
+    gone.deleted = true;
+    checkDue();
+    await ok();
+    expect(row(moving.node).state).toBe("active");
+    expect(row(comment.node).state).toBe("active");
+    expect(archived()).toEqual([gone.node]);
+  });
+
+  it("finds an issue's repository by name where the kind is turned off", async () => {
+    marfa.mapping.kinds["repository"] = { enabled: false };
+    marfa.mapping.version += 1;
+    const tracker = github.addRepository("someone/tracker");
+    const other = github.addRepository("someone/other");
+    const goes = github.addIssue(tracker, { title: "Goes" });
+    const away = github.addIssue(other, { title: "Away" });
+    github.addIssue(tracker, { title: "Stays" });
+    await ok();
+    goes.deleted = true;
+    other.installation = 2;
+    await ok();
+    expect(archived()).toEqual([goes.node, away.node].sort());
+    expect(problems()).toEqual([]);
+  });
+
+  it("says an issue has no place where the mapping keeps its repository and not its number", async () => {
+    map(
+      "issue",
+      { id: "owner.job", fields: { title: text, repository: text } },
+      { title: { from: "title" }, repository: { from: "repository" } },
+    );
+    const tracker = github.addRepository("someone/tracker");
+    github.addIssue(tracker);
+    await ok();
+    expect(problems()).toEqual(["unplaced"]);
+  });
+
   it("archives nothing for an issue whose row names no repository, and says so while the mapping stands", async () => {
-    const target = {
-      id: "common.ticket.task",
-      parent: "common.ticket",
-      fields: {},
-    };
-    map("issue", target, {
+    map("issue", undefined, {
       title: { from: "title" },
       status: { from: "status" },
     });
@@ -301,11 +416,13 @@ describe("a kind mapped onto a type its connections do not take", () => {
     goes.deleted = true;
     other.installation = 2;
     checkDue();
-    await ok();
+    expect(await ok()).toContain(
+      "its rows archived, bar any of its issues that your mapping keeps no repository for",
+    );
     expect(archived()).toEqual([other.node]);
     expect(row(away.node).state).toBe("active");
     expect(marfa.problems.get("github")?.["unplaced"]).toContain(
-      "neither the repository nor the address of issues",
+      "where issues are on GitHub",
     );
     map("issue");
     await ok();

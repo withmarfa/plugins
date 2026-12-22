@@ -536,9 +536,10 @@ export async function goneOrWaits(
     (context.drops(item.type, inRepository)
       ? whereOf(item).repository
       : undefined);
-  const dropped = [issueType, commentType, discussionType].some((type) =>
-    context.drops(type, inRepository),
-  );
+  const dropped = [
+    item.type,
+    kind === "issues" ? issueType : discussionType,
+  ].some((type) => context.drops(type, inRepository));
   const node =
     home !== undefined
       ? text(home, "github_id")

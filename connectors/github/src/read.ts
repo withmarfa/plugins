@@ -51,6 +51,7 @@ import {
 } from "./github.js";
 import {
   commentsByNode,
+  homesByNode,
   issuesByNode,
   nodesOfNumbers,
   relationsOf,
@@ -110,10 +111,14 @@ import {
 import {
   commentsUnder,
   listingOnce,
+  provenIn,
+  refused,
   rowsIn,
+  rowsProvenIn,
   unplacedKinds,
   whereOf,
   type Home,
+  type HomesOf,
 } from "./placed.js";
 import { Stars, starsKept, type Reader } from "./stars.js";
 import { everywhere, takeUnsettled } from "./unsettled.js";
@@ -178,6 +183,42 @@ function lostAccess(error: unknown): boolean {
     }
   }
   return code === 401 || code === 403 || code === 404;
+}
+
+// Each installation's token shows the private repositories of that installation
+// alone, and the read token refuses all private discussions.
+function homesWith(
+  readers: ReadonlySet<Client>,
+  discussionReaders: ReadonlySet<Client>,
+): HomesOf {
+  return async (ids) => {
+    const homes = new Map<string, string>();
+    const discussions = new Set<string>();
+    for (const octokit of readers) {
+      const answer = await homesByNode(
+        octokit,
+        ids.filter((id) => !homes.has(id)),
+      );
+      for (const [id, home] of answer.homes) homes.set(id, home);
+      for (const id of answer.refused) discussions.add(id);
+    }
+    let unread = discussionReaders.size === 0;
+    for (const octokit of discussionReaders) {
+      const left = [...discussions].filter((id) => !homes.has(id));
+      if (left.length === 0) break;
+      try {
+        const answer = await homesByNode(octokit, left);
+        for (const [id, home] of answer.homes) homes.set(id, home);
+        unread ||= answer.refused.size > 0;
+      } catch (error) {
+        if (discussionsRefusal(error) === undefined) throw error;
+        unread = true;
+      }
+    }
+    if (unread)
+      for (const id of discussions) if (!homes.has(id)) homes.set(id, refused);
+    return homes;
+  };
 }
 
 function keptOf(value: unknown): Record<string, Kept> {
@@ -398,7 +439,7 @@ async function readAll(
   if (unplaced.length > 0)
     log.condition(
       "unplaced",
-      `your mapping keeps neither the repository nor the address of ${unplaced.join(" or ")}, so one deleted on GitHub, or whose repository is taken out, stays in Marfa. Map \`repository\` or \`url\` to a field to have it archived`,
+      `your mapping doesn't keep where ${unplaced.join(" or ")} are on GitHub, so one deleted there, or whose repository is taken out, can stay in Marfa. Map \`url\`, or \`repository\` and \`number\`, to have it archived`,
     );
   // A person who archived or trashed a row has settled a duplicate it was in. This reads every issue and comment row, so a delivery leaves it to the scheduled run.
   if (context.hints === undefined && !light)
@@ -579,6 +620,10 @@ async function readAll(
       );
     }
   }
+  const homesOf = homesWith(
+    new Set(clients.values()),
+    new Set(discussionClients.values()),
+  );
   const releases = releaseOn(context);
   const releaseClients = new Map<number, Client>();
   const releaseWhere = (node: string): Where | undefined => {
@@ -757,8 +802,10 @@ async function readAll(
     Reflect.deleteProperty(next[node], "paused");
     Reflect.deleteProperty(next[node], "leaving");
   }
-  for (const [node, repository] of Object.entries(kept)) {
-    if (listed.has(node) || deferred.has(repository.installation)) continue;
+  const readUnlisted = async (
+    node: string,
+    repository: Kept,
+  ): Promise<void> => {
     const scoped = context.forScope(`repository:${node}`);
     const left = outside.get(node)?.repository;
     if (left !== undefined) {
@@ -770,13 +817,14 @@ async function readAll(
       // Under the name its rows hold, which a rename meanwhile does not change.
       const named: Kept = { ...repository, paused: true, id: left.id };
       Reflect.deleteProperty(named, "leaving");
-      next[node] = await marked(scoped, node, named, left.private);
+      next[node] = await marked(scoped, homesOf, node, named, left.private);
       await save(scoped, node, next[node]);
-      continue;
+      return;
     }
     if (answered.has(repository.installation)) {
       const retained = await takeOut(
         scoped,
+        homesOf,
         node,
         repository.name,
         personal !== undefined,
@@ -790,10 +838,10 @@ async function readAll(
         node,
         retained ? { ...repository, leaving: true } : undefined,
       );
-      continue;
+      return;
     }
     // Its visibility is no longer known, so its rows say what is safe.
-    next[node] = await marked(scoped, node, repository, true);
+    next[node] = await marked(scoped, homesOf, node, repository, true);
     if (!answered.has(repository.installation)) {
       log.condition(
         `repository-lost:${node}`,
@@ -801,6 +849,16 @@ async function readAll(
       );
     }
     await save(scoped, node, next[node]);
+  };
+  for (const [node, repository] of Object.entries(kept)) {
+    if (listed.has(node) || deferred.has(repository.installation)) continue;
+    try {
+      await readUnlisted(node, repository);
+    } catch (error) {
+      if (!rateLimited(error)) throw error;
+      next[node] = repository;
+      waiting.push(repository.name);
+    }
   }
 
   const permissions: string[] = [];
@@ -909,6 +967,7 @@ async function readAll(
         await syncChecks(scoped, prs);
         next[node] = await marked(
           scoped,
+          homesOf,
           node,
           repository,
           privateIn(privacy, node),
@@ -932,6 +991,7 @@ async function readAll(
           retainedRepositories: retained,
           rollup,
           privacy,
+          homesOf,
           check,
           reached: (keys) => {
             coverage.reached(...keys);
@@ -979,6 +1039,7 @@ async function readAll(
         );
         next[node] = await marked(
           scoped,
+          homesOf,
           node,
           repository,
           privateIn(privacy, node),
@@ -991,7 +1052,7 @@ async function readAll(
         unreadable,
         `${repository.name} is listed for ${personal === undefined ? "the App" : "the personal token"} but answered ${String(status(error))}, so its rows are left as they are, bar the private marker, which is set to true since its visibility is not known`,
       );
-      next[node] = await marked(scoped, node, repository, true);
+      next[node] = await marked(scoped, homesOf, node, repository, true);
     }
     await save(scoped, node, next[node]);
   };
@@ -1125,9 +1186,10 @@ async function readAll(
   }
 }
 
-// Its own row stays while any row under it is active, whoever wrote it, and while the repository is starred.
+// Its own row stays while any row known to be under it is active, whoever wrote it, and while the repository is starred.
 async function takeOut(
   context: Context,
+  homesOf: HomesOf,
   node: string,
   name: string,
   personal: boolean,
@@ -1139,7 +1201,7 @@ async function takeOut(
   for (const type of [commentType, issueType, discussionType, pullRequestType])
     await archive(
       type,
-      (await rowsIn(context, type, repository)).flatMap(
+      (await rowsProvenIn(context, homesOf, type, repository)).flatMap(
         (row) => linkOf(row) ?? [],
       ),
     );
@@ -1154,12 +1216,20 @@ async function takeOut(
     repositoryFileType,
     directoryType,
   ]) {
-    const rows = await rowsIn(context, type, repository, { rows: "all" });
+    const rows = await rowsProvenIn(context, homesOf, type, repository, {
+      rows: "all",
+    });
     remaining += rows.filter((row) => row.state === "active").length;
   }
   // A starred repository keeps its row and its `synced`, since another process may still sync it: a lost star then only unmarks it.
   if (!starred && remaining === 0) await archive(repositoryType, [node]);
+  const unplaced = unplacedKinds(context);
   const bar = [
+    ...(unplaced.length > 0
+      ? [
+          `any of its ${unplaced.join(" or ")} that your mapping keeps no repository for`,
+        ]
+      : []),
     ...(remaining > 0
       ? [
           `${String(remaining)} active ${remaining === 1 ? "row" : "rows"} under it that this process did not archive, which another process may still sync`,
@@ -1188,6 +1258,7 @@ async function syncRepository(
     retainedRepositories: ReadonlySet<string>;
     rollup: Rollup;
     privacy: Privacy;
+    homesOf: HomesOf;
     check: boolean;
     reached: (keys: readonly string[]) => void;
   },
@@ -1519,7 +1590,7 @@ async function syncRepository(
     new Map(listed.map((issue) => [issue.number, issue.node_id])),
   );
   if (repository.comments !== undefined && repository.private !== hidden) {
-    await markRows(context, at, hidden);
+    await markRows(context, options.homesOf, at, hidden);
   }
 
   const kept: Kept = {
@@ -1550,6 +1621,7 @@ async function syncRepository(
       context,
       octokit,
       { node, owner, name, scope, windowStart },
+      options.homesOf,
       options.reached,
       {
         synced: options.synced,
@@ -1641,6 +1713,7 @@ async function writeComments(
 
 async function marked(
   context: Context,
+  homesOf: HomesOf,
   node: string,
   repository: Kept,
   hidden: boolean,
@@ -1651,7 +1724,7 @@ async function marked(
     { complete: false },
   );
   if (repository.private !== hidden)
-    await markRows(context, { node, name: repository.name }, hidden);
+    await markRows(context, homesOf, { node, name: repository.name }, hidden);
   const releases = await markReleasesPrivate(
     context,
     repository.releases,
@@ -1666,6 +1739,7 @@ async function marked(
 
 async function markRows(
   context: Context,
+  homesOf: HomesOf,
   repository: Home,
   hidden: boolean,
 ): Promise<void> {
@@ -1675,10 +1749,15 @@ async function markRows(
     pullRequestType,
     discussionType,
   ]) {
-    const links = (await rowsIn(context, type, repository)).flatMap(
-      (row) => linkOf(row) ?? [],
+    // GitHub shows everyone what is in a public repository.
+    const rows = await rowsProvenIn(context, homesOf, type, repository, {
+      shown: !hidden,
+    });
+    await context.derive(
+      type,
+      rows.flatMap((row) => linkOf(row) ?? []),
+      { private: hidden },
     );
-    await context.derive(type, links, { private: hidden });
   }
   // These have no link: they are held by natural key.
   for (const type of [repositoryFileType, directoryType]) {
@@ -1745,6 +1824,7 @@ async function checkIssues(
     scope: ReadonlySet<number>;
     windowStart: string;
   },
+  homesOf: HomesOf,
   reached: (keys: readonly string[]) => void,
   follower: Follower,
 ): Promise<void> {
@@ -1755,7 +1835,7 @@ async function checkIssues(
   const rows = await rowsIn(context, issueType, repository);
   const listed = (row: Item): boolean =>
     where.scope.has(whereOf(row).number ?? Number.NaN);
-  const unlisted = rows.filter((row) => {
+  const absent = rows.filter((row) => {
     if (whereOf(row).number === undefined || listed(row)) return false;
     const updated =
       row.properties["github_updated_at"] ?? row.properties["completed_at"];
@@ -1765,6 +1845,14 @@ async function checkIssues(
     );
     return !closed || quiet >= where.windowStart;
   });
+  const unlisted = await provenIn(
+    homesOf,
+    repository,
+    absent,
+    new Set(
+      context.drops(issueType, inRepository) ? [] : absent.map((row) => row.id),
+    ),
+  );
   await archiveGone(context, octokit, where, unlisted, follower);
   // A row left out as closed and quiet was not checked, and keeps its conditions.
   const asked = new Set(unlisted);
@@ -1972,10 +2060,14 @@ async function movedThreads(
     commentRows,
   );
   for (const [issue, comments] of issues) {
-    const { number } = whereOf(issue);
-    if (number === undefined) continue;
-    const said = await askIssue(octokit, where.owner, where.name, number);
-    if (said.kind !== "moved") continue;
+    const [first] = comments;
+    const number =
+      whereOf(issue).number ??
+      (first === undefined ? undefined : issueNumberOf(first));
+    if (number !== undefined) {
+      const said = await askIssue(octokit, where.owner, where.name, number);
+      if (said.kind !== "moved") continue;
+    }
     for (const row of comments) {
       const link = linkOf(row);
       if (link !== undefined) kept.add(link);
@@ -2047,37 +2139,43 @@ function issueNumberOf(row: Item): number | undefined {
   return found?.[1] === undefined ? undefined : Number(found[1]);
 }
 
-// The active issues the comments are on, by the number in a comment's address, or by its connection where the mapping leaves the address out.
+// The active issues the comments are on, by the number in a comment's address, or by its connection where its address or the issue's row names none.
 async function issuesOfComments(
   context: Context,
   repository: Home,
   commentRows: readonly Item[],
 ): Promise<Map<Item, Item[]>> {
   const issues = await rowsIn(context, issueType, repository);
+  const unplaced = context.drops(issueType, inRepository);
   const found = new Map<Item, Item[]>();
   const add = (issue: Item, comments: readonly Item[]): void => {
     if (comments.length > 0)
       found.set(issue, [...(found.get(issue) ?? []), ...comments]);
   };
-  const numbered = new Map<number, Item[]>();
-  const unnumbered = new Map<string, Item>();
+  const byNumber = new Map(
+    issues.flatMap((issue) => {
+      const { number } = whereOf(issue);
+      return number === undefined ? [] : [[number, issue] as const];
+    }),
+  );
+  const left = new Map<string, Item>();
   for (const row of commentRows) {
     const number = issueNumberOf(row);
-    if (number === undefined) unnumbered.set(row.id, row);
-    else numbered.set(number, [...(numbered.get(number) ?? []), row]);
+    const issue = byNumber.get(number ?? Number.NaN);
+    if (issue !== undefined) add(issue, [row]);
+    else if (number === undefined || unplaced) left.set(row.id, row);
   }
-  for (const issue of issues)
-    add(issue, numbered.get(whereOf(issue).number ?? Number.NaN) ?? []);
-  if (unnumbered.size === 0) return found;
+  if (left.size === 0) return found;
+  const others = unplaced ? await context.held(issueType) : issues;
   const on = await context.linkedEach(commentType, commentsOn, {
     type: issueType,
-    ids: issues.flatMap((issue) => linkOf(issue) ?? []),
+    ids: others.flatMap((issue) => linkOf(issue) ?? []),
   });
-  for (const issue of issues)
+  for (const issue of others)
     add(
       issue,
       (on?.get(linkOf(issue) ?? "") ?? []).flatMap(
-        (row) => unnumbered.get(row.id) ?? [],
+        (row) => left.get(row.id) ?? [],
       ),
     );
   return found;

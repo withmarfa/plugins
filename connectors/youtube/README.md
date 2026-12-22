@@ -64,7 +64,7 @@ When the day's quota is spent the run fails, writes and archives nothing, and ke
 ## Limits of the lists
 
 - **Likes.** YouTube lists only about the newest 5,000 likes. An older like already in Marfa stays, with its place in Liked videos and its `liked_at`, until YouTube confirms you no longer like it. One that was never in Marfa doesn't come in. A video that is in one of your playlists comes in with the playlist, and the connector asks YouTube whether you still like it.
-- **Playlists or channels mapped onto a type that isn't a collection.** Marfa then keeps no video's place in a list. An older like stays by its `liked_at`, so keep that field where you also map videos. Without it, every held video that no list shows is asked about, and one that YouTube no longer shows stays.
+- **Playlists or channels mapped onto a type that isn't a collection, or playlists turned off.** Marfa then keeps no video's place in a list. A video that no list shows is asked about on each run and stays while you like it, or while YouTube doesn't show it, since Marfa can't tell that it was never a like.
 - **Subscriptions.** YouTube's list reaches 1,000. A channel Marfa holds that the list leaves out is asked for by its ID, so it stays while you are subscribed. A channel you subscribed to beyond the first 1,000 isn't read in.
 - **A playlist deleted while it is read.** It is skipped for that run: its rows and connections stay, and nothing it holds is archived. The run after finds it gone.
 - **A deleted or private video.** YouTube then names only its title, so the row keeps what Marfa held, marked `unavailable`. While no list shows it, the connector asks YouTube about it each run, and clears `unavailable` once YouTube shows the video again.

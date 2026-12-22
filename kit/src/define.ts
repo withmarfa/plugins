@@ -340,8 +340,9 @@ export interface RunContext<E extends SettingsDeclaration> {
    * Connections a run names are written when it ends, so they show from the
    * next run, and a row this run moves elsewhere is left out now.
    *
-   * `undefined` where the owner's mapping dropped the connection: which rows it
-   * would hold is not known, so none of them may be taken as gone.
+   * `undefined` where the owner's mapping dropped the connection or turned off
+   * the kind at either end: which rows it would hold is not known, so none of
+   * them may be taken as gone.
    */
   readonly linked: (
     type: string,
@@ -358,8 +359,9 @@ export interface RunContext<E extends SettingsDeclaration> {
   ) => Promise<ReadonlyMap<string, Item[]> | undefined>;
   /**
    * Whether the owner's mapping dropped this connection of the type, because
-   * the edge type does not take the type one of its ends lands on. Throws for a
-   * connection the type does not declare.
+   * the edge type does not take the type one of its ends lands on, or turned off
+   * the type or every type it reaches. Throws for a connection the type does not
+   * declare.
    */
   readonly drops: (type: string, connection: string) => boolean;
   /**
@@ -384,6 +386,7 @@ export interface RunContext<E extends SettingsDeclaration> {
    *   mapping sets `owner_items` and they sync.
    * - `edges` reads each row's outbound edges (`Item.edges`, the first page per
    *   type), in pages of 500 rows.
+   * - `most` stops at that many rows, the newest made first.
    */
   readonly held: (
     type: string,
@@ -391,6 +394,7 @@ export interface RunContext<E extends SettingsDeclaration> {
       state: "any" | "active";
       includeUnlinked?: boolean;
       edges?: boolean;
+      most?: number;
     },
   ) => Promise<Item[]>;
   /** Fresh identity evidence, no agreement needed, every item state and purge tombstones. A failed read throws and never proves absence. */
@@ -591,7 +595,8 @@ export interface WatchContext<E extends SettingsDeclaration> {
    * whole order in Marfa. Empty where Marfa lacks the target; a row of a type
    * the key cannot read is left out, since Marfa hides its connection.
    *
-   * `undefined` where the owner's mapping dropped the connection, as `linked`.
+   * `undefined` where the owner's mapping dropped the connection or turned off
+   * the target's kind.
    */
   readonly members: (
     connection: string,

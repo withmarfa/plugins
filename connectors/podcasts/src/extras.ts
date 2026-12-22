@@ -384,8 +384,8 @@ export async function sweep(
     return { whole, ...(at !== undefined && { cursor: at }) };
   };
   let read = 0;
-  // Every episode, read once, where the mapping dropped the connection that names a show's.
-  let every: Map<string, Row> | undefined;
+  // The newest episodes of every show, read once, where the mapping keeps no connection that names a show's.
+  let newest: Map<string, Row> | undefined;
   const episodesOf = async (id: string): Promise<Map<string, Row>> => {
     const prefix = `${showIdOfRow(id)}:`;
     const connected = await context.linked(
@@ -396,7 +396,12 @@ export async function sweep(
     );
     const rows =
       connected === undefined
-        ? (every ??= rowsOf(await context.held(episodeType.id)))
+        ? (newest ??= rowsOf(
+            await context.held(episodeType.id, {
+              state: "active",
+              most: maxSweptEpisodes,
+            }),
+          ))
         : rowsOf(connected);
     return new Map([...rows].filter(([key]) => key.startsWith(prefix)));
   };

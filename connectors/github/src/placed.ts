@@ -73,31 +73,43 @@ export async function commentsUnder(
     : top;
 }
 
-// Where the mapping dropped the connection, a row is in the repository that its
-// key, its fields or its thread name. One that names none is in none, so it is
-// never taken as gone.
-export async function rowsIn(
+/** The repository GitHub shows each node in, `refused` where no token may read it, and nothing where GitHub shows it to none. */
+export type HomesOf = (
+  ids: readonly string[],
+) => Promise<ReadonlyMap<string, string>>;
+export const refused = "refused";
+
+const isNamed = (row: Item, { name }: Home): boolean =>
+  whereOf(row).repository?.toLowerCase() === name.toLowerCase();
+
+// The key of a file or directory starts with its repository's node ID.
+const isKeyed = (row: Item, { node }: Home): boolean =>
+  row.source_id?.startsWith(`${node}:`) === true;
+
+const connectedIn = (
+  context: Placing,
+  type: string,
+  { node }: Home,
+  options: Options,
+): Promise<Item[] | undefined> =>
+  context.linked(
+    type,
+    inRepository,
+    { type: repositoryType, id: node },
+    options,
+  );
+
+async function namedIn(
   context: Placing,
   type: string,
   repository: Home,
-  options: Options = {},
+  options: Options,
 ): Promise<Item[]> {
-  const connected = await context.linked(
-    type,
-    inRepository,
-    { type: repositoryType, id: repository.node },
-    options,
-  );
-  if (connected !== undefined) return connected;
-  // The key of a file or directory starts with its repository's node ID.
-  const byKey = (row: Item): boolean =>
-    row.source_id?.startsWith(`${repository.node}:`) === true;
   const keyOf = (row: Item): string | undefined =>
-    byKey(row) ? row.source_id : linkOf(row);
-  const name = repository.name.toLowerCase();
+    isKeyed(row, repository) ? row.source_id : linkOf(row);
   const held = await context.held(type, { state: options.state ?? "active" });
   const named = held.filter(
-    (row) => byKey(row) || whereOf(row).repository?.toLowerCase() === name,
+    (row) => isKeyed(row, repository) || isNamed(row, repository),
   );
   const told =
     options.rows === "all"
@@ -127,6 +139,67 @@ export async function rowsIn(
   return [...rows.values()];
 }
 
+// Where the mapping keeps no connection, a row is said to be in the repository
+// that its key, its fields or its thread name. One that names none is in none,
+// so it is never taken as gone.
+export async function rowsIn(
+  context: Placing,
+  type: string,
+  repository: Home,
+  options: Options = {},
+): Promise<Item[]> {
+  return (
+    (await connectedIn(context, type, repository, options)) ??
+    (await namedIn(context, type, repository, options))
+  );
+}
+
+// Another repository can take a name, and a connection can be from before a
+// mapping that dropped it, so GitHub is asked about each row on which the two do
+// not agree. `shown` also leaves out one that GitHub shows to nobody.
+export async function rowsProvenIn(
+  context: Placing,
+  homesOf: HomesOf,
+  type: string,
+  repository: Home,
+  options: Options & { shown?: boolean } = {},
+): Promise<Item[]> {
+  const connected = await connectedIn(context, type, repository, options);
+  const rows = new Map(
+    [
+      ...(connected ?? []),
+      ...(await namedIn(context, type, repository, options)),
+    ].map((row) => [row.id, row]),
+  );
+  return provenIn(
+    homesOf,
+    repository,
+    [...rows.values()],
+    new Set(connected?.map((row) => row.id)),
+    options.shown,
+  );
+}
+
+export async function provenIn(
+  homesOf: HomesOf,
+  repository: Home,
+  rows: readonly Item[],
+  connected: ReadonlySet<string>,
+  shown = false,
+): Promise<Item[]> {
+  const isSure = (row: Item): boolean =>
+    isKeyed(row, repository) ||
+    (connected.has(row.id) && isNamed(row, repository));
+  const unsure = rows.filter((row) => !isSure(row));
+  if (unsure.length === 0) return [...rows];
+  const homes = await homesOf(linksOf(unsure));
+  return rows.filter((row) => {
+    if (isSure(row)) return true;
+    const home = homes.get(linkOf(row) ?? "");
+    return home === repository.node || (home === undefined && !shown);
+  });
+}
+
 export function listingOnce<T extends Pick<Run, "held">>(context: T): T {
   const listed = new Map<string, Promise<Item[]>>();
   return {
@@ -150,12 +223,16 @@ const plural: Readonly<Record<string, string>> = {
 export function unplacedKinds(
   context: Pick<Run, "drops" | "written">,
 ): string[] {
-  const placed = (type: string): boolean =>
-    !context.drops(type, inRepository) ||
-    ["repository", "url"].some((field) =>
-      context.written(type).includes(field),
-    ) ||
-    (type === commentType && placed(issueType) && placed(discussionType));
+  const placed = (type: string): boolean => {
+    const keeps = (field: string) => context.written(type).includes(field);
+    return (
+      !context.drops(type, inRepository) ||
+      keeps("url") ||
+      // GitHub is asked about an issue by its number.
+      (keeps("repository") && (type !== issueType || keeps("number"))) ||
+      (type === commentType && placed(issueType) && placed(discussionType))
+    );
+  };
   return Object.keys(plural)
     .filter((type) => context.written(type).length > 0 && !placed(type))
     .flatMap((type) => plural[type] ?? []);

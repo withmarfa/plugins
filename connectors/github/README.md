@@ -71,15 +71,23 @@ kinds:
 
 You can map any kind onto a type of your own, such as issues onto `common.ticket.task`. The connections that only GitHub's own types take, such as `github.in-repository` and `github.sub-issue-of`, are then not written, and a condition names each one. Edits still go back to GitHub, and what GitHub deletes is still archived, because the connector finds an item's repository in other ways:
 
-- **Issues, discussions and pull requests:** from the `repository` or `url` field, so map at least one of them to a field. Without either, nothing is archived when GitHub deletes the item or its repository is taken out of the installation, and the condition `unplaced` says so. An issue that was transferred then comes in as a new item, and the old one stays.
-- **Comments:** from the issue or discussion they are on, or from the same two fields.
+- **Issues:** from the `url` field, or from `repository` and `number` together, so map one or the other. Without them, an issue stays in Marfa when GitHub deletes it, and the condition `unplaced` says so. An issue that was transferred then comes in as a new item, and the old one and its comments stay.
+- **Discussions and pull requests:** from `url` or `repository`.
+- **Comments:** from the issue or discussion they are on, or from the same fields.
 - **Repository files and directories:** always known.
+
+The connector also finds repositories this way when you turn the `repository` kind off.
+
+An item whose repository isn't known stays in Marfa when its repository is taken out of the installation. The condition `unplaced` and the connector's log say so.
+
+Before the connector archives an item with its repository, or changes its `private` field, it asks GitHub where the item is if only a name places it, because another repository can take a name that a renamed one gave up. An item that GitHub shows in another repository is left alone. One that GitHub no longer shows at all counts as in the repository that it names.
 
 Some cases need more than that:
 
 - A closed issue that the connector no longer lists is checked for deletion only where the mapping keeps `github_updated_at` or `completed_at`.
 - After a repository is renamed, an item that GitHub no longer lists keeps the old name, so it isn't checked for deletion or marked private until it changes on GitHub.
 - A new issue or discussion made in Marfa can't be connected to its repository. Name the repository in the `repository` field where the item's type has it, or make the item on GitHub.
+- **Issues that Marfa already holds don't move** when you map issues onto a type that their connections don't take. Marfa refuses to change the type of an item that holds such a connection. These issues stay on `github.issue` and keep syncing there, and new issues come in on your type.
 
 ## Read more
 

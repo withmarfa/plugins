@@ -45,7 +45,7 @@ export interface Reading {
   readonly ratings: ReadonlyMap<string, Rating>;
   /**
    * The videos Marfa holds in Liked videos and in each skipped playlist, by
-   * playlist ID, or those it may hold there where the mapping dropped the connection.
+   * playlist ID, or those it may hold there where the mapping keeps no connection.
    */
   readonly members: ReadonlyMap<string, ReadonlySet<string>>;
 }
@@ -57,7 +57,6 @@ interface Linking {
     targets: { type: string; ids: readonly string[] },
     options?: { rows?: "told" | "all"; state?: "active" | "any" },
   ): Promise<ReadonlyMap<string, Item[]> | undefined>;
-  written(type: string): readonly string[];
 }
 
 function active(items: ReadonlyMap<string, Item>): Item[] {
@@ -166,13 +165,13 @@ export async function read(
     },
     { rows: "all" },
   );
-  const likesNamed = context.written(videoType).includes("liked_at");
+  // A like that came in with a playlist may have no `liked_at`.
   const mayBeIn = (list: string): string[] =>
     [...heldVideos]
-      .filter(([id, item]) =>
-        list === likes && likesNamed
-          ? text(item, "liked_at") !== undefined
-          : !seen.has(id),
+      .filter(
+        ([id, item]) =>
+          !seen.has(id) ||
+          (list === likes && text(item, "liked_at") !== undefined),
       )
       .map(([id]) => videoKey(account, id));
   const members = new Map<string, ReadonlySet<string>>(

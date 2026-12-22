@@ -87,7 +87,9 @@ The `audio` kind ships off. Turn it on with `marfa plugins mapping`, and the con
 
 ## How the connector goes through your shows
 
-Thumbnails, chapters, transcripts and audio are made after the feeds are read. The connector looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run, and goes on next run from the show where it ran out of its budget. It never reads every episode you hold at once, and it asks Marfa for the transcripts and audio it holds by key, 500 at a time. A person moves an episode to the library at any time, so while the audio kind is on the connector comes round every hour, and otherwise every day.
+Thumbnails, chapters, transcripts and audio are made after the feeds are read. The connector looks first at the next show in turn, then at the shows it wrote to, then at the others in turn, one show's episodes at a time and at most 5,000 episodes a run, and goes on next run from the show where it ran out of its budget. It never reads every episode you hold at once for this, and it asks Marfa for the transcripts and audio it holds by key, 500 at a time. A person moves an episode to the library at any time, so while the audio kind is on the connector comes round every hour, and otherwise every day.
+
+If you map shows onto a type that isn't a collection, Marfa doesn't keep which show an episode is in. The connector then makes these only for the 5,000 episodes newest in Marfa. When a show's feed moves or gives its episodes new identifiers, the connector reads every episode once to find the show's own.
 
 ## Limits
 

@@ -432,13 +432,13 @@ describe("sweeping the shows", () => {
     expect(done).toEqual({ whole: true });
   });
 
-  it("reads every episode once where the mapping dropped the connection, and still a show's own at a time", async () => {
-    let listed = 0;
+  it("reads the newest episodes once, no more than a run may read, where the mapping dropped the connection, and still a show's own at a time", async () => {
+    const listed: unknown[] = [];
     const seen: [string, string[]][] = [];
     const context = {
       linked: () => Promise.resolve(undefined),
-      held: () => {
-        listed += 1;
+      held: (_type: string, options?: { most?: number }) => {
+        listed.push(options?.most);
         return Promise.resolve(
           ["a:1", "a:2", "c:1", "other:1"].map(
             (source_id) =>
@@ -473,7 +473,7 @@ describe("sweeping the shows", () => {
       ["show:c", ["c:1"]],
       ["show:d", []],
     ]);
-    expect(listed).toBe(1);
+    expect(listed).toEqual([maxSweptEpisodes]);
     expect(done).toEqual({ whole: true });
   });
 
