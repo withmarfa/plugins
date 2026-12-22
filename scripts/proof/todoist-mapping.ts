@@ -9,6 +9,7 @@ import {
   moved,
   registration,
   rowsOf,
+  trash,
   type Item,
 } from "./connector.js";
 import { installerKeyAt, installTypes } from "./install.js";
@@ -350,10 +351,43 @@ export async function proveTodoistMapping(
           place: "Shed",
           todoist_id: "z",
         });
-        const left = (await problems())[`rewrite-left:${z.id}`] ?? "";
-        assert.match(left, /left out .*assignees, notes as it moved/);
+        const left = await problems();
+        assert.deepEqual(Object.keys(left).sort(), [
+          "rewrite-left:todoist.task:assignees",
+          "rewrite-left:todoist.task:notes",
+        ]);
+        for (const said of Object.values(left)) assert.ok(said.includes(z.id));
         await movedOnto(target, onTarget.fields);
-        return `on proof.brief z kept its place, and ${left}`;
+        return `on proof.brief z kept its place, and ${Object.values(left).join("; ")}`;
+      },
+    );
+
+    await check(
+      "todoist-mapping: what the owner wrote in a field before the mapping fills it is kept as a conflicted copy, and Todoist keeps its own text",
+      async () => {
+        const before = (await mapped()).get(`${account}:z`);
+        assert.ok(before);
+        await edit(marfa, before, { notes: "Ask the neighbour" });
+        await runOnce();
+        const { description, ...others } = onTarget.fields;
+        await save({ ...onTarget, fields: { ...others, notes: description } });
+        todoist.edit("z", { description: "Two liters" });
+        await runOnce();
+        const noted = [...(await rowsOf(marfa, target)).values()].filter(
+          ({ properties }) => properties["notes"] !== undefined,
+        );
+        const z = noted.find(({ id }) => id === before.id);
+        const copies = noted.filter((row) => row !== z);
+        assert.equal(z?.properties["notes"], "Two liters");
+        assert.deepEqual(
+          copies.map(({ properties }) => properties["notes"]),
+          ["Ask the neighbour"],
+        );
+        assert.equal(todoist.tasks.get("z")?.description, "Two liters");
+        for (const { id } of copies) await trash(marfa, id);
+        await save(onTarget);
+        await runOnce();
+        return "z took Todoist's text, the copy holds the owner's, and Todoist was sent neither";
       },
     );
 

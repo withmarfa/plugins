@@ -253,6 +253,22 @@ describe("an edit not sent before the mapping moved its field", () => {
     expect(sent()).toEqual([["note"]]);
   });
 
+  it("is written over the last agreed value where the mapping kept both fields", async () => {
+    carry({
+      ...from("title"),
+      summary: { from: "note" },
+      remark: { from: "note" },
+    });
+    await ran();
+    await ran([entry({ note: "second" })]);
+    harness.server.edit(row().id, { summary: "by a person" });
+    move();
+    await ran();
+    expect(row().properties["remark"]).toBe("by a person");
+    expect(sent()).toEqual([["note"]]);
+    expect(harness.problems()).toEqual({});
+  });
+
   it("stays where it is and is named where the new field holds a value", async () => {
     harness.server.edit(row().id, { remark: "the owner's" });
     move();
@@ -268,27 +284,184 @@ describe("an edit not sent before the mapping moved its field", () => {
   });
 });
 
-describe("a field the mapping fills itself", () => {
-  it.each([
-    ["fixed", { fixed: "always" }, "always"],
-    ["filled from a template", { template: "{{ title }}!" }, "One!"],
-  ])(
-    "is written and not put back where the mapping has since %s it",
-    async (_how, source, value) => {
-      carry(from("title", "vendor_id"), own);
-      await ran(held.entries);
-      harness.server.edit(row().id, { note: "the owner's" });
-      carry({ ...from("title", "vendor_id"), note: source }, own);
+describe("a value a person wrote before the mapping carried its field", () => {
+  const note = { ...from("title"), summary: { from: "note" } };
+  // Each leaves the person's text where the last mapping keeps the note.
+  const theirs: [string, () => Promise<void>, Fields][] = [
+    [
+      "in a field never mapped",
+      async () => {
+        carry(from("title"));
+        await ran(held.entries);
+        harness.server.edit(row().id, { summary: "a person's" });
+      },
+      note,
+    ],
+    [
+      "as an unsent edit of a field left out and put back",
+      async () => {
+        carry(note);
+        await ran(held.entries);
+        harness.server.edit(row().id, { summary: "a person's" });
+        carry(from("title"));
+        await ran();
+      },
+      note,
+    ],
+    [
+      "where a template now fills the field",
+      async () => {
+        carry(from("title"));
+        await ran(held.entries);
+        harness.server.edit(row().id, { summary: "a person's" });
+      },
+      { ...from("title"), summary: { template: "{{ note }}" } },
+    ],
+  ];
+
+  it.each(theirs)(
+    "is kept as a conflicted copy, %s",
+    async (_name, before, after) => {
+      await before();
+      carry(after);
       await ran([entry({ note: "first" })]);
-      expect(row().properties["note"]).toBe(value);
+      expect(row().properties["summary"]).toBe("first");
+      const copies = harness.server.rows.filter(({ id }) => id !== row().id);
+      expect(copies.map(({ properties }) => properties["summary"])).toEqual([
+        "a person's",
+      ]);
       expect(sent()).toEqual([]);
-      expect(harness.problems()).toEqual({});
-      // The witness: an edit from now on is put back.
-      harness.server.edit(row().id, { note: "typed" });
-      await ran([entry({ note: "first" })]);
-      expect(Object.keys(harness.problems())).toEqual([`put-back:${row().id}`]);
     },
   );
+
+  it.each(theirs)(
+    "is named where the kind keeps no copy, %s",
+    async (_name, before, after) => {
+      held.conflictedCopy = undefined;
+      await before();
+      carry(after);
+      await ran([entry({ note: "first" })]);
+      expect(row().properties["summary"]).toBe("first");
+      expect(harness.server.rows).toHaveLength(1);
+      expect(sent()).toEqual([]);
+      const problems = harness.problems();
+      expect(Object.keys(problems)).toEqual([`replaced:${own}:summary`]);
+      expect(Object.values(problems)[0]).toContain(
+        `on ${row().id} is replaced`,
+      );
+      await ran([entry({ note: "second" })]);
+      expect(harness.problems()).toEqual({});
+    },
+  );
+
+  it("stays unsent where the vendor holds none, until one side changes it", async () => {
+    await theirs[0]?.[1]();
+    carry(note);
+    for (const entries of [[entry({})], []]) {
+      await ran(entries);
+      expect(row().properties["summary"]).toBe("a person's");
+      expect(sent()).toEqual([]);
+      expect(harness.problems()).toEqual({});
+    }
+    harness.server.edit(row().id, { title: "Two" });
+    await ran();
+    expect(sent()).toEqual([["title"]]);
+    expect(row().properties["summary"]).toBe("a person's");
+    harness.server.edit(row().id, { summary: "later" });
+    await ran();
+    expect(sent()).toEqual([["note"]]);
+  });
+
+  it.each([
+    ["a field", { title: "Two" }, { title: "Two" }, ["a"]],
+    ["the tags", { labels: ["a", "mine"] }, {}, ["a", "mine"]],
+  ])(
+    "outlives the vendor's answer to a change of %s, and is then kept as a copy",
+    async (_what, edit, answered, tags) => {
+      held.tagKind = { tags: true };
+      const inField = { tags: { field: "labels" } };
+      carry(from("title"), target, inField);
+      await ran([entry({}, ["a"])]);
+      harness.server.edit(row().id, { summary: "a person's" });
+      carry(note, target, inField);
+      await ran();
+      harness.server.edit(row().id, edit);
+      held.answer = () => entry({ note: "first", ...answered }, tags);
+      await ran();
+      expect(held.changes).toHaveLength(1);
+      expect(row().properties["summary"]).toBe("a person's");
+      await ran([entry({ note: "first", ...answered }, tags)]);
+      expect(row().properties["summary"]).toBe("first");
+      expect(harness.server.rows).toHaveLength(2);
+    },
+  );
+
+  it("is named where a value the connector works out replaces it", async () => {
+    await theirs[0]?.[1]();
+    carry(note);
+    held.derived = ["note"];
+    held.readOnly = ["note"];
+    held.derive = { keys: ["v1"], values: { note: "worked out" } };
+    await ran();
+    expect(row().properties["summary"]).toBe("worked out");
+    expect(harness.problems()[`replaced:${own}:summary`]).toContain(row().id);
+    await ran();
+    expect(sent()).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("is not sent once a rewrite brings the field there", async () => {
+    await ran([entry({})]);
+    rewriteOnto(bare);
+    await ran();
+    harness.server.edit(row().id, { summary: "a person's" });
+    rewriteOnto(target, note);
+    await ran();
+    expect(row()).toMatchObject({
+      type: target,
+      properties: { summary: "a person's" },
+    });
+    expect(sent()).toEqual([]);
+    await ran([entry({ note: "first" })]);
+    expect(row().properties["summary"]).toBe("first");
+    expect(harness.server.rows).toHaveLength(2);
+  });
+});
+
+it("puts back an edit of a field the mapping came to fill itself", async () => {
+  carry(from("title", "vendor_id"), own);
+  await ran(held.entries);
+  carry({ ...from("title", "vendor_id"), note: { fixed: "always" } }, own);
+  await ran([entry({})]);
+  harness.server.edit(row().id, { note: "typed" });
+  await ran([entry({})]);
+  expect(row().properties["note"]).toBe("always");
+  expect(Object.keys(harness.problems())).toEqual([`put-back:${row().id}`]);
+});
+
+it("goes on where a row's agreement has no room to note more", async () => {
+  carry(from("title"));
+  await ran(held.entries);
+  const agreed = harness.server.agreements.get(row().id);
+  if (agreed === undefined) throw new Error("nothing agreed");
+  const full = { ...agreed.record, connections: { "my.edge": [""] } };
+  const room = 16 * 1024 - JSON.stringify(full).length;
+  agreed.record = { ...full, connections: { "my.edge": ["x".repeat(room)] } };
+  carry({ ...from("title"), summary: { from: "note" } });
+  await ran();
+  expect(harness.problems()).toEqual({});
+  expect(harness.agreement(row().id)).toHaveProperty("connections");
+});
+
+it("finds a field carried anew where an earlier version kept only the mapping", async () => {
+  carry(from("title"));
+  await ran(held.entries);
+  harness.server.edit(row().id, { summary: "a person's" });
+  Reflect.deleteProperty(harness.server.connectorState ?? {}, "carrying");
+  carry({ ...from("title"), summary: { from: "note" } });
+  await ran();
+  expect(sent()).toEqual([]);
+  expect(row().properties["summary"]).toBe("a person's");
 });
 
 it("takes the vendor's status word where the mapping carries the status again", async () => {
@@ -329,17 +502,6 @@ it("takes the vendor's tags where the mapping keeps them in a field again, and s
   expect(held.changes.map(({ tags }) => tags)).toEqual([
     { added: ["mine"], removed: [] },
   ]);
-});
-
-it("puts nothing back on a kind that carries no change where a field is carried again", async () => {
-  held.carries = [];
-  carry(from("title", "vendor_id"), own);
-  await ran(held.entries);
-  harness.server.edit(row().id, { note: "the owner's" });
-  carry(from("title", "vendor_id", "note"), own);
-  await ran([entry({ note: "first" })]);
-  expect(row().properties["note"]).toBe("first");
-  expect(harness.problems()).toEqual({});
 });
 
 it("sends nothing old where a rewrite asked for later moves rows an earlier mapping left, though it stops halfway", async () => {
@@ -389,4 +551,8 @@ it("sends nothing old once a write sent before the field was carried is answered
   expect(sent()).toEqual([["title"]]);
   await ran();
   expect(sent()).toEqual([]);
+  await ran([entry({ title: "Two", note: "first" })]);
+  expect(
+    harness.server.rows.map(({ properties }) => properties["remark"]),
+  ).toEqual(["first", "the owner's"]);
 });

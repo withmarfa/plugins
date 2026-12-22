@@ -234,15 +234,15 @@ function carryingIn(value: unknown): Record<string, Carrying[]> | undefined {
 }
 
 function movingOf(value: unknown): Moving | undefined {
-  const texts = (list: unknown): boolean =>
-    Array.isArray(list) && list.every((one) => typeof one === "string");
   return isRecord(value) &&
     typeof value["type"] === "string" &&
     typeof value["to"] === "string" &&
-    texts(value["carried"]) &&
-    texts(value["ids"]) &&
-    (value["left"] === undefined ||
-      (isRecord(value["left"]) && Object.values(value["left"]).every(texts)))
+    typeof value["from"] === "string" &&
+    isPlaces(value["places"]) &&
+    Array.isArray(value["ids"]) &&
+    value["ids"].every((id) => typeof id === "string") &&
+    isRecord(value["was"]) &&
+    Object.values(value["was"]).every(isPlaces)
     ? (value as unknown as Moving)
     : undefined;
 }
@@ -613,14 +613,22 @@ export class Store {
 
   set(id: string, agreement: Agreement): void {
     this.hooks?.changed(id);
-    // An agreement rebuilt for its fields keeps the row's agreed tags, and when
-    // it was settled.
-    const { tags, settled } = this.get(id) ?? {};
-    const next: Agreement = {
-      ...(tags !== undefined && { tags }),
-      ...(settled !== undefined && { settled }),
-      ...agreement,
-    };
+    // An agreement rebuilt for its fields keeps the row's agreed tags, when it
+    // was settled, and who wrote what.
+    const was = this.get(id);
+    const next: Agreement = { ...agreement };
+    for (const key of [
+      "tags",
+      "settled",
+      "carriedAs",
+      "byHand",
+      "wrote",
+    ] as const)
+      if (next[key] === undefined && was?.[key] !== undefined)
+        Object.assign(next, { [key]: was[key] });
+    for (const key of ["byHand", "wrote"] as const)
+      if (Object.keys(next[key] ?? {}).length === 0)
+        Reflect.deleteProperty(next, key);
     // A move ends where the field is agreed again, or the vendor moved back.
     const moved = Object.entries(agreement.moved ?? {}).filter(
       ([field, from]) =>

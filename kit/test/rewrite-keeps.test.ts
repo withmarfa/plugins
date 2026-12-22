@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Entry } from "../src/define.js";
 import { Harness, linkedType, vendor, type Vendor } from "./harness.js";
 import type { Row } from "./scripted-server.js";
@@ -26,6 +26,7 @@ beforeEach(async () => {
     fields: {
       ...linkedType.fields,
       labels: { type: "array", items_type: "string" },
+      extra: { type: "string" },
     },
   });
   const ticket = {
@@ -48,10 +49,9 @@ afterEach(async () => {
 
 const row = (of = "a:1"): Row => harness.server.row(of);
 
-function rewriteOnto(
-  type: string,
-  fields?: Record<string, { from: string } | { fixed: unknown }>,
-): void {
+type Fields = Record<string, { from: string }>;
+
+function carry(type: string, fields?: Fields): void {
   const { mapping } = harness.server;
   mapping.version += 1;
   mapping.kinds["entry"] = {
@@ -60,6 +60,10 @@ function rewriteOnto(
     ...(fields !== undefined && { fields }),
   };
   harness.server.saveMapping();
+}
+
+function askRewrite(): void {
+  const { mapping } = harness.server;
   mapping.rewrites = [
     {
       number: mapping.version,
@@ -68,6 +72,11 @@ function rewriteOnto(
       requested_at: "2026-09-25T09:00:00.000Z",
     },
   ];
+}
+
+function rewriteOnto(type: string, fields?: Fields): void {
+  carry(type, fields);
+  askRewrite();
 }
 
 async function ran(): Promise<void> {
@@ -82,8 +91,8 @@ async function movedOnto(
   expect(row().type).toBe(args[0]);
 }
 
-const left = (of = "a:1"): string | undefined =>
-  harness.problems()[`rewrite-left:${row(of).id}`];
+const left = (field: string): string | undefined =>
+  harness.problems()[`rewrite-left:${own}:${field}`];
 
 it("keeps the owner's field when a rewrite moves the row to a type that holds it, and clears what the connector wrote", async () => {
   await ran();
@@ -98,24 +107,104 @@ it("keeps the owner's field when a rewrite moves the row to a type that holds it
   expect(harness.problems()).toEqual({});
 });
 
-it("keeps what the owner filled in on the kind's own type in a field its mapping left out", async () => {
-  const { mapping } = harness.server;
-  mapping.version += 1;
-  mapping.kinds["entry"] = {
-    enabled: true,
-    target_type: own,
-    fields: { title: { from: "title" }, vendor_id: { from: "vendor_id" } },
-  };
-  harness.server.saveMapping();
-  await ran();
-  harness.server.edit(row().id, { note: "the owner's" });
-  await movedOnto(task, { title: { from: "title" } });
-  expect(row().properties["note"]).toBe("the owner's");
-  await movedOnto(bare);
-  expect(left()).toContain("left out note");
+const ownFields = {
+  title: { from: "title" },
+  vendor_id: { from: "vendor_id" },
+};
+const onTask = { title: { from: "title" } };
+// How the rows of the kind's own type come to move.
+const moves: [string, (fields: Fields) => Promise<void>][] = [
+  [
+    "at once",
+    async (fields) => {
+      rewriteOnto(task, fields);
+      await ran();
+    },
+  ],
+  [
+    "a run later",
+    async (fields) => {
+      carry(task, fields);
+      await ran();
+      expect(row().type).toBe(own);
+      askRewrite();
+      await ran();
+    },
+  ],
+  [
+    "on the next try",
+    async (fields) => {
+      rewriteOnto(task, fields);
+      harness.server.refuseNext(
+        `PATCH /items/${row().id}`,
+        409,
+        "version_conflict",
+      );
+      await ran();
+      expect(row().type).toBe(own);
+      await ran();
+    },
+  ],
+];
+
+describe.each(moves)("a row that leaves the kind's own type %s", (_, moved) => {
+  it("keeps what the owner filled in where the mapping left a field out", async () => {
+    carry(own, ownFields);
+    await ran();
+    harness.server.edit(row().id, { note: "the owner's" });
+    await moved(onTask);
+    expect(row()).toMatchObject({
+      type: task,
+      properties: { note: "the owner's" },
+    });
+    expect(harness.problems()).toEqual({});
+    await movedOnto(bare);
+    expect(left("note")).toContain(`what was in note on ${row().id}`);
+  });
+
+  it("loses what the connector left there before, and names nothing", async () => {
+    await ran();
+    carry(own, ownFields);
+    await ran();
+    expect(row().properties["note"]).toBe("first");
+    await moved(onTask);
+    expect(row().properties).toEqual({ title: "One", vendor_id: "v1" });
+    expect(harness.problems()).toEqual({});
+  });
+
+  it("takes along a field the mapping kept under another name", async () => {
+    carry(own, { ...ownFields, extra: { from: "note" } });
+    await ran();
+    expect(row().properties).not.toHaveProperty("note");
+    held.entries = [];
+    await moved({ ...onTask, assignee: { from: "note" } });
+    expect(row().properties).toEqual({
+      title: "One",
+      assignee: "first",
+      vendor_id: "v1",
+    });
+    await ran();
+    expect(held.changes).toEqual([]);
+    expect(harness.problems()).toEqual({});
+  });
 });
 
-it("gives a field of the owner's the mapping's value where the new mapping fills it", async () => {
+it("names no text the connector left on a former type, and what the owner wrote over it", async () => {
+  held.entries = [
+    one,
+    { ...two, properties: { ...two.properties, note: "x" } },
+  ];
+  await ran();
+  await movedOnto(task);
+  carry(task, onTask);
+  await ran();
+  expect(row().properties["note"]).toBe("first");
+  harness.server.edit(row("a:2").id, { note: "the owner's" });
+  await movedOnto(bare);
+  expect(left("note")).toContain(`what was in note on ${row("a:2").id}`);
+});
+
+it("gives a field of the owner's the mapping's value where the new mapping fills it, and names the owner's", async () => {
   await ran();
   await movedOnto(task);
   harness.server.edit(row().id, { assignee: "Sam", labels: ["mine"] });
@@ -127,6 +216,7 @@ it("gives a field of the owner's the mapping's value where the new mapping fills
     assignee: "first",
     labels: ["mine"],
   });
+  expect(left("assignee")).toContain("earlier versions");
   held.entries = [{ ...one, properties: { title: "One", vendor_id: "v1" } }];
   await movedOnto(task, {
     title: { from: "title" },
@@ -142,8 +232,7 @@ it("leaves out and names a field of the owner's that the new type lacks", async 
   harness.server.edit(id, { assignee: "Sam" });
   await movedOnto(bare);
   expect(row().properties).toEqual({ title: "One", vendor_id: "v1" });
-  expect(left()).toContain(`left out assignee as it moved ${id}`);
-  expect(left()).toContain("earlier versions");
+  expect(left("assignee")).toContain(`what was in assignee on ${id}`);
   await ran();
   expect(harness.problems()).toEqual({});
 });
@@ -164,7 +253,7 @@ it("leaves out and names only the field of the owner's that the new type refuses
   await movedOnto(bug);
   expect(row().properties).toMatchObject({ assignee: "Sam" });
   expect(row().properties).not.toHaveProperty("labels");
-  expect(left()).toContain("left out labels");
+  expect(left("labels")).toBeDefined();
 });
 
 it("keeps between two other types a field the kind has retired, and never its old value", async () => {
@@ -179,14 +268,14 @@ it("keeps between two other types a field the kind has retired, and never its ol
   expect(harness.problems()).toEqual({});
   await movedOnto(own);
   expect(row().properties).not.toHaveProperty("labels");
-  expect(left()).toContain("left out labels");
+  expect(left("labels")).toBeDefined();
 });
 
 it("keeps what the owner filled in when a row moves back to the kind's own type, and brings back what the former type could not hold", async () => {
   await ran();
   harness.server.edit(row().id, { labels: ["mine"] });
   await movedOnto(bare);
-  expect(left()).toContain("labels");
+  expect(left("labels")).toBeDefined();
   await movedOnto(own);
   expect(row().properties["labels"]).toEqual(["mine"]);
   await movedOnto(task);
@@ -211,7 +300,25 @@ it("keeps the owner's fields, and names what it left out, where a rewrite is cut
   expect([row("a:1").type, row("a:2").type]).toEqual([bare, task]);
   await ran();
   expect(row("a:2").type).toBe(bare);
-  for (const of of ["a:1", "a:2"]) expect(left(of)).toContain("assignee");
+  expect(left("assignee")).toBeDefined();
+});
+
+it("names what it left out on many rows in one condition a field", async () => {
+  held.entries = Array.from({ length: 5 }, (_, at) => ({
+    source_id: `a:${String(at)}`,
+    properties: { title: "One", vendor_id: `v${String(at)}` },
+  }));
+  await ran();
+  await movedOnto(task);
+  for (const { source_id } of held.entries)
+    harness.server.edit(row(source_id).id, { assignee: "Sam", note: "mine" });
+  await movedOnto(bare);
+  expect(Object.keys(harness.problems()).sort()).toEqual([
+    `rewrite-left:${own}:assignee`,
+    `rewrite-left:${own}:note`,
+  ]);
+  expect(left("assignee")).toContain("on 5 rows (");
+  expect(left("assignee")).toContain("and 2 more)");
 });
 
 it("moves a row with an edit the owner made during the rewrite on the next run", async () => {

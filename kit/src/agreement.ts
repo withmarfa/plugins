@@ -116,6 +116,12 @@ export interface Agreement {
   settled?: string;
   // The `Carrying` the row was last settled for, and the fields that settled.
   carriedAs?: { id: number; fields: string[] };
+  // The carried fields whose agreed value a person wrote before the mapping
+  // carried them, until one side changes it.
+  byHand?: string[];
+  // The marks of what the connector last wrote where the mapping has since
+  // stopped writing and the row still holds a value, by the row's own fields.
+  wrote?: Record<string, string>;
 }
 
 export function vendorConnections(
@@ -332,6 +338,8 @@ export interface Merged {
   readonly finerKept: readonly string[];
   // Written from the entry.
   readonly taken: readonly string[];
+  // Taken over a value of a person's that was never the vendor's.
+  readonly replaced: readonly string[];
 }
 
 export function merge(input: MergeInput): Merged {
@@ -551,6 +559,10 @@ export function merge(input: MergeInput): Merged {
     ...(changedAt !== undefined && { changedAt }),
     ...(Object.keys(waiting).length > 0 && { waiting }),
     ...(Object.keys(moved).length > 0 && { moved }),
+    byHand: (agreement?.byHand ?? []).filter(
+      (field) =>
+        !taken.includes(field) && at(vendor, field) !== at(marfa, field),
+    ),
   };
   const write =
     occurredAt !== undefined ||
@@ -573,6 +585,12 @@ export function merge(input: MergeInput): Merged {
     seeded,
     finerKept,
     taken,
+    replaced: (agreement?.byHand ?? []).filter(
+      (field) =>
+        taken.includes(field) &&
+        !lost.includes(field) &&
+        !putBack.includes(field),
+    ),
   };
 }
 
@@ -618,6 +636,17 @@ export function carried(input: CarriedInput): Agreement {
     for (const field of fields) Reflect.deleteProperty(vendor, field);
     Object.assign(vendor, answeredSide);
   }
+  // The row does not take the answer over a person's value, so the vendor's
+  // next read still has to find it changed.
+  const byHand = (agreement?.byHand ?? []).filter(
+    (field) =>
+      !changed.includes(field) && at(vendor, field) !== at(marfa, field),
+  );
+  for (const field of byHand) {
+    const was = at(agreement?.vendor ?? {}, field);
+    if (was === "") Reflect.deleteProperty(vendor, field);
+    else vendor[field] = was;
+  }
   const changedAt = answered?.changed_at ?? agreement?.changedAt;
   const moved = Object.fromEntries(
     Object.entries(agreement?.moved ?? {}).filter(
@@ -631,5 +660,6 @@ export function carried(input: CarriedInput): Agreement {
     ...(Object.keys(moved).length > 0 && { moved }),
     ...(agreement?.link !== undefined && { link: agreement.link }),
     ...(changedAt !== undefined && { changedAt }),
+    byHand,
   };
 }
