@@ -98,6 +98,23 @@ it("keeps the owner's field when a rewrite moves the row to a type that holds it
   expect(harness.problems()).toEqual({});
 });
 
+it("keeps what the owner filled in on the kind's own type in a field its mapping left out", async () => {
+  const { mapping } = harness.server;
+  mapping.version += 1;
+  mapping.kinds["entry"] = {
+    enabled: true,
+    target_type: own,
+    fields: { title: { from: "title" }, vendor_id: { from: "vendor_id" } },
+  };
+  harness.server.saveMapping();
+  await ran();
+  harness.server.edit(row().id, { note: "the owner's" });
+  await movedOnto(task, { title: { from: "title" } });
+  expect(row().properties["note"]).toBe("the owner's");
+  await movedOnto(bare);
+  expect(left()).toContain("left out note");
+});
+
 it("gives a field of the owner's the mapping's value where the new mapping fills it", async () => {
   await ran();
   await movedOnto(task);

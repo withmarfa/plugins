@@ -1014,7 +1014,7 @@ async function settleMoved(
       if (left.length > 0)
         conditions.set(
           `rewrite-left:${item.id}`,
-          `the rewrite left out ${left.join(", ")} as it moved ${item.id}, since ${moving.to} does not take ${left.length === 1 ? "that value, which" : "those values, which"} the connector did not write; the item's earlier versions still hold ${left.length === 1 ? "it" : "them"}`,
+          `the rewrite left out ${left.join(", ")} as it moved ${item.id}, since ${moving.to} does not take ${left.length === 1 ? "that value and the former mapping did not fill it" : "those values and the former mapping did not fill them"}; the item's earlier versions still hold ${left.length === 1 ? "it" : "them"}`,
         );
       const agreement = store.get(item.id);
       if (
@@ -1447,16 +1447,13 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         const destination = await marfa.resolvedType(planned.target);
         // Where no mapping says what the connector wrote on a type, its kind's
         // own names do.
-        const wrote = back
-          ? (reading?.wrote ?? kind.fields)
-          : [
-              ...kind.fields,
-              ...(kind.retired ?? []),
-              ...((await formerReading(setup, kept, kind, former))?.wrote ??
-                []),
-            ];
+        const { wrote } = (back
+          ? reading
+          : await formerReading(setup, kept, kind, former)) ?? {
+          wrote: kind.fields,
+        };
         const leaving: Leaving = {
-          wrote: new Set(wrote),
+          wrote: new Set([...wrote, ...(back ? [] : (kind.retired ?? []))]),
           former: await marfa.resolvedType(former),
           entered: destination,
         };
