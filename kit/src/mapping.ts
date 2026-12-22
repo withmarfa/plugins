@@ -235,6 +235,12 @@ export class FieldMap {
     return this.back.get(field) === field ? field : undefined;
   }
 
+  placeOf(field: string): string {
+    if (this.isStatus(field) && this.targetStatus !== undefined)
+      return this.targetStatus.field;
+    return this.back.get(field) ?? namedField(field);
+  }
+
   private isStatus(own: string): boolean {
     return this.ownStatus?.field === own;
   }

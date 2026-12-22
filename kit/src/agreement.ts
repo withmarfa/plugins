@@ -114,6 +114,8 @@ export interface Agreement {
   tags?: AgreedTags;
   // The `since` of the beginning of its kind the row was settled for.
   settled?: string;
+  // The `Carrying` the row was last settled for, and the fields that settled.
+  carriedAs?: { id: number; fields: string[] };
 }
 
 export function vendorConnections(

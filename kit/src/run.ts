@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   agreedPosition,
   agreedState,
+  at,
   carried,
   changedInMarfa,
   createKey,
@@ -94,6 +95,14 @@ import {
 import { OwnerLinks } from "./owner-links.js";
 import { statusHistory } from "./status-history.js";
 import { finishStatusReturn, type StatusReturn } from "./status-return.js";
+import {
+  carryingNow,
+  freshOn,
+  markOf,
+  settleFields,
+  tagsKey,
+  type Carrying,
+} from "./carrying.js";
 import {
   narrowStatus,
   statusBeforeMove,
@@ -862,6 +871,90 @@ function replayedStatus(
   return { ...change, item: { ...change.item, properties }, changed };
 }
 
+function carryingBy(
+  kept: Readonly<Record<string, Carrying[]>> | undefined,
+  specs: ReadonlyMap<string, Spec>,
+  plan: Plan,
+): Record<string, Carrying[]> {
+  const by: Record<string, Carrying[]> = { ...kept };
+  for (const [type, spec] of specs)
+    if (spec.off === undefined)
+      by[type] = carryingNow(
+        kept?.[type],
+        spec,
+        plan.kinds.get(type)?.target ?? type,
+      );
+  return by;
+}
+
+// How many rows a rewrite moves on one record of them.
+const movedAtOnce = 500;
+
+// Settles the rows a rewrite moved for the fields their former type did not
+// carry. Read again, since Marfa answers no agreement of a row on a former type.
+async function settleMoved(
+  marfa: Marfa,
+  connectorId: string,
+  process: string,
+  kept: Kept,
+  specs: ReadonlyMap<string, Spec>,
+  plan: Plan,
+  conditions: Map<string, string>,
+): Promise<void> {
+  const { moving } = kept;
+  if (moving === undefined) return;
+  const store = new Store(marfa, connectorId, process);
+  const now = kept.carrying?.[moving.type]?.at(-1);
+  const spec = specs.get(moving.type);
+  if (
+    now?.target === moving.to &&
+    plan.kinds.get(moving.type)?.target === moving.to &&
+    spec !== undefined &&
+    spec.off === undefined
+  ) {
+    const since = kept.tagChoices?.[moving.type]?.since;
+    const kind =
+      spec.tags === undefined || since === undefined
+        ? spec
+        : { ...spec, tags: { ...spec.tags, since } };
+    const { data } = await marfa
+      .withTypes(plan.map)
+      .lookup(moving.type, { ids: moving.ids });
+    await store.fetch(data.map(({ id }) => id));
+    // The mapping's own values are rendered anew on the type a row enters.
+    const fresh = Object.keys(now.fields).filter(
+      (field) =>
+        !moving.carried.includes(field) ||
+        (field !== tagsKey && field.startsWith("@")),
+    );
+    for (const item of data) {
+      const agreement = store.get(item.id);
+      if (
+        plan.map.servedAs(item.id) !== moving.to ||
+        agreement === undefined ||
+        (kind.link !== undefined && agreement.link === undefined) ||
+        agreement.carriedAs?.id === now.id
+      )
+        continue;
+      store.set(
+        item.id,
+        settleFields(
+          kind,
+          item,
+          plan.map.properties(item.properties, { id: item.id }),
+          agreement,
+          fresh,
+          now.id,
+          (key, message) => conditions.set(key, message),
+        ),
+      );
+    }
+    await store.flush();
+  }
+  Reflect.deleteProperty(kept, "moving");
+  await store.save(kept);
+}
+
 interface Former {
   readonly read: (
     properties: Readonly<Record<string, unknown>>,
@@ -870,6 +963,7 @@ interface Former {
     own: Readonly<Record<string, unknown>>,
   ) => Record<string, unknown>;
   readonly carried: ReadonlySet<string>;
+  readonly tagsField: string | undefined;
   readonly fields?: FieldMap;
 }
 
@@ -900,8 +994,10 @@ async function formerReading<E extends SettingsDeclaration>(
   )
     return undefined;
   const fields = planned.fields;
+  const tagsField = tagsFieldOf(kind, entry);
   if (fields === undefined)
     return {
+      tagsField,
       read: (properties) => ({ ...properties }),
       landed: (own) => ({ ...own }),
       carried: new Set(
@@ -910,6 +1006,7 @@ async function formerReading<E extends SettingsDeclaration>(
     };
   return {
     fields,
+    tagsField,
     read: (properties) => fields.read(properties),
     landed: (own) =>
       fields.read(
@@ -1160,6 +1257,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
   mapping: Mapping,
   plan: Plan,
   kept: Kept | undefined,
+  specs: ReadonlyMap<string, Spec>,
   conditions: Map<string, string>,
 ): Promise<Rewritten> {
   const { connector, marfa, logger } = setup;
@@ -1614,16 +1712,53 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
         await store.flush();
         if (moves.length > 0 && kept !== undefined)
           await keepTagChoice(store, kept, kind, planned, plan.version);
+        const carrying = kept?.carrying?.[planned.own];
+        const now = carrying?.at(-1);
+        const tagsField = reading
+          ? reading.tagsField
+          : carrying?.[0]?.fields[tagsKey];
+        const carried = [
+          ...(reading?.carried ?? Object.keys(carrying?.[0]?.fields ?? {})),
+        ].filter((field) => field !== tagsKey);
+        if (tagsField !== undefined && tagsField === now?.fields[tagsKey])
+          carried.push(tagsKey);
+        const settles =
+          now !== undefined &&
+          ((carrying?.length ?? 0) > 1 ||
+            Object.keys(now.fields).some((field) => !carried.includes(field)));
         const remembered: string[] = [];
-        for (const {
-          row,
-          landing,
-          decision,
-          choice,
-          statusEdited,
-          receipt,
-        } of moves) {
+        const settleMoves = async (): Promise<void> => {
+          if (remembered.length > 0) await store.flush(remembered.splice(0));
+          if (kept !== undefined)
+            await settleMoved(
+              marfa,
+              setup.connectorId,
+              setup.process,
+              kept,
+              specs,
+              plan,
+              conditions,
+            );
+        };
+        for (const [
+          at,
+          { row, landing, decision, choice, statusEdited, receipt },
+        ] of moves.entries()) {
           if (setup.signal.aborted) throw new Stopped();
+          if (at % movedAtOnce === 0) {
+            await settleMoves();
+            if (settles && kept !== undefined) {
+              kept.moving = {
+                type: planned.own,
+                to: planned.target,
+                carried,
+                ids: moves
+                  .slice(at, at + movedAtOnce)
+                  .map((move) => move.row.id),
+              };
+              await store.save(kept);
+            }
+          }
           try {
             for (const [field, message] of landing.faults)
               conditions.set(field, message);
@@ -1700,7 +1835,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             leave(row, error);
           }
         }
-        if (remembered.length > 0) await store.flush(remembered);
+        await settleMoves();
         if (!left && former !== planned.own) {
           const held = emptied.get(planned.own) ?? new Set<string>();
           held.add(former);
@@ -1850,11 +1985,8 @@ async function applyMapping<E extends SettingsDeclaration>(
       shared.plan = plan;
     }
     if (fresh && mapping.rewrites.length > 0) {
-      const kept = await new Store(
-        marfa,
-        setup.connectorId,
-        setup.process,
-      ).load();
+      const store = new Store(marfa, setup.connectorId, setup.process);
+      const kept = await store.load();
       for (const intent of kept.statusReturns ?? [])
         await finishStatusReturn(
           marfa,
@@ -1865,12 +1997,35 @@ async function applyMapping<E extends SettingsDeclaration>(
           plan,
           conditions,
         );
+      const specs = specsOf(
+        connector,
+        setup.values,
+        narrowedBy(plan, setup.narrowed),
+        plan,
+      );
+      await settleMoved(
+        marfa,
+        setup.connectorId,
+        setup.process,
+        kept,
+        specs,
+        plan,
+        conditions,
+      );
+      // Kept before a row moves, so an agreement never names one a later run
+      // gives to another mapping.
+      const carrying = carryingBy(kept.carrying, specs, plan);
+      if (!isDeepStrictEqual(carrying, kept.carrying)) {
+        kept.carrying = carrying;
+        await store.save(kept);
+      }
       const rewritten = await carryOutRewrites(
         setup,
         plugin,
         mapping,
         plan,
         kept,
+        specs,
         conditions,
       );
       if (rewritten.unreached !== undefined) {
@@ -2239,6 +2394,10 @@ export async function runOnce<E extends SettingsDeclaration>(
       ([type, seen]) => stored.tagChoices?.[type] !== seen,
     );
   const keptMapping = applied.mapping ?? stored.mapping;
+  const carriedUnder =
+    applied.plan === undefined
+      ? { ...stored.carrying }
+      : carryingBy(stored.carrying, specs, applied.plan);
   // A kind the kit stopped, not its owner: its record, its queued purges and
   // its waiting changes stand until the fault is gone.
   const faulted = new Set<string>();
@@ -3807,6 +3966,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         ...(keptLanded !== undefined && { landed: keptLanded }),
         ...(keptLandedUnder !== undefined && { landedUnder: keptLandedUnder }),
         ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+        carrying: structuredClone(carriedUnder),
         ...(acknowledged.carried !== undefined && {
           carried: acknowledged.carried,
         }),
@@ -4363,6 +4523,107 @@ export async function runOnce<E extends SettingsDeclaration>(
         `${String(differing)} ${differing === 1 ? "row" : "rows"} of ${spec.type} ${differing === 1 ? "holds a change" : "hold changes"} from before its changes were sent, so ${differing === 1 ? "it stays" : "they stay"} in Marfa only; a change made from now on is sent`,
       );
     return listed;
+  };
+  // An edit made where the mapping kept a field before is written where it keeps
+  // it now, so it is sent as any edit is. Answers whether the row holds it.
+  const carryOver = async (
+    kind: Spec,
+    item: Item,
+    field: string,
+    value: unknown,
+  ): Promise<boolean> => {
+    const now = markOf(item.properties, field);
+    if (now === mark(value)) return true;
+    const status = kind.fieldMap?.statusField() ?? kind.statusField;
+    if (now !== "" || field === status) return false;
+    try {
+      await setup.marfa.merge(item.id, item.version, { [field]: value });
+      return true;
+    } catch (error) {
+      if (
+        error instanceof Refusal &&
+        [400, 404, 409].includes(error.status ?? 0)
+      )
+        return false;
+      throw error;
+    }
+  };
+  // Read before the log, as `settleKind` reads its rows.
+  const settleCarrying = async (
+    spec: Spec,
+    of: readonly Carrying[],
+  ): Promise<void> => {
+    const id = of.at(-1)?.id;
+    if (id === undefined) return;
+    const listed = (await setup.marfa.taggedRows(spec.type)).filter(
+      ({ item }) => item.type === spec.type,
+    );
+    await lane(spec.type).rows.vetOwners(listed.map(({ item }) => item));
+    await store.fetch(listed.map(({ item }) => item.id));
+    for (const { item, raw } of listed) {
+      check();
+      const kind = forRow(spec, item);
+      const agreement = store.get(item.id);
+      // A create the vendor has not answered sends the row as it stands.
+      if (
+        agreement === undefined ||
+        kind.owned === false ||
+        (kind.link !== undefined && agreement.link === undefined)
+      )
+        continue;
+      const fresh = freshOn(kind, item, raw.type, agreement, of);
+      if (fresh === undefined) continue;
+      const settled = [...fresh.added];
+      const unsent = new Map<string, string>();
+      const waiting: Record<string, string> = {};
+      for (const [field, from] of fresh.replaced) {
+        const now = markOf(item.properties, field);
+        if (now !== "" && now === at(agreement.marfa, field)) continue;
+        const value = Object.hasOwn(raw.properties, from)
+          ? raw.properties[from]
+          : undefined;
+        const status =
+          field === (kind.fieldMap?.statusField() ?? kind.statusField);
+        const edited =
+          kind.twoWay &&
+          !mirrors(kind, field, item.properties) &&
+          (status
+            ? agreement.paired !== undefined &&
+              (value ?? null) !== (agreement.paired.base ?? null)
+            : changedInMarfa(agreement, [field], { [field]: value }).length >
+              0);
+        if (edited && (await carryOver(kind, item, field, value))) {
+          waiting[field] = agreement.waiting?.[field] ?? item.updated_at;
+          continue;
+        }
+        if (edited) unsent.set(field, from);
+        settled.push(field);
+      }
+      if (unsent.size > 0)
+        raised.set(
+          `edit-left:${item.id}`,
+          `the change made in Marfa to ${[...unsent.keys()].join(", ")} on ${item.id} was not sent before the mapping moved it, so it is not sent now; it is still in ${[...unsent.values()].join(", ")}`,
+        );
+      const next = settleFields(
+        kind,
+        item,
+        raw.properties,
+        agreement,
+        settled,
+        id,
+        (key, message) => raised.set(key, message),
+      );
+      store.set(
+        item.id,
+        Object.keys(waiting).length > 0
+          ? { ...next, waiting: { ...next.waiting, ...waiting } }
+          : next,
+      );
+    }
+    await store.flush(
+      listed.map(({ item }) => item.id),
+      check,
+    );
   };
   // A row made by hand before its kind was carried has nothing agreed, and no
   // frame of its own says its tags changed.
@@ -6177,12 +6438,42 @@ export async function runOnce<E extends SettingsDeclaration>(
       ) ?? agreed
     );
   };
+  // Marfa's side of a field settled since the write was sent stays as it was
+  // settled, and the vendor's too where the write did not carry it.
+  const keepCarrying = (
+    record: OutboundRecord,
+    before: Agreement | undefined,
+    sent: ReadonlySet<string>,
+  ): void => {
+    const id = record.change.item.id;
+    const agreed = store.get(id);
+    const since = before?.carriedAs;
+    if (
+      agreed === undefined ||
+      before === undefined ||
+      since === undefined ||
+      since.id === record.agreement?.carriedAs?.id
+    )
+      return;
+    const marfa = { ...agreed.marfa };
+    const vendor = { ...agreed.vendor };
+    for (const field of since.fields) {
+      if (at(before.marfa, field) === "") Reflect.deleteProperty(marfa, field);
+      else marfa[field] = at(before.marfa, field);
+      if (sent.has(field)) continue;
+      if (at(before.vendor, field) === "")
+        Reflect.deleteProperty(vendor, field);
+      else vendor[field] = at(before.vendor, field);
+    }
+    store.set(id, { ...agreed, marfa, vendor });
+  };
   const completeIntent = async (record: OutboundRecord): Promise<void> => {
     const change = restoreChange(record.superseding ?? record.change);
     const id = change.item.id;
     const { spec, rows } = lane(change.item.type);
     const kind = forRow(spec, change.item);
     const meanwhile = settledMeanwhile(record);
+    const before = store.get(id);
     // The write moved the vendor's side alone: Marfa's stays as it was settled.
     const keepSettled = (): void => {
       const agreed = store.get(id);
@@ -6287,6 +6578,7 @@ export async function runOnce<E extends SettingsDeclaration>(
           base,
         );
         keepSettled();
+        keepCarrying(record, before, sent);
         if (record.answer !== undefined && live.state !== "trashed") {
           await rows.adoptAnswer(id, record.answer, sent, change.item, true);
           live = rows.known(id) ?? live;
@@ -6436,6 +6728,21 @@ export async function runOnce<E extends SettingsDeclaration>(
       const since = await unscoped(saveOutbound);
       for (const record of anew) record.since = since;
       keepCarried();
+      await unscoped(saveOutbound);
+    }
+    const unsettled = [...specs.values()].filter(
+      ({ type, off }) =>
+        off === undefined && (carriedUnder[type]?.length ?? 0) > 1,
+    );
+    if (unsettled.length > 0) {
+      // Kept first, so an agreement never names one that no state holds, and
+      // only the last once every row is settled for it.
+      await unscoped(saveOutbound);
+      for (const spec of unsettled) {
+        const of = carriedUnder[spec.type] ?? [];
+        await settleCarrying(spec, of);
+        carriedUnder[spec.type] = of.slice(-1);
+      }
       await unscoped(saveOutbound);
     }
     const settledKinds = new Map<string, ReadonlyMap<string, TaggedRow>>();
@@ -7826,6 +8133,7 @@ export async function runOnce<E extends SettingsDeclaration>(
       landedUnder: keptLandedUnder,
     }),
     ...(Object.keys(tagChoices).length > 0 && { tagChoices }),
+    carrying: carriedUnder,
     ...((relinked.size > 0 || overflowed) && {
       relinked: {
         rows: Object.fromEntries(relinked),

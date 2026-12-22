@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { Harness, testType, vendor } from "./harness.js";
+import { Harness, testFields, testType, vendor } from "./harness.js";
 
 let harness: Harness;
 beforeEach(async () => {
@@ -429,12 +429,24 @@ it("accepts the complete 512 KiB checkpoint envelope and blocks one byte over", 
   const held = vendor();
   held.read = async (context) => {
     const a = context.forScope("A");
-    // The envelope also keeps the mapping the run read and which kinds are off.
+    // The envelope also keeps the mapping the run read, which kinds are off and
+    // the fields each kind carries.
     const overhead = Buffer.byteLength(
       JSON.stringify({
         ownKeys: ["key-1"],
         state: { A: "" },
         carried: { [testType.id]: { on: false } },
+        carrying: {
+          [testType.id]: [
+            {
+              id: 0,
+              target: testType.id,
+              fields: Object.fromEntries(
+                testFields.map((field) => [field, field]),
+              ),
+            },
+          ],
+        },
         mapping: harness.server.mapping,
       }),
     );
