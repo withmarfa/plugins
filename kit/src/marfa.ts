@@ -676,6 +676,7 @@ export class Marfa {
     const fields = new Set<string>();
     const tables = new Set<string>();
     const above: string[] = [];
+    const roles = new Set<string>();
     let link: string | undefined;
     let status: StatusField | undefined;
     let titleField: string | undefined;
@@ -693,6 +694,7 @@ export class Marfa {
       if (data === undefined) throw refusal(response, error);
       for (const field of Object.keys(data.fields)) fields.add(field);
       for (const table of Object.keys(data.tables ?? {})) tables.add(table);
+      for (const role of data.roles ?? []) roles.add(role);
       link ??= data.link_field ?? undefined;
       titleField ??= data.display_hints?.title_field ?? undefined;
       if (status === undefined) {
@@ -708,7 +710,7 @@ export class Marfa {
       if (next !== id) above.push(next);
       next = data.parent ?? undefined;
     }
-    return { id, fields, tables, link, above, status, titleField };
+    return { id, fields, tables, link, above, roles, status, titleField };
   }
 
   async register(

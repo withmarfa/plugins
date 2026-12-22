@@ -196,7 +196,11 @@ export class World {
   rowsOf(link: string): Row[] {
     return this.marfa.rows.filter(
       (one) =>
-        one.properties[one.type === listType ? "list_id" : "task_id"] === link,
+        one.properties[
+          one.type === listType || one.type === "core.collection"
+            ? "list_id"
+            : "task_id"
+        ] === link,
     );
   }
 
