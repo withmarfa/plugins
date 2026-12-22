@@ -2631,6 +2631,7 @@ export class Rows {
       });
       await this.store.flush([item.id]);
     }
+    this.marfa.ownLink(item.id, value);
     let written: Item;
     const taken = (error: unknown): unknown => {
       if (!(error instanceof Refusal) || error.code !== "link_taken") {
@@ -2699,6 +2700,7 @@ export class Rows {
     if (before?.link !== value) {
       Reflect.deleteProperty(next, "attempted");
       Reflect.deleteProperty(next, "linking");
+      Reflect.deleteProperty(next, "copy");
     }
     // A create's link says the vendor made the row, not that the fields it
     // took were agreed, which the carry settles once the connector returns.
