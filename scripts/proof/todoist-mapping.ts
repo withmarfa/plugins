@@ -348,9 +348,10 @@ export async function proveTodoistMapping(
           title: z.properties["title"],
           status: z.properties["status"],
           place: "Shed",
+          todoist_id: "z",
         });
         const left = (await problems())[`rewrite-left:${z.id}`] ?? "";
-        assert.match(left, /left out (assignees, notes|notes, assignees) as/);
+        assert.match(left, /left out .*assignees, notes as it moved/);
         await movedOnto(target, onTarget.fields);
         return `on proof.brief z kept its place, and ${left}`;
       },
