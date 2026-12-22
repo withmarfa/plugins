@@ -1498,15 +1498,16 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               .map((one) => one.properties);
             if (versions.length === 0) {
               left = true;
-              const copied =
+              // Marfa hides this row's agreement while the rewrite is open, so
+              // only the tag can say it may be a copy.
+              const tagged =
                 typeof row.source_id !== "string" &&
-                (store.get(row.id)?.copy === true ||
-                  (await marfa.tags(row.id))?.includes(conflictedCopyTag) ===
-                    true);
+                (await marfa.tags(row.id))?.includes(conflictedCopyTag) ===
+                  true;
               unfinished.push(
                 `${row.id} is left on ${former}, since ${
-                  copied
-                    ? "it is a conflicted copy, and putting it in the bin finishes the rewrite"
+                  tagged
+                    ? `it was never on ${planned.own}, and it is tagged ${conflictedCopyTag}: if it is a conflicted copy, putting it in the bin finishes the rewrite`
                     : history.length === row.version - 1
                       ? `it was never on ${planned.own}`
                       : `no readable retained version holds its fields on ${planned.own}`
@@ -5299,7 +5300,7 @@ export async function runOnce<E extends SettingsDeclaration>(
         row,
         typeof row.source_id === "string"
           ? 0
-          : (map.isTagged(row.id) ? 3 : 1) + (agreed ? 0 : 1),
+          : (agreed ? 1 : 3) + (map.isTagged(row.id) ? 1 : 0),
       );
     }
     const [first] = [...ranks].sort(
@@ -5311,7 +5312,7 @@ export async function runOnce<E extends SettingsDeclaration>(
     const copies = [...ranks].flatMap(([row, rank]) =>
       row.id !== item?.id &&
       rank > 0 &&
-      (rank > 2 || row.source === connector.source)
+      (map.isTagged(row.id) || row.source === connector.source)
         ? [row]
         : [],
     );

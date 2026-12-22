@@ -34,6 +34,19 @@ function mapTo(type: string, ownerItems = false): void {
   };
 }
 
+function rewriteTo(to: string): void {
+  harness.server.saveMapping();
+  mapTo(to);
+  harness.server.mapping.rewrites = [
+    {
+      number: harness.server.mapping.version,
+      version: harness.server.mapping.version,
+      kinds: ["entry"],
+      requested_at: "2026-09-25T10:00:00.000Z",
+    },
+  ];
+}
+
 const plan: Entry = {
   source_id: "a:1",
   properties: { title: "Plan", note: "First", vendor_id: "v1" },
@@ -469,19 +482,6 @@ it("writes the vendor's change to the original alone where the kind only brings 
 });
 
 describe("a rewrite of the kind while a copy stands", () => {
-  function rewriteTo(to: string): void {
-    harness.server.saveMapping();
-    mapTo(to);
-    harness.server.mapping.rewrites = [
-      {
-        number: harness.server.mapping.version,
-        version: harness.server.mapping.version,
-        kinds: ["entry"],
-        requested_at: "2026-09-25T10:00:00.000Z",
-      },
-    ];
-  }
-
   it("moves both onto the target, and the copy sends nothing there", async () => {
     mapTo(linkedType.id);
     const held = service();
@@ -595,6 +595,21 @@ describe("a conflicted-copy tag a person put on a real item", () => {
     harness.server.tooOld = false;
     expect(harness.agreement(copy.id)).toMatchObject({ copy: true });
     await syncs(held, copy, "Lost");
+  });
+
+  it("keeps an item made in Marfa the item beside a copy whose tag was removed", async () => {
+    const held = service();
+    await run(held);
+    const row = await madeInMarfa(held);
+    const copy = harness.server.conflictedCopy(row.id, { note: "Lost" });
+    harness.server.setTags(copy.id, []);
+    harness.server.setTags(row.id, ["conflicted-copy"]);
+    harness.server.edit(row.id, { note: "Edited" });
+    expect(kinds(await run(held))).toEqual([["updated", row.id]]);
+    harness.server.trash(copy.id);
+    expect(await run(held)).toEqual([]);
+    harness.server.edit(row.id, { note: "Again" });
+    expect(kinds(await run(held))).toEqual([["updated", row.id]]);
   });
 });
 
