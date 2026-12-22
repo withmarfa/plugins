@@ -4,7 +4,7 @@ import {
   type Change,
   type ConnectionDefinition,
   type JsonValue,
-  type OutboundContext,
+  type OutboundJournal,
 } from "../src/define.js";
 import { Declined, Unreachable } from "../src/rows.js";
 import { Harness, linkedType } from "./harness.js";
@@ -54,7 +54,7 @@ function fixture(quotes: Record<string, Quote>) {
   };
   const journaled = async (
     change: Change,
-    { outbound }: OutboundContext,
+    outbound: OutboundJournal,
     send: () => void | Promise<void>,
   ): Promise<void> => {
     const { id } = change.item;
@@ -106,7 +106,7 @@ function fixture(quotes: Record<string, Quote>) {
           return undefined;
         }
         if (quote === undefined) {
-          await journaled(change, context, () => undefined);
+          await journaled(change, context.outbound, () => undefined);
           return undefined;
         }
         const under = [...held].filter(([, one]) => one.under === link);
@@ -122,7 +122,7 @@ function fixture(quotes: Record<string, Quote>) {
         ])
           if (!(await context.keepBeforeTrash(item, { color })))
             throw new Declined("its color would be lost");
-        await journaled(change, context, () => {
+        await journaled(change, context.outbound, () => {
           lose("before");
           held.delete(link);
           for (const [id] of under) held.delete(id);
@@ -134,7 +134,7 @@ function fixture(quotes: Record<string, Quote>) {
         changes.push(change);
         const link = linkOf(change);
         if (held.has(link)) return false;
-        await journaled(change, context, async () => {
+        await journaled(change, context.outbound, async () => {
           const id = `${link}+`;
           held.set(id, {
             title: String(change.item.properties["title"]),
