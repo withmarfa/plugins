@@ -155,6 +155,7 @@ import {
   choiceSeen,
   type ChoiceSeen,
   tagChoiceOf,
+  tagsFieldOf,
   TagSync,
   type DueTags,
   vendorTagsOf,
@@ -418,7 +419,7 @@ export function specsOf<E extends SettingsDeclaration>(
           omitted,
           readOnly,
           derived: new Set(kept(kind.derived ?? [])),
-          retired: kind.retired ?? [],
+          retired: retiredOf(kind, planned),
           twoWay,
           revive: kind.revive === true,
           ...(kind.agreedBase === true && { agreedBase: true }),
@@ -477,6 +478,17 @@ export function specsOf<E extends SettingsDeclaration>(
       ];
     }),
   );
+}
+
+// What an earlier version of the connector wrote on the kind's own type, as a
+// row there names it, but never a field the owner's mapping fills.
+function retiredOf(kind: Kind, planned: KindPlan | undefined): string[] {
+  const tagsField = tagsFieldOf(kind, planned?.mapped);
+  const map = planned?.target === kind.type.id ? planned.fields : undefined;
+  return (kind.retired ?? []).flatMap((field) => {
+    if (field === tagsField) return [];
+    return map === undefined ? [field] : (map.unfilled(field) ?? []);
+  });
 }
 
 function tagged(
@@ -662,26 +674,49 @@ function landedOn(row: Item, landing: Landing): Record<string, unknown> {
   return { ...properties, ...landing.properties };
 }
 
+// The tags kept in a field go with the row as it holds them now, or the next
+// run would read their absence as a person's removal.
 function movedProperties(
+  kind: Kind,
+  planned: KindPlan,
+  row: Item,
+  own?: Readonly<Record<string, unknown>>,
+): Landing {
+  const landing = movedFields(kind, planned, row, own);
+  const field = tagsFieldOf(kind, planned.mapped);
+  if (field === undefined) return landing;
+  const properties = { ...landing.properties };
+  const clear = landing.clear.filter((one) => one !== field);
+  const tags = row.properties[field];
+  // A former type may hold text there, which the new one would refuse.
+  if (Array.isArray(tags)) properties[field] = tags;
+  else {
+    Reflect.deleteProperty(properties, field);
+    if (Object.hasOwn(row.properties, field)) clear.push(field);
+  }
+  return { ...landing, properties, clear };
+}
+
+function movedFields(
+  kind: Kind,
   planned: KindPlan,
   row: Item,
   own: Readonly<Record<string, unknown>> = row.properties,
 ): Landing {
   const fields = planned.fields;
   if (fields === undefined) {
+    const dropped = new Set([...planned.omitted, ...(kind.retired ?? [])]);
     const properties =
       own === row.properties
         ? {}
         : Object.fromEntries(
-            Object.entries(own).filter(
-              ([field]) => !planned.omitted.includes(field),
-            ),
+            Object.entries(own).filter(([field]) => !dropped.has(field)),
           );
     return {
       properties,
       clear: Object.keys(row.properties).filter((field) =>
         own === row.properties
-          ? planned.omitted.includes(field)
+          ? dropped.has(field)
           : !Object.hasOwn(properties, field),
       ),
       faults: new Map(),
@@ -1467,7 +1502,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
             const baseline = agreed?.paired?.base;
             moves.push({
               row,
-              landing: holdChoice(movedProperties(planned, row)),
+              landing: holdChoice(movedProperties(kind, planned, row)),
               decision,
               choice,
               statusEdited: baseline !== undefined && live !== baseline,
@@ -1495,7 +1530,7 @@ async function carryOutRewrites<E extends SettingsDeclaration>(
               statusName,
             );
             const landing = holdChoice(
-              movedProperties(planned, row, returned.own),
+              movedProperties(kind, planned, row, returned.own),
             );
             if (returned.agreement !== undefined) {
               const view = plan.map.item({
@@ -2285,7 +2320,7 @@ export async function runOnce<E extends SettingsDeclaration>(
             fields: kind.fields,
             readOnly: kind.readOnly,
             derived: kind.derived,
-            retired: kind.retired,
+            retired: specs.get(kind.type.id)?.retired,
           })),
         ),
       ) as unknown,

@@ -831,7 +831,9 @@ export interface Kind<K extends string = string> {
    */
   readonly derived?: readonly string[];
   /**
-   * Properties an earlier version wrote: the next write of a row removes them.
+   * Properties an earlier version wrote on the kind's own type: the next write
+   * of a row there removes them, except one the owner's mapping fills or keeps
+   * the tags in. A row on another type keeps a property of the same name.
    * A name the type dropped stays one release, then is deleted; one it still
    * declares (a published plugin never narrows) stays while declared and unwritten.
    */

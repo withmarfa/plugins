@@ -216,7 +216,12 @@ export interface Vendor {
   kindType?: TypeDefinition;
   kindFields?: string[];
   notes?: Entry[];
-  tagKind?: { tags?: boolean; favorite?: boolean; enabled?: boolean };
+  tagKind?: {
+    tags?: boolean;
+    favorite?: boolean;
+    enabled?: boolean;
+    retired?: string[];
+  };
   direction?: "in" | "out" | "both";
   twoWayRead?: (context: RunContext<typeof testSettings>) => Promise<void>;
   policy?: (

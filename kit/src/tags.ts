@@ -66,6 +66,14 @@ export function tagChoiceOf(
   return { tags, favorite, sends: kind.direction !== "in", since };
 }
 
+export function tagsFieldOf(
+  kind: Parameters<typeof tagChoiceOf>[0],
+  mapped: unknown,
+): string | undefined {
+  const choice = tagChoiceOf(kind, mapped, 0);
+  return choice === undefined ? undefined : fieldOf(choice);
+}
+
 export interface ChoiceSeen {
   readonly choice: string;
   readonly since: number;
