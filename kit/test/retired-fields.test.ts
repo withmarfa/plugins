@@ -181,3 +181,106 @@ describe.each([
     ]);
   });
 });
+
+it.each(["marfa", "none"])(
+  "removes no tag at the service when a rewrite that turns tags to %s is cut short, then mapped back",
+  async (tags) => {
+    const given = held(ownType);
+    given.entries = [
+      given.entry,
+      {
+        ...given.entry,
+        source_id: "two",
+        properties: { title: "Plan", vendor_id: "v-two" },
+      },
+    ];
+    map({ target_type: ownType.id, ...kept });
+    await run(given);
+    const { server } = harness;
+
+    map({ target_type: target, tags }, true);
+    server.refuseWhere(
+      `PATCH /items/${server.row("two").id}`,
+      () => true,
+      503,
+      "internal_error",
+    );
+    expect(await harness.twoWay(given)).toBe(1);
+    expect(server.row("one").type).toBe(target);
+    expect(server.row("two").type).toBe(ownType.id);
+
+    server.stopRefusing();
+    map({ target_type: ownType.id, ...kept }, true);
+    for (let runs = 0; runs < 3; runs += 1) await run(given);
+    expect(tagsSent(given)).toEqual([]);
+    for (const row of ["one", "two"])
+      expect(server.row(row)).toMatchObject({
+        type: ownType.id,
+        properties: { labels: ["a", "b"] },
+      });
+  },
+);
+
+it("moves a row back after a rewrite whose run could not keep its last state", async () => {
+  const given = held(statusType);
+  const status_overrides = { open: "later" };
+  map({ target_type: statusType.id, status_overrides, ...kept });
+  await run(given);
+  const { server } = harness;
+
+  map({ target_type: target, status_overrides, tags: "marfa" }, true);
+  const { runs } = given;
+  const door = server.requests.findLast(
+    ({ method, path }) => method === "PUT" && path.endsWith("/state"),
+  );
+  server.refuseWhere(
+    `PUT ${door?.path ?? ""}`,
+    () => given.runs > runs,
+    503,
+    "internal_error",
+  );
+  expect(await harness.twoWay(given)).toBe(1);
+  expect(server.row("one").type).toBe(target);
+
+  server.stopRefusing();
+  map({ target_type: statusType.id, status_overrides, ...kept }, true);
+  expect((await run(given))["labels"]).toEqual(["a", "b"]);
+  expect(server.row("one").type).toBe(statusType.id);
+  expect(tagsSent(given)).toEqual([]);
+});
+
+it("moves no row until the changed tag choice is kept", async () => {
+  const given = held(ownType);
+  map({ target_type: ownType.id, ...kept });
+  await run(given);
+  const { server } = harness;
+  map({ target_type: target, tags: "marfa" }, true);
+  server.loseStateAnswer = true;
+  expect(await harness.twoWay(given)).toBe(1);
+  expect(server.row("one").type).toBe(ownType.id);
+
+  map({ target_type: ownType.id, ...kept }, true);
+  expect((await run(given))["labels"]).toEqual(["a", "b"]);
+  expect(tagsSent(given)).toEqual([]);
+});
+
+it("leaves behind a list that is not text, which the new type would refuse as tags", async () => {
+  const given = held(ownType);
+  map({ target_type: ownType.id });
+  await run(given);
+  const { server } = harness;
+  const { id } = server.row("one");
+  server.edit(id, { topics: [1, 2] });
+  server.types.set(target, {
+    ...ownType,
+    id: target,
+    fields: { ...ownType.fields, topics: list },
+  });
+  map({ target_type: target, tags: { field: "topics" } }, true);
+  expect((await run(given))["topics"]).toEqual(["a", "b"]);
+  const move = server.requests.find(
+    ({ body }) => (body as { retype?: boolean } | undefined)?.retype === true,
+  );
+  expect(move?.body).toMatchObject({ clear_properties: ["topics"] });
+  expect(tagsSent(given)).toEqual([]);
+});
