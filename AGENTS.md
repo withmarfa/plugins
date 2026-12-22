@@ -54,7 +54,7 @@ Use Node 22.13 or later, which pnpm 11 needs. No Marfa checkout is needed.
 - Make worktrees in `.claude/worktrees/` (`git worktree add .claude/worktrees/<name> -b <branch> origin/main`). Once the work is merged, remove the worktree and its local branch (`git worktree remove`, then `git branch -D`, because git sees a squash-merged branch as unmerged) and run `git pull --ff-only` on `main`. If git refuses a removal, report it rather than forcing it.
 - **A draft runs only `Checks`, without the tests.** Marking it ready, and every push after, runs everything the change can affect. The required checks are `Full CI` and `Pull request description`, which wants the sections Summary, Changes, Testing, Notes for reviewers and Checklist. On a draft the gate is named `Draft CI`, so `Full CI` stays expected and blocks the merge until the ready run finishes.
 - **A session merges its own pull request** once the review its risk calls for is done, with that depth stated on the pull request: squash, branch deleted. It waits for every required check, except in the admin-merge cases below.
-- CodeQL and the dependency audit are not required checks, so a merge does not wait for them.
+- CodeQL is not a required check, so auto-merge ignores it: wait for its run to finish green before you merge a change to code. The dependency audit is not required either.
 - **Getting finished work to `main` comes first.** Branches need not be up to date with `main`, so update one only for a conflict or for something on `main` it needs. When `main` is red, fix it first in one small pull request, because a red `main` fails every open pull request's checks.
 - Never hold back a push or a check to ration runners. Keep stacked changes in order and cancel superseded runs.
 
