@@ -259,9 +259,9 @@ export function unchangedAtVendor(
   );
 }
 
-// A value the vendor set while a person's own waited, with nothing agreed before
-// either: the row without one was cleared by the person, though it holds what
-// was agreed. Elsewhere such a row was agreed as it stood.
+// A create that never finished took every value the vendor holds from the row, so
+// one the row lacks was cleared. Any other row that lacks one may never have held
+// it, and naming it would delete what a person has not seen.
 function clearedInMarfa(
   agreement: Agreement,
   field: string,
@@ -272,7 +272,7 @@ function clearedInMarfa(
     at(agreement.marfa, field) === "" &&
     at(agreement.vendor, field) !== "" &&
     agreement.waiting?.[field] !== undefined &&
-    (agreement.moved?.[field] !== undefined || agreement.made !== undefined)
+    agreement.made !== undefined
   );
 }
 
@@ -364,6 +364,8 @@ export function merge(input: MergeInput): Merged {
   const seeded: string[] = [];
   const finerKept: string[] = [];
   const taken: string[] = [];
+  // Filled alike by both sides while the person's edit waited.
+  const alike: string[] = [];
   const take = (field: string): void => {
     taken.push(field);
     const value = held(theirs, field);
@@ -482,6 +484,13 @@ export function merge(input: MergeInput): Merged {
       continue;
     }
     if (vendorNow === marfaNow) {
+      if (
+        agreement.waiting?.[field] !== undefined &&
+        at(agreement.marfa, field) === "" &&
+        !observing &&
+        !readOnly(field)
+      )
+        alike.push(field);
       if (marfaNow !== "") marfa[field] = marfaNow;
       continue;
     }
@@ -524,6 +533,13 @@ export function merge(input: MergeInput): Merged {
     kept.push(field);
     keep(field, since);
   }
+  // An edit is agreed or withdrawn whole: a due date that comes back needs the
+  // precision both sides gave it.
+  if (Object.keys(moved).length > 0)
+    for (const field of alike) {
+      Reflect.deleteProperty(marfa, field);
+      keep(field, agreement?.waiting?.[field]);
+    }
   const adopting = input.adopt === true && agreement !== undefined;
   for (const [key, since] of Object.entries(agreement?.waiting ?? {})) {
     if (!fields.includes(key) && !(adopting && key === stateKey))

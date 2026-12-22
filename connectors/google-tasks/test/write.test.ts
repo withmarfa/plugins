@@ -552,21 +552,41 @@ test("a task completed after its completion time was set completes at that time"
   expect(w.row(task).properties["completed_at"]).toBe(completed_at);
 });
 
-test("what a person clears after Google was down is cleared in Google, which filled it meanwhile", async () => {
-  const task = w.tasks.add("Task");
-  await w.once();
-  w.tasks.edit(task, { notes: "Google", due: "2026-12-24T00:00:00.000Z" });
-  w.later();
-  w.marfa.edit(w.row(task).id, { body: "Marfa", due_at: "2026-12-30" });
-  w.tasks.arm(/^PATCH /, { kind: "down" }, 20);
-  await w.once();
-  w.tasks.disarm();
-  expect([task.notes, w.row(task).properties["body"]]).toEqual([
-    "Google",
-    "Marfa",
-  ]);
-  w.marfa.edit(w.row(task).id, { body: null, due_at: null, precision: null });
-  await w.settled();
-  expect([task.notes, task.due]).toEqual([undefined, undefined]);
-  expect(w.row(task).properties["body"] ?? null).toBeNull();
-});
+test.each([
+  ["alone", {}],
+  ["beside an edit", { title: "New" }],
+])(
+  "what a person clears %s after Google was down comes back where Google filled it meanwhile",
+  async (_how, also) => {
+    const task = w.tasks.add("Task");
+    await w.once();
+    w.tasks.edit(task, { notes: "Google", due: "2026-12-24T00:00:00.000Z" });
+    w.later();
+    w.marfa.edit(w.row(task).id, {
+      body: "Marfa",
+      due_at: "2026-12-30",
+      precision: "day",
+    });
+    w.tasks.arm(/^PATCH /, { kind: "down" }, 20);
+    await w.once();
+    w.tasks.disarm();
+    expect([task.notes, w.row(task).properties["body"]]).toEqual([
+      "Google",
+      "Marfa",
+    ]);
+    const cleared = { body: null, due_at: null, precision: null };
+    w.marfa.edit(w.row(task).id, { ...also, ...cleared });
+    await w.settled();
+    expect(task).toMatchObject({
+      title: "Task",
+      ...also,
+      notes: "Google",
+      due: "2026-12-24T00:00:00.000Z",
+    });
+    expect(w.row(task).properties).toMatchObject({
+      body: "Google",
+      due_at: "2026-12-24",
+      precision: "day",
+    });
+  },
+);

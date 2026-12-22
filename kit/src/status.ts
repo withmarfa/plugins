@@ -183,8 +183,7 @@ export function settleInbound(input: {
     (previous === undefined
       ? !keepFirst
       : undone
-        ? input.merged.taken.includes(field) ||
-          (pending && input.adopted !== true)
+        ? input.merged.taken.includes(field)
         : input.merged.putBack.includes(field) || (!repeat && !keepEdit));
 
   const literal = take ? landing : physical;

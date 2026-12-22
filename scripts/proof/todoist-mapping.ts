@@ -232,7 +232,7 @@ export async function proveTodoistMapping(
     );
 
     await check(
-      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, is cleared in Todoist",
+      "todoist-mapping: a body filled on both sides while Todoist took no changes, then cleared in Marfa, comes back from Todoist",
       async () => {
         await save({
           enabled: true,
@@ -262,21 +262,22 @@ export async function proveTodoistMapping(
         await runOnce();
         const waited = (await note()).properties["body"];
         const between = todoist.tasks.get("d")?.description;
-        await edit(marfa, await note(), { title: "Pack light" }, ["body"]);
+        const sent = todoist.commands("item_update").length;
+        await edit(marfa, await note(), {}, ["body"]);
         await runOnce();
         const task = todoist.tasks.get("d");
         const body = (await note()).properties["body"];
         if (
           waited !== "From Marfa" ||
           between !== "From Todoist" ||
-          task?.content !== "Pack light" ||
-          task.description !== "" ||
-          body !== undefined
+          task?.description !== "From Todoist" ||
+          todoist.commands("item_update").length !== sent ||
+          body !== "From Todoist"
         )
           throw new Error(
             `Marfa held ${JSON.stringify(waited)} and Todoist ${JSON.stringify(between)}; then d holds ${JSON.stringify(task)} and its row ${JSON.stringify(body)}`,
           );
-        return "Todoist holds no description, and neither does the row";
+        return "nothing was sent, and both hold what Todoist was given";
       },
     );
   } finally {

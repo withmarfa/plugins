@@ -8,6 +8,7 @@ import {
   occurredKey,
   sideOf,
   stateKey,
+  changedInMarfa,
   unchangedAtVendor,
   unwrittenKey,
   type Adopt,
@@ -312,6 +313,29 @@ export function putBackText(id: string, fields: readonly string[]): string {
 
 export function watchedFields(kind: Spec): string[] {
   return kind.fields.filter((field) => !kind.observed?.has(field));
+}
+
+// The empty fields whose edit a person withdrew before the vendor took it, while
+// the vendor filled them. A policy may keep the row's own only once it sees the
+// vendor's entry, so its kinds wait for one.
+export function withdrawnFields(
+  kind: Spec,
+  item: Item,
+  agreement: Agreement,
+): string[] {
+  if (!kind.twoWay || kind.policy !== undefined || item.state === "trashed")
+    return [];
+  const status = kind.fieldMap?.statusField() ?? kind.statusField;
+  const changed = changedInMarfa(agreement, kind.fields, item.properties);
+  return watchedFields(kind).filter(
+    (field) =>
+      field !== status &&
+      field !== kind.link &&
+      agreement.moved?.[field] !== undefined &&
+      mark(held(item.properties, field)) === "" &&
+      !changed.includes(field) &&
+      !mirrors(kind, field, item.properties),
+  );
 }
 
 export function cascaded(item: Item): boolean {

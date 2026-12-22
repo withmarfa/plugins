@@ -784,11 +784,11 @@ describe("the fields a change names, where the vendor holds a value Marfa never 
   const id = (): string => harness.server.row("a:1").id;
 
   // Both sides fill a note neither held, and the vendor can't be reached.
-  async function conflicted(): Promise<Vendor> {
+  async function conflicted(entry = theirs): Promise<Vendor> {
     const held = vendor([bare]);
     await harness.twoWay(held);
     harness.server.edit(id(), { note: "by a person" });
-    held.entries = [theirs];
+    held.entries = [entry];
     held.unreachable = new Set([id()]);
     expect(await harness.twoWay(held)).toBe(0);
     held.unreachable = undefined;
@@ -796,26 +796,71 @@ describe("the fields a change names, where the vendor holds a value Marfa never 
     return held;
   }
 
+  const note = (): unknown =>
+    harness.server.row("a:1").properties["note"] ?? null;
+
   it.each([
     ["sends the item again", [theirs]],
     ["sends nothing", []],
   ])(
-    "hold one a person cleared after a conflict, until it is carried, where the vendor %s",
+    "leave out one a person cleared after a conflict, whose value lands where the vendor %s",
     async (_how, entries) => {
       const held = await conflicted();
       held.entries = entries;
       harness.server.edit(id(), { note: null });
-      held.unreachable = new Set([id()]);
       expect(await harness.twoWay(held)).toBe(0);
-      held.unreachable = undefined;
+      expect(named(held)).toEqual([]);
+      expect(note()).toBe("by the vendor");
+      harness.server.edit(id(), { note: null });
       expect(await harness.twoWay(held)).toBe(0);
-      expect(named(held)).toEqual([["note"], ["note"]]);
-      expect(harness.server.row("a:1").properties["note"] ?? null).toBeNull();
-      held.entries = [];
-      expect(await harness.twoWay(held)).toBe(0);
-      expect(named(held)).toHaveLength(2);
+      expect(named(held)).toEqual([["note"]]);
     },
   );
+
+  it("leave out one emptied to withdraw an edit the vendor refused", async () => {
+    const held = vendor([bare]);
+    await harness.twoWay(held);
+    harness.server.edit(id(), { note: "by a person" });
+    held.refused = new Map([[id(), "not that note"]]);
+    expect(await harness.twoWay(held)).toBe(0);
+    held.entries = [theirs];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(note()).toBe("by a person");
+    held.refused = undefined;
+    held.changes.length = 0;
+    held.entries = [];
+    harness.server.edit(id(), { note: null });
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    expect(note()).toBe("by the vendor");
+  });
+
+  it("leave out one a put-back emptied before its agreement was saved", async () => {
+    // Too long for the agreement to keep, so the put-back has only the empty note.
+    const long = "by the vendor".repeat(1000);
+    const entry = { ...bare, properties: { ...bare.properties, note: long } };
+    const held = await conflicted(entry);
+    held.entries = [];
+    held.declined = new Set([id()]);
+    let stopped = true;
+    harness.server.refuseWhere(
+      "POST /connectors/connector-1/agreements",
+      () => stopped && note() === null,
+      503,
+      "unavailable",
+    );
+    expect(await harness.twoWay(held)).toBe(1);
+    stopped = false;
+    expect(note()).toBeNull();
+    held.declined = undefined;
+    held.changes.length = 0;
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    held.entries = [entry];
+    expect(await harness.twoWay(held)).toBe(0);
+    expect(named(held)).toEqual([]);
+    expect(note()).toBe(long);
+  });
 
   it("hold one a person cleared after a create that stopped once it was linked, and none the person never set", async () => {
     const held = vendor([]);

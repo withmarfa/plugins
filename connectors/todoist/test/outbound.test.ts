@@ -646,44 +646,54 @@ describe("a mapping that leaves fields out", () => {
 });
 
 describe("a field cleared in Marfa that Todoist filled and Marfa did not take", () => {
-  it("is sent as empty after an outage kept the person's own value waiting", async () => {
-    const row = await synced("a");
-    todoist.put(
-      todoist.task("a", {
-        content: "Task a",
-        description: "Todoist's",
-        due: { date: "2026-12-30" },
-      }),
-    );
-    marfa.edit(row.id, {
-      description: "Mine",
-      due_at: "2026-12-24T00:00:00.000Z",
-      precision: "day",
-    });
-    for (let i = 0; i < 4; i += 1)
-      todoist.refuseNext(503, {
-        when: (request) => request.commands !== undefined,
+  it.each([
+    ["alone", {}],
+    ["beside an edit", { title: "New" }],
+  ])(
+    "comes back to the row, and is not sent, where an outage kept the person's own value waiting and it is cleared %s",
+    async (_how, also) => {
+      const row = await synced("a");
+      todoist.put(
+        todoist.task("a", {
+          content: "Task a",
+          description: "Todoist's",
+          due: { date: "2026-12-30T10:00:00Z" },
+        }),
+      );
+      marfa.edit(row.id, {
+        description: "Mine",
+        due_at: "2026-12-24T09:00:00.000Z",
+        precision: "time",
       });
-    await landed();
-    const before = todoist.commands("item_update").length;
-    marfa.edit(row.id, {
-      title: "New",
-      description: null,
-      due_at: null,
-      precision: null,
-    });
-    await landed();
-    expect(
-      todoist
-        .commands("item_update")
-        .slice(before)
-        .map(({ args }) => args),
-    ).toEqual([{ id: "a", content: "New", description: "", due: null }]);
-    await landed();
-    const { properties } = marfa.byId(row.id);
-    expect(properties).not.toHaveProperty("description");
-    expect(properties).not.toHaveProperty("due_at");
-  }, 20_000);
+      for (let i = 0; i < 4; i += 1)
+        todoist.refuseNext(503, {
+          when: (request) => request.commands !== undefined,
+        });
+      await landed();
+      expect(marfa.byId(row.id).properties["description"]).toBe("Mine");
+      const before = todoist.commands("item_update").length;
+      marfa.edit(row.id, {
+        ...also,
+        description: null,
+        due_at: null,
+        precision: null,
+      });
+      await landed();
+      await landed();
+      expect(
+        todoist
+          .commands("item_update")
+          .slice(before)
+          .map(({ args }) => args),
+      ).toEqual("title" in also ? [{ id: "a", content: "New" }] : []);
+      expect(marfa.byId(row.id).properties).toMatchObject({
+        description: "Todoist's",
+        due_at: "2026-12-30T10:00:00.000Z",
+        precision: "time",
+      });
+    },
+    20_000,
+  );
 
   it("is sent as empty after Todoist could not read the recurrence a task was made with", async () => {
     todoist.put(todoist.task("seed"));

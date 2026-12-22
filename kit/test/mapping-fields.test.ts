@@ -770,6 +770,11 @@ it("takes the vendor's status word where a person cleared the one that waited ag
   ]);
   given.unreachable = undefined;
   harness.server.edit(id, { status: null });
+  const { entries } = given;
+  given.entries = [];
+  expect(await quiet(given)).toBe(0);
+  expect(given.changes).toEqual([]);
+  given.entries = entries;
   expect(await quiet(given)).toBe(0);
   expect(given.changes).toEqual([]);
   expect(harness.server.row("a:1").properties["status"]).toBe("not_started");
